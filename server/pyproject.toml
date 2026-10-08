@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mythra-server"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest==9.1.1"]
+
+# This file lives inside the package directory, so packages are searched for
+# from the parent directory to make "server" itself the importable package.
+[tool.setuptools.packages.find]
+where = [".."]
+include = ["server*"]
+exclude = ["server.tests*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

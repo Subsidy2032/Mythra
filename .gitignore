@@ -1,0 +1,14 @@
+# Environment files (secrets, API keys)
+.env*
+
+# Virtual environment
+.venv/
+
+# Python bytecode
+__pycache__/
+
+# Packaging metadata from the editable install
+*.egg-info/
+
+# pytest
+.pytest_cache/

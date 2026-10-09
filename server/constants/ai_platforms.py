@@ -77,3 +77,14 @@ class ElevenLabs(AIPlatform):
     ELEVEN_V4_TURBO = Model("eleven_v4_turbo", ModelType.AUDIO)
     ELEVEN_V3 = Model("eleven_v3", ModelType.AUDIO)
     ELEVEN_MULTILINGUAL_V2 = Model("eleven_multilingual_v2", ModelType.AUDIO)
+
+
+class Mock(AIPlatform):
+    """Fake platform for development and testing, with one model per type and no API calls."""
+
+    NAME = "mock"
+
+    MOCK_TEXT = Model("mock-text", ModelType.TEXT)
+    MOCK_IMAGE = Model("mock-image", ModelType.IMAGE)
+    MOCK_VIDEO = Model("mock-video", ModelType.VIDEO)
+    MOCK_AUDIO = Model("mock-audio", ModelType.AUDIO)

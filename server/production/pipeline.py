@@ -1,0 +1,465 @@
+"""Produces scenes step by step, so the user can stop, edit, redo or pick takes at any point.
+
+Every output is a slot of takes. A slot's state is worked out from what's on disk each time:
+
+    pending  nothing generated yet
+    done     the selected take was made from the current inputs
+    skipped  there was nothing to generate for the current inputs
+    failed   the last run failed, or the selected take is unusable
+    stale    the inputs changed since the selected take (or skip) was made
+
+A step can run for a target once all of its dependencies are done or skipped.
+"""
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from server.clients.base_client import BaseClient
+from server.constants.ai_platforms import AIPlatform, ModelType
+from server.production.context import StepContext, default_mock_model
+from server.production.models import (
+    Character,
+    Location,
+    ModelChoice,
+    Project,
+    SceneState,
+    Script,
+    Slot,
+)
+from server.production.steps.base_step import Step, StepError
+from server.production.steps.script_step import ScriptStep, prepare_script
+from server.production.steps.voice_step import VoiceStep
+from server.production.store import ProjectStore
+from server.production.target import Target
+
+# The order steps are offered in by next_actions(); dependencies decide what can actually run.
+STEPS: tuple[Step, ...] = (
+    ScriptStep(),
+    VoiceStep(),
+)
+STEPS_BY_NAME = {step.NAME: step for step in STEPS}
+
+SlotState = Literal["pending", "done", "skipped", "failed", "stale"]
+NEEDS_WORK = ("pending", "failed", "stale")
+SATISFIED = ("done", "skipped")
+
+
+class StepNotReadyError(Exception):
+    """A step's dependencies aren't done yet, or its inputs aren't available."""
+
+
+class StepFailedError(Exception):
+    """A step ran and failed; the error is also saved on the slot."""
+
+
+@dataclass(frozen=True)
+class SlotStatus:
+    step: str
+    target: Target
+    state: SlotState
+    ready: bool
+    takes: int
+    selected: int | None
+    # Why the slot failed, or why its inputs can't be built yet.
+    message: str | None = None
+
+
+@dataclass(frozen=True)
+class Action:
+    step: str
+    target: Target
+
+
+class Pipeline:
+    def __init__(self, store: ProjectStore | None = None) -> None:
+        self.store = store or ProjectStore()
+
+    # Projects and the bible
+
+    def create_project(
+        self,
+        title: str,
+        premise: str,
+        *,
+        style: str = "",
+        aspect_ratio: str = "16:9",
+        project_id: str | None = None,
+    ) -> Project:
+        project_id = project_id or _slug(title)
+        if self.store.project_exists(project_id):
+            raise ValueError(f"Project {project_id!r} already exists")
+        project = Project(
+            id=project_id,
+            title=title,
+            premise=premise,
+            style=style,
+            aspect_ratio=aspect_ratio,
+            model_choices={
+                step.NAME: ModelChoice(platform="mock", model_id=default_mock_model(step.MODEL_TYPE).id)
+                for step in STEPS
+            },
+        )
+        self.store.save_project(project)
+        return project
+
+    def load_project(self, project_id: str) -> Project:
+        return self.store.load_project(project_id)
+
+    def add_character(
+        self, project_id: str, name: str, description: str, *, character_id: str | None = None
+    ) -> Character:
+        project = self.store.load_project(project_id)
+        character = Character(id=character_id or _slug(name, "_"), name=name, description=description)
+        if project.character(character.id):
+            raise ValueError(f"Character {character.id!r} already exists")
+        project.characters.append(character)
+        self.store.save_project(project)
+        return character
+
+    def add_location(
+        self, project_id: str, name: str, description: str, *, location_id: str | None = None
+    ) -> Location:
+        project = self.store.load_project(project_id)
+        location = Location(id=location_id or _slug(name, "_"), name=name, description=description)
+        if project.location(location.id):
+            raise ValueError(f"Location {location.id!r} already exists")
+        project.locations.append(location)
+        self.store.save_project(project)
+        return location
+
+    def update_character(
+        self, project_id: str, character_id: str, *, name: str | None = None, description: str | None = None
+    ) -> Character:
+        project = self.store.load_project(project_id)
+        character = _require(project.character(character_id), f"No character {character_id!r}")
+        if name is not None:
+            character.name = name
+        if description is not None:
+            character.description = description
+        self.store.save_project(project)
+        return character
+
+    def update_location(
+        self, project_id: str, location_id: str, *, name: str | None = None, description: str | None = None
+    ) -> Location:
+        project = self.store.load_project(project_id)
+        location = _require(project.location(location_id), f"No location {location_id!r}")
+        if name is not None:
+            location.name = name
+        if description is not None:
+            location.description = description
+        self.store.save_project(project)
+        return location
+
+    def set_voice(self, project_id: str, character_id: str | None, platform: str, voice_id: str) -> None:
+        """Set a character's voice on a speech platform; character_id=None sets the narrator's voice."""
+        project = self.store.load_project(project_id)
+        if character_id is None:
+            project.narrator_voices[platform] = voice_id
+        else:
+            _require(project.character(character_id), f"No character {character_id!r}").voices[platform] = voice_id
+        self.store.save_project(project)
+
+    def set_model(self, project_id: str, step_name: str, platform_name: str, model_id: str) -> None:
+        step = _step(step_name)
+        platform = AIPlatform.by_name(platform_name)
+        model = platform.model_by_id(model_id)
+        if model.type != step.MODEL_TYPE:
+            raise ValueError(f"{step_name} needs a {step.MODEL_TYPE.value} model, not {model.type.value}")
+        BaseClient.get_client_class(platform, model.type)
+        project = self.store.load_project(project_id)
+        project.model_choices[step_name] = ModelChoice(platform=platform_name, model_id=model_id)
+        self.store.save_project(project)
+
+    # Scenes
+
+    def scenes(self, project_id: str) -> list[int]:
+        return self.store.scene_numbers(project_id)
+
+    def new_scene(self, project_id: str, direction: str | None = None) -> int:
+        self.store.load_project(project_id)
+        number = max(self.store.scene_numbers(project_id), default=0) + 1
+        self.store.save_scene(project_id, SceneState(number=number, direction=direction))
+        return number
+
+    def set_direction(self, project_id: str, scene: int, direction: str | None) -> None:
+        state = self.store.load_scene(project_id, scene)
+        state.direction = direction
+        self.store.save_scene(project_id, state)
+
+    def script(self, project_id: str, scene: int) -> Script:
+        """The scene's selected script."""
+        return self._context(project_id, scene).script()
+
+    # Status
+
+    def status(self, project_id: str, scene: int) -> list[SlotStatus]:
+        ctx = self._context(project_id, scene)
+        return [self._status(ctx, step, target) for step in STEPS for target in step.targets(ctx)]
+
+    def next_actions(self, project_id: str, scene: int) -> list[Action]:
+        """Every (step, target) that needs work and can run now, in step order."""
+        return [
+            Action(status.step, status.target)
+            for status in self.status(project_id, scene)
+            if status.state in NEEDS_WORK and status.ready
+        ]
+
+    # Running
+
+    def run(self, project_id: str, scene: int, step_name: str, shot: str | None = None) -> list[Target]:
+        """Run a step for every target that needs work (or just one shot), returning the targets run."""
+        return self._run(project_id, scene, step_name, shot, redo=False)
+
+    def redo(self, project_id: str, scene: int, step_name: str, shot: str | None = None) -> list[Target]:
+        """Generate a new take for every target (or just one shot), even ones that are already done."""
+        return self._run(project_id, scene, step_name, shot, redo=True)
+
+    def run_next(self, project_id: str, scene: int) -> Action | None:
+        """Run the first available action, returning it, or None when nothing can run."""
+        actions = self.next_actions(project_id, scene)
+        if not actions:
+            return None
+        action = actions[0]
+        ctx = self._context(project_id, scene)
+        self._run_target(ctx, _step(action.step), action.target)
+        return action
+
+    def run_all(self, project_id: str, scene: int) -> list[Action]:
+        """Run actions until nothing can run; a failure stops it and raises StepFailedError."""
+        done = []
+        while (action := self.run_next(project_id, scene)) is not None:
+            if done and done[-1] == action:
+                raise RuntimeError(f"{action.step} for {action.target.describe()} still needs work after running")
+            done.append(action)
+        return done
+
+    # Editing
+
+    def edit_script(self, project_id: str, scene: int, script: Script) -> None:
+        """Save an edited script as a new take. Shots keep their IDs; shots without one get a new ID."""
+        ctx = self._context(project_id, scene)
+        step = _step("script")
+        target = Target.for_scene(scene)
+        prepared = prepare_script(ctx.project, ctx.scene, script, keep_ids=True)
+        input_hash = ctx.plan_hash(step, step.plan(ctx, target))
+        slot = ctx.slot(step.NAME, target)
+        data = prepared.model_dump_json(indent=2).encode()
+        self.store.add_take(project_id, step.NAME, target, slot, data, step.EXTENSION, input_hash=input_hash, source="edited")
+        self._save(ctx)
+
+    def upload(
+        self,
+        project_id: str,
+        scene: int,
+        step_name: str,
+        data: bytes,
+        *,
+        shot: str | None = None,
+        duration_seconds: float | None = None,
+    ) -> None:
+        """Save a file you made yourself as a new take of a step's output."""
+        if step_name == "script":
+            raise ValueError("Use edit_script for scripts")
+        ctx = self._context(project_id, scene)
+        self._upload(ctx, _step(step_name), self._target(ctx, step_name, scene, shot), data, duration_seconds)
+
+    def select_take(self, project_id: str, scene: int, step_name: str, take: int, *, shot: str | None = None) -> None:
+        ctx = self._context(project_id, scene)
+        self._select(ctx, self._target(ctx, step_name, scene, shot), step_name, take)
+
+    def accept(self, project_id: str, scene: int, step_name: str, *, shot: str | None = None) -> None:
+        """Keep the selected take as it is even though its inputs changed, so it's no longer stale."""
+        ctx = self._context(project_id, scene)
+        self._accept(ctx, _step(step_name), self._target(ctx, step_name, scene, shot))
+
+    def take_path(
+        self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, take: int | None = None
+    ) -> Path:
+        """Path of a take's file (the selected take by default)."""
+        ctx = self._context(project_id, scene)
+        return self._take_path(ctx, step_name, self._target(ctx, step_name, scene, shot), take)
+
+    def slot(self, project_id: str, scene: int, step_name: str, *, shot: str | None = None) -> Slot:
+        ctx = self._context(project_id, scene)
+        return ctx.slot(step_name, self._target(ctx, step_name, scene, shot))
+
+    # Internals
+
+    def _context(self, project_id: str, scene: int | None = None) -> StepContext:
+        project = self.store.load_project(project_id)
+        state = None if scene is None else self.store.load_scene(project_id, scene)
+        return StepContext(self.store, project, state)
+
+    def _save(self, ctx: StepContext) -> None:
+        self.store.save_project(ctx.project)
+        if ctx.scene is not None:
+            self.store.save_scene(ctx.project.id, ctx.scene)
+
+    def _target(self, ctx: StepContext, step_name: str, scene: int, shot: str | None) -> Target:
+        step = _step(step_name)
+        if step.SCOPE == "shot":
+            if shot is None:
+                raise ValueError(f"{step_name} is per shot, so a shot is needed")
+            if shot not in {s.id for s in ctx.shots()}:
+                raise ValueError(f"Scene {scene} has no shot {shot!r}")
+            return Target.for_shot(scene, shot)
+        if shot is not None:
+            raise ValueError(f"{step_name} isn't per shot")
+        if step.SCOPE == "asset":
+            raise ValueError(f"{step_name} is for bible assets; use the asset methods")
+        return Target.for_scene(scene)
+
+    def _state(self, ctx: StepContext, step: Step, target: Target) -> tuple[SlotState, str | None]:
+        slot = ctx.slot(step.NAME, target)
+        if slot.error is not None:
+            return "failed", slot.error
+        try:
+            current, message = ctx.plan_hash(step, step.plan(ctx, target)), None
+        except StepError as error:
+            current, message = None, str(error)
+        if slot.skipped_hash is not None:
+            return ("skipped" if slot.skipped_hash == current else "stale"), message
+        take = slot.selected_take()
+        if take is None:
+            return "pending", message
+        problem = step.check_take(ctx, ctx.take_path(step.NAME, target, take))
+        if problem is not None:
+            return "failed", problem
+        return ("done" if take.input_hash == current else "stale"), message
+
+    def _waiting_on(self, ctx: StepContext, step: Step, target: Target) -> list[str]:
+        """Dependencies of a target that aren't done or skipped, described for error messages."""
+        waiting = []
+        for dep_name, dep_target in step.dependencies(ctx, target):
+            state, _ = self._state(ctx, _step(dep_name), dep_target)
+            if state not in SATISFIED:
+                waiting.append(f"{dep_name} for {dep_target.describe()} ({state})")
+        return waiting
+
+    def _status(self, ctx: StepContext, step: Step, target: Target) -> SlotStatus:
+        state, message = self._state(ctx, step, target)
+        slot = ctx.slot(step.NAME, target)
+        return SlotStatus(
+            step=step.NAME,
+            target=target,
+            state=state,
+            ready=not self._waiting_on(ctx, step, target),
+            takes=len(slot.takes),
+            selected=slot.selected,
+            message=message,
+        )
+
+    def _run(self, project_id: str, scene: int, step_name: str, shot: str | None, *, redo: bool) -> list[Target]:
+        ctx = self._context(project_id, scene)
+        step = _step(step_name)
+        if shot is not None or step.SCOPE == "scene":
+            targets = [self._target(ctx, step_name, scene, shot)]
+        else:
+            targets = step.targets(ctx)
+        if not redo:
+            targets = [t for t in targets if self._state(ctx, step, t)[0] in NEEDS_WORK]
+        not_ready = {t: waiting for t in targets if (waiting := self._waiting_on(ctx, step, t))}
+        if not_ready:
+            details = "; ".join(f"{t.describe()} waits on {', '.join(w)}" for t, w in not_ready.items())
+            raise StepNotReadyError(f"{step_name} can't run yet: {details}")
+        for target in targets:
+            self._run_target(ctx, step, target)
+        return targets
+
+    def _run_target(self, ctx: StepContext, step: Step, target: Target) -> None:
+        waiting = self._waiting_on(ctx, step, target)
+        if waiting:
+            raise StepNotReadyError(f"{step.NAME} for {target.describe()} waits on {', '.join(waiting)}")
+        slot = ctx.slot(step.NAME, target)
+        try:
+            plan = step.plan(ctx, target)
+            input_hash = ctx.plan_hash(step, plan)
+            if plan.skip_reason is not None:
+                slot.skipped_hash, slot.selected, slot.error = input_hash, None, None
+            else:
+                output = step.produce(ctx, target, plan)
+                self.store.add_take(
+                    ctx.project.id,
+                    step.NAME,
+                    target,
+                    slot,
+                    output.data,
+                    step.EXTENSION,
+                    input_hash=input_hash,
+                    prompt=plan.prompt,
+                    duration_seconds=output.duration_seconds,
+                )
+        except Exception as error:
+            # Provider errors are recorded too, so a failed shot shows up in status and can be retried.
+            slot.error = str(error) or type(error).__name__
+            self._save(ctx)
+            raise StepFailedError(f"{step.NAME} failed for {target.describe()}: {slot.error}") from error
+        self._save(ctx)
+
+    def _upload(
+        self, ctx: StepContext, step: Step, target: Target, data: bytes, duration_seconds: float | None
+    ) -> None:
+        if step.MODEL_TYPE is ModelType.SPEECH and duration_seconds is None:
+            raise ValueError("Uploaded voice takes need duration_seconds")
+        try:
+            input_hash = ctx.plan_hash(step, step.plan(ctx, target))
+        except StepError as error:
+            raise StepNotReadyError(f"Can't upload {step.NAME} for {target.describe()} yet: {error}") from error
+        slot = ctx.slot(step.NAME, target)
+        self.store.add_take(
+            ctx.project.id,
+            step.NAME,
+            target,
+            slot,
+            data,
+            step.EXTENSION,
+            input_hash=input_hash,
+            source="uploaded",
+            duration_seconds=duration_seconds,
+        )
+        self._save(ctx)
+
+    def _select(self, ctx: StepContext, target: Target, step_name: str, take: int) -> None:
+        slot = ctx.slot(step_name, target)
+        slot.take(take)
+        slot.selected, slot.skipped_hash, slot.error = take, None, None
+        self._save(ctx)
+
+    def _accept(self, ctx: StepContext, step: Step, target: Target) -> None:
+        slot = ctx.slot(step.NAME, target)
+        take = _require(slot.selected_take(), f"No {step.NAME} take is selected for {target.describe()}")
+        try:
+            take.input_hash = ctx.plan_hash(step, step.plan(ctx, target))
+        except StepError as error:
+            raise StepNotReadyError(f"Can't accept {step.NAME} for {target.describe()}: {error}") from error
+        slot.error = None
+        self._save(ctx)
+
+    def _take_path(self, ctx: StepContext, step_name: str, target: Target, take: int | None) -> Path:
+        slot = ctx.slot(step_name, target)
+        chosen = slot.selected_take() if take is None else slot.take(take)
+        chosen = _require(chosen, f"No {step_name} take is selected for {target.describe()}")
+        return ctx.take_path(step_name, target, chosen)
+
+
+def _step(name: str) -> Step:
+    try:
+        return STEPS_BY_NAME[name]
+    except KeyError:
+        raise ValueError(f"Unknown step {name!r}; steps are {', '.join(STEPS_BY_NAME)}") from None
+
+
+def _require[T](value: T | None, message: str) -> T:
+    if value is None:
+        raise LookupError(message)
+    return value
+
+
+def _slug(text: str, separator: str = "-") -> str:
+    slug = re.sub(r"[^a-z0-9]+", separator, text.lower()).strip(separator)
+    if not slug:
+        raise ValueError(f"Can't make an ID from {text!r}")
+    return slug

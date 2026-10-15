@@ -1,0 +1,69 @@
+"""Base class for a production step: one model call that turns the project's current state into an output.
+
+A step first builds a Plan: everything it will send to its model. The plan's
+hash is stored with the output, so an output becomes stale exactly when
+something the step reads has changed. Then produce() makes the call.
+"""
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
+
+from server.constants.ai_platforms import ModelType
+from server.production.target import Target
+
+if TYPE_CHECKING:
+    from server.production.context import StepContext
+
+Scope = Literal["scene", "shot", "asset"]
+
+
+class StepError(Exception):
+    """A step can't build its request, or its output is unusable."""
+
+
+@dataclass(frozen=True)
+class Plan:
+    prompt: str = ""
+    # JSON-serializable values sent along with the prompt.
+    params: dict[str, Any] = field(default_factory=dict)
+    # Input files, read when the step runs and hashed by content.
+    files: dict[str, Path] = field(default_factory=dict)
+    # Set when there's nothing to generate (for example, a shot without a spoken line).
+    skip_reason: str | None = None
+    # Hashed in place of the prompt when the prompt contains context that shouldn't make the output stale.
+    hash_basis: Any = None
+
+
+@dataclass(frozen=True)
+class StepOutput:
+    data: bytes
+    duration_seconds: float | None = None
+
+
+class Step(ABC):
+    NAME: ClassVar[str]
+    MODEL_TYPE: ClassVar[ModelType]
+    SCOPE: ClassVar[Scope]
+    EXTENSION: ClassVar[str]
+
+    @abstractmethod
+    def targets(self, ctx: "StepContext") -> list[Target]:
+        """What this step produces output for in the context's scene."""
+
+    def dependencies(self, ctx: "StepContext", target: Target) -> list[tuple[str, Target]]:
+        """Slots, as (step name, target), that must be done or skipped before this step can run."""
+        return []
+
+    @abstractmethod
+    def plan(self, ctx: "StepContext", target: Target) -> Plan:
+        """Build the request for the target, raising StepError if it can't be built."""
+
+    @abstractmethod
+    def produce(self, ctx: "StepContext", target: Target, plan: Plan) -> StepOutput:
+        """Call the model with the plan and return the output to save as a new take."""
+
+    def check_take(self, ctx: "StepContext", path: Path) -> str | None:
+        """Return a problem with a saved take (for example, a hand edit that broke it), or None if it's usable."""
+        return None

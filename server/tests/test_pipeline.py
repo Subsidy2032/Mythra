@@ -1,0 +1,318 @@
+import json
+
+import pytest
+from conftest import DEFAULT_OUTPUTS, script_dict, shot, states
+
+from server.constants.ai_platforms import ModelType, PlatformNotFoundError
+from server.production import pipeline as pipeline_module
+from server.production.models import Script
+from server.production.pipeline import StepFailedError, StepNotReadyError
+
+
+def run_script(pipeline, project_id, scene=None, direction=None):
+    scene = scene or pipeline.new_scene(project_id, direction)
+    pipeline.run(project_id, scene, "script")
+    return scene
+
+
+# Projects
+
+
+def test_create_project_defaults_every_step_to_mock(pipeline):
+    project = pipeline.create_project("My Movie", "A premise")
+    assert project.id == "my-movie"
+    assert {choice.platform for choice in project.model_choices.values()} == {"mock"}
+    assert set(project.model_choices) == set(pipeline_module.STEPS_BY_NAME)
+
+
+def test_duplicate_project_fails(pipeline):
+    pipeline.create_project("My Movie", "A premise")
+    with pytest.raises(ValueError):
+        pipeline.create_project("My Movie", "Another premise")
+
+
+def test_set_model_validates(pipeline, project_id):
+    with pytest.raises(ValueError):
+        pipeline.set_model(project_id, "script", "kit", "kit-video")
+    with pytest.raises(PlatformNotFoundError):
+        pipeline.set_model(project_id, "script", "no-such-platform", "x")
+    with pytest.raises(ValueError):
+        pipeline.set_model(project_id, "no-such-step", "kit", "kit-text")
+
+
+def test_new_scenes_are_numbered_in_order(pipeline, project_id):
+    assert [pipeline.new_scene(project_id) for _ in range(3)] == [1, 2, 3]
+    assert pipeline.scenes(project_id) == [1, 2, 3]
+
+
+# Script
+
+
+def test_new_scene_offers_only_the_script(pipeline, project_id):
+    scene = pipeline.new_scene(project_id)
+    assert states(pipeline, project_id, scene) == {("script", None): "pending"}
+    assert [action.step for action in pipeline.next_actions(project_id, scene)] == ["script"]
+
+
+def test_script_assigns_shot_ids_and_extends_the_bible(pipeline, project_id, kit):
+    scene = run_script(pipeline, project_id)
+
+    script = pipeline.script(project_id, scene)
+    assert [s.id for s in script.shots] == ["shot_01", "shot_02"]
+    project = pipeline.load_project(project_id)
+    assert project.character("hero") is not None
+    assert project.location("town") is not None
+    assert states(pipeline, project_id, scene, "script") == {("script", None): "done"}
+
+
+def test_script_prompt_includes_direction_and_previous_scenes(pipeline, project_id, kit):
+    run_script(pipeline, project_id)
+    run_script(pipeline, project_id, direction="The hero leaves at night")
+
+    second_prompt = kit.calls_of(ModelType.TEXT)[1]
+    assert "Scene 1: The hero arrives in town." in second_prompt
+    assert "The hero leaves at night" in second_prompt
+    assert "hero: Hero" in second_prompt
+
+
+def test_script_in_a_code_fence_is_accepted(pipeline, project_id, kit):
+    kit.handlers[ModelType.TEXT] = lambda prompt: "```json\n" + json.dumps(script_dict()) + "\n```"
+    scene = run_script(pipeline, project_id)
+    assert len(pipeline.script(project_id, scene).shots) == 2
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "not json",
+        json.dumps(script_dict(shots=[shot(characters=["stranger"])])),
+        json.dumps(script_dict(shots=[shot(location="nowhere")])),
+        json.dumps(script_dict(shots=[shot(line="Hi", line_kind="dialogue")])),
+    ],
+    ids=["not-json", "unknown-character", "unknown-location", "dialogue-without-speaker"],
+)
+def test_bad_script_fails_and_can_be_retried(pipeline, project_id, kit, reply):
+    scene = pipeline.new_scene(project_id)
+    kit.handlers[ModelType.TEXT] = lambda prompt: reply
+
+    with pytest.raises(StepFailedError):
+        pipeline.run(project_id, scene, "script")
+    [status] = pipeline.status(project_id, scene)
+    assert (status.state, status.ready) == ("failed", True)
+    assert status.message
+
+    kit.handlers.clear()
+    pipeline.run(project_id, scene, "script")
+    assert states(pipeline, project_id, scene, "script") == {("script", None): "done"}
+
+
+def test_changing_direction_makes_the_script_stale_but_not_its_voices(pipeline, project_id, kit):
+    scene = run_script(pipeline, project_id)
+    pipeline.run(project_id, scene, "voice")
+
+    pipeline.set_direction(project_id, scene, "Something else happens")
+
+    assert states(pipeline, project_id, scene, "script") == {("script", None): "stale"}
+    assert set(states(pipeline, project_id, scene, "voice").values()) == {"done"}
+
+
+def test_hand_broken_script_file_shows_as_failed(pipeline, project_id, kit):
+    scene = run_script(pipeline, project_id)
+    pipeline.take_path(project_id, scene, "script").write_text("{ broken")
+
+    [status] = [s for s in pipeline.status(project_id, scene) if s.step == "script"]
+    assert status.state == "failed"
+    assert "invalid" in status.message
+
+
+# Voice
+
+
+def test_voice_per_shot_uses_character_and_narrator_voices(pipeline, project_id, kit):
+    scene = run_script(pipeline, project_id)
+    pipeline.set_voice(project_id, "hero", "kit", "hero-voice")
+    pipeline.set_voice(project_id, None, "kit", "narrator-voice")
+
+    assert pipeline.run(project_id, scene, "voice")
+
+    requests = {request.text: request.voice for request in kit.calls_of(ModelType.SPEECH)}
+    assert requests == {"Nobody expected him back.": "narrator-voice", "I'm home.": "hero-voice"}
+    assert pipeline.slot(project_id, scene, "voice", shot="shot_02").selected_take().duration_seconds == 3.0
+    assert pipeline.take_path(project_id, scene, "voice", shot="shot_02").read_bytes() == b"speech: I'm home."
+
+
+def test_voice_is_skipped_for_shots_without_a_line(pipeline, project_id, kit):
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots=[shot(), shot(line="Hello")]))
+    scene = run_script(pipeline, project_id)
+
+    pipeline.run(project_id, scene, "voice")
+
+    assert states(pipeline, project_id, scene, "voice") == {("voice", "shot_01"): "skipped", ("voice", "shot_02"): "done"}
+    assert len(kit.calls_of(ModelType.SPEECH)) == 1
+
+
+def test_unknown_shot_is_rejected(pipeline, project_id):
+    scene = pipeline.new_scene(project_id)
+    with pytest.raises(ValueError):
+        pipeline.run(project_id, scene, "voice", shot="shot_01")
+
+
+def test_failure_on_one_shot_keeps_the_shots_before_it(pipeline, project_id, kit):
+    scene = run_script(pipeline, project_id)
+
+    def fail_on_second_line(request):
+        if request.text == "I'm home.":
+            raise RuntimeError("provider refused the request")
+        return DEFAULT_OUTPUTS[ModelType.SPEECH](request)
+
+    kit.handlers[ModelType.SPEECH] = fail_on_second_line
+    with pytest.raises(StepFailedError, match="provider refused"):
+        pipeline.run(project_id, scene, "voice")
+
+    assert states(pipeline, project_id, scene, "voice") == {("voice", "shot_01"): "done", ("voice", "shot_02"): "failed"}
+
+    kit.handlers.clear()
+    kit.calls.clear()
+    assert [target.shot for target in pipeline.run(project_id, scene, "voice")] == ["shot_02"]
+    assert set(states(pipeline, project_id, scene, "voice").values()) == {"done"}
+
+
+def test_run_skips_done_shots_but_redo_makes_a_new_take(pipeline, project_id, kit):
+    scene = run_script(pipeline, project_id)
+    pipeline.run(project_id, scene, "voice")
+
+    assert pipeline.run(project_id, scene, "voice") == []
+
+    pipeline.redo(project_id, scene, "voice", shot="shot_01")
+    first = pipeline.slot(project_id, scene, "voice", shot="shot_01")
+    second = pipeline.slot(project_id, scene, "voice", shot="shot_02")
+    assert (len(first.takes), first.selected) == (2, 2)
+    assert (len(second.takes), second.selected) == (1, 1)
+
+
+# Editing and staleness
+
+
+def test_editing_one_shot_makes_only_that_shot_stale(pipeline, project_id, kit):
+    scene = run_script(pipeline, project_id)
+    pipeline.run(project_id, scene, "voice")
+
+    script = pipeline.script(project_id, scene)
+    script.shots[1].line = "I'm finally home."
+    pipeline.edit_script(project_id, scene, script)
+
+    assert states(pipeline, project_id, scene, "voice") == {("voice", "shot_01"): "done", ("voice", "shot_02"): "stale"}
+    assert pipeline.slot(project_id, scene, "script").selected_take().source == "edited"
+
+    assert [target.shot for target in pipeline.run(project_id, scene, "voice")] == ["shot_02"]
+    assert set(states(pipeline, project_id, scene, "voice").values()) == {"done"}
+
+
+def test_editing_the_script_file_on_disk_makes_shots_stale(pipeline, project_id, kit):
+    scene = run_script(pipeline, project_id)
+    pipeline.run(project_id, scene, "voice")
+
+    path = pipeline.take_path(project_id, scene, "script")
+    data = json.loads(path.read_text())
+    data["shots"][0]["line"] = "Everyone expected him back, after all these years."
+    path.write_text(json.dumps(data))
+
+    assert states(pipeline, project_id, scene, "voice") == {("voice", "shot_01"): "stale", ("voice", "shot_02"): "done"}
+
+
+def test_selecting_an_older_script_take_makes_changed_shots_stale(pipeline, project_id, kit):
+    scene = run_script(pipeline, project_id)
+    script = pipeline.script(project_id, scene)
+    script.shots[0].line = "A different line."
+    pipeline.edit_script(project_id, scene, script)
+    pipeline.run(project_id, scene, "voice")
+
+    pipeline.select_take(project_id, scene, "script", 1)
+
+    assert states(pipeline, project_id, scene, "voice") == {("voice", "shot_01"): "stale", ("voice", "shot_02"): "done"}
+
+
+def test_edited_script_keeps_ids_and_never_reuses_them(pipeline, project_id, kit):
+    scene = run_script(pipeline, project_id)
+    pipeline.run(project_id, scene, "voice")
+
+    script = pipeline.script(project_id, scene)
+    script.shots = [script.shots[0], Script.model_validate(script_dict()).shots[0]]
+    pipeline.edit_script(project_id, scene, script)
+
+    assert [s.id for s in pipeline.script(project_id, scene).shots] == ["shot_01", "shot_03"]
+
+
+def test_edited_script_is_validated(pipeline, project_id, kit):
+    scene = run_script(pipeline, project_id)
+    script = pipeline.script(project_id, scene)
+    script.shots[0].characters = ["stranger"]
+
+    with pytest.raises(pipeline_module.StepError):
+        pipeline.edit_script(project_id, scene, script)
+
+
+def test_accept_keeps_a_stale_take(pipeline, project_id, kit):
+    scene = run_script(pipeline, project_id)
+    pipeline.run(project_id, scene, "voice")
+    script = pipeline.script(project_id, scene)
+    script.shots[0].line = "Nobody expected him back!"
+    pipeline.edit_script(project_id, scene, script)
+
+    pipeline.accept(project_id, scene, "voice", shot="shot_01")
+
+    assert set(states(pipeline, project_id, scene, "voice").values()) == {"done"}
+
+
+def test_uploaded_voice_needs_a_duration_and_becomes_the_selected_take(pipeline, project_id, kit):
+    scene = run_script(pipeline, project_id)
+    with pytest.raises(ValueError):
+        pipeline.upload(project_id, scene, "voice", b"my recording", shot="shot_01")
+
+    pipeline.upload(project_id, scene, "voice", b"my recording", shot="shot_01", duration_seconds=2.0)
+
+    take = pipeline.slot(project_id, scene, "voice", shot="shot_01").selected_take()
+    assert (take.source, take.duration_seconds) == ("uploaded", 2.0)
+    assert states(pipeline, project_id, scene, "voice")[("voice", "shot_01")] == "done"
+
+
+def test_selecting_a_missing_take_fails(pipeline, project_id, kit):
+    scene = run_script(pipeline, project_id)
+    with pytest.raises(LookupError):
+        pipeline.select_take(project_id, scene, "script", 7)
+
+
+# Running in order
+
+
+def test_run_all_finishes_the_scene_and_next_actions_empties(pipeline, project_id, kit):
+    scene = pipeline.new_scene(project_id)
+
+    actions = pipeline.run_all(project_id, scene)
+
+    assert actions[0].step == "script"
+    assert pipeline.next_actions(project_id, scene) == []
+    assert set(states(pipeline, project_id, scene).values()) <= {"done", "skipped"}
+
+
+def test_run_next_goes_one_action_at_a_time(pipeline, project_id, kit):
+    scene = pipeline.new_scene(project_id)
+
+    first = pipeline.run_next(project_id, scene)
+    second = pipeline.run_next(project_id, scene)
+
+    assert first.step == "script"
+    assert second.step != "script"
+    assert len(kit.calls) == 2
+
+
+def test_step_waiting_on_a_stale_dependency_is_not_ready(pipeline, project_id, kit):
+    scene = run_script(pipeline, project_id)
+    pipeline.set_direction(project_id, scene, "Something else happens")
+
+    with pytest.raises(StepNotReadyError, match="script for scene 1 \\(stale\\)"):
+        pipeline.redo(project_id, scene, "voice", shot="shot_01")
+    assert not any(status.ready for status in pipeline.status(project_id, scene) if status.step == "voice")
+
+    pipeline.accept(project_id, scene, "script")
+    pipeline.redo(project_id, scene, "voice", shot="shot_01")

@@ -1,0 +1,30 @@
+"""Speaks each shot's line in the speaker's voice (or the narrator's)."""
+
+from server.clients.payloads import SpeechInput
+from server.constants.ai_platforms import ModelType
+from server.production.steps.base_step import Plan, Step, StepOutput
+from server.production.target import Target
+
+
+class VoiceStep(Step):
+    NAME = "voice"
+    MODEL_TYPE = ModelType.SPEECH
+    SCOPE = "shot"
+    EXTENSION = ".mp3"
+
+    def targets(self, ctx):
+        return [Target.for_shot(ctx.scene.number, shot.id) for shot in ctx.shots()]
+
+    def dependencies(self, ctx, target):
+        return [("script", Target.for_scene(target.scene))]
+
+    def plan(self, ctx, target):
+        shot = ctx.shot(target)
+        if not shot.line:
+            return Plan(skip_reason="The shot has no spoken line")
+        platform, _ = ctx.model(self)
+        return Plan(prompt=shot.line, params={"voice": ctx.voice_for(shot.speaker, platform)})
+
+    def produce(self, ctx, target, plan):
+        audio = ctx.client(self).generate(SpeechInput(text=plan.prompt, voice=plan.params["voice"]))
+        return StepOutput(audio.data, duration_seconds=audio.duration_seconds)

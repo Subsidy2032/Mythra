@@ -12,3 +12,4 @@ SERVER_DIR = Path(__file__).resolve().parent
 
 # Directories
 CLIENTS_DIR = SERVER_DIR / "clients"
+PROJECTS_DIR = SERVER_DIR / "data" / "projects"

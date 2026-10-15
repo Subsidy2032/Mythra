@@ -1,0 +1,117 @@
+"""Data saved for a project: the bible, scenes, scripts, and the takes of every output.
+
+Unknown fields are rejected, so typos in hand-edited files are caught. IDs are
+restricted to safe characters because they become folder names, and some of
+them come from model output.
+"""
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+Id = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]*$", max_length=64)]
+AssetKind = Literal["character", "location"]
+TakeSource = Literal["generated", "edited", "uploaded"]
+LineKind = Literal["narration", "dialogue"]
+
+
+class Record(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Character(Record):
+    id: Id
+    name: str
+    description: str
+    # Voice IDs are platform-specific, so they're stored per platform name.
+    voices: dict[str, str] = {}
+
+
+class Location(Record):
+    id: Id
+    name: str
+    description: str
+
+
+class ModelChoice(Record):
+    platform: str
+    model_id: str
+
+
+class Take(Record):
+    number: int
+    file: str
+    input_hash: str
+    prompt: str = ""
+    source: TakeSource = "generated"
+    duration_seconds: float | None = None
+
+
+class Slot(Record):
+    """Every take of one output, which take is selected, and the outcome of the last run."""
+
+    takes: list[Take] = []
+    selected: int | None = None
+    skipped_hash: str | None = None
+    error: str | None = None
+
+    def take(self, number: int) -> Take:
+        for take in self.takes:
+            if take.number == number:
+                return take
+        raise LookupError(f"No take {number}")
+
+    def selected_take(self) -> Take | None:
+        return None if self.selected is None else self.take(self.selected)
+
+
+class Project(Record):
+    id: Id
+    title: str
+    premise: str
+    style: str = ""
+    aspect_ratio: str = "16:9"
+    narrator_voices: dict[str, str] = {}
+    characters: list[Character] = []
+    locations: list[Location] = []
+    model_choices: dict[str, ModelChoice] = {}
+    asset_slots: dict[str, Slot] = {}
+
+    def character(self, character_id: str) -> Character | None:
+        return next((c for c in self.characters if c.id == character_id), None)
+
+    def location(self, location_id: str) -> Location | None:
+        return next((loc for loc in self.locations if loc.id == location_id), None)
+
+
+class MusicCue(Record):
+    needed: bool
+    description: str = ""
+
+
+class Shot(Record):
+    # Assigned by the pipeline when missing, and never reused within a scene.
+    id: Id | None = None
+    visual: str
+    camera: str = ""
+    location: str | None = None
+    characters: list[str] = []
+    line: str = ""
+    # A character ID, or None for the narrator.
+    speaker: str | None = None
+    line_kind: LineKind = "narration"
+
+
+class Script(Record):
+    summary: str
+    music: MusicCue
+    shots: list[Shot]
+    new_characters: list[Character] = []
+    new_locations: list[Location] = []
+
+
+class SceneState(Record):
+    number: int
+    direction: str | None = None
+    next_shot_number: int = 1
+    slots: dict[str, Slot] = {}

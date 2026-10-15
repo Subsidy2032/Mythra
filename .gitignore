@@ -12,3 +12,7 @@ __pycache__/
 
 # pytest
 .pytest_cache/
+
+# Generated projects (keep the folder itself)
+server/data/projects/*
+!server/data/projects/.gitkeep

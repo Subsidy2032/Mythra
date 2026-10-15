@@ -20,6 +20,7 @@ from server.clients.base_client import BaseClient
 from server.constants.ai_platforms import AIPlatform, ModelType
 from server.production.context import StepContext, default_mock_model
 from server.production.models import (
+    AssetKind,
     Character,
     Location,
     ModelChoice,
@@ -29,7 +30,12 @@ from server.production.models import (
     Slot,
 )
 from server.production.steps.base_step import Step, StepError
+from server.production.steps.keyframe_step import KeyframeStep
+from server.production.steps.lipsync_step import LipSyncStep
+from server.production.steps.music_step import MusicStep
+from server.production.steps.reference_image_step import ReferenceImageStep
 from server.production.steps.script_step import ScriptStep, prepare_script
+from server.production.steps.video_step import VideoStep
 from server.production.steps.voice_step import VoiceStep
 from server.production.store import ProjectStore
 from server.production.target import Target
@@ -37,7 +43,12 @@ from server.production.target import Target
 # The order steps are offered in by next_actions(); dependencies decide what can actually run.
 STEPS: tuple[Step, ...] = (
     ScriptStep(),
+    ReferenceImageStep(),
     VoiceStep(),
+    KeyframeStep(),
+    VideoStep(),
+    LipSyncStep(),
+    MusicStep(),
 )
 STEPS_BY_NAME = {step.NAME: step for step in STEPS}
 
@@ -286,7 +297,40 @@ class Pipeline:
         ctx = self._context(project_id, scene)
         return ctx.slot(step_name, self._target(ctx, step_name, scene, shot))
 
+    # Bible assets (reference images), shared by every scene
+
+    def generate_asset(self, project_id: str, kind: AssetKind, asset_id: str) -> None:
+        """Generate a new reference image take for a character or location."""
+        ctx = self._context(project_id)
+        self._run_target(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id))
+
+    def upload_asset(self, project_id: str, kind: AssetKind, asset_id: str, data: bytes) -> None:
+        ctx = self._context(project_id)
+        self._upload(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id), data, None)
+
+    def select_asset_take(self, project_id: str, kind: AssetKind, asset_id: str, take: int) -> None:
+        ctx = self._context(project_id)
+        self._select(ctx, self._asset_target(ctx, kind, asset_id), "reference_image", take)
+
+    def accept_asset(self, project_id: str, kind: AssetKind, asset_id: str) -> None:
+        ctx = self._context(project_id)
+        self._accept(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id))
+
+    def asset_status(self, project_id: str, kind: AssetKind, asset_id: str) -> SlotStatus:
+        ctx = self._context(project_id)
+        return self._status(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id))
+
+    def asset_take_path(self, project_id: str, kind: AssetKind, asset_id: str, *, take: int | None = None) -> Path:
+        ctx = self._context(project_id)
+        return self._take_path(ctx, "reference_image", self._asset_target(ctx, kind, asset_id), take)
+
     # Internals
+
+    def _asset_target(self, ctx: StepContext, kind: AssetKind, asset_id: str) -> Target:
+        exists = ctx.project.character(asset_id) if kind == "character" else ctx.project.location(asset_id)
+        if kind not in ("character", "location") or exists is None:
+            raise ValueError(f"No {kind} {asset_id!r} in the bible")
+        return Target.for_asset(kind, asset_id)
 
     def _context(self, project_id: str, scene: int | None = None) -> StepContext:
         project = self.store.load_project(project_id)

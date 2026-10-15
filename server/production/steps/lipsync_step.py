@@ -1,0 +1,34 @@
+"""Matches the speaker's mouth to the voice in dialogue shots; narration doesn't need it."""
+
+from server.clients.payloads import LipSyncInput
+from server.constants.ai_platforms import ModelType
+from server.production.steps.base_step import Plan, Step, StepOutput
+from server.production.target import Target
+
+
+class LipSyncStep(Step):
+    NAME = "lipsync"
+    MODEL_TYPE = ModelType.LIPSYNC
+    SCOPE = "shot"
+    EXTENSION = ".mp4"
+
+    def targets(self, ctx):
+        return [Target.for_shot(ctx.scene.number, shot.id) for shot in ctx.shots()]
+
+    def dependencies(self, ctx, target):
+        return [("video", target), ("voice", target)]
+
+    def plan(self, ctx, target):
+        shot = ctx.shot(target)
+        if shot.line_kind != "dialogue" or not shot.line:
+            return Plan(skip_reason="Only dialogue shots need lip sync")
+        return Plan(
+            files={
+                "video": ctx.selected_path("video", target),
+                "audio": ctx.selected_path("voice", target),
+            }
+        )
+
+    def produce(self, ctx, target, plan):
+        request = LipSyncInput(video=plan.files["video"].read_bytes(), audio=plan.files["audio"].read_bytes())
+        return StepOutput(ctx.client(self).generate(request))

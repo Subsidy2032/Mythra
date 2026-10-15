@@ -18,6 +18,8 @@ class KitPlatform(AIPlatform):
     TEXT = Model("kit-text", ModelType.TEXT)
     IMAGE = Model("kit-image", ModelType.IMAGE)
     VIDEO = Model("kit-video", ModelType.VIDEO, max_reference_images=2, supports_first_frame=True, clip_seconds=(4, 8))
+    VIDEO_BASIC = Model("kit-video-basic", ModelType.VIDEO, clip_seconds=(10,))
+    VIDEO_UNKNOWN = Model("kit-video-unknown", ModelType.VIDEO)
     SPEECH = Model("kit-speech", ModelType.SPEECH)
     MUSIC = Model("kit-music", ModelType.MUSIC)
     LIPSYNC = Model("kit-lipsync", ModelType.LIPSYNC)

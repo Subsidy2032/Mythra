@@ -1,0 +1,304 @@
+import json
+import random
+
+import pytest
+from conftest import DEFAULT_OUTPUTS, script_dict, shot, states
+
+from server.clients.payloads import AudioOutput
+from server.constants.ai_platforms import ModelType
+from server.production.pipeline import Pipeline, StepFailedError, StepNotReadyError
+from server.production.store import ProjectStore
+
+# Shot 1: no line, hero + sidekick at the town. Shot 2: hero's dialogue at the town. Shot 3: narration, nobody.
+THREE_SHOTS = script_dict(
+    shots=[
+        shot("Two figures cross the square", characters=["hero", "sidekick"], location="town"),
+        shot("The hero smiles", characters=["hero"], location="town", line="We made it.", speaker="hero",
+             line_kind="dialogue"),
+        shot("Dust settles", line="And so it began.", line_kind="narration"),
+    ],
+    new_characters=[
+        {"id": "hero", "name": "Hero", "description": "A tired traveller"},
+        {"id": "sidekick", "name": "Sidekick", "description": "A cheerful dog"},
+    ],
+    music_needed=True,
+)
+
+
+@pytest.fixture
+def scene(pipeline, project_id, kit):
+    """A scene with THREE_SHOTS as its script."""
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(THREE_SHOTS)
+    number = pipeline.new_scene(project_id)
+    pipeline.run(project_id, number, "script")
+    return number
+
+
+def make_references(pipeline, project_id, scene):
+    pipeline.run(project_id, scene, "reference_image")
+
+
+def run_through(pipeline, project_id, scene, *step_names):
+    for step_name in step_names:
+        pipeline.run(project_id, scene, step_name)
+
+
+# Reference images
+
+
+def test_scene_lists_reference_images_for_its_characters_and_locations(pipeline, project_id, scene):
+    assert states(pipeline, project_id, scene, "reference_image") == {
+        ("reference_image", "hero"): "pending",
+        ("reference_image", "sidekick"): "pending",
+        ("reference_image", "town"): "pending",
+    }
+
+
+def test_reference_image_prompts_use_the_bible(pipeline, project_id, scene, kit):
+    make_references(pipeline, project_id, scene)
+
+    prompts = [request.prompt for request in kit.calls_of(ModelType.IMAGE)]
+    assert any("A tired traveller" in prompt and "Muted film look" in prompt for prompt in prompts)
+    assert any("A dusty town square" in prompt for prompt in prompts)
+    assert pipeline.asset_status(project_id, "character", "hero").state == "done"
+
+
+def test_reference_images_are_shared_by_every_scene(pipeline, project_id, scene, kit):
+    make_references(pipeline, project_id, scene)
+    second = pipeline.new_scene(project_id)
+    pipeline.run(project_id, second, "script")
+
+    assert set(states(pipeline, project_id, second, "reference_image").values()) == {"done"}
+
+
+def test_editing_a_character_makes_its_reference_stale(pipeline, project_id, scene, kit):
+    make_references(pipeline, project_id, scene)
+
+    pipeline.update_character(project_id, "hero", description="A traveller with a scar")
+
+    assert pipeline.asset_status(project_id, "character", "hero").state == "stale"
+    assert pipeline.asset_status(project_id, "character", "sidekick").state == "done"
+
+
+def test_asset_takes_can_be_uploaded_selected_and_accepted(pipeline, project_id, scene, kit):
+    pipeline.generate_asset(project_id, "character", "hero")
+    pipeline.upload_asset(project_id, "character", "hero", b"my drawing")
+    assert pipeline.asset_take_path(project_id, "character", "hero").read_bytes() == b"my drawing"
+
+    pipeline.select_asset_take(project_id, "character", "hero", 1)
+    assert pipeline.asset_status(project_id, "character", "hero").selected == 1
+
+    pipeline.update_character(project_id, "hero", description="Changed")
+    pipeline.accept_asset(project_id, "character", "hero")
+    assert pipeline.asset_status(project_id, "character", "hero").state == "done"
+
+
+def test_unknown_asset_is_rejected(pipeline, project_id):
+    with pytest.raises(ValueError):
+        pipeline.generate_asset(project_id, "character", "nobody")
+
+
+# Keyframes
+
+
+def test_keyframes_wait_for_their_reference_images(pipeline, project_id, scene, kit):
+    ready = {s.target.shot: s.ready for s in pipeline.status(project_id, scene) if s.step == "keyframe"}
+    assert ready == {"shot_01": False, "shot_02": False, "shot_03": True}
+
+    with pytest.raises(StepNotReadyError, match="reference_image for character hero"):
+        pipeline.run(project_id, scene, "keyframe")
+
+    make_references(pipeline, project_id, scene)
+    assert len(pipeline.run(project_id, scene, "keyframe")) == 3
+
+
+def test_keyframe_sends_the_shot_description_and_its_references(pipeline, project_id, scene, kit):
+    pipeline.upload_asset(project_id, "character", "hero", b"hero ref")
+    pipeline.upload_asset(project_id, "character", "sidekick", b"sidekick ref")
+    pipeline.upload_asset(project_id, "location", "town", b"town ref")
+
+    pipeline.run(project_id, scene, "keyframe", shot="shot_01")
+
+    [request] = kit.calls_of(ModelType.IMAGE)
+    assert request.reference_images == (b"hero ref", b"sidekick ref", b"town ref")
+    assert "Two figures cross the square" in request.prompt
+    assert "A cheerful dog" in request.prompt
+    assert request.aspect_ratio == "16:9"
+
+
+def test_new_reference_take_makes_only_its_shots_keyframes_stale(pipeline, project_id, scene, kit):
+    make_references(pipeline, project_id, scene)
+    pipeline.run(project_id, scene, "keyframe")
+
+    pipeline.upload_asset(project_id, "character", "sidekick", b"a better dog")
+
+    assert states(pipeline, project_id, scene, "keyframe") == {
+        ("keyframe", "shot_01"): "stale",
+        ("keyframe", "shot_02"): "done",
+        ("keyframe", "shot_03"): "done",
+    }
+
+
+# Video
+
+
+def test_video_waits_for_voice_and_keyframe(pipeline, project_id, scene, kit):
+    make_references(pipeline, project_id, scene)
+    pipeline.run(project_id, scene, "keyframe")
+    with pytest.raises(StepNotReadyError, match="voice"):
+        pipeline.run(project_id, scene, "video")
+
+
+def test_video_sends_keyframe_references_and_a_clip_long_enough_for_the_line(pipeline, project_id, scene, kit):
+    kit.handlers[ModelType.SPEECH] = lambda request: AudioOutput(b"speech", 5.0 if request.text == "We made it." else 3.0)
+    make_references(pipeline, project_id, scene)
+    run_through(pipeline, project_id, scene, "voice", "keyframe", "video")
+
+    requests = kit.calls_of(ModelType.VIDEO)
+    assert [request.duration_seconds for request in requests] == [4, 8, 4]
+    first = requests[0]
+    assert first.first_frame == pipeline.take_path(project_id, scene, "keyframe", shot="shot_01").read_bytes()
+    # The kit model takes at most two reference images: the shot's characters come first.
+    hero = pipeline.asset_take_path(project_id, "character", "hero").read_bytes()
+    sidekick = pipeline.asset_take_path(project_id, "character", "sidekick").read_bytes()
+    assert first.reference_images == (hero, sidekick)
+
+
+def test_line_too_long_for_any_clip_fails_with_a_hint(pipeline, project_id, scene, kit):
+    kit.handlers[ModelType.SPEECH] = lambda request: AudioOutput(b"speech", 9.0)
+    make_references(pipeline, project_id, scene)
+    run_through(pipeline, project_id, scene, "voice", "keyframe")
+
+    with pytest.raises(StepFailedError, match="split the shot"):
+        pipeline.run(project_id, scene, "video", shot="shot_02")
+
+
+def test_new_voice_take_only_restales_video_when_the_clip_length_changes(pipeline, project_id, scene, kit):
+    make_references(pipeline, project_id, scene)
+    run_through(pipeline, project_id, scene, "voice", "keyframe", "video")
+
+    pipeline.upload(project_id, scene, "voice", b"same length", shot="shot_02", duration_seconds=3.5)
+    pipeline.upload(project_id, scene, "voice", b"longer", shot="shot_03", duration_seconds=6.0)
+
+    assert states(pipeline, project_id, scene, "video") == {
+        ("video", "shot_01"): "done",
+        ("video", "shot_02"): "done",
+        ("video", "shot_03"): "stale",
+    }
+
+
+def test_video_model_without_first_frame_or_references_gets_neither(pipeline, project_id, scene, kit):
+    pipeline.set_model(project_id, "video", "kit", "kit-video-basic")
+    make_references(pipeline, project_id, scene)
+    run_through(pipeline, project_id, scene, "voice", "keyframe")
+
+    pipeline.run(project_id, scene, "video", shot="shot_01")
+
+    [request] = kit.calls_of(ModelType.VIDEO)
+    assert (request.first_frame, request.reference_images, request.duration_seconds) == (None, (), 10)
+
+
+def test_video_model_without_clip_lengths_explains_why_it_cant_run(pipeline, project_id, scene, kit):
+    pipeline.set_model(project_id, "video", "kit", "kit-video-unknown")
+    make_references(pipeline, project_id, scene)
+    run_through(pipeline, project_id, scene, "voice", "keyframe")
+
+    [status] = [s for s in pipeline.status(project_id, scene) if s.step == "video" and s.target.shot == "shot_01"]
+    assert status.state == "pending"
+    assert "clip_seconds" in status.message
+
+
+def test_changing_the_video_model_makes_videos_stale(pipeline, project_id, scene, kit):
+    make_references(pipeline, project_id, scene)
+    run_through(pipeline, project_id, scene, "voice", "keyframe", "video")
+
+    pipeline.set_model(project_id, "video", "kit", "kit-video-basic")
+
+    assert set(states(pipeline, project_id, scene, "video").values()) == {"stale"}
+
+
+# Lip sync
+
+
+def test_lipsync_only_for_dialogue_and_uses_the_selected_takes(pipeline, project_id, scene, kit):
+    make_references(pipeline, project_id, scene)
+    run_through(pipeline, project_id, scene, "voice", "keyframe", "video", "lipsync")
+
+    assert states(pipeline, project_id, scene, "lipsync") == {
+        ("lipsync", "shot_01"): "skipped",
+        ("lipsync", "shot_02"): "done",
+        ("lipsync", "shot_03"): "skipped",
+    }
+    [request] = kit.calls_of(ModelType.LIPSYNC)
+    assert request.video == pipeline.take_path(project_id, scene, "video", shot="shot_02").read_bytes()
+    assert request.audio == pipeline.take_path(project_id, scene, "voice", shot="shot_02").read_bytes()
+
+
+def test_selecting_another_video_take_makes_lipsync_stale(pipeline, project_id, scene, kit):
+    kit.handlers[ModelType.VIDEO] = lambda request: f"video {len(kit.calls_of(ModelType.VIDEO))}".encode()
+    make_references(pipeline, project_id, scene)
+    run_through(pipeline, project_id, scene, "voice", "keyframe", "video")
+    pipeline.redo(project_id, scene, "video", shot="shot_02")
+    pipeline.run(project_id, scene, "lipsync")
+
+    pipeline.select_take(project_id, scene, "video", 1, shot="shot_02")
+
+    assert states(pipeline, project_id, scene, "lipsync")[("lipsync", "shot_02")] == "stale"
+
+
+# Music
+
+
+def test_music_lasts_as_long_as_the_scene_clips(pipeline, project_id, scene, kit):
+    pipeline.run(project_id, scene, "voice")
+    pipeline.run(project_id, scene, "music")
+
+    [request] = kit.calls_of(ModelType.MUSIC)
+    assert request.duration_seconds == 12
+    assert request.prompt.startswith("Soft strings")
+
+
+def test_music_waits_for_every_voice(pipeline, project_id, scene, kit):
+    pipeline.run(project_id, scene, "voice", shot="shot_02")
+    with pytest.raises(StepNotReadyError):
+        pipeline.run(project_id, scene, "music")
+
+
+def test_music_is_skipped_when_the_script_says_so(pipeline, project_id, kit):
+    scene = pipeline.new_scene(project_id)
+    pipeline.run_all(project_id, scene)
+
+    assert states(pipeline, project_id, scene, "music") == {("music", None): "skipped"}
+    assert kit.calls_of(ModelType.MUSIC) == []
+
+
+# Whole scene
+
+
+def test_run_all_produces_every_output(pipeline, project_id, scene, kit):
+    pipeline.run_all(project_id, scene)
+
+    assert pipeline.next_actions(project_id, scene) == []
+    assert set(states(pipeline, project_id, scene).values()) <= {"done", "skipped"}
+    for status in pipeline.status(project_id, scene):
+        if status.state == "done" and not status.target.is_asset:
+            path = pipeline.take_path(project_id, scene, status.step, shot=status.target.shot)
+            assert path.is_file()
+
+
+@pytest.mark.parametrize("pick", range(3))
+def test_whole_scenes_run_on_the_mock_platform(tmp_path, monkeypatch, pick):
+    # Each run picks the same index from every mock's outputs, so all three mock scripts are covered.
+    monkeypatch.setattr(random, "choice", lambda options: options[pick % len(options)])
+    pipeline = Pipeline(ProjectStore(tmp_path))
+    project = pipeline.create_project("Mock Movie", "Anything can happen.")
+
+    for _ in range(2):
+        scene = pipeline.new_scene(project.id)
+        pipeline.run_all(project.id, scene)
+        assert pipeline.next_actions(project.id, scene) == []
+        assert set(states(pipeline, project.id, scene).values()) <= {"done", "skipped"}
+
+
+def test_default_outputs_cover_every_model_type():
+    assert set(DEFAULT_OUTPUTS) == set(ModelType)

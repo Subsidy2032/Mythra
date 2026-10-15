@@ -50,7 +50,7 @@ def test_new_scenes_are_numbered_in_order(pipeline, project_id):
 
 def test_new_scene_offers_only_the_script(pipeline, project_id):
     scene = pipeline.new_scene(project_id)
-    assert states(pipeline, project_id, scene) == {("script", None): "pending"}
+    assert states(pipeline, project_id, scene) == {("script", None): "pending", ("music", None): "pending"}
     assert [action.step for action in pipeline.next_actions(project_id, scene)] == ["script"]
 
 
@@ -97,7 +97,7 @@ def test_bad_script_fails_and_can_be_retried(pipeline, project_id, kit, reply):
 
     with pytest.raises(StepFailedError):
         pipeline.run(project_id, scene, "script")
-    [status] = pipeline.status(project_id, scene)
+    [status] = [s for s in pipeline.status(project_id, scene) if s.step == "script"]
     assert (status.state, status.ready) == ("failed", True)
     assert status.message
 

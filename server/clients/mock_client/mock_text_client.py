@@ -1,10 +1,112 @@
+import json
+
 from server.clients.mock_client.mock_client import MockClient
 from server.constants.ai_platforms import ModelType
 
+# Each output is a complete scene script, so the production pipeline can run end to end on Mock.
+_SCRIPTS = (
+    {
+        "summary": "Mara drifts toward a glowing planet and decides to answer its signal.",
+        "music": {"needed": True, "description": "Slow, distant ambient synths"},
+        "new_characters": [
+            {"id": "mara", "name": "Mara", "description": "A lone astronaut in a scuffed white suit"},
+        ],
+        "new_locations": [
+            {"id": "orbit", "name": "Orbit", "description": "Silent space above a glowing violet planet"},
+        ],
+        "shots": [
+            {
+                "visual": "Mara floats in silence, the violet planet filling the frame behind her",
+                "camera": "wide, slow push in",
+                "location": "orbit",
+                "characters": ["mara"],
+                "line": "Nobody has answered a signal from out here in forty years.",
+                "speaker": None,
+                "line_kind": "narration",
+            },
+            {
+                "visual": "Close on Mara's visor, the planet's glow reflected in it",
+                "camera": "close-up",
+                "location": "orbit",
+                "characters": ["mara"],
+                "line": "Then I'll be the first.",
+                "speaker": "mara",
+                "line_kind": "dialogue",
+            },
+        ],
+    },
+    {
+        "summary": "Kai and Rhea face off on a rain-soaked rooftop and agree to a truce.",
+        "music": {"needed": False, "description": ""},
+        "new_characters": [
+            {"id": "kai", "name": "Kai", "description": "A wiry courier in a soaked red jacket"},
+            {"id": "rhea", "name": "Rhea", "description": "A calm detective in a long grey coat"},
+        ],
+        "new_locations": [
+            {"id": "rooftop", "name": "Rooftop", "description": "A rain-soaked city rooftop at dawn"},
+        ],
+        "shots": [
+            {
+                "visual": "Kai and Rhea stand at opposite edges of the rooftop in the rain",
+                "camera": "wide, static",
+                "location": "rooftop",
+                "characters": ["kai", "rhea"],
+                "line": "",
+                "speaker": None,
+                "line_kind": "narration",
+            },
+            {
+                "visual": "Rhea lowers her hand, rain running off her coat",
+                "camera": "medium shot",
+                "location": "rooftop",
+                "characters": ["rhea"],
+                "line": "We both lose if we keep this up.",
+                "speaker": "rhea",
+                "line_kind": "dialogue",
+            },
+            {
+                "visual": "Kai hesitates, then nods",
+                "camera": "close-up",
+                "location": "rooftop",
+                "characters": ["kai"],
+                "line": "Fine. Until sunrise.",
+                "speaker": "kai",
+                "line_kind": "dialogue",
+            },
+        ],
+    },
+    {
+        "summary": "An old lighthouse keeper finds a message in a bottle addressed to him.",
+        "music": {"needed": True, "description": "Gentle piano with the sound of waves"},
+        "new_characters": [
+            {"id": "elias", "name": "Elias", "description": "An old lighthouse keeper with a white beard"},
+        ],
+        "new_locations": [
+            {"id": "lighthouse", "name": "Lighthouse", "description": "A lonely lighthouse on a rocky shore"},
+        ],
+        "shots": [
+            {
+                "visual": "Elias walks the rocky shore below the lighthouse at dusk",
+                "camera": "wide, tracking",
+                "location": "lighthouse",
+                "characters": ["elias"],
+                "line": "Every evening, the sea brings something back.",
+                "speaker": None,
+                "line_kind": "narration",
+            },
+            {
+                "visual": "Elias unrolls a damp letter and reads his own name",
+                "camera": "insert shot on the letter",
+                "location": "lighthouse",
+                "characters": ["elias"],
+                "line": "Tonight, it brought my name.",
+                "speaker": None,
+                "line_kind": "narration",
+            },
+        ],
+    },
+)
 
-class MockTextClient(MockClient, model_type=ModelType.TEXT):
-    OUTPUTS = (
-        "A lone astronaut drifts toward a silent, glowing planet.",
-        "Two rivals meet at dawn on a rain-soaked rooftop.",
-        "An old lighthouse keeper discovers a message in a bottle.",
-    )
+
+class MockTextClient(MockClient[str, str], model_type=ModelType.TEXT):
+    OUTPUTS = tuple(json.dumps(script, indent=2) for script in _SCRIPTS)

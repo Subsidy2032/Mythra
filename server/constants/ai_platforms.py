@@ -15,16 +15,35 @@ class ModelType(Enum):
     TEXT = "text"
     IMAGE = "image"
     VIDEO = "video"
-    AUDIO = "audio"
+    SPEECH = "speech"
+    MUSIC = "music"
+    LIPSYNC = "lipsync"
 
 
 @dataclass(frozen=True)
 class Model:
+    """A model and what it can do.
+
+    Capability fields default to "not supported"; only set them once verified
+    against the provider's documentation.
+    """
+
     id: str
     type: ModelType
+    max_reference_images: int = 0
+    supports_first_frame: bool = False
+    clip_seconds: tuple[int, ...] = ()
 
     def __str__(self) -> str:
         return self.id
+
+
+class PlatformNotFoundError(LookupError):
+    """No platform, or more than one, has the requested name."""
+
+
+class ModelNotFoundError(LookupError):
+    """A platform has no model with the requested ID."""
 
 
 class AIPlatform:
@@ -40,6 +59,24 @@ class AIPlatform:
             for attr, value in vars(cls).items()
             if isinstance(value, Model) and (model_type is None or value.type == model_type)
         }
+
+    @classmethod
+    def model_by_id(cls, model_id: str) -> Model:
+        """Return the platform's model with the given ID."""
+        for model in cls.models().values():
+            if model.id == model_id:
+                return model
+        raise ModelNotFoundError(f"{cls.NAME} has no model {model_id!r}")
+
+    @staticmethod
+    def by_name(name: str) -> type["AIPlatform"]:
+        """Return the platform whose NAME is the given name."""
+        matches = [platform for platform in AIPlatform.__subclasses__() if platform.NAME == name]
+        if not matches:
+            raise PlatformNotFoundError(f"No platform named {name!r}")
+        if len(matches) > 1:
+            raise PlatformNotFoundError(f"More than one platform is named {name!r}")
+        return matches[0]
 
 
 class Anthropic(AIPlatform):
@@ -73,10 +110,10 @@ class Google(AIPlatform):
 class ElevenLabs(AIPlatform):
     NAME = "elevenlabs"
 
-    ELEVEN_V4 = Model("eleven_v4", ModelType.AUDIO)
-    ELEVEN_V4_TURBO = Model("eleven_v4_turbo", ModelType.AUDIO)
-    ELEVEN_V3 = Model("eleven_v3", ModelType.AUDIO)
-    ELEVEN_MULTILINGUAL_V2 = Model("eleven_multilingual_v2", ModelType.AUDIO)
+    ELEVEN_V4 = Model("eleven_v4", ModelType.SPEECH)
+    ELEVEN_V4_TURBO = Model("eleven_v4_turbo", ModelType.SPEECH)
+    ELEVEN_V3 = Model("eleven_v3", ModelType.SPEECH)
+    ELEVEN_MULTILINGUAL_V2 = Model("eleven_multilingual_v2", ModelType.SPEECH)
 
 
 class Mock(AIPlatform):
@@ -86,5 +123,13 @@ class Mock(AIPlatform):
 
     MOCK_TEXT = Model("mock-text", ModelType.TEXT)
     MOCK_IMAGE = Model("mock-image", ModelType.IMAGE)
-    MOCK_VIDEO = Model("mock-video", ModelType.VIDEO)
-    MOCK_AUDIO = Model("mock-audio", ModelType.AUDIO)
+    MOCK_VIDEO = Model(
+        "mock-video",
+        ModelType.VIDEO,
+        max_reference_images=3,
+        supports_first_frame=True,
+        clip_seconds=(4, 6, 8),
+    )
+    MOCK_SPEECH = Model("mock-speech", ModelType.SPEECH)
+    MOCK_MUSIC = Model("mock-music", ModelType.MUSIC)
+    MOCK_LIPSYNC = Model("mock-lipsync", ModelType.LIPSYNC)

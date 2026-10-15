@@ -58,6 +58,19 @@ class TestEveryPlatform:
         expected = {attr: model for attr, model in platform.models().items() if model.type == model_type}
         assert platform.models(model_type) == expected
 
+    def test_found_by_its_name(self, platform):
+        assert ai_platforms.AIPlatform.by_name(platform.NAME) is platform
+
+    def test_every_model_found_by_its_id(self, platform):
+        for model in platform.models().values():
+            assert platform.model_by_id(model.id) is model
+
+    def test_capabilities_are_consistent(self, platform):
+        for model in platform.models().values():
+            assert model.max_reference_images >= 0
+            assert all(seconds > 0 for seconds in model.clip_seconds)
+            assert list(model.clip_seconds) == sorted(set(model.clip_seconds))
+
 
 def test_models_returns_only_model_attributes(fake_platform):
     assert fake_platform.models() == {
@@ -71,7 +84,32 @@ def test_filter_by_type(fake_platform):
 
 
 def test_filter_by_type_without_matches_is_empty(fake_platform):
-    assert fake_platform.models(ai_platforms.ModelType.AUDIO) == {}
+    assert fake_platform.models(ai_platforms.ModelType.SPEECH) == {}
+
+
+def test_model_by_unknown_id_fails(fake_platform):
+    with pytest.raises(ai_platforms.ModelNotFoundError):
+        fake_platform.model_by_id("no-such-model")
+
+
+def test_by_unknown_name_fails():
+    with pytest.raises(ai_platforms.PlatformNotFoundError):
+        ai_platforms.AIPlatform.by_name("no-such-platform")
+
+
+def test_by_ambiguous_name_fails():
+    first = type("First", (ai_platforms.AIPlatform,), {"NAME": "ambiguous"})
+    second = type("Second", (ai_platforms.AIPlatform,), {"NAME": "ambiguous"})
+    with pytest.raises(ai_platforms.PlatformNotFoundError):
+        ai_platforms.AIPlatform.by_name("ambiguous")
+    del first, second
+
+
+def test_model_capabilities_default_to_unsupported():
+    model = ai_platforms.Model("some-id", ai_platforms.ModelType.VIDEO)
+    assert model.max_reference_images == 0
+    assert model.supports_first_frame is False
+    assert model.clip_seconds == ()
 
 
 def test_model_str_is_its_id():

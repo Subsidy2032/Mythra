@@ -1,24 +1,75 @@
-// A stand-in for the /auth routes of the Mythra API (server/api/routes/auth.py), so the end-to-end tests
-// need no database. It keeps what the client relies on: status codes, detail messages, the 12-character
-// minimum, and ending other sessions on a password change. The real routes are tested with pytest.
+// A stand-in for the Mythra API (server/api) that the client calls, so the end-to-end tests need no database.
+// It keeps what the client relies on: status codes, detail messages, the 12-character minimum, ending other
+// sessions on a password change, and IDs made from names. The real routes are tested with pytest.
 //
-// Tests set its users with POST /__reset {"users": [{username, password, must_change_password}]}.
+// Tests set it up with POST /__reset {"users": [{username, password, must_change_password}], "failUploads"?},
+// and read what the client created with GET /__state.
 // Run with: PORT=4010 node e2e/fake-api.mts
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
 type User = { id: number; username: string; password: string; must_change_password: boolean };
+type Entry = { id: string; name: string; description: string };
+type Project = {
+  id: string;
+  title: string;
+  premise: string;
+  style: string;
+  aspect_ratio: string;
+  characters: Entry[];
+  locations: Entry[];
+  // "<kind>/<id>" -> the uploaded reference image.
+  images: Record<string, { bytes: number; png: boolean }>;
+};
 
 let users = new Map<string, User>();
 // Session token -> username. Tokens count up, so runs are the same every time.
 let sessions = new Map<string, string>();
 let tokensIssued = 0;
+let projects = new Map<string, Project>();
+let deletedProjects: string[] = [];
+let failUploads = false;
+
+const MODELS = [
+  { platform: "fake", id: "fake-image", type: "image", aspect_ratios: ["1:1", "16:9"], is_default: true },
+  { platform: "fake", id: "fake-video", type: "video", aspect_ratios: ["16:9", "9:16", "1:1"], is_default: true },
+];
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 const publicUser = ({ id, username, must_change_password }: User) => ({ id, username, must_change_password });
+const publicProject = ({ id, title, premise, style, aspect_ratio }: Project) => ({
+  id,
+  title,
+  premise,
+  style,
+  aspect_ratio,
+});
+
+// _slug in server/production/pipeline.py.
+function slug(text: string, separator: string): string {
+  const id = text.toLowerCase().replace(/[^a-z0-9]+/g, separator).split(separator).filter(Boolean).join(separator);
+  if (!id) throw new HttpError(400, `Can't make an ID from '${text}'`);
+  return id;
+}
+
+// No parameter properties here: Node only strips types, it doesn't compile them.
+class HttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function readBody(request: IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks);
+}
 
 async function readJson(request: IncomingMessage): Promise<Record<string, unknown>> {
-  let text = "";
-  for await (const chunk of request) text += chunk;
-  return text ? JSON.parse(text) : {};
+  const body = await readBody(request);
+  return body.length ? JSON.parse(body.toString()) : {};
 }
 
 function send(response: ServerResponse, status: number, body?: unknown): void {
@@ -26,62 +77,167 @@ function send(response: ServerResponse, status: number, body?: unknown): void {
   response.end(body === undefined ? undefined : JSON.stringify(body));
 }
 
-function userFor(request: IncomingMessage): User | undefined {
-  const token = request.headers.authorization?.replace(/^Bearer /, "");
-  const username = token ? sessions.get(token) : undefined;
-  return username ? users.get(username) : undefined;
+function tokenOf(request: IncomingMessage): string | undefined {
+  return request.headers.authorization?.replace(/^Bearer /, "");
 }
 
+function userFor(request: IncomingMessage): User {
+  const token = tokenOf(request);
+  const username = token ? sessions.get(token) : undefined;
+  const user = username ? users.get(username) : undefined;
+  if (!user) throw new HttpError(401, "Not logged in, or the session expired");
+  return user;
+}
+
+function projectOf(id: string): Project {
+  const project = projects.get(id);
+  if (!project) throw new HttpError(404, `No project '${id}'`);
+  return project;
+}
+
+type Handler = (request: IncomingMessage, params: string[]) => Promise<[number, unknown?]>;
+
+// Routes after the first that needs no user require one who chose their own password, as in create_app.
+const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
+  ["GET", /^\/__health$/, async () => [200, {}], "public"],
+  ["GET", /^\/__state$/, async () => [200, { projects: [...projects.values()], deletedProjects }], "public"],
+  [
+    "POST",
+    /^\/__reset$/,
+    async (request) => {
+      const body = await readJson(request);
+      const given = body.users as Omit<User, "id">[];
+      users = new Map(given.map((user, index) => [user.username, { id: index + 1, ...user }]));
+      sessions = new Map();
+      tokensIssued = 0;
+      projects = new Map();
+      deletedProjects = [];
+      failUploads = Boolean(body.failUploads);
+      return [204];
+    },
+    "public",
+  ],
+  [
+    "POST",
+    /^\/auth\/login$/,
+    async (request) => {
+      const { username, password } = await readJson(request);
+      if (typeof username !== "string" || typeof password !== "string") return [422, { detail: [{ msg: "Field required" }] }];
+      const user = users.get(username);
+      if (!user || user.password !== password) throw new HttpError(401, "Wrong username or password");
+      const token = `token-${++tokensIssued}`;
+      sessions.set(token, username);
+      return [200, { token, user: publicUser(user) }];
+    },
+    "public",
+  ],
+  ["GET", /^\/auth\/me$/, async (request) => [200, publicUser(userFor(request))], "user"],
+  [
+    "POST",
+    /^\/auth\/password$/,
+    async (request) => {
+      const user = userFor(request);
+      const body = await readJson(request);
+      const current = String(body.current_password);
+      const next = String(body.new_password);
+      if (current !== user.password) throw new HttpError(401, "The current password is wrong");
+      if (next.length < 12) throw new HttpError(400, "The new password must be at least 12 characters");
+      if (next === current) throw new HttpError(400, "The new password must be different from the current one");
+      user.password = next;
+      user.must_change_password = false;
+      for (const [token, username] of sessions) {
+        if (username === user.username && token !== tokenOf(request)) sessions.delete(token);
+      }
+      return [200, publicUser(user)];
+    },
+    "user",
+  ],
+  [
+    "POST",
+    /^\/auth\/logout$/,
+    async (request) => {
+      sessions.delete(tokenOf(request)!);
+      return [204];
+    },
+    "user",
+  ],
+  ["GET", /^\/models\?type=(\w+)$/, async (_request, [type]) => [200, MODELS.filter((model) => model.type === type)], "active"],
+  [
+    "POST",
+    /^\/projects$/,
+    async (request) => {
+      const { title, premise, style, aspect_ratio } = (await readJson(request)) as Record<string, string>;
+      const id = slug(title, "-");
+      if (projects.has(id)) throw new HttpError(400, `Project '${id}' already exists`);
+      const project = { id, title, premise, style, aspect_ratio, characters: [], locations: [], images: {} };
+      projects.set(id, project);
+      return [201, publicProject(project)];
+    },
+    "active",
+  ],
+  [
+    "DELETE",
+    /^\/projects\/([\w-]+)$/,
+    async (_request, [id]) => {
+      projectOf(id);
+      projects.delete(id);
+      deletedProjects.push(id);
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "POST",
+    /^\/projects\/([\w-]+)\/(character|location)s$/,
+    async (request, [projectId, kind]) => {
+      const project = projectOf(projectId);
+      const { name, description } = (await readJson(request)) as Record<string, string>;
+      const entries = kind === "character" ? project.characters : project.locations;
+      const entry = { id: slug(name, "_"), name, description };
+      if (entries.some((other) => other.id === entry.id)) {
+        throw new HttpError(400, `${kind === "character" ? "Character" : "Location"} '${entry.id}' already exists`);
+      }
+      entries.push(entry);
+      return [201, entry];
+    },
+    "active",
+  ],
+  [
+    "POST",
+    /^\/projects\/([\w-]+)\/assets\/(character|location)\/(\w+)\/takes$/,
+    async (request, [projectId, kind, assetId]) => {
+      const project = projectOf(projectId);
+      if (failUploads) throw new HttpError(409, "Can't upload reference_image for the asset yet");
+      const form = await new Response(new Uint8Array(await readBody(request)), {
+        headers: { "Content-Type": request.headers["content-type"]! },
+      }).formData();
+      const file = form.get("file");
+      if (!(file instanceof Blob)) return [422, { detail: [{ msg: "Field required" }] }];
+      const data = Buffer.from(await file.arrayBuffer());
+      project.images[`${kind}/${assetId}`] = { bytes: data.length, png: data.subarray(0, 8).equals(PNG_SIGNATURE) };
+      return [201, {}];
+    },
+    "active",
+  ],
+];
+
 async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
-  const route = `${request.method} ${request.url}`;
-  if (route === "GET /__health") return send(response, 200, {});
-  if (route === "POST /__reset") {
-    const body = await readJson(request);
-    const given = body.users as Omit<User, "id">[];
-    users = new Map(given.map((user, index) => [user.username, { id: index + 1, ...user }]));
-    sessions = new Map();
-    tokensIssued = 0;
-    return send(response, 204);
-  }
-
-  if (route === "POST /auth/login") {
-    const { username, password } = await readJson(request);
-    if (typeof username !== "string" || typeof password !== "string") {
-      return send(response, 422, { detail: [{ msg: "Field required" }] });
+  for (const [method, pattern, handler, access] of ROUTES) {
+    const match = request.url!.match(pattern);
+    if (request.method !== method || !match) continue;
+    if (access === "active" && userFor(request).must_change_password) {
+      throw new HttpError(403, `${userFor(request).username} has to change their password first`);
     }
-    const user = users.get(username);
-    if (!user || user.password !== password) return send(response, 401, { detail: "Wrong username or password" });
-    const token = `token-${++tokensIssued}`;
-    sessions.set(token, username);
-    return send(response, 200, { token, user: publicUser(user) });
+    if (access === "user") userFor(request);
+    const [status, body] = await handler(request, match.slice(1));
+    return send(response, status, body);
   }
-
-  const user = userFor(request);
-  if (!user) return send(response, 401, { detail: "Not logged in, or the session expired" });
-
-  if (route === "GET /auth/me") return send(response, 200, publicUser(user));
-  if (route === "POST /auth/password") {
-    const body = await readJson(request);
-    const current = String(body.current_password);
-    const next = String(body.new_password);
-    if (current !== user.password) return send(response, 401, { detail: "The current password is wrong" });
-    if (next.length < 12) return send(response, 400, { detail: "The new password must be at least 12 characters" });
-    if (next === current) {
-      return send(response, 400, { detail: "The new password must be different from the current one" });
-    }
-    user.password = next;
-    user.must_change_password = false;
-    const token = request.headers.authorization!.replace(/^Bearer /, "");
-    for (const [other, username] of sessions) if (username === user.username && other !== token) sessions.delete(other);
-    return send(response, 200, publicUser(user));
-  }
-  if (route === "POST /auth/logout") {
-    sessions.delete(request.headers.authorization!.replace(/^Bearer /, ""));
-    return send(response, 204);
-  }
-  return send(response, 404, { detail: `No route ${route}` });
+  send(response, 404, { detail: `No route ${request.method} ${request.url}` });
 }
 
 createServer((request, response) => {
-  handle(request, response).catch((error) => send(response, 500, { detail: String(error) }));
+  handle(request, response).catch((error) => {
+    if (error instanceof HttpError) send(response, error.status, { detail: error.message });
+    else send(response, 500, { detail: String(error) });
+  });
 }).listen(Number(process.env.PORT), "127.0.0.1");

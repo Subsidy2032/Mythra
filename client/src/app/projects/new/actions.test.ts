@@ -1,0 +1,129 @@
+import { beforeEach, expect, it, vi } from "vitest";
+
+import { addBibleEntry, ApiError, createProject, deleteProject, uploadReferenceImage } from "@/lib/api";
+import { toFormData, type ProjectInput } from "@/lib/project-form";
+import { SESSION_COOKIE } from "@/lib/session-cookie";
+import { imageFile, isPng } from "@/test/images";
+import { jar, redirectOf } from "@/test/next";
+
+import { createNewProject } from "./actions";
+
+vi.mock("next/headers", async () => (await import("@/test/next")).headersMock);
+vi.mock("next/navigation", async () => (await import("@/test/next")).navigationMock);
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  createProject: vi.fn(),
+  deleteProject: vi.fn(),
+  addBibleEntry: vi.fn(),
+  uploadReferenceImage: vi.fn(),
+}));
+
+const PROJECT: ProjectInput = {
+  title: " Night Signal ",
+  premise: "A keeper hears from a sunken ship.",
+  style: "",
+  aspectRatio: "9:16",
+  characters: [],
+  locations: [],
+};
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  jar.clear();
+  jar.set(SESSION_COOKIE, "t1");
+  vi.mocked(createProject).mockImplementation(async (_token, project) => ({ id: "night-signal", ...project }));
+  vi.mocked(addBibleEntry).mockImplementation(async (_token, _project, _kind, entry) => ({
+    id: entry.name.toLowerCase().replace(/ /g, "_"),
+    ...entry,
+  }));
+  vi.mocked(deleteProject).mockResolvedValue(undefined);
+});
+
+const submit = (input: ProjectInput) => createNewProject(undefined, toFormData(input));
+
+it("creates the project, then its bible in order with PNG images, then goes home", async () => {
+  const input: ProjectInput = {
+    ...PROJECT,
+    characters: [
+      { name: "Mara Voss", description: " A keeper ", image: await imageFile("mara.jpg", "jpeg") },
+      { name: "The Captain", description: "", image: null },
+    ],
+    locations: [{ name: "Lighthouse", description: "White tower", image: await imageFile("tower.webp", "webp") }],
+  };
+  expect(await redirectOf(submit(input))).toBe("/");
+
+  expect(createProject).toHaveBeenCalledWith("t1", {
+    title: "Night Signal",
+    premise: "A keeper hears from a sunken ship.",
+    style: "",
+    aspect_ratio: "9:16",
+  });
+  expect(vi.mocked(addBibleEntry).mock.calls).toEqual([
+    ["t1", "night-signal", "character", { name: "Mara Voss", description: "A keeper" }],
+    ["t1", "night-signal", "character", { name: "The Captain", description: "" }],
+    ["t1", "night-signal", "location", { name: "Lighthouse", description: "White tower" }],
+  ]);
+  const uploads = vi.mocked(uploadReferenceImage).mock.calls;
+  expect(uploads.map(([token, project, kind, id]) => [token, project, kind, id])).toEqual([
+    ["t1", "night-signal", "character", "mara_voss"],
+    ["t1", "night-signal", "location", "lighthouse"],
+  ]);
+  expect(uploads.every(([, , , , png]) => isPng(png))).toBe(true);
+  expect(deleteProject).not.toHaveBeenCalled();
+});
+
+it("checks the form again before creating anything", async () => {
+  expect(await submit({ ...PROJECT, title: "" })).toEqual({ error: "Give the project a title" });
+  expect(createProject).not.toHaveBeenCalled();
+});
+
+it("refuses unreadable images before creating anything", async () => {
+  const fake = new File(["not an image"], "mara.png", { type: "image/png" });
+  const result = await submit({ ...PROJECT, characters: [{ name: "Mara", description: "", image: fake }] });
+  expect(result).toEqual({ error: 'The image of character "Mara" can\'t be read' });
+  expect(createProject).not.toHaveBeenCalled();
+});
+
+it("shows why the API refused the project", async () => {
+  vi.mocked(createProject).mockRejectedValue(new ApiError(400, "Project 'night-signal' already exists"));
+  expect(await submit(PROJECT)).toEqual({ error: "Project 'night-signal' already exists" });
+  expect(deleteProject).not.toHaveBeenCalled();
+});
+
+it("removes the project when part of its bible fails, and says why", async () => {
+  vi.mocked(uploadReferenceImage).mockRejectedValue(new ApiError(409, "Can't upload reference_image yet"));
+  const input = { ...PROJECT, characters: [{ name: "Mara", description: "", image: await imageFile("m.png", "png") }] };
+  expect(await submit(input)).toEqual({ error: "Can't upload reference_image yet" });
+  expect(deleteProject).toHaveBeenCalledWith("t1", "night-signal");
+});
+
+it("says so when the half-made project couldn't be removed", async () => {
+  vi.mocked(addBibleEntry).mockRejectedValue(new ApiError(400, "Character 'mara' already exists"));
+  vi.mocked(deleteProject).mockRejectedValue(new ApiError(500, "Internal Server Error"));
+  const input = { ...PROJECT, characters: [{ name: "Mara", description: "", image: null }] };
+  expect(await submit(input)).toEqual({
+    error: `Character 'mara' already exists. The project "night-signal" was created but couldn't be removed.`,
+  });
+});
+
+it.each([
+  [401, "/login"],
+  [403, "/change-password"],
+])("sends the user away when the API answers %i", async (status, url) => {
+  vi.mocked(createProject).mockRejectedValue(new ApiError(status, "No"));
+  expect(await redirectOf(submit(PROJECT))).toBe(url);
+});
+
+it("sends visitors without a session to the login page", async () => {
+  jar.clear();
+  expect(await redirectOf(submit(PROJECT))).toBe("/login");
+  expect(createProject).not.toHaveBeenCalled();
+});
+
+it("lets unexpected API errors through to the error page, after removing the project", async () => {
+  vi.mocked(addBibleEntry).mockRejectedValue(new ApiError(500, "Internal Server Error"));
+  await expect(submit({ ...PROJECT, locations: [{ name: "Harbour", description: "", image: null }] })).rejects.toThrow(
+    "Internal Server Error",
+  );
+  expect(deleteProject).toHaveBeenCalledWith("t1", "night-signal");
+});

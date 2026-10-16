@@ -14,6 +14,29 @@ export type Login = {
   user: User;
 };
 
+export type Project = {
+  id: string;
+  title: string;
+  premise: string;
+  style: string;
+  aspect_ratio: string;
+};
+
+/** A character or location in the project's bible. */
+export type BibleEntry = {
+  id: string;
+  name: string;
+  description: string;
+};
+
+export type Model = {
+  platform: string;
+  id: string;
+  type: string;
+  aspect_ratios: string[];
+  is_default: boolean;
+};
+
 /** An error response from the API, with its `detail` message. */
 export class ApiError extends Error {
   constructor(
@@ -30,11 +53,13 @@ async function request<T>(
 ): Promise<T> {
   const headers: Record<string, string> = {};
   if (token) headers.Authorization = `Bearer ${token}`;
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  // FormData sets its own multipart Content-Type, with the boundary.
+  const multipart = body instanceof FormData;
+  if (body !== undefined && !multipart) headers["Content-Type"] = "application/json";
   const response = await fetch(`${API_URL}${path}`, {
     method,
     headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined ? undefined : multipart ? body : JSON.stringify(body),
     cache: "no-store",
   });
   if (!response.ok) {
@@ -60,4 +85,43 @@ export function changePassword(token: string, currentPassword: string, newPasswo
     token,
     body: { current_password: currentPassword, new_password: newPassword },
   });
+}
+
+export function createProject(
+  token: string,
+  project: { title: string; premise: string; style: string; aspect_ratio: string },
+): Promise<Project> {
+  return request("/projects", { method: "POST", token, body: project });
+}
+
+export function deleteProject(token: string, projectId: string): Promise<void> {
+  return request(`/projects/${encodeURIComponent(projectId)}`, { method: "DELETE", token });
+}
+
+export function addBibleEntry(
+  token: string,
+  projectId: string,
+  kind: "character" | "location",
+  entry: { name: string; description: string },
+): Promise<BibleEntry> {
+  return request(`/projects/${encodeURIComponent(projectId)}/${kind}s`, { method: "POST", token, body: entry });
+}
+
+/** Adds the image as a new take of the character's or location's reference image. */
+export function uploadReferenceImage(
+  token: string,
+  projectId: string,
+  kind: "character" | "location",
+  assetId: string,
+  png: Uint8Array,
+): Promise<unknown> {
+  const body = new FormData();
+  body.set("file", new Blob([png as Uint8Array<ArrayBuffer>], { type: "image/png" }), `${assetId}.png`);
+  const path = `/projects/${encodeURIComponent(projectId)}/assets/${kind}/${encodeURIComponent(assetId)}/takes`;
+  return request(path, { method: "POST", token, body });
+}
+
+/** Models that can run, of one type. */
+export function listModels(token: string, type: string): Promise<Model[]> {
+  return request(`/models?type=${encodeURIComponent(type)}`, { token });
 }

@@ -1,0 +1,211 @@
+.page {
+  padding: 32px 16px 64px;
+}
+
+.form {
+  display: grid;
+  gap: 24px;
+  max-width: 760px;
+  margin: 0 auto;
+}
+
+.form h1 {
+  margin: 0 0 4px;
+  font-size: 1.75rem;
+}
+
+.form h2 {
+  margin: 0;
+  font-size: 1.15rem;
+}
+
+.hint {
+  margin: 0;
+  color: var(--muted);
+}
+
+.optional {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.section {
+  display: grid;
+  gap: 16px;
+  padding: 24px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.form label {
+  display: grid;
+  gap: 6px;
+  font-size: 0.9rem;
+  font-weight: 500;
+}
+
+.form input,
+.form textarea,
+.form select {
+  padding: 10px 12px;
+  font: inherit;
+  font-weight: 400;
+  color: inherit;
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.form textarea {
+  resize: vertical;
+}
+
+.form input:focus,
+.form textarea:focus,
+.form select:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.narrow {
+  max-width: 200px;
+}
+
+.form button,
+.secondary {
+  padding: 10px 16px;
+  font: inherit;
+  font-weight: 600;
+  border-radius: 8px;
+  cursor: pointer;
+  text-decoration: none;
+  text-align: center;
+}
+
+.form button[type="submit"] {
+  color: var(--accent-text);
+  background: var(--accent);
+  border: none;
+}
+
+.form button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.form .secondary {
+  justify-self: start;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--border);
+}
+
+.form .remove {
+  justify-self: start;
+  padding: 4px 0;
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--muted);
+  background: none;
+  border: none;
+  text-decoration: underline;
+}
+
+/* One character or location: its fields beside its reference image. */
+
+.entry {
+  display: grid;
+  grid-template-columns: 1fr 160px;
+  gap: 8px 16px;
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.entry legend {
+  padding: 0 6px;
+  font-weight: 600;
+}
+
+.entryFields {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+
+.image {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+}
+
+.image img,
+.imagePlaceholder {
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+
+.image img {
+  object-fit: cover;
+}
+
+.imagePlaceholder {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 0.85rem;
+  background: var(--background);
+}
+
+.form .imageButton {
+  display: block;
+  padding: 8px;
+  font-weight: 600;
+  text-align: center;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.imageButton:focus-within {
+  outline: 2px solid var(--accent);
+}
+
+/* Hidden but still focusable and clickable through its label. */
+.imageButton input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.footer {
+  display: grid;
+  gap: 12px;
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.error {
+  margin: 0;
+  color: var(--error);
+  font-size: 0.9rem;
+}
+
+@media (max-width: 560px) {
+  .entry {
+    grid-template-columns: 1fr;
+  }
+
+  .image {
+    max-width: 200px;
+  }
+}

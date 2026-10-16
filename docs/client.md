@@ -1,6 +1,6 @@
 # Web client
 
-The client (`client/`) is a Next.js app (App Router, TypeScript). For now it has a login page, a page for changing the password, and an empty home page. It talks to the API (`docs/api.md`) from the Next server only: the browser never calls the API, and the session token stays in an httpOnly cookie.
+The client (`client/`) is a Next.js app (App Router, TypeScript). For now it has a login page, a page for changing the password, an empty home page, and a form for creating a project at `/projects/new`. It talks to the API (`docs/api.md`) from the Next server only: the browser never calls the API, and the session token stays in an httpOnly cookie.
 
 ## Running it
 
@@ -53,6 +53,15 @@ curl --cacert mythra-root.crt -I https://localhost:9743/   # 307 to /login
 ```
 
 Deleting the `caddy-data` volume makes a new CA, which has to be trusted again. For a real certificate, replace `tls internal` in the Caddyfile with the certificate and key files.
+
+## Creating a project
+
+`/projects/new` (`src/app/projects/new/`) sets the project's title, premise, style and aspect ratio, and its characters and locations, each with an optional reference image. There's no link to it yet; the home page is still empty, and creating a project goes back to it.
+
+- **Aspect ratios** are the ones both default models (image and video) can make, from `GET /models`, because the keyframe and video steps refuse a ratio their model can't produce. When the catalog lists none in common, 16:9, 9:16 and 1:1 are offered.
+- **Images** can be PNG, JPEG or WebP, up to 10 MB each and 50 MB in all. The Server Action converts them to PNG with sharp (`src/lib/images.ts`), turned upright from their EXIF orientation, since the API stores every reference image as `.png`. The limits are in `src/lib/project-form.ts`; the request limits in `next.config.ts` (`serverActions.bodySizeLimit` and `proxyClientMaxBodySize`) have to stay above them.
+- **Names** become IDs the way the API makes them (lowercase, only `a-z` and `0-9`), so the form refuses two characters, or two locations, whose names would clash, and names or titles without a Latin letter or digit.
+- **One request per part.** The action creates the project, then each character and location, then uploads its image. If any of that fails, it deletes the project again and shows why, and the form keeps everything that was filled in (it's sent without `<form action>`, which would clear the fields and chosen files).
 
 ## Sessions
 

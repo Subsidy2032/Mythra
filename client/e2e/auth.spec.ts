@@ -1,31 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { API_URL } from "./servers";
+import { ALICE_PASSWORD, formError, GENERATED, logIn, resetApi } from "./helpers";
 
-const GENERATED = "generated-password";
-const ALICE_PASSWORD = "alice's own password";
 const NEW_PASSWORD = "a brand new password";
 
 test.beforeEach(async ({ request }) => {
-  await request.post(`${API_URL}/__reset`, {
-    data: {
-      users: [
-        { username: "mythra", password: GENERATED, must_change_password: true },
-        { username: "alice", password: ALICE_PASSWORD, must_change_password: false },
-      ],
-    },
-  });
+  await resetApi(request);
 });
-
-// Within the form: Next.js also has an (empty) alert, its route announcer.
-const formError = (page: Page) => page.locator("form").getByRole("alert");
-
-async function logIn(page: Page, username: string, password: string) {
-  await page.goto("/login");
-  await page.getByLabel("Username").fill(username);
-  await page.getByLabel("Password").fill(password);
-  await page.getByRole("button", { name: "Log in" }).click();
-}
 
 async function changePassword(page: Page, current: string, next: string, confirm = next) {
   await page.getByLabel("Current password").fill(current);

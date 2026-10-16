@@ -4,13 +4,12 @@ Work deliberately left out of the first version of the scene production pipeline
 
 ## Next
 
-### Subtitles
-The script holds every line and the voice takes hold their timing, so a subtitle file (SRT or WebVTT) per scene is cheap to produce. Useful for reviewing scenes and for accessibility.
+Nothing is queued; pick the next items from Later.
 
 ## Later
 
 ### Scene assembly
-Join a scene's shots into one playable file: each shot's lip-synced clip (or its video, when the shot has no dialogue), its voice line, its sound effects at their start times, and the scene's ambience (looped as needed) and music underneath. Likely done with ffmpeg. The mock clients will need to output real (tiny) media files so assembly can be tested end to end.
+Join a scene's shots into one playable file: each shot's lip-synced clip (or its video, when the shot has no dialogue), its voice line, its sound effects at their start times, and the scene's ambience (looped as needed) and music underneath, with the scene's WebVTT captions as a subtitle track. Likely done with ffmpeg. The mock clients will need to output real (tiny) media files so assembly can be tested end to end.
 
 ### Matching clip formats
 Different video models produce different resolutions and frame rates, and assembly needs clips that match. Record resolution and frame rate in the model catalog, and give projects a target format that the video step checks, as it already does for aspect ratios.

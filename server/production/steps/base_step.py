@@ -47,7 +47,8 @@ class StepOutput:
 
 class Step(ABC):
     NAME: ClassVar[str]
-    MODEL_TYPE: ClassVar[ModelType]
+    # None for steps that build their output from what's already made, without calling a model.
+    MODEL_TYPE: ClassVar[ModelType | None]
     SCOPE: ClassVar[Scope]
     EXTENSION: ClassVar[str]
 

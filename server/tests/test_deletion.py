@@ -15,7 +15,7 @@ from server.production.target import Target
 
 def kit_project(pipeline, title):
     project = pipeline.create_project(title, "A premise")
-    for step in STEPS:
+    for step in (step for step in STEPS if step.MODEL_TYPE):
         model = next(model for model in KIT_MODELS if model.type is step.MODEL_TYPE)
         pipeline.set_model(project.id, step.NAME, model.platform, model.id)
     return project.id

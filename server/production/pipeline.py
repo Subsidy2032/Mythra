@@ -43,6 +43,7 @@ from server.production.steps.music_step import MusicStep
 from server.production.steps.reference_image_step import ReferenceImageStep
 from server.production.steps.script_step import ScriptStep, prepare_script
 from server.production.steps.sound_effect_step import SoundEffectStep
+from server.production.steps.subtitles_step import SubtitlesStep
 from server.production.steps.video_step import VideoStep
 from server.production.steps.voice_step import VoiceStep
 from server.production.store import ProjectStore
@@ -61,6 +62,7 @@ STEPS: tuple[Step, ...] = (
     SoundEffectStep(),
     AmbienceStep(),
     MusicStep(),
+    SubtitlesStep(),
 )
 STEPS_BY_NAME = {step.NAME: step for step in STEPS}
 
@@ -131,7 +133,7 @@ class Pipeline:
         if self.store.project_exists(project_id):
             raise ValueError(f"Project {project_id!r} already exists")
         catalog = self.store.load_catalog()
-        defaults = {step.NAME: catalog.default_model(step.MODEL_TYPE) for step in STEPS}
+        defaults = {step.NAME: catalog.default_model(step.MODEL_TYPE) for step in STEPS if step.MODEL_TYPE}
         project = Project(
             id=project_id,
             title=title,
@@ -226,6 +228,8 @@ class Pipeline:
     def set_model(self, project_id: str, step_name: str, platform_name: str, model_id: str) -> None:
         """Choose the model a step uses. It must be in the catalog, of the step's type, not retired, and runnable."""
         step = _step(step_name)
+        if step.MODEL_TYPE is None:
+            raise ValueError(f"{step_name} doesn't use a model")
         model = self.store.load_catalog().model(platform_name, model_id)
         if model.type is not step.MODEL_TYPE:
             raise ValueError(f"{step_name} needs a {step.MODEL_TYPE.value} model, not {model.type.value}")

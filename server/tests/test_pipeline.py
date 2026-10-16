@@ -24,7 +24,8 @@ def test_create_project_defaults_every_step_to_mock(pipeline):
     project = pipeline.create_project("My Movie", "A premise")
     assert project.id == "my-movie"
     assert {choice.platform for choice in project.model_choices.values()} == {"mock"}
-    assert set(project.model_choices) == set(pipeline_module.STEPS_BY_NAME)
+    assert set(project.model_choices) == {step.NAME for step in pipeline_module.STEPS if step.MODEL_TYPE}
+    assert "subtitles" not in project.model_choices
 
 
 def test_duplicate_project_fails(pipeline):
@@ -85,6 +86,7 @@ def test_new_scene_offers_only_the_script(pipeline, project_id):
         ("script", None): "pending",
         ("ambience", None): "pending",
         ("music", None): "pending",
+        ("subtitles", None): "pending",
     }
     assert [action.step for action in pipeline.next_actions(project_id, scene)] == ["script"]
 

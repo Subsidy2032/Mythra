@@ -223,7 +223,7 @@ def kit_catalog(store):
 def project_id(pipeline, kit, kit_catalog):
     """A project whose every step uses the kit platform."""
     project = pipeline.create_project("Test Movie", "A traveller returns home.", style="Muted film look")
-    for step in STEPS:
+    for step in (step for step in STEPS if step.MODEL_TYPE):
         model = next(model for model in kit_catalog if model.type is step.MODEL_TYPE)
         pipeline.set_model(project.id, step.NAME, model.platform, model.id)
     return project.id

@@ -49,6 +49,8 @@ class StepContext:
 
     def model(self, step: Step) -> Model:
         """The model chosen for a step, defaulting to the catalog's default model of the step's type."""
+        if step.MODEL_TYPE is None:
+            raise ValueError(f"{step.NAME} doesn't use a model")
         choice = self.project.model_choices.get(step.NAME)
         if choice is None:
             return self.catalog.default_model(step.MODEL_TYPE)
@@ -60,9 +62,8 @@ class StepContext:
         return LoggedClient(BaseClient.get_client_class(model.platform, model.type)(model))
 
     def plan_hash(self, step: Step, plan: Plan) -> str:
-        model = self.model(step)
         basis = {
-            "model": f"{model.platform}/{model.id}",
+            "model": None if step.MODEL_TYPE is None else str(self.model(step)),
             "prompt": plan.prompt if plan.hash_basis is None else plan.hash_basis,
             "params": plan.params,
             "skip": plan.skip_reason is not None,

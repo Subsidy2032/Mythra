@@ -36,6 +36,17 @@ class Target:
             return f"{step_name}/{self.shot}"
         return step_name
 
+    @classmethod
+    def from_slot_key(cls, key: str, scene: int | None) -> tuple[str, "Target"]:
+        """Step name and target of a slot key; asset slots belong to the project, so they have no scene."""
+        step_name, *rest = key.split("/")
+        if scene is None:
+            kind, asset_id = rest
+            return step_name, cls.for_asset(kind, asset_id)
+        if rest:
+            return step_name, cls.for_shot(scene, rest[0])
+        return step_name, cls.for_scene(scene)
+
     def describe(self) -> str:
         if self.is_asset:
             return f"{self.asset_kind} {self.asset_id}"

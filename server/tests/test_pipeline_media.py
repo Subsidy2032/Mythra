@@ -6,8 +6,7 @@ from conftest import DEFAULT_OUTPUTS, script_dict, shot, states
 
 from server.clients.payloads import AudioOutput
 from server.constants.ai_platforms import ModelType
-from server.production.pipeline import Pipeline, StepFailedError, StepNotReadyError
-from server.production.store import ProjectStore
+from server.production.pipeline import StepFailedError, StepNotReadyError
 
 # Shot 1: no line, hero + sidekick at the town. Shot 2: hero's dialogue at the town. Shot 3: narration, nobody.
 THREE_SHOTS = script_dict(
@@ -282,15 +281,13 @@ def test_run_all_produces_every_output(pipeline, project_id, scene, kit):
     assert set(states(pipeline, project_id, scene).values()) <= {"done", "skipped"}
     for status in pipeline.status(project_id, scene):
         if status.state == "done" and not status.target.is_asset:
-            path = pipeline.take_path(project_id, scene, status.step, shot=status.target.shot)
-            assert path.is_file()
+            assert pipeline.read_take(project_id, scene, status.step, shot=status.target.shot)
 
 
 @pytest.mark.parametrize("pick", range(3))
-def test_whole_scenes_run_on_the_mock_platform(tmp_path, monkeypatch, pick):
+def test_whole_scenes_run_on_the_mock_platform(pipeline, monkeypatch, pick):
     # Each run picks the same index from every mock's outputs, so all three mock scripts are covered.
     monkeypatch.setattr(random, "choice", lambda options: options[pick % len(options)])
-    pipeline = Pipeline(ProjectStore(tmp_path))
     project = pipeline.create_project("Mock Movie", "Anything can happen.")
 
     for _ in range(2):

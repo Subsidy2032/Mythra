@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+from typing import Any
 
 import pydantic
 
@@ -22,7 +23,23 @@ class StepContext:
         self.store = store
         self.project = project
         self.scene = scene
-        self._scripts: dict[Path, tuple[str, Script]] = {}
+        self._scripts: dict[str, Script] = {}
+        self._saved_project = _snapshot(project)
+        self._saved_scene = _snapshot(scene)
+
+    # Saving
+
+    def save(self) -> None:
+        """Save the project and scene, each only if it changed since it was loaded or last saved.
+
+        Saving only what changed keeps runs on different scenes of one project from conflicting.
+        """
+        if _snapshot(self.project) != self._saved_project:
+            self.store.save_project(self.project)
+            self._saved_project = _snapshot(self.project)
+        if self.scene is not None and _snapshot(self.scene) != self._saved_scene:
+            self.store.save_scene(self.project.id, self.scene)
+            self._saved_scene = _snapshot(self.scene)
 
     # Models
 
@@ -45,7 +62,7 @@ class StepContext:
             "prompt": plan.prompt if plan.hash_basis is None else plan.hash_basis,
             "params": plan.params,
             "skip": plan.skip_reason is not None,
-            "files": {name: self.store.file_hash(path) for name, path in plan.files.items()},
+            "files": {name: take.content_hash for name, take in plan.files.items()},
         }
         return hashlib.sha256(json.dumps(basis, sort_keys=True).encode()).hexdigest()
 
@@ -55,18 +72,21 @@ class StepContext:
         slots = self.project.asset_slots if target.is_asset else self._scene_for(target).slots
         return slots.setdefault(target.slot_key(step_name), Slot())
 
-    def take_path(self, step_name: str, target: Target, take: Take) -> Path:
-        return self.store.take_path(self.project.id, step_name, target, take)
-
     def selected_take(self, step_name: str, target: Target) -> Take | None:
         return self.slot(step_name, target).selected_take()
 
-    def selected_path(self, step_name: str, target: Target) -> Path:
-        """Path of the selected take, raising StepError if there's none."""
+    def selected_media(self, step_name: str, target: Target) -> Take:
+        """The selected take of a media output, raising StepError if there's none."""
         take = self.selected_take(step_name, target)
-        if take is None:
+        if take is None or take.media_key is None:
             raise StepError(f"No {step_name} selected for {target.describe()}")
-        return self.take_path(step_name, target, take)
+        return take
+
+    def read_media(self, take: Take) -> bytes:
+        return self.store.read_media(take)
+
+    def media_path(self, take: Take) -> Path:
+        return self.store.media_path(take)
 
     # Script and shots
 
@@ -76,16 +96,14 @@ class StepContext:
         take = self.script_take(scene)
         if take is None:
             raise StepError(f"Scene {scene.number} has no script yet")
-        path = self.take_path("script", Target.for_scene(scene.number), take)
-        digest = self.store.file_hash(path)
-        cached = self._scripts.get(path)
-        if cached and cached[0] == digest:
-            return cached[1]
+        cached = self._scripts.get(take.content_hash)
+        if cached is not None:
+            return cached
         try:
-            script = Script.model_validate_json(path.read_text())
+            script = Script.model_validate(take.content)
         except pydantic.ValidationError as error:
             raise StepError(f"Script of scene {scene.number} is invalid: {error}") from error
-        self._scripts[path] = (digest, script)
+        self._scripts[take.content_hash] = script
         return script
 
     def shots(self) -> list[Shot]:
@@ -134,3 +152,16 @@ class StepContext:
 
 def default_mock_model(model_type: ModelType) -> Model:
     return next(iter(Mock.models(model_type).values()))
+
+
+_EMPTY_SLOT = Slot().model_dump()
+
+
+def _snapshot(state: Project | SceneState | None) -> dict[str, Any] | None:
+    """State as saved, ignoring empty slots that reading status adds in memory, and the version."""
+    if state is None:
+        return None
+    data = state.model_dump(exclude={"version"})
+    slots = "asset_slots" if isinstance(state, Project) else "slots"
+    data[slots] = {key: slot for key, slot in data[slots].items() if slot != _EMPTY_SLOT}
+    return data

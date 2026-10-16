@@ -7,10 +7,10 @@ something the step reads has changed. Then produce() makes the call.
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from server.constants.ai_platforms import ModelType
+from server.production.models import Take
 from server.production.target import Target
 
 if TYPE_CHECKING:
@@ -28,8 +28,8 @@ class Plan:
     prompt: str = ""
     # JSON-serializable values sent along with the prompt.
     params: dict[str, Any] = field(default_factory=dict)
-    # Input files, read when the step runs and hashed by content.
-    files: dict[str, Path] = field(default_factory=dict)
+    # Input media: selected takes of other outputs, compared by their stored content hashes.
+    files: dict[str, Take] = field(default_factory=dict)
     # Set when there's nothing to generate (for example, a shot without a spoken line).
     skip_reason: str | None = None
     # Hashed in place of the prompt when the prompt contains context that shouldn't make the output stale.
@@ -38,7 +38,10 @@ class Plan:
 
 @dataclass(frozen=True)
 class StepOutput:
-    data: bytes
+    """A media file (data), or JSON content such as a script."""
+
+    data: bytes | None = None
+    content: dict[str, Any] | None = None
     duration_seconds: float | None = None
 
 
@@ -64,6 +67,6 @@ class Step(ABC):
     def produce(self, ctx: "StepContext", target: Target, plan: Plan) -> StepOutput:
         """Call the model with the plan and return the output to save as a new take."""
 
-    def check_take(self, ctx: "StepContext", path: Path) -> str | None:
-        """Return a problem with a saved take (for example, a hand edit that broke it), or None if it's usable."""
+    def check_take(self, ctx: "StepContext", take: Take) -> str | None:
+        """Return a problem with a saved take, or None if it's usable."""
         return None

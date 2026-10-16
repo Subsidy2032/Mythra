@@ -27,7 +27,7 @@ class KeyframeStep(Step):
     def plan(self, ctx, target):
         shot = ctx.shot(target)
         files = {
-            reference_file_name(reference): ctx.selected_path("reference_image", reference)
+            reference_file_name(reference): ctx.selected_media("reference_image", reference)
             for reference in reference_targets(shot)
         }
         return Plan(
@@ -39,7 +39,7 @@ class KeyframeStep(Step):
     def produce(self, ctx, target, plan):
         request = ImageInput(
             prompt=plan.prompt,
-            reference_images=tuple(path.read_bytes() for path in plan.files.values()),
+            reference_images=tuple(ctx.read_media(take) for take in plan.files.values()),
             aspect_ratio=plan.params["aspect_ratio"],
         )
         return StepOutput(ctx.client(self).generate(request))

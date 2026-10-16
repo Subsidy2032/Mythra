@@ -1,11 +1,12 @@
 """Data saved for a project: the bible, scenes, scripts, and the takes of every output.
 
-Unknown fields are rejected, so typos in hand-edited files are caught. IDs are
-restricted to safe characters because they become folder names, and some of
-them come from model output.
+Unknown fields are rejected, so typos in edits are caught. IDs are restricted
+to safe characters because they become folder names for media files, and some
+of them come from model output.
 """
 
-from typing import Annotated, Literal
+from datetime import datetime
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -39,12 +40,18 @@ class ModelChoice(Record):
 
 
 class Take(Record):
+    """One version of an output: a media file on disk (media_key), or JSON content such as a script."""
+
     number: int
-    file: str
+    media_key: str | None = None
+    content: dict[str, Any] | None = None
+    # SHA-256 of the file or content, so inputs can be compared without reading them again.
+    content_hash: str
     input_hash: str
     prompt: str = ""
     source: TakeSource = "generated"
     duration_seconds: float | None = None
+    created_at: datetime | None = None
 
 
 class Slot(Record):
@@ -76,6 +83,8 @@ class Project(Record):
     locations: list[Location] = []
     model_choices: dict[str, ModelChoice] = {}
     asset_slots: dict[str, Slot] = {}
+    # Incremented on every save; a save from an outdated copy is rejected.
+    version: int = 0
 
     def character(self, character_id: str) -> Character | None:
         return next((c for c in self.characters if c.id == character_id), None)
@@ -115,3 +124,4 @@ class SceneState(Record):
     direction: str | None = None
     next_shot_number: int = 1
     slots: dict[str, Slot] = {}
+    version: int = 0

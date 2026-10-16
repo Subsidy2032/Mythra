@@ -25,9 +25,9 @@ class VideoStep(Step):
         files = {}
         # The keyframe is always made, as the approval point, but only sent to models that accept it.
         if model.supports_first_frame:
-            files["first_frame"] = ctx.selected_path("keyframe", target)
+            files["first_frame"] = ctx.selected_media("keyframe", target)
         for reference in reference_targets(shot)[: model.max_reference_images]:
-            files[reference_file_name(reference)] = ctx.selected_path("reference_image", reference)
+            files[reference_file_name(reference)] = ctx.selected_media("reference_image", reference)
         return Plan(
             prompt=describe_shot(ctx.project, shot),
             params={
@@ -39,12 +39,12 @@ class VideoStep(Step):
 
     def produce(self, ctx, target, plan):
         first_frame = plan.files.get("first_frame")
-        references = [path for name, path in plan.files.items() if name != "first_frame"]
+        references = [take for name, take in plan.files.items() if name != "first_frame"]
         request = VideoInput(
             prompt=plan.prompt,
             duration_seconds=plan.params["duration_seconds"],
-            first_frame=first_frame.read_bytes() if first_frame else None,
-            reference_images=tuple(path.read_bytes() for path in references),
+            first_frame=ctx.read_media(first_frame) if first_frame else None,
+            reference_images=tuple(ctx.read_media(take) for take in references),
             aspect_ratio=plan.params["aspect_ratio"],
         )
         return StepOutput(ctx.client(self).generate(request))

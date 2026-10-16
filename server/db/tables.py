@@ -1,0 +1,143 @@
+"""Database tables for project state. Media files stay on disk; takes hold their keys.
+
+Changing a table here needs a matching Alembic migration (server/db/migrations); a test checks they agree.
+"""
+
+from datetime import datetime
+
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    Float,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Integer,
+    MetaData,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+# Fixed constraint names, so migrations stay stable.
+NAMING_CONVENTION = {
+    "ix": "ix_%(column_0_label)s",
+    "uq": "uq_%(table_name)s_%(column_0_name)s",
+    "ck": "ck_%(table_name)s_%(constraint_name)s",
+    "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
+    "pk": "pk_%(table_name)s",
+}
+
+Id = String(64)
+
+
+class Base(DeclarativeBase):
+    metadata = MetaData(naming_convention=NAMING_CONVENTION)
+
+
+class ProjectRow(Base):
+    __tablename__ = "projects"
+
+    id: Mapped[str] = mapped_column(Id, primary_key=True)
+    title: Mapped[str] = mapped_column(Text)
+    premise: Mapped[str] = mapped_column(Text)
+    style: Mapped[str] = mapped_column(Text)
+    aspect_ratio: Mapped[str] = mapped_column(String(16))
+    narrator_voices: Mapped[dict] = mapped_column(JSONB)
+    version: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class CharacterRow(Base):
+    __tablename__ = "characters"
+
+    project_id: Mapped[str] = mapped_column(Id, ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    id: Mapped[str] = mapped_column(Id, primary_key=True)
+    position: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str] = mapped_column(Text)
+    description: Mapped[str] = mapped_column(Text)
+    voices: Mapped[dict] = mapped_column(JSONB)
+
+
+class LocationRow(Base):
+    __tablename__ = "locations"
+
+    project_id: Mapped[str] = mapped_column(Id, ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    id: Mapped[str] = mapped_column(Id, primary_key=True)
+    position: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str] = mapped_column(Text)
+    description: Mapped[str] = mapped_column(Text)
+
+
+class ModelChoiceRow(Base):
+    __tablename__ = "model_choices"
+
+    project_id: Mapped[str] = mapped_column(Id, ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    step: Mapped[str] = mapped_column(Id, primary_key=True)
+    platform: Mapped[str] = mapped_column(Id)
+    model_id: Mapped[str] = mapped_column(Text)
+
+
+class SceneRow(Base):
+    __tablename__ = "scenes"
+
+    project_id: Mapped[str] = mapped_column(Id, ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    direction: Mapped[str | None] = mapped_column(Text)
+    next_shot_number: Mapped[int] = mapped_column(Integer)
+    version: Mapped[int] = mapped_column(Integer)
+
+
+class SlotRow(Base):
+    """Every take of one output. Scene and shot outputs have a scene_number; bible assets don't."""
+
+    __tablename__ = "slots"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id",
+            "scene_number",
+            "step",
+            "shot",
+            "asset_kind",
+            "asset_id",
+            name="uq_slots_target",
+            postgresql_nulls_not_distinct=True,
+        ),
+        ForeignKeyConstraint(
+            ["project_id", "scene_number"],
+            ["scenes.project_id", "scenes.number"],
+            ondelete="CASCADE",
+            name="fk_slots_scene",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[str] = mapped_column(Id, ForeignKey("projects.id", ondelete="CASCADE"))
+    scene_number: Mapped[int | None] = mapped_column(Integer)
+    step: Mapped[str] = mapped_column(Id)
+    shot: Mapped[str | None] = mapped_column(Id)
+    asset_kind: Mapped[str | None] = mapped_column(String(16))
+    asset_id: Mapped[str | None] = mapped_column(Id)
+    selected: Mapped[int | None] = mapped_column(Integer)
+    skipped_hash: Mapped[str | None] = mapped_column(String(64))
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class TakeRow(Base):
+    """One generated, edited or uploaded version of an output: a media file on disk, or JSON content."""
+
+    __tablename__ = "takes"
+    __table_args__ = (CheckConstraint("(media_key IS NULL) <> (content IS NULL)", name="one_payload"),)
+
+    slot_id: Mapped[int] = mapped_column(Integer, ForeignKey("slots.id", ondelete="CASCADE"), primary_key=True)
+    number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    media_key: Mapped[str | None] = mapped_column(Text)
+    content: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    content_hash: Mapped[str] = mapped_column(String(64))
+    input_hash: Mapped[str] = mapped_column(String(64))
+    prompt: Mapped[str] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(String(16))
+    duration_seconds: Mapped[float | None] = mapped_column(Float)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

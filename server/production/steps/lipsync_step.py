@@ -24,11 +24,11 @@ class LipSyncStep(Step):
             return Plan(skip_reason="Only dialogue shots need lip sync")
         return Plan(
             files={
-                "video": ctx.selected_path("video", target),
-                "audio": ctx.selected_path("voice", target),
+                "video": ctx.selected_media("video", target),
+                "audio": ctx.selected_media("voice", target),
             }
         )
 
     def produce(self, ctx, target, plan):
-        request = LipSyncInput(video=plan.files["video"].read_bytes(), audio=plan.files["audio"].read_bytes())
+        request = LipSyncInput(video=ctx.read_media(plan.files["video"]), audio=ctx.read_media(plan.files["audio"]))
         return StepOutput(ctx.client(self).generate(request))

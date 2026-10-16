@@ -1,12 +1,11 @@
 """Writes a scene as a list of shots, from the premise, the bible, earlier scenes and the user's direction."""
 
 import json
-from pathlib import Path
 
 import pydantic
 
 from server.constants.ai_platforms import ModelType
-from server.production.models import Project, SceneState, Script
+from server.production.models import Project, SceneState, Script, Take
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.target import Target
 
@@ -51,13 +50,13 @@ class ScriptStep(Step):
         reply = ctx.client(self).generate(plan.prompt)
         script = parse_script(reply)
         script = prepare_script(ctx.project, ctx.scene, script, keep_ids=False)
-        return StepOutput(script.model_dump_json(indent=2).encode())
+        return StepOutput(content=script.model_dump(mode="json"))
 
-    def check_take(self, ctx, path: Path):
+    def check_take(self, ctx, take: Take):
         try:
-            Script.model_validate_json(path.read_text())
+            Script.model_validate(take.content)
         except pydantic.ValidationError as error:
-            return f"Script file is invalid: {error}"
+            return f"Script is invalid: {error}"
         return None
 
 

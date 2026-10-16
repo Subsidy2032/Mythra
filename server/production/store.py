@@ -1,17 +1,34 @@
-"""Saves projects as plain files, so outputs can also be viewed and edited directly on disk.
+"""Saves project state in PostgreSQL and media files on disk.
 
-    <root>/<project>/project.json
-    <root>/<project>/assets/<kind>/<asset_id>/<step>/take_01.png
-    <root>/<project>/scenes/001/scene.json
-    <root>/<project>/scenes/001/<step>/take_01.json
-    <root>/<project>/scenes/001/shots/<shot_id>/<step>/take_01.mp4
+Projects and scenes are saved whole, from the models the pipeline works on. Each carries a version:
+saving a copy when someone else has saved since it was loaded raises ConcurrentEditError.
+
+Media files are written when a take is added, before the take's row exists. If the save that would
+record them fails, they're deleted again. Takes that aren't saved yet have no created_at.
 """
 
-import hashlib
+import json
 from pathlib import Path
 
-from server.paths import PROJECTS_DIR
-from server.production.models import Project, SceneState, Slot, Take, TakeSource
+from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
+
+from server.config import get_settings
+from server.db.engine import make_engine, make_session_factory
+from server.db.tables import CharacterRow, LocationRow, ModelChoiceRow, ProjectRow, SceneRow, SlotRow, TakeRow
+from server.paths import MEDIA_DIR
+from server.production.media import MediaStore, content_hash
+from server.production.models import (
+    Character,
+    Location,
+    ModelChoice,
+    Project,
+    SceneState,
+    Slot,
+    Take,
+    TakeSource,
+)
 from server.production.target import Target
 
 
@@ -23,66 +40,145 @@ class SceneNotFoundError(LookupError):
     pass
 
 
+class ConcurrentEditError(Exception):
+    """The project or scene was saved by someone else after this copy was loaded."""
+
+
 class ProjectStore:
-    def __init__(self, root: Path = PROJECTS_DIR) -> None:
-        self.root = Path(root)
-        # File hashes keyed by path, reused while the file's modification time and size are unchanged.
-        self._hashes: dict[Path, tuple[int, int, str]] = {}
+    def __init__(self, sessions: sessionmaker[Session], media: MediaStore) -> None:
+        self.sessions = sessions
+        self.media = media
+
+    @classmethod
+    def from_settings(cls) -> "ProjectStore":
+        """The store for the database in .env and the media folder in paths.py."""
+        return cls(make_session_factory(make_engine(get_settings().database_url())), MediaStore(MEDIA_DIR))
 
     # Projects
 
-    def project_dir(self, project_id: str) -> Path:
-        return self.root / project_id
-
     def project_exists(self, project_id: str) -> bool:
-        return (self.project_dir(project_id) / "project.json").is_file()
+        with self.sessions() as session:
+            return session.get(ProjectRow, project_id) is not None
 
     def project_ids(self) -> list[str]:
-        if not self.root.is_dir():
-            return []
-        return sorted(path.parent.name for path in self.root.glob("*/project.json"))
-
-    def save_project(self, project: Project) -> None:
-        _write_text(self.project_dir(project.id) / "project.json", project.model_dump_json(indent=2))
+        with self.sessions() as session:
+            return list(session.scalars(select(ProjectRow.id).order_by(ProjectRow.id)))
 
     def load_project(self, project_id: str) -> Project:
-        path = self.project_dir(project_id) / "project.json"
-        if not path.is_file():
-            raise ProjectNotFoundError(f"No project {project_id!r}")
-        return Project.model_validate_json(path.read_text())
+        with self.sessions() as session:
+            row = session.get(ProjectRow, project_id)
+            if row is None:
+                raise ProjectNotFoundError(f"No project {project_id!r}")
+            characters = session.scalars(
+                select(CharacterRow).where(CharacterRow.project_id == project_id).order_by(CharacterRow.position)
+            )
+            locations = session.scalars(
+                select(LocationRow).where(LocationRow.project_id == project_id).order_by(LocationRow.position)
+            )
+            choices = session.scalars(select(ModelChoiceRow).where(ModelChoiceRow.project_id == project_id))
+            return Project(
+                id=row.id,
+                title=row.title,
+                premise=row.premise,
+                style=row.style,
+                aspect_ratio=row.aspect_ratio,
+                narrator_voices=row.narrator_voices,
+                characters=[
+                    Character(id=c.id, name=c.name, description=c.description, voices=c.voices) for c in characters
+                ],
+                locations=[Location(id=loc.id, name=loc.name, description=loc.description) for loc in locations],
+                model_choices={c.step: ModelChoice(platform=c.platform, model_id=c.model_id) for c in choices},
+                asset_slots=_load_slots(session, project_id, None),
+                version=row.version,
+            )
+
+    def save_project(self, project: Project) -> None:
+        unsaved = _unsaved_takes(project.asset_slots)
+        try:
+            with self.sessions.begin() as session:
+                row = session.get(ProjectRow, project.id, with_for_update=True)
+                if row is None:
+                    if project.version != 0:
+                        raise ConcurrentEditError(f"Project {project.id!r} was deleted")
+                    row = ProjectRow(id=project.id)
+                    session.add(row)
+                elif row.version != project.version:
+                    raise ConcurrentEditError(f"Project {project.id!r} was changed by someone else since it was loaded")
+                row.title = project.title
+                row.premise = project.premise
+                row.style = project.style
+                row.aspect_ratio = project.aspect_ratio
+                row.narrator_voices = project.narrator_voices
+                row.version = project.version + 1
+                _flush(session, f"Project {project.id!r} was created by someone else at the same time")
+
+                for table in (CharacterRow, LocationRow, ModelChoiceRow):
+                    session.execute(delete(table).where(table.project_id == project.id))
+                session.add_all(
+                    CharacterRow(project_id=project.id, id=c.id, position=i, name=c.name, description=c.description,
+                                 voices=c.voices)
+                    for i, c in enumerate(project.characters)
+                )
+                session.add_all(
+                    LocationRow(project_id=project.id, id=loc.id, position=i, name=loc.name,
+                                description=loc.description)
+                    for i, loc in enumerate(project.locations)
+                )
+                session.add_all(
+                    ModelChoiceRow(project_id=project.id, step=step, platform=c.platform, model_id=c.model_id)
+                    for step, c in project.model_choices.items()
+                )
+                added = _save_slots(session, project.id, None, project.asset_slots)
+        except Exception:
+            self._discard(unsaved)
+            raise
+        project.version += 1
+        _mark_saved(added)
 
     # Scenes
 
-    def scene_dir(self, project_id: str, number: int) -> Path:
-        return self.project_dir(project_id) / "scenes" / f"{number:03d}"
-
     def scene_numbers(self, project_id: str) -> list[int]:
-        scenes_dir = self.project_dir(project_id) / "scenes"
-        if not scenes_dir.is_dir():
-            return []
-        return sorted(int(path.parent.name) for path in scenes_dir.glob("*/scene.json"))
-
-    def save_scene(self, project_id: str, scene: SceneState) -> None:
-        _write_text(self.scene_dir(project_id, scene.number) / "scene.json", scene.model_dump_json(indent=2))
+        with self.sessions() as session:
+            query = select(SceneRow.number).where(SceneRow.project_id == project_id).order_by(SceneRow.number)
+            return list(session.scalars(query))
 
     def load_scene(self, project_id: str, number: int) -> SceneState:
-        path = self.scene_dir(project_id, number) / "scene.json"
-        if not path.is_file():
-            raise SceneNotFoundError(f"Project {project_id!r} has no scene {number}")
-        return SceneState.model_validate_json(path.read_text())
+        with self.sessions() as session:
+            row = session.get(SceneRow, (project_id, number))
+            if row is None:
+                raise SceneNotFoundError(f"Project {project_id!r} has no scene {number}")
+            return SceneState(
+                number=row.number,
+                direction=row.direction,
+                next_shot_number=row.next_shot_number,
+                slots=_load_slots(session, project_id, number),
+                version=row.version,
+            )
+
+    def save_scene(self, project_id: str, scene: SceneState) -> None:
+        unsaved = _unsaved_takes(scene.slots)
+        try:
+            with self.sessions.begin() as session:
+                row = session.get(SceneRow, (project_id, scene.number), with_for_update=True)
+                if row is None:
+                    if scene.version != 0:
+                        raise ConcurrentEditError(f"Scene {scene.number} was deleted")
+                    row = SceneRow(project_id=project_id, number=scene.number)
+                    session.add(row)
+                elif row.version != scene.version:
+                    raise ConcurrentEditError(f"Scene {scene.number} was changed by someone else since it was loaded")
+                row.direction = scene.direction
+                row.next_shot_number = scene.next_shot_number
+                row.version = scene.version + 1
+                _flush(session, f"Scene {scene.number} was created by someone else at the same time")
+                added = _save_slots(session, project_id, scene.number, scene.slots)
+        except Exception:
+            self._discard(unsaved)
+            raise
+        scene.version += 1
+        _mark_saved(added)
 
     # Takes
-
-    def slot_dir(self, project_id: str, step_name: str, target: Target) -> Path:
-        if target.is_asset:
-            return self.project_dir(project_id) / "assets" / target.asset_kind / target.asset_id / step_name
-        scene_dir = self.scene_dir(project_id, target.scene)
-        if target.shot is not None:
-            return scene_dir / "shots" / target.shot / step_name
-        return scene_dir / step_name
-
-    def take_path(self, project_id: str, step_name: str, target: Target, take: Take) -> Path:
-        return self.slot_dir(project_id, step_name, target) / take.file
 
     def add_take(
         self,
@@ -90,44 +186,171 @@ class ProjectStore:
         step_name: str,
         target: Target,
         slot: Slot,
-        data: bytes,
-        extension: str,
         *,
+        data: bytes | None = None,
+        content: dict | None = None,
+        extension: str = "",
         input_hash: str,
         prompt: str = "",
         source: TakeSource = "generated",
         duration_seconds: float | None = None,
     ) -> Take:
-        """Write a new take's file, add it to the slot and select it. The caller saves the slot's owner."""
+        """Add a take holding either a media file (written now) or JSON content, and select it.
+
+        The take is recorded in the database when the slot's project or scene is saved.
+        """
+        if (data is None) == (content is None):
+            raise ValueError("A take needs either data or content")
         number = max((take.number for take in slot.takes), default=0) + 1
+        if data is not None:
+            media_key = _media_key(project_id, step_name, target, number, extension)
+            digest = self.media.write(media_key, data)
+        else:
+            media_key = None
+            digest = content_hash(json.dumps(content, sort_keys=True).encode())
         take = Take(
             number=number,
-            file=f"take_{number:02d}{extension}",
+            media_key=media_key,
+            content=content,
+            content_hash=digest,
             input_hash=input_hash,
             prompt=prompt,
             source=source,
             duration_seconds=duration_seconds,
         )
-        path = self.take_path(project_id, step_name, target, take)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
         slot.takes.append(take)
         slot.selected = number
         slot.skipped_hash = None
         slot.error = None
         return take
 
-    def file_hash(self, path: Path) -> str:
-        """SHA-256 of a file's content; hand edits are picked up because they change its modification time."""
-        stat = path.stat()
-        cached = self._hashes.get(path)
-        if cached and cached[:2] == (stat.st_mtime_ns, stat.st_size):
-            return cached[2]
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        self._hashes[path] = (stat.st_mtime_ns, stat.st_size, digest)
-        return digest
+    def media_path(self, take: Take) -> Path:
+        if take.media_key is None:
+            raise ValueError(f"Take {take.number} has no media file")
+        return self.media.path(take.media_key)
+
+    def read_media(self, take: Take) -> bytes:
+        return self.media_path(take).read_bytes()
+
+    def _discard(self, takes: list[Take]) -> None:
+        """Delete the media files of takes whose save failed."""
+        for take in takes:
+            if take.media_key is not None:
+                self.media.delete(take.media_key)
 
 
-def _write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+def _flush(session: Session, conflict_message: str) -> None:
+    try:
+        session.flush()
+    except IntegrityError as error:
+        raise ConcurrentEditError(conflict_message) from error
+
+
+def _media_key(project_id: str, step_name: str, target: Target, number: int, extension: str) -> str:
+    if target.is_asset:
+        folder = f"assets/{target.asset_kind}/{target.asset_id}/{step_name}"
+    elif target.shot is not None:
+        folder = f"scenes/{target.scene:03d}/shots/{target.shot}/{step_name}"
+    else:
+        folder = f"scenes/{target.scene:03d}/{step_name}"
+    return f"{project_id}/{folder}/take_{number:02d}{extension}"
+
+
+def _slots_query(project_id: str, scene_number: int | None):
+    scene_filter = SlotRow.scene_number.is_(None) if scene_number is None else SlotRow.scene_number == scene_number
+    return select(SlotRow).where(SlotRow.project_id == project_id, scene_filter)
+
+
+def _slot_key(row: SlotRow) -> str:
+    if row.scene_number is None:
+        target = Target.for_asset(row.asset_kind, row.asset_id)
+    elif row.shot is not None:
+        target = Target.for_shot(row.scene_number, row.shot)
+    else:
+        target = Target.for_scene(row.scene_number)
+    return target.slot_key(row.step)
+
+
+def _load_slots(session: Session, project_id: str, scene_number: int | None) -> dict[str, Slot]:
+    rows = list(session.scalars(_slots_query(project_id, scene_number)))
+    takes: dict[int, list[Take]] = {row.id: [] for row in rows}
+    query = select(TakeRow).where(TakeRow.slot_id.in_(takes)).order_by(TakeRow.slot_id, TakeRow.number)
+    for take in session.scalars(query):
+        takes[take.slot_id].append(
+            Take(
+                number=take.number,
+                media_key=take.media_key,
+                content=take.content,
+                content_hash=take.content_hash,
+                input_hash=take.input_hash,
+                prompt=take.prompt,
+                source=take.source,
+                duration_seconds=take.duration_seconds,
+                created_at=take.created_at,
+            )
+        )
+    return {
+        _slot_key(row): Slot(takes=takes[row.id], selected=row.selected, skipped_hash=row.skipped_hash, error=row.error)
+        for row in rows
+    }
+
+
+def _unsaved_takes(slots: dict[str, Slot]) -> list[Take]:
+    return [take for slot in slots.values() for take in slot.takes if take.created_at is None]
+
+
+def _mark_saved(added: list[tuple[Take, TakeRow]]) -> None:
+    for take, row in added:
+        take.created_at = row.created_at
+
+
+def _save_slots(
+    session: Session, project_id: str, scene_number: int | None, slots: dict[str, Slot]
+) -> list[tuple[Take, TakeRow]]:
+    """Write slots and their takes, returning the takes added. Saved takes only ever change input_hash (accept)."""
+    added = []
+    rows = {_slot_key(row): row for row in session.scalars(_slots_query(project_id, scene_number))}
+    saved_takes = {
+        (take.slot_id, take.number): take
+        for take in session.scalars(select(TakeRow).where(TakeRow.slot_id.in_([row.id for row in rows.values()])))
+    }
+    for key, slot in slots.items():
+        row = rows.get(key)
+        if row is None:
+            if slot == Slot():
+                continue
+            step_name, target = Target.from_slot_key(key, scene_number)
+            row = SlotRow(
+                project_id=project_id,
+                scene_number=scene_number,
+                step=step_name,
+                shot=target.shot,
+                asset_kind=target.asset_kind,
+                asset_id=target.asset_id,
+            )
+            session.add(row)
+            session.flush()
+        row.selected = slot.selected
+        row.skipped_hash = slot.skipped_hash
+        row.error = slot.error
+        for take in slot.takes:
+            saved = saved_takes.get((row.id, take.number))
+            if saved is not None:
+                saved.input_hash = take.input_hash
+                continue
+            take_row = TakeRow(
+                slot_id=row.id,
+                number=take.number,
+                media_key=take.media_key,
+                content=take.content,
+                content_hash=take.content_hash,
+                input_hash=take.input_hash,
+                prompt=take.prompt,
+                source=take.source,
+                duration_seconds=take.duration_seconds,
+            )
+            session.add(take_row)
+            added.append((take, take_row))
+    # Flushing fills in created_at, which marks the takes as saved once the transaction commits.
+    session.flush()
+    return added

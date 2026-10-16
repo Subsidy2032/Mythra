@@ -28,6 +28,7 @@ from server.production.models import (
     SceneState,
     Script,
     Slot,
+    Take,
 )
 from server.production.steps.base_step import Step, StepError
 from server.production.steps.keyframe_step import KeyframeStep
@@ -85,7 +86,7 @@ class Action:
 
 class Pipeline:
     def __init__(self, store: ProjectStore | None = None) -> None:
-        self.store = store or ProjectStore()
+        self.store = store or ProjectStore.from_settings()
 
     # Projects and the bible
 
@@ -257,9 +258,9 @@ class Pipeline:
         prepared = prepare_script(ctx.project, ctx.scene, script, keep_ids=True)
         input_hash = ctx.plan_hash(step, step.plan(ctx, target))
         slot = ctx.slot(step.NAME, target)
-        data = prepared.model_dump_json(indent=2).encode()
-        self.store.add_take(project_id, step.NAME, target, slot, data, step.EXTENSION, input_hash=input_hash, source="edited")
-        self._save(ctx)
+        content = prepared.model_dump(mode="json")
+        self.store.add_take(project_id, step.NAME, target, slot, content=content, input_hash=input_hash, source="edited")
+        ctx.save()
 
     def upload(
         self,
@@ -289,9 +290,17 @@ class Pipeline:
     def take_path(
         self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, take: int | None = None
     ) -> Path:
-        """Path of a take's file (the selected take by default)."""
+        """Path of a media take's file (the selected take by default). Scripts have no file; use read_take."""
         ctx = self._context(project_id, scene)
-        return self._take_path(ctx, step_name, self._target(ctx, step_name, scene, shot), take)
+        return ctx.media_path(self._take(ctx, step_name, self._target(ctx, step_name, scene, shot), take))
+
+    def read_take(
+        self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, take: int | None = None
+    ) -> bytes | dict:
+        """A take's media bytes, or its content for scripts (the selected take by default)."""
+        ctx = self._context(project_id, scene)
+        chosen = self._take(ctx, step_name, self._target(ctx, step_name, scene, shot), take)
+        return chosen.content if chosen.media_key is None else ctx.read_media(chosen)
 
     def slot(self, project_id: str, scene: int, step_name: str, *, shot: str | None = None) -> Slot:
         ctx = self._context(project_id, scene)
@@ -322,7 +331,7 @@ class Pipeline:
 
     def asset_take_path(self, project_id: str, kind: AssetKind, asset_id: str, *, take: int | None = None) -> Path:
         ctx = self._context(project_id)
-        return self._take_path(ctx, "reference_image", self._asset_target(ctx, kind, asset_id), take)
+        return ctx.media_path(self._take(ctx, "reference_image", self._asset_target(ctx, kind, asset_id), take))
 
     # Internals
 
@@ -336,11 +345,6 @@ class Pipeline:
         project = self.store.load_project(project_id)
         state = None if scene is None else self.store.load_scene(project_id, scene)
         return StepContext(self.store, project, state)
-
-    def _save(self, ctx: StepContext) -> None:
-        self.store.save_project(ctx.project)
-        if ctx.scene is not None:
-            self.store.save_scene(ctx.project.id, ctx.scene)
 
     def _target(self, ctx: StepContext, step_name: str, scene: int, shot: str | None) -> Target:
         step = _step(step_name)
@@ -369,7 +373,7 @@ class Pipeline:
         take = slot.selected_take()
         if take is None:
             return "pending", message
-        problem = step.check_take(ctx, ctx.take_path(step.NAME, target, take))
+        problem = step.check_take(ctx, take)
         if problem is not None:
             return "failed", problem
         return ("done" if take.input_hash == current else "stale"), message
@@ -430,8 +434,9 @@ class Pipeline:
                     step.NAME,
                     target,
                     slot,
-                    output.data,
-                    step.EXTENSION,
+                    data=output.data,
+                    content=output.content,
+                    extension=step.EXTENSION,
                     input_hash=input_hash,
                     prompt=plan.prompt,
                     duration_seconds=output.duration_seconds,
@@ -439,9 +444,9 @@ class Pipeline:
         except Exception as error:
             # Provider errors are recorded too, so a failed shot shows up in status and can be retried.
             slot.error = str(error) or type(error).__name__
-            self._save(ctx)
+            ctx.save()
             raise StepFailedError(f"{step.NAME} failed for {target.describe()}: {slot.error}") from error
-        self._save(ctx)
+        ctx.save()
 
     def _upload(
         self, ctx: StepContext, step: Step, target: Target, data: bytes, duration_seconds: float | None
@@ -458,19 +463,19 @@ class Pipeline:
             step.NAME,
             target,
             slot,
-            data,
-            step.EXTENSION,
+            data=data,
+            extension=step.EXTENSION,
             input_hash=input_hash,
             source="uploaded",
             duration_seconds=duration_seconds,
         )
-        self._save(ctx)
+        ctx.save()
 
     def _select(self, ctx: StepContext, target: Target, step_name: str, take: int) -> None:
         slot = ctx.slot(step_name, target)
         slot.take(take)
         slot.selected, slot.skipped_hash, slot.error = take, None, None
-        self._save(ctx)
+        ctx.save()
 
     def _accept(self, ctx: StepContext, step: Step, target: Target) -> None:
         slot = ctx.slot(step.NAME, target)
@@ -480,13 +485,12 @@ class Pipeline:
         except StepError as error:
             raise StepNotReadyError(f"Can't accept {step.NAME} for {target.describe()}: {error}") from error
         slot.error = None
-        self._save(ctx)
+        ctx.save()
 
-    def _take_path(self, ctx: StepContext, step_name: str, target: Target, take: int | None) -> Path:
+    def _take(self, ctx: StepContext, step_name: str, target: Target, take: int | None) -> Take:
         slot = ctx.slot(step_name, target)
         chosen = slot.selected_take() if take is None else slot.take(take)
-        chosen = _require(chosen, f"No {step_name} take is selected for {target.describe()}")
-        return ctx.take_path(step_name, target, chosen)
+        return _require(chosen, f"No {step_name} take is selected for {target.describe()}")
 
 
 def _step(name: str) -> Step:

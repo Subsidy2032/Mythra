@@ -116,13 +116,6 @@ def test_changing_direction_makes_the_script_stale_but_not_its_voices(pipeline, 
     assert set(states(pipeline, project_id, scene, "voice").values()) == {"done"}
 
 
-def test_hand_broken_script_file_shows_as_failed(pipeline, project_id, kit):
-    scene = run_script(pipeline, project_id)
-    pipeline.take_path(project_id, scene, "script").write_text("{ broken")
-
-    [status] = [s for s in pipeline.status(project_id, scene) if s.step == "script"]
-    assert status.state == "failed"
-    assert "invalid" in status.message
 
 
 # Voice
@@ -208,16 +201,6 @@ def test_editing_one_shot_makes_only_that_shot_stale(pipeline, project_id, kit):
     assert set(states(pipeline, project_id, scene, "voice").values()) == {"done"}
 
 
-def test_editing_the_script_file_on_disk_makes_shots_stale(pipeline, project_id, kit):
-    scene = run_script(pipeline, project_id)
-    pipeline.run(project_id, scene, "voice")
-
-    path = pipeline.take_path(project_id, scene, "script")
-    data = json.loads(path.read_text())
-    data["shots"][0]["line"] = "Everyone expected him back, after all these years."
-    path.write_text(json.dumps(data))
-
-    assert states(pipeline, project_id, scene, "voice") == {("voice", "shot_01"): "stale", ("voice", "shot_02"): "done"}
 
 
 def test_selecting_an_older_script_take_makes_changed_shots_stale(pipeline, project_id, kit):

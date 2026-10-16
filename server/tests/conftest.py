@@ -1,15 +1,62 @@
-"""Shared test helpers: a fake "kit" platform whose clients record their calls and return controllable outputs."""
+"""Shared test helpers: the test database, and a fake "kit" platform whose clients return controllable outputs."""
 
 import json
 from typing import Any, Callable
 
 import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import Connection
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import sessionmaker
 
 from server.clients.base_client import BaseClient
 from server.clients.payloads import AudioOutput
+from server.config import get_settings
 from server.constants.ai_platforms import AIPlatform, Model, ModelType
+from server.db.engine import make_engine
+from server.paths import ALEMBIC_INI_FILE
+from server.production.media import MediaStore
 from server.production.pipeline import STEPS, Pipeline
 from server.production.store import ProjectStore
+
+
+def alembic_config(connection: Connection) -> Config:
+    """Alembic configuration that runs migrations on the given connection."""
+    config = Config(ALEMBIC_INI_FILE)
+    config.attributes["connection"] = connection
+    config.attributes["configure_logger"] = False
+    return config
+
+
+@pytest.fixture(scope="session")
+def db_engine():
+    """The test database, migrated to the latest schema once per test session."""
+    url = get_settings().test_database_url()
+    engine = make_engine(url)
+    try:
+        with engine.begin() as connection:
+            command.upgrade(alembic_config(connection), "head")
+    except OperationalError as error:
+        location = url.render_as_string(hide_password=True)
+        pytest.fail(f"Can't reach the test database at {location}. Start it with `docker compose up -d`.\n{error}",
+                    pytrace=False)
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture
+def db_sessions(db_engine):
+    """Database sessions whose changes are all rolled back when the test ends."""
+    with db_engine.connect() as connection:
+        transaction = connection.begin()
+        yield sessionmaker(bind=connection, join_transaction_mode="create_savepoint", expire_on_commit=False)
+        transaction.rollback()
+
+
+@pytest.fixture
+def store(db_sessions, tmp_path):
+    return ProjectStore(db_sessions, MediaStore(tmp_path / "media"))
 
 
 class KitPlatform(AIPlatform):
@@ -122,8 +169,8 @@ def kit():
 
 
 @pytest.fixture
-def pipeline(tmp_path):
-    return Pipeline(ProjectStore(tmp_path))
+def pipeline(store):
+    return Pipeline(store)
 
 
 @pytest.fixture

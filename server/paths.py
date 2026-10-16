@@ -12,4 +12,12 @@ SERVER_DIR = Path(__file__).resolve().parent
 
 # Directories
 CLIENTS_DIR = SERVER_DIR / "clients"
-PROJECTS_DIR = SERVER_DIR / "data" / "projects"
+MEDIA_DIR = SERVER_DIR / "data" / "media"
+MIGRATIONS_DIR = SERVER_DIR / "db" / "migrations"
+
+# Files
+ENV_FILE = SERVER_DIR.parent / ".env"
+ALEMBIC_INI_FILE = SERVER_DIR / "alembic.ini"
+
+# Paths that may legitimately be missing (settings can come from real environment variables instead).
+OPTIONAL_PATHS = {"ENV_FILE"}

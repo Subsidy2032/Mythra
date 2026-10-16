@@ -1,5 +1,6 @@
 # Environment files (secrets, API keys)
 .env*
+!.env.example
 
 # Virtual environment
 .venv/
@@ -13,6 +14,6 @@ __pycache__/
 # pytest
 .pytest_cache/
 
-# Generated projects (keep the folder itself)
-server/data/projects/*
-!server/data/projects/.gitkeep
+# Generated media (keep the folder itself)
+server/data/media/*
+!server/data/media/.gitkeep

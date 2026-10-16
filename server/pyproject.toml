@@ -6,7 +6,13 @@ build-backend = "setuptools.build_meta"
 name = "mythra-server"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["pydantic==2.14.1"]
+dependencies = [
+    "alembic==1.20.0",
+    "psycopg[binary]==3.3.6",
+    "pydantic==2.14.1",
+    "pydantic-settings==2.16.0",
+    "sqlalchemy==2.1.4",
+]
 
 [project.optional-dependencies]
 dev = ["pytest==9.1.1"]

@@ -1,0 +1,46 @@
+"""Settings read from the environment and the repo's .env file (see .env.example).
+
+Real environment variables override values in .env.
+"""
+
+from functools import lru_cache
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy import URL
+
+from server.paths import ENV_FILE
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=ENV_FILE, extra="ignore")
+
+    mythra_db_host: str
+    mythra_db_port: int
+    mythra_db_user: str
+    mythra_db_password: SecretStr
+    mythra_db_name: str
+    mythra_test_db_name: str
+
+    anthropic_api_key: SecretStr | None = None
+    openai_api_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
+    elevenlabs_api_key: SecretStr | None = None
+
+    def database_url(self, database: str | None = None) -> URL:
+        return URL.create(
+            "postgresql+psycopg",
+            username=self.mythra_db_user,
+            password=self.mythra_db_password.get_secret_value(),
+            host=self.mythra_db_host,
+            port=self.mythra_db_port,
+            database=database or self.mythra_db_name,
+        )
+
+    def test_database_url(self) -> URL:
+        return self.database_url(self.mythra_test_db_name)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

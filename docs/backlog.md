@@ -59,6 +59,22 @@ The bible can only grow. Deleting a character or location needs to handle script
 ### More users
 Every API route needs a logged-in user (`docs/api.md`), but the only user is `mythra`, and every user can see and change every project. Add signing up or inviting users, a way to log out from the client, and, once there are several users, who owns which project. The API speaks plain HTTP and only listens on localhost; serve it through Caddy before using it from other machines.
 
+### Global settings
+A settings page in the client for what applies to every project, starting with:
+- **Default models.** New projects take the catalog's default model for each type (text, image, video, speech, music, sound, lipsync). `ProjectStore.set_default_model` already changes one, but no API route exposes it. Add routes to read and change the defaults, and a page that offers only models that can run (`GET /models`). Changing a default shouldn't change existing projects, which keep their own choices.
+- **API keys.** Provider keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `ELEVENLABS_API_KEY`) are only read from `.env` when the API and workers start. Setting them from the client means storing them in the database, encrypted with a key that stays outside it. They should be write-only (shown masked, such as the last 4 characters, never sent back in full), and workers should pick up a change without restarting. A "test key" button that makes a cheap call to the provider would catch typos early.
+
+Once there are several users (see More users), only admins should be able to change these.
+
+### Library of characters and locations
+Characters and locations only exist inside a project (their rows and reference image takes are keyed by the project), so a recurring actor or a set used in several films is created again each time. Add a library that isn't tied to any project: entries with a name, description, reference image and (for characters) voices per platform. Projects add entries from it, and a project's character or location can be saved to it.
+- **Copy, not link.** Adding an entry copies it, image file included, into the project. Editing the library then doesn't silently change projects whose scripts and shots were made from the old version, and deleting a library entry doesn't break them. The copy can remember which entry it came from, to offer updating it later.
+- **ID clashes.** An entry whose ID the project already uses (two "Mara"s) needs a new name or ID when it's added.
+- **New project form.** `/projects/new` could pick entries from the library, besides typing new ones.
+- **Script step.** It adds characters and locations the script introduces (`new_characters`, `new_locations`). It could be told about library entries, so it reuses one rather than inventing a near-duplicate.
+- **Looks.** If characters get several looks (see Characters that change over the story), library entries should carry them too.
+- **Ownership.** With several users (see More users): whose library it is, and whether entries can be shared.
+
 ### Agents inside steps
 Replace a step's single model call with a tool-using agent where it helps, for example a critic that checks a shot against the script and the bible and asks for a redo.
 

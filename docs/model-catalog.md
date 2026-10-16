@@ -48,6 +48,9 @@ In `downgrade()`, set the previous values back.
 ### Retire a model
 Set `retired` to true; don't delete the row. Retired models are no longer offered, but projects that already use them keep working until they choose another model. The database refuses to delete a model that a project still uses.
 
+### Add a model type
+A type is more than data: it needs code (a `ModelType` value in `server/constants/ai_platforms.py`, its input and output in `server/clients/payloads.py`, and the steps and clients that use it). Add the code and a migration inserting the type's name into `model_types` in the same change. A test fails if the two don't match, and the database rejects models whose type isn't in `model_types`.
+
 ## Capabilities
 
 | Column | Meaning |

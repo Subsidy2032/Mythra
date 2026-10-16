@@ -46,6 +46,14 @@ class PlatformRow(Base):
     name: Mapped[str] = mapped_column(Id, primary_key=True)
 
 
+class ModelTypeRow(Base):
+    """A valid model type. Must match ModelType in server/constants/ai_platforms.py; a test checks they agree."""
+
+    __tablename__ = "model_types"
+
+    name: Mapped[str] = mapped_column(String(16), primary_key=True)
+
+
 class ModelRow(Base):
     """A model in the catalog. Retire models instead of deleting them; projects may still refer to them."""
 
@@ -53,7 +61,7 @@ class ModelRow(Base):
 
     platform: Mapped[str] = mapped_column(Id, ForeignKey("platforms.name", ondelete="RESTRICT"), primary_key=True)
     id: Mapped[str] = mapped_column(Text, primary_key=True)
-    type: Mapped[str] = mapped_column(String(16))
+    type: Mapped[str] = mapped_column(String(16), ForeignKey("model_types.name", ondelete="RESTRICT"))
     max_reference_images: Mapped[int] = mapped_column(Integer)
     supports_first_frame: Mapped[bool] = mapped_column(Boolean)
     clip_seconds: Mapped[list[int]] = mapped_column(ARRAY(Integer))

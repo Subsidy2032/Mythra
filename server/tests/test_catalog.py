@@ -1,14 +1,14 @@
 import dataclasses
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
 from server import catalog as catalog_module
 from server.catalog import Catalog, ModelNotFoundError, PlatformNotFoundError
 from server.clients.base_client import BaseClient
 from server.constants.ai_platforms import Model, ModelType
-from server.db.tables import ModelRow
+from server.db.tables import ModelRow, ModelTypeRow
 
 TEXT, VIDEO = ModelType.TEXT, ModelType.VIDEO
 
@@ -112,6 +112,21 @@ def test_retired_models_stay_in_the_catalog(store):
 def test_retiring_an_unknown_model_fails(store):
     with pytest.raises(ModelNotFoundError):
         store.retire_model("newplatform", "missing")
+
+
+def test_model_types_in_the_database_match_the_code(db_sessions):
+    with db_sessions() as session:
+        stored = set(session.scalars(select(ModelTypeRow.name)))
+    assert stored == {model_type.value for model_type in ModelType}, (
+        "ModelType and the model_types table differ; add a migration for the new or removed type"
+    )
+
+
+def test_unknown_model_type_is_rejected(db_sessions):
+    row = ModelRow(platform=catalog_module.DEFAULT_PLATFORM, id="typo-model", type="vidoe", max_reference_images=0,
+                   supports_first_frame=False, clip_seconds=[], retired=False, notes="")
+    with pytest.raises(IntegrityError), db_sessions.begin() as session:
+        session.add(row)
 
 
 def test_a_model_in_use_cannot_be_deleted(pipeline, db_sessions):

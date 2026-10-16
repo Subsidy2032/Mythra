@@ -4,10 +4,9 @@ import random
 from typing import Any, ClassVar
 
 from server.clients.base_client import BaseClient, InputT, OutputT
-from server.constants.ai_platforms import Mock
 
 
-class MockClient(BaseClient[InputT, OutputT], platform=Mock):
+class MockClient(BaseClient[InputT, OutputT], platform="mock"):
     """Shared base: ignores the input and returns one of OUTPUTS at random."""
 
     OUTPUTS: ClassVar[tuple[Any, ...]]

@@ -12,13 +12,25 @@ import time
 from datetime import timedelta
 from pathlib import Path
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
+from server.catalog import Catalog, ModelNotFoundError
 from server.config import get_settings
+from server.constants.ai_platforms import Model, ModelType
 from server.db.engine import make_engine, make_session_factory
-from server.db.tables import CharacterRow, LocationRow, ModelChoiceRow, ProjectRow, SceneRow, SlotRow, TakeRow
+from server.db.tables import (
+    CharacterRow,
+    LocationRow,
+    ModelChoiceRow,
+    ModelRow,
+    PlatformRow,
+    ProjectRow,
+    SceneRow,
+    SlotRow,
+    TakeRow,
+)
 from server.paths import MEDIA_DIR
 from server.production.media import MediaStore, content_hash
 from server.production.models import (
@@ -59,6 +71,38 @@ class ProjectStore:
     def from_settings(cls) -> "ProjectStore":
         """The store for the database in .env and the media folder in paths.py."""
         return cls(make_session_factory(make_engine(get_settings().database_url())), MediaStore(MEDIA_DIR))
+
+    # Model catalog
+
+    def load_catalog(self) -> Catalog:
+        with self.sessions() as session:
+            return Catalog([_model(row) for row in session.scalars(select(ModelRow))])
+
+    def add_model(self, model: Model) -> None:
+        """Add a model to the catalog, and its platform if it's new. Releases ship catalog changes as migrations."""
+        with self.sessions.begin() as session:
+            if session.get(PlatformRow, model.platform) is None:
+                session.add(PlatformRow(name=model.platform))
+                session.flush()
+            session.add(
+                ModelRow(
+                    platform=model.platform,
+                    id=model.id,
+                    type=model.type.value,
+                    max_reference_images=model.max_reference_images,
+                    supports_first_frame=model.supports_first_frame,
+                    clip_seconds=list(model.clip_seconds),
+                    retired=model.retired,
+                    notes=model.notes,
+                )
+            )
+
+    def retire_model(self, platform: str, model_id: str) -> None:
+        """Stop offering a model; projects that already use it keep it."""
+        with self.sessions.begin() as session:
+            query = update(ModelRow).where(ModelRow.platform == platform, ModelRow.id == model_id)
+            if session.execute(query.values(retired=True)).rowcount == 0:
+                raise ModelNotFoundError(f"{platform} has no model {model_id!r}")
 
     # Projects
 
@@ -262,6 +306,19 @@ class ProjectStore:
         for take in takes:
             if take.media_key is not None:
                 self.media.delete(take.media_key)
+
+
+def _model(row: ModelRow) -> Model:
+    return Model(
+        platform=row.platform,
+        id=row.id,
+        type=ModelType(row.type),
+        max_reference_images=row.max_reference_images,
+        supports_first_frame=row.supports_first_frame,
+        clip_seconds=tuple(row.clip_seconds),
+        retired=row.retired,
+        notes=row.notes,
+    )
 
 
 def _flush(session: Session, conflict_message: str) -> None:

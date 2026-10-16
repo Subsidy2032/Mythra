@@ -2,13 +2,15 @@
 
 import hashlib
 import json
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
 import pydantic
 
+from server.catalog import Catalog
 from server.clients.base_client import BaseClient
-from server.constants.ai_platforms import AIPlatform, Mock, Model, ModelType
+from server.constants.ai_platforms import Model
 from server.production.models import Project, SceneState, Script, Shot, Slot, Take
 from server.production.steps.base_step import Plan, Step, StepError
 from server.production.store import ProjectStore
@@ -43,22 +45,26 @@ class StepContext:
 
     # Models
 
-    def model(self, step: Step) -> tuple[type[AIPlatform], Model]:
-        """The platform and model chosen for a step, defaulting to the Mock model of the step's type."""
+    @cached_property
+    def catalog(self) -> Catalog:
+        """The model catalog, loaded once per context so status checks don't query it for every slot."""
+        return self.store.load_catalog()
+
+    def model(self, step: Step) -> Model:
+        """The model chosen for a step, defaulting to the catalog's default model of the step's type."""
         choice = self.project.model_choices.get(step.NAME)
         if choice is None:
-            return Mock, default_mock_model(step.MODEL_TYPE)
-        platform = AIPlatform.by_name(choice.platform)
-        return platform, platform.model_by_id(choice.model_id)
+            return self.catalog.default_model(step.MODEL_TYPE)
+        return self.catalog.model(choice.platform, choice.model_id)
 
     def client(self, step: Step) -> BaseClient:
-        platform, model = self.model(step)
-        return BaseClient.get_client_class(platform, model.type)(model)
+        model = self.model(step)
+        return BaseClient.get_client_class(model.platform, model.type)(model)
 
     def plan_hash(self, step: Step, plan: Plan) -> str:
-        platform, model = self.model(step)
+        model = self.model(step)
         basis = {
-            "model": f"{platform.NAME}/{model.id}",
+            "model": f"{model.platform}/{model.id}",
             "prompt": plan.prompt if plan.hash_basis is None else plan.hash_basis,
             "params": plan.params,
             "skip": plan.skip_reason is not None,
@@ -136,22 +142,19 @@ class StepContext:
         slot = scene.slots.get(Target.for_scene(scene.number).slot_key("script"))
         return slot.selected_take() if slot else None
 
-    def voice_for(self, speaker: str | None, platform: type[AIPlatform]) -> str:
+    def voice_for(self, speaker: str | None, platform: str) -> str:
+        """Voice ID for a speaker (None for the narrator) on a speech platform."""
         if speaker is None:
-            return self.project.narrator_voices.get(platform.NAME, DEFAULT_VOICE)
+            return self.project.narrator_voices.get(platform, DEFAULT_VOICE)
         character = self.project.character(speaker)
         if character is None:
             raise StepError(f"Unknown speaker {speaker!r}")
-        return character.voices.get(platform.NAME, DEFAULT_VOICE)
+        return character.voices.get(platform, DEFAULT_VOICE)
 
     def _scene_for(self, target: Target) -> SceneState:
         if self.scene is None or self.scene.number != target.scene:
             raise StepError(f"{target.describe()} isn't in the loaded scene")
         return self.scene
-
-
-def default_mock_model(model_type: ModelType) -> Model:
-    return next(iter(Mock.models(model_type).values()))
 
 
 _EMPTY_SLOT = Slot().model_dump()

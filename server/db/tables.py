@@ -6,6 +6,7 @@ Changing a table here needs a matching Alembic migration (server/db/migrations);
 from datetime import datetime
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     Float,
@@ -18,7 +19,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 # Fixed constraint names, so migrations stay stable.
@@ -35,6 +36,29 @@ Id = String(64)
 
 class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
+
+
+class PlatformRow(Base):
+    """An AI platform. Models only run when a client is registered for the platform's name."""
+
+    __tablename__ = "platforms"
+
+    name: Mapped[str] = mapped_column(Id, primary_key=True)
+
+
+class ModelRow(Base):
+    """A model in the catalog. Retire models instead of deleting them; projects may still refer to them."""
+
+    __tablename__ = "models"
+
+    platform: Mapped[str] = mapped_column(Id, ForeignKey("platforms.name", ondelete="RESTRICT"), primary_key=True)
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    type: Mapped[str] = mapped_column(String(16))
+    max_reference_images: Mapped[int] = mapped_column(Integer)
+    supports_first_frame: Mapped[bool] = mapped_column(Boolean)
+    clip_seconds: Mapped[list[int]] = mapped_column(ARRAY(Integer))
+    retired: Mapped[bool] = mapped_column(Boolean)
+    notes: Mapped[str] = mapped_column(Text)
 
 
 class ProjectRow(Base):
@@ -73,6 +97,14 @@ class LocationRow(Base):
 
 class ModelChoiceRow(Base):
     __tablename__ = "model_choices"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["platform", "model_id"],
+            ["models.platform", "models.id"],
+            ondelete="RESTRICT",
+            name="fk_model_choices_model",
+        ),
+    )
 
     project_id: Mapped[str] = mapped_column(Id, ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
     step: Mapped[str] = mapped_column(Id, primary_key=True)

@@ -17,8 +17,8 @@ from pathlib import Path
 from typing import Literal
 
 from server.clients.base_client import BaseClient
-from server.constants.ai_platforms import AIPlatform, ModelType
-from server.production.context import StepContext, default_mock_model
+from server.constants.ai_platforms import Model, ModelType
+from server.production.context import StepContext
 from server.production.models import (
     AssetKind,
     Character,
@@ -102,6 +102,8 @@ class Pipeline:
         project_id = project_id or _slug(title)
         if self.store.project_exists(project_id):
             raise ValueError(f"Project {project_id!r} already exists")
+        catalog = self.store.load_catalog()
+        defaults = {step.NAME: catalog.default_model(step.MODEL_TYPE) for step in STEPS}
         project = Project(
             id=project_id,
             title=title,
@@ -109,8 +111,8 @@ class Pipeline:
             style=style,
             aspect_ratio=aspect_ratio,
             model_choices={
-                step.NAME: ModelChoice(platform="mock", model_id=default_mock_model(step.MODEL_TYPE).id)
-                for step in STEPS
+                step_name: ModelChoice(platform=model.platform, model_id=model.id)
+                for step_name, model in defaults.items()
             },
         )
         self.store.save_project(project)
@@ -175,15 +177,33 @@ class Pipeline:
         self.store.save_project(project)
 
     def set_model(self, project_id: str, step_name: str, platform_name: str, model_id: str) -> None:
+        """Choose the model a step uses. It must be in the catalog, of the step's type, not retired, and runnable."""
         step = _step(step_name)
-        platform = AIPlatform.by_name(platform_name)
-        model = platform.model_by_id(model_id)
-        if model.type != step.MODEL_TYPE:
+        model = self.store.load_catalog().model(platform_name, model_id)
+        if model.type is not step.MODEL_TYPE:
             raise ValueError(f"{step_name} needs a {step.MODEL_TYPE.value} model, not {model.type.value}")
-        BaseClient.get_client_class(platform, model.type)
+        if model.retired:
+            raise ValueError(f"{model} is retired")
+        BaseClient.get_client_class(model.platform, model.type)
         project = self.store.load_project(project_id)
         project.model_choices[step_name] = ModelChoice(platform=platform_name, model_id=model_id)
         self.store.save_project(project)
+
+    def available_models(self, model_type: ModelType | None = None) -> list[Model]:
+        """Catalog models that can be chosen: not retired, and with a client to run them."""
+        return [
+            model
+            for model in self.store.load_catalog().models(model_type=model_type)
+            if BaseClient.has_client(model.platform, model.type)
+        ]
+
+    def models_without_clients(self) -> list[Model]:
+        """Catalog models (not retired) that can't run because no client is registered for them."""
+        return [
+            model
+            for model in self.store.load_catalog().models()
+            if not BaseClient.has_client(model.platform, model.type)
+        ]
 
     # Scenes
 

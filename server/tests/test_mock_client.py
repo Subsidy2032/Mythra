@@ -8,18 +8,23 @@ from server.constants import ai_platforms
 MODEL_TYPES = list(ai_platforms.ModelType)
 
 
+@pytest.fixture
+def mock_models(store):
+    """Mock's models as seeded in the test database, by type."""
+    return {model.type: model for model in store.load_catalog().models("mock")}
+
+
 @pytest.mark.parametrize("model_type", MODEL_TYPES, ids=lambda t: t.value)
-def test_mock_platform_has_a_model_for_type(model_type):
-    assert ai_platforms.Mock.models(model_type)
+def test_catalog_has_a_mock_model_for_type(mock_models, model_type):
+    assert model_type in mock_models
 
 
 @pytest.mark.parametrize("model_type", MODEL_TYPES, ids=lambda t: t.value)
 class TestMockClientForEveryType:
     @pytest.fixture
-    def client(self, model_type):
-        client_class = BaseClient.get_client_class(ai_platforms.Mock, model_type)
-        model = next(iter(ai_platforms.Mock.models(model_type).values()))
-        return client_class(model)
+    def client(self, mock_models, model_type):
+        model = mock_models[model_type]
+        return BaseClient.get_client_class(model.platform, model_type)(model)
 
     def test_has_outputs(self, client):
         assert client.OUTPUTS

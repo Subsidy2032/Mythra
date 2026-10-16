@@ -3,7 +3,9 @@ import json
 import pytest
 from conftest import DEFAULT_OUTPUTS, script_dict, shot, states
 
-from server.constants.ai_platforms import ModelType, PlatformNotFoundError
+from server.catalog import ModelNotFoundError, PlatformNotFoundError
+from server.clients.base_client import ClientNotFoundError
+from server.constants.ai_platforms import Model, ModelType
 from server.production import pipeline as pipeline_module
 from server.production.models import Script
 from server.production.pipeline import StepFailedError, StepNotReadyError
@@ -32,12 +34,41 @@ def test_duplicate_project_fails(pipeline):
 
 
 def test_set_model_validates(pipeline, project_id):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="needs a text model"):
         pipeline.set_model(project_id, "script", "kit", "kit-video")
     with pytest.raises(PlatformNotFoundError):
         pipeline.set_model(project_id, "script", "no-such-platform", "x")
-    with pytest.raises(ValueError):
+    with pytest.raises(ModelNotFoundError):
+        pipeline.set_model(project_id, "script", "kit", "no-such-model")
+    with pytest.raises(ValueError, match="Unknown step"):
         pipeline.set_model(project_id, "no-such-step", "kit", "kit-text")
+
+
+def test_set_model_rejects_retired_models(pipeline, project_id, store):
+    store.add_model(Model("kit", "kit-text-old", ModelType.TEXT))
+    store.retire_model("kit", "kit-text-old")
+    with pytest.raises(ValueError, match="retired"):
+        pipeline.set_model(project_id, "script", "kit", "kit-text-old")
+
+
+def test_set_model_rejects_models_without_a_client(pipeline, project_id, store):
+    store.add_model(Model("no-client", "some-text", ModelType.TEXT))
+    with pytest.raises(ClientNotFoundError):
+        pipeline.set_model(project_id, "script", "no-client", "some-text")
+
+
+def test_available_models_are_runnable_and_current(pipeline, store, kit_catalog):
+    store.add_model(Model("no-client", "some-text", ModelType.TEXT))
+    store.add_model(Model("kit", "kit-text-old", ModelType.TEXT))
+    store.retire_model("kit", "kit-text-old")
+
+    available = {str(model) for model in pipeline.available_models(ModelType.TEXT)}
+    missing = {str(model) for model in pipeline.models_without_clients()}
+
+    assert {"kit/kit-text", "mock/mock-text"} <= available
+    assert not available & {"no-client/some-text", "kit/kit-text-old"}
+    assert "no-client/some-text" in missing
+    assert all(model.type is ModelType.TEXT for model in pipeline.available_models(ModelType.TEXT))
 
 
 def test_new_scenes_are_numbered_in_order(pipeline, project_id):

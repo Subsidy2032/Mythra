@@ -27,7 +27,7 @@ class MusicStep(Step):
         script = ctx.script()
         if not script.music.needed:
             return Plan(skip_reason="The script says this scene doesn't need music")
-        _, video_model = ctx.model(_VIDEO_STEP)
+        video_model = ctx.model(_VIDEO_STEP)
         duration = sum(
             clip_seconds(video_model, voice_seconds(ctx, Target.for_shot(target.scene, shot.id)))
             for shot in script.shots

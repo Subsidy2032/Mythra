@@ -21,7 +21,7 @@ class VideoStep(Step):
 
     def plan(self, ctx, target):
         shot = ctx.shot(target)
-        _, model = ctx.model(self)
+        model = ctx.model(self)
         files = {}
         # The keyframe is always made, as the approval point, but only sent to models that accept it.
         if model.supports_first_frame:

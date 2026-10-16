@@ -13,7 +13,7 @@ from sqlalchemy.orm import sessionmaker
 from server.clients.base_client import BaseClient
 from server.clients.payloads import AudioOutput
 from server.config import get_settings
-from server.constants.ai_platforms import AIPlatform, Model, ModelType
+from server.constants.ai_platforms import Model, ModelType
 from server.db.engine import make_engine
 from server.paths import ALEMBIC_INI_FILE
 from server.production.media import MediaStore
@@ -59,17 +59,19 @@ def store(db_sessions, tmp_path):
     return ProjectStore(db_sessions, MediaStore(tmp_path / "media"))
 
 
-class KitPlatform(AIPlatform):
-    NAME = "kit"
-
-    TEXT = Model("kit-text", ModelType.TEXT)
-    IMAGE = Model("kit-image", ModelType.IMAGE)
-    VIDEO = Model("kit-video", ModelType.VIDEO, max_reference_images=2, supports_first_frame=True, clip_seconds=(4, 8))
-    VIDEO_BASIC = Model("kit-video-basic", ModelType.VIDEO, clip_seconds=(10,))
-    VIDEO_UNKNOWN = Model("kit-video-unknown", ModelType.VIDEO)
-    SPEECH = Model("kit-speech", ModelType.SPEECH)
-    MUSIC = Model("kit-music", ModelType.MUSIC)
-    LIPSYNC = Model("kit-lipsync", ModelType.LIPSYNC)
+KIT_PLATFORM = "kit"
+# The first model of each type is the one projects in tests use.
+KIT_MODELS = [
+    Model(KIT_PLATFORM, "kit-text", ModelType.TEXT),
+    Model(KIT_PLATFORM, "kit-image", ModelType.IMAGE),
+    Model(KIT_PLATFORM, "kit-video", ModelType.VIDEO, max_reference_images=2, supports_first_frame=True,
+          clip_seconds=(4, 8)),
+    Model(KIT_PLATFORM, "kit-video-basic", ModelType.VIDEO, clip_seconds=(10,)),
+    Model(KIT_PLATFORM, "kit-video-unknown", ModelType.VIDEO),
+    Model(KIT_PLATFORM, "kit-speech", ModelType.SPEECH),
+    Model(KIT_PLATFORM, "kit-music", ModelType.MUSIC),
+    Model(KIT_PLATFORM, "kit-lipsync", ModelType.LIPSYNC),
+]
 
 
 def shot(visual="A shot", *, characters=(), location=None, line="", speaker=None, line_kind="narration", **extra):
@@ -131,7 +133,7 @@ class Kit:
 KIT = Kit()
 
 
-class KitClient(BaseClient[Any, Any], platform=KitPlatform):
+class KitClient(BaseClient[Any, Any], platform=KIT_PLATFORM):
     def generate(self, input_data: Any) -> Any:
         KIT.calls.append((self.model_type, input_data))
         return KIT.handlers.get(self.model_type, DEFAULT_OUTPUTS[self.model_type])(input_data)
@@ -174,12 +176,20 @@ def pipeline(store):
 
 
 @pytest.fixture
-def project_id(pipeline, kit):
+def kit_catalog(store):
+    """The kit models, added to the test database's catalog for this test."""
+    for model in KIT_MODELS:
+        store.add_model(model)
+    return KIT_MODELS
+
+
+@pytest.fixture
+def project_id(pipeline, kit, kit_catalog):
     """A project whose every step uses the kit platform."""
     project = pipeline.create_project("Test Movie", "A traveller returns home.", style="Muted film look")
     for step in STEPS:
-        model = next(iter(KitPlatform.models(step.MODEL_TYPE).values()))
-        pipeline.set_model(project.id, step.NAME, KitPlatform.NAME, model.id)
+        model = next(model for model in kit_catalog if model.type is step.MODEL_TYPE)
+        pipeline.set_model(project.id, step.NAME, model.platform, model.id)
     return project.id
 
 

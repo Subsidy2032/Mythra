@@ -22,8 +22,8 @@ class VoiceStep(Step):
         shot = ctx.shot(target)
         if not shot.line:
             return Plan(skip_reason="The shot has no spoken line")
-        platform, _ = ctx.model(self)
-        return Plan(prompt=shot.line, params={"voice": ctx.voice_for(shot.speaker, platform)})
+        voice = ctx.voice_for(shot.speaker, ctx.model(self).platform)
+        return Plan(prompt=shot.line, params={"voice": voice})
 
     def produce(self, ctx, target, plan):
         audio = ctx.client(self).generate(SpeechInput(text=plan.prompt, voice=plan.params["voice"]))

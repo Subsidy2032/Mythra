@@ -1,0 +1,122 @@
+import dataclasses
+
+import pytest
+from sqlalchemy import delete
+from sqlalchemy.exc import IntegrityError
+
+from server import catalog as catalog_module
+from server.catalog import Catalog, ModelNotFoundError, PlatformNotFoundError
+from server.clients.base_client import BaseClient
+from server.constants.ai_platforms import Model, ModelType
+from server.db.tables import ModelRow
+
+TEXT, VIDEO = ModelType.TEXT, ModelType.VIDEO
+
+
+@pytest.fixture
+def catalog():
+    """A catalog with known contents, independent of the seeded models."""
+    return Catalog([
+        Model("beta", "beta-video", VIDEO),
+        Model("alpha", "alpha-text", TEXT),
+        Model("alpha", "alpha-video", VIDEO),
+        Model("alpha", "alpha-old", TEXT, retired=True),
+        Model(catalog_module.DEFAULT_PLATFORM, "default-text", TEXT),
+    ])
+
+
+# Catalog lookups
+
+
+def test_platforms_are_listed_once_in_order(catalog):
+    assert catalog.platforms() == ["alpha", "beta", catalog_module.DEFAULT_PLATFORM]
+
+
+def test_model_lookup(catalog):
+    assert catalog.model("alpha", "alpha-video") == Model("alpha", "alpha-video", VIDEO)
+
+
+def test_unknown_platform_and_model_fail_differently(catalog):
+    with pytest.raises(PlatformNotFoundError):
+        catalog.model("gamma", "alpha-video")
+    with pytest.raises(ModelNotFoundError):
+        catalog.model("alpha", "missing")
+
+
+def test_models_filter_by_platform_and_type_and_hide_retired(catalog):
+    assert [m.id for m in catalog.models("alpha")] == ["alpha-text", "alpha-video"]
+    assert [m.id for m in catalog.models(model_type=VIDEO)] == ["alpha-video", "beta-video"]
+    assert [m.id for m in catalog.models("alpha", TEXT, include_retired=True)] == ["alpha-old", "alpha-text"]
+
+
+def test_retired_models_can_still_be_looked_up(catalog):
+    assert catalog.model("alpha", "alpha-old").retired
+
+
+def test_default_model_comes_from_the_default_platform(catalog):
+    assert catalog.default_model(TEXT).id == "default-text"
+    with pytest.raises(ModelNotFoundError):
+        catalog.default_model(VIDEO)
+
+
+def test_model_basics():
+    model = Model("alpha", "alpha-video", VIDEO)
+    assert str(model) == "alpha/alpha-video"
+    assert (model.max_reference_images, model.supports_first_frame, model.clip_seconds) == (0, False, ())
+    assert not model.retired
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        model.id = "other"
+
+
+# The seeded catalog in the database
+
+
+def test_seeded_catalog_has_consistent_models(store):
+    models = store.load_catalog().models(include_retired=True)
+    assert models
+    for model in models:
+        assert model.id
+        assert model.max_reference_images >= 0
+        assert all(seconds > 0 for seconds in model.clip_seconds)
+        assert list(model.clip_seconds) == sorted(set(model.clip_seconds))
+
+
+@pytest.mark.parametrize("model_type", ModelType, ids=lambda t: t.value)
+def test_default_platform_can_run_every_type(store, model_type):
+    model = store.load_catalog().default_model(model_type)
+    assert BaseClient.has_client(model.platform, model.type)
+
+
+def test_added_models_are_loaded(store):
+    model = Model("newplatform", "new-video", VIDEO, max_reference_images=2, supports_first_frame=True,
+                  clip_seconds=(5, 10), notes="Checked against the docs")
+    store.add_model(model)
+    assert store.load_catalog().model("newplatform", "new-video") == model
+
+
+def test_duplicate_models_are_rejected(store):
+    store.add_model(Model("newplatform", "new-video", VIDEO))
+    with pytest.raises(IntegrityError):
+        store.add_model(Model("newplatform", "new-video", VIDEO))
+
+
+def test_retired_models_stay_in_the_catalog(store):
+    store.add_model(Model("newplatform", "new-video", VIDEO))
+    store.retire_model("newplatform", "new-video")
+
+    catalog = store.load_catalog()
+    assert catalog.model("newplatform", "new-video").retired
+    assert catalog.models("newplatform") == []
+
+
+def test_retiring_an_unknown_model_fails(store):
+    with pytest.raises(ModelNotFoundError):
+        store.retire_model("newplatform", "missing")
+
+
+def test_a_model_in_use_cannot_be_deleted(pipeline, db_sessions):
+    project = pipeline.create_project("Uses Defaults", "A premise")
+    choice = project.model_choices["script"]
+
+    with pytest.raises(IntegrityError), db_sessions.begin() as session:
+        session.execute(delete(ModelRow).where(ModelRow.platform == choice.platform, ModelRow.id == choice.model_id))

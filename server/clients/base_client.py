@@ -3,21 +3,21 @@
 Subclasses declare their input and output types, plus the platform and model
 type they handle, and register themselves automatically:
 
-    class VeoClient(BaseClient[str, bytes], platform=Google, model_type=ModelType.VIDEO):
+    class VeoClient(BaseClient[str, bytes], platform="google", model_type=ModelType.VIDEO):
         def generate(self, input_data: str) -> bytes: ...
 
 A subclass that declares only a platform is a shared base for that platform's
 logic and isn't registered. Its subclasses inherit the platform and declare
 only a model type:
 
-    class GoogleClient(BaseClient[InputT, OutputT], platform=Google): ...
+    class GoogleClient(BaseClient[InputT, OutputT], platform="google"): ...
     class VeoClient(GoogleClient[str, bytes], model_type=ModelType.VIDEO): ...
 """
 
 from abc import ABC, abstractmethod
 from typing import Any, ClassVar, Generic, TypeVar
 
-from server.constants.ai_platforms import AIPlatform, Model, ModelType
+from server.constants.ai_platforms import Model, ModelType
 
 InputT = TypeVar("InputT")
 OutputT = TypeVar("OutputT")
@@ -48,23 +48,24 @@ class ModelMismatchError(ValueError):
 
 
 class BaseClient(ABC, Generic[InputT, OutputT]):
-    _registry: ClassVar[dict[tuple[type[AIPlatform], ModelType], type["BaseClient"]]] = {}
+    # Keyed by platform name (as in the model catalog) and model type.
+    _registry: ClassVar[dict[tuple[str, ModelType], type["BaseClient"]]] = {}
 
-    platform: ClassVar[type[AIPlatform]]
+    platform: ClassVar[str]
     model_type: ClassVar[ModelType]
 
     def __init_subclass__(
         cls,
-        platform: type[AIPlatform] | None = None,
+        platform: str | None = None,
         model_type: ModelType | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init_subclass__(**kwargs)
         inherited_platform = getattr(cls, "platform", None)
         if platform is not None:
-            if inherited_platform is not None and inherited_platform is not platform:
+            if inherited_platform is not None and inherited_platform != platform:
                 raise PlatformMismatchError(
-                    f"{cls.__name__} declares platform {platform.NAME} but inherits {inherited_platform.NAME}"
+                    f"{cls.__name__} declares platform {platform} but inherits {inherited_platform}"
                 )
             cls.platform = platform
 
@@ -78,24 +79,28 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
         if key in BaseClient._registry:
             existing = BaseClient._registry[key].__name__
             raise DuplicateClientError(
-                f"{cls.__name__} conflicts with {existing}: both register {cls.platform.NAME}/{model_type.value}"
+                f"{cls.__name__} conflicts with {existing}: both register {cls.platform}/{model_type.value}"
             )
 
         cls.model_type = model_type
         BaseClient._registry[key] = cls
 
     def __init__(self, model: Model) -> None:
-        if model not in self.platform.models(self.model_type).values():
-            raise ModelMismatchError(f"{model.id} is not a {self.platform.NAME} {self.model_type.value} model")
+        if model.platform != self.platform or model.type is not self.model_type:
+            raise ModelMismatchError(f"{model} is not a {self.platform} {self.model_type.value} model")
         self.model = model
 
     @classmethod
-    def get_client_class(cls, platform: type[AIPlatform], model_type: ModelType) -> type["BaseClient"]:
-        """Return the registered client class for a platform and model type."""
+    def get_client_class(cls, platform: str, model_type: ModelType) -> type["BaseClient"]:
+        """Return the registered client class for a platform name and model type."""
         try:
             return BaseClient._registry[(platform, model_type)]
         except KeyError:
-            raise ClientNotFoundError(f"No client registered for {platform.NAME}/{model_type.value}") from None
+            raise ClientNotFoundError(f"No client registered for {platform}/{model_type.value}") from None
+
+    @classmethod
+    def has_client(cls, platform: str, model_type: ModelType) -> bool:
+        return (platform, model_type) in BaseClient._registry
 
     @abstractmethod
     def generate(self, input_data: InputT) -> OutputT:

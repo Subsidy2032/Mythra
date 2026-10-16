@@ -8,17 +8,12 @@ TEXT = ai_platforms.ModelType.TEXT
 VIDEO = ai_platforms.ModelType.VIDEO
 
 
-def make_platform(name):
-    """A platform with one text and one video model, independent of the real platform data."""
-    return type(
-        f"{name.title()}Platform",
-        (ai_platforms.AIPlatform,),
-        {
-            "NAME": name,
-            "TEXT_MODEL": ai_platforms.Model(f"{name}-text", TEXT),
-            "VIDEO_MODEL": ai_platforms.Model(f"{name}-video", VIDEO),
-        },
-    )
+def text_model(platform):
+    return ai_platforms.Model(platform, f"{platform}-text", TEXT)
+
+
+def video_model(platform):
+    return ai_platforms.Model(platform, f"{platform}-video", VIDEO)
 
 
 @pytest.fixture(autouse=True)
@@ -29,12 +24,12 @@ def isolated_registry(monkeypatch):
 
 @pytest.fixture
 def platform():
-    return make_platform("alpha")
+    return "alpha"
 
 
 @pytest.fixture
 def other_platform():
-    return make_platform("beta")
+    return "beta"
 
 
 def make_video_client(platform):
@@ -52,7 +47,7 @@ def test_subclass_registers_itself(platform):
 
 def test_subclass_gets_platform_and_model_type(platform):
     client_class = make_video_client(platform)
-    assert client_class.platform is platform
+    assert client_class.platform == platform
     assert client_class.model_type is VIDEO
 
 
@@ -96,7 +91,7 @@ def test_platform_only_base_sets_platform_but_is_not_registered(platform):
     class PlatformBase(BaseClient, platform=platform):
         pass
 
-    assert PlatformBase.platform is platform
+    assert PlatformBase.platform == platform
     assert BaseClient._registry == registry_before
 
 
@@ -109,9 +104,9 @@ def test_subclass_of_platform_base_inherits_platform_and_registers(platform):
         def generate(self, input_data):
             return input_data
 
-    assert VideoClient.platform is platform
+    assert VideoClient.platform == platform
     assert BaseClient.get_client_class(platform, VIDEO) is VideoClient
-    assert VideoClient(platform.VIDEO_MODEL).shared() == "shared platform logic"
+    assert VideoClient(video_model(platform)).shared() == "shared platform logic"
 
 
 def test_platform_base_cannot_be_instantiated(platform):
@@ -119,7 +114,7 @@ def test_platform_base_cannot_be_instantiated(platform):
         pass
 
     with pytest.raises(TypeError):
-        PlatformBase(platform.VIDEO_MODEL)
+        PlatformBase(video_model(platform))
 
 
 def test_subclass_may_redeclare_the_same_platform(platform):
@@ -171,28 +166,28 @@ def test_lookup_of_unregistered_pair_fails(platform):
 
 
 def test_client_accepts_matching_model(platform):
-    client = make_video_client(platform)(platform.VIDEO_MODEL)
-    assert client.model is platform.VIDEO_MODEL
+    client = make_video_client(platform)(video_model(platform))
+    assert client.model == video_model(platform)
 
 
 def test_client_rejects_model_of_wrong_type(platform):
     with pytest.raises(base_client.ModelMismatchError):
-        make_video_client(platform)(platform.TEXT_MODEL)
+        make_video_client(platform)(text_model(platform))
 
 
 def test_client_rejects_model_of_wrong_platform(platform, other_platform):
     with pytest.raises(base_client.ModelMismatchError):
-        make_video_client(platform)(other_platform.VIDEO_MODEL)
+        make_video_client(platform)(video_model(other_platform))
 
 
 def test_generate_returns_output(platform):
-    client = make_video_client(platform)(platform.VIDEO_MODEL)
+    client = make_video_client(platform)(video_model(platform))
     assert client.generate("a sunset") == b"alpha-video: a sunset"
 
 
 def test_base_client_cannot_be_instantiated(platform):
     with pytest.raises(TypeError):
-        BaseClient(platform.VIDEO_MODEL)
+        BaseClient(video_model(platform))
 
 
 def test_client_without_generate_cannot_be_instantiated(platform):
@@ -200,4 +195,4 @@ def test_client_without_generate_cannot_be_instantiated(platform):
         pass
 
     with pytest.raises(TypeError, match="generate"):
-        NoGenerate(platform.VIDEO_MODEL)
+        NoGenerate(video_model(platform))

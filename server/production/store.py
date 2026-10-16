@@ -8,6 +8,8 @@ record them fails, they're deleted again. Takes that aren't saved yet have no cr
 """
 
 import json
+import time
+from datetime import timedelta
 from pathlib import Path
 
 from sqlalchemy import delete, select
@@ -30,6 +32,10 @@ from server.production.models import (
     TakeSource,
 )
 from server.production.target import Target
+
+
+# How old an unrecorded media file must be before it counts as orphaned.
+ORPHAN_MIN_AGE = timedelta(hours=1)
 
 
 class ProjectNotFoundError(LookupError):
@@ -231,6 +237,25 @@ class ProjectStore:
 
     def read_media(self, take: Take) -> bytes:
         return self.media_path(take).read_bytes()
+
+    def orphaned_media(self, min_age: timedelta = ORPHAN_MIN_AGE) -> list[str]:
+        """Keys of media files that no take points to and that are older than min_age.
+
+        Newer files are left alone: a run writes its file just before saving the take that points to it.
+        """
+        cutoff = time.time() - min_age.total_seconds()
+        candidates = [key for key in self.media.keys() if self.media.path(key).stat().st_mtime < cutoff]
+        with self.sessions() as session:
+            recorded = set(session.scalars(select(TakeRow.media_key).where(TakeRow.media_key.is_not(None))))
+        return [key for key in candidates if key not in recorded]
+
+    def delete_orphaned_media(self, min_age: timedelta = ORPHAN_MIN_AGE) -> list[str]:
+        """Delete orphaned media files (see orphaned_media) and the folders they leave empty."""
+        orphans = self.orphaned_media(min_age)
+        for key in orphans:
+            self.media.delete(key)
+        self.media.remove_empty_folders()
+        return orphans
 
     def _discard(self, takes: list[Take]) -> None:
         """Delete the media files of takes whose save failed."""

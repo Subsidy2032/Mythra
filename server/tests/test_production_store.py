@@ -1,7 +1,11 @@
+import os
+import time
+from datetime import timedelta
+
 import pydantic
 import pytest
 
-from server.production import models, store as store_module
+from server.production import cleanup, models, store as store_module
 from server.production.media import MediaStore, content_hash
 from server.production.target import Target
 
@@ -179,6 +183,60 @@ def test_failed_save_removes_the_media_it_would_have_recorded(store, project):
     with pytest.raises(store_module.ConcurrentEditError):
         store.save_scene(project.id, stale_copy)
     assert not store.media_path(take).exists()
+
+
+# Orphaned media
+
+
+def write_media(store, key, *, hours_old):
+    store.media.write(key, b"data")
+    timestamp = time.time() - hours_old * 3600
+    os.utime(store.media.path(key), (timestamp, timestamp))
+
+
+@pytest.fixture
+def media_files(store, project):
+    """A recorded take, an old orphan, a brand-new orphan (a run about to save it) and a hidden file."""
+    scene = models.SceneState(number=1)
+    take = media_take(store, scene.slots.setdefault("voice/shot_01", models.Slot()))
+    store.save_scene(project.id, scene)
+    os.utime(store.media_path(take), (time.time() - 7200, time.time() - 7200))
+    write_media(store, "test-project/scenes/001/shots/shot_09/video/take_01.mp4", hours_old=2)
+    write_media(store, "test-project/scenes/001/shots/shot_01/voice/take_02.mp3", hours_old=0)
+    write_media(store, ".gitkeep", hours_old=2)
+    return take
+
+
+def test_orphaned_media_is_old_unrecorded_files_only(store, media_files):
+    assert store.orphaned_media(timedelta(hours=1)) == ["test-project/scenes/001/shots/shot_09/video/take_01.mp4"]
+
+
+def test_deleting_orphaned_media_removes_files_and_empty_folders(store, media_files):
+    deleted = store.delete_orphaned_media(timedelta(hours=1))
+
+    assert deleted == ["test-project/scenes/001/shots/shot_09/video/take_01.mp4"]
+    assert not store.media.path("test-project/scenes/001/shots/shot_09").exists()
+    assert store.media.keys() == [
+        "test-project/scenes/001/shots/shot_01/voice/take_01.mp3",
+        "test-project/scenes/001/shots/shot_01/voice/take_02.mp3",
+    ]
+    assert store.media.path(".gitkeep").exists()
+
+
+def test_cleanup_command_previews_then_deletes(store, media_files, capsys):
+    orphan = "test-project/scenes/001/shots/shot_09/video/take_01.mp4"
+
+    assert cleanup.main(["--dry-run"], store) == [orphan]
+    assert store.media.path(orphan).exists()
+    assert "Would delete 1 orphaned media file(s)" in capsys.readouterr().out
+
+    assert cleanup.main([], store) == [orphan]
+    assert not store.media.path(orphan).exists()
+    assert "Deleted 1 orphaned media file(s)" in capsys.readouterr().out
+
+
+def test_cleanup_with_no_media_folder_finds_nothing(store):
+    assert store.orphaned_media() == []
 
 
 # Media

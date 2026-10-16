@@ -25,9 +25,6 @@ A scene's script is written using the summaries of earlier scenes, but changing 
 ### Concurrency for long runs
 Saves are already safe: a save from an outdated copy of a project or scene fails with `ConcurrentEditError` instead of overwriting someone else's changes. What's missing is for long runs: a model call that takes minutes can end in a conflict, and its output is then discarded. Background runs need workers to claim work first (for example, job rows locked with `SELECT … FOR UPDATE SKIP LOCKED`), so two workers never run the same output and finished work is never thrown away.
 
-### Clean up orphaned media files
-A media file is written before its take is saved to the database. A failed save removes it, but a crash in between leaves a file that no take points to. A cleanup job should find and delete these.
-
 ### Object storage for media
 Media files live on the server's disk. Moving them to S3-compatible storage would let several servers share them; takes already store relative keys, so only `MediaStore` (`server/production/media.py`) needs a new implementation.
 

@@ -27,6 +27,24 @@ class MediaStore:
     def delete(self, key: str) -> None:
         self.path(key).unlink(missing_ok=True)
 
+    def keys(self) -> list[str]:
+        """Keys of every media file, skipping hidden files such as .gitkeep."""
+        if not self.root.is_dir():
+            return []
+        keys = []
+        for path in self.root.rglob("*"):
+            relative = path.relative_to(self.root)
+            if path.is_file() and not any(part.startswith(".") for part in relative.parts):
+                keys.append(relative.as_posix())
+        return sorted(keys)
+
+    def remove_empty_folders(self) -> None:
+        """Remove folders left empty under the root, deepest first; the root itself stays."""
+        folders = [path for path in self.root.rglob("*") if path.is_dir()]
+        for folder in sorted(folders, key=lambda path: len(path.parts), reverse=True):
+            if not any(folder.iterdir()):
+                folder.rmdir()
+
 
 def content_hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()

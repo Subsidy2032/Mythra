@@ -149,6 +149,12 @@ class ProjectStore:
         with self.sessions() as session:
             return list(session.scalars(select(ProjectRow.id).order_by(ProjectRow.id)))
 
+    def project_summaries(self) -> list[tuple[str, str]]:
+        """Every project's ID and title, without loading the rest of each project."""
+        with self.sessions() as session:
+            query = select(ProjectRow.id, ProjectRow.title).order_by(ProjectRow.id)
+            return [(row.id, row.title) for row in session.execute(query)]
+
     def load_project(self, project_id: str) -> Project:
         with self.sessions() as session:
             row = session.get(ProjectRow, project_id)
@@ -226,7 +232,7 @@ class ProjectStore:
     def delete_project(self, project_id: str) -> int:
         """Delete a project with its bible, scenes and takes, then its media files; returns how many files went.
 
-        Rows go first: if deleting files then fails, they're orphans that the media cleanup removes.
+        Rows go first: if deleting files then fails, they're orphans that delete_orphaned_media removes.
         """
         with self.sessions.begin() as session:
             if session.execute(delete(ProjectRow).where(ProjectRow.id == project_id)).rowcount == 0:

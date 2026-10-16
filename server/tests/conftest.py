@@ -18,9 +18,11 @@ from server.constants.ai_platforms import Model, ModelType, Platform
 from server.db.engine import make_engine
 from server.logs import ROOT_LOGGER
 from server.paths import ALEMBIC_INI_FILE
+from server.production.jobs import JobQueue
 from server.production.media import MediaStore
 from server.production.pipeline import STEPS, Pipeline
 from server.production.store import ProjectStore
+from server.production.worker import Worker
 
 
 @pytest.fixture(autouse=True)
@@ -210,6 +212,17 @@ def pipeline(store):
 
 
 @pytest.fixture
+def queue(db_sessions):
+    return JobQueue(db_sessions)
+
+
+@pytest.fixture
+def worker(pipeline, queue):
+    """A worker that tests drive with run_once(), so jobs run in the test's thread."""
+    return Worker(pipeline, queue, name="test-worker")
+
+
+@pytest.fixture
 def kit_catalog(store):
     """The kit platform and models, added to the test database's catalog for this test."""
     store.add_platform(Platform(KIT_PLATFORM, default_voice=KIT_VOICE))
@@ -219,14 +232,19 @@ def kit_catalog(store):
     return KIT_MODELS
 
 
+def kit_project(pipeline, title, premise="A traveller returns home.", **options) -> str:
+    """Create a project whose every step uses the kit platform (needs the kit_catalog fixture); returns its ID."""
+    project = pipeline.create_project(title, premise, **options)
+    for step in (step for step in STEPS if step.MODEL_TYPE):
+        model = next(model for model in KIT_MODELS if model.type is step.MODEL_TYPE)
+        pipeline.set_model(project.id, step.NAME, model.platform, model.id)
+    return project.id
+
+
 @pytest.fixture
 def project_id(pipeline, kit, kit_catalog):
     """A project whose every step uses the kit platform."""
-    project = pipeline.create_project("Test Movie", "A traveller returns home.", style="Muted film look")
-    for step in (step for step in STEPS if step.MODEL_TYPE):
-        model = next(model for model in kit_catalog if model.type is step.MODEL_TYPE)
-        pipeline.set_model(project.id, step.NAME, model.platform, model.id)
-    return project.id
+    return kit_project(pipeline, "Test Movie", style="Muted film look")
 
 
 def states(pipeline, project_id, scene, step_name=None):

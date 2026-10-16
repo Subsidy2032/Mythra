@@ -1,0 +1,11 @@
+# Kept out of the server image: secrets (compose passes settings as environment variables), local tooling,
+# tests and generated media.
+.env*
+.git
+.venv
+**/__pycache__
+**/.pytest_cache
+*.egg-info
+docs
+server/tests
+server/data/media

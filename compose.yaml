@@ -1,4 +1,26 @@
-# Development database. Values come from .env (copy .env.example to start).
+# Mythra: the database, the API and a worker. Values come from .env (copy .env.example to start).
+#
+#   docker compose up -d --build            # everything; the API is on http://127.0.0.1:${MYTHRA_API_PORT}
+#   docker compose up -d postgres           # only the database, to run the server and tests from the venv
+#   docker compose up -d --scale worker=3   # more workers, to run jobs of several projects at once
+
+# Settings shared by the services that run the server image. Only migrate builds it; the others use it.
+x-server: &server
+  image: mythra-server
+  pull_policy: never
+  env_file: .env
+  environment:
+    # Inside compose the database is the postgres service, not the port published on the host.
+    MYTHRA_DB_HOST: postgres
+    MYTHRA_DB_PORT: 5432
+    MYTHRA_MEDIA_DIR: /data/media
+  volumes:
+    - media:/data/media
+  restart: unless-stopped
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+
 services:
   postgres:
     image: postgres:16
@@ -17,6 +39,41 @@ services:
       interval: 2s
       timeout: 5s
       retries: 15
+    restart: unless-stopped
+
+  # Brings the schema up to date, then exits; the api and worker start once it has succeeded.
+  migrate:
+    <<: *server
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    command: ["alembic", "-c", "server/alembic.ini", "upgrade", "head"]
+    volumes: []
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *server
+    command: ["uvicorn", "--factory", "server.api.app:app_from_settings", "--host", "0.0.0.0", "--port", "8000"]
+    # Published on localhost only: the API has no authentication yet.
+    ports:
+      - "127.0.0.1:${MYTHRA_API_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/openapi.json')"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  worker:
+    <<: *server
+    command: ["python", "-m", "server.production.worker"]
+    # On SIGTERM the worker finishes its current job first. A job still running when this runs out is
+    # killed, and marked failed once its heartbeat is stale (see docs/api.md).
+    stop_grace_period: 10m
 
 volumes:
   postgres-data:
+  # Generated media, written by workers and served by the API.
+  media:

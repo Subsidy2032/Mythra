@@ -8,7 +8,8 @@ from server.clients.base_client import ClientNotFoundError
 from server.constants.ai_platforms import Model, ModelType
 from server.production import pipeline as pipeline_module
 from server.production.models import Script
-from server.production.pipeline import StepFailedError, StepNotReadyError
+from server.production.pipeline import Action, StepFailedError, StepNotReadyError
+from server.production.target import Target
 
 
 def run_script(pipeline, project_id, scene=None, direction=None):
@@ -32,6 +33,25 @@ def test_duplicate_project_fails(pipeline):
     pipeline.create_project("My Movie", "A premise")
     with pytest.raises(ValueError):
         pipeline.create_project("My Movie", "Another premise")
+
+
+def test_update_project_changes_only_the_given_fields(pipeline):
+    project = pipeline.create_project("My Movie", "A premise", style="Noir")
+
+    updated = pipeline.update_project(project.id, title="Better Title", aspect_ratio="1:1")
+
+    assert pipeline.load_project(project.id) == updated
+    assert (updated.title, updated.premise, updated.style, updated.aspect_ratio) == (
+        "Better Title", "A premise", "Noir", "1:1"
+    )
+
+
+def test_update_project_validates(pipeline):
+    project = pipeline.create_project("My Movie", "A premise")
+
+    with pytest.raises(ValueError, match="aspect_ratio"):
+        pipeline.update_project(project.id, aspect_ratio="wide")
+    assert pipeline.load_project(project.id).aspect_ratio == "16:9"
 
 
 def test_set_model_validates(pipeline, project_id):
@@ -336,6 +356,40 @@ def test_run_all_finishes_the_scene_and_next_actions_empties(pipeline, project_i
     assert actions[0].step == "script"
     assert pipeline.next_actions(project_id, scene) == []
     assert set(states(pipeline, project_id, scene).values()) <= {"done", "skipped"}
+
+
+def test_run_all_reports_each_action_as_it_finishes(pipeline, project_id, kit):
+    scene = pipeline.new_scene(project_id)
+    reported = []
+
+    actions = pipeline.run_all(project_id, scene, on_done=reported.append)
+
+    assert reported == actions
+
+
+def test_run_reports_each_target_and_raising_stops_the_run(pipeline, project_id, kit):
+    scene = run_script(pipeline, project_id)
+    reported = []
+
+    def stop_after_first(action):
+        reported.append(action)
+        raise RuntimeError("stop")
+
+    with pytest.raises(RuntimeError, match="stop"):
+        pipeline.run(project_id, scene, "voice", on_done=stop_after_first)
+
+    assert reported == [Action("voice", Target.for_shot(scene, "shot_01"))]
+    assert states(pipeline, project_id, scene, "voice") == {("voice", "shot_01"): "done",
+                                                           ("voice", "shot_02"): "pending"}
+
+
+def test_redo_reports_each_target(pipeline, project_id, kit):
+    scene = run_script(pipeline, project_id)
+    reported = []
+
+    pipeline.redo(project_id, scene, "script", on_done=reported.append)
+
+    assert reported == [Action("script", Target.for_scene(scene))]
 
 
 def test_run_next_goes_one_action_at_a_time(pipeline, project_id, kit):

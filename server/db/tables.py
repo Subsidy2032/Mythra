@@ -198,3 +198,52 @@ class TakeRow(Base):
     source: Mapped[str] = mapped_column(String(16))
     duration_seconds: Mapped[float | None] = mapped_column(Float)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+JOB_KINDS = ("run", "redo", "run_all", "generate_asset")
+JOB_STATUSES = ("queued", "running", "succeeded", "failed", "cancelled")
+
+
+def _one_of(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN ({', '.join(repr(value) for value in values)})"
+
+
+class JobRow(Base):
+    """A run queued for a worker. A project's jobs run one at a time, in the order they were queued."""
+
+    __tablename__ = "jobs"
+    __table_args__ = (
+        CheckConstraint(_one_of("kind", JOB_KINDS), name="kind"),
+        CheckConstraint(_one_of("status", JOB_STATUSES), name="status"),
+        # Two runs in one project could both save the project, and one save would be rejected.
+        Index("uq_jobs_running_per_project", "project_id", unique=True, postgresql_where=text("status = 'running'")),
+        Index("ix_jobs_project_status", "project_id", "status"),
+        ForeignKeyConstraint(
+            ["project_id", "scene_number"],
+            ["scenes.project_id", "scenes.number"],
+            ondelete="CASCADE",
+            name="fk_jobs_scene",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[str] = mapped_column(Id, ForeignKey("projects.id", ondelete="CASCADE"))
+    # NULL for bible asset jobs.
+    scene_number: Mapped[int | None] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(16))
+    step: Mapped[str | None] = mapped_column(Id)
+    shot: Mapped[str | None] = mapped_column(Id)
+    effect: Mapped[str | None] = mapped_column(Id)
+    asset_kind: Mapped[str | None] = mapped_column(String(16))
+    asset_id: Mapped[str | None] = mapped_column(Id)
+    status: Mapped[str] = mapped_column(String(16), server_default="queued")
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    # Targets finished so far, as Target fields.
+    progress: Mapped[list] = mapped_column(JSONB, server_default="[]")
+    error: Mapped[str | None] = mapped_column(Text)
+    worker: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Updated while a worker runs the job; a stale heartbeat means the worker stopped.
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

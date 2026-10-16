@@ -1,0 +1,290 @@
+import os
+import time
+
+import pytest
+from conftest import script_dict
+from fastapi.testclient import TestClient
+
+from server.api.app import create_app
+
+SCENE_1 = "/projects/test-movie/scenes/1"
+
+
+@pytest.fixture
+def client(pipeline, queue):
+    with TestClient(create_app(pipeline, queue)) as client:
+        yield client
+
+
+@pytest.fixture
+def produced(client, project_id, worker):
+    """Scene 1 of the test project, fully produced through a run_all job."""
+    assert client.post(f"/projects/{project_id}/scenes", json={}).json() == {"number": 1}
+    job = client.post(SCENE_1 + "/jobs", json={"action": "run_all"}).json()
+    worker.run_once()
+    assert client.get(f"/jobs/{job['id']}").json()["status"] == "succeeded"
+    return 1
+
+
+# Projects and the bible
+
+
+def test_project_lifecycle(client, kit_catalog):
+    created = client.post("/projects", json={"title": "API Movie", "premise": "A premise", "style": "Noir"})
+    assert created.status_code == 201
+    assert created.json()["id"] == "api-movie"
+    assert client.get("/projects").json() == [{"id": "api-movie", "title": "API Movie"}]
+
+    updated = client.patch("/projects/api-movie", json={"title": "Better Title"})
+    assert (updated.json()["title"], updated.json()["style"]) == ("Better Title", "Noir")
+    assert client.get("/projects/api-movie").json()["title"] == "Better Title"
+
+    assert client.delete("/projects/api-movie").status_code == 204
+    missing = client.get("/projects/api-movie")
+    assert (missing.status_code, missing.json()) == (404, {"detail": "No project 'api-movie'"})
+
+
+def test_project_requests_are_validated(client, project_id):
+    duplicate = client.post("/projects", json={"title": "Test Movie", "premise": "Again"})
+    assert (duplicate.status_code, duplicate.json()["detail"]) == (400, "Project 'test-movie' already exists")
+    assert client.patch(f"/projects/{project_id}", json={"aspect_ratio": "wide"}).status_code == 422
+    assert client.patch(f"/projects/{project_id}", json={"titel": "Typo"}).status_code == 422
+
+
+def test_bible_editing(client, pipeline, project_id):
+    hero = client.post(f"/projects/{project_id}/characters", json={"name": "Hero", "description": "Tired"})
+    assert (hero.status_code, hero.json()["id"]) == (201, "hero")
+    renamed = client.patch(f"/projects/{project_id}/characters/hero", json={"name": "The Hero"})
+    assert renamed.json() == {"id": "hero", "name": "The Hero", "description": "Tired", "voices": {}}
+    assert client.put(f"/projects/{project_id}/characters/hero/voices/kit", json={"voice_id": "deep"}).status_code == 204
+    assert client.put(f"/projects/{project_id}/narrator/voices/kit", json={"voice_id": "calm"}).status_code == 204
+    town = client.post(f"/projects/{project_id}/locations", json={"name": "Town", "description": "Dusty"})
+    assert town.status_code == 201
+    assert client.patch(f"/projects/{project_id}/locations/town", json={"description": "Dustier"}).status_code == 200
+
+    project = pipeline.load_project(project_id)
+    assert project.character("hero").voices == {"kit": "deep"}
+    assert project.narrator_voices == {"kit": "calm"}
+    assert project.location("town").description == "Dustier"
+    missing = client.patch(f"/projects/{project_id}/characters/nobody", json={"name": "X"})
+    assert (missing.status_code, missing.json()["detail"]) == (404, "No character 'nobody'")
+
+
+def test_choosing_models(client, pipeline, project_id):
+    assert client.put(f"/projects/{project_id}/models/video", json={"platform": "kit",
+                                                                    "model_id": "kit-video-basic"}).status_code == 204
+    assert pipeline.load_project(project_id).model_choices["video"].model_id == "kit-video-basic"
+
+    wrong_type = client.put(f"/projects/{project_id}/models/video", json={"platform": "kit", "model_id": "kit-text"})
+    assert (wrong_type.status_code, wrong_type.json()["detail"]) == (400, "video needs a video model, not text")
+    unknown = client.put(f"/projects/{project_id}/models/video", json={"platform": "kit", "model_id": "nope"})
+    assert unknown.status_code == 404
+
+
+def test_model_catalog(client, kit_catalog):
+    videos = client.get("/models", params={"type": "video"}).json()
+    assert {"kit-video", "kit-video-basic"} <= {model["id"] for model in videos}
+    assert {model["type"] for model in videos} == {"video"}
+    kit_video = next(model for model in videos if model["id"] == "kit-video")
+    assert (kit_video["clip_seconds"], kit_video["supports_first_frame"]) == ([4, 8], True)
+    # Every kit model has a client.
+    assert not {model["platform"] for model in client.get("/models/unavailable").json()} & {"kit", "kit-quiet"}
+
+
+# Scenes, running and status
+
+
+def test_producing_a_scene_through_a_job(client, pipeline, project_id, produced):
+    job = client.get(f"/projects/{project_id}/jobs").json()[0]
+    assert (job["kind"], job["progress"][0]) == ("run_all", {"step": "script", "scene": 1})
+
+    statuses = client.get(SCENE_1 + "/status").json()
+    assert {status["state"] for status in statuses} <= {"done", "skipped"}
+    voice = next(s for s in statuses if s["step"] == "voice" and s["target"]["shot"] == "shot_02")
+    assert voice == {"step": "voice", "state": "done", "ready": True, "takes": 1, "selected": 1, "message": None,
+                     "target": {"scene": 1, "shot": "shot_02", "effect": None, "asset_kind": None, "asset_id": None}}
+    assert client.get(SCENE_1 + "/next").json() == []
+
+    video = client.get(SCENE_1 + "/slots/video/file", params={"shot": "shot_01"})
+    assert video.status_code == 200
+    assert video.content == pipeline.read_take(project_id, 1, "video", shot="shot_01")
+    assert client.get(SCENE_1).json()["number"] == 1
+    assert client.get(f"/projects/{project_id}/scenes").json() == [1]
+
+
+def test_queuing_runs_for_one_step(client, project_id, worker):
+    client.post(f"/projects/{project_id}/scenes", json={"direction": "At dawn"})
+    script = client.post(SCENE_1 + "/jobs", json={"step": "script"})
+    assert (script.status_code, script.json()["status"]) == (202, "queued")
+    voice = client.post(SCENE_1 + "/jobs", json={"step": "voice", "shot": "shot_02"}).json()
+    worker.run_once()
+    worker.run_once()
+
+    assert client.get(f"/jobs/{voice['id']}").json()["progress"] == [{"step": "voice", "scene": 1, "shot": "shot_02"}]
+    redo = client.post(SCENE_1 + "/jobs", json={"action": "redo", "step": "script"}).json()
+    worker.run_once()
+    assert client.get(f"/jobs/{redo['id']}").json()["status"] == "succeeded"
+    assert client.get(SCENE_1 + "/slots/script").json()["selected"] == 2
+
+
+def test_queuing_checks_arguments(client, project_id):
+    client.post(f"/projects/{project_id}/scenes", json={})
+    unknown = client.post(SCENE_1 + "/jobs", json={"step": "nope"})
+    assert unknown.status_code == 400
+    assert unknown.json()["detail"].startswith("Unknown step 'nope'")
+    assert client.post(SCENE_1 + "/jobs", json={"action": "jump"}).status_code == 422
+    assert client.post(f"/projects/{project_id}/scenes/9/jobs", json={"action": "run_all"}).status_code == 404
+
+
+def test_scene_direction_and_deletion(client, pipeline, project_id):
+    client.post(f"/projects/{project_id}/scenes", json={})
+    assert client.put(SCENE_1 + "/direction", json={"direction": "Rain"}).status_code == 204
+    assert pipeline.load_scene(project_id, 1).direction == "Rain"
+    assert client.put(SCENE_1 + "/direction", json={"direction": None}).status_code == 204
+    assert pipeline.load_scene(project_id, 1).direction is None
+
+    assert client.delete(SCENE_1).status_code == 204
+    assert client.get(SCENE_1).status_code == 404
+    assert client.delete(SCENE_1).status_code == 404
+
+
+def test_script_before_it_exists_is_a_conflict(client, project_id):
+    client.post(f"/projects/{project_id}/scenes", json={})
+    response = client.get(SCENE_1 + "/script")
+    assert (response.status_code, response.json()["detail"]) == (409, "Scene 1 has no script yet")
+
+
+# Editing and takes
+
+
+def test_editing_the_script(client, project_id, produced):
+    script = client.get(SCENE_1 + "/script").json()
+    script["shots"][0]["visual"] = "The town at dusk"
+
+    assert client.put(SCENE_1 + "/script", json=script).status_code == 204
+
+    slot = client.get(SCENE_1 + "/slots/script").json()
+    assert (len(slot["takes"]), slot["selected"], slot["takes"][1]["source"]) == (2, 2, "edited")
+    keyframe = client.get(SCENE_1 + "/status").json()
+    stale = {s["target"]["shot"] for s in keyframe if s["step"] == "keyframe" and s["state"] == "stale"}
+    assert stale == {"shot_01"}
+
+    assert client.put(SCENE_1 + "/script", json={**script_dict(), "extra": 1}).status_code == 422
+
+
+def test_selecting_and_accepting_takes(client, project_id, produced, worker):
+    client.post(SCENE_1 + "/jobs", json={"action": "redo", "step": "keyframe", "shot": "shot_01"})
+    worker.run_once()
+
+    assert client.put(SCENE_1 + "/slots/keyframe/selected", params={"shot": "shot_01"},
+                      json={"take": 1}).status_code == 204
+    assert client.get(SCENE_1 + "/slots/keyframe", params={"shot": "shot_01"}).json()["selected"] == 1
+    missing = client.put(SCENE_1 + "/slots/keyframe/selected", params={"shot": "shot_01"}, json={"take": 9})
+    assert (missing.status_code, missing.json()["detail"]) == (404, "No take 9")
+
+    client.put(SCENE_1 + "/direction", json={"direction": "Make it rain"})
+    assert client.get(SCENE_1 + "/status").json()[0]["state"] == "stale"
+    assert client.post(SCENE_1 + "/slots/script/accept").status_code == 204
+    assert client.get(SCENE_1 + "/status").json()[0]["state"] == "done"
+
+
+def test_uploading_takes(client, project_id, produced):
+    upload = client.post(SCENE_1 + "/slots/keyframe/takes", params={"shot": "shot_01"},
+                         files={"file": ("frame.png", b"my own frame", "image/png")})
+    assert upload.status_code == 201
+    assert (upload.json()["selected"], upload.json()["takes"][-1]["source"]) == (2, "uploaded")
+    download = client.get(SCENE_1 + "/slots/keyframe/file", params={"shot": "shot_01"})
+    assert download.content == b"my own frame"
+    assert client.get(SCENE_1 + "/slots/keyframe/file", params={"shot": "shot_01", "take": 1}).content != b"my own frame"
+
+    no_duration = client.post(SCENE_1 + "/slots/voice/takes", params={"shot": "shot_02"},
+                              files={"file": ("line.mp3", b"audio", "audio/mpeg")})
+    assert (no_duration.status_code, no_duration.json()["detail"]) == (400, "Uploaded voice takes need duration_seconds")
+    voice = client.post(SCENE_1 + "/slots/voice/takes", params={"shot": "shot_02"}, data={"duration_seconds": "2.5"},
+                        files={"file": ("line.mp3", b"audio", "audio/mpeg")})
+    assert voice.json()["takes"][-1]["duration_seconds"] == 2.5
+
+
+def test_slot_target_errors(client, project_id, produced):
+    no_shot = client.get(SCENE_1 + "/slots/voice")
+    assert (no_shot.status_code, no_shot.json()["detail"]) == (400, "voice is per shot, so a shot is needed")
+    assert client.get(SCENE_1 + "/slots/voice", params={"shot": "shot_99"}).status_code == 400
+    script_file = client.get(SCENE_1 + "/slots/script/file")
+    assert (script_file.status_code, script_file.json()["detail"]) == (400, "Take 1 has no media file")
+
+
+# Bible assets
+
+
+def test_reference_images(client, project_id, worker):
+    client.post(f"/projects/{project_id}/characters", json={"name": "Hero", "description": "Tired"})
+    asset = f"/projects/{project_id}/assets/character/hero"
+    assert client.get(asset).json()["status"]["state"] == "pending"
+
+    job = client.post(asset + "/jobs")
+    assert job.status_code == 202
+    worker.run_once()
+    generated = client.get(asset).json()
+    assert (generated["status"]["state"], len(generated["slot"]["takes"])) == ("done", 1)
+
+    upload = client.post(asset + "/takes", files={"file": ("hero.png", b"drawn by hand", "image/png")})
+    assert upload.json()["selected"] == 2
+    assert client.get(asset + "/file").content == b"drawn by hand"
+    assert client.put(asset + "/selected", json={"take": 1}).status_code == 204
+    assert client.get(asset + "/file").content != b"drawn by hand"
+    assert client.post(asset + "/accept").status_code == 204
+
+    assert client.get(f"/projects/{project_id}/assets/character/nobody").status_code == 400
+    assert client.get(f"/projects/{project_id}/assets/prop/hero").status_code == 422
+
+
+# Jobs
+
+
+def test_cancelling_jobs(client, project_id):
+    client.post(f"/projects/{project_id}/scenes", json={})
+    job = client.post(SCENE_1 + "/jobs", json={"action": "run_all"}).json()
+
+    cancelled = client.post(f"/jobs/{job['id']}/cancel")
+    assert cancelled.json()["status"] == "cancelled"
+    again = client.post(f"/jobs/{job['id']}/cancel")
+    assert (again.status_code, again.json()["detail"]) == (409, f"Job {job['id']} already finished (cancelled)")
+    assert client.get(f"/projects/{project_id}/jobs", params={"status": "queued"}).json() == []
+    assert client.get("/jobs/999999").status_code == 404
+    assert client.get("/projects/nope/jobs").status_code == 404
+
+
+def test_a_running_job_blocks_edits_but_not_reads_or_queuing(client, queue, project_id):
+    client.post(f"/projects/{project_id}/scenes", json={})
+    job = client.post(SCENE_1 + "/jobs", json={"action": "run_all"}).json()
+    queue.claim("elsewhere")
+
+    busy = client.put(SCENE_1 + "/direction", json={"direction": "Rain"})
+    assert busy.status_code == 409
+    assert busy.json()["detail"] == f"Project 'test-movie' is busy running job {job['id']}; wait for it to finish or cancel it"
+    assert client.delete(f"/projects/{project_id}").status_code == 409
+    assert client.post(f"/projects/{project_id}/characters", json={"name": "A", "description": "B"}).status_code == 409
+
+    assert client.get(SCENE_1 + "/status").status_code == 200
+    assert client.post(SCENE_1 + "/jobs", json={"step": "script"}).status_code == 202
+    assert client.post(f"/jobs/{job['id']}/cancel").json()["cancel_requested"] is True
+
+
+# Orphaned media
+
+
+def test_orphaned_media_is_listed_then_deleted(client, store, project_id, produced):
+    recorded = set(store.media.keys())
+    old, new = "test-movie/scenes/001/shots/shot_09/video/take_01.mp4", "test-movie/scenes/001/new.mp4"
+    for key, hours_old in ((old, 2), (new, 0.5)):
+        store.media.write(key, b"left behind")
+        mtime = time.time() - hours_old * 3600
+        os.utime(store.media.path(key), (mtime, mtime))
+
+    assert client.get("/media/orphans").json() == [old]
+    assert client.get("/media/orphans", params={"min_age_hours": 0.25}).json() == [new, old]
+    assert client.get("/media/orphans", params={"min_age_hours": -1}).status_code == 422
+
+    assert client.delete("/media/orphans").json() == [old]
+    assert set(store.media.keys()) == recorded | {new}
+    assert not store.media.path("test-movie/scenes/001/shots/shot_09").exists()

@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import PositiveFloat, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
@@ -26,6 +26,9 @@ class Settings(BaseSettings):
 
     # Where generated media files are stored; set it to a mounted volume on a server.
     mythra_media_dir: Path = MEDIA_DIR
+
+    # How long a worker waits before checking again when no job is queued.
+    mythra_worker_poll_seconds: PositiveFloat = 1.0
 
     mythra_log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     # "text" for reading in a terminal, "json" (one object per line) for a log collector.

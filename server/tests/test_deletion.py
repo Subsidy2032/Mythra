@@ -1,24 +1,15 @@
 import logging
 
 import pytest
-from conftest import KIT_MODELS, states
+from conftest import kit_project, states
 from sqlalchemy import func, select
 
 from server.db.tables import CharacterRow, LocationRow, ModelChoiceRow, SceneRow, SlotRow, TakeRow
 from server.logs import ROOT_LOGGER
 from server.production import models
 from server.production.media import MediaStore
-from server.production.pipeline import STEPS
 from server.production.store import ConcurrentEditError, ProjectNotFoundError, SceneNotFoundError
 from server.production.target import Target
-
-
-def kit_project(pipeline, title):
-    project = pipeline.create_project(title, "A premise")
-    for step in (step for step in STEPS if step.MODEL_TYPE):
-        model = next(model for model in KIT_MODELS if model.type is step.MODEL_TYPE)
-        pipeline.set_model(project.id, step.NAME, model.platform, model.id)
-    return project.id
 
 
 def produce_scene(pipeline, project_id):

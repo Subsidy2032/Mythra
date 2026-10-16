@@ -16,6 +16,7 @@ import inspect
 import logging
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -97,6 +98,10 @@ class Action:
     target: Target
 
 
+# Called after each target a run finishes; raising stops the run before the next target.
+OnDone = Callable[[Action], None]
+
+
 def _logged(method):
     """Run a public method with its project and scene in the logging context."""
     signature = inspect.signature(method)
@@ -152,6 +157,25 @@ class Pipeline:
     @_logged
     def load_project(self, project_id: str) -> Project:
         return self.store.load_project(project_id)
+
+    @_logged
+    def update_project(
+        self,
+        project_id: str,
+        *,
+        title: str | None = None,
+        premise: str | None = None,
+        style: str | None = None,
+        aspect_ratio: str | None = None,
+    ) -> Project:
+        project = self.store.load_project(project_id)
+        changes = {"title": title, "premise": premise, "style": style, "aspect_ratio": aspect_ratio}
+        updated = Project.model_validate(
+            {**project.model_dump(), **{field: value for field, value in changes.items() if value is not None}}
+        )
+        self.store.save_project(updated)
+        _info("project updated")
+        return updated
 
     @_logged
     def delete_project(self, project_id: str) -> None:
@@ -264,6 +288,10 @@ class Pipeline:
         return self.store.scene_numbers(project_id)
 
     @_logged
+    def load_scene(self, project_id: str, scene: int) -> SceneState:
+        return self.store.load_scene(project_id, scene)
+
+    @_logged
     def new_scene(self, project_id: str, direction: str | None = None) -> int:
         self.store.load_project(project_id)
         number = max(self.store.scene_numbers(project_id), default=0) + 1
@@ -312,17 +340,31 @@ class Pipeline:
 
     @_logged
     def run(
-        self, project_id: str, scene: int, step_name: str, shot: str | None = None, *, effect: str | None = None
+        self,
+        project_id: str,
+        scene: int,
+        step_name: str,
+        shot: str | None = None,
+        *,
+        effect: str | None = None,
+        on_done: OnDone | None = None,
     ) -> list[Target]:
         """Run a step for every target that needs work (or just one shot or effect), returning the targets run."""
-        return self._run(project_id, scene, step_name, shot, effect, redo=False)
+        return self._run(project_id, scene, step_name, shot, effect, redo=False, on_done=on_done)
 
     @_logged
     def redo(
-        self, project_id: str, scene: int, step_name: str, shot: str | None = None, *, effect: str | None = None
+        self,
+        project_id: str,
+        scene: int,
+        step_name: str,
+        shot: str | None = None,
+        *,
+        effect: str | None = None,
+        on_done: OnDone | None = None,
     ) -> list[Target]:
         """Generate a new take for every target (or just one shot or effect), even ones that are already done."""
-        return self._run(project_id, scene, step_name, shot, effect, redo=True)
+        return self._run(project_id, scene, step_name, shot, effect, redo=True, on_done=on_done)
 
     @_logged
     def run_next(self, project_id: str, scene: int) -> Action | None:
@@ -336,7 +378,7 @@ class Pipeline:
         return action
 
     @_logged
-    def run_all(self, project_id: str, scene: int) -> list[Action]:
+    def run_all(self, project_id: str, scene: int, *, on_done: OnDone | None = None) -> list[Action]:
         """Run actions until nothing can run; a failure stops it and raises StepFailedError."""
         done = []
         started = time.perf_counter()
@@ -344,6 +386,8 @@ class Pipeline:
             if done and done[-1] == action:
                 raise RuntimeError(f"{action.step} for {action.target.describe()} still needs work after running")
             done.append(action)
+            if on_done is not None:
+                on_done(action)
         _info("scene run finished", actions=len(done), seconds=_since(started))
         return done
 
@@ -472,6 +516,11 @@ class Pipeline:
         return self._status(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id))
 
     @_logged
+    def asset_slot(self, project_id: str, kind: AssetKind, asset_id: str) -> Slot:
+        ctx = self._context(project_id)
+        return ctx.slot("reference_image", self._asset_target(ctx, kind, asset_id))
+
+    @_logged
     def asset_take_path(self, project_id: str, kind: AssetKind, asset_id: str, *, take: int | None = None) -> Path:
         ctx = self._context(project_id)
         return ctx.media_path(self._take(ctx, "reference_image", self._asset_target(ctx, kind, asset_id), take))
@@ -560,7 +609,15 @@ class Pipeline:
         )
 
     def _run(
-        self, project_id: str, scene: int, step_name: str, shot: str | None, effect: str | None, *, redo: bool
+        self,
+        project_id: str,
+        scene: int,
+        step_name: str,
+        shot: str | None,
+        effect: str | None,
+        *,
+        redo: bool,
+        on_done: OnDone | None,
     ) -> list[Target]:
         ctx = self._context(project_id, scene)
         step = _step(step_name)
@@ -581,6 +638,8 @@ class Pipeline:
             raise StepNotReadyError(f"{step_name} can't run yet: {details}")
         for target in targets:
             self._run_target(ctx, step, target)
+            if on_done is not None:
+                on_done(Action(step_name, target))
         return targets
 
     def _run_target(self, ctx: StepContext, step: Step, target: Target) -> None:

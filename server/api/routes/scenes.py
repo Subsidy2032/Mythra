@@ -1,0 +1,126 @@
+"""Scenes, their status and script, and the takes of each step's output.
+
+A slot is one step's output for the scene, a shot (?shot=) or a sound effect in a shot (?shot=&effect=).
+"""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Form, UploadFile
+from fastapi.responses import FileResponse
+
+from server.api.deps import Idle, PipelineDep
+from server.api.schemas import ActionOut, Direction, SceneCreate, SceneCreated, SlotStatusOut, TakeChoice
+from server.production.models import SceneState, Script, Slot
+
+router = APIRouter(tags=["scenes"])
+SCENES = "/projects/{project_id}/scenes"
+SCENE = SCENES + "/{scene}"
+SLOT = SCENE + "/slots/{step}"
+
+
+@router.get(SCENES)
+def list_scenes(project_id: str, pipeline: PipelineDep) -> list[int]:
+    return pipeline.scenes(project_id)
+
+
+@router.post(SCENES, status_code=201, dependencies=[Idle])
+def new_scene(project_id: str, body: SceneCreate, pipeline: PipelineDep) -> SceneCreated:
+    return SceneCreated(number=pipeline.new_scene(project_id, body.direction))
+
+
+@router.get(SCENE)
+def get_scene(project_id: str, scene: int, pipeline: PipelineDep) -> SceneState:
+    return pipeline.load_scene(project_id, scene)
+
+
+@router.delete(SCENE, status_code=204, dependencies=[Idle])
+def delete_scene(project_id: str, scene: int, pipeline: PipelineDep) -> None:
+    """Permanently delete the scene with its takes, media files and queued jobs. Other scenes keep their numbers."""
+    pipeline.delete_scene(project_id, scene)
+
+
+@router.put(SCENE + "/direction", status_code=204, dependencies=[Idle])
+def set_direction(project_id: str, scene: int, body: Direction, pipeline: PipelineDep) -> None:
+    pipeline.set_direction(project_id, scene, body.direction)
+
+
+@router.get(SCENE + "/status")
+def status(project_id: str, scene: int, pipeline: PipelineDep) -> list[SlotStatusOut]:
+    return [SlotStatusOut.of(slot_status) for slot_status in pipeline.status(project_id, scene)]
+
+
+@router.get(SCENE + "/next")
+def next_actions(project_id: str, scene: int, pipeline: PipelineDep) -> list[ActionOut]:
+    """Every step and target that needs work and can run now."""
+    return [ActionOut.of(action) for action in pipeline.next_actions(project_id, scene)]
+
+
+@router.get(SCENE + "/script")
+def get_script(project_id: str, scene: int, pipeline: PipelineDep) -> Script:
+    return pipeline.script(project_id, scene)
+
+
+@router.put(SCENE + "/script", status_code=204, dependencies=[Idle])
+def edit_script(project_id: str, scene: int, body: Script, pipeline: PipelineDep) -> None:
+    """Save an edited script as a new take. Shots keep their IDs; shots without one get a new ID."""
+    pipeline.edit_script(project_id, scene, body)
+
+
+@router.get(SLOT)
+def get_slot(
+    project_id: str, scene: int, step: str, pipeline: PipelineDep, shot: str | None = None, effect: str | None = None
+) -> Slot:
+    return pipeline.slot(project_id, scene, step, shot=shot, effect=effect)
+
+
+@router.post(SLOT + "/takes", status_code=201, dependencies=[Idle])
+def upload_take(
+    project_id: str,
+    scene: int,
+    step: str,
+    file: UploadFile,
+    pipeline: PipelineDep,
+    duration_seconds: Annotated[float | None, Form()] = None,
+    shot: str | None = None,
+    effect: str | None = None,
+) -> Slot:
+    """Save a file you made yourself as a new, selected take. Voice takes need duration_seconds."""
+    pipeline.upload(
+        project_id, scene, step, file.file.read(), shot=shot, effect=effect, duration_seconds=duration_seconds
+    )
+    return pipeline.slot(project_id, scene, step, shot=shot, effect=effect)
+
+
+@router.put(SLOT + "/selected", status_code=204, dependencies=[Idle])
+def select_take(
+    project_id: str,
+    scene: int,
+    step: str,
+    body: TakeChoice,
+    pipeline: PipelineDep,
+    shot: str | None = None,
+    effect: str | None = None,
+) -> None:
+    pipeline.select_take(project_id, scene, step, body.take, shot=shot, effect=effect)
+
+
+@router.post(SLOT + "/accept", status_code=204, dependencies=[Idle])
+def accept(
+    project_id: str, scene: int, step: str, pipeline: PipelineDep, shot: str | None = None, effect: str | None = None
+) -> None:
+    """Keep the selected take even though its inputs changed, so it's no longer stale."""
+    pipeline.accept(project_id, scene, step, shot=shot, effect=effect)
+
+
+@router.get(SLOT + "/file", response_class=FileResponse)
+def take_file(
+    project_id: str,
+    scene: int,
+    step: str,
+    pipeline: PipelineDep,
+    shot: str | None = None,
+    effect: str | None = None,
+    take: int | None = None,
+) -> FileResponse:
+    """A media take's file, the selected take by default. Script takes have no file; their content is in the slot."""
+    return FileResponse(pipeline.take_path(project_id, scene, step, shot=shot, effect=effect, take=take))

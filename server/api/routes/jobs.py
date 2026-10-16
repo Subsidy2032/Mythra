@@ -1,0 +1,34 @@
+"""Queuing runs for workers, following them, and cancelling them."""
+
+from fastapi import APIRouter
+
+from server.api.deps import PipelineDep, QueueDep
+from server.api.schemas import RunRequest
+from server.production.jobs import Job, JobStatus
+from server.production.store import ProjectNotFoundError
+
+router = APIRouter(tags=["jobs"])
+
+
+@router.post("/projects/{project_id}/scenes/{scene}/jobs", status_code=202)
+def queue_run(project_id: str, scene: int, body: RunRequest, queue: QueueDep) -> Job:
+    """Queue a run; poll GET /jobs/{id} until it finishes. A project's jobs run one at a time, in order."""
+    return queue.enqueue_run(project_id, scene, body.action, step=body.step, shot=body.shot, effect=body.effect)
+
+
+@router.get("/projects/{project_id}/jobs")
+def project_jobs(project_id: str, pipeline: PipelineDep, queue: QueueDep, status: JobStatus | None = None) -> list[Job]:
+    if not pipeline.store.project_exists(project_id):
+        raise ProjectNotFoundError(f"No project {project_id!r}")
+    return queue.for_project(project_id, status)
+
+
+@router.get("/jobs/{job_id}")
+def get_job(job_id: int, queue: QueueDep) -> Job:
+    return queue.get(job_id)
+
+
+@router.post("/jobs/{job_id}/cancel")
+def cancel_job(job_id: int, queue: QueueDep) -> Job:
+    """Cancel a queued job, or stop a running one after the target it's working on (a model call can't be stopped)."""
+    return queue.request_cancel(job_id)

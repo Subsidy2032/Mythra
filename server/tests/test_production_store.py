@@ -5,7 +5,7 @@ from datetime import timedelta
 import pydantic
 import pytest
 
-from server.production import cleanup, models, store as store_module
+from server.production import models, store as store_module
 from server.production.media import MediaStore, content_hash
 from server.production.target import Target
 
@@ -236,19 +236,7 @@ def test_deleting_orphaned_media_removes_files_and_empty_folders(store, media_fi
     assert store.media.path(".gitkeep").exists()
 
 
-def test_cleanup_command_previews_then_deletes(store, media_files, capsys):
-    orphan = "test-project/scenes/001/shots/shot_09/video/take_01.mp4"
-
-    assert cleanup.main(["--dry-run"], store) == [orphan]
-    assert store.media.path(orphan).exists()
-    assert "Would delete 1 orphaned media file(s)" in capsys.readouterr().out
-
-    assert cleanup.main([], store) == [orphan]
-    assert not store.media.path(orphan).exists()
-    assert "Deleted 1 orphaned media file(s)" in capsys.readouterr().out
-
-
-def test_cleanup_with_no_media_folder_finds_nothing(store):
+def test_no_media_folder_has_no_orphans(store):
     assert store.orphaned_media() == []
 
 

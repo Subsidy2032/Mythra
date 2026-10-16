@@ -86,3 +86,12 @@ def test_invalid_log_settings_are_rejected(env_file, monkeypatch, line):
     env_file.write_text(ENV_FILE + line + "\n")
     with pytest.raises(pydantic.ValidationError):
         Settings(_env_file=env_file)
+
+
+def test_worker_poll_interval_must_be_positive(env_file, monkeypatch):
+    monkeypatch.delenv("MYTHRA_WORKER_POLL_SECONDS", raising=False)
+    assert Settings(_env_file=env_file).mythra_worker_poll_seconds == 1.0
+
+    monkeypatch.setenv("MYTHRA_WORKER_POLL_SECONDS", "0")
+    with pytest.raises(pydantic.ValidationError, match="mythra_worker_poll_seconds"):
+        Settings(_env_file=env_file)

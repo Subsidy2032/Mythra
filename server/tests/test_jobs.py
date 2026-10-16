@@ -1,0 +1,280 @@
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from conftest import DEFAULT_OUTPUTS, kit_project, states
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
+
+from server.constants.ai_platforms import ModelType
+from server.db.tables import JobRow
+from server.production.jobs import JobFinishedError, JobNotFoundError, ProjectBusyError
+from server.production.store import ProjectNotFoundError, SceneNotFoundError
+
+LONG_AGO = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
+def set_heartbeat(db_sessions, job_id, when):
+    with db_sessions.begin() as session:
+        session.execute(update(JobRow).where(JobRow.id == job_id).values(heartbeat_at=when))
+
+
+# Order and claiming
+
+
+def test_a_projects_jobs_run_in_order_and_projects_run_in_parallel(pipeline, queue, project_id):
+    other = kit_project(pipeline, "Other Movie")
+    first = queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run", step="script")
+    second = queue.enqueue_run(project_id, 1, "run_all")
+    elsewhere = queue.enqueue_run(other, pipeline.new_scene(other), "run_all")
+
+    assert queue.claim("a").id == first.id
+    # The second job waits for the first; the other project's job doesn't.
+    assert queue.claim("b").id == elsewhere.id
+    assert queue.claim("c") is None
+
+    queue.finish(first.id, "succeeded")
+    claimed = queue.claim("c")
+    assert (claimed.id, claimed.status, claimed.worker) == (second.id, "running", "c")
+    assert claimed.started_at is not None and claimed.heartbeat_at is not None
+
+
+def test_only_one_job_per_project_can_be_running(pipeline, db_sessions, project_id):
+    pipeline.new_scene(project_id)
+    with pytest.raises(IntegrityError), db_sessions.begin() as session:
+        session.add_all([
+            JobRow(project_id=project_id, scene_number=1, kind="run_all", status="running"),
+            JobRow(project_id=project_id, scene_number=1, kind="run_all", status="running"),
+        ])
+
+
+# Running
+
+
+def test_worker_runs_a_scene_and_records_each_target(pipeline, queue, worker, project_id):
+    scene = pipeline.new_scene(project_id)
+    job = queue.enqueue_run(project_id, scene, "run_all")
+
+    finished = worker.run_once()
+
+    assert (finished.id, finished.status, finished.error) == (job.id, "succeeded", None)
+    assert finished.finished_at is not None
+    assert set(states(pipeline, project_id, scene).values()) <= {"done", "skipped"}
+    # Every slot of the scene ran once, the script first.
+    assert finished.progress[0] == {"step": "script", "scene": scene}
+    assert len(finished.progress) == len(pipeline.status(project_id, scene))
+    assert worker.run_once() is None
+
+
+def test_worker_runs_one_step_for_one_shot(pipeline, queue, worker, project_id, kit):
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    queue.enqueue_run(project_id, scene, "run", step="voice", shot="shot_02")
+
+    finished = worker.run_once()
+
+    assert finished.progress == [{"step": "voice", "scene": scene, "shot": "shot_02"}]
+    assert [request.text for request in kit.calls_of(ModelType.SPEECH)] == ["I'm home."]
+
+
+def test_redo_job_makes_a_new_take(pipeline, queue, worker, project_id):
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    queue.enqueue_run(project_id, scene, "redo", step="script")
+
+    assert worker.run_once().status == "succeeded"
+    assert pipeline.slot(project_id, scene, "script").selected == 2
+
+
+def test_asset_job_makes_a_reference_image(pipeline, queue, worker, project_id):
+    pipeline.add_character(project_id, "Hero", "A tired traveller")
+    queue.enqueue_asset(project_id, "character", "hero")
+
+    finished = worker.run_once()
+
+    assert (finished.status, finished.scene) == ("succeeded", None)
+    assert finished.progress == [{"step": "reference_image", "asset_kind": "character", "asset_id": "hero"}]
+    assert pipeline.asset_status(project_id, "character", "hero").state == "done"
+
+
+def test_failed_step_fails_the_job(pipeline, queue, worker, project_id, kit):
+    kit.handlers[ModelType.TEXT] = lambda prompt: "not a script"
+    queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run_all")
+
+    finished = worker.run_once()
+
+    assert finished.status == "failed"
+    assert finished.error.startswith("script failed for scene 1")
+    assert finished.progress == []
+
+
+def test_job_that_cant_run_yet_fails(pipeline, queue, worker, project_id):
+    queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run", step="lipsync", shot="shot_01")
+
+    finished = worker.run_once()
+
+    assert (finished.status, finished.error) == ("failed", "Scene 1 has no shot 'shot_01'")
+
+
+def test_unexpected_errors_fail_the_job(pipeline, queue, worker, project_id, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(pipeline, "run_all", broken)
+    queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run_all")
+
+    assert worker.run_once().model_dump(include={"status", "error"}) == {"status": "failed", "error": "boom"}
+
+
+# Cancelling
+
+
+def test_cancelling_a_queued_job(pipeline, queue, worker, project_id):
+    job = queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run_all")
+
+    cancelled = queue.request_cancel(job.id)
+
+    assert (cancelled.status, cancelled.finished_at is not None) == ("cancelled", True)
+    assert worker.run_once() is None
+
+
+def test_cancelling_a_running_job_stops_it_after_the_current_target(pipeline, queue, worker, project_id, kit):
+    scene = pipeline.new_scene(project_id)
+    job = queue.enqueue_run(project_id, scene, "run_all")
+
+    def write_script_then_cancel(prompt):
+        queue.request_cancel(job.id)
+        return DEFAULT_OUTPUTS[ModelType.TEXT](prompt)
+
+    kit.handlers[ModelType.TEXT] = write_script_then_cancel
+
+    finished = worker.run_once()
+
+    assert (finished.status, finished.cancel_requested) == ("cancelled", True)
+    assert finished.progress == [{"step": "script", "scene": scene}]
+    assert states(pipeline, project_id, scene)[("script", None)] == "done"
+    assert kit.calls_of(ModelType.IMAGE) == []
+
+
+def test_finished_and_missing_jobs_cant_be_cancelled(pipeline, queue, worker, project_id):
+    job = queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run_all")
+    worker.run_once()
+
+    with pytest.raises(JobFinishedError, match="already finished"):
+        queue.request_cancel(job.id)
+    with pytest.raises(JobNotFoundError):
+        queue.request_cancel(job.id + 1000)
+
+
+# Workers that stopped
+
+
+def test_running_job_with_an_old_heartbeat_is_failed(pipeline, queue, db_sessions, project_id):
+    job = queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run_all")
+    queue.claim("gone")
+    set_heartbeat(db_sessions, job.id, LONG_AGO)
+
+    assert queue.mark_stale(now=LONG_AGO + timedelta(minutes=4)) == []
+    assert queue.mark_stale(now=LONG_AGO + timedelta(minutes=6)) == [job.id]
+    stale = queue.get(job.id)
+    assert (stale.status, stale.error) == ("failed", "The worker running this job stopped")
+
+
+def test_claiming_fails_stale_jobs_so_the_project_can_go_on(pipeline, queue, db_sessions, project_id):
+    first = queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run_all")
+    second = queue.enqueue_run(project_id, 1, "run_all")
+    queue.claim("gone")
+    set_heartbeat(db_sessions, first.id, LONG_AGO)
+
+    assert queue.claim("new").id == second.id
+    assert queue.get(first.id).status == "failed"
+
+
+def test_heartbeat_updates_only_running_jobs(pipeline, queue, db_sessions, project_id):
+    job = queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run_all")
+    queue.heartbeat(job.id)
+    assert queue.get(job.id).heartbeat_at is None
+
+    queue.claim("w")
+    set_heartbeat(db_sessions, job.id, LONG_AGO)
+    queue.heartbeat(job.id)
+    assert queue.get(job.id).heartbeat_at > LONG_AGO
+
+
+# Queuing
+
+
+@pytest.mark.parametrize(
+    "kind, args, message",
+    [
+        ("run", {}, "A step is needed"),
+        ("run", {"step": "nope"}, "Unknown step 'nope'"),
+        ("run", {"step": "reference_image"}, "for bible assets"),
+        ("run", {"step": "voice", "shot": "shot_01", "effect": "sfx_01"}, "isn't per sound effect"),
+        ("run", {"step": "sound_effect", "effect": "sfx_01"}, "needs its shot"),
+        ("run", {"step": "script", "shot": "shot_01"}, "isn't per shot"),
+        ("run_all", {"step": "script"}, "takes no step"),
+    ],
+)
+def test_queuing_checks_the_target_arguments(pipeline, queue, project_id, kind, args, message):
+    pipeline.new_scene(project_id)
+    with pytest.raises(ValueError, match=message):
+        queue.enqueue_run(project_id, 1, kind, **args)
+
+
+def test_queuing_needs_the_project_scene_and_asset_to_exist(queue, project_id):
+    with pytest.raises(ProjectNotFoundError):
+        queue.enqueue_run("nope", 1, "run_all")
+    with pytest.raises(SceneNotFoundError):
+        queue.enqueue_run(project_id, 1, "run_all")
+    with pytest.raises(ValueError, match="No character 'nobody' in the bible"):
+        queue.enqueue_asset(project_id, "character", "nobody")
+    with pytest.raises(ValueError, match="Unknown asset kind"):
+        queue.enqueue_asset(project_id, "prop", "lamp")
+
+
+def test_jobs_are_listed_per_project_and_status(pipeline, queue, project_id):
+    other = kit_project(pipeline, "Other Movie")
+    first = queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run_all")
+    second = queue.enqueue_run(project_id, 1, "run", step="script")
+    queue.enqueue_run(other, pipeline.new_scene(other), "run_all")
+    queue.request_cancel(second.id)
+
+    assert [job.id for job in queue.for_project(project_id)] == [first.id, second.id]
+    assert [job.id for job in queue.for_project(project_id, "cancelled")] == [second.id]
+
+
+def test_a_running_job_makes_the_project_busy(pipeline, queue, project_id):
+    job = queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run_all")
+    # Queued jobs don't: they load the project when they start.
+    queue.ensure_idle(project_id)
+
+    queue.claim("w")
+    with pytest.raises(ProjectBusyError, match=f"busy running job {job.id}"):
+        queue.ensure_idle(project_id)
+
+    queue.finish(job.id, "succeeded")
+    queue.ensure_idle(project_id)
+
+
+def test_deleting_a_scene_or_project_deletes_its_jobs(pipeline, queue, db_sessions, project_id):
+    queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run_all")
+    queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run_all")
+    pipeline.add_character(project_id, "Hero", "A tired traveller")
+    queue.enqueue_asset(project_id, "character", "hero")
+
+    pipeline.delete_scene(project_id, 1)
+    assert [(job.scene, job.kind) for job in queue.for_project(project_id)] == [(2, "run_all"), (None, "generate_asset")]
+
+    pipeline.delete_project(project_id)
+    with db_sessions() as session:
+        assert session.scalar(select(func.count()).select_from(JobRow)) == 0
+
+
+def test_jobs_are_logged(pipeline, queue, worker, project_id, caplog):
+    job = queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run_all")
+    with caplog.at_level("INFO", logger="server"):
+        worker.run_once()
+
+    events = [(record.getMessage(), record.fields) for record in caplog.records if record.name.endswith("worker")]
+    assert events[0] == ("job started", {"job": job.id, "project": project_id, "scene": 1, "kind": "run_all"})
+    assert events[-1] == ("job finished", {"job": job.id, "project": project_id, "scene": 1})

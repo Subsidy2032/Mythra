@@ -17,14 +17,11 @@ Different video models produce different resolutions and frame rates, and assemb
 ### Real provider clients
 Write clients for the real platforms in the model catalog (including a sound platform, which has no real models in the catalog yet), and fill in each model's capabilities (`clip_seconds`, `max_reference_images`, `supports_first_frame`, `aspect_ratios`, `max_seconds`) from the provider's documentation with a data migration (see `docs/model-catalog.md`). The seeded real models are marked unverified. Until a video model has `clip_seconds` and `aspect_ratios`, it can't run. Real speech platforms have no default voice, so characters and the narrator need voices set. API keys go in `.env` (the settings already read `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` and `ELEVENLABS_API_KEY`).
 
-### Interface
-An HTTP API or a CLI on top of `Pipeline`. The core library is complete enough to drive one. Since project state moved to PostgreSQL, scripts and other state can no longer be edited by hand on disk, so this is also how editing gets back outside of Python.
-
 ### Faster status for long projects
 Every status check builds each step's request, and the script's request loads every earlier scene in full (with all their slots and takes) just to read one summary each. With many scenes that's a lot of database reads. Store each scene's script summary on the scene (updated when its script take changes) so earlier scenes don't have to be loaded.
 
-### Background runs, cost estimates and limits
-Video generation takes minutes and costs money. Steps should be able to run in the background, report progress, and show an estimated cost before running. Nothing limits cost yet either: a script with 40 shots would queue 40 videos. Add limits such as a maximum number of shots per scene and a spending cap per run.
+### Cost estimates and limits
+Video generation costs money. Show an estimated cost before a job is queued. Nothing limits cost yet either: a script with 40 shots would queue 40 videos. Add limits such as a maximum number of shots per scene and a spending cap per job.
 
 ### Characters that change over the story
 Each character has one reference image, so a costume change, an injury or aging between scenes can't be shown. Allow several "looks" per character (each with its own reference image), with the script saying which look a character has in a scene.
@@ -47,11 +44,20 @@ Scenes are ordered by their number, which never changes, so the story order can'
 ### Trash for deletions
 Deleting a project or scene is permanent, including generated media that was paid for. Move deleted projects and scenes to a trash first, restorable for a grace period (for example 30 days), and purge them, rows and media files together, after that.
 
-### Concurrency for long runs
-Saves are already safe: a save from an outdated copy of a project or scene fails with `ConcurrentEditError` instead of overwriting someone else's changes. What's missing is for long runs: a model call that takes minutes can end in a conflict, and its output is then discarded. Background runs need workers to claim work first (for example, job rows locked with `SELECT … FOR UPDATE SKIP LOCKED`), so two workers never run the same output and finished work is never thrown away.
+### Editing during long runs
+Jobs (`server/production/jobs.py`) run one at a time per project, and the API refuses edits to a project while one of its jobs runs (409), because the job's save would fail with `ConcurrentEditError` and its paid output would be discarded. What's left:
+- Editing scene 2 or the bible while scene 1 renders a long video isn't possible. To allow it, a run whose save conflicts could reload the project and scene and add its take to the fresh copy (the script step also adds characters and locations to the project, so it would redo that too).
+- The API checks that the project is idle and then saves, in separate transactions, so a worker can start a job in between. That job's save then fails. Closing it needs the check and the edit's save in one transaction, or a per-project lock that both edits and claims take.
+- Code that calls `Pipeline` directly (not through the API) isn't checked at all.
 
 ### Object storage for media
 Media files live on the server's disk (`MYTHRA_MEDIA_DIR`). Moving them to S3-compatible storage would let several servers share them; takes already store relative keys, so only `MediaStore` (`server/production/media.py`) needs a new implementation.
+
+### Deleting characters and locations
+The bible can only grow. Deleting a character or location needs to handle scripts that refer to it (refuse, or mark those scripts stale) and delete its reference image takes.
+
+### Authentication
+The API has none, so it only listens on localhost by default. It needs users (or at least an API key) before it's exposed on a network.
 
 ### Agents inside steps
 Replace a step's single model call with a tool-using agent where it helps, for example a critic that checks a shot against the script and the bible and asks for a redo.
@@ -59,4 +65,5 @@ Replace a step's single model call with a tool-using agent where it helps, for e
 ## Found while building
 
 - **Uploaded voice takes need their duration typed in.** It should be read from the audio file instead.
+- **A job cancelled during its last target ends as `cancelled`** although all its work was done. The worker should only report cancelled when targets were actually left undone.
 - **Output file extensions are fixed per step** (`.mp3`, `.png`, `.mp4`), whatever format a provider actually returns.

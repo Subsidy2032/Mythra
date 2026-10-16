@@ -1,0 +1,151 @@
+"""Request bodies, and responses that aren't the production models themselves (those are returned as they are)."""
+
+import dataclasses
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+from server.constants.ai_platforms import Model, ModelType
+from server.production.models import AspectRatio, AssetKind, Id, Slot
+from server.production.pipeline import Action, SlotState, SlotStatus
+from server.production.target import Target
+
+
+class Body(BaseModel):
+    """Unknown fields are rejected, so a typo in a request isn't silently ignored."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+# Requests
+
+
+class ProjectCreate(Body):
+    title: str
+    premise: str
+    style: str = ""
+    aspect_ratio: AspectRatio = "16:9"
+    # Made from the title when left out.
+    id: Id | None = None
+
+
+class ProjectUpdate(Body):
+    title: str | None = None
+    premise: str | None = None
+    style: str | None = None
+    aspect_ratio: AspectRatio | None = None
+
+
+class BibleEntryCreate(Body):
+    name: str
+    description: str
+    # Made from the name when left out.
+    id: Id | None = None
+
+
+class BibleEntryUpdate(Body):
+    name: str | None = None
+    description: str | None = None
+
+
+class VoiceChoice(Body):
+    voice_id: str
+
+
+class ModelChoiceIn(Body):
+    platform: str
+    model_id: str
+
+
+class SceneCreate(Body):
+    direction: str | None = None
+
+
+class Direction(Body):
+    direction: str | None
+
+
+class TakeChoice(Body):
+    take: int
+
+
+class RunRequest(Body):
+    """Run a step for every target that needs work, or one shot or effect; redo makes new takes even of done ones.
+
+    run_all runs everything that can run until the scene is finished or a step fails.
+    """
+
+    action: Literal["run", "redo", "run_all"] = "run"
+    step: str | None = None
+    shot: str | None = None
+    effect: str | None = None
+
+
+# Responses
+
+
+class TargetOut(BaseModel):
+    scene: int | None = None
+    shot: str | None = None
+    effect: str | None = None
+    asset_kind: AssetKind | None = None
+    asset_id: str | None = None
+
+    @classmethod
+    def of(cls, target: Target) -> "TargetOut":
+        return cls(**dataclasses.asdict(target))
+
+
+class SlotStatusOut(BaseModel):
+    step: str
+    target: TargetOut
+    state: SlotState
+    ready: bool
+    takes: int
+    selected: int | None
+    message: str | None
+
+    @classmethod
+    def of(cls, status: SlotStatus) -> "SlotStatusOut":
+        return cls(**{**dataclasses.asdict(status), "target": TargetOut.of(status.target)})
+
+
+class ActionOut(BaseModel):
+    step: str
+    target: TargetOut
+
+    @classmethod
+    def of(cls, action: Action) -> "ActionOut":
+        return cls(step=action.step, target=TargetOut.of(action.target))
+
+
+class AssetOut(BaseModel):
+    status: SlotStatusOut
+    slot: Slot
+
+
+class ProjectSummary(BaseModel):
+    id: str
+    title: str
+
+
+class SceneCreated(BaseModel):
+    number: int
+
+
+class ModelOut(BaseModel):
+    platform: str
+    id: str
+    type: ModelType
+    max_reference_images: int
+    supports_first_frame: bool
+    clip_seconds: list[int]
+    aspect_ratios: list[str]
+    max_seconds: int
+    retired: bool
+    is_default: bool
+    notes: str
+
+    @classmethod
+    def of(cls, model: Model) -> "ModelOut":
+        return cls(**dataclasses.asdict(model))

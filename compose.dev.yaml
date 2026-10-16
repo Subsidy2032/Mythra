@@ -1,0 +1,26 @@
+# Development: the client runs next dev on the mounted source, so edits show up in the browser at once,
+# still behind Caddy on https://localhost:${MYTHRA_CLIENT_PORT}. Used on top of compose.yaml:
+#
+#   docker compose -f compose.yaml -f compose.dev.yaml up -d --build
+#
+# or with COMPOSE_FILE=compose.yaml:compose.dev.yaml in .env, so every docker compose command uses it.
+# After changing the client's dependencies, rebuild and replace the node_modules volume:
+#
+#   docker compose up -d --build --renew-anon-volumes client
+
+services:
+  client:
+    build:
+      context: client
+      target: dev
+    # Its own tag, so it doesn't replace the production image.
+    image: mythra-client-dev
+    environment:
+      # Trusted by the dev server besides localhost (see next.config.ts).
+      MYTHRA_CLIENT_HOSTNAME: ${MYTHRA_CLIENT_HOSTNAME:-}
+    volumes:
+      - ./client:/app
+      # The image's dependencies and the dev server's output, not the host's: npm install, the tests and
+      # npm run build on the host don't disturb the running dev server.
+      - /app/node_modules
+      - /app/.next

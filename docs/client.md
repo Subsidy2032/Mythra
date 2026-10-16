@@ -13,6 +13,16 @@ docker compose logs api | grep "first user"   # the generated password of the my
 
 Open https://localhost:9743 (`MYTHRA_CLIENT_PORT` changes the port), log in as `mythra` with that password, and choose a new one. It's only published on localhost; to reach it from other machines, drop the `127.0.0.1:` from the caddy port in `compose.yaml` and set `MYTHRA_CLIENT_HOSTNAME` to the name they use.
 
+### Dev mode
+
+`compose.dev.yaml` runs the client with `next dev` on the mounted `client/` folder, still behind Caddy on the same HTTPS address. Saved changes show up in the browser at once, without rebuilding the image. Turn it on for every `docker compose` command by setting `COMPOSE_FILE=compose.yaml:compose.dev.yaml` in `.env`; remove that line to go back to the production build. For one run only, pass both files: `docker compose -f compose.yaml -f compose.dev.yaml up -d --build`.
+
+- **Dependencies** come from the image, not from `client/node_modules`. After changing them, rebuild the image and replace its `node_modules` volume: `docker compose up -d --build --renew-anon-volumes client`.
+- **`.next`** is a volume too, so `npm run build` and the tests on the host don't interfere with the running dev server.
+- **Other host names.** `next dev` refuses its live-reload connection from host names it doesn't know. `localhost` and `127.0.0.1` are allowed, and so is `MYTHRA_CLIENT_HOSTNAME` (`allowedDevOrigins` in `next.config.ts`). The dev server needs a restart after that changes.
+
+### Without Docker
+
 From the client folder instead, for development (with the API running on http://127.0.0.1:8000, or `MYTHRA_API_URL` set in the environment or `client/.env.local`):
 
 ```sh

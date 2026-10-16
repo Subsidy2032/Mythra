@@ -8,7 +8,9 @@ Served by uvicorn (see compose.yaml and docs/api.md):
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from server.api.routes import assets, jobs, media, models, projects, scenes
+from server.api.deps import LoggedIn
+from server.api.routes import assets, auth, jobs, media, models, projects, scenes
+from server.auth.users import AuthenticationError, PasswordChangeRequiredError, UserStore
 from server.clients.base_client import ClientNotFoundError
 from server.logs import configure_logging
 from server.production.jobs import JobFinishedError, JobQueue, ProjectBusyError
@@ -20,6 +22,8 @@ from server.production.store import ConcurrentEditError
 # subclass listed here (ClientNotFoundError is a LookupError) wins over its base class.
 ERROR_STATUS: dict[type[Exception], int] = {
     ClientNotFoundError: 400,
+    AuthenticationError: 401,
+    PasswordChangeRequiredError: 403,
     LookupError: 404,
     ValueError: 400,
     StepError: 409,
@@ -30,22 +34,32 @@ ERROR_STATUS: dict[type[Exception], int] = {
 }
 
 
-def create_app(pipeline: Pipeline | None = None, queue: JobQueue | None = None) -> FastAPI:
+def create_app(
+    pipeline: Pipeline | None = None, queue: JobQueue | None = None, users: UserStore | None = None
+) -> FastAPI:
     """The API app, by default on the database and media folder from the settings."""
     app = FastAPI(title="Mythra")
     app.state.pipeline = pipeline or Pipeline()
     app.state.queue = queue or JobQueue(app.state.pipeline.store.sessions)
+    app.state.users = users or UserStore(app.state.pipeline.store.sessions)
     for error_class, status_code in ERROR_STATUS.items():
         app.add_exception_handler(error_class, _error_response(status_code))
+    # Logging in is the only thing allowed without a session; everything else needs a user with their own password.
+    app.include_router(auth.router)
     for module in (projects, scenes, assets, jobs, models, media):
-        app.include_router(module.router)
+        app.include_router(module.router, dependencies=[LoggedIn])
     return app
 
 
 def app_from_settings() -> FastAPI:
-    """The app uvicorn serves: logging set up from the settings, and the database and media folder from them."""
+    """The app uvicorn serves: logging set up from the settings, and the database and media folder from them.
+
+    On the first start it also creates the "mythra" user and logs its generated password.
+    """
     configure_logging()
-    return create_app()
+    app = create_app()
+    app.state.users.ensure_admin()
+    return app
 
 
 def _error_response(status_code: int):

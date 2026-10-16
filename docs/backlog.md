@@ -56,8 +56,8 @@ Media files live on the server's disk (`MYTHRA_MEDIA_DIR`). Moving them to S3-co
 ### Deleting characters and locations
 The bible can only grow. Deleting a character or location needs to handle scripts that refer to it (refuse, or mark those scripts stale) and delete its reference image takes.
 
-### Authentication
-The API has none, so it only listens on localhost by default. It needs users (or at least an API key) before it's exposed on a network.
+### More users
+Every API route needs a logged-in user (`docs/api.md`), but the only user is `mythra`, and every user can see and change every project. Add signing up or inviting users, a way to log out from the client, and, once there are several users, who owns which project. The API speaks plain HTTP and only listens on localhost; serve it through Caddy before using it from other machines.
 
 ### Agents inside steps
 Replace a step's single model call with a tool-using agent where it helps, for example a critic that checks a shot against the script and the bible and asks for a redo.

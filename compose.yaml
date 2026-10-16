@@ -1,6 +1,8 @@
-# Mythra: the database, the API and a worker. Values come from .env (copy .env.example to start).
+# Mythra: the database, the API, a worker, and the web client behind Caddy. Values come from .env (copy
+# .env.example to start).
 #
-#   docker compose up -d --build            # everything; the API is on http://127.0.0.1:${MYTHRA_API_PORT}
+#   docker compose up -d --build            # everything; the client is on https://localhost:${MYTHRA_CLIENT_PORT}
+#                                           # and the API on http://127.0.0.1:${MYTHRA_API_PORT}
 #   docker compose up -d postgres           # only the database, to run the server and tests from the venv
 #   docker compose up -d --scale worker=3   # more workers, to run jobs of several projects at once
 
@@ -57,7 +59,8 @@ services:
   api:
     <<: *server
     command: ["uvicorn", "--factory", "server.api.app:app_from_settings", "--host", "0.0.0.0", "--port", "8000"]
-    # Published on localhost only: the API has no authentication yet.
+    # Published on localhost only: it speaks plain HTTP, so session tokens would cross the network unencrypted.
+    # The client reaches it inside compose; to use it from other machines, serve it through caddy too.
     ports:
       - "127.0.0.1:${MYTHRA_API_PORT:-8000}:8000"
     healthcheck:
@@ -73,7 +76,38 @@ services:
     # killed, and marked failed once its heartbeat is stale (see docs/api.md).
     stop_grace_period: 10m
 
+  # The web client, on plain HTTP inside compose only; caddy serves it over HTTPS.
+  client:
+    build: client
+    image: mythra-client
+    environment:
+      MYTHRA_API_URL: http://api:8000
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+
+  caddy:
+    image: caddy:2.11-alpine
+    environment:
+      MYTHRA_CLIENT_PORT: ${MYTHRA_CLIENT_PORT:-9743}
+      MYTHRA_CLIENT_HOSTNAME: ${MYTHRA_CLIENT_HOSTNAME:-localhost}
+    # Same port inside and out, so the address Caddy serves is the one the browser uses. Published on
+    # localhost only for now; drop the 127.0.0.1: to reach the client from other machines.
+    ports:
+      - "127.0.0.1:${MYTHRA_CLIENT_PORT:-9743}:${MYTHRA_CLIENT_PORT:-9743}"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+    depends_on:
+      - client
+
 volumes:
   postgres-data:
   # Generated media, written by workers and served by the API.
   media:
+  # Caddy's local CA and the certificates it issued; deleting it makes a new CA that has to be trusted again.
+  caddy-data:
+  caddy-config:

@@ -1,9 +1,9 @@
 """Request bodies, and responses that aren't the production models themselves (those are returned as they are)."""
 
 import dataclasses
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from server.constants.ai_platforms import Model, ModelType
 from server.production.models import AspectRatio, AssetKind, Id, Slot
@@ -79,6 +79,20 @@ class RunRequest(Body):
     step: str | None = None
     shot: str | None = None
     effect: str | None = None
+
+
+# Long enough for any passphrase; the limit only stops huge bodies from being hashed.
+Password = Annotated[str, Field(max_length=1024)]
+
+
+class LoginRequest(Body):
+    username: str = Field(max_length=64)
+    password: Password
+
+
+class PasswordChange(Body):
+    current_password: Password
+    new_password: Password
 
 
 # Responses

@@ -1,0 +1,88 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ApiError, changePassword, login, me } from "@/lib/api";
+
+const fetchMock = vi.fn<typeof fetch>();
+
+beforeEach(() => {
+  vi.stubGlobal("fetch", fetchMock);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  fetchMock.mockReset();
+});
+
+function respond(status: number, body?: unknown, statusText = "") {
+  const text = body === undefined ? null : typeof body === "string" ? body : JSON.stringify(body);
+  fetchMock.mockResolvedValueOnce(new Response(text, { status, statusText }));
+}
+
+function lastRequest() {
+  const [url, init] = fetchMock.mock.lastCall!;
+  return { url, ...init, body: init?.body === undefined ? undefined : JSON.parse(String(init.body)) };
+}
+
+const USER = { id: 1, username: "mythra", must_change_password: true };
+
+describe("requests", () => {
+  it("logs in with a JSON body and no token", async () => {
+    respond(200, { token: "t1", user: USER });
+    expect(await login("mythra", "secret")).toEqual({ token: "t1", user: USER });
+    expect(lastRequest()).toEqual({
+      url: "http://api.test/auth/login",
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: { username: "mythra", password: "secret" },
+      cache: "no-store",
+    });
+  });
+
+  it("sends the session token as a bearer token", async () => {
+    respond(200, USER);
+    expect(await me("t1")).toEqual(USER);
+    expect(lastRequest()).toMatchObject({
+      url: "http://api.test/auth/me",
+      method: "GET",
+      headers: { Authorization: "Bearer t1" },
+      body: undefined,
+    });
+  });
+
+  it("changes the password with the API's field names", async () => {
+    respond(200, { ...USER, must_change_password: false });
+    await changePassword("t1", "old password", "new password");
+    expect(lastRequest()).toMatchObject({
+      url: "http://api.test/auth/password",
+      method: "POST",
+      headers: { Authorization: "Bearer t1", "Content-Type": "application/json" },
+      body: { current_password: "old password", new_password: "new password" },
+    });
+  });
+});
+
+describe("errors", () => {
+  async function errorOf(call: Promise<unknown>): Promise<ApiError> {
+    const error = await call.catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ApiError);
+    return error as ApiError;
+  }
+
+  it("carry the API's detail message", async () => {
+    respond(401, { detail: "Wrong username or password" });
+    const error = await errorOf(login("mythra", "wrong"));
+    expect([error.status, error.message]).toEqual([401, "Wrong username or password"]);
+  });
+
+  it("fall back to the status text for validation errors, whose detail is a list", async () => {
+    respond(422, { detail: [{ loc: ["body", "password"], msg: "Field required" }] }, "Unprocessable Content");
+    const error = await errorOf(login("mythra", ""));
+    expect([error.status, error.message]).toEqual([422, "Unprocessable Content"]);
+  });
+
+  it("fall back to the status text when the body isn't JSON", async () => {
+    respond(502, "<html>Bad Gateway</html>", "Bad Gateway");
+    const error = await errorOf(me("t1"));
+    expect([error.status, error.message]).toEqual([502, "Bad Gateway"]);
+  });
+});

@@ -1,4 +1,4 @@
-"""Database tables for project state. Media files stay on disk; takes hold their keys.
+"""Database tables: project state, the job queue and users. Media files stay on disk; takes hold their keys.
 
 Changing a table here needs a matching Alembic migration (server/db/migrations); a test checks they agree.
 """
@@ -247,3 +247,29 @@ class JobRow(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Updated while a worker runs the job; a stale heartbeat means the worker stopped.
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class UserRow(Base):
+    """Someone who can log in to the client. The first one, "mythra", is created when the API starts."""
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(64), unique=True)
+    # scrypt parameters, salt and hash (see server/auth/users.py).
+    password_hash: Mapped[str] = mapped_column(Text)
+    # Set for generated passwords: the user has to choose a new one before doing anything else.
+    must_change_password: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SessionRow(Base):
+    """A login. Only the token's hash is stored, so a leaked table can't be used to log in."""
+
+    __tablename__ = "sessions"
+    __table_args__ = (Index("ix_sessions_user_id", "user_id"),)
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

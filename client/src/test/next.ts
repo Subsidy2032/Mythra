@@ -1,0 +1,61 @@
+// Fakes for the parts of Next.js the server code calls, for unit tests:
+//
+//   vi.mock("next/headers", async () => (await import("@/test/next")).headersMock);
+//   vi.mock("next/navigation", async () => (await import("@/test/next")).navigationMock);
+
+/** What the fake redirect() throws, like the real one, so code after it doesn't run. */
+export class Redirect extends Error {
+  constructor(readonly url: string) {
+    super(`Redirect to ${url}`);
+  }
+}
+
+type Cookie = { name: string; value: string; [option: string]: unknown };
+
+/** The request's cookies, as cookies() returns them. Tests reset it in beforeEach. */
+export class CookieJar {
+  readonly cookies = new Map<string, Cookie>();
+
+  get(name: string): Cookie | undefined {
+    return this.cookies.get(name);
+  }
+
+  has(name: string): boolean {
+    return this.cookies.has(name);
+  }
+
+  set(name: string, value: string, options: Record<string, unknown> = {}): void {
+    this.cookies.set(name, { name, value, ...options });
+  }
+
+  clear(): void {
+    this.cookies.clear();
+  }
+}
+
+export const jar = new CookieJar();
+
+export const headersMock = { cookies: async () => jar };
+
+export const navigationMock = {
+  redirect: (url: string): never => {
+    throw new Redirect(url);
+  },
+};
+
+/** The URL a call redirected to; fails if it returned or threw something else. */
+export async function redirectOf(call: Promise<unknown>): Promise<string> {
+  try {
+    await call;
+  } catch (error) {
+    if (error instanceof Redirect) return error.url;
+    throw error;
+  }
+  throw new Error("Expected a redirect, but it returned");
+}
+
+export function formData(fields: Record<string, string>): FormData {
+  const data = new FormData();
+  for (const [name, value] of Object.entries(fields)) data.set(name, value);
+  return data;
+}

@@ -1,0 +1,19 @@
+# HTTPS for the client (compose.yaml publishes this port on the host).
+#
+# Certificates come from Caddy's own local CA, kept in the caddy-data volume. Browsers warn until its root
+# certificate is trusted; docs/client.md shows how to copy it out. For a real certificate, replace
+# `tls internal` with `tls /path/to/cert.pem /path/to/key.pem` (mounted into the container).
+{
+	# The CA is trusted on the machines that open the client, not inside this container.
+	skip_install_trust
+	# Only the HTTPS port is published, so there's no HTTP listener to redirect from.
+	auto_https disable_redirects
+	# Clients send no server name when connecting to an IP, and Caddy's own address in the container isn't
+	# 127.0.0.1, so say which certificate those connections get.
+	default_sni 127.0.0.1
+}
+
+{$MYTHRA_CLIENT_HOSTNAME:localhost}:{$MYTHRA_CLIENT_PORT:9743}, 127.0.0.1:{$MYTHRA_CLIENT_PORT:9743} {
+	tls internal
+	reverse_proxy client:3000
+}

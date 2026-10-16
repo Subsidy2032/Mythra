@@ -11,8 +11,11 @@ SCENE_1 = "/projects/test-movie/scenes/1"
 
 
 @pytest.fixture
-def client(pipeline, queue):
-    with TestClient(create_app(pipeline, queue)) as client:
+def client(pipeline, queue, users):
+    """A client logged in as a user who chose their own password, so every route is allowed."""
+    users.create_user("tester", "tester-password")
+    with TestClient(create_app(pipeline, queue, users)) as client:
+        client.headers["Authorization"] = f"Bearer {users.login('tester', 'tester-password').token}"
         yield client
 
 

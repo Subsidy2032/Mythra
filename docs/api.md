@@ -25,7 +25,26 @@ docker compose up -d postgres
 .venv/bin/python -m server.production.worker
 ```
 
-There's no authentication yet, so the API only listens on localhost, both ways.
+Every route but `POST /auth/login` needs a logged-in user (see below). The API speaks plain HTTP, so it only listens on localhost, both ways; the client reaches it inside compose.
+
+To call it yourself, log in and send the token with each request (in `/docs`, the Authorize button does the same):
+
+```sh
+TOKEN=$(curl -s localhost:8000/auth/login -H 'Content-Type: application/json' \
+  -d '{"username": "mythra", "password": "..."}' | jq -r .token)
+curl -s localhost:8000/projects -H "Authorization: Bearer $TOKEN"
+```
+
+## Users and logins
+
+The web client (`client/`, see `docs/client.md`) logs in through the API; users and their sessions are saved in PostgreSQL (`server/auth/users.py`).
+
+- **The first user.** When the API starts and there's no `mythra` user, it creates one with a generated password and logs it once, at WARNING: `docker compose logs api | grep "first user"`. That user has to choose a new password after logging in (`must_change_password`).
+- `POST /auth/login` with `{"username", "password"}` returns `{"token", "user"}`. Send the token as `Authorization: Bearer <token>`; it's valid for 14 days. Only its SHA-256 is stored.
+- `GET /auth/me` returns the logged-in user, `POST /auth/logout` ends the session (204).
+- `POST /auth/password` with `{"current_password", "new_password"}` sets a new password of at least 12 characters and clears `must_change_password`. The user's other sessions end; this one stays logged in.
+
+Passwords are hashed with scrypt. A wrong username or password, or a missing or expired session, is **401**. A user who still has the generated password gets **403** from everything but `/auth` until they change it.
 
 ## Jobs
 
@@ -62,6 +81,8 @@ Errors are returned as `{"detail": "..."}`.
 | Status | Meaning |
 |---|---|
 | 400 | Invalid request for the project's state: a duplicate ID, a model of the wrong type, a shot that doesn't exist, a script take that has no file |
+| 401 | Not logged in, the session expired, or a wrong username or password |
+| 403 | The user still has to change their generated password |
 | 404 | No such project, scene, character, take, model or job |
 | 409 | The project is busy, a step isn't ready (missing script, voice or dependency), someone else saved first, or the job already finished |
 | 422 | The request body or parameters don't match the schema (also unknown fields) |

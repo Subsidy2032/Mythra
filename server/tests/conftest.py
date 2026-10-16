@@ -11,6 +11,7 @@ from sqlalchemy import Connection
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
+from server.auth.users import UserStore
 from server.clients.base_client import BaseClient
 from server.clients.payloads import AudioOutput
 from server.config import get_settings
@@ -214,6 +215,11 @@ def pipeline(store):
 @pytest.fixture
 def queue(db_sessions):
     return JobQueue(db_sessions)
+
+
+@pytest.fixture
+def users(db_sessions):
+    return UserStore(db_sessions)
 
 
 @pytest.fixture

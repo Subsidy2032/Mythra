@@ -1,5 +1,5 @@
 # Kept out of the server image: secrets (compose passes settings as environment variables), local tooling,
-# tests and generated media.
+# tests, generated media, and the client (it has its own image and .dockerignore).
 .env*
 .git
 .venv
@@ -9,3 +9,5 @@
 docs
 server/tests
 server/data/media
+client
+caddy

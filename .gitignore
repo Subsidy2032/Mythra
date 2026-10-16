@@ -17,3 +17,6 @@ __pycache__/
 # Generated media (keep the folder itself)
 server/data/media/*
 !server/data/media/.gitkeep
+
+# The local CA certificate copied out of Caddy (docs/client.md)
+mythra-root.crt

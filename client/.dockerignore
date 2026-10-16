@@ -1,0 +1,11 @@
+# Kept out of the client image: what the build makes again, local secrets, and the tests.
+node_modules
+.next
+.env*
+e2e
+src/test
+**/*.test.ts
+playwright.config.ts
+vitest.config.mts
+test-results
+playwright-report

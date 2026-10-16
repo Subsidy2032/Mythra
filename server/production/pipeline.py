@@ -148,6 +148,12 @@ class Pipeline:
         return self.store.load_project(project_id)
 
     @_logged
+    def delete_project(self, project_id: str) -> None:
+        """Permanently delete a project: its bible, scenes, takes and media files."""
+        files = self.store.delete_project(project_id)
+        _info("project deleted", files=files)
+
+    @_logged
     def add_character(
         self, project_id: str, name: str, description: str, *, character_id: str | None = None
     ) -> Character:
@@ -256,6 +262,15 @@ class Pipeline:
         self.store.save_scene(project_id, SceneState(number=number, direction=direction))
         _info("scene created", scene=number)
         return number
+
+    @_logged
+    def delete_scene(self, project_id: str, scene: int) -> None:
+        """Permanently delete a scene with its takes and media files.
+
+        Other scenes keep their numbers, and the bible (characters, locations, reference images) is kept.
+        """
+        files = self.store.delete_scene(project_id, scene)
+        _info("scene deleted", files=files)
 
     @_logged
     def set_direction(self, project_id: str, scene: int, direction: str | None) -> None:

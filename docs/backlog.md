@@ -4,9 +4,6 @@ Work deliberately left out of the first version of the scene production pipeline
 
 ## Next
 
-### Deleting projects and scenes
-There's no way to delete a project or a scene, or the media files that belong to them, other than SQL. Add deletes to `Pipeline` that remove the rows and the media together.
-
 ### Sound effects and ambience
 A scene only has voice and music, so a rainy rooftop is silent apart from dialogue. Add a step for sound effects and background ambience per shot or scene (a new model type and provider), or keep the native audio that some video models generate.
 
@@ -41,6 +38,12 @@ Use the last frame of a shot's video as the first frame of the next shot, so con
 
 ### Keep later scenes in sync with earlier ones
 A scene's script is written using the summaries of earlier scenes, but changing an earlier scene doesn't mark later scripts as stale yet.
+
+### Reordering scenes
+Scenes are ordered by their number, which never changes, so the story order can't be changed and deleting a scene leaves a gap. Give scenes a separate position that can be changed, keeping the number as a fixed ID so media files don't have to move. A script's "story so far" should follow the new order, and reordering should mark scripts that relied on the old order as stale.
+
+### Trash for deletions
+Deleting a project or scene is permanent, including generated media that was paid for. Move deleted projects and scenes to a trash first, restorable for a grace period (for example 30 days), and purge them, rows and media files together, after that.
 
 ### Concurrency for long runs
 Saves are already safe: a save from an outdated copy of a project or scene fails with `ConcurrentEditError` instead of overwriting someone else's changes. What's missing is for long runs: a model call that takes minutes can end in a conflict, and its output is then discarded. Background runs need workers to claim work first (for example, job rows locked with `SELECT … FOR UPDATE SKIP LOCKED`), so two workers never run the same output and finished work is never thrown away.

@@ -1,6 +1,7 @@
 """Media files (images, audio, video) on disk, addressed by relative keys stored with their takes."""
 
 import hashlib
+import shutil
 from pathlib import Path, PurePosixPath
 
 
@@ -26,6 +27,17 @@ class MediaStore:
 
     def delete(self, key: str) -> None:
         self.path(key).unlink(missing_ok=True)
+
+    def delete_folder(self, key: str) -> int:
+        """Delete a folder of media files (such as a project's or a scene's), returning how many files it held."""
+        if not PurePosixPath(key).parts:
+            raise ValueError("Refusing to delete the whole media folder")
+        path = self.path(key)
+        if not path.is_dir():
+            return 0
+        files = sum(1 for item in path.rglob("*") if item.is_file())
+        shutil.rmtree(path)
+        return files
 
     def keys(self) -> list[str]:
         """Keys of every media file, skipping hidden files such as .gitkeep."""

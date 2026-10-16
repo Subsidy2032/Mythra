@@ -222,6 +222,16 @@ class ProjectStore:
         project.version += 1
         _mark_saved(added)
 
+    def delete_project(self, project_id: str) -> int:
+        """Delete a project with its bible, scenes and takes, then its media files; returns how many files went.
+
+        Rows go first: if deleting files then fails, they're orphans that the media cleanup removes.
+        """
+        with self.sessions.begin() as session:
+            if session.execute(delete(ProjectRow).where(ProjectRow.id == project_id)).rowcount == 0:
+                raise ProjectNotFoundError(f"No project {project_id!r}")
+        return self.media.delete_folder(project_id)
+
     # Scenes
 
     def scene_numbers(self, project_id: str) -> list[int]:
@@ -267,6 +277,14 @@ class ProjectStore:
             raise
         scene.version += 1
         _mark_saved(added)
+
+    def delete_scene(self, project_id: str, number: int) -> int:
+        """Delete a scene with its takes, then its media files; returns how many files went."""
+        with self.sessions.begin() as session:
+            query = delete(SceneRow).where(SceneRow.project_id == project_id, SceneRow.number == number)
+            if session.execute(query).rowcount == 0:
+                raise SceneNotFoundError(f"Project {project_id!r} has no scene {number}")
+        return self.media.delete_folder(f"{project_id}/{_scene_folder(number)}")
 
     # Takes
 
@@ -374,13 +392,17 @@ def _flush(session: Session, conflict_message: str) -> None:
         raise ConcurrentEditError(conflict_message) from error
 
 
+def _scene_folder(number: int) -> str:
+    return f"scenes/{number:03d}"
+
+
 def _media_key(project_id: str, step_name: str, target: Target, number: int, extension: str) -> str:
     if target.is_asset:
         folder = f"assets/{target.asset_kind}/{target.asset_id}/{step_name}"
     elif target.shot is not None:
-        folder = f"scenes/{target.scene:03d}/shots/{target.shot}/{step_name}"
+        folder = f"{_scene_folder(target.scene)}/shots/{target.shot}/{step_name}"
     else:
-        folder = f"scenes/{target.scene:03d}/{step_name}"
+        folder = f"{_scene_folder(target.scene)}/{step_name}"
     return f"{project_id}/{folder}/take_{number:02d}{extension}"
 
 

@@ -8,6 +8,7 @@ _SCRIPTS = (
     {
         "summary": "Mara drifts toward a glowing planet and decides to answer its signal.",
         "music": {"needed": True, "description": "Slow, distant ambient synths"},
+        "ambience": {"needed": True, "description": "The low hum of a spacesuit's life support"},
         "new_characters": [
             {"id": "mara", "name": "Mara", "description": "A lone astronaut in a scuffed white suit"},
         ],
@@ -23,6 +24,9 @@ _SCRIPTS = (
                 "line": "Nobody has answered a signal from out here in forty years.",
                 "speaker": None,
                 "line_kind": "narration",
+                "sounds": [
+                    {"description": "Slow breathing inside a helmet", "start_seconds": 0.0, "duration_seconds": 3.0},
+                ],
             },
             {
                 "visual": "Close on Mara's visor, the planet's glow reflected in it",
@@ -32,12 +36,16 @@ _SCRIPTS = (
                 "line": "Then I'll be the first.",
                 "speaker": "mara",
                 "line_kind": "dialogue",
+                "sounds": [
+                    {"description": "A faint radio signal crackles", "start_seconds": 1.0, "duration_seconds": 1.5},
+                ],
             },
         ],
     },
     {
         "summary": "Kai and Rhea face off on a rain-soaked rooftop and agree to a truce.",
         "music": {"needed": False, "description": ""},
+        "ambience": {"needed": True, "description": "Heavy rain on a rooftop, city traffic far below"},
         "new_characters": [
             {"id": "kai", "name": "Kai", "description": "A wiry courier in a soaked red jacket"},
             {"id": "rhea", "name": "Rhea", "description": "A calm detective in a long grey coat"},
@@ -54,6 +62,9 @@ _SCRIPTS = (
                 "line": "",
                 "speaker": None,
                 "line_kind": "narration",
+                "sounds": [
+                    {"description": "A roll of distant thunder", "start_seconds": 1.0, "duration_seconds": 2.0},
+                ],
             },
             {
                 "visual": "Rhea lowers her hand, rain running off her coat",
@@ -78,6 +89,7 @@ _SCRIPTS = (
     {
         "summary": "An old lighthouse keeper finds a message in a bottle addressed to him.",
         "music": {"needed": True, "description": "Gentle piano with the sound of waves"},
+        "ambience": {"needed": False, "description": ""},
         "new_characters": [
             {"id": "elias", "name": "Elias", "description": "An old lighthouse keeper with a white beard"},
         ],
@@ -93,6 +105,9 @@ _SCRIPTS = (
                 "line": "Every evening, the sea brings something back.",
                 "speaker": None,
                 "line_kind": "narration",
+                "sounds": [
+                    {"description": "Waves crashing on rocks", "start_seconds": 0.0, "duration_seconds": 3.0},
+                ],
             },
             {
                 "visual": "Elias unrolls a damp letter and reads his own name",
@@ -102,6 +117,9 @@ _SCRIPTS = (
                 "line": "Tonight, it brought my name.",
                 "speaker": None,
                 "line_kind": "narration",
+                "sounds": [
+                    {"description": "Damp paper unfolding", "start_seconds": 0.5, "duration_seconds": 1.0},
+                ],
             },
         ],
     },

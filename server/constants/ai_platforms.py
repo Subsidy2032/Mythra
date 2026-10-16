@@ -16,6 +16,7 @@ class ModelType(Enum):
     SPEECH = "speech"
     MUSIC = "music"
     LIPSYNC = "lipsync"
+    SOUND = "sound"
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,8 @@ class Model:
     clip_seconds: tuple[int, ...] = ()
     # Aspect ratios an image or video model can produce, such as "16:9".
     aspect_ratios: tuple[str, ...] = ()
+    # Longest clip a sound or music model can make, in seconds; 0 means not set.
+    max_seconds: int = 0
     retired: bool = False
     # The model new projects use for steps of its type; one per type.
     is_default: bool = False

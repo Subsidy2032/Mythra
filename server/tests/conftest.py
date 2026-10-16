@@ -81,7 +81,8 @@ KIT_MODELS = [
     Model(KIT_PLATFORM, "kit-video-basic", ModelType.VIDEO, clip_seconds=(10,), aspect_ratios=("16:9",)),
     Model(KIT_PLATFORM, "kit-video-unknown", ModelType.VIDEO, aspect_ratios=("16:9",)),
     Model(KIT_PLATFORM, "kit-speech", ModelType.SPEECH),
-    Model(KIT_PLATFORM, "kit-music", ModelType.MUSIC),
+    Model(KIT_PLATFORM, "kit-music", ModelType.MUSIC, max_seconds=300),
+    Model(KIT_PLATFORM, "kit-sound", ModelType.SOUND, max_seconds=10),
     Model(KIT_PLATFORM, "kit-lipsync", ModelType.LIPSYNC),
 ]
 
@@ -99,10 +100,11 @@ def shot(visual="A shot", *, characters=(), location=None, line="", speaker=None
 
 
 def script_dict(shots=None, *, summary="The hero arrives in town.", music_needed=False, new_characters=None,
-                new_locations=None):
+                new_locations=None, ambience=None):
     return {
         "summary": summary,
         "music": {"needed": music_needed, "description": "Soft strings" if music_needed else ""},
+        "ambience": {"needed": ambience is not None, "description": ambience or ""},
         "new_characters": new_characters if new_characters is not None else [
             {"id": "hero", "name": "Hero", "description": "A tired traveller"},
         ],
@@ -124,6 +126,7 @@ DEFAULT_OUTPUTS: dict[ModelType, Callable[[Any], Any]] = {
     ModelType.SPEECH: lambda request: AudioOutput(f"speech: {request.text}".encode(), 3.0),
     ModelType.MUSIC: lambda request: f"music: {request.duration_seconds}s".encode(),
     ModelType.LIPSYNC: lambda request: b"lipsync: " + request.video,
+    ModelType.SOUND: lambda request: f"sound: {request.prompt[:20]} {request.duration_seconds}s".encode(),
 }
 
 
@@ -190,6 +193,10 @@ class KitLipSyncClient(KitClient, model_type=ModelType.LIPSYNC):
     pass
 
 
+class KitSoundClient(KitClient, model_type=ModelType.SOUND):
+    pass
+
+
 @pytest.fixture
 def kit():
     KIT.reset()
@@ -223,9 +230,9 @@ def project_id(pipeline, kit, kit_catalog):
 
 
 def states(pipeline, project_id, scene, step_name=None):
-    """Slot states of a scene, keyed by (step, shot or None)."""
+    """Slot states of a scene, keyed by (step, effect, shot or asset ID, or None for the whole scene)."""
     return {
-        (status.step, status.target.shot or status.target.asset_id): status.state
+        (status.step, status.target.effect or status.target.shot or status.target.asset_id): status.state
         for status in pipeline.status(project_id, scene)
         if step_name is None or status.step == step_name
     }

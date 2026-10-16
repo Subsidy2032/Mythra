@@ -1,0 +1,48 @@
+"""Makes each sound effect in a shot (a door slam, footsteps); assembly places it at its start time."""
+
+from server.clients.payloads import SoundInput
+from server.constants.ai_platforms import ModelType
+from server.production.steps.base_step import Plan, Step, StepError, StepOutput
+from server.production.steps.formats import max_seconds
+from server.production.steps.video_step import shot_seconds
+from server.production.target import Target
+
+
+class SoundEffectStep(Step):
+    NAME = "sound_effect"
+    MODEL_TYPE = ModelType.SOUND
+    SCOPE = "effect"
+    EXTENSION = ".mp3"
+
+    def targets(self, ctx):
+        return [
+            Target.for_effect(ctx.scene.number, shot.id, effect.id) for shot in ctx.shots() for effect in shot.sounds
+        ]
+
+    def dependencies(self, ctx, target):
+        # The effect has to start within the shot's clip, whose length comes from the shot's voice line.
+        return [("script", Target.for_scene(target.scene)), ("voice", Target.for_shot(target.scene, target.shot))]
+
+    def plan(self, ctx, target):
+        shot = ctx.shot(target)
+        effect = next((effect for effect in shot.sounds if effect.id == target.effect), None)
+        if effect is None:
+            raise StepError(f"{shot.id} has no sound effect {target.effect}")
+        clip = shot_seconds(ctx, target.scene, shot.id)
+        if effect.start_seconds >= clip:
+            raise StepError(
+                f"{effect.id} starts at {effect.start_seconds:g}s but {shot.id}'s clip is {clip}s; "
+                "move it or shorten the shot"
+            )
+        model = ctx.model(self)
+        if effect.duration_seconds > max_seconds(model):
+            raise StepError(f"{effect.id} lasts {effect.duration_seconds:g}s but {model} makes at most "
+                            f"{model.max_seconds}s")
+        location = ctx.project.location(shot.location) if shot.location else None
+        prompt = effect.description + (f". Setting: {location.name}" if location else "")
+        # The start time isn't part of the request: moving an effect doesn't need a new take.
+        return Plan(prompt=prompt, params={"duration_seconds": effect.duration_seconds})
+
+    def produce(self, ctx, target, plan):
+        request = SoundInput(prompt=plan.prompt, duration_seconds=plan.params["duration_seconds"])
+        return StepOutput(ctx.client(self).generate(request))

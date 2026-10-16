@@ -51,6 +51,19 @@ class VideoStep(Step):
         return StepOutput(ctx.client(self).generate(request))
 
 
+_VIDEO_STEP = VideoStep()
+
+
+def shot_seconds(ctx, scene: int, shot_id: str) -> int:
+    """Length of a shot's clip: the shortest the chosen video model offers that fits the shot's spoken line."""
+    return clip_seconds(ctx.model(_VIDEO_STEP), voice_seconds(ctx, Target.for_shot(scene, shot_id)))
+
+
+def scene_seconds(ctx, scene: int) -> int:
+    """Length of a scene: its shots' clips back to back."""
+    return sum(shot_seconds(ctx, scene, shot.id) for shot in ctx.script().shots)
+
+
 def voice_seconds(ctx, target: Target) -> float | None:
     """Length of the shot's selected voice take, or None when the shot has no spoken line."""
     take = ctx.selected_take("voice", target)

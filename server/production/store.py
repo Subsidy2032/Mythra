@@ -107,6 +107,7 @@ class ProjectStore:
                     supports_first_frame=model.supports_first_frame,
                     clip_seconds=list(model.clip_seconds),
                     aspect_ratios=list(model.aspect_ratios),
+                    max_seconds=model.max_seconds,
                     retired=model.retired,
                     is_default=model.is_default,
                     notes=model.notes,
@@ -248,6 +249,7 @@ class ProjectStore:
                 number=row.number,
                 direction=row.direction,
                 next_shot_number=row.next_shot_number,
+                next_effect_number=row.next_effect_number,
                 slots=_load_slots(session, project_id, number),
                 version=row.version,
             )
@@ -266,6 +268,7 @@ class ProjectStore:
                     raise ConcurrentEditError(f"Scene {scene.number} was changed by someone else since it was loaded")
                 row.direction = scene.direction
                 row.next_shot_number = scene.next_shot_number
+                row.next_effect_number = scene.next_effect_number
                 row.version = scene.version + 1
                 _flush(session, f"Scene {scene.number} was created by someone else at the same time")
                 added = _save_slots(session, project_id, scene.number, scene.slots)
@@ -379,6 +382,7 @@ def _model(row: ModelRow) -> Model:
         supports_first_frame=row.supports_first_frame,
         clip_seconds=tuple(row.clip_seconds),
         aspect_ratios=tuple(row.aspect_ratios),
+        max_seconds=row.max_seconds,
         retired=row.retired,
         is_default=row.is_default,
         notes=row.notes,
@@ -399,6 +403,8 @@ def _scene_folder(number: int) -> str:
 def _media_key(project_id: str, step_name: str, target: Target, number: int, extension: str) -> str:
     if target.is_asset:
         folder = f"assets/{target.asset_kind}/{target.asset_id}/{step_name}"
+    elif target.effect is not None:
+        folder = f"{_scene_folder(target.scene)}/shots/{target.shot}/{step_name}/{target.effect}"
     elif target.shot is not None:
         folder = f"{_scene_folder(target.scene)}/shots/{target.shot}/{step_name}"
     else:
@@ -414,6 +420,8 @@ def _slots_query(project_id: str, scene_number: int | None):
 def _slot_key(row: SlotRow) -> str:
     if row.scene_number is None:
         target = Target.for_asset(row.asset_kind, row.asset_id)
+    elif row.effect is not None:
+        target = Target.for_effect(row.scene_number, row.shot, row.effect)
     elif row.shot is not None:
         target = Target.for_shot(row.scene_number, row.shot)
     else:
@@ -475,6 +483,7 @@ def _save_slots(
                 scene_number=scene_number,
                 step=step_name,
                 shot=target.shot,
+                effect=target.effect,
                 asset_kind=target.asset_kind,
                 asset_id=target.asset_id,
             )

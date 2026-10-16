@@ -12,6 +12,7 @@ from server.production.target import Target
 _EXAMPLE = {
     "summary": "One or two sentences describing what happens in this scene.",
     "music": {"needed": True, "description": "Style and mood of the score, or empty if not needed"},
+    "ambience": {"needed": True, "description": "The scene's continuous background sound, e.g. heavy rain"},
     "new_characters": [{"id": "lowercase_id", "name": "Name", "description": "Look and personality"}],
     "new_locations": [{"id": "lowercase_id", "name": "Name", "description": "What the place looks like"}],
     "shots": [
@@ -23,6 +24,13 @@ _EXAMPLE = {
             "line": "One spoken line, or empty",
             "speaker": "a character id, or null for the narrator",
             "line_kind": "dialogue if spoken on screen, otherwise narration",
+            "sounds": [
+                {
+                    "description": "One distinct sound event, e.g. a metal door slams",
+                    "start_seconds": 1.5,
+                    "duration_seconds": 1.0,
+                }
+            ],
         }
     ],
 }
@@ -73,29 +81,22 @@ def parse_script(reply: str) -> Script:
 
 
 def prepare_script(project: Project, scene: SceneState, script: Script, *, keep_ids: bool) -> Script:
-    """Give shots IDs, check every reference, and add the script's new characters and locations to the bible.
+    """Give shots and sound effects IDs, check every reference, and add new characters and locations to the bible.
 
-    Generated scripts always get fresh shot IDs; edited scripts keep the IDs they have. IDs are never reused
-    within a scene, so outputs of a removed shot can't be mistaken for a new one's.
+    Generated scripts always get fresh IDs; edited scripts keep the IDs they have. IDs are never reused within a
+    scene, so outputs of a removed shot or effect can't be mistaken for a new one's.
     """
     script = script.model_copy(deep=True)
-    used = {key.split("/", 1)[1] for key in scene.slots if "/" in key}
-    for shot in script.shots:
-        if not keep_ids:
-            shot.id = None
-        if shot.id is not None:
-            used.add(shot.id)
-    for shot in script.shots:
-        if shot.id is None:
-            while f"shot_{scene.next_shot_number:02d}" in used:
-                scene.next_shot_number += 1
-            shot.id = f"shot_{scene.next_shot_number:02d}"
-            used.add(shot.id)
-            scene.next_shot_number += 1
-
-    ids = [shot.id for shot in script.shots]
-    if len(ids) != len(set(ids)):
-        raise StepError("Shot IDs must be unique")
+    used_shots, used_effects = set(), set()
+    for key in scene.slots:
+        parts = key.split("/")
+        if len(parts) >= 2:
+            used_shots.add(parts[1])
+        if len(parts) == 3:
+            used_effects.add(parts[2])
+    effects = [effect for shot in script.shots for effect in shot.sounds]
+    scene.next_shot_number = _assign_ids(script.shots, used_shots, "shot", scene.next_shot_number, keep_ids)
+    scene.next_effect_number = _assign_ids(effects, used_effects, "sfx", scene.next_effect_number, keep_ids)
 
     characters = {c.id for c in project.characters} | {c.id for c in script.new_characters}
     locations = {loc.id for loc in project.locations} | {loc.id for loc in script.new_locations}
@@ -117,6 +118,26 @@ def prepare_script(project: Project, scene: SceneState, script: Script, *, keep_
         if project.location(location.id) is None:
             project.locations.append(location)
     return script
+
+
+def _assign_ids(items: list, used: set[str], prefix: str, next_number: int, keep_ids: bool) -> int:
+    """Give items without an ID the next unused `prefix_NN`, check IDs are unique, and return the next number."""
+    for item in items:
+        if not keep_ids:
+            item.id = None
+        if item.id is not None:
+            used.add(item.id)
+    for item in items:
+        if item.id is None:
+            while f"{prefix}_{next_number:02d}" in used:
+                next_number += 1
+            item.id = f"{prefix}_{next_number:02d}"
+            used.add(item.id)
+            next_number += 1
+    ids = [item.id for item in items]
+    if len(ids) != len(set(ids)):
+        raise StepError(f"IDs must be unique: {', '.join(sorted(i for i in set(ids) if ids.count(i) > 1))}")
+    return next_number
 
 
 def _prompt(project: Project, summaries: list[tuple[int, str]], direction: str | None) -> str:
@@ -142,7 +163,9 @@ Direction for this scene: {direction or "Continue the story naturally."}
 Break the scene into short shots of a few seconds each, with at most one spoken line per shot.
 Refer to characters and locations by their ids. Add any character or location not listed above
 to new_characters or new_locations with a new lowercase id. Set music.needed to true only if the
-scene benefits from a score.
+scene benefits from a score. Describe the background sound of the place in ambience. Give each shot
+the distinct sound events the audience should hear (none is fine), timed in seconds from the start
+of the shot; keep them within the shot's few seconds.
 
 Reply with only a JSON object in this format:
 {json.dumps(_EXAMPLE, indent=2)}"""

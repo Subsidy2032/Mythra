@@ -124,6 +124,19 @@ def test_media_takes_are_written_numbered_selected_and_saved(store, project):
     assert loaded.takes[0].created_at is not None
 
 
+def test_effect_slots_round_trip_with_their_own_media_folder(store, project):
+    scene = models.SceneState(number=1, next_effect_number=3)
+    slot = scene.slots.setdefault("sound_effect/shot_01/sfx_02", models.Slot())
+    take = store.add_take(project.id, "sound_effect", Target.for_effect(1, "shot_01", "sfx_02"), slot, data=b"boom",
+                          extension=".mp3", input_hash="h")
+    store.save_scene(project.id, scene)
+
+    loaded = store.load_scene(project.id, 1)
+    assert loaded.slots["sound_effect/shot_01/sfx_02"].selected_take().media_key == take.media_key
+    assert take.media_key == "test-project/scenes/001/shots/shot_01/sound_effect/sfx_02/take_01.mp3"
+    assert loaded.next_effect_number == 3
+
+
 def test_content_takes_are_stored_in_the_database(store, project):
     scene = models.SceneState(number=1)
     slot = scene.slots.setdefault("script", models.Slot())
@@ -250,7 +263,9 @@ def test_media_keys_cannot_leave_the_media_folder(tmp_path):
 
 
 def test_slot_keys_round_trip():
-    for key, scene in (("script", 1), ("voice/shot_02", 1), ("reference_image/character/hero", None)):
+    keys = (("script", 1), ("voice/shot_02", 1), ("sound_effect/shot_02/sfx_01", 1),
+            ("reference_image/character/hero", None))
+    for key, scene in keys:
         step_name, target = Target.from_slot_key(key, scene)
         assert target.slot_key(step_name) == key
 

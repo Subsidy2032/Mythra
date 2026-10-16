@@ -76,6 +76,7 @@ class ModelRow(Base):
     supports_first_frame: Mapped[bool] = mapped_column(Boolean)
     clip_seconds: Mapped[list[int]] = mapped_column(ARRAY(Integer))
     aspect_ratios: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}")
+    max_seconds: Mapped[int] = mapped_column(Integer, server_default="0")
     retired: Mapped[bool] = mapped_column(Boolean)
     is_default: Mapped[bool] = mapped_column(Boolean, server_default=false())
     notes: Mapped[str] = mapped_column(Text)
@@ -139,6 +140,7 @@ class SceneRow(Base):
     number: Mapped[int] = mapped_column(Integer, primary_key=True)
     direction: Mapped[str | None] = mapped_column(Text)
     next_shot_number: Mapped[int] = mapped_column(Integer)
+    next_effect_number: Mapped[int] = mapped_column(Integer, server_default="1")
     version: Mapped[int] = mapped_column(Integer)
 
 
@@ -152,6 +154,7 @@ class SlotRow(Base):
             "scene_number",
             "step",
             "shot",
+            "effect",
             "asset_kind",
             "asset_id",
             name="uq_slots_target",
@@ -170,6 +173,8 @@ class SlotRow(Base):
     scene_number: Mapped[int | None] = mapped_column(Integer)
     step: Mapped[str] = mapped_column(Id)
     shot: Mapped[str | None] = mapped_column(Id)
+    # A sound effect within the shot, for outputs made per effect.
+    effect: Mapped[str | None] = mapped_column(Id)
     asset_kind: Mapped[str | None] = mapped_column(String(16))
     asset_id: Mapped[str | None] = mapped_column(Id)
     selected: Mapped[int | None] = mapped_column(Integer)

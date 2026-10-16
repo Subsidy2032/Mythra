@@ -61,11 +61,12 @@ A type is more than data: it needs code (a `ModelType` value in `server/constant
 
 | Column | Meaning |
 |---|---|
-| `type` | `text`, `image`, `video`, `speech`, `music` or `lipsync` |
+| `type` | `text`, `image`, `video`, `speech`, `music`, `lipsync` or `sound` (sound effects and ambience) |
 | `max_reference_images` | How many reference images the model accepts (0 if none) |
 | `supports_first_frame` | Whether a video model can start from a given image |
 | `clip_seconds` | Clip lengths a video model can generate, shortest first |
 | `aspect_ratios` | Shapes an image or video model can produce, such as `16:9`; image and video steps check the project's ratio against it before calling the provider |
+| `max_seconds` | Longest clip a sound or music model can make; a sound effect, or music for a scene, longer than this fails before the provider is called, and ambience is made at most this long and looped |
 | `is_default` | The model new projects use for its type |
 | `notes` | Where and when the values were verified |
 

@@ -16,7 +16,7 @@ from server.production.target import Target
 if TYPE_CHECKING:
     from server.production.context import StepContext
 
-Scope = Literal["scene", "shot", "asset"]
+Scope = Literal["scene", "shot", "effect", "asset"]
 
 
 class StepError(Exception):

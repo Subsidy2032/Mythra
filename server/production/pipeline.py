@@ -35,12 +35,14 @@ from server.production.models import (
     Slot,
     Take,
 )
+from server.production.steps.ambience_step import AmbienceStep
 from server.production.steps.base_step import Step, StepError
 from server.production.steps.keyframe_step import KeyframeStep
 from server.production.steps.lipsync_step import LipSyncStep
 from server.production.steps.music_step import MusicStep
 from server.production.steps.reference_image_step import ReferenceImageStep
 from server.production.steps.script_step import ScriptStep, prepare_script
+from server.production.steps.sound_effect_step import SoundEffectStep
 from server.production.steps.video_step import VideoStep
 from server.production.steps.voice_step import VoiceStep
 from server.production.store import ProjectStore
@@ -56,6 +58,8 @@ STEPS: tuple[Step, ...] = (
     KeyframeStep(),
     VideoStep(),
     LipSyncStep(),
+    SoundEffectStep(),
+    AmbienceStep(),
     MusicStep(),
 )
 STEPS_BY_NAME = {step.NAME: step for step in STEPS}
@@ -303,14 +307,18 @@ class Pipeline:
     # Running
 
     @_logged
-    def run(self, project_id: str, scene: int, step_name: str, shot: str | None = None) -> list[Target]:
-        """Run a step for every target that needs work (or just one shot), returning the targets run."""
-        return self._run(project_id, scene, step_name, shot, redo=False)
+    def run(
+        self, project_id: str, scene: int, step_name: str, shot: str | None = None, *, effect: str | None = None
+    ) -> list[Target]:
+        """Run a step for every target that needs work (or just one shot or effect), returning the targets run."""
+        return self._run(project_id, scene, step_name, shot, effect, redo=False)
 
     @_logged
-    def redo(self, project_id: str, scene: int, step_name: str, shot: str | None = None) -> list[Target]:
-        """Generate a new take for every target (or just one shot), even ones that are already done."""
-        return self._run(project_id, scene, step_name, shot, redo=True)
+    def redo(
+        self, project_id: str, scene: int, step_name: str, shot: str | None = None, *, effect: str | None = None
+    ) -> list[Target]:
+        """Generate a new take for every target (or just one shot or effect), even ones that are already done."""
+        return self._run(project_id, scene, step_name, shot, effect, redo=True)
 
     @_logged
     def run_next(self, project_id: str, scene: int) -> Action | None:
@@ -362,46 +370,74 @@ class Pipeline:
         data: bytes,
         *,
         shot: str | None = None,
+        effect: str | None = None,
         duration_seconds: float | None = None,
     ) -> None:
         """Save a file you made yourself as a new take of a step's output."""
         if step_name == "script":
             raise ValueError("Use edit_script for scripts")
         ctx = self._context(project_id, scene)
-        self._upload(ctx, _step(step_name), self._target(ctx, step_name, scene, shot), data, duration_seconds)
+        self._upload(ctx, _step(step_name), self._target(ctx, step_name, scene, shot, effect), data, duration_seconds)
 
     @_logged
-    def select_take(self, project_id: str, scene: int, step_name: str, take: int, *, shot: str | None = None) -> None:
+    def select_take(
+        self,
+        project_id: str,
+        scene: int,
+        step_name: str,
+        take: int,
+        *,
+        shot: str | None = None,
+        effect: str | None = None,
+    ) -> None:
         ctx = self._context(project_id, scene)
-        self._select(ctx, self._target(ctx, step_name, scene, shot), step_name, take)
+        self._select(ctx, self._target(ctx, step_name, scene, shot, effect), step_name, take)
 
     @_logged
-    def accept(self, project_id: str, scene: int, step_name: str, *, shot: str | None = None) -> None:
+    def accept(
+        self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, effect: str | None = None
+    ) -> None:
         """Keep the selected take as it is even though its inputs changed, so it's no longer stale."""
         ctx = self._context(project_id, scene)
-        self._accept(ctx, _step(step_name), self._target(ctx, step_name, scene, shot))
+        self._accept(ctx, _step(step_name), self._target(ctx, step_name, scene, shot, effect))
 
     @_logged
     def take_path(
-        self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, take: int | None = None
+        self,
+        project_id: str,
+        scene: int,
+        step_name: str,
+        *,
+        shot: str | None = None,
+        effect: str | None = None,
+        take: int | None = None,
     ) -> Path:
         """Path of a media take's file (the selected take by default). Scripts have no file; use read_take."""
         ctx = self._context(project_id, scene)
-        return ctx.media_path(self._take(ctx, step_name, self._target(ctx, step_name, scene, shot), take))
+        return ctx.media_path(self._take(ctx, step_name, self._target(ctx, step_name, scene, shot, effect), take))
 
     @_logged
     def read_take(
-        self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, take: int | None = None
+        self,
+        project_id: str,
+        scene: int,
+        step_name: str,
+        *,
+        shot: str | None = None,
+        effect: str | None = None,
+        take: int | None = None,
     ) -> bytes | dict:
         """A take's media bytes, or its content for scripts (the selected take by default)."""
         ctx = self._context(project_id, scene)
-        chosen = self._take(ctx, step_name, self._target(ctx, step_name, scene, shot), take)
+        chosen = self._take(ctx, step_name, self._target(ctx, step_name, scene, shot, effect), take)
         return chosen.content if chosen.media_key is None else ctx.read_media(chosen)
 
     @_logged
-    def slot(self, project_id: str, scene: int, step_name: str, *, shot: str | None = None) -> Slot:
+    def slot(
+        self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, effect: str | None = None
+    ) -> Slot:
         ctx = self._context(project_id, scene)
-        return ctx.slot(step_name, self._target(ctx, step_name, scene, shot))
+        return ctx.slot(step_name, self._target(ctx, step_name, scene, shot, effect))
 
     # Bible assets (reference images), shared by every scene
 
@@ -449,8 +485,18 @@ class Pipeline:
         state = None if scene is None else self.store.load_scene(project_id, scene)
         return StepContext(self.store, project, state)
 
-    def _target(self, ctx: StepContext, step_name: str, scene: int, shot: str | None) -> Target:
+    def _target(
+        self, ctx: StepContext, step_name: str, scene: int, shot: str | None, effect: str | None = None
+    ) -> Target:
         step = _step(step_name)
+        if step.SCOPE == "effect":
+            if shot is None or effect is None:
+                raise ValueError(f"{step_name} is per sound effect, so a shot and an effect are needed")
+            if effect not in {e.id for e in self._shot(ctx, scene, shot).sounds}:
+                raise ValueError(f"{shot} has no sound effect {effect!r}")
+            return Target.for_effect(scene, shot, effect)
+        if effect is not None:
+            raise ValueError(f"{step_name} isn't per sound effect")
         if step.SCOPE == "shot":
             if shot is None:
                 raise ValueError(f"{step_name} is per shot, so a shot is needed")
@@ -462,6 +508,12 @@ class Pipeline:
         if step.SCOPE == "asset":
             raise ValueError(f"{step_name} is for bible assets; use the asset methods")
         return Target.for_scene(scene)
+
+    def _shot(self, ctx: StepContext, scene: int, shot: str):
+        for candidate in ctx.shots():
+            if candidate.id == shot:
+                return candidate
+        raise ValueError(f"Scene {scene} has no shot {shot!r}")
 
     def _state(self, ctx: StepContext, step: Step, target: Target) -> tuple[SlotState, str | None]:
         slot = ctx.slot(step.NAME, target)
@@ -503,11 +555,18 @@ class Pipeline:
             message=message,
         )
 
-    def _run(self, project_id: str, scene: int, step_name: str, shot: str | None, *, redo: bool) -> list[Target]:
+    def _run(
+        self, project_id: str, scene: int, step_name: str, shot: str | None, effect: str | None, *, redo: bool
+    ) -> list[Target]:
         ctx = self._context(project_id, scene)
         step = _step(step_name)
-        if shot is not None or step.SCOPE == "scene":
-            targets = [self._target(ctx, step_name, scene, shot)]
+        if step.SCOPE == "effect" and effect is None:
+            # Every effect, or every effect in one shot.
+            if shot is not None:
+                self._shot(ctx, scene, shot)
+            targets = [target for target in step.targets(ctx) if shot is None or target.shot == shot]
+        elif shot is not None or effect is not None or step.SCOPE == "scene":
+            targets = [self._target(ctx, step_name, scene, shot, effect)]
         else:
             targets = step.targets(ctx)
         if not redo:

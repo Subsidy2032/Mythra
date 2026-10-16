@@ -1,0 +1,219 @@
+import json
+
+import pydantic
+import pytest
+from conftest import script_dict, shot, states
+
+from server.clients.payloads import AudioOutput
+from server.constants.ai_platforms import Model, ModelType
+from server.production.models import Script
+from server.production.pipeline import StepFailedError, StepNotReadyError
+
+
+def effect(description, start, duration):
+    return {"description": description, "start_seconds": start, "duration_seconds": duration}
+
+
+# Two shots with lines (3 s of voice each, so 4 s clips), with three effects between them.
+SOUNDY = script_dict(
+    shots=[
+        shot("Rain hits the square", location="town", line="It never stops.",
+             sounds=[effect("Thunder", 0.5, 2.0), effect("A shutter bangs", 2.0, 1.0)]),
+        shot("The hero looks up", characters=["hero"], location="town", line="I'm home.", speaker="hero",
+             line_kind="dialogue", sounds=[effect("Footsteps on stone", 1.0, 1.5)]),
+    ],
+    ambience="Heavy rain on a stone square",
+)
+
+
+@pytest.fixture
+def scene(pipeline, project_id, kit):
+    """A scene with SOUNDY as its script, and its voices done."""
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(SOUNDY)
+    number = pipeline.new_scene(project_id)
+    pipeline.run(project_id, number, "script")
+    pipeline.run(project_id, number, "voice")
+    return number
+
+
+def sound_requests(kit):
+    return {request.prompt.split(".")[0]: request for request in kit.calls_of(ModelType.SOUND)}
+
+
+# Script
+
+
+def test_effects_and_ambience_are_parsed_and_effects_get_ids(pipeline, project_id, scene):
+    script = pipeline.script(project_id, scene)
+    assert script.ambience.description == "Heavy rain on a stone square"
+    assert [[e.id for e in s.sounds] for s in script.shots] == [["sfx_01", "sfx_02"], ["sfx_03"]]
+
+
+def test_scripts_without_sound_stay_valid():
+    script = Script.model_validate({"summary": "S", "music": {"needed": False}, "shots": [{"visual": "V"}]})
+    assert (script.ambience.needed, script.shots[0].sounds) == (False, [])
+
+
+@pytest.mark.parametrize("bad", [effect("Boom", -1, 1), effect("Boom", 0, 0)], ids=["negative-start", "no-duration"])
+def test_invalid_effect_timing_is_rejected(bad):
+    with pytest.raises(pydantic.ValidationError):
+        Script.model_validate(script_dict(shots=[shot(sounds=[bad])]))
+
+
+def test_edited_effects_keep_their_ids_and_new_ones_never_reuse_old_ids(pipeline, project_id, scene):
+    script = pipeline.script(project_id, scene)
+    script.shots[0].sounds = script.shots[0].sounds[:1]
+    script.shots[1].sounds.append(Script.model_validate(script_dict(shots=[shot(sounds=[effect("Bell", 0, 1)])]))
+                                  .shots[0].sounds[0])
+    pipeline.edit_script(project_id, scene, script)
+
+    ids = [[e.id for e in s.sounds] for s in pipeline.script(project_id, scene).shots]
+    assert ids == [["sfx_01"], ["sfx_03", "sfx_04"]]
+
+
+# Sound effects
+
+
+def test_every_effect_is_made_with_its_own_duration(pipeline, project_id, scene, kit):
+    assert len(pipeline.run(project_id, scene, "sound_effect")) == 3
+
+    requests = sound_requests(kit)
+    assert {name: request.duration_seconds for name, request in requests.items()} == {
+        "Thunder": 2.0, "A shutter bangs": 1.0, "Footsteps on stone": 1.5,
+    }
+    assert "Setting: Town" in requests["Thunder"].prompt
+    path = pipeline.take_path(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_02")
+    assert path.parts[-4:] == ("shot_01", "sound_effect", "sfx_02", "take_01.mp3")
+
+
+def test_effects_wait_for_the_voice_of_their_shot(pipeline, project_id, kit):
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(SOUNDY)
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    with pytest.raises(StepNotReadyError, match="voice"):
+        pipeline.run(project_id, scene, "sound_effect")
+
+
+def test_effect_starting_after_its_shot_ends_fails_before_calling_the_provider(pipeline, project_id, scene, kit):
+    script = pipeline.script(project_id, scene)
+    script.shots[0].sounds[1].start_seconds = 5.0
+    pipeline.edit_script(project_id, scene, script)
+
+    with pytest.raises(StepFailedError, match="sfx_02 starts at 5s but shot_01's clip is 4s"):
+        pipeline.run(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_02")
+    assert kit.calls_of(ModelType.SOUND) == []
+
+
+def test_effect_longer_than_the_model_allows_fails_before_calling_the_provider(pipeline, project_id, scene, kit):
+    script = pipeline.script(project_id, scene)
+    script.shots[1].sounds[0].duration_seconds = 12
+    pipeline.edit_script(project_id, scene, script)
+
+    with pytest.raises(StepFailedError, match="lasts 12s but kit/kit-sound makes at most 10s"):
+        pipeline.run(project_id, scene, "sound_effect", shot="shot_02", effect="sfx_03")
+    assert kit.calls_of(ModelType.SOUND) == []
+
+
+def test_new_description_restales_only_that_effect_but_a_new_start_time_does_not(pipeline, project_id, scene, kit):
+    pipeline.run(project_id, scene, "sound_effect")
+    script = pipeline.script(project_id, scene)
+    script.shots[0].sounds[0].description = "Close, loud thunder"
+    script.shots[0].sounds[1].start_seconds = 3.0
+    pipeline.edit_script(project_id, scene, script)
+
+    effect_states = {s.target.effect: s.state for s in pipeline.status(project_id, scene) if s.step == "sound_effect"}
+    assert effect_states == {"sfx_01": "stale", "sfx_02": "done", "sfx_03": "done"}
+
+
+def test_one_effect_can_be_redone_and_its_takes_selected(pipeline, project_id, scene, kit):
+    pipeline.run(project_id, scene, "sound_effect")
+    pipeline.redo(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_01")
+
+    assert pipeline.slot(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_01").selected == 2
+    assert pipeline.slot(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_02").selected == 1
+
+    pipeline.select_take(project_id, scene, "sound_effect", 1, shot="shot_01", effect="sfx_01")
+    assert pipeline.slot(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_01").selected == 1
+
+
+def test_running_one_shot_runs_only_its_effects(pipeline, project_id, scene, kit):
+    targets = pipeline.run(project_id, scene, "sound_effect", shot="shot_02")
+    assert [target.effect for target in targets] == ["sfx_03"]
+
+
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        ({"shot": "shot_01"}, "a shot and an effect are needed"),
+        ({"shot": "shot_01", "effect": "sfx_09"}, "no sound effect"),
+    ],
+    ids=["missing-effect", "unknown-effect"],
+)
+def test_effect_targets_are_validated(pipeline, project_id, scene, kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        pipeline.slot(project_id, scene, "sound_effect", **kwargs)
+
+
+def test_effect_is_rejected_for_steps_that_are_not_per_effect(pipeline, project_id, scene):
+    with pytest.raises(ValueError, match="isn't per sound effect"):
+        pipeline.slot(project_id, scene, "voice", shot="shot_01", effect="sfx_01")
+
+
+# Ambience
+
+
+def test_ambience_is_a_loop_as_long_as_the_scene(pipeline, project_id, scene, kit):
+    pipeline.run(project_id, scene, "ambience")
+
+    [request] = kit.calls_of(ModelType.SOUND)
+    assert (request.duration_seconds, request.loop) == (8, True)
+    assert request.prompt.startswith("Heavy rain on a stone square")
+
+
+def test_ambience_is_capped_at_the_models_longest_clip(pipeline, project_id, kit):
+    three_shots = dict(SOUNDY, shots=SOUNDY["shots"] + [shot("Lightning", line="Run.")])
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(three_shots)
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    pipeline.run(project_id, scene, "voice")
+
+    pipeline.run(project_id, scene, "ambience")
+
+    [request] = kit.calls_of(ModelType.SOUND)
+    assert request.duration_seconds == 10
+
+
+def test_ambience_is_skipped_when_the_script_has_none(pipeline, project_id, kit):
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    pipeline.run(project_id, scene, "voice")
+    pipeline.run(project_id, scene, "ambience")
+
+    assert states(pipeline, project_id, scene, "ambience") == {("ambience", None): "skipped"}
+    assert kit.calls_of(ModelType.SOUND) == []
+
+
+def test_ambience_waits_for_every_voice(pipeline, project_id, kit):
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(SOUNDY)
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    pipeline.run(project_id, scene, "voice", shot="shot_01")
+    with pytest.raises(StepNotReadyError):
+        pipeline.run(project_id, scene, "ambience")
+
+
+# Music length
+
+
+def test_music_longer_than_the_model_allows_fails_clearly(pipeline, project_id, store, kit):
+    store.add_model(Model("kit", "kit-music-short", ModelType.MUSIC, max_seconds=5))
+    pipeline.set_model(project_id, "music", "kit", "kit-music-short")
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(music_needed=True))
+    kit.handlers[ModelType.SPEECH] = lambda request: AudioOutput(b"speech", 3.0)
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    pipeline.run(project_id, scene, "voice")
+
+    with pytest.raises(StepFailedError, match="The scene is 8s but kit/kit-music-short makes at most 5s"):
+        pipeline.run(project_id, scene, "music")
+    assert kit.calls_of(ModelType.MUSIC) == []

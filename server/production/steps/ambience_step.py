@@ -1,0 +1,38 @@
+"""Makes the scene's continuous background sound (rain, traffic, wind) as a bed that loops under its shots."""
+
+from server.clients.payloads import SoundInput
+from server.constants.ai_platforms import ModelType
+from server.production.steps.base_step import Plan, Step, StepOutput
+from server.production.steps.formats import max_seconds
+from server.production.steps.video_step import scene_seconds
+from server.production.target import Target
+
+
+class AmbienceStep(Step):
+    NAME = "ambience"
+    MODEL_TYPE = ModelType.SOUND
+    SCOPE = "scene"
+    EXTENSION = ".mp3"
+
+    def targets(self, ctx):
+        return [Target.for_scene(ctx.scene.number)]
+
+    def dependencies(self, ctx, target):
+        # The scene's length comes from its voice lines.
+        voices = [("voice", Target.for_shot(target.scene, shot.id)) for shot in ctx.shots()]
+        return [("script", target)] + voices
+
+    def plan(self, ctx, target):
+        script = ctx.script()
+        if not script.ambience.needed:
+            return Plan(skip_reason="The script says this scene has no background ambience")
+        # Scenes longer than the model's longest clip repeat it, so it's made to loop seamlessly.
+        duration = min(scene_seconds(ctx, target.scene), max_seconds(ctx.model(self)))
+        prompt = f"{script.ambience.description}. Continuous background ambience with no music or speech."
+        return Plan(prompt=prompt, params={"duration_seconds": duration, "loop": True})
+
+    def produce(self, ctx, target, plan):
+        request = SoundInput(
+            prompt=plan.prompt, duration_seconds=plan.params["duration_seconds"], loop=plan.params["loop"]
+        )
+        return StepOutput(ctx.client(self).generate(request))

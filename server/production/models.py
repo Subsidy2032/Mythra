@@ -99,6 +99,23 @@ class MusicCue(Record):
     description: str = ""
 
 
+class AmbienceCue(Record):
+    """The scene's continuous background sound (rain, traffic, wind), under all its shots."""
+
+    needed: bool = False
+    description: str = ""
+
+
+class SoundEffect(Record):
+    """A sound event in a shot, such as a door slam, timed from the start of the shot."""
+
+    # Assigned by the pipeline when missing, and never reused within a scene.
+    id: Id | None = None
+    description: str
+    start_seconds: float = Field(ge=0)
+    duration_seconds: float = Field(gt=0)
+
+
 class Shot(Record):
     # Assigned by the pipeline when missing, and never reused within a scene.
     id: Id | None = None
@@ -110,11 +127,13 @@ class Shot(Record):
     # A character ID, or None for the narrator.
     speaker: str | None = None
     line_kind: LineKind = "narration"
+    sounds: list[SoundEffect] = []
 
 
 class Script(Record):
     summary: str
     music: MusicCue
+    ambience: AmbienceCue = AmbienceCue()
     shots: list[Shot]
     new_characters: list[Character] = []
     new_locations: list[Location] = []
@@ -124,5 +143,6 @@ class SceneState(Record):
     number: int
     direction: str | None = None
     next_shot_number: int = 1
+    next_effect_number: int = 1
     slots: dict[str, Slot] = {}
     version: int = 0

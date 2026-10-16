@@ -2,11 +2,10 @@
 
 from server.clients.payloads import MusicInput
 from server.constants.ai_platforms import ModelType
-from server.production.steps.base_step import Plan, Step, StepOutput
-from server.production.steps.video_step import VideoStep, clip_seconds, voice_seconds
+from server.production.steps.base_step import Plan, Step, StepError, StepOutput
+from server.production.steps.formats import max_seconds
+from server.production.steps.video_step import scene_seconds
 from server.production.target import Target
-
-_VIDEO_STEP = VideoStep()
 
 
 class MusicStep(Step):
@@ -27,11 +26,10 @@ class MusicStep(Step):
         script = ctx.script()
         if not script.music.needed:
             return Plan(skip_reason="The script says this scene doesn't need music")
-        video_model = ctx.model(_VIDEO_STEP)
-        duration = sum(
-            clip_seconds(video_model, voice_seconds(ctx, Target.for_shot(target.scene, shot.id)))
-            for shot in script.shots
-        )
+        duration = scene_seconds(ctx, target.scene)
+        longest = max_seconds(ctx.model(self))
+        if duration > longest:
+            raise StepError(f"The scene is {duration}s but {ctx.model(self)} makes at most {longest}s of music")
         prompt = f"{script.music.description}. The scene: {script.summary}"
         if ctx.project.style:
             prompt += f" Style: {ctx.project.style}"

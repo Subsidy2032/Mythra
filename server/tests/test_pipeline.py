@@ -81,7 +81,11 @@ def test_new_scenes_are_numbered_in_order(pipeline, project_id):
 
 def test_new_scene_offers_only_the_script(pipeline, project_id):
     scene = pipeline.new_scene(project_id)
-    assert states(pipeline, project_id, scene) == {("script", None): "pending", ("music", None): "pending"}
+    assert states(pipeline, project_id, scene) == {
+        ("script", None): "pending",
+        ("ambience", None): "pending",
+        ("music", None): "pending",
+    }
     assert [action.step for action in pipeline.next_actions(project_id, scene)] == ["script"]
 
 

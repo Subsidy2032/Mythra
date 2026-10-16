@@ -4,10 +4,9 @@ import pytest
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
-from server import catalog as catalog_module
 from server.catalog import Catalog, ModelNotFoundError, PlatformNotFoundError
 from server.clients.base_client import BaseClient
-from server.constants.ai_platforms import Model, ModelType
+from server.constants.ai_platforms import Model, ModelType, Platform
 from server.db.tables import ModelRow, ModelTypeRow
 
 TEXT, VIDEO = ModelType.TEXT, ModelType.VIDEO
@@ -16,20 +15,30 @@ TEXT, VIDEO = ModelType.TEXT, ModelType.VIDEO
 @pytest.fixture
 def catalog():
     """A catalog with known contents, independent of the seeded models."""
-    return Catalog([
-        Model("beta", "beta-video", VIDEO),
-        Model("alpha", "alpha-text", TEXT),
-        Model("alpha", "alpha-video", VIDEO),
-        Model("alpha", "alpha-old", TEXT, retired=True),
-        Model(catalog_module.DEFAULT_PLATFORM, "default-text", TEXT),
-    ])
+    return Catalog(
+        [
+            Model("beta", "beta-video", VIDEO),
+            Model("alpha", "alpha-text", TEXT),
+            Model("alpha", "alpha-video", VIDEO),
+            Model("alpha", "alpha-old", TEXT, retired=True),
+            Model("zeta", "zeta-text", TEXT, is_default=True),
+        ],
+        [Platform("alpha", default_voice="alpha-voice"), Platform("empty")],
+    )
 
 
 # Catalog lookups
 
 
 def test_platforms_are_listed_once_in_order(catalog):
-    assert catalog.platforms() == ["alpha", "beta", catalog_module.DEFAULT_PLATFORM]
+    assert catalog.platforms() == ["alpha", "beta", "empty", "zeta"]
+
+
+def test_platform_lookup_and_default_voice(catalog):
+    assert catalog.platform("alpha").default_voice == "alpha-voice"
+    assert catalog.platform("beta") == Platform("beta")
+    with pytest.raises(PlatformNotFoundError):
+        catalog.platform("gamma")
 
 
 def test_model_lookup(catalog):
@@ -53,8 +62,8 @@ def test_retired_models_can_still_be_looked_up(catalog):
     assert catalog.model("alpha", "alpha-old").retired
 
 
-def test_default_model_comes_from_the_default_platform(catalog):
-    assert catalog.default_model(TEXT).id == "default-text"
+def test_default_model_is_the_one_marked_default(catalog):
+    assert catalog.default_model(TEXT).id == "zeta-text"
     with pytest.raises(ModelNotFoundError):
         catalog.default_model(VIDEO)
 
@@ -82,14 +91,46 @@ def test_seeded_catalog_has_consistent_models(store):
 
 
 @pytest.mark.parametrize("model_type", ModelType, ids=lambda t: t.value)
-def test_default_platform_can_run_every_type(store, model_type):
+def test_every_type_has_a_runnable_default(store, model_type):
     model = store.load_catalog().default_model(model_type)
+    assert not model.retired
     assert BaseClient.has_client(model.platform, model.type)
+
+
+def test_changing_the_default_model(store):
+    old_default = store.load_catalog().default_model(VIDEO)
+    store.add_model(Model("newplatform", "new-video", VIDEO))
+
+    store.set_default_model("newplatform", "new-video")
+
+    catalog = store.load_catalog()
+    assert str(catalog.default_model(VIDEO)) == "newplatform/new-video"
+    assert not catalog.model(old_default.platform, old_default.id).is_default
+
+
+def test_default_model_cannot_be_retired_and_retired_model_cannot_be_default(store):
+    default = store.load_catalog().default_model(VIDEO)
+    with pytest.raises(ValueError, match="choose another default"):
+        store.retire_model(default.platform, default.id)
+
+    store.add_model(Model("newplatform", "old-video", VIDEO, retired=True))
+    with pytest.raises(ValueError, match="retired"):
+        store.set_default_model("newplatform", "old-video")
+
+
+def test_database_allows_only_one_default_per_type(store):
+    with pytest.raises(IntegrityError):
+        store.add_model(Model("newplatform", "second-default", VIDEO, is_default=True))
+
+
+def test_added_platform_keeps_its_default_voice(store):
+    store.add_platform(Platform("newplatform", default_voice="narrator-1"))
+    assert store.load_catalog().platform("newplatform").default_voice == "narrator-1"
 
 
 def test_added_models_are_loaded(store):
     model = Model("newplatform", "new-video", VIDEO, max_reference_images=2, supports_first_frame=True,
-                  clip_seconds=(5, 10), notes="Checked against the docs")
+                  clip_seconds=(5, 10), aspect_ratios=("16:9", "9:16"), notes="Checked against the docs")
     store.add_model(model)
     assert store.load_catalog().model("newplatform", "new-video") == model
 
@@ -123,7 +164,7 @@ def test_model_types_in_the_database_match_the_code(db_sessions):
 
 
 def test_unknown_model_type_is_rejected(db_sessions):
-    row = ModelRow(platform=catalog_module.DEFAULT_PLATFORM, id="typo-model", type="vidoe", max_reference_images=0,
+    row = ModelRow(platform="mock", id="typo-model", type="vidoe", max_reference_images=0,
                    supports_first_frame=False, clip_seconds=[], retired=False, notes="")
     with pytest.raises(IntegrityError), db_sessions.begin() as session:
         session.add(row)

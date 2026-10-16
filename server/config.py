@@ -4,12 +4,13 @@ Real environment variables override values in .env.
 """
 
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
-from server.paths import ENV_FILE
+from server.paths import ENV_FILE, MEDIA_DIR
 
 
 class Settings(BaseSettings):
@@ -21,6 +22,9 @@ class Settings(BaseSettings):
     mythra_db_password: SecretStr
     mythra_db_name: str
     mythra_test_db_name: str
+
+    # Where generated media files are stored; set it to a mounted volume on a server.
+    mythra_media_dir: Path = MEDIA_DIR
 
     anthropic_api_key: SecretStr | None = None
     openai_api_key: SecretStr | None = None

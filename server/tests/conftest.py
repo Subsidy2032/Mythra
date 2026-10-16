@@ -13,7 +13,7 @@ from sqlalchemy.orm import sessionmaker
 from server.clients.base_client import BaseClient
 from server.clients.payloads import AudioOutput
 from server.config import get_settings
-from server.constants.ai_platforms import Model, ModelType
+from server.constants.ai_platforms import Model, ModelType, Platform
 from server.db.engine import make_engine
 from server.paths import ALEMBIC_INI_FILE
 from server.production.media import MediaStore
@@ -60,14 +60,15 @@ def store(db_sessions, tmp_path):
 
 
 KIT_PLATFORM = "kit"
+KIT_VOICE = "kit-voice"
 # The first model of each type is the one projects in tests use.
 KIT_MODELS = [
     Model(KIT_PLATFORM, "kit-text", ModelType.TEXT),
-    Model(KIT_PLATFORM, "kit-image", ModelType.IMAGE),
+    Model(KIT_PLATFORM, "kit-image", ModelType.IMAGE, aspect_ratios=("16:9", "1:1")),
     Model(KIT_PLATFORM, "kit-video", ModelType.VIDEO, max_reference_images=2, supports_first_frame=True,
-          clip_seconds=(4, 8)),
-    Model(KIT_PLATFORM, "kit-video-basic", ModelType.VIDEO, clip_seconds=(10,)),
-    Model(KIT_PLATFORM, "kit-video-unknown", ModelType.VIDEO),
+          clip_seconds=(4, 8), aspect_ratios=("16:9", "1:1")),
+    Model(KIT_PLATFORM, "kit-video-basic", ModelType.VIDEO, clip_seconds=(10,), aspect_ratios=("16:9",)),
+    Model(KIT_PLATFORM, "kit-video-unknown", ModelType.VIDEO, aspect_ratios=("16:9",)),
     Model(KIT_PLATFORM, "kit-speech", ModelType.SPEECH),
     Model(KIT_PLATFORM, "kit-music", ModelType.MUSIC),
     Model(KIT_PLATFORM, "kit-lipsync", ModelType.LIPSYNC),
@@ -133,10 +134,25 @@ class Kit:
 KIT = Kit()
 
 
-class KitClient(BaseClient[Any, Any], platform=KIT_PLATFORM):
+class Recording:
+    """Client behavior shared by the kit platforms: record the call, then return the handler's output."""
+
     def generate(self, input_data: Any) -> Any:
         KIT.calls.append((self.model_type, input_data))
         return KIT.handlers.get(self.model_type, DEFAULT_OUTPUTS[self.model_type])(input_data)
+
+
+class KitClient(Recording, BaseClient[Any, Any], platform=KIT_PLATFORM):
+    pass
+
+
+# A second speech platform, without a default voice.
+QUIET_PLATFORM = "kit-quiet"
+QUIET_SPEECH = Model(QUIET_PLATFORM, "kit-quiet-speech", ModelType.SPEECH)
+
+
+class QuietSpeechClient(Recording, BaseClient[Any, Any], platform=QUIET_PLATFORM, model_type=ModelType.SPEECH):
+    pass
 
 
 class KitTextClient(KitClient, model_type=ModelType.TEXT):
@@ -177,8 +193,10 @@ def pipeline(store):
 
 @pytest.fixture
 def kit_catalog(store):
-    """The kit models, added to the test database's catalog for this test."""
-    for model in KIT_MODELS:
+    """The kit platform and models, added to the test database's catalog for this test."""
+    store.add_platform(Platform(KIT_PLATFORM, default_voice=KIT_VOICE))
+    store.add_platform(Platform(QUIET_PLATFORM))
+    for model in [*KIT_MODELS, QUIET_SPEECH]:
         store.add_model(model)
     return KIT_MODELS
 

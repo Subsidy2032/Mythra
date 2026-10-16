@@ -2,9 +2,9 @@ from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 from conftest import alembic_config
-from sqlalchemy import func, inspect, select
+from sqlalchemy import inspect, select
 
-from server.catalog import DEFAULT_PLATFORM
+from server.constants.ai_platforms import ModelType
 from server.db.tables import Base, ModelRow
 
 
@@ -23,7 +23,7 @@ def test_migrations_downgrade_and_upgrade_cleanly(db_engine):
 
         command.upgrade(config, "head")
         assert set(Base.metadata.tables) <= set(inspect(connection).get_table_names())
-        # The catalog is seeded again, including the default platform new projects use.
-        default_models = select(func.count()).select_from(ModelRow).where(ModelRow.platform == DEFAULT_PLATFORM)
-        assert connection.scalar(default_models) > 0
+        # The catalog is seeded again, with a default model for every type.
+        default_types = set(connection.scalars(select(ModelRow.type).where(ModelRow.is_default)))
+        assert default_types == {model_type.value for model_type in ModelType}
         transaction.rollback()

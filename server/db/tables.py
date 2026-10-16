@@ -12,12 +12,15 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     MetaData,
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -44,6 +47,8 @@ class PlatformRow(Base):
     __tablename__ = "platforms"
 
     name: Mapped[str] = mapped_column(Id, primary_key=True)
+    # Voice for speakers without one set on this platform; NULL means a voice must be set.
+    default_voice: Mapped[str | None] = mapped_column(Text)
 
 
 class ModelTypeRow(Base):
@@ -58,6 +63,11 @@ class ModelRow(Base):
     """A model in the catalog. Retire models instead of deleting them; projects may still refer to them."""
 
     __tablename__ = "models"
+    __table_args__ = (
+        # One default per type, and never a retired one: new projects use it.
+        Index("uq_models_default_per_type", "type", unique=True, postgresql_where=text("is_default")),
+        CheckConstraint("NOT (is_default AND retired)", name="default_not_retired"),
+    )
 
     platform: Mapped[str] = mapped_column(Id, ForeignKey("platforms.name", ondelete="RESTRICT"), primary_key=True)
     id: Mapped[str] = mapped_column(Text, primary_key=True)
@@ -65,7 +75,9 @@ class ModelRow(Base):
     max_reference_images: Mapped[int] = mapped_column(Integer)
     supports_first_frame: Mapped[bool] = mapped_column(Boolean)
     clip_seconds: Mapped[list[int]] = mapped_column(ARRAY(Integer))
+    aspect_ratios: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}")
     retired: Mapped[bool] = mapped_column(Boolean)
+    is_default: Mapped[bool] = mapped_column(Boolean, server_default=false())
     notes: Mapped[str] = mapped_column(Text)
 
 

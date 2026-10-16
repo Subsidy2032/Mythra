@@ -1,7 +1,9 @@
 import pydantic
 import pytest
 
-from server.config import Settings
+from server.config import Settings, get_settings
+from server.paths import MEDIA_DIR
+from server.production.store import ProjectStore
 
 ENV_FILE = """
 MYTHRA_DB_HOST=db.example
@@ -53,3 +55,17 @@ def test_secrets_are_hidden_when_printed(env_file):
     settings = Settings(_env_file=env_file)
     assert "secret-key" not in repr(settings)
     assert "file-password" not in repr(settings)
+
+
+def test_media_folder_defaults_to_the_server_data_folder(env_file, monkeypatch):
+    monkeypatch.delenv("MYTHRA_MEDIA_DIR", raising=False)
+    assert Settings(_env_file=env_file).mythra_media_dir == MEDIA_DIR
+
+
+def test_store_uses_the_media_folder_from_the_settings(tmp_path, monkeypatch):
+    monkeypatch.setenv("MYTHRA_MEDIA_DIR", str(tmp_path / "media"))
+    get_settings.cache_clear()
+    try:
+        assert ProjectStore.from_settings().media.root == tmp_path / "media"
+    finally:
+        get_settings.cache_clear()

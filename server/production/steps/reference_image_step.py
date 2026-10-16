@@ -3,6 +3,7 @@
 from server.clients.payloads import ImageInput
 from server.constants.ai_platforms import ModelType
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
+from server.production.steps.formats import aspect_ratio_for
 from server.production.steps.shot_prompt import reference_targets
 
 
@@ -23,6 +24,7 @@ class ReferenceImageStep(Step):
 
     def plan(self, ctx, target):
         project = ctx.project
+        model = ctx.model(self)
         if target.asset_kind == "character":
             character = project.character(target.asset_id)
             if character is None:
@@ -31,13 +33,14 @@ class ReferenceImageStep(Step):
                 f"Character reference of {character.name}: {character.description}. "
                 "Full body, neutral pose, plain background."
             )
-            aspect_ratio = "1:1"
+            # Square suits a character reference; otherwise fall back to the project's shape.
+            aspect_ratio = aspect_ratio_for(model, "1:1", project.aspect_ratio)
         else:
             location = project.location(target.asset_id)
             if location is None:
                 raise StepError(f"No location {target.asset_id!r} in the bible")
             prompt = f"Reference image of {location.name}: {location.description}. No people."
-            aspect_ratio = project.aspect_ratio
+            aspect_ratio = aspect_ratio_for(model, project.aspect_ratio)
         if project.style:
             prompt += f" Style: {project.style}"
         return Plan(prompt=prompt, params={"aspect_ratio": aspect_ratio})

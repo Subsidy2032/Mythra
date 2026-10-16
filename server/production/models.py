@@ -11,6 +11,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 Id = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]*$", max_length=64)]
+AspectRatio = Annotated[str, Field(pattern=r"^[1-9][0-9]*:[1-9][0-9]*$")]
 AssetKind = Literal["character", "location"]
 TakeSource = Literal["generated", "edited", "uploaded"]
 LineKind = Literal["narration", "dialogue"]
@@ -77,7 +78,7 @@ class Project(Record):
     title: str
     premise: str
     style: str = ""
-    aspect_ratio: str = "16:9"
+    aspect_ratio: AspectRatio = "16:9"
     narrator_voices: dict[str, str] = {}
     characters: list[Character] = []
     locations: list[Location] = []

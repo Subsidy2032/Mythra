@@ -48,6 +48,12 @@ In `downgrade()`, set the previous values back.
 ### Retire a model
 Set `retired` to true; don't delete the row. Retired models are no longer offered, but projects that already use them keep working until they choose another model. The database refuses to delete a model that a project still uses.
 
+### Change the default model
+New projects use the model marked `is_default` for each type (one per type, never a retired one). To switch, clear the old default and set the new one in the same migration, in that order. On a real deployment, this is how projects stop starting on Mock.
+
+### Set a platform's default voice
+`platforms.default_voice` is used for any speaker without a voice set on that platform. Leave it empty (as for every real platform today) to require a voice per character and for the narrator; the voice step then stops with "Set a voice for … on …" before calling the provider.
+
 ### Add a model type
 A type is more than data: it needs code (a `ModelType` value in `server/constants/ai_platforms.py`, its input and output in `server/clients/payloads.py`, and the steps and clients that use it). Add the code and a migration inserting the type's name into `model_types` in the same change. A test fails if the two don't match, and the database rejects models whose type isn't in `model_types`.
 
@@ -59,6 +65,8 @@ A type is more than data: it needs code (a `ModelType` value in `server/constant
 | `max_reference_images` | How many reference images the model accepts (0 if none) |
 | `supports_first_frame` | Whether a video model can start from a given image |
 | `clip_seconds` | Clip lengths a video model can generate, shortest first |
+| `aspect_ratios` | Shapes an image or video model can produce, such as `16:9`; image and video steps check the project's ratio against it before calling the provider |
+| `is_default` | The model new projects use for its type |
 | `notes` | Where and when the values were verified |
 
 Leave capabilities at their "not supported" defaults until they're checked against the provider's documentation, and record the source in `notes`.

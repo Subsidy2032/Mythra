@@ -3,6 +3,7 @@
 from server.clients.payloads import VideoInput
 from server.constants.ai_platforms import Model, ModelType
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
+from server.production.steps.formats import aspect_ratio_for
 from server.production.steps.shot_prompt import describe_shot, reference_file_name, reference_targets
 from server.production.target import Target
 
@@ -32,7 +33,7 @@ class VideoStep(Step):
             prompt=describe_shot(ctx.project, shot),
             params={
                 "duration_seconds": clip_seconds(model, voice_seconds(ctx, target)),
-                "aspect_ratio": ctx.project.aspect_ratio,
+                "aspect_ratio": aspect_ratio_for(model, ctx.project.aspect_ratio),
             },
             files=files,
         )

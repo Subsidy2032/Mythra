@@ -1,11 +1,12 @@
 import json
 import random
 
+import pydantic
 import pytest
 from conftest import DEFAULT_OUTPUTS, script_dict, shot, states
 
 from server.clients.payloads import AudioOutput
-from server.constants.ai_platforms import ModelType
+from server.constants.ai_platforms import Model, ModelType
 from server.production.pipeline import StepFailedError, StepNotReadyError
 
 # Shot 1: no line, hero + sidekick at the town. Shot 2: hero's dialogue at the town. Shot 3: narration, nobody.
@@ -95,6 +96,54 @@ def test_asset_takes_can_be_uploaded_selected_and_accepted(pipeline, project_id,
 def test_unknown_asset_is_rejected(pipeline, project_id):
     with pytest.raises(ValueError):
         pipeline.generate_asset(project_id, "character", "nobody")
+
+
+# Aspect ratios
+
+
+def reference_messages(pipeline, project_id, scene):
+    return {s.target.asset_id: s.message for s in pipeline.status(project_id, scene) if s.step == "reference_image"}
+
+
+def test_character_references_are_square_when_the_model_allows(pipeline, project_id, scene, kit):
+    make_references(pipeline, project_id, scene)
+    ratios = {request.prompt.split(":")[0]: request.aspect_ratio for request in kit.calls_of(ModelType.IMAGE)}
+    assert ratios == {
+        "Character reference of Hero": "1:1",
+        "Character reference of Sidekick": "1:1",
+        "Reference image of Town": "16:9",
+    }
+
+
+def test_character_references_fall_back_to_the_project_shape(pipeline, project_id, scene, kit, store):
+    store.add_model(Model("kit", "kit-image-wide", ModelType.IMAGE, aspect_ratios=("16:9",)))
+    pipeline.set_model(project_id, "reference_image", "kit", "kit-image-wide")
+    make_references(pipeline, project_id, scene)
+    assert {request.aspect_ratio for request in kit.calls_of(ModelType.IMAGE)} == {"16:9"}
+
+
+def test_unsupported_aspect_ratio_is_reported_before_calling_the_provider(pipeline, project_id, scene, kit, store):
+    project = store.load_project(project_id)
+    project.aspect_ratio = "21:9"
+    store.save_project(project)
+
+    assert reference_messages(pipeline, project_id, scene)["town"] == (
+        "kit/kit-image can't produce 21:9; it supports 16:9, 1:1"
+    )
+    with pytest.raises(StepFailedError, match="can't produce 21:9"):
+        pipeline.generate_asset(project_id, "location", "town")
+    assert kit.calls_of(ModelType.IMAGE) == []
+
+
+def test_model_without_aspect_ratios_explains_why_it_cant_run(pipeline, project_id, scene, kit, store):
+    store.add_model(Model("kit", "kit-image-unknown", ModelType.IMAGE))
+    pipeline.set_model(project_id, "reference_image", "kit", "kit-image-unknown")
+    assert "has no aspect ratios set" in reference_messages(pipeline, project_id, scene)["town"]
+
+
+def test_invalid_aspect_ratio_is_rejected(pipeline):
+    with pytest.raises(pydantic.ValidationError):
+        pipeline.create_project("Wide Movie", "A premise", aspect_ratio="wide")
 
 
 # Keyframes

@@ -1,9 +1,6 @@
 """The platforms and models that can be chosen, as loaded from the database."""
 
-from server.constants.ai_platforms import Model, ModelType
-
-# The platform that new projects use until a step is given another model.
-DEFAULT_PLATFORM = "mock"
+from server.constants.ai_platforms import Model, ModelType, Platform
 
 
 class PlatformNotFoundError(LookupError):
@@ -15,18 +12,26 @@ class ModelNotFoundError(LookupError):
 
 
 class Catalog:
-    def __init__(self, models: list[Model]) -> None:
+    def __init__(self, models: list[Model], platforms: list[Platform] | None = None) -> None:
         self._models = {(model.platform, model.id): model for model in models}
+        # Platforms without their own record (e.g. in small test catalogs) have no default voice.
+        self._platforms = {model.platform: Platform(model.platform) for model in models}
+        self._platforms.update({platform.name: platform for platform in platforms or []})
 
     def platforms(self) -> list[str]:
-        return sorted({platform for platform, _ in self._models})
+        return sorted(self._platforms)
+
+    def platform(self, name: str) -> Platform:
+        try:
+            return self._platforms[name]
+        except KeyError:
+            raise PlatformNotFoundError(f"No platform named {name!r}") from None
 
     def model(self, platform: str, model_id: str) -> Model:
         try:
             return self._models[(platform, model_id)]
         except KeyError:
-            if platform not in self.platforms():
-                raise PlatformNotFoundError(f"No platform named {platform!r}") from None
+            self.platform(platform)
             raise ModelNotFoundError(f"{platform} has no model {model_id!r}") from None
 
     def models(
@@ -42,8 +47,8 @@ class Catalog:
         ]
 
     def default_model(self, model_type: ModelType) -> Model:
-        """The default platform's model of a type, used until a project chooses another."""
-        models = self.models(DEFAULT_PLATFORM, model_type)
-        if not models:
-            raise ModelNotFoundError(f"The {DEFAULT_PLATFORM} platform has no {model_type.value} model")
-        return models[0]
+        """The model new projects use for steps of a type."""
+        for model in self.models(model_type=model_type):
+            if model.is_default:
+                return model
+        raise ModelNotFoundError(f"No default {model_type.value} model; mark one with is_default")

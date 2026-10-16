@@ -19,6 +19,13 @@ class ModelType(Enum):
 
 
 @dataclass(frozen=True)
+class Platform:
+    name: str
+    # Voice used for speakers who have no voice set on this platform; None means one must be set.
+    default_voice: str | None = None
+
+
+@dataclass(frozen=True)
 class Model:
     """A model on a platform and what it can do.
 
@@ -32,7 +39,11 @@ class Model:
     max_reference_images: int = 0
     supports_first_frame: bool = False
     clip_seconds: tuple[int, ...] = ()
+    # Aspect ratios an image or video model can produce, such as "16:9".
+    aspect_ratios: tuple[str, ...] = ()
     retired: bool = False
+    # The model new projects use for steps of its type; one per type.
+    is_default: bool = False
     notes: str = ""
 
     def __str__(self) -> str:

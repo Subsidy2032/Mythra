@@ -16,10 +16,6 @@ from server.production.steps.base_step import Plan, Step, StepError
 from server.production.store import ProjectStore
 from server.production.target import Target
 
-# Used when a character, or the narrator, has no voice set for the speech platform.
-DEFAULT_VOICE = "default"
-
-
 class StepContext:
     def __init__(self, store: ProjectStore, project: Project, scene: SceneState | None = None) -> None:
         self.store = store
@@ -143,13 +139,18 @@ class StepContext:
         return slot.selected_take() if slot else None
 
     def voice_for(self, speaker: str | None, platform: str) -> str:
-        """Voice ID for a speaker (None for the narrator) on a speech platform."""
+        """Voice ID for a speaker (None for the narrator) on a speech platform, or the platform's default voice."""
         if speaker is None:
-            return self.project.narrator_voices.get(platform, DEFAULT_VOICE)
-        character = self.project.character(speaker)
-        if character is None:
-            raise StepError(f"Unknown speaker {speaker!r}")
-        return character.voices.get(platform, DEFAULT_VOICE)
+            voice, who = self.project.narrator_voices.get(platform), "the narrator"
+        else:
+            character = self.project.character(speaker)
+            if character is None:
+                raise StepError(f"Unknown speaker {speaker!r}")
+            voice, who = character.voices.get(platform), character.name
+        voice = voice or self.catalog.platform(platform).default_voice
+        if voice is None:
+            raise StepError(f"Set a voice for {who} on {platform}; it has no default voice")
+        return voice
 
     def _scene_for(self, target: Target) -> SceneState:
         if self.scene is None or self.scene.number != target.scene:

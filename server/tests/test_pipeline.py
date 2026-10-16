@@ -165,6 +165,29 @@ def test_voice_per_shot_uses_character_and_narrator_voices(pipeline, project_id,
     assert pipeline.take_path(project_id, scene, "voice", shot="shot_02").read_bytes() == b"speech: I'm home."
 
 
+def test_platform_default_voice_is_used_when_none_is_set(pipeline, project_id, kit):
+    scene = run_script(pipeline, project_id)
+    pipeline.run(project_id, scene, "voice")
+    assert {request.voice for request in kit.calls_of(ModelType.SPEECH)} == {"kit-voice"}
+
+
+def test_missing_voice_fails_before_calling_the_provider(pipeline, project_id, kit):
+    pipeline.set_model(project_id, "voice", "kit-quiet", "kit-quiet-speech")
+    scene = run_script(pipeline, project_id)
+
+    messages = {s.target.shot: s.message for s in pipeline.status(project_id, scene) if s.step == "voice"}
+    assert messages["shot_01"] == "Set a voice for the narrator on kit-quiet; it has no default voice"
+    assert messages["shot_02"] == "Set a voice for Hero on kit-quiet; it has no default voice"
+    with pytest.raises(StepFailedError, match="Set a voice"):
+        pipeline.run(project_id, scene, "voice")
+    assert kit.calls_of(ModelType.SPEECH) == []
+
+    pipeline.set_voice(project_id, None, "kit-quiet", "narrator-voice")
+    pipeline.set_voice(project_id, "hero", "kit-quiet", "hero-voice")
+    pipeline.run(project_id, scene, "voice")
+    assert set(states(pipeline, project_id, scene, "voice").values()) == {"done"}
+
+
 def test_voice_is_skipped_for_shots_without_a_line(pipeline, project_id, kit):
     kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots=[shot(), shot(line="Hello")]))
     scene = run_script(pipeline, project_id)

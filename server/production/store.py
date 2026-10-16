@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from server.catalog import Catalog, ModelNotFoundError
 from server.config import get_settings
-from server.constants.ai_platforms import Model, ModelType
+from server.constants.ai_platforms import Model, ModelType, Platform
 from server.db.engine import make_engine, make_session_factory
 from server.db.tables import (
     CharacterRow,
@@ -31,7 +31,6 @@ from server.db.tables import (
     SlotRow,
     TakeRow,
 )
-from server.paths import MEDIA_DIR
 from server.production.media import MediaStore, content_hash
 from server.production.models import (
     Character,
@@ -69,17 +68,28 @@ class ProjectStore:
 
     @classmethod
     def from_settings(cls) -> "ProjectStore":
-        """The store for the database in .env and the media folder in paths.py."""
-        return cls(make_session_factory(make_engine(get_settings().database_url())), MediaStore(MEDIA_DIR))
+        """The store for the database and media folder in the settings (.env)."""
+        settings = get_settings()
+        return cls(make_session_factory(make_engine(settings.database_url())), MediaStore(settings.mythra_media_dir))
 
     # Model catalog
 
     def load_catalog(self) -> Catalog:
         with self.sessions() as session:
-            return Catalog([_model(row) for row in session.scalars(select(ModelRow))])
+            models = [_model(row) for row in session.scalars(select(ModelRow))]
+            platforms = [
+                Platform(name=row.name, default_voice=row.default_voice) for row in session.scalars(select(PlatformRow))
+            ]
+            return Catalog(models, platforms)
+
+    # Releases ship catalog changes as migrations (docs/model-catalog.md); these are for tests and the future API.
+
+    def add_platform(self, platform: Platform) -> None:
+        with self.sessions.begin() as session:
+            session.add(PlatformRow(name=platform.name, default_voice=platform.default_voice))
 
     def add_model(self, model: Model) -> None:
-        """Add a model to the catalog, and its platform if it's new. Releases ship catalog changes as migrations."""
+        """Add a model to the catalog, and its platform (without a default voice) if it's new."""
         with self.sessions.begin() as session:
             if session.get(PlatformRow, model.platform) is None:
                 session.add(PlatformRow(name=model.platform))
@@ -92,7 +102,9 @@ class ProjectStore:
                     max_reference_images=model.max_reference_images,
                     supports_first_frame=model.supports_first_frame,
                     clip_seconds=list(model.clip_seconds),
+                    aspect_ratios=list(model.aspect_ratios),
                     retired=model.retired,
+                    is_default=model.is_default,
                     notes=model.notes,
                 )
             )
@@ -100,9 +112,24 @@ class ProjectStore:
     def retire_model(self, platform: str, model_id: str) -> None:
         """Stop offering a model; projects that already use it keep it."""
         with self.sessions.begin() as session:
-            query = update(ModelRow).where(ModelRow.platform == platform, ModelRow.id == model_id)
-            if session.execute(query.values(retired=True)).rowcount == 0:
+            row = session.get(ModelRow, (platform, model_id), with_for_update=True)
+            if row is None:
                 raise ModelNotFoundError(f"{platform} has no model {model_id!r}")
+            if row.is_default:
+                raise ValueError(f"{platform}/{model_id} is the default {row.type} model; choose another default first")
+            row.retired = True
+
+    def set_default_model(self, platform: str, model_id: str) -> None:
+        """Make a model the one new projects use for its type, replacing the previous default."""
+        with self.sessions.begin() as session:
+            row = session.get(ModelRow, (platform, model_id), with_for_update=True)
+            if row is None:
+                raise ModelNotFoundError(f"{platform} has no model {model_id!r}")
+            if row.retired:
+                raise ValueError(f"{platform}/{model_id} is retired, so it can't be the default")
+            session.execute(update(ModelRow).where(ModelRow.type == row.type).values(is_default=False))
+            session.flush()
+            row.is_default = True
 
     # Projects
 
@@ -316,7 +343,9 @@ def _model(row: ModelRow) -> Model:
         max_reference_images=row.max_reference_images,
         supports_first_frame=row.supports_first_frame,
         clip_seconds=tuple(row.clip_seconds),
+        aspect_ratios=tuple(row.aspect_ratios),
         retired=row.retired,
+        is_default=row.is_default,
         notes=row.notes,
     )
 

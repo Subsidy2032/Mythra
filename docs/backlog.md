@@ -4,9 +4,6 @@ Work deliberately left out of the first version of the scene production pipeline
 
 ## Next
 
-### Logging
-Nothing is logged yet; the only trace of a run is the error saved on a failed slot. Once real providers run, log every model call (step, target, model, how long it took, whether it failed) and pipeline actions, so problems and slow or expensive calls can be traced.
-
 ### Deleting projects and scenes
 There's no way to delete a project or a scene, or the media files that belong to them, other than SQL. Add deletes to `Pipeline` that remove the rows and the media together.
 

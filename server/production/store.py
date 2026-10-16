@@ -8,6 +8,7 @@ record them fails, they're deleted again. Takes that aren't saved yet have no cr
 """
 
 import json
+import logging
 import time
 from datetime import timedelta
 from pathlib import Path
@@ -31,6 +32,7 @@ from server.db.tables import (
     SlotRow,
     TakeRow,
 )
+from server.logs import log_event
 from server.production.media import MediaStore, content_hash
 from server.production.models import (
     Character,
@@ -44,6 +46,7 @@ from server.production.models import (
 )
 from server.production.target import Target
 
+logger = logging.getLogger(__name__)
 
 # How old an unrecorded media file must be before it counts as orphaned.
 ORPHAN_MIN_AGE = timedelta(hours=1)
@@ -87,6 +90,7 @@ class ProjectStore:
     def add_platform(self, platform: Platform) -> None:
         with self.sessions.begin() as session:
             session.add(PlatformRow(name=platform.name, default_voice=platform.default_voice))
+        log_event(logger, logging.INFO, "platform added", platform=platform.name)
 
     def add_model(self, model: Model) -> None:
         """Add a model to the catalog, and its platform (without a default voice) if it's new."""
@@ -108,6 +112,7 @@ class ProjectStore:
                     notes=model.notes,
                 )
             )
+        log_event(logger, logging.INFO, "model added", model=str(model))
 
     def retire_model(self, platform: str, model_id: str) -> None:
         """Stop offering a model; projects that already use it keep it."""
@@ -118,6 +123,7 @@ class ProjectStore:
             if row.is_default:
                 raise ValueError(f"{platform}/{model_id} is the default {row.type} model; choose another default first")
             row.retired = True
+        log_event(logger, logging.INFO, "model retired", model=f"{platform}/{model_id}")
 
     def set_default_model(self, platform: str, model_id: str) -> None:
         """Make a model the one new projects use for its type, replacing the previous default."""
@@ -130,6 +136,7 @@ class ProjectStore:
             session.execute(update(ModelRow).where(ModelRow.type == row.type).values(is_default=False))
             session.flush()
             row.is_default = True
+        log_event(logger, logging.INFO, "default model changed", model=f"{platform}/{model_id}")
 
     # Projects
 
@@ -206,7 +213,10 @@ class ProjectStore:
                     for step, c in project.model_choices.items()
                 )
                 added = _save_slots(session, project.id, None, project.asset_slots)
-        except Exception:
+        except Exception as error:
+            if isinstance(error, ConcurrentEditError):
+                log_event(logger, logging.WARNING, "save conflict", project=project.id, version=project.version,
+                          error=str(error))
             self._discard(unsaved)
             raise
         project.version += 1
@@ -249,7 +259,10 @@ class ProjectStore:
                 row.version = scene.version + 1
                 _flush(session, f"Scene {scene.number} was created by someone else at the same time")
                 added = _save_slots(session, project_id, scene.number, scene.slots)
-        except Exception:
+        except Exception as error:
+            if isinstance(error, ConcurrentEditError):
+                log_event(logger, logging.WARNING, "save conflict", project=project_id, scene=scene.number,
+                          version=scene.version, error=str(error))
             self._discard(unsaved)
             raise
         scene.version += 1
@@ -325,14 +338,18 @@ class ProjectStore:
         orphans = self.orphaned_media(min_age)
         for key in orphans:
             self.media.delete(key)
+            log_event(logger, logging.DEBUG, "deleted orphaned media file", key=key)
         self.media.remove_empty_folders()
+        log_event(logger, logging.INFO, "deleted orphaned media", files=len(orphans))
         return orphans
 
     def _discard(self, takes: list[Take]) -> None:
         """Delete the media files of takes whose save failed."""
-        for take in takes:
-            if take.media_key is not None:
-                self.media.delete(take.media_key)
+        keys = [take.media_key for take in takes if take.media_key is not None]
+        for key in keys:
+            self.media.delete(key)
+        if keys:
+            log_event(logger, logging.WARNING, "discarded media from failed save", files=len(keys))
 
 
 def _model(row: ModelRow) -> Model:

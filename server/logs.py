@@ -1,0 +1,103 @@
+"""Structured logging: fields that follow the current work, readable or JSON output, and setup.
+
+Library code only gets loggers and calls log_event(). Entry points (commands, the future API) call
+configure_logging() once. Fields set with log_context() are added to everything logged inside it:
+
+    with log_context(project="night-signal", scene=1):
+        log_event(logger, logging.INFO, "step finished", take=2)
+"""
+
+import json
+import logging
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import datetime, timezone
+from typing import Any
+
+from server.config import Settings, get_settings
+
+# Parent of every server.* logger; configure_logging() attaches its handler here.
+ROOT_LOGGER = "server"
+
+_context: ContextVar[dict[str, Any]] = ContextVar("log_context", default={})
+
+
+@contextmanager
+def log_context(**fields: Any) -> Iterator[None]:
+    """Add fields to everything logged inside the block; nested blocks add to the outer ones."""
+    token = _context.set({**_context.get(), **fields})
+    try:
+        yield
+    finally:
+        _context.reset(token)
+
+
+def log_event(
+    logger: logging.Logger, level: int, message: str, *, exc_info: bool = False, stacklevel: int = 1, **fields: Any
+) -> None:
+    """Log a message with fields, on top of the current context's fields. Fields set to None are left out.
+
+    stacklevel works as in logging: raise it in helpers that wrap this, so records point at their caller.
+    """
+    if not logger.isEnabledFor(level):
+        return
+    merged = {key: value for key, value in {**_context.get(), **fields}.items() if value is not None}
+    logger.log(level, message, exc_info=exc_info, extra={"fields": merged}, stacklevel=stacklevel + 1)
+
+
+class TextFormatter(logging.Formatter):
+    """`2026-10-16 11:05:01 INFO server.production.pipeline: step finished scene=1 take=2`"""
+
+    def format(self, record: logging.LogRecord) -> str:
+        time = datetime.fromtimestamp(record.created).strftime("%Y-%m-%d %H:%M:%S")
+        line = f"{time} {record.levelname} {record.name}: {record.getMessage()}"
+        fields = getattr(record, "fields", {})
+        if fields:
+            line += " " + " ".join(f"{key}={_text_value(value)}" for key, value in fields.items())
+        if record.exc_info:
+            line += "\n" + self.formatException(record.exc_info)
+        return line
+
+
+class JsonFormatter(logging.Formatter):
+    """One JSON object per line, for log collectors."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        data = {
+            **getattr(record, "fields", {}),
+            "time": datetime.fromtimestamp(record.created, timezone.utc).isoformat(),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        if record.exc_info:
+            data["error"] = self.formatException(record.exc_info)
+        return json.dumps(data, default=str)
+
+
+def configure_logging(settings: Settings | None = None) -> None:
+    """Send server logs to stderr with the level and format from the settings. Safe to call again."""
+    settings = settings or get_settings()
+    logger = logging.getLogger(ROOT_LOGGER)
+    for handler in [handler for handler in logger.handlers if isinstance(handler, _ServerHandler)]:
+        logger.removeHandler(handler)
+    handler = _ServerHandler(sys.stderr)
+    handler.setFormatter(JsonFormatter() if settings.mythra_log_format == "json" else TextFormatter())
+    logger.addHandler(handler)
+    logger.setLevel(settings.mythra_log_level)
+    logger.propagate = False
+
+
+class _ServerHandler(logging.StreamHandler):
+    """The handler configure_logging() adds, so calling it again replaces it instead of adding another."""
+
+
+def _text_value(value: Any) -> str:
+    if isinstance(value, float):
+        value = round(value, 3)
+    text = str(value)
+    if not text or any(character.isspace() or character in '"=' for character in text):
+        return json.dumps(text)
+    return text

@@ -11,13 +11,18 @@ Every output is a slot of takes. A slot's state is worked out from what's on dis
 A step can run for a target once all of its dependencies are done or skipped.
 """
 
+import functools
+import inspect
+import logging
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 from server.clients.base_client import BaseClient
 from server.constants.ai_platforms import Model, ModelType
+from server.logs import log_context, log_event
 from server.production.context import StepContext
 from server.production.models import (
     AssetKind,
@@ -40,6 +45,8 @@ from server.production.steps.video_step import VideoStep
 from server.production.steps.voice_step import VoiceStep
 from server.production.store import ProjectStore
 from server.production.target import Target
+
+logger = logging.getLogger(__name__)
 
 # The order steps are offered in by next_actions(); dependencies decide what can actually run.
 STEPS: tuple[Step, ...] = (
@@ -84,6 +91,23 @@ class Action:
     target: Target
 
 
+def _logged(method):
+    """Run a public method with its project and scene in the logging context."""
+    signature = inspect.signature(method)
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        arguments = signature.bind(self, *args, **kwargs).arguments
+        with log_context(project=arguments.get("project_id"), scene=arguments.get("scene")):
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
+def _info(message: str, **fields) -> None:
+    log_event(logger, logging.INFO, message, stacklevel=2, **fields)
+
+
 class Pipeline:
     def __init__(self, store: ProjectStore | None = None) -> None:
         self.store = store or ProjectStore.from_settings()
@@ -116,11 +140,14 @@ class Pipeline:
             },
         )
         self.store.save_project(project)
+        _info("project created", project=project.id)
         return project
 
+    @_logged
     def load_project(self, project_id: str) -> Project:
         return self.store.load_project(project_id)
 
+    @_logged
     def add_character(
         self, project_id: str, name: str, description: str, *, character_id: str | None = None
     ) -> Character:
@@ -130,8 +157,10 @@ class Pipeline:
             raise ValueError(f"Character {character.id!r} already exists")
         project.characters.append(character)
         self.store.save_project(project)
+        _info("character added", character=character.id)
         return character
 
+    @_logged
     def add_location(
         self, project_id: str, name: str, description: str, *, location_id: str | None = None
     ) -> Location:
@@ -141,8 +170,10 @@ class Pipeline:
             raise ValueError(f"Location {location.id!r} already exists")
         project.locations.append(location)
         self.store.save_project(project)
+        _info("location added", location=location.id)
         return location
 
+    @_logged
     def update_character(
         self, project_id: str, character_id: str, *, name: str | None = None, description: str | None = None
     ) -> Character:
@@ -153,8 +184,10 @@ class Pipeline:
         if description is not None:
             character.description = description
         self.store.save_project(project)
+        _info("character updated", character=character.id)
         return character
 
+    @_logged
     def update_location(
         self, project_id: str, location_id: str, *, name: str | None = None, description: str | None = None
     ) -> Location:
@@ -165,8 +198,10 @@ class Pipeline:
         if description is not None:
             location.description = description
         self.store.save_project(project)
+        _info("location updated", location=location.id)
         return location
 
+    @_logged
     def set_voice(self, project_id: str, character_id: str | None, platform: str, voice_id: str) -> None:
         """Set a character's voice on a speech platform; character_id=None sets the narrator's voice."""
         project = self.store.load_project(project_id)
@@ -175,7 +210,9 @@ class Pipeline:
         else:
             _require(project.character(character_id), f"No character {character_id!r}").voices[platform] = voice_id
         self.store.save_project(project)
+        _info("voice set", character=character_id or "narrator", platform=platform, voice=voice_id)
 
+    @_logged
     def set_model(self, project_id: str, step_name: str, platform_name: str, model_id: str) -> None:
         """Choose the model a step uses. It must be in the catalog, of the step's type, not retired, and runnable."""
         step = _step(step_name)
@@ -188,6 +225,7 @@ class Pipeline:
         project = self.store.load_project(project_id)
         project.model_choices[step_name] = ModelChoice(platform=platform_name, model_id=model_id)
         self.store.save_project(project)
+        _info("model chosen", step=step_name, model=str(model))
 
     def available_models(self, model_type: ModelType | None = None) -> list[Model]:
         """Catalog models that can be chosen: not retired, and with a client to run them."""
@@ -207,30 +245,38 @@ class Pipeline:
 
     # Scenes
 
+    @_logged
     def scenes(self, project_id: str) -> list[int]:
         return self.store.scene_numbers(project_id)
 
+    @_logged
     def new_scene(self, project_id: str, direction: str | None = None) -> int:
         self.store.load_project(project_id)
         number = max(self.store.scene_numbers(project_id), default=0) + 1
         self.store.save_scene(project_id, SceneState(number=number, direction=direction))
+        _info("scene created", scene=number)
         return number
 
+    @_logged
     def set_direction(self, project_id: str, scene: int, direction: str | None) -> None:
         state = self.store.load_scene(project_id, scene)
         state.direction = direction
         self.store.save_scene(project_id, state)
+        _info("direction changed")
 
+    @_logged
     def script(self, project_id: str, scene: int) -> Script:
         """The scene's selected script."""
         return self._context(project_id, scene).script()
 
     # Status
 
+    @_logged
     def status(self, project_id: str, scene: int) -> list[SlotStatus]:
         ctx = self._context(project_id, scene)
         return [self._status(ctx, step, target) for step in STEPS for target in step.targets(ctx)]
 
+    @_logged
     def next_actions(self, project_id: str, scene: int) -> list[Action]:
         """Every (step, target) that needs work and can run now, in step order."""
         return [
@@ -241,14 +287,17 @@ class Pipeline:
 
     # Running
 
+    @_logged
     def run(self, project_id: str, scene: int, step_name: str, shot: str | None = None) -> list[Target]:
         """Run a step for every target that needs work (or just one shot), returning the targets run."""
         return self._run(project_id, scene, step_name, shot, redo=False)
 
+    @_logged
     def redo(self, project_id: str, scene: int, step_name: str, shot: str | None = None) -> list[Target]:
         """Generate a new take for every target (or just one shot), even ones that are already done."""
         return self._run(project_id, scene, step_name, shot, redo=True)
 
+    @_logged
     def run_next(self, project_id: str, scene: int) -> Action | None:
         """Run the first available action, returning it, or None when nothing can run."""
         actions = self.next_actions(project_id, scene)
@@ -259,17 +308,21 @@ class Pipeline:
         self._run_target(ctx, _step(action.step), action.target)
         return action
 
+    @_logged
     def run_all(self, project_id: str, scene: int) -> list[Action]:
         """Run actions until nothing can run; a failure stops it and raises StepFailedError."""
         done = []
+        started = time.perf_counter()
         while (action := self.run_next(project_id, scene)) is not None:
             if done and done[-1] == action:
                 raise RuntimeError(f"{action.step} for {action.target.describe()} still needs work after running")
             done.append(action)
+        _info("scene run finished", actions=len(done), seconds=_since(started))
         return done
 
     # Editing
 
+    @_logged
     def edit_script(self, project_id: str, scene: int, script: Script) -> None:
         """Save an edited script as a new take. Shots keep their IDs; shots without one get a new ID."""
         ctx = self._context(project_id, scene)
@@ -279,9 +332,13 @@ class Pipeline:
         input_hash = ctx.plan_hash(step, step.plan(ctx, target))
         slot = ctx.slot(step.NAME, target)
         content = prepared.model_dump(mode="json")
-        self.store.add_take(project_id, step.NAME, target, slot, content=content, input_hash=input_hash, source="edited")
+        take = self.store.add_take(
+            project_id, step.NAME, target, slot, content=content, input_hash=input_hash, source="edited"
+        )
         ctx.save()
+        _info("script edited", take=take.number)
 
+    @_logged
     def upload(
         self,
         project_id: str,
@@ -298,15 +355,18 @@ class Pipeline:
         ctx = self._context(project_id, scene)
         self._upload(ctx, _step(step_name), self._target(ctx, step_name, scene, shot), data, duration_seconds)
 
+    @_logged
     def select_take(self, project_id: str, scene: int, step_name: str, take: int, *, shot: str | None = None) -> None:
         ctx = self._context(project_id, scene)
         self._select(ctx, self._target(ctx, step_name, scene, shot), step_name, take)
 
+    @_logged
     def accept(self, project_id: str, scene: int, step_name: str, *, shot: str | None = None) -> None:
         """Keep the selected take as it is even though its inputs changed, so it's no longer stale."""
         ctx = self._context(project_id, scene)
         self._accept(ctx, _step(step_name), self._target(ctx, step_name, scene, shot))
 
+    @_logged
     def take_path(
         self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, take: int | None = None
     ) -> Path:
@@ -314,6 +374,7 @@ class Pipeline:
         ctx = self._context(project_id, scene)
         return ctx.media_path(self._take(ctx, step_name, self._target(ctx, step_name, scene, shot), take))
 
+    @_logged
     def read_take(
         self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, take: int | None = None
     ) -> bytes | dict:
@@ -322,33 +383,40 @@ class Pipeline:
         chosen = self._take(ctx, step_name, self._target(ctx, step_name, scene, shot), take)
         return chosen.content if chosen.media_key is None else ctx.read_media(chosen)
 
+    @_logged
     def slot(self, project_id: str, scene: int, step_name: str, *, shot: str | None = None) -> Slot:
         ctx = self._context(project_id, scene)
         return ctx.slot(step_name, self._target(ctx, step_name, scene, shot))
 
     # Bible assets (reference images), shared by every scene
 
+    @_logged
     def generate_asset(self, project_id: str, kind: AssetKind, asset_id: str) -> None:
         """Generate a new reference image take for a character or location."""
         ctx = self._context(project_id)
         self._run_target(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id))
 
+    @_logged
     def upload_asset(self, project_id: str, kind: AssetKind, asset_id: str, data: bytes) -> None:
         ctx = self._context(project_id)
         self._upload(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id), data, None)
 
+    @_logged
     def select_asset_take(self, project_id: str, kind: AssetKind, asset_id: str, take: int) -> None:
         ctx = self._context(project_id)
         self._select(ctx, self._asset_target(ctx, kind, asset_id), "reference_image", take)
 
+    @_logged
     def accept_asset(self, project_id: str, kind: AssetKind, asset_id: str) -> None:
         ctx = self._context(project_id)
         self._accept(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id))
 
+    @_logged
     def asset_status(self, project_id: str, kind: AssetKind, asset_id: str) -> SlotStatus:
         ctx = self._context(project_id)
         return self._status(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id))
 
+    @_logged
     def asset_take_path(self, project_id: str, kind: AssetKind, asset_id: str, *, take: int | None = None) -> Path:
         ctx = self._context(project_id)
         return ctx.media_path(self._take(ctx, "reference_image", self._asset_target(ctx, kind, asset_id), take))
@@ -438,18 +506,25 @@ class Pipeline:
         return targets
 
     def _run_target(self, ctx: StepContext, step: Step, target: Target) -> None:
+        with log_context(step=step.NAME, target=target.describe()):
+            self._run_target_logged(ctx, step, target)
+
+    def _run_target_logged(self, ctx: StepContext, step: Step, target: Target) -> None:
         waiting = self._waiting_on(ctx, step, target)
         if waiting:
             raise StepNotReadyError(f"{step.NAME} for {target.describe()} waits on {', '.join(waiting)}")
         slot = ctx.slot(step.NAME, target)
+        started = time.perf_counter()
+        _info("step started")
         try:
             plan = step.plan(ctx, target)
             input_hash = ctx.plan_hash(step, plan)
+            take = None
             if plan.skip_reason is not None:
                 slot.skipped_hash, slot.selected, slot.error = input_hash, None, None
             else:
                 output = step.produce(ctx, target, plan)
-                self.store.add_take(
+                take = self.store.add_take(
                     ctx.project.id,
                     step.NAME,
                     target,
@@ -465,8 +540,16 @@ class Pipeline:
             # Provider errors are recorded too, so a failed shot shows up in status and can be retried.
             slot.error = str(error) or type(error).__name__
             ctx.save()
+            # A StepError is an expected problem (such as a missing voice); anything else gets a traceback.
+            expected = isinstance(error, StepError)
+            log_event(logger, logging.WARNING if expected else logging.ERROR, "step failed",
+                      exc_info=not expected, seconds=_since(started), error=slot.error)
             raise StepFailedError(f"{step.NAME} failed for {target.describe()}: {slot.error}") from error
         ctx.save()
+        if take is None:
+            _info("step skipped", reason=plan.skip_reason)
+        else:
+            _info("step finished", take=take.number, seconds=_since(started))
 
     def _upload(
         self, ctx: StepContext, step: Step, target: Target, data: bytes, duration_seconds: float | None
@@ -478,7 +561,7 @@ class Pipeline:
         except StepError as error:
             raise StepNotReadyError(f"Can't upload {step.NAME} for {target.describe()} yet: {error}") from error
         slot = ctx.slot(step.NAME, target)
-        self.store.add_take(
+        take = self.store.add_take(
             ctx.project.id,
             step.NAME,
             target,
@@ -490,12 +573,14 @@ class Pipeline:
             duration_seconds=duration_seconds,
         )
         ctx.save()
+        _info("take uploaded", step=step.NAME, target=target.describe(), take=take.number)
 
     def _select(self, ctx: StepContext, target: Target, step_name: str, take: int) -> None:
         slot = ctx.slot(step_name, target)
         slot.take(take)
         slot.selected, slot.skipped_hash, slot.error = take, None, None
         ctx.save()
+        _info("take selected", step=step_name, target=target.describe(), take=take)
 
     def _accept(self, ctx: StepContext, step: Step, target: Target) -> None:
         slot = ctx.slot(step.NAME, target)
@@ -506,11 +591,16 @@ class Pipeline:
             raise StepNotReadyError(f"Can't accept {step.NAME} for {target.describe()}: {error}") from error
         slot.error = None
         ctx.save()
+        _info("take accepted", step=step.NAME, target=target.describe(), take=take.number)
 
     def _take(self, ctx: StepContext, step_name: str, target: Target, take: int | None) -> Take:
         slot = ctx.slot(step_name, target)
         chosen = slot.selected_take() if take is None else slot.take(take)
         return _require(chosen, f"No {step_name} take is selected for {target.describe()}")
+
+
+def _since(started: float) -> float:
+    return round(time.perf_counter() - started, 3)
 
 
 def _step(name: str) -> Step:

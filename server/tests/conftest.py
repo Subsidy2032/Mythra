@@ -1,6 +1,7 @@
 """Shared test helpers: the test database, and a fake "kit" platform whose clients return controllable outputs."""
 
 import json
+import logging
 from typing import Any, Callable
 
 import pytest
@@ -15,10 +16,20 @@ from server.clients.payloads import AudioOutput
 from server.config import get_settings
 from server.constants.ai_platforms import Model, ModelType, Platform
 from server.db.engine import make_engine
+from server.logs import ROOT_LOGGER
 from server.paths import ALEMBIC_INI_FILE
 from server.production.media import MediaStore
 from server.production.pipeline import STEPS, Pipeline
 from server.production.store import ProjectStore
+
+
+@pytest.fixture(autouse=True)
+def restore_server_logger():
+    """configure_logging() changes the server logger; put it back so later tests (and caplog) see its records."""
+    server_logger = logging.getLogger(ROOT_LOGGER)
+    handlers, level, propagate = server_logger.handlers[:], server_logger.level, server_logger.propagate
+    yield
+    server_logger.handlers, server_logger.level, server_logger.propagate = handlers, level, propagate
 
 
 def alembic_config(connection: Connection) -> Config:

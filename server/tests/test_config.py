@@ -69,3 +69,20 @@ def test_store_uses_the_media_folder_from_the_settings(tmp_path, monkeypatch):
         assert ProjectStore.from_settings().media.root == tmp_path / "media"
     finally:
         get_settings.cache_clear()
+
+
+def test_log_settings_come_from_the_env_file(env_file, monkeypatch):
+    monkeypatch.delenv("MYTHRA_LOG_LEVEL", raising=False)
+    monkeypatch.delenv("MYTHRA_LOG_FORMAT", raising=False)
+    env_file.write_text(ENV_FILE + "MYTHRA_LOG_LEVEL=DEBUG\nMYTHRA_LOG_FORMAT=json\n")
+    settings = Settings(_env_file=env_file)
+    assert (settings.mythra_log_level, settings.mythra_log_format) == ("DEBUG", "json")
+
+
+@pytest.mark.parametrize("line", ["MYTHRA_LOG_LEVEL=LOUD", "MYTHRA_LOG_FORMAT=xml"])
+def test_invalid_log_settings_are_rejected(env_file, monkeypatch, line):
+    monkeypatch.delenv("MYTHRA_LOG_LEVEL", raising=False)
+    monkeypatch.delenv("MYTHRA_LOG_FORMAT", raising=False)
+    env_file.write_text(ENV_FILE + line + "\n")
+    with pytest.raises(pydantic.ValidationError):
+        Settings(_env_file=env_file)

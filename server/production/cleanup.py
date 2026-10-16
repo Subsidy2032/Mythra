@@ -7,6 +7,7 @@
 import argparse
 from datetime import timedelta
 
+from server.logs import configure_logging
 from server.production.store import ORPHAN_MIN_AGE, ProjectStore
 
 
@@ -20,6 +21,7 @@ def main(argv: list[str] | None = None, store: ProjectStore | None = None) -> li
         help="skip files newer than this, since a run may be about to record them (default: %(default)s)",
     )
     args = parser.parse_args(argv)
+    configure_logging()
     store = store or ProjectStore.from_settings()
     min_age = timedelta(hours=args.min_age_hours)
 

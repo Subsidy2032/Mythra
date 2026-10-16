@@ -10,6 +10,7 @@ import pydantic
 
 from server.catalog import Catalog
 from server.clients.base_client import BaseClient
+from server.clients.logged_client import LoggedClient
 from server.constants.ai_platforms import Model
 from server.production.models import Project, SceneState, Script, Shot, Slot, Take
 from server.production.steps.base_step import Plan, Step, StepError
@@ -53,9 +54,10 @@ class StepContext:
             return self.catalog.default_model(step.MODEL_TYPE)
         return self.catalog.model(choice.platform, choice.model_id)
 
-    def client(self, step: Step) -> BaseClient:
+    def client(self, step: Step) -> LoggedClient:
+        """A client for the step's model; every call through it is logged."""
         model = self.model(step)
-        return BaseClient.get_client_class(model.platform, model.type)(model)
+        return LoggedClient(BaseClient.get_client_class(model.platform, model.type)(model))
 
     def plan_hash(self, step: Step, plan: Plan) -> str:
         model = self.model(step)

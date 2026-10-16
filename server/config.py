@@ -5,6 +5,7 @@ Real environment variables override values in .env.
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -25,6 +26,10 @@ class Settings(BaseSettings):
 
     # Where generated media files are stored; set it to a mounted volume on a server.
     mythra_media_dir: Path = MEDIA_DIR
+
+    mythra_log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    # "text" for reading in a terminal, "json" (one object per line) for a log collector.
+    mythra_log_format: Literal["text", "json"] = "text"
 
     anthropic_api_key: SecretStr | None = None
     openai_api_key: SecretStr | None = None

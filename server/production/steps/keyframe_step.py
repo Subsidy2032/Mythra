@@ -23,13 +23,14 @@ class KeyframeStep(Step):
             shot = ctx.shot(target)
         except StepError:
             return dependencies
-        return dependencies + [("reference_image", reference) for reference in reference_targets(shot)]
+        references = reference_targets(ctx.project, shot)
+        return dependencies + [("reference_image", reference) for reference in references]
 
     def plan(self, ctx, target):
         shot = ctx.shot(target)
         files = {
             reference_file_name(reference): ctx.selected_media("reference_image", reference)
-            for reference in reference_targets(shot)
+            for reference in reference_targets(ctx.project, shot)
         }
         return Plan(
             prompt=describe_shot(ctx.project, shot),

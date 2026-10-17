@@ -226,7 +226,7 @@ def test_reference_images(client, project_id, worker):
     assert client.post(asset + "/accept").status_code == 204
 
     assert client.get(f"/projects/{project_id}/assets/character/nobody").status_code == 400
-    assert client.get(f"/projects/{project_id}/assets/prop/hero").status_code == 422
+    assert client.get(f"/projects/{project_id}/assets/vehicle/hero").status_code == 422
 
 
 # Jobs

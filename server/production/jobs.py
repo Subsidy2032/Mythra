@@ -18,7 +18,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, sessionmaker
 
-from server.db.tables import CharacterRow, JobRow, LocationRow, ProjectRow, SceneRow
+from server.db.tables import CharacterRow, JobRow, LocationRow, ProjectRow, PropRow, SceneRow
 from server.logs import log_event
 from server.production.models import AssetKind, Record
 from server.production.pipeline import STEPS_BY_NAME, Action
@@ -106,9 +106,9 @@ class JobQueue:
 
     def enqueue_asset(self, project_id: str, kind: AssetKind, asset_id: str) -> Job:
         """Queue a new reference image take for a character or location."""
-        table = {"character": CharacterRow, "location": LocationRow}.get(kind)
+        table = {"character": CharacterRow, "location": LocationRow, "prop": PropRow}.get(kind)
         if table is None:
-            raise ValueError(f"Unknown asset kind {kind!r}; it's character or location")
+            raise ValueError(f"Unknown asset kind {kind!r}; it's character, location or prop")
         with self.sessions.begin() as session:
             _require_project(session, project_id)
             if session.get(table, (project_id, asset_id)) is None:

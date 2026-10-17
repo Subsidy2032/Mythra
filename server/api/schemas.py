@@ -49,6 +49,15 @@ class BibleEntryUpdate(Body):
     description: str | None = None
 
 
+class PropCreate(BibleEntryCreate):
+    # A real object, such as the product of a commercial: its reference image must be uploaded, never generated.
+    must_match: bool = False
+
+
+class PropUpdate(BibleEntryUpdate):
+    must_match: bool | None = None
+
+
 class VoiceChoice(Body):
     voice_id: str
 

@@ -27,7 +27,7 @@ class VideoStep(Step):
         # The keyframe is always made, as the approval point, but only sent to models that accept it.
         if model.supports_first_frame:
             files["first_frame"] = ctx.selected_media("keyframe", target)
-        for reference in reference_targets(shot)[: model.max_reference_images]:
+        for reference in reference_targets(ctx.project, shot)[: model.max_reference_images]:
             files[reference_file_name(reference)] = ctx.selected_media("reference_image", reference)
         return Plan(
             prompt=describe_shot(ctx.project, shot),

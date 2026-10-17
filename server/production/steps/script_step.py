@@ -15,12 +15,14 @@ _EXAMPLE = {
     "ambience": {"needed": True, "description": "The scene's continuous background sound, e.g. heavy rain"},
     "new_characters": [{"id": "lowercase_id", "name": "Name", "description": "Look and personality"}],
     "new_locations": [{"id": "lowercase_id", "name": "Name", "description": "What the place looks like"}],
+    "new_props": [{"id": "lowercase_id", "name": "Name", "description": "What the object looks like"}],
     "shots": [
         {
             "visual": "What the camera sees",
             "camera": "Framing and movement, e.g. wide, slow push in",
             "location": "a location id",
             "characters": ["character ids visible in the shot"],
+            "props": ["prop ids visible in the shot"],
             "line": "One spoken line, or empty",
             "speaker": "a character id, or null for the narrator",
             "line_kind": "dialogue if spoken on screen, otherwise narration",
@@ -100,6 +102,7 @@ def prepare_script(project: Project, scene: SceneState, script: Script, *, keep_
 
     characters = {c.id for c in project.characters} | {c.id for c in script.new_characters}
     locations = {loc.id for loc in project.locations} | {loc.id for loc in script.new_locations}
+    props = {prop.id for prop in project.props} | {prop.id for prop in script.new_props}
     for shot in script.shots:
         unknown = [c for c in shot.characters if c not in characters]
         if shot.speaker is not None and shot.speaker not in characters:
@@ -108,6 +111,9 @@ def prepare_script(project: Project, scene: SceneState, script: Script, *, keep_
             raise StepError(f"{shot.id} refers to unknown characters: {', '.join(unknown)}")
         if shot.location is not None and shot.location not in locations:
             raise StepError(f"{shot.id} refers to unknown location {shot.location!r}")
+        unknown_props = [p for p in shot.props if p not in props]
+        if unknown_props:
+            raise StepError(f"{shot.id} refers to unknown props: {', '.join(unknown_props)}")
         if shot.line_kind == "dialogue" and (shot.speaker is None or not shot.line):
             raise StepError(f"{shot.id} is dialogue, so it needs a line and a speaker")
 
@@ -117,6 +123,11 @@ def prepare_script(project: Project, scene: SceneState, script: Script, *, keep_
     for location in script.new_locations:
         if project.location(location.id) is None:
             project.locations.append(location)
+    for prop in script.new_props:
+        # Only the user's own objects must match; one the script makes up is drawn like anything else.
+        prop.must_match = False
+        if project.prop(prop.id) is None:
+            project.props.append(prop)
     return script
 
 
@@ -143,6 +154,10 @@ def _assign_ids(items: list, used: set[str], prefix: str, next_number: int, keep
 def _prompt(project: Project, summaries: list[tuple[int, str]], direction: str | None) -> str:
     characters = "\n".join(f"- {c.id}: {c.name}, {c.description}" for c in project.characters) or "None yet."
     locations = "\n".join(f"- {loc.id}: {loc.name}, {loc.description}" for loc in project.locations) or "None yet."
+    props = "\n".join(
+        f"- {prop.id}: {prop.name}, {prop.description}" + (" (must match exactly)" if prop.must_match else "")
+        for prop in project.props
+    ) or "None yet."
     story = "\n".join(f"Scene {number}: {summary}" for number, summary in summaries) or "This is the first scene."
     return f"""You are writing the next scene of a movie.
 
@@ -155,14 +170,19 @@ Characters:
 Locations:
 {locations}
 
+Props (products, objects and logos):
+{props}
+
 Story so far:
 {story}
 
 Direction for this scene: {direction or "Continue the story naturally."}
 
 Break the scene into short shots of a few seconds each, with at most one spoken line per shot.
-Refer to characters and locations by their ids. Add any character or location not listed above
-to new_characters or new_locations with a new lowercase id. Set music.needed to true only if the
+Refer to characters, locations and props by their ids, and list the props visible in each shot.
+Add any character, location or prop not listed above to new_characters, new_locations or new_props
+with a new lowercase id. Props marked "must match exactly" are real objects, such as the product
+being advertised: show them as they are, never redesign, relabel or invent variants of them. Set music.needed to true only if the
 scene benefits from a score. Describe the background sound of the place in ambience. Give each shot
 the distinct sound events the audience should hear (none is fine), timed in seconds from the start
 of the shot; keep them within the shot's few seconds.

@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 Id = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]*$", max_length=64)]
 AspectRatio = Annotated[str, Field(pattern=r"^[1-9][0-9]*:[1-9][0-9]*$")]
-AssetKind = Literal["character", "location"]
+AssetKind = Literal["character", "location", "prop"]
 TakeSource = Literal["generated", "edited", "uploaded"]
 LineKind = Literal["narration", "dialogue"]
 
@@ -33,6 +33,16 @@ class Location(Record):
     id: Id
     name: str
     description: str
+
+
+class Prop(Record):
+    """An object shown in shots: a product, a prop or a logo."""
+
+    id: Id
+    name: str
+    description: str
+    # A real object (such as the product of a commercial) that must look exactly like its uploaded reference image.
+    must_match: bool = False
 
 
 class ModelChoice(Record):
@@ -82,6 +92,7 @@ class Project(Record):
     narrator_voices: dict[str, str] = {}
     characters: list[Character] = []
     locations: list[Location] = []
+    props: list[Prop] = []
     model_choices: dict[str, ModelChoice] = {}
     asset_slots: dict[str, Slot] = {}
     # Incremented on every save; a save from an outdated copy is rejected.
@@ -92,6 +103,14 @@ class Project(Record):
 
     def location(self, location_id: str) -> Location | None:
         return next((loc for loc in self.locations if loc.id == location_id), None)
+
+    def prop(self, prop_id: str) -> Prop | None:
+        return next((prop for prop in self.props if prop.id == prop_id), None)
+
+    def asset(self, kind: str, asset_id: str) -> Character | Location | Prop | None:
+        """A character, location or prop of the bible by its asset kind, or None (also for an unknown kind)."""
+        find = {"character": self.character, "location": self.location, "prop": self.prop}.get(kind)
+        return None if find is None else find(asset_id)
 
 
 class MusicCue(Record):
@@ -123,6 +142,7 @@ class Shot(Record):
     camera: str = ""
     location: str | None = None
     characters: list[str] = []
+    props: list[str] = []
     line: str = ""
     # A character ID, or None for the narrator.
     speaker: str | None = None
@@ -137,6 +157,7 @@ class Script(Record):
     shots: list[Shot]
     new_characters: list[Character] = []
     new_locations: list[Location] = []
+    new_props: list[Prop] = []
 
 
 class SceneState(Record):

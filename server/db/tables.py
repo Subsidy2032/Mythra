@@ -116,6 +116,17 @@ class LocationRow(Base):
     description: Mapped[str] = mapped_column(Text)
 
 
+class PropRow(Base):
+    __tablename__ = "props"
+
+    project_id: Mapped[str] = mapped_column(Id, ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    id: Mapped[str] = mapped_column(Id, primary_key=True)
+    position: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str] = mapped_column(Text)
+    description: Mapped[str] = mapped_column(Text)
+    must_match: Mapped[bool] = mapped_column(Boolean, server_default=false())
+
+
 class ModelChoiceRow(Base):
     __tablename__ = "model_choices"
     __table_args__ = (

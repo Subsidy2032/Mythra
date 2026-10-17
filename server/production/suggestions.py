@@ -4,9 +4,10 @@ The request carries the form as it is (a draft), since there may be no project y
 decides whether to use the suggestion, so it's made during the API request rather than as a job.
 
     title, premise, style   suggested by the text model from everything in the draft
-    name, description       of one character or location, also from everything in the draft
-    image                   a character's or location's reference image, drawn from only its name and
+    name, description       of one character, location or prop, also from everything in the draft
+    image                   a character's, location's or prop's reference image, drawn from only its name and
                             description and the project's style, with the reference image step's prompt
+                            (never for a must-match prop, whose image has to be of the real object)
 """
 
 from dataclasses import dataclass
@@ -18,7 +19,7 @@ from server.constants.ai_platforms import Model
 from server.production.context import client_for
 from server.production.models import AspectRatio, AssetKind, Id, Record
 from server.production.steps.base_step import StepError
-from server.production.steps.reference_image_step import reference_request
+from server.production.steps.reference_image_step import must_match_message, reference_request
 
 SuggestionField = Literal["title", "premise", "style", "name", "description", "image"]
 PROJECT_FIELDS = ("title", "premise", "style")
@@ -34,6 +35,10 @@ class DraftEntry(Record):
     description: str = ""
 
 
+class DraftProp(DraftEntry):
+    must_match: bool = False
+
+
 class ProjectDraft(Record):
     """A project's fields as filled in so far; characters and locations are in the form's order."""
 
@@ -43,13 +48,14 @@ class ProjectDraft(Record):
     aspect_ratio: AspectRatio = "16:9"
     characters: list[DraftEntry] = []
     locations: list[DraftEntry] = []
+    props: list[DraftProp] = []
 
     def entries(self, kind: AssetKind) -> list[DraftEntry]:
-        return self.characters if kind == "character" else self.locations
+        return {"character": self.characters, "location": self.locations, "prop": self.props}[kind]
 
 
 class EntryRef(Record):
-    """A character or location of the draft, by its position, since a new one has no ID yet."""
+    """A character, location or prop of the draft, by its position, since a new one has no ID yet."""
 
     kind: AssetKind
     index: int = Field(ge=0)
@@ -58,7 +64,7 @@ class EntryRef(Record):
 class SuggestionRequest(Record):
     field: SuggestionField
     draft: ProjectDraft
-    # The character or location whose name, description or image is suggested.
+    # The character, location or prop whose name, description or image is suggested.
     entry: EntryRef | None = None
     # An existing project's chosen models are used; without one, the catalog's default models.
     project_id: Id | None = None
@@ -69,7 +75,7 @@ class SuggestionRequest(Record):
             if self.entry is not None:
                 raise ValueError(f"{self.field} belongs to the project, so it takes no entry")
         elif self.entry is None:
-            raise ValueError(f"{self.field} belongs to a character or location, so it needs an entry")
+            raise ValueError(f"{self.field} belongs to a character, location or prop, so it needs an entry")
         elif self.entry.index >= len(self.draft.entries(self.entry.kind)):
             raise ValueError(f"The draft has no {self.entry.kind} {self.entry.index}")
         return self
@@ -92,6 +98,8 @@ def suggest(request: SuggestionRequest, model: Model) -> Suggestion:
     client = client_for(model)
     if request.field == "image":
         entry, draft = request.target(), request.draft
+        if isinstance(entry, DraftProp) and entry.must_match:
+            raise ValueError(must_match_message(entry.name.strip() or "it"))
         if not entry.name.strip() and not entry.description.strip():
             raise ValueError(f"Give the {request.entry.kind} a name or description before suggesting an image")
         image = reference_request(
@@ -130,6 +138,11 @@ _ENTRY_ASKS = {
         "a description of the marked location: what the place looks like (setting, era, light, notable "
         "details), concrete enough to draw it the same way in every shot, in a few sentences"
     ),
+    ("prop", "name"): "a name for the marked prop",
+    ("prop", "description"): (
+        "a description of the marked prop: what the object looks like (shape, size, materials, colours, "
+        "markings), concrete enough to draw it the same way in every shot, in a sentence or two"
+    ),
 }
 _EMPTY = "(not filled in yet)"
 
@@ -160,6 +173,9 @@ Characters:
 Locations:
 {_entries(request, "location")}
 
+Props (products, objects and logos):
+{_entries(request, "prop")}
+
 {instruction}
 Keep it consistent with everything above. Reply with only the {request.field}, without quotes, labels or comments."""
 
@@ -169,5 +185,7 @@ def _entries(request: SuggestionRequest, kind: AssetKind) -> str:
     for index, entry in enumerate(request.draft.entries(kind)):
         marked = request.entry is not None and (request.entry.kind, request.entry.index) == (kind, index)
         line = f"{index + 1}. {entry.name.strip() or _EMPTY}: {entry.description.strip() or _EMPTY}"
+        if isinstance(entry, DraftProp) and entry.must_match:
+            line += " (a real object that must match exactly)"
         lines.append(line + ("   <- the one to fill in" if marked else ""))
     return "\n".join(lines) or "None yet."

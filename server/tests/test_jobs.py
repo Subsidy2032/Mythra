@@ -229,7 +229,7 @@ def test_queuing_needs_the_project_scene_and_asset_to_exist(queue, project_id):
     with pytest.raises(ValueError, match="No character 'nobody' in the bible"):
         queue.enqueue_asset(project_id, "character", "nobody")
     with pytest.raises(ValueError, match="Unknown asset kind"):
-        queue.enqueue_asset(project_id, "prop", "lamp")
+        queue.enqueue_asset(project_id, "vehicle", "lamp")
 
 
 def test_jobs_are_listed_per_project_and_status(pipeline, queue, project_id):

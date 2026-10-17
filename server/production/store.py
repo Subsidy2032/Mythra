@@ -28,6 +28,7 @@ from server.db.tables import (
     ModelRow,
     PlatformRow,
     ProjectRow,
+    PropRow,
     SceneRow,
     SlotRow,
     TakeRow,
@@ -39,6 +40,7 @@ from server.production.models import (
     Location,
     ModelChoice,
     Project,
+    Prop,
     SceneState,
     Slot,
     Take,
@@ -166,6 +168,7 @@ class ProjectStore:
             locations = session.scalars(
                 select(LocationRow).where(LocationRow.project_id == project_id).order_by(LocationRow.position)
             )
+            props = session.scalars(select(PropRow).where(PropRow.project_id == project_id).order_by(PropRow.position))
             choices = session.scalars(select(ModelChoiceRow).where(ModelChoiceRow.project_id == project_id))
             return Project(
                 id=row.id,
@@ -178,6 +181,7 @@ class ProjectStore:
                     Character(id=c.id, name=c.name, description=c.description, voices=c.voices) for c in characters
                 ],
                 locations=[Location(id=loc.id, name=loc.name, description=loc.description) for loc in locations],
+                props=[Prop(id=p.id, name=p.name, description=p.description, must_match=p.must_match) for p in props],
                 model_choices={c.step: ModelChoice(platform=c.platform, model_id=c.model_id) for c in choices},
                 asset_slots=_load_slots(session, project_id, None),
                 version=row.version,
@@ -203,7 +207,7 @@ class ProjectStore:
                 row.version = project.version + 1
                 _flush(session, f"Project {project.id!r} was created by someone else at the same time")
 
-                for table in (CharacterRow, LocationRow, ModelChoiceRow):
+                for table in (CharacterRow, LocationRow, PropRow, ModelChoiceRow):
                     session.execute(delete(table).where(table.project_id == project.id))
                 session.add_all(
                     CharacterRow(project_id=project.id, id=c.id, position=i, name=c.name, description=c.description,
@@ -214,6 +218,11 @@ class ProjectStore:
                     LocationRow(project_id=project.id, id=loc.id, position=i, name=loc.name,
                                 description=loc.description)
                     for i, loc in enumerate(project.locations)
+                )
+                session.add_all(
+                    PropRow(project_id=project.id, id=p.id, position=i, name=p.name, description=p.description,
+                            must_match=p.must_match)
+                    for i, p in enumerate(project.props)
                 )
                 session.add_all(
                     ModelChoiceRow(project_id=project.id, step=step, platform=c.platform, model_id=c.model_id)

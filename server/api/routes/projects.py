@@ -1,4 +1,4 @@
-"""Projects and their bible: characters, locations, voices and the model each step uses."""
+"""Projects and their bible: characters, locations, props, voices and the model each step uses."""
 
 from fastapi import APIRouter
 
@@ -10,9 +10,11 @@ from server.api.schemas import (
     ProjectCreate,
     ProjectSummary,
     ProjectUpdate,
+    PropCreate,
+    PropUpdate,
     VoiceChoice,
 )
-from server.production.models import Character, Location, Project
+from server.production.models import Character, Location, Project, Prop
 
 router = APIRouter(tags=["projects"])
 PROJECT = "/projects/{project_id}"
@@ -76,6 +78,17 @@ def add_location(project_id: str, body: BibleEntryCreate, pipeline: PipelineDep)
 @router.patch(PROJECT + "/locations/{location_id}", dependencies=[Idle])
 def update_location(project_id: str, location_id: str, body: BibleEntryUpdate, pipeline: PipelineDep) -> Location:
     return pipeline.update_location(project_id, location_id, name=body.name, description=body.description)
+
+
+@router.post(PROJECT + "/props", status_code=201, dependencies=[Idle])
+def add_prop(project_id: str, body: PropCreate, pipeline: PipelineDep) -> Prop:
+    """A product, prop or logo. A must-match prop's reference image has to be uploaded; it's never generated."""
+    return pipeline.add_prop(project_id, body.name, body.description, must_match=body.must_match, prop_id=body.id)
+
+
+@router.patch(PROJECT + "/props/{prop_id}", dependencies=[Idle])
+def update_prop(project_id: str, prop_id: str, body: PropUpdate, pipeline: PipelineDep) -> Prop:
+    return pipeline.update_prop(project_id, prop_id, **body.model_dump())
 
 
 @router.put(PROJECT + "/models/{step}", status_code=204, dependencies=[Idle])

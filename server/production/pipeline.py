@@ -31,6 +31,7 @@ from server.production.models import (
     Location,
     ModelChoice,
     Project,
+    Prop,
     SceneState,
     Script,
     Slot,
@@ -211,6 +212,20 @@ class Pipeline:
         return location
 
     @_logged
+    def add_prop(
+        self, project_id: str, name: str, description: str, *, must_match: bool = False, prop_id: str | None = None
+    ) -> Prop:
+        """Add a product, prop or logo. A must-match prop needs an uploaded reference image; none is generated."""
+        project = self.store.load_project(project_id)
+        prop = Prop(id=prop_id or _slug(name, "_"), name=name, description=description, must_match=must_match)
+        if project.prop(prop.id):
+            raise ValueError(f"Prop {prop.id!r} already exists")
+        project.props.append(prop)
+        self.store.save_project(project)
+        _info("prop added", prop=prop.id, must_match=must_match)
+        return prop
+
+    @_logged
     def update_character(
         self, project_id: str, character_id: str, *, name: str | None = None, description: str | None = None
     ) -> Character:
@@ -237,6 +252,28 @@ class Pipeline:
         self.store.save_project(project)
         _info("location updated", location=location.id)
         return location
+
+    @_logged
+    def update_prop(
+        self,
+        project_id: str,
+        prop_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        must_match: bool | None = None,
+    ) -> Prop:
+        project = self.store.load_project(project_id)
+        prop = _require(project.prop(prop_id), f"No prop {prop_id!r}")
+        if name is not None:
+            prop.name = name
+        if description is not None:
+            prop.description = description
+        if must_match is not None:
+            prop.must_match = must_match
+        self.store.save_project(project)
+        _info("prop updated", prop=prop.id)
+        return prop
 
     @_logged
     def set_voice(self, project_id: str, character_id: str | None, platform: str, voice_id: str) -> None:
@@ -546,8 +583,7 @@ class Pipeline:
     # Internals
 
     def _asset_target(self, ctx: StepContext, kind: AssetKind, asset_id: str) -> Target:
-        exists = ctx.project.character(asset_id) if kind == "character" else ctx.project.location(asset_id)
-        if kind not in ("character", "location") or exists is None:
+        if ctx.project.asset(kind, asset_id) is None:
             raise ValueError(f"No {kind} {asset_id!r} in the bible")
         return Target.for_asset(kind, asset_id)
 

@@ -8,9 +8,12 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
 type User = { id: number; username: string; password: string; must_change_password: boolean };
-type Entry = { id: string; name: string; description: string };
-type Draft = { characters: { name: string; description: string }[]; locations: { name: string; description: string }[] };
-type Suggestion = { field: string; draft: Draft; entry?: { kind: "character" | "location"; index: number } };
+type Entry = { id: string; name: string; description: string; must_match?: boolean };
+type Track = { id: string; name: string; description: string; file: string; bytes: number };
+type Document = { id: string; name: string; text: string };
+type DraftEntry = { name: string; description: string; must_match?: boolean };
+type Draft = { characters: DraftEntry[]; locations: DraftEntry[]; props: DraftEntry[] };
+type Suggestion = { field: string; draft: Draft; entry?: { kind: "character" | "location" | "prop"; index: number } };
 type Project = {
   id: string;
   title: string;
@@ -19,6 +22,9 @@ type Project = {
   aspect_ratio: string;
   characters: Entry[];
   locations: Entry[];
+  props: Entry[];
+  tracks: Track[];
+  documents: Document[];
   // "<kind>/<id>" -> the uploaded reference image.
   images: Record<string, { bytes: number; png: boolean }>;
 };
@@ -182,7 +188,10 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const { title, premise, style, aspect_ratio } = (await readJson(request)) as Record<string, string>;
       const id = slug(title, "-");
       if (projects.has(id)) throw new HttpError(400, `Project '${id}' already exists`);
-      const project = { id, title, premise, style, aspect_ratio, characters: [], locations: [], images: {} };
+      const project = {
+        ...{ id, title, premise, style, aspect_ratio },
+        ...{ characters: [], locations: [], props: [], tracks: [], documents: [], images: {} },
+      };
       projects.set(id, project);
       return [201, publicProject(project)];
     },
@@ -201,14 +210,15 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   ],
   [
     "POST",
-    /^\/projects\/([\w-]+)\/(character|location)s$/,
+    /^\/projects\/([\w-]+)\/(character|location|prop)s$/,
     async (request, [projectId, kind]) => {
       const project = projectOf(projectId);
-      const { name, description } = (await readJson(request)) as Record<string, string>;
-      const entries = kind === "character" ? project.characters : project.locations;
-      const entry = { id: slug(name, "_"), name, description };
+      const { name, description, must_match } = (await readJson(request)) as Omit<Entry, "id">;
+      const entries = { character: project.characters, location: project.locations, prop: project.props }[kind]!;
+      const entry: Entry = { id: slug(name, "_"), name, description };
+      if (kind === "prop") entry.must_match = Boolean(must_match);
       if (entries.some((other) => other.id === entry.id)) {
-        throw new HttpError(400, `${kind === "character" ? "Character" : "Location"} '${entry.id}' already exists`);
+        throw new HttpError(400, `${kind[0].toUpperCase()}${kind.slice(1)} '${entry.id}' already exists`);
       }
       entries.push(entry);
       return [201, entry];
@@ -217,7 +227,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   ],
   [
     "POST",
-    /^\/projects\/([\w-]+)\/assets\/(character|location)\/(\w+)\/takes$/,
+    /^\/projects\/([\w-]+)\/assets\/(character|location|prop)\/(\w+)\/takes$/,
     async (request, [projectId, kind, assetId]) => {
       const project = projectOf(projectId);
       if (failUploads) throw new HttpError(409, "Can't upload reference_image for the asset yet");
@@ -234,13 +244,53 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   ],
   [
     "POST",
+    /^\/projects\/([\w-]+)\/tracks$/,
+    async (request, [projectId]) => {
+      const project = projectOf(projectId);
+      const form = await new Response(new Uint8Array(await readBody(request)), {
+        headers: { "Content-Type": request.headers["content-type"]! },
+      }).formData();
+      const [name, description, file] = [form.get("name"), form.get("description"), form.get("file")];
+      if (typeof name !== "string" || !(file instanceof File)) return [422, { detail: [{ msg: "Field required" }] }];
+      // The real API reads the audio; this one only refuses files whose name says they aren't.
+      if (!/\.(mp3|wav|m4a|ogg|opus|flac)$/i.test(file.name)) {
+        throw new HttpError(400, "The file isn't MP3, WAV, M4A, Ogg or FLAC audio");
+      }
+      const track = {
+        ...{ id: slug(name, "_"), name, description: String(description ?? "") },
+        ...{ file: file.name, bytes: file.size },
+      };
+      project.tracks.push(track);
+      return [201, { ...track, duration_seconds: 1 }];
+    },
+    "active",
+  ],
+  [
+    "POST",
+    /^\/projects\/([\w-]+)\/documents$/,
+    async (request, [projectId]) => {
+      const project = projectOf(projectId);
+      const { name, text } = (await readJson(request)) as Record<string, string>;
+      const document = { id: slug(name, "_"), name, text };
+      project.documents.push(document);
+      return [201, document];
+    },
+    "active",
+  ],
+  [
+    "POST",
     /^\/suggestions$/,
     async (request) => {
       const suggestion = (await readJson(request)) as Suggestion;
       suggestions.push(suggestion);
       const { field, draft, entry } = suggestion;
       if (field === "image") {
-        const target = (entry!.kind === "character" ? draft.characters : draft.locations)[entry!.index];
+        const target = { character: draft.characters, location: draft.locations, prop: draft.props }[entry!.kind][
+          entry!.index
+        ];
+        if (target.must_match) {
+          throw new HttpError(400, `Upload a reference image of ${target.name}: it must match the real object exactly`);
+        }
         if (!target.name.trim() && !target.description.trim()) {
           throw new HttpError(400, `Give the ${entry!.kind} a name or description before suggesting an image`);
         }

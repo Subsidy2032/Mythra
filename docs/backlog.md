@@ -75,12 +75,38 @@ Characters and locations only exist inside a project (their rows and reference i
 - **Looks.** If characters get several looks (see Characters that change over the story), library entries should carry them too.
 - **Ownership.** With several users (see More users): whose library it is, and whether entries can be shared.
 
+### End cards and logos
+Commercials usually end on a card with the logo, the product and a tagline, and often show legal text. Image and video models garble logos and lettering, even with a must-match reference. Composite them over the finished video at assembly instead (see Scene assembly): an end card per project or scene, made from uploaded images and typed text.
+
+### More from a project's own audio
+Tracks can only be a scene's music. Next steps:
+- **Brand sounds as sound effects.** A sonic logo or a product's sound (a can opening), which the script places in a shot like other sound effects.
+- **Recorded voice-over.** A narration recording replaces generated speech: it needs a transcript to become the scene's narration lines, and the audio split into those lines.
+- **Fitting tracks to the scene.** A chosen track keeps its own length. Assembly should trim it with a fade, or loop it, to the scene's length, and the script could be told to pace the scene to the track.
+
+### Several reference images per entry
+Characters, locations and props each have one reference image (the selected take), but one picture rarely covers how something looks from every side: a character from the front, the side and the back, a room from both ends, a product's front, back and open lid. Allow several images per entry, uploaded or generated (for example a character turnaround).
+- **Which ones a shot gets.** Video models take only a few reference images (`max_reference_images`), shared by everything in the shot. Send the images that fit the shot (the side of a product the camera sees), chosen by the script or by matching the shot's description, and keep the priority order (must-match props first).
+- **Keyframes** can take more references than videos, so they could get every image of what's in the shot.
+- **Staleness.** Changing one image should only make the shots that used it stale.
+- **Character looks** (see Characters that change over the story) are a set of images too: a look could be one entry's images for one costume, so the two should be designed together.
+
+### Seeds
+Image, video, music and sound models usually pick a random seed, so running the same request twice gives a different result, and a take can't be made again. Pass a seed to models that accept one.
+- **Catalog.** Not every provider takes a seed (some image and video APIs don't), so models need a `supports_seed` capability, filled in from the provider's docs like the others (`docs/model-catalog.md`).
+- **Recorded on takes.** Each take keeps the seed it was made with (one the pipeline chose if none was set), so a take that was liked can be made again with a small prompt change, or after a provider error.
+- **Pinned seeds.** A slot (or a whole project) can have a fixed seed, which then counts as an input: changing it makes the output stale. A seed the pipeline chose at random isn't an input, or every take would be stale at once.
+- **Limits.** The same seed only reproduces a result on the same model and version with the same request, and some providers don't promise even that. It helps keep a look consistent between redos, not between different shots.
+
+### PDF documents
+Documents are plain text or Markdown. Briefs often come as PDFs; extracting their text on upload would let them be used as they are (scanned PDFs have no text to extract).
+
 ### Agents inside steps
 Replace a step's single model call with a tool-using agent where it helps, for example a critic that checks a shot against the script and the bible and asks for a redo.
 
 ## Found while building
 
-- **Uploaded voice takes need their duration typed in.** It should be read from the audio file instead.
+- **Uploaded voice takes need their duration typed in.** It should be read from the audio file instead, as `read_audio` (`server/production/audio.py`) already does for music tracks.
 - **A job cancelled during its last target ends as `cancelled`** although all its work was done. The worker should only report cancelled when targets were actually left undone.
 - **Output file extensions are fixed per step** (`.mp3`, `.png`, `.mp4`), whatever format a provider actually returns.
 - **Uploaded takes aren't checked.** The API saves any upload with the step's extension, so a JPEG or a text file uploaded as a reference image is stored and served as `.png`. The client converts images to PNG first, but the API should check the format itself (and convert or refuse).

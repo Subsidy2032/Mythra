@@ -57,13 +57,16 @@ Deleting the `caddy-data` volume makes a new CA, which has to be trusted again. 
 
 ## Creating a project
 
-`/projects/new` (`src/app/projects/new/`) sets the project's title, premise, style and aspect ratio, and its characters and locations, each with an optional reference image. There's no link to it yet; the home page is still empty, and creating a project goes back to it.
+`/projects/new` (`src/app/projects/new/`) sets the project's title, premise, style and aspect ratio; its characters, locations and props, each with an optional reference image; its music tracks; and its documents (see `docs/api.md`). There's no link to it yet; the home page is still empty, and creating a project goes back to it.
 
 - **Aspect ratios** are the ones both default models (image and video) can make, from `GET /models`, because the keyframe and video steps refuse a ratio their model can't produce. When the catalog lists none in common, 16:9, 9:16 and 1:1 are offered.
 - **Images** can be PNG, JPEG or WebP, up to 10 MB each and 50 MB in all. The Server Action converts them to PNG with sharp (`src/lib/images.ts`), turned upright from their EXIF orientation, since the API stores every reference image as `.png`. The limits are in `src/lib/project-form.ts`; the request limits in `next.config.ts` (`serverActions.bodySizeLimit` and `proxyClientMaxBodySize`) have to stay above them.
-- **Names** become IDs the way the API makes them (lowercase, only `a-z` and `0-9`), so the form refuses two characters, or two locations, whose names would clash, and names or titles without a Latin letter or digit.
-- **Suggestions.** Each text field has a "Suggest" link, and each character and location a "Suggest image" button. The `suggestField` Server Action sends the form's text as it is (no images) to `POST /suggestions` (see `docs/api.md`) and shows the suggestion under the field to use or dismiss. Suggested images are converted to PNG in the action, like chosen ones, and used as the entry's image.
-- **One request per part.** The action creates the project, then each character and location, then uploads its image. If any of that fails, it deletes the project again and shows why, and the form keeps everything that was filled in (it's sent without `<form action>`, which would clear the fields and chosen files).
+- **Props** marked "Must match exactly" (a product, logo or packaging) need an image, which the form checks, and get no "Suggest image" button: the API never draws one.
+- **Music tracks** are sent as they are, up to 30 MB each and 60 MB in all; the form only checks the file's extension (MP3, WAV, M4A, Ogg, FLAC), and the API reads the file itself.
+- **Documents** are typed or pasted, or loaded from a `.txt` or `.md` file into the text box, up to 20,000 characters each and 60,000 in all. Line breaks arrive as CRLF through multipart encoding, so the action turns them back into LF.
+- **Names** become IDs the way the API makes them (lowercase, only `a-z` and `0-9`), so the form refuses two names that would clash within one list (characters, locations, props, tracks or documents), and names or titles without a Latin letter or digit.
+- **Suggestions.** Each text field has a "Suggest" link, and each character, location and prop a "Suggest image" button. The `suggestField` Server Action sends the form's text as it is (no images) to `POST /suggestions` (see `docs/api.md`) and shows the suggestion under the field to use or dismiss. Suggested images are converted to PNG in the action, like chosen ones, and used as the entry's image.
+- **One request per part.** The action creates the project, then each character, location and prop (uploading its image), then each track and document. If any of that fails, it deletes the project again and shows why, and the form keeps everything that was filled in (it's sent without `<form action>`, which would clear the fields and chosen files).
 
 ## Sessions
 

@@ -29,7 +29,7 @@ async function fillProject(page: Page, title = "Night Signal") {
 }
 
 /** Adds a character or location and fills it in; returns its fieldset. */
-async function addEntry(page: Page, kind: "Character" | "Location", name: string, description = "") {
+async function addEntry(page: Page, kind: "Character" | "Location" | "Prop", name: string, description = "") {
   await page.getByRole("button", { name: `Add ${kind.toLowerCase()}` }).click();
   const entries = page.getByRole("group", { name: new RegExp(`^${kind} \\d+$`) });
   const entry = entries.last();
@@ -69,6 +69,9 @@ test("creates the project with its characters, locations and images, then goes h
         { id: "the_captain", name: "The Captain", description: "" },
       ],
       locations: [{ id: "lighthouse", name: "Lighthouse", description: "A white tower on a black rock" }],
+      props: [],
+      tracks: [],
+      documents: [],
       // The JPEG arrives as a PNG, like every reference image the API stores.
       images: {
         "character/mara_voss": { bytes: expect.any(Number), png: true },
@@ -185,6 +188,8 @@ test("suggests a field from the form as it is, to use or dismiss", async ({ page
       aspect_ratio: "16:9",
       characters: [{ name: "Mara Voss", description: "A weary keeper" }],
       locations: [],
+      props: [],
+      documents: [],
     },
   });
   // The second request has the style that was used.
@@ -226,6 +231,63 @@ test("says why an image can't be suggested", async ({ page }) => {
     "Give the location a name or description before suggesting an image",
   );
   await expect(location.getByText("No image")).toBeVisible();
+});
+
+test("creates a commercial with its product, a jingle and a brief", async ({ page, request }) => {
+  await openForm(page);
+  await fillProject(page, "Fizz Summer");
+
+  const can = await addEntry(page, "Prop", "Fizz can", "A red soda can with a white wave logo");
+  await can.getByLabel("Must match exactly").check();
+  // Its image has to be a photo of the real can.
+  await expect(can.getByRole("button", { name: "Suggest image" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(formError(page)).toHaveText('"Fizz can" must match exactly, so it needs an image of the real thing');
+  await can.locator("input[type=file]").setInputFiles(await image("can.jpg", "jpeg"));
+
+  await page.getByRole("button", { name: "Add track" }).click();
+  const jingle = page.getByRole("group", { name: "Track 1" });
+  await jingle.getByLabel(/^Name/).fill("Jingle");
+  await jingle.getByLabel(/^Description/).fill("Upbeat whistling");
+  await jingle.locator("input[type=file]").setInputFiles({
+    name: "jingle.mp3",
+    mimeType: "audio/mpeg",
+    buffer: Buffer.from("ID3 not really audio"),
+  });
+  await expect(jingle.getByLabel("Preview of jingle.mp3")).toBeVisible();
+
+  await page.getByRole("button", { name: "Add document" }).click();
+  const brief = page.getByRole("group", { name: "Document 1" });
+  await brief.locator("input[type=file]").setInputFiles({
+    name: "brand-brief.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from("# Tone\nFriendly, never sarcastic.\n"),
+  });
+  await expect(brief.getByLabel(/^Name/)).toHaveValue("brand-brief");
+  await expect(brief.getByLabel(/^Text/)).toHaveValue("# Tone\nFriendly, never sarcastic.\n");
+
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(page).toHaveURL("/");
+  const [project] = (await apiState(request)).projects;
+  expect(project.props).toEqual([
+    { id: "fizz_can", name: "Fizz can", description: "A red soda can with a white wave logo", must_match: true },
+  ]);
+  expect(project.images).toEqual({ "prop/fizz_can": { bytes: expect.any(Number), png: true } });
+  expect(project.tracks).toEqual([
+    { id: "jingle", name: "Jingle", description: "Upbeat whistling", file: "jingle.mp3", bytes: 20 },
+  ]);
+  expect(project.documents).toEqual([
+    { id: "brand_brief", name: "brand-brief", text: "# Tone\nFriendly, never sarcastic.\n" },
+  ]);
+});
+
+test("refuses tracks that aren't audio as soon as they're chosen", async ({ page }) => {
+  await openForm(page);
+  await page.getByRole("button", { name: "Add track" }).click();
+  const track = page.getByRole("group", { name: "Track 1" });
+  const notes = { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("x") };
+  await track.locator("input[type=file]").setInputFiles(notes);
+  await expect(track.getByRole("alert")).toHaveText("notes.txt isn't an MP3, WAV, M4A, Ogg or FLAC file");
 });
 
 test("needs a user who chose their own password", async ({ page }) => {

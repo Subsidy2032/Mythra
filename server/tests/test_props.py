@@ -82,11 +82,24 @@ def test_script_with_an_unknown_prop_fails(pipeline, project_id, kit):
 
 def test_must_match_reference_is_never_generated(pipeline, project_id, scene, kit):
     with pytest.raises(StepFailedError, match="Upload a reference image of Fizz"):
-        pipeline.generate_asset(project_id, "prop", "fizz")
-    assert kit.calls_of(ModelType.IMAGE) == []
+        pipeline.run(project_id, scene, "reference_image")
+    assert all("Fizz" not in request.prompt for request in kit.calls_of(ModelType.IMAGE))
     status = pipeline.asset_status(project_id, "prop", "fizz")
     assert status.state == "failed"
     assert "it must match the real object exactly" in status.message
+
+
+def test_asking_to_generate_a_must_match_reference_leaves_the_uploaded_one_alone(pipeline, project_id, scene, kit,
+                                                                                 queue):
+    pipeline.upload_asset(project_id, "prop", "fizz", b"photo of the can")
+
+    with pytest.raises(ValueError, match="Upload a reference image of Fizz"):
+        pipeline.generate_asset(project_id, "prop", "fizz")
+    with pytest.raises(ValueError, match="Upload a reference image of Fizz"):
+        queue.enqueue_asset(project_id, "prop", "fizz")
+
+    assert kit.calls_of(ModelType.IMAGE) == []
+    assert pipeline.asset_status(project_id, "prop", "fizz").state == "done"
 
 
 def test_uploaded_must_match_reference_survives_description_and_style_changes(pipeline, project_id, scene):

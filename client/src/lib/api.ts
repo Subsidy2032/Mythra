@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { SuggestionField, SuggestionRequest } from "@/lib/project-form";
+import type { EntryKind, SuggestionField, SuggestionRequest } from "@/lib/project-form";
 
 // The Mythra API (server/api). Called from the Next server only; the browser never talks to it.
 const API_URL = process.env.MYTHRA_API_URL ?? "http://127.0.0.1:8000";
@@ -24,11 +24,24 @@ export type Project = {
   aspect_ratio: string;
 };
 
-/** A character or location in the project's bible. */
+/** A character, location or prop in the project's bible. */
 export type BibleEntry = {
   id: string;
   name: string;
   description: string;
+};
+
+export type Track = {
+  id: string;
+  name: string;
+  description: string;
+  duration_seconds: number;
+};
+
+export type Document = {
+  id: string;
+  name: string;
+  text: string;
 };
 
 export type Model = {
@@ -107,11 +120,12 @@ export function deleteProject(token: string, projectId: string): Promise<void> {
   return request(`/projects/${encodeURIComponent(projectId)}`, { method: "DELETE", token });
 }
 
+/** must_match is for props only: a real object whose reference image is uploaded, never generated. */
 export function addBibleEntry(
   token: string,
   projectId: string,
-  kind: "character" | "location",
-  entry: { name: string; description: string },
+  kind: EntryKind,
+  entry: { name: string; description: string; must_match?: boolean },
 ): Promise<BibleEntry> {
   return request(`/projects/${encodeURIComponent(projectId)}/${kind}s`, { method: "POST", token, body: entry });
 }
@@ -120,7 +134,7 @@ export function addBibleEntry(
 export function uploadReferenceImage(
   token: string,
   projectId: string,
-  kind: "character" | "location",
+  kind: EntryKind,
   assetId: string,
   png: Uint8Array,
 ): Promise<unknown> {
@@ -128,6 +142,29 @@ export function uploadReferenceImage(
   body.set("file", new Blob([png as Uint8Array<ArrayBuffer>], { type: "image/png" }), `${assetId}.png`);
   const path = `/projects/${encodeURIComponent(projectId)}/assets/${kind}/${encodeURIComponent(assetId)}/takes`;
   return request(path, { method: "POST", token, body });
+}
+
+/** Adds a music track of the project's own; the API reads its format and length. */
+export function uploadTrack(
+  token: string,
+  projectId: string,
+  track: { name: string; description: string },
+  file: Blob,
+  fileName: string,
+): Promise<Track> {
+  const body = new FormData();
+  body.set("name", track.name);
+  body.set("description", track.description);
+  body.set("file", file, fileName);
+  return request(`/projects/${encodeURIComponent(projectId)}/tracks`, { method: "POST", token, body });
+}
+
+export function addDocument(
+  token: string,
+  projectId: string,
+  document: { name: string; text: string },
+): Promise<Document> {
+  return request(`/projects/${encodeURIComponent(projectId)}/documents`, { method: "POST", token, body: document });
 }
 
 /** Models that can run, of one type. */

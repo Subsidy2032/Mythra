@@ -1,6 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { addBibleEntry, ApiError, createProject, deleteProject, suggest, uploadReferenceImage } from "@/lib/api";
+import {
+  addBibleEntry,
+  addDocument,
+  ApiError,
+  createProject,
+  deleteProject,
+  suggest,
+  uploadReferenceImage,
+  uploadTrack,
+} from "@/lib/api";
 import { suggestionRequest, toFormData, type ProjectInput } from "@/lib/project-form";
 import { SESSION_COOKIE } from "@/lib/session-cookie";
 import { imageFile, isPng } from "@/test/images";
@@ -16,6 +25,8 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   deleteProject: vi.fn(),
   addBibleEntry: vi.fn(),
   uploadReferenceImage: vi.fn(),
+  uploadTrack: vi.fn(),
+  addDocument: vi.fn(),
   suggest: vi.fn(),
 }));
 
@@ -26,6 +37,9 @@ const PROJECT: ProjectInput = {
   aspectRatio: "9:16",
   characters: [],
   locations: [],
+  props: [],
+  tracks: [],
+  documents: [],
 };
 
 beforeEach(() => {
@@ -71,6 +85,39 @@ it("creates the project, then its bible in order with PNG images, then goes home
   ]);
   expect(uploads.every(([, , , , png]) => isPng(png))).toBe(true);
   expect(deleteProject).not.toHaveBeenCalled();
+});
+
+it("creates props, then tracks, then documents", async () => {
+  const jingle = new File(["ID3 audio"], "jingle.mp3", { type: "audio/mpeg" });
+  const input: ProjectInput = {
+    ...PROJECT,
+    props: [{ name: "Fizz can", description: "Red", image: await imageFile("can.jpg", "jpeg"), mustMatch: true }],
+    tracks: [{ name: " Jingle ", description: " Upbeat ", file: jingle }],
+    documents: [{ name: "Brief ", text: "  Be bold.\n" }],
+  };
+  expect(await redirectOf(submit(input))).toBe("/");
+
+  expect(addBibleEntry).toHaveBeenCalledWith("t1", "night-signal", "prop", {
+    name: "Fizz can",
+    description: "Red",
+    must_match: true,
+  });
+  const [[, , kind, id, png]] = vi.mocked(uploadReferenceImage).mock.calls;
+  expect([kind, id, isPng(png)]).toEqual(["prop", "fizz_can", true]);
+  const [[token, project, track, file, fileName]] = vi.mocked(uploadTrack).mock.calls;
+  expect([token, project, fileName]).toEqual(["t1", "night-signal", "jingle.mp3"]);
+  expect(track).toEqual({ name: "Jingle", description: "Upbeat" });
+  expect(await (file as Blob).text()).toBe("ID3 audio");
+  // The text goes as it is: whitespace can matter in Markdown.
+  expect(addDocument).toHaveBeenCalledWith("t1", "night-signal", { name: "Brief", text: "  Be bold.\n" });
+});
+
+it("removes the project when a track is refused", async () => {
+  vi.mocked(uploadTrack).mockRejectedValue(new ApiError(400, "The file isn't MP3, WAV, M4A, Ogg or FLAC audio"));
+  const jingle = new File(["?"], "jingle.mp3", { type: "audio/mpeg" });
+  const result = await submit({ ...PROJECT, tracks: [{ name: "Jingle", description: "", file: jingle }] });
+  expect(result).toEqual({ error: "The file isn't MP3, WAV, M4A, Ogg or FLAC audio" });
+  expect(deleteProject).toHaveBeenCalledWith("t1", "night-signal");
 });
 
 it("checks the form again before creating anything", async () => {

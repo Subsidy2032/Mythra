@@ -124,7 +124,8 @@
   border-radius: 10px;
 }
 
-.entry legend {
+.entry legend,
+.item legend {
   padding: 0 6px;
   font-weight: 600;
 }
@@ -190,6 +191,48 @@
   font-weight: 600;
   color: inherit;
   background: none;
+}
+
+/* A music track or a document: its fields one under another. */
+
+.item {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.item .imageButton {
+  justify-self: start;
+  padding: 8px 16px;
+}
+
+.fileRow {
+  display: grid;
+  gap: 8px;
+}
+
+.fileRow audio {
+  width: 100%;
+}
+
+.form .checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.form .checkbox input {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+}
+
+.section > header {
+  display: grid;
+  gap: 4px;
 }
 
 /* A field with its "Suggest" button on the label's line, and the suggestion under it. */

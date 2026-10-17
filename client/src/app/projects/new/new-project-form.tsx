@@ -20,17 +20,25 @@ import {
 import { createNewProject } from "./actions";
 import styles from "./new-project.module.css";
 import { SuggestImage, SuggestText } from "./suggestions";
+import { DocumentList, TrackList, type Document, type Track } from "./tracks-and-documents";
 
 type Entry = EntryInput & { key: number };
 // Builds a suggestion request from the form as it is when the suggestion is asked for.
 type RequestFor = (field: SuggestionField, entry?: EntryRef) => SuggestionRequest;
 
 let nextKey = 0;
-const newEntry = (): Entry => ({ key: nextKey++, name: "", description: "", image: null });
+const newEntry = (kind: EntryKind): Entry => ({
+  key: nextKey++,
+  name: "",
+  description: "",
+  image: null,
+  ...(kind === "prop" && { mustMatch: false }),
+});
 
 const PLACEHOLDERS: Record<EntryKind, { name: string; description: string }> = {
   character: { name: "Mara Voss", description: "A weary lighthouse keeper in her sixties, grey braid, oilskin coat" },
   location: { name: "The lighthouse", description: "A white tower on a black rock, battered by waves, lamp room glowing" },
+  prop: { name: "Fizz can", description: "A red 330 ml soda can with a white wave logo" },
 };
 
 export default function NewProjectForm({ aspectRatios }: { aspectRatios: string[] }) {
@@ -41,8 +49,11 @@ export default function NewProjectForm({ aspectRatios }: { aspectRatios: string[
   const [aspectRatio, setAspectRatio] = useState(aspectRatios[0]);
   const [characters, setCharacters] = useState<Entry[]>([]);
   const [locations, setLocations] = useState<Entry[]>([]);
+  const [props, setProps] = useState<Entry[]>([]);
+  const [tracks, setTracks] = useState<Track[]>([]);
+  const [documents, setDocuments] = useState<Document[]>([]);
   const [invalid, setInvalid] = useState<string | null>(null);
-  const input = { title, premise, style, aspectRatio, characters, locations };
+  const input = { title, premise, style, aspectRatio, characters, locations, props, tracks, documents };
   const requestFor: RequestFor = (field, entry) => suggestionRequest(input, field, entry);
 
   // Sent by hand rather than through <form action>, which would clear the fields (and chosen files) on an error.
@@ -61,7 +72,8 @@ export default function NewProjectForm({ aspectRatios }: { aspectRatios: string[
         <header>
           <h1>New project</h1>
           <p className={styles.hint}>
-            The bible every scene is written and drawn from. Characters and locations can be added later too.
+            The bible every scene is written and drawn from. Everything but the title and premise can be added
+            later too.
           </p>
         </header>
 
@@ -110,6 +122,9 @@ export default function NewProjectForm({ aspectRatios }: { aspectRatios: string[
 
         <EntryList kind="character" entries={characters} onChange={setCharacters} requestFor={requestFor} />
         <EntryList kind="location" entries={locations} onChange={setLocations} requestFor={requestFor} />
+        <EntryList kind="prop" entries={props} onChange={setProps} requestFor={requestFor} />
+        <TrackList tracks={tracks} onChange={setTracks} />
+        <DocumentList documents={documents} onChange={setDocuments} />
 
         <footer className={styles.footer}>
           {error && (
@@ -147,7 +162,14 @@ function EntryList({
     onChange(entries.map((entry) => (entry.key === key ? { ...entry, ...change } : entry)));
   return (
     <section className={styles.section} aria-label={label.many}>
-      <h2>{label.many}</h2>
+      {kind === "prop" ? (
+        <header>
+          <h2>{label.many}</h2>
+          <p className={styles.hint}>Products, props and logos to show in the shots.</p>
+        </header>
+      ) : (
+        <h2>{label.many}</h2>
+      )}
       {entries.map((entry, index) => (
         <fieldset key={entry.key} className={styles.entry}>
           <legend>
@@ -186,11 +208,27 @@ function EntryList({
                 onUse={(description) => update(entry.key, { description })}
               />
             </div>
+            {kind === "prop" && (
+              <div>
+                <label className={styles.checkbox}>
+                  <input
+                    type="checkbox"
+                    checked={!!entry.mustMatch}
+                    onChange={(event) => update(entry.key, { mustMatch: event.target.checked })}
+                  />
+                  Must match exactly
+                </label>
+                <p className={styles.hint}>
+                  A real product, logo or packaging. Its image has to be a photo of it; one isn&apos;t drawn.
+                </p>
+              </div>
+            )}
           </div>
           <ImagePicker
             image={entry.image}
             onChange={(image) => update(entry.key, { image })}
-            suggest={() => requestFor("image", { kind, index })}
+            // A must-match prop's image has to be of the real thing.
+            suggest={entry.mustMatch ? null : () => requestFor("image", { kind, index })}
           />
           <button
             type="button"
@@ -201,7 +239,7 @@ function EntryList({
           </button>
         </fieldset>
       ))}
-      <button type="button" className={styles.secondary} onClick={() => onChange([...entries, newEntry()])}>
+      <button type="button" className={styles.secondary} onClick={() => onChange([...entries, newEntry(kind)])}>
         Add {label.one.toLowerCase()}
       </button>
     </section>
@@ -215,7 +253,7 @@ function ImagePicker({
 }: {
   image: File | null;
   onChange: (image: File | null) => void;
-  suggest: () => SuggestionRequest;
+  suggest: (() => SuggestionRequest) | null;
 }) {
   const [error, setError] = useState<string | null>(null);
   const preview = useMemo(() => (image ? URL.createObjectURL(image) : null), [image]);
@@ -249,7 +287,7 @@ function ImagePicker({
           }}
         />
       </label>
-      <SuggestImage request={suggest} onUse={choose} />
+      {suggest && <SuggestImage request={suggest} onUse={choose} />}
       {image && (
         <button
           type="button"

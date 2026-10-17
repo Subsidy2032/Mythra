@@ -46,7 +46,7 @@ from server.production.steps.base_step import Step, StepError
 from server.production.steps.keyframe_step import KeyframeStep
 from server.production.steps.lipsync_step import LipSyncStep
 from server.production.steps.music_step import MusicStep
-from server.production.steps.reference_image_step import ReferenceImageStep
+from server.production.steps.reference_image_step import ReferenceImageStep, must_match, must_match_message
 from server.production.steps.script_step import ScriptStep, prepare_script
 from server.production.steps.sound_effect_step import SoundEffectStep
 from server.production.steps.subtitles_step import SubtitlesStep
@@ -643,8 +643,12 @@ class Pipeline:
 
     @_logged
     def generate_asset(self, project_id: str, kind: AssetKind, asset_id: str) -> None:
-        """Generate a new reference image take for a character or location."""
+        """Generate a new reference image take for a character, location or prop that doesn't have to match."""
         ctx = self._context(project_id)
+        entry = ctx.project.asset(kind, asset_id)
+        if must_match(entry):
+            # Refused before running, so a failed run doesn't mark an uploaded image as failed.
+            raise ValueError(must_match_message(entry.name))
         self._run_target(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id))
 
     @_logged

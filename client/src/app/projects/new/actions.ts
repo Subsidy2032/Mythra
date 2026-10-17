@@ -2,7 +2,16 @@
 
 import { redirect } from "next/navigation";
 
-import { addBibleEntry, ApiError, createProject, deleteProject, suggest, uploadReferenceImage } from "@/lib/api";
+import {
+  addBibleEntry,
+  addDocument,
+  ApiError,
+  createProject,
+  deleteProject,
+  suggest,
+  uploadReferenceImage,
+  uploadTrack,
+} from "@/lib/api";
 import { InvalidImageError, toPng } from "@/lib/images";
 import {
   ENTRY_LABELS,
@@ -19,7 +28,10 @@ export type CreateProjectState = { error: string } | undefined;
 /** A suggested text, or a suggested image as base64 PNG, or why there's none. */
 export type SuggestState = { text: string } | { image: string } | { error: string };
 
-/** Creates the project, then its characters and locations with their reference images, then goes home. */
+/**
+ * Creates the project, then its characters, locations and props with their reference images, its music tracks and
+ * its documents, then goes home.
+ */
 export async function createNewProject(_state: CreateProjectState, formData: FormData): Promise<CreateProjectState> {
   const token = await getSessionToken();
   if (!token) redirect("/login");
@@ -29,7 +41,12 @@ export async function createNewProject(_state: CreateProjectState, formData: For
 
   // Converted before anything is created, so a bad file doesn't leave a project behind.
   const entries: { kind: EntryKind; entry: EntryInput; png: Uint8Array | null }[] = [];
-  for (const [kind, list] of [["character", input.characters], ["location", input.locations]] as const) {
+  const lists = [
+    ["character", input.characters],
+    ["location", input.locations],
+    ["prop", input.props],
+  ] as const;
+  for (const [kind, list] of lists) {
     for (const entry of list) {
       try {
         entries.push({ kind, entry, png: entry.image ? await toPng(entry.image) : null });
@@ -58,8 +75,16 @@ export async function createNewProject(_state: CreateProjectState, formData: For
       const added = await addBibleEntry(token, projectId, kind, {
         name: entry.name.trim(),
         description: entry.description.trim(),
+        ...(kind === "prop" && { must_match: !!entry.mustMatch }),
       });
       if (png) await uploadReferenceImage(token, projectId, kind, added.id, png);
+    }
+    for (const track of input.tracks) {
+      const info = { name: track.name.trim(), description: track.description.trim() };
+      await uploadTrack(token, projectId, info, track.file!, track.file!.name);
+    }
+    for (const document of input.documents) {
+      await addDocument(token, projectId, { name: document.name.trim(), text: document.text });
     }
   } catch (error) {
     // Nothing half-made is left behind: the form still has everything, to fix and send again.

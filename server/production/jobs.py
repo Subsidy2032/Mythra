@@ -22,6 +22,7 @@ from server.db.tables import CharacterRow, JobRow, LocationRow, ProjectRow, Prop
 from server.logs import log_event
 from server.production.models import AssetKind, Record
 from server.production.pipeline import STEPS_BY_NAME, Action
+from server.production.steps.reference_image_step import must_match_message
 from server.production.store import ProjectNotFoundError, SceneNotFoundError
 
 logger = logging.getLogger(__name__)
@@ -111,8 +112,12 @@ class JobQueue:
             raise ValueError(f"Unknown asset kind {kind!r}; it's character, location or prop")
         with self.sessions.begin() as session:
             _require_project(session, project_id)
-            if session.get(table, (project_id, asset_id)) is None:
+            row = session.get(table, (project_id, asset_id))
+            if row is None:
                 raise ValueError(f"No {kind} {asset_id!r} in the bible")
+            if kind == "prop" and row.must_match:
+                # Refused now: the run would fail anyway, and mark an uploaded image as failed.
+                raise ValueError(must_match_message(row.name))
             row = JobRow(project_id=project_id, kind="generate_asset", step="reference_image", asset_kind=kind,
                          asset_id=asset_id)
             return self._add(session, row)

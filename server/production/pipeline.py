@@ -48,6 +48,7 @@ from server.production.steps.subtitles_step import SubtitlesStep
 from server.production.steps.video_step import VideoStep
 from server.production.steps.voice_step import VoiceStep
 from server.production.store import ProjectStore
+from server.production.suggestions import IMAGE_STEP, TEXT_STEP, Suggestion, SuggestionRequest, suggest
 from server.production.target import Target
 
 logger = logging.getLogger(__name__)
@@ -264,6 +265,23 @@ class Pipeline:
         project.model_choices[step_name] = ModelChoice(platform=platform_name, model_id=model_id)
         self.store.save_project(project)
         _info("model chosen", step=step_name, model=str(model))
+
+    def suggest(self, request: SuggestionRequest) -> Suggestion:
+        """Suggest a value for one field of a project being created or edited (see suggestions.py); saves nothing.
+
+        An existing project's suggestions use the models its script and reference image steps use.
+        """
+        with log_context(project=request.project_id):
+            step = _step(IMAGE_STEP if request.field == "image" else TEXT_STEP)
+            if request.project_id is None:
+                model = self.store.load_catalog().default_model(step.MODEL_TYPE)
+            else:
+                model = self._context(request.project_id).model(step)
+            suggestion = suggest(request, model)
+            entry = request.entry
+            # The model call itself is logged with its model and time.
+            _info("suggestion made", field=request.field, entry=entry and f"{entry.kind} {entry.index}")
+            return suggestion
 
     def available_models(self, model_type: ModelType | None = None) -> list[Model]:
         """Catalog models that can be chosen: not retired, and with a client to run them."""

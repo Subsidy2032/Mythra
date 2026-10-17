@@ -183,6 +183,63 @@
   opacity: 0;
 }
 
+/* The "Suggest image" button, sized like the label beside it. */
+.form button.imageButton {
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: inherit;
+  background: none;
+}
+
+/* A field with its "Suggest" button on the label's line, and the suggestion under it. */
+
+.field {
+  position: relative;
+  display: grid;
+  gap: 8px;
+}
+
+.form .suggest {
+  position: absolute;
+  top: 0;
+  right: 0;
+  padding: 0;
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--accent);
+  background: none;
+  border: none;
+}
+
+.suggestion {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--background);
+  border: 1px dashed var(--accent);
+  border-radius: 8px;
+}
+
+.suggestion p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.suggestionActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.form .suggestionActions button {
+  padding: 4px 12px;
+  font-size: 0.85rem;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--border);
+}
+
 .footer {
   display: grid;
   gap: 12px;

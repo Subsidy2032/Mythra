@@ -1,4 +1,5 @@
 import json
+import random
 
 from server.clients.mock_client.mock_client import MockClient
 from server.constants.ai_platforms import ModelType
@@ -126,5 +127,21 @@ _SCRIPTS = (
 )
 
 
+# Replies to field suggestions (server/production/suggestions.py), whatever the field.
+_SUGGESTIONS = (
+    "A lighthouse keeper finds a message in a bottle addressed to him, written in his own hand.",
+    "Muted film look, handheld camera, cold blue light with warm practical lamps.",
+    "Mara Voss",
+)
+# The start of every suggestion prompt (PROMPT_OPENING in server/production/suggestions.py).
+SUGGESTION_PROMPT_OPENING = "You are helping to set up a movie project."
+
+
 class MockTextClient(MockClient[str, str], model_type=ModelType.TEXT):
     OUTPUTS = tuple(json.dumps(script, indent=2) for script in _SCRIPTS)
+    SUGGESTIONS = _SUGGESTIONS
+
+    def generate(self, input_data: str) -> str:
+        if input_data.startswith(SUGGESTION_PROMPT_OPENING):
+            return random.choice(self.SUGGESTIONS)
+        return super().generate(input_data)

@@ -1,5 +1,7 @@
 import "server-only";
 
+import type { SuggestionField, SuggestionRequest } from "@/lib/project-form";
+
 // The Mythra API (server/api). Called from the Next server only; the browser never talks to it.
 const API_URL = process.env.MYTHRA_API_URL ?? "http://127.0.0.1:8000";
 
@@ -35,6 +37,13 @@ export type Model = {
   type: string;
   aspect_ratios: string[];
   is_default: boolean;
+};
+
+/** Text for a text field, or a base64-encoded image file (in the image model's format) for an image. */
+export type Suggestion = {
+  field: SuggestionField;
+  text: string | null;
+  image_base64: string | null;
 };
 
 /** An error response from the API, with its `detail` message. */
@@ -124,4 +133,9 @@ export function uploadReferenceImage(
 /** Models that can run, of one type. */
 export function listModels(token: string, type: string): Promise<Model[]> {
   return request(`/models?type=${encodeURIComponent(type)}`, { token });
+}
+
+/** Asks the model for a value for one field of a project being created or edited; the API saves nothing. */
+export function suggest(token: string, suggestion: SuggestionRequest): Promise<Suggestion> {
+  return request("/suggestions", { method: "POST", token, body: suggestion });
 }

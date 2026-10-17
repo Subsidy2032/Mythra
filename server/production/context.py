@@ -58,8 +58,7 @@ class StepContext:
 
     def client(self, step: Step) -> LoggedClient:
         """A client for the step's model; every call through it is logged."""
-        model = self.model(step)
-        return LoggedClient(BaseClient.get_client_class(model.platform, model.type)(model))
+        return client_for(self.model(step))
 
     def plan_hash(self, step: Step, plan: Plan) -> str:
         basis = {
@@ -159,6 +158,11 @@ class StepContext:
         if self.scene is None or self.scene.number != target.scene:
             raise StepError(f"{target.describe()} isn't in the loaded scene")
         return self.scene
+
+
+def client_for(model: Model) -> LoggedClient:
+    """A client for a model; every call through it is logged."""
+    return LoggedClient(BaseClient.get_client_class(model.platform, model.type)(model))
 
 
 _EMPTY_SLOT = Slot().model_dump()

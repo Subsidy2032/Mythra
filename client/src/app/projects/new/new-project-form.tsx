@@ -7,16 +7,23 @@ import {
   ENTRY_LABELS,
   IMAGE_TYPES,
   imageError,
+  suggestionRequest,
   toFormData,
   validateProject,
   type EntryInput,
   type EntryKind,
+  type EntryRef,
+  type SuggestionField,
+  type SuggestionRequest,
 } from "@/lib/project-form";
 
 import { createNewProject } from "./actions";
 import styles from "./new-project.module.css";
+import { SuggestImage, SuggestText } from "./suggestions";
 
 type Entry = EntryInput & { key: number };
+// Builds a suggestion request from the form as it is when the suggestion is asked for.
+type RequestFor = (field: SuggestionField, entry?: EntryRef) => SuggestionRequest;
 
 let nextKey = 0;
 const newEntry = (): Entry => ({ key: nextKey++, name: "", description: "", image: null });
@@ -35,11 +42,12 @@ export default function NewProjectForm({ aspectRatios }: { aspectRatios: string[
   const [characters, setCharacters] = useState<Entry[]>([]);
   const [locations, setLocations] = useState<Entry[]>([]);
   const [invalid, setInvalid] = useState<string | null>(null);
+  const input = { title, premise, style, aspectRatio, characters, locations };
+  const requestFor: RequestFor = (field, entry) => suggestionRequest(input, field, entry);
 
   // Sent by hand rather than through <form action>, which would clear the fields (and chosen files) on an error.
   function submit(event: FormEvent) {
     event.preventDefault();
-    const input = { title, premise, style, aspectRatio, characters, locations };
     const problem = validateProject(input);
     setInvalid(problem);
     if (problem) return;
@@ -58,29 +66,38 @@ export default function NewProjectForm({ aspectRatios }: { aspectRatios: string[
         </header>
 
         <section className={styles.section}>
-          <label>
-            Title
-            <input value={title} onChange={(event) => setTitle(event.target.value)} required autoFocus />
-          </label>
-          <label>
-            Premise
-            <textarea
-              value={premise}
-              onChange={(event) => setPremise(event.target.value)}
-              rows={4}
-              placeholder="What the story is about, in a few sentences"
-              required
-            />
-          </label>
-          <label>
-            Style <span className={styles.optional}>optional</span>
-            <textarea
-              value={style}
-              onChange={(event) => setStyle(event.target.value)}
-              rows={2}
-              placeholder="Muted film look, handheld camera, cold blue light"
-            />
-          </label>
+          <div className={styles.field}>
+            <label>
+              Title
+              <input value={title} onChange={(event) => setTitle(event.target.value)} required autoFocus />
+            </label>
+            <SuggestText label="title" request={() => requestFor("title")} onUse={setTitle} />
+          </div>
+          <div className={styles.field}>
+            <label>
+              Premise
+              <textarea
+                value={premise}
+                onChange={(event) => setPremise(event.target.value)}
+                rows={4}
+                placeholder="What the story is about, in a few sentences"
+                required
+              />
+            </label>
+            <SuggestText label="premise" request={() => requestFor("premise")} onUse={setPremise} />
+          </div>
+          <div className={styles.field}>
+            <label>
+              Style <span className={styles.optional}>optional</span>
+              <textarea
+                value={style}
+                onChange={(event) => setStyle(event.target.value)}
+                rows={2}
+                placeholder="Muted film look, handheld camera, cold blue light"
+              />
+            </label>
+            <SuggestText label="style" request={() => requestFor("style")} onUse={setStyle} />
+          </div>
           <label className={styles.narrow}>
             Aspect ratio
             <select value={aspectRatio} onChange={(event) => setAspectRatio(event.target.value)}>
@@ -91,8 +108,8 @@ export default function NewProjectForm({ aspectRatios }: { aspectRatios: string[
           </label>
         </section>
 
-        <EntryList kind="character" entries={characters} onChange={setCharacters} />
-        <EntryList kind="location" entries={locations} onChange={setLocations} />
+        <EntryList kind="character" entries={characters} onChange={setCharacters} requestFor={requestFor} />
+        <EntryList kind="location" entries={locations} onChange={setLocations} requestFor={requestFor} />
 
         <footer className={styles.footer}>
           {error && (
@@ -118,10 +135,12 @@ function EntryList({
   kind,
   entries,
   onChange,
+  requestFor,
 }: {
   kind: EntryKind;
   entries: Entry[];
   onChange: (entries: Entry[]) => void;
+  requestFor: RequestFor;
 }) {
   const label = ENTRY_LABELS[kind];
   const update = (key: number, change: Partial<Entry>) =>
@@ -135,26 +154,44 @@ function EntryList({
             {label.one} {index + 1}
           </legend>
           <div className={styles.entryFields}>
-            <label>
-              Name
-              <input
-                value={entry.name}
-                onChange={(event) => update(entry.key, { name: event.target.value })}
-                placeholder={PLACEHOLDERS[kind].name}
-                required
+            <div className={styles.field}>
+              <label>
+                Name
+                <input
+                  value={entry.name}
+                  onChange={(event) => update(entry.key, { name: event.target.value })}
+                  placeholder={PLACEHOLDERS[kind].name}
+                  required
+                />
+              </label>
+              <SuggestText
+                label="name"
+                request={() => requestFor("name", { kind, index })}
+                onUse={(name) => update(entry.key, { name })}
               />
-            </label>
-            <label>
-              Description <span className={styles.optional}>optional</span>
-              <textarea
-                value={entry.description}
-                onChange={(event) => update(entry.key, { description: event.target.value })}
-                rows={3}
-                placeholder={PLACEHOLDERS[kind].description}
+            </div>
+            <div className={styles.field}>
+              <label>
+                Description <span className={styles.optional}>optional</span>
+                <textarea
+                  value={entry.description}
+                  onChange={(event) => update(entry.key, { description: event.target.value })}
+                  rows={3}
+                  placeholder={PLACEHOLDERS[kind].description}
+                />
+              </label>
+              <SuggestText
+                label="description"
+                request={() => requestFor("description", { kind, index })}
+                onUse={(description) => update(entry.key, { description })}
               />
-            </label>
+            </div>
           </div>
-          <ImagePicker image={entry.image} onChange={(image) => update(entry.key, { image })} />
+          <ImagePicker
+            image={entry.image}
+            onChange={(image) => update(entry.key, { image })}
+            suggest={() => requestFor("image", { kind, index })}
+          />
           <button
             type="button"
             className={styles.remove}
@@ -171,11 +208,25 @@ function EntryList({
   );
 }
 
-function ImagePicker({ image, onChange }: { image: File | null; onChange: (image: File | null) => void }) {
+function ImagePicker({
+  image,
+  onChange,
+  suggest,
+}: {
+  image: File | null;
+  onChange: (image: File | null) => void;
+  suggest: () => SuggestionRequest;
+}) {
   const [error, setError] = useState<string | null>(null);
   const preview = useMemo(() => (image ? URL.createObjectURL(image) : null), [image]);
   // Released when the image changes or the picker goes away.
   useEffect(() => () => (preview ? URL.revokeObjectURL(preview) : undefined), [preview]);
+
+  function choose(file: File) {
+    const problem = imageError(file);
+    setError(problem);
+    if (!problem) onChange(file);
+  }
 
   return (
     <div className={styles.image}>
@@ -194,13 +245,11 @@ function ImagePicker({ image, onChange }: { image: File | null; onChange: (image
             const file = event.target.files?.[0] ?? null;
             // Cleared so choosing the same file again still fires onChange.
             event.target.value = "";
-            if (!file) return;
-            const problem = imageError(file);
-            setError(problem);
-            if (!problem) onChange(file);
+            if (file) choose(file);
           }}
         />
       </label>
+      <SuggestImage request={suggest} onUse={choose} />
       {image && (
         <button
           type="button"

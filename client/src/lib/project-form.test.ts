@@ -6,6 +6,7 @@ import {
   fromFormData,
   idFromName,
   MAX_IMAGE_BYTES,
+  suggestionRequest,
   toFormData,
   validateProject,
   type EntryInput,
@@ -51,6 +52,34 @@ describe("form data", () => {
     const data = toFormData({ ...PROJECT, characters: [entry("Mara")] });
     data.set("character.0.image", new File([], ""));
     expect(fromFormData(data).characters[0].image).toBeNull();
+  });
+});
+
+describe("suggestion requests", () => {
+  const input = {
+    ...PROJECT,
+    characters: [entry("Mara Voss", file("mara.png", "image/png"))],
+    locations: [entry("The lighthouse")],
+  };
+  const draft = {
+    title: "Night Signal",
+    premise: PROJECT.premise,
+    style: "Muted film look",
+    aspect_ratio: "16:9",
+    characters: [{ name: "Mara Voss", description: "Mara Voss, described" }],
+    locations: [{ name: "The lighthouse", description: "The lighthouse, described" }],
+  };
+
+  it("sends the form's text without images", () => {
+    expect(suggestionRequest(input, "premise")).toEqual({ field: "premise", draft });
+  });
+
+  it("says which character or location the field belongs to", () => {
+    expect(suggestionRequest(input, "image", { kind: "location", index: 0 })).toEqual({
+      field: "image",
+      draft,
+      entry: { kind: "location", index: 0 },
+    });
   });
 });
 

@@ -26,6 +26,26 @@ export type ProjectInput = {
   locations: EntryInput[];
 };
 
+export type SuggestionField = "title" | "premise" | "style" | "name" | "description" | "image";
+
+/** A character or location by its place in the form, since it has no ID before the project is created. */
+export type EntryRef = { kind: EntryKind; index: number };
+
+/** What the API's POST /suggestions takes: the field, and the form's text as it is now (images aren't sent). */
+export type SuggestionRequest = {
+  field: SuggestionField;
+  draft: {
+    title: string;
+    premise: string;
+    style: string;
+    aspect_ratio: string;
+    characters: { name: string; description: string }[];
+    locations: { name: string; description: string }[];
+  };
+  // For a character's or location's name, description or image.
+  entry?: EntryRef;
+};
+
 export const ENTRY_LABELS: Record<EntryKind, { one: string; many: string }> = {
   character: { one: "Character", many: "Characters" },
   location: { one: "Location", many: "Locations" },
@@ -132,6 +152,23 @@ export function fromFormData(data: FormData): ProjectInput {
     aspectRatio: text("aspect_ratio"),
     characters: entries("character"),
     locations: entries("location"),
+  };
+}
+
+/** The request for a suggestion of a project field, or (with entry) of a character's or location's field. */
+export function suggestionRequest(input: ProjectInput, field: SuggestionField, entry?: EntryRef): SuggestionRequest {
+  const text = (entries: EntryInput[]) => entries.map(({ name, description }) => ({ name, description }));
+  return {
+    field,
+    draft: {
+      title: input.title,
+      premise: input.premise,
+      style: input.style,
+      aspect_ratio: input.aspectRatio,
+      characters: text(input.characters),
+      locations: text(input.locations),
+    },
+    ...(entry && { entry }),
   };
 }
 

@@ -7,10 +7,12 @@ from typing import Any, Callable
 import pytest
 from alembic import command
 from alembic.config import Config
+from fastapi.testclient import TestClient
 from sqlalchemy import Connection
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
+from server.api.app import create_app
 from server.auth.users import UserStore
 from server.clients.base_client import BaseClient
 from server.clients.payloads import AudioOutput
@@ -220,6 +222,15 @@ def queue(db_sessions):
 @pytest.fixture
 def users(db_sessions):
     return UserStore(db_sessions)
+
+
+@pytest.fixture
+def client(pipeline, queue, users):
+    """An API client logged in as a user who chose their own password, so every route is allowed."""
+    users.create_user("tester", "tester-password")
+    with TestClient(create_app(pipeline, queue, users)) as client:
+        client.headers["Authorization"] = f"Bearer {users.login('tester', 'tester-password').token}"
+        yield client
 
 
 @pytest.fixture

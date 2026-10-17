@@ -1,12 +1,12 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { addBibleEntry, ApiError, createProject, deleteProject, uploadReferenceImage } from "@/lib/api";
-import { toFormData, type ProjectInput } from "@/lib/project-form";
+import { addBibleEntry, ApiError, createProject, deleteProject, suggest, uploadReferenceImage } from "@/lib/api";
+import { suggestionRequest, toFormData, type ProjectInput } from "@/lib/project-form";
 import { SESSION_COOKIE } from "@/lib/session-cookie";
 import { imageFile, isPng } from "@/test/images";
 import { jar, redirectOf } from "@/test/next";
 
-import { createNewProject } from "./actions";
+import { createNewProject, suggestField } from "./actions";
 
 vi.mock("next/headers", async () => (await import("@/test/next")).headersMock);
 vi.mock("next/navigation", async () => (await import("@/test/next")).navigationMock);
@@ -16,6 +16,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   deleteProject: vi.fn(),
   addBibleEntry: vi.fn(),
   uploadReferenceImage: vi.fn(),
+  suggest: vi.fn(),
 }));
 
 const PROJECT: ProjectInput = {
@@ -126,4 +127,44 @@ it("lets unexpected API errors through to the error page, after removing the pro
     "Internal Server Error",
   );
   expect(deleteProject).toHaveBeenCalledWith("t1", "night-signal");
+});
+
+describe("suggestions", () => {
+  const request = suggestionRequest(PROJECT, "title");
+  const suggestion = { field: "title" as const, text: null, image_base64: null };
+
+  it("asks the API with the session's token and returns the text", async () => {
+    vi.mocked(suggest).mockResolvedValue({ ...suggestion, text: "The Last Light" });
+    expect(await suggestField(request)).toEqual({ text: "The Last Light" });
+    expect(suggest).toHaveBeenCalledWith("t1", request);
+  });
+
+  it("returns images as PNG, whatever format the model made", async () => {
+    const jpeg = new Uint8Array(await (await imageFile("s.jpg", "jpeg")).arrayBuffer());
+    vi.mocked(suggest).mockResolvedValue({ ...suggestion, image_base64: Buffer.from(jpeg).toString("base64") });
+    const result = await suggestField(suggestionRequest(PROJECT, "image", { kind: "character", index: 0 }));
+    expect(result).toEqual({ image: expect.any(String) });
+    expect(isPng(Buffer.from((result as { image: string }).image, "base64"))).toBe(true);
+  });
+
+  it("says so when the suggested image can't be read", async () => {
+    vi.mocked(suggest).mockResolvedValue({ ...suggestion, image_base64: Buffer.from("nope").toString("base64") });
+    expect(await suggestField(request)).toEqual({ error: "The suggested image can't be read" });
+  });
+
+  it.each([
+    [new ApiError(409, "The model's suggestion is empty"), "The model's suggestion is empty"],
+    [new ApiError(500, "Internal Server Error"), "The model couldn't make a suggestion. Try again in a moment."],
+    // Such as an API older than the suggestions route.
+    [new ApiError(404, "Not Found"), "Couldn't get a suggestion: Not Found"],
+  ])("shows why there's no suggestion", async (error, message) => {
+    vi.mocked(suggest).mockRejectedValue(error);
+    expect(await suggestField(request)).toEqual({ error: message });
+  });
+
+  it("sends visitors without a session to the login page", async () => {
+    jar.clear();
+    expect(await redirectOf(suggestField(request))).toBe("/login");
+    expect(suggest).not.toHaveBeenCalled();
+  });
 });

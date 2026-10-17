@@ -1,6 +1,6 @@
 # HTTP API
 
-The API (`server/api/`) is a thin layer over `Pipeline` (`server/production/pipeline.py`). Anything that calls a model runs as a **job**: the API queues it and returns at once, and a separate worker process runs it.
+The API (`server/api/`) is a thin layer over `Pipeline` (`server/production/pipeline.py`). Anything that calls a model runs as a **job**: the API queues it and returns at once, and a separate worker process runs it. The one exception is **suggestions** (see below), which save nothing.
 
 ## Running it
 
@@ -65,6 +65,28 @@ Then poll `GET /jobs/{job_id}` until `status` is `succeeded`, `failed` or `cance
 - **Shot IDs are checked when a job runs, not when it's queued,** so you can queue the script and then the voice of `shot_02` before the script exists.
 - **Cancelling.** `POST /jobs/{job_id}/cancel` cancels a queued job straight away. A running job stops after the target it's working on, because a model call can't be interrupted.
 - **Workers that stop.** A worker that crashes or is killed stops updating its job's heartbeat. After 5 minutes the job is marked failed, and the project's next job can start. It's never retried automatically, so paid work isn't repeated without asking.
+
+## Suggestions
+
+`POST /suggestions` asks a model for a value for one field of a project while it's being created or edited (`server/production/suggestions.py`). The body carries the form as it is, since there may be no project yet:
+
+```json
+{
+  "field": "description",
+  "draft": {
+    "title": "Night Signal", "premise": "...", "style": "Muted film look", "aspect_ratio": "16:9",
+    "characters": [{"name": "Mara Voss", "description": ""}],
+    "locations": []
+  },
+  "entry": {"kind": "character", "index": 0}
+}
+```
+
+- **Fields.** `title`, `premise` and `style` belong to the project and take no `entry`. `name`, `description` and `image` belong to the character or location that `entry` points to, by its position in the draft's list (a new one has no ID yet).
+- **What the model sees.** A text field is suggested by the text model from the whole draft, including the field's current value, which it improves if there is one. An image is drawn from only its character's or location's name and description and the project's style, with the reference image step's prompt and aspect ratio. It needs a name or a description (400 otherwise).
+- **Models.** Without `project_id`, the catalog's default text and image models. With it, the models that project chose for its script and reference image steps.
+- **Response.** `{"field", "text", "image_base64"}`: the text for a text field, or the image file, base64-encoded, as the image model made it (usually PNG). An empty reply from the model is 409.
+- **Run in the request.** The model is called while the request waits, not as a job. Nothing is saved (the user decides whether to use the suggestion), so it doesn't wait behind the project's jobs and works while one runs. An image can take a while.
 
 ## Editing while a job runs
 

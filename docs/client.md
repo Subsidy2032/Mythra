@@ -17,6 +17,7 @@ Open https://localhost:9743 (`MYTHRA_CLIENT_PORT` changes the port), log in as `
 
 `compose.dev.yaml` runs the client with `next dev` on the mounted `client/` folder, still behind Caddy on the same HTTPS address. Saved changes show up in the browser at once, without rebuilding the image. Turn it on for every `docker compose` command by setting `COMPOSE_FILE=compose.yaml:compose.dev.yaml` in `.env`; remove that line to go back to the production build. For one run only, pass both files: `docker compose -f compose.yaml -f compose.dev.yaml up -d --build`.
 
+- **The API and workers** still run from their images. After changing `server/`, rebuild them with `docker compose up -d --build api worker`, or the client calls an API without the change (a new route answers 404 "Not Found").
 - **Dependencies** come from the image, not from `client/node_modules`. After changing them, rebuild the image and replace its `node_modules` volume: `docker compose up -d --build --renew-anon-volumes client`.
 - **`.next`** is a volume too, so `npm run build` and the tests on the host don't interfere with the running dev server.
 - **Other host names.** `next dev` refuses its live-reload connection from host names it doesn't know. `localhost` and `127.0.0.1` are allowed, and so is `MYTHRA_CLIENT_HOSTNAME` (`allowedDevOrigins` in `next.config.ts`). The dev server needs a restart after that changes.
@@ -61,6 +62,7 @@ Deleting the `caddy-data` volume makes a new CA, which has to be trusted again. 
 - **Aspect ratios** are the ones both default models (image and video) can make, from `GET /models`, because the keyframe and video steps refuse a ratio their model can't produce. When the catalog lists none in common, 16:9, 9:16 and 1:1 are offered.
 - **Images** can be PNG, JPEG or WebP, up to 10 MB each and 50 MB in all. The Server Action converts them to PNG with sharp (`src/lib/images.ts`), turned upright from their EXIF orientation, since the API stores every reference image as `.png`. The limits are in `src/lib/project-form.ts`; the request limits in `next.config.ts` (`serverActions.bodySizeLimit` and `proxyClientMaxBodySize`) have to stay above them.
 - **Names** become IDs the way the API makes them (lowercase, only `a-z` and `0-9`), so the form refuses two characters, or two locations, whose names would clash, and names or titles without a Latin letter or digit.
+- **Suggestions.** Each text field has a "Suggest" link, and each character and location a "Suggest image" button. The `suggestField` Server Action sends the form's text as it is (no images) to `POST /suggestions` (see `docs/api.md`) and shows the suggestion under the field to use or dismiss. Suggested images are converted to PNG in the action, like chosen ones, and used as the entry's image.
 - **One request per part.** The action creates the project, then each character and location, then uploads its image. If any of that fails, it deletes the project again and shows why, and the form keeps everything that was filled in (it's sent without `<form action>`, which would clear the fields and chosen files).
 
 ## Sessions

@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from server.constants.ai_platforms import Model, ModelType
 from server.production.models import AspectRatio, AssetKind, Id, Slot
 from server.production.pipeline import Action, SlotState, SlotStatus
+from server.production.suggestions import SuggestionField
 from server.production.target import Target
 
 
@@ -163,3 +164,11 @@ class ModelOut(BaseModel):
     @classmethod
     def of(cls, model: Model) -> "ModelOut":
         return cls(**dataclasses.asdict(model))
+
+
+class SuggestionOut(BaseModel):
+    field: SuggestionField
+    # Set for text fields.
+    text: str | None = None
+    # Set for images: the file as the image model made it (usually PNG), base64-encoded.
+    image_base64: str | None = None

@@ -22,9 +22,10 @@ async function openForm(page: Page) {
   await expect(page.getByRole("heading", { name: "New project" })).toBeVisible();
 }
 
+// Fields are found by the start of their label, since each one's "Suggest <field>" button has the name too.
 async function fillProject(page: Page, title = "Night Signal") {
-  await page.getByLabel("Title").fill(title);
-  await page.getByLabel("Premise").fill("A lighthouse keeper hears from a ship that sank decades ago.");
+  await page.getByLabel(/^Title/).fill(title);
+  await page.getByLabel(/^Premise/).fill("A lighthouse keeper hears from a ship that sank decades ago.");
 }
 
 /** Adds a character or location and fills it in; returns its fieldset. */
@@ -32,15 +33,15 @@ async function addEntry(page: Page, kind: "Character" | "Location", name: string
   await page.getByRole("button", { name: `Add ${kind.toLowerCase()}` }).click();
   const entries = page.getByRole("group", { name: new RegExp(`^${kind} \\d+$`) });
   const entry = entries.last();
-  await entry.getByLabel("Name").fill(name);
-  await entry.getByLabel("Description").fill(description);
+  await entry.getByLabel(/^Name/).fill(name);
+  await entry.getByLabel(/^Description/).fill(description);
   return entry;
 }
 
 test("creates the project with its characters, locations and images, then goes home", async ({ page, request }) => {
   await openForm(page);
   await fillProject(page);
-  await page.getByLabel("Style").fill("Muted film look");
+  await page.getByLabel(/^Style/).fill("Muted film look");
   // Only the ratios both default models can make.
   await expect(page.getByLabel("Aspect ratio").locator("option")).toHaveText(["16:9", "1:1"]);
   await page.getByLabel("Aspect ratio").selectOption("1:1");
@@ -115,7 +116,7 @@ test("removes characters and images", async ({ page }) => {
   await page.getByRole("group", { name: "Character 1" }).getByRole("button", { name: "Remove character" }).click();
   const only = page.getByRole("group", { name: /^Character \d+$/ });
   await expect(only).toHaveCount(1);
-  await expect(only.getByLabel("Name")).toHaveValue("The Captain");
+  await expect(only.getByLabel(/^Name/)).toHaveValue("The Captain");
 
   await only.getByRole("button", { name: "Remove image" }).click();
   await expect(only.getByText("No image")).toBeVisible();
@@ -131,11 +132,11 @@ test("when the API refuses part of the project, it's removed and the form keeps 
   await page.getByRole("button", { name: "Create project" }).click();
   await expect(formError(page)).toHaveText("Can't upload reference_image for the asset yet");
   await expect(page).toHaveURL("/projects/new");
-  await expect(page.getByLabel("Title")).toHaveValue("Night Signal");
-  await expect(mara.getByLabel("Name")).toHaveValue("Mara Voss");
+  await expect(page.getByLabel(/^Title/)).toHaveValue("Night Signal");
+  await expect(mara.getByLabel(/^Name/)).toHaveValue("Mara Voss");
   await expect(mara.getByRole("img", { name: "Preview of mara.png" })).toBeVisible();
 
-  expect(await apiState(request)).toEqual({ projects: [], deletedProjects: ["night-signal"] });
+  expect(await apiState(request)).toMatchObject({ projects: [], deletedProjects: ["night-signal"] });
 });
 
 test("shows the API's reason when the project already exists", async ({ page }) => {
@@ -158,10 +159,81 @@ test("cancel goes home without creating anything", async ({ page, request }) => 
   expect((await apiState(request)).projects).toEqual([]);
 });
 
+test("suggests a field from the form as it is, to use or dismiss", async ({ page, request }) => {
+  await openForm(page);
+  await fillProject(page);
+  await addEntry(page, "Character", "Mara Voss", "A weary keeper");
+
+  await page.getByRole("button", { name: "Suggest style" }).click();
+  const suggested = page.getByRole("group", { name: "Suggested style" });
+  await expect(suggested).toContainText("Suggested style");
+  await suggested.getByRole("button", { name: "Use" }).click();
+  await expect(page.getByLabel(/^Style/)).toHaveValue("Suggested style");
+  await expect(suggested).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Suggest title" }).click();
+  await page.getByRole("group", { name: "Suggested title" }).getByRole("button", { name: "Dismiss" }).click();
+  await expect(page.getByLabel(/^Title/)).toHaveValue("Night Signal");
+
+  const { suggestions } = await apiState(request);
+  expect(suggestions[0]).toEqual({
+    field: "style",
+    draft: {
+      title: "Night Signal",
+      premise: "A lighthouse keeper hears from a ship that sank decades ago.",
+      style: "",
+      aspect_ratio: "16:9",
+      characters: [{ name: "Mara Voss", description: "A weary keeper" }],
+      locations: [],
+    },
+  });
+  // The second request has the style that was used.
+  expect(suggestions[1].draft.style).toBe("Suggested style");
+});
+
+test("suggests a character's fields and reference image", async ({ page, request }) => {
+  await openForm(page);
+  await fillProject(page);
+  await addEntry(page, "Character", "Mara Voss");
+  const captain = await addEntry(page, "Character", "The Captain");
+
+  await captain.getByRole("button", { name: "Suggest description" }).click();
+  await captain.getByRole("group", { name: "Suggested description" }).getByRole("button", { name: "Use" }).click();
+  await expect(captain.getByLabel(/^Description/)).toHaveValue("Suggested description of character 2");
+
+  await captain.getByRole("button", { name: "Suggest image" }).click();
+  await expect(captain.getByRole("img", { name: "Suggested image" })).toBeVisible();
+  await captain.getByRole("button", { name: "Use image" }).click();
+  await expect(captain.getByRole("img", { name: "Preview of suggested.png" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(page).toHaveURL("/");
+  const { projects, suggestions } = await apiState(request);
+  expect(projects[0].images).toEqual({ "character/the_captain": { bytes: expect.any(Number), png: true } });
+  expect(suggestions.map(({ field, entry }: { field: string; entry: unknown }) => [field, entry])).toEqual([
+    ["description", { kind: "character", index: 1 }],
+    ["image", { kind: "character", index: 1 }],
+  ]);
+});
+
+test("says why an image can't be suggested", async ({ page }) => {
+  await openForm(page);
+  await page.getByRole("button", { name: "Add location" }).click();
+  const location = page.getByRole("group", { name: "Location 1" });
+
+  await location.getByRole("button", { name: "Suggest image" }).click();
+  await expect(location.getByRole("alert")).toHaveText(
+    "Give the location a name or description before suggesting an image",
+  );
+  await expect(location.getByText("No image")).toBeVisible();
+});
+
 test("needs a user who chose their own password", async ({ page }) => {
   await page.goto("/projects/new");
   await expect(page).toHaveURL("/login");
   await logIn(page, "mythra", GENERATED);
+  // Logged in once it's sent there; going on before then would race the login.
+  await expect(page).toHaveURL("/change-password");
   await page.goto("/projects/new");
   await expect(page).toHaveURL("/change-password");
 });

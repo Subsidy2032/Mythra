@@ -3,12 +3,14 @@
 // sessions on a password change, and IDs made from names. The real routes are tested with pytest.
 //
 // Tests set it up with POST /__reset {"users": [{username, password, must_change_password}], "failUploads"?},
-// and read what the client created with GET /__state.
+// and read what the client created (and the suggestions it asked for) with GET /__state.
 // Run with: PORT=4010 node e2e/fake-api.mts
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
 type User = { id: number; username: string; password: string; must_change_password: boolean };
 type Entry = { id: string; name: string; description: string };
+type Draft = { characters: { name: string; description: string }[]; locations: { name: string; description: string }[] };
+type Suggestion = { field: string; draft: Draft; entry?: { kind: "character" | "location"; index: number } };
 type Project = {
   id: string;
   title: string;
@@ -28,11 +30,16 @@ let tokensIssued = 0;
 let projects = new Map<string, Project>();
 let deletedProjects: string[] = [];
 let failUploads = false;
+// The bodies of POST /suggestions, in order.
+let suggestions: Suggestion[] = [];
 
 const MODELS = [
   { platform: "fake", id: "fake-image", type: "image", aspect_ratios: ["1:1", "16:9"], is_default: true },
   { platform: "fake", id: "fake-video", type: "video", aspect_ratios: ["16:9", "9:16", "1:1"], is_default: true },
 ];
+// A 4x4 PNG, the suggested image.
+const SUGGESTED_IMAGE =
+  "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEUlEQVR4nGM4sSoPjhiI4wAAEgEeATuJ/TIAAAAASUVORK5CYII=";
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 const publicUser = ({ id, username, must_change_password }: User) => ({ id, username, must_change_password });
@@ -100,7 +107,12 @@ type Handler = (request: IncomingMessage, params: string[]) => Promise<[number, 
 // Routes after the first that needs no user require one who chose their own password, as in create_app.
 const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   ["GET", /^\/__health$/, async () => [200, {}], "public"],
-  ["GET", /^\/__state$/, async () => [200, { projects: [...projects.values()], deletedProjects }], "public"],
+  [
+    "GET",
+    /^\/__state$/,
+    async () => [200, { projects: [...projects.values()], deletedProjects, suggestions }],
+    "public",
+  ],
   [
     "POST",
     /^\/__reset$/,
@@ -112,6 +124,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       tokensIssued = 0;
       projects = new Map();
       deletedProjects = [];
+      suggestions = [];
       failUploads = Boolean(body.failUploads);
       return [204];
     },
@@ -216,6 +229,25 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const data = Buffer.from(await file.arrayBuffer());
       project.images[`${kind}/${assetId}`] = { bytes: data.length, png: data.subarray(0, 8).equals(PNG_SIGNATURE) };
       return [201, {}];
+    },
+    "active",
+  ],
+  [
+    "POST",
+    /^\/suggestions$/,
+    async (request) => {
+      const suggestion = (await readJson(request)) as Suggestion;
+      suggestions.push(suggestion);
+      const { field, draft, entry } = suggestion;
+      if (field === "image") {
+        const target = (entry!.kind === "character" ? draft.characters : draft.locations)[entry!.index];
+        if (!target.name.trim() && !target.description.trim()) {
+          throw new HttpError(400, `Give the ${entry!.kind} a name or description before suggesting an image`);
+        }
+        return [200, { field, text: null, image_base64: SUGGESTED_IMAGE }];
+      }
+      const text = entry ? `Suggested ${field} of ${entry.kind} ${entry.index + 1}` : `Suggested ${field}`;
+      return [200, { field, text, image_base64: null }];
     },
     "active",
   ],

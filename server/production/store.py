@@ -23,6 +23,7 @@ from server.constants.ai_platforms import Model, ModelType, Platform
 from server.db.engine import make_engine, make_session_factory
 from server.db.tables import (
     CharacterRow,
+    DocumentRow,
     LocationRow,
     ModelChoiceRow,
     ModelRow,
@@ -32,11 +33,13 @@ from server.db.tables import (
     SceneRow,
     SlotRow,
     TakeRow,
+    TrackRow,
 )
 from server.logs import log_event
 from server.production.media import MediaStore, content_hash
 from server.production.models import (
     Character,
+    Document,
     Location,
     ModelChoice,
     Project,
@@ -45,6 +48,7 @@ from server.production.models import (
     Slot,
     Take,
     TakeSource,
+    Track,
 )
 from server.production.target import Target
 
@@ -169,6 +173,12 @@ class ProjectStore:
                 select(LocationRow).where(LocationRow.project_id == project_id).order_by(LocationRow.position)
             )
             props = session.scalars(select(PropRow).where(PropRow.project_id == project_id).order_by(PropRow.position))
+            documents = session.scalars(
+                select(DocumentRow).where(DocumentRow.project_id == project_id).order_by(DocumentRow.position)
+            )
+            tracks = session.scalars(
+                select(TrackRow).where(TrackRow.project_id == project_id).order_by(TrackRow.position)
+            )
             choices = session.scalars(select(ModelChoiceRow).where(ModelChoiceRow.project_id == project_id))
             return Project(
                 id=row.id,
@@ -182,6 +192,12 @@ class ProjectStore:
                 ],
                 locations=[Location(id=loc.id, name=loc.name, description=loc.description) for loc in locations],
                 props=[Prop(id=p.id, name=p.name, description=p.description, must_match=p.must_match) for p in props],
+                documents=[Document(id=d.id, name=d.name, text=d.text) for d in documents],
+                tracks=[
+                    Track(id=t.id, name=t.name, description=t.description, media_key=t.media_key,
+                          content_hash=t.content_hash, duration_seconds=t.duration_seconds)
+                    for t in tracks
+                ],
                 model_choices={c.step: ModelChoice(platform=c.platform, model_id=c.model_id) for c in choices},
                 asset_slots=_load_slots(session, project_id, None),
                 version=row.version,
@@ -207,7 +223,7 @@ class ProjectStore:
                 row.version = project.version + 1
                 _flush(session, f"Project {project.id!r} was created by someone else at the same time")
 
-                for table in (CharacterRow, LocationRow, PropRow, ModelChoiceRow):
+                for table in (CharacterRow, LocationRow, PropRow, DocumentRow, TrackRow, ModelChoiceRow):
                     session.execute(delete(table).where(table.project_id == project.id))
                 session.add_all(
                     CharacterRow(project_id=project.id, id=c.id, position=i, name=c.name, description=c.description,
@@ -223,6 +239,15 @@ class ProjectStore:
                     PropRow(project_id=project.id, id=p.id, position=i, name=p.name, description=p.description,
                             must_match=p.must_match)
                     for i, p in enumerate(project.props)
+                )
+                session.add_all(
+                    DocumentRow(project_id=project.id, id=d.id, position=i, name=d.name, text=d.text)
+                    for i, d in enumerate(project.documents)
+                )
+                session.add_all(
+                    TrackRow(project_id=project.id, id=t.id, position=i, name=t.name, description=t.description,
+                             media_key=t.media_key, content_hash=t.content_hash, duration_seconds=t.duration_seconds)
+                    for i, t in enumerate(project.tracks)
                 )
                 session.add_all(
                     ModelChoiceRow(project_id=project.id, step=step, platform=c.platform, model_id=c.model_id)
@@ -350,6 +375,16 @@ class ProjectStore:
         slot.error = None
         return take
 
+    def write_track_file(self, project_id: str, track_id: str, data: bytes, extension: str) -> tuple[str, str]:
+        """Write a track's file, named by its content so a replaced file never reuses a key; returns key and hash."""
+        digest = content_hash(data)
+        key = f"{project_id}/tracks/{track_id}/{digest[:12]}{extension}"
+        self.media.write(key, data)
+        return key, digest
+
+    def delete_media_file(self, key: str) -> None:
+        self.media.delete(key)
+
     def media_path(self, take: Take) -> Path:
         if take.media_key is None:
             raise ValueError(f"Take {take.number} has no media file")
@@ -359,7 +394,7 @@ class ProjectStore:
         return self.media_path(take).read_bytes()
 
     def orphaned_media(self, min_age: timedelta = ORPHAN_MIN_AGE) -> list[str]:
-        """Keys of media files that no take points to and that are older than min_age.
+        """Keys of media files that no take or track points to and that are older than min_age.
 
         Newer files are left alone: a run writes its file just before saving the take that points to it.
         """
@@ -367,6 +402,7 @@ class ProjectStore:
         candidates = [key for key in self.media.keys() if self.media.path(key).stat().st_mtime < cutoff]
         with self.sessions() as session:
             recorded = set(session.scalars(select(TakeRow.media_key).where(TakeRow.media_key.is_not(None))))
+            recorded |= set(session.scalars(select(TrackRow.media_key)))
         return [key for key in candidates if key not in recorded]
 
     def delete_orphaned_media(self, min_age: timedelta = ORPHAN_MIN_AGE) -> list[str]:

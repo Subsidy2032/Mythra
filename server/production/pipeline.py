@@ -24,10 +24,12 @@ from typing import Literal
 from server.clients.base_client import BaseClient
 from server.constants.ai_platforms import Model, ModelType
 from server.logs import log_context, log_event
+from server.production.audio import read_audio
 from server.production.context import StepContext
 from server.production.models import (
     AssetKind,
     Character,
+    Document,
     Location,
     ModelChoice,
     Project,
@@ -36,6 +38,8 @@ from server.production.models import (
     Script,
     Slot,
     Take,
+    Track,
+    check_document_sizes,
 )
 from server.production.steps.ambience_step import AmbienceStep
 from server.production.steps.base_step import Step, StepError
@@ -53,6 +57,8 @@ from server.production.suggestions import IMAGE_STEP, TEXT_STEP, Suggestion, Sug
 from server.production.target import Target
 
 logger = logging.getLogger(__name__)
+
+MAX_TRACK_BYTES = 30 * 1024 * 1024
 
 # The order steps are offered in by next_actions(); dependencies decide what can actually run.
 STEPS: tuple[Step, ...] = (
@@ -274,6 +280,97 @@ class Pipeline:
         self.store.save_project(project)
         _info("prop updated", prop=prop.id)
         return prop
+
+    # Documents and music tracks
+
+    @_logged
+    def add_document(self, project_id: str, name: str, text: str, *, document_id: str | None = None) -> Document:
+        """Add text the script step and suggestions follow, such as a brief or brand guidelines."""
+        project = self.store.load_project(project_id)
+        document = Document(id=document_id or _slug(name, "_"), name=name, text=text)
+        if project.document(document.id):
+            raise ValueError(f"Document {document.id!r} already exists")
+        project.documents.append(document)
+        check_document_sizes([d.text for d in project.documents])
+        self.store.save_project(project)
+        _info("document added", document=document.id, chars=len(text))
+        return document
+
+    @_logged
+    def update_document(
+        self, project_id: str, document_id: str, *, name: str | None = None, text: str | None = None
+    ) -> Document:
+        project = self.store.load_project(project_id)
+        document = _require(project.document(document_id), f"No document {document_id!r}")
+        changes = {"name": name, "text": text}
+        updated = Document.model_validate(
+            {**document.model_dump(), **{field: value for field, value in changes.items() if value is not None}}
+        )
+        project.documents[project.documents.index(document)] = updated
+        check_document_sizes([d.text for d in project.documents])
+        self.store.save_project(project)
+        _info("document updated", document=document_id)
+        return updated
+
+    @_logged
+    def delete_document(self, project_id: str, document_id: str) -> None:
+        project = self.store.load_project(project_id)
+        project.documents.remove(_require(project.document(document_id), f"No document {document_id!r}"))
+        self.store.save_project(project)
+        _info("document deleted", document=document_id)
+
+    @_logged
+    def add_track(
+        self, project_id: str, name: str, data: bytes, *, description: str = "", track_id: str | None = None
+    ) -> Track:
+        """Add a music track of the project's own (MP3, WAV, M4A, Ogg or FLAC), which scenes can use as their music."""
+        if len(data) > MAX_TRACK_BYTES:
+            raise ValueError(f"A track can be at most {MAX_TRACK_BYTES // 1024 // 1024} MB")
+        extension, seconds = read_audio(data)
+        project = self.store.load_project(project_id)
+        track_id = track_id or _slug(name, "_")
+        if project.track(track_id):
+            raise ValueError(f"Track {track_id!r} already exists")
+        key, digest = self.store.write_track_file(project_id, track_id, data, extension)
+        track = Track(id=track_id, name=name, description=description, media_key=key, content_hash=digest,
+                      duration_seconds=seconds)
+        project.tracks.append(track)
+        try:
+            self.store.save_project(project)
+        except Exception:
+            self.store.delete_media_file(key)
+            raise
+        _info("track added", track=track.id, seconds=seconds)
+        return track
+
+    @_logged
+    def update_track(
+        self, project_id: str, track_id: str, *, name: str | None = None, description: str | None = None
+    ) -> Track:
+        project = self.store.load_project(project_id)
+        track = _require(project.track(track_id), f"No track {track_id!r}")
+        if name is not None:
+            track.name = name
+        if description is not None:
+            track.description = description
+        self.store.save_project(project)
+        _info("track updated", track=track_id)
+        return track
+
+    @_logged
+    def delete_track(self, project_id: str, track_id: str) -> None:
+        """Delete a track and its file. Scenes whose music is a copy of it keep that copy."""
+        project = self.store.load_project(project_id)
+        track = _require(project.track(track_id), f"No track {track_id!r}")
+        project.tracks.remove(track)
+        self.store.save_project(project)
+        self.store.delete_media_file(track.media_key)
+        _info("track deleted", track=track_id)
+
+    @_logged
+    def track_path(self, project_id: str, track_id: str) -> Path:
+        project = self.store.load_project(project_id)
+        return self.store.media.path(_require(project.track(track_id), f"No track {track_id!r}").media_key)
 
     @_logged
     def set_voice(self, project_id: str, character_id: str | None, platform: str, voice_id: str) -> None:
@@ -722,9 +819,10 @@ class Pipeline:
                     slot,
                     data=output.data,
                     content=output.content,
-                    extension=step.EXTENSION,
+                    extension=output.extension or step.EXTENSION,
                     input_hash=input_hash,
                     prompt=plan.prompt,
+                    source=output.source,
                     duration_seconds=output.duration_seconds,
                 )
         except Exception as error:

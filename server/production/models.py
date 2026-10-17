@@ -13,7 +13,11 @@ from pydantic import BaseModel, ConfigDict, Field
 Id = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]*$", max_length=64)]
 AspectRatio = Annotated[str, Field(pattern=r"^[1-9][0-9]*:[1-9][0-9]*$")]
 AssetKind = Literal["character", "location", "prop"]
-TakeSource = Literal["generated", "edited", "uploaded"]
+# "track": a project music track used as a scene's music.
+TakeSource = Literal["generated", "edited", "uploaded", "track"]
+# Documents go into text prompts whole, so they're kept to a size prompts can hold.
+MAX_DOCUMENT_CHARS = 20_000
+MAX_TOTAL_DOCUMENT_CHARS = 60_000
 LineKind = Literal["narration", "dialogue"]
 
 
@@ -43,6 +47,25 @@ class Prop(Record):
     description: str
     # A real object (such as the product of a commercial) that must look exactly like its uploaded reference image.
     must_match: bool = False
+
+
+class Document(Record):
+    """Text the writing follows, such as a brief or brand guidelines (plain text or Markdown)."""
+
+    id: Id
+    name: str
+    text: str = Field(max_length=MAX_DOCUMENT_CHARS)
+
+
+class Track(Record):
+    """A music track of the project's own, such as a brand's jingle, that a scene can use as its score."""
+
+    id: Id
+    name: str
+    description: str = ""
+    media_key: str
+    content_hash: str
+    duration_seconds: float
 
 
 class ModelChoice(Record):
@@ -93,6 +116,8 @@ class Project(Record):
     characters: list[Character] = []
     locations: list[Location] = []
     props: list[Prop] = []
+    documents: list[Document] = []
+    tracks: list[Track] = []
     model_choices: dict[str, ModelChoice] = {}
     asset_slots: dict[str, Slot] = {}
     # Incremented on every save; a save from an outdated copy is rejected.
@@ -107,6 +132,12 @@ class Project(Record):
     def prop(self, prop_id: str) -> Prop | None:
         return next((prop for prop in self.props if prop.id == prop_id), None)
 
+    def document(self, document_id: str) -> Document | None:
+        return next((document for document in self.documents if document.id == document_id), None)
+
+    def track(self, track_id: str) -> Track | None:
+        return next((track for track in self.tracks if track.id == track_id), None)
+
     def asset(self, kind: str, asset_id: str) -> Character | Location | Prop | None:
         """A character, location or prop of the bible by its asset kind, or None (also for an unknown kind)."""
         find = {"character": self.character, "location": self.location, "prop": self.prop}.get(kind)
@@ -116,6 +147,8 @@ class Project(Record):
 class MusicCue(Record):
     needed: bool
     description: str = ""
+    # One of the project's tracks to use instead of generated music.
+    track: str | None = None
 
 
 class AmbienceCue(Record):
@@ -167,3 +200,12 @@ class SceneState(Record):
     next_effect_number: int = 1
     slots: dict[str, Slot] = {}
     version: int = 0
+
+
+def check_document_sizes(texts: list[str]) -> None:
+    """Raise ValueError if documents together are too long for prompts (each one is checked by Document)."""
+    total = sum(len(text) for text in texts)
+    if total > MAX_TOTAL_DOCUMENT_CHARS:
+        raise ValueError(
+            f"The documents add up to {total} characters; together they can have {MAX_TOTAL_DOCUMENT_CHARS}"
+        )

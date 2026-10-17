@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from server.constants.ai_platforms import ModelType
-from server.production.models import Take
+from server.production.models import Take, TakeSource
 from server.production.target import Target
 
 if TYPE_CHECKING:
@@ -43,6 +43,9 @@ class StepOutput:
     data: bytes | None = None
     content: dict[str, Any] | None = None
     duration_seconds: float | None = None
+    source: TakeSource = "generated"
+    # In place of the step's EXTENSION, when the file is in another format (such as a WAV track used as music).
+    extension: str | None = None
 
 
 class Step(ABC):

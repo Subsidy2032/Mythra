@@ -11,7 +11,11 @@ from server.production.target import Target
 
 _EXAMPLE = {
     "summary": "One or two sentences describing what happens in this scene.",
-    "music": {"needed": True, "description": "Style and mood of the score, or empty if not needed"},
+    "music": {
+        "needed": True,
+        "description": "Style and mood of the score, or empty if not needed",
+        "track": "the id of one of the project's tracks to use as the score, or null to have music made",
+    },
     "ambience": {"needed": True, "description": "The scene's continuous background sound, e.g. heavy rain"},
     "new_characters": [{"id": "lowercase_id", "name": "Name", "description": "Look and personality"}],
     "new_locations": [{"id": "lowercase_id", "name": "Name", "description": "What the place looks like"}],
@@ -52,8 +56,14 @@ class ScriptStep(Step):
         direction = ctx.scene.direction
         return Plan(
             prompt=_prompt(project, ctx.previous_summaries(), direction),
-            # The bible and earlier scenes are context; only these make a script outdated.
-            hash_basis={"premise": project.premise, "style": project.style, "direction": direction},
+            # The bible and earlier scenes are context; only these make a script outdated. Documents are
+            # instructions, like the premise.
+            hash_basis={
+                "premise": project.premise,
+                "style": project.style,
+                "direction": direction,
+                "documents": [[document.name, document.text] for document in project.documents],
+            },
         )
 
     def produce(self, ctx, target, plan):
@@ -117,6 +127,12 @@ def prepare_script(project: Project, scene: SceneState, script: Script, *, keep_
         if shot.line_kind == "dialogue" and (shot.speaker is None or not shot.line):
             raise StepError(f"{shot.id} is dialogue, so it needs a line and a speaker")
 
+    if script.music.track is not None:
+        if project.track(script.music.track) is None:
+            raise StepError(f"The music refers to unknown track {script.music.track!r}")
+        if not script.music.needed:
+            raise StepError("The music has a track but isn't needed; set music.needed to use it")
+
     for character in script.new_characters:
         if project.character(character.id) is None:
             project.characters.append(character)
@@ -158,12 +174,21 @@ def _prompt(project: Project, summaries: list[tuple[int, str]], direction: str |
         f"- {prop.id}: {prop.name}, {prop.description}" + (" (must match exactly)" if prop.must_match else "")
         for prop in project.props
     ) or "None yet."
+    tracks = "\n".join(
+        f"- {track.id}: {track.name}, {track.duration_seconds:.0f}s"
+        + (f", {track.description}" if track.description else "")
+        for track in project.tracks
+    ) or "None."
+    documents = "".join(
+        f"\nProject document \"{document.name}\" (follow it):\n{document.text.strip()}\n"
+        for document in project.documents
+    )
     story = "\n".join(f"Scene {number}: {summary}" for number, summary in summaries) or "This is the first scene."
     return f"""You are writing the next scene of a movie.
 
 Premise: {project.premise}
 Visual style: {project.style or "Not specified."}
-
+{documents}
 Characters:
 {characters}
 
@@ -172,6 +197,9 @@ Locations:
 
 Props (products, objects and logos):
 {props}
+
+Music tracks of the project's own:
+{tracks}
 
 Story so far:
 {story}
@@ -182,10 +210,12 @@ Break the scene into short shots of a few seconds each, with at most one spoken 
 Refer to characters, locations and props by their ids, and list the props visible in each shot.
 Add any character, location or prop not listed above to new_characters, new_locations or new_props
 with a new lowercase id. Props marked "must match exactly" are real objects, such as the product
-being advertised: show them as they are, never redesign, relabel or invent variants of them. Set music.needed to true only if the
-scene benefits from a score. Describe the background sound of the place in ambience. Give each shot
-the distinct sound events the audience should hear (none is fine), timed in seconds from the start
-of the shot; keep them within the shot's few seconds.
+being advertised: show them as they are, never redesign, relabel or invent variants of them.
+Set music.needed to true only if the scene benefits from a score. To score it with one of the
+project's tracks, set music.track to its id; otherwise leave it null and describe the music to
+make. Describe the background sound of the place in ambience. Give each shot the distinct sound
+events the audience should hear (none is fine), timed in seconds from the start of the shot; keep
+them within the shot's few seconds.
 
 Reply with only a JSON object in this format:
 {json.dumps(_EXAMPLE, indent=2)}"""

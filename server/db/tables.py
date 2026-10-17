@@ -127,6 +127,31 @@ class PropRow(Base):
     must_match: Mapped[bool] = mapped_column(Boolean, server_default=false())
 
 
+class DocumentRow(Base):
+    __tablename__ = "documents"
+
+    project_id: Mapped[str] = mapped_column(Id, ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    id: Mapped[str] = mapped_column(Id, primary_key=True)
+    position: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str] = mapped_column(Text)
+    text: Mapped[str] = mapped_column(Text)
+
+
+class TrackRow(Base):
+    """A project's own music track; its file is in the media folder, like takes'."""
+
+    __tablename__ = "tracks"
+
+    project_id: Mapped[str] = mapped_column(Id, ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    id: Mapped[str] = mapped_column(Id, primary_key=True)
+    position: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str] = mapped_column(Text)
+    description: Mapped[str] = mapped_column(Text)
+    media_key: Mapped[str] = mapped_column(Text)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    duration_seconds: Mapped[float] = mapped_column(Float)
+
+
 class ModelChoiceRow(Base):
     __tablename__ = "model_choices"
     __table_args__ = (

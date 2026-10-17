@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.constants.ai_platforms import Model, ModelType
-from server.production.models import AspectRatio, AssetKind, Id, Slot
+from server.production.models import MAX_DOCUMENT_CHARS, AspectRatio, AssetKind, Id, Slot
 from server.production.pipeline import Action, SlotState, SlotStatus
 from server.production.suggestions import SuggestionField
 from server.production.target import Target
@@ -56,6 +56,23 @@ class PropCreate(BibleEntryCreate):
 
 class PropUpdate(BibleEntryUpdate):
     must_match: bool | None = None
+
+
+class DocumentCreate(Body):
+    name: str
+    text: str = Field(max_length=MAX_DOCUMENT_CHARS)
+    # Made from the name when left out.
+    id: Id | None = None
+
+
+class DocumentUpdate(Body):
+    name: str | None = None
+    text: str | None = Field(default=None, max_length=MAX_DOCUMENT_CHARS)
+
+
+class TrackUpdate(Body):
+    name: str | None = None
+    description: str | None = None
 
 
 class VoiceChoice(Body):

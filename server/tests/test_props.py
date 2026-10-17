@@ -104,7 +104,8 @@ def test_other_props_are_generated(pipeline, project_id, scene, kit):
 
     [request] = kit.calls_of(ModelType.IMAGE)
     assert request.prompt == (
-        "Reference image of Bottle: A green glass bottle. The object alone on a plain background. Style: Muted film look"
+        "Reference image of Bottle: A green glass bottle. The object alone on a plain background."
+        " Style: Muted film look"
     )
     assert request.aspect_ratio == "1:1"
 
@@ -155,7 +156,8 @@ def test_new_product_photo_makes_only_its_shots_stale(pipeline, project_id, scen
 
 
 def test_suggestions_know_the_props(pipeline):
-    draft = {"props": [{"name": "Fizz", "description": "A red can", "must_match": True}, {"name": "", "description": ""}]}
+    fizz = {"name": "Fizz", "description": "A red can", "must_match": True}
+    draft = {"props": [fizz, {"name": "", "description": ""}]}
     request = SuggestionRequest.model_validate(
         {"field": "description", "draft": draft, "entry": {"kind": "prop", "index": 1}}
     )
@@ -168,7 +170,8 @@ def test_suggestions_know_the_props(pipeline):
 
 def test_no_image_is_suggested_for_a_must_match_prop(pipeline, kit):
     draft = {"props": [{"name": "Fizz", "description": "A red can", "must_match": True}]}
-    request = SuggestionRequest.model_validate({"field": "image", "draft": draft, "entry": {"kind": "prop", "index": 0}})
+    entry = {"kind": "prop", "index": 0}
+    request = SuggestionRequest.model_validate({"field": "image", "draft": draft, "entry": entry})
 
     with pytest.raises(ValueError, match="Upload a reference image of Fizz"):
         pipeline.suggest(request)

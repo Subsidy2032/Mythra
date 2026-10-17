@@ -1,0 +1,57 @@
+"""A project's documents (a brief, brand guidelines) and its own music tracks."""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Form, UploadFile
+from fastapi.responses import FileResponse
+
+from server.api.deps import Idle, PipelineDep
+from server.api.schemas import DocumentCreate, DocumentUpdate, TrackUpdate
+from server.production.models import Document, Track
+
+router = APIRouter(tags=["documents and tracks"])
+PROJECT = "/projects/{project_id}"
+
+
+@router.post(PROJECT + "/documents", status_code=201, dependencies=[Idle])
+def add_document(project_id: str, body: DocumentCreate, pipeline: PipelineDep) -> Document:
+    """Text the script step and suggestions follow (plain text or Markdown); changing it makes scripts stale."""
+    return pipeline.add_document(project_id, body.name, body.text, document_id=body.id)
+
+
+@router.patch(PROJECT + "/documents/{document_id}", dependencies=[Idle])
+def update_document(project_id: str, document_id: str, body: DocumentUpdate, pipeline: PipelineDep) -> Document:
+    return pipeline.update_document(project_id, document_id, **body.model_dump())
+
+
+@router.delete(PROJECT + "/documents/{document_id}", status_code=204, dependencies=[Idle])
+def delete_document(project_id: str, document_id: str, pipeline: PipelineDep) -> None:
+    pipeline.delete_document(project_id, document_id)
+
+
+@router.post(PROJECT + "/tracks", status_code=201, dependencies=[Idle])
+def add_track(
+    project_id: str,
+    name: Annotated[str, Form()],
+    file: UploadFile,
+    pipeline: PipelineDep,
+    description: Annotated[str, Form()] = "",
+) -> Track:
+    """A music track of the project's own (MP3, WAV, M4A, Ogg or FLAC, up to 30 MB) that scenes can use as music."""
+    return pipeline.add_track(project_id, name, file.file.read(), description=description)
+
+
+@router.patch(PROJECT + "/tracks/{track_id}", dependencies=[Idle])
+def update_track(project_id: str, track_id: str, body: TrackUpdate, pipeline: PipelineDep) -> Track:
+    return pipeline.update_track(project_id, track_id, **body.model_dump())
+
+
+@router.delete(PROJECT + "/tracks/{track_id}", status_code=204, dependencies=[Idle])
+def delete_track(project_id: str, track_id: str, pipeline: PipelineDep) -> None:
+    """Delete the track and its file. Scenes that already use it as music keep their copy."""
+    pipeline.delete_track(project_id, track_id)
+
+
+@router.get(PROJECT + "/tracks/{track_id}/file", response_class=FileResponse)
+def track_file(project_id: str, track_id: str, pipeline: PipelineDep) -> FileResponse:
+    return FileResponse(pipeline.track_path(project_id, track_id))

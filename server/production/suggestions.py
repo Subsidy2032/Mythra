@@ -3,7 +3,7 @@
 The request carries the form as it is (a draft), since there may be no project yet. Nothing is saved: the user
 decides whether to use the suggestion, so it's made during the API request rather than as a job.
 
-    title, premise, style   suggested by the text model from everything in the draft
+    title, premise, style   suggested by the text model from everything in the draft, documents included
     name, description       of one character, location or prop, also from everything in the draft
     image                   a character's, location's or prop's reference image, drawn from only its name and
                             description and the project's style, with the reference image step's prompt
@@ -17,7 +17,14 @@ from pydantic import Field, model_validator
 
 from server.constants.ai_platforms import Model
 from server.production.context import client_for
-from server.production.models import AspectRatio, AssetKind, Id, Record
+from server.production.models import (
+    MAX_DOCUMENT_CHARS,
+    AspectRatio,
+    AssetKind,
+    Id,
+    Record,
+    check_document_sizes,
+)
 from server.production.steps.base_step import StepError
 from server.production.steps.reference_image_step import must_match_message, reference_request
 
@@ -39,6 +46,11 @@ class DraftProp(DraftEntry):
     must_match: bool = False
 
 
+class DraftDocument(Record):
+    name: str = ""
+    text: str = Field(default="", max_length=MAX_DOCUMENT_CHARS)
+
+
 class ProjectDraft(Record):
     """A project's fields as filled in so far; characters and locations are in the form's order."""
 
@@ -49,6 +61,12 @@ class ProjectDraft(Record):
     characters: list[DraftEntry] = []
     locations: list[DraftEntry] = []
     props: list[DraftProp] = []
+    documents: list[DraftDocument] = []
+
+    @model_validator(mode="after")
+    def _check_documents(self) -> "ProjectDraft":
+        check_document_sizes([document.text for document in self.documents])
+        return self
 
     def entries(self, kind: AssetKind) -> list[DraftEntry]:
         return {"character": self.characters, "location": self.locations, "prop": self.props}[kind]
@@ -159,6 +177,11 @@ def text_prompt(request: SuggestionRequest) -> str:
         instruction = "It's empty, so suggest one that fits."
     if request.field == "name":
         instruction += f" Make it clearly different from the other {request.entry.kind}s' names."
+    documents = "".join(
+        f"\nProject document \"{document.name.strip()}\" (follow it):\n{document.text.strip()}\n"
+        for document in draft.documents
+        if document.text.strip()
+    )
     return f"""{PROMPT_OPENING} Suggest {ask}.
 
 The project so far:
@@ -166,7 +189,7 @@ Title: {draft.title.strip() or _EMPTY}
 Premise: {draft.premise.strip() or _EMPTY}
 Visual style: {draft.style.strip() or _EMPTY}
 Aspect ratio: {draft.aspect_ratio}
-
+{documents}
 Characters:
 {_entries(request, "character")}
 

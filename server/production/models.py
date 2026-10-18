@@ -39,6 +39,18 @@ class VoiceSample(Record):
     consent_at: datetime
 
 
+# How shots refer to an entry's main image, the one every entry has.
+MAIN_IMAGE = "main"
+
+
+class ExtraImage(Record):
+    """A reference image of an entry besides its main one, such as a side view or an open box."""
+
+    id: Id
+    # What the image shows; a generated one is drawn as this.
+    label: str
+
+
 class Character(Record):
     id: Id
     name: str
@@ -46,12 +58,20 @@ class Character(Record):
     # Voice IDs are platform-specific, so they're stored per platform name.
     voices: dict[str, str] = {}
     voice_sample: VoiceSample | None = None
+    extra_images: list[ExtraImage] = []
+
+    def extra_image(self, image_id: str) -> ExtraImage | None:
+        return _extra_image(self, image_id)
 
 
 class Location(Record):
     id: Id
     name: str
     description: str
+    extra_images: list[ExtraImage] = []
+
+    def extra_image(self, image_id: str) -> ExtraImage | None:
+        return _extra_image(self, image_id)
 
 
 class Prop(Record):
@@ -60,8 +80,16 @@ class Prop(Record):
     id: Id
     name: str
     description: str
-    # A real object (such as the product of a commercial) that must look exactly like its uploaded reference image.
+    # A real object (such as the product of a commercial) that must look exactly like its uploaded reference images.
     must_match: bool = False
+    extra_images: list[ExtraImage] = []
+
+    def extra_image(self, image_id: str) -> ExtraImage | None:
+        return _extra_image(self, image_id)
+
+
+def _extra_image(entry: "Character | Location | Prop", image_id: str) -> ExtraImage | None:
+    return next((image for image in entry.extra_images if image.id == image_id), None)
 
 
 class Document(Record):
@@ -196,6 +224,9 @@ class Shot(Record):
     location: str | None = None
     characters: list[str] = []
     props: list[str] = []
+    # Which reference images of the shot's characters, location and props it shows, by entry ID: MAIN_IMAGE or
+    # extra image IDs. An entry left out shows its main image.
+    images: dict[str, list[Id]] = {}
     line: str = ""
     # A character ID, or None for the narrator.
     speaker: str | None = None

@@ -61,6 +61,8 @@ class Job(Record):
     effect: str | None
     asset_kind: AssetKind | None
     asset_id: str | None
+    # One of the asset's extra images; None for its main image.
+    asset_image: str | None = None
     status: JobStatus
     cancel_requested: bool
     # Each finished target: its step and target fields, such as {"step": "video", "scene": 1, "shot": "s1"}.
@@ -105,8 +107,8 @@ class JobQueue:
             row = JobRow(project_id=project_id, scene_number=scene, kind=kind, step=step, shot=shot, effect=effect)
             return self._add(session, row)
 
-    def enqueue_asset(self, project_id: str, kind: AssetKind, asset_id: str) -> Job:
-        """Queue a new reference image take for a character or location."""
+    def enqueue_asset(self, project_id: str, kind: AssetKind, asset_id: str, image: str | None = None) -> Job:
+        """Queue a new reference image take for a character, location or prop: its main image, or an extra one."""
         table = {"character": CharacterRow, "location": LocationRow, "prop": PropRow}.get(kind)
         if table is None:
             raise ValueError(f"Unknown asset kind {kind!r}; it's character, location or prop")
@@ -118,8 +120,10 @@ class JobQueue:
             if kind == "prop" and row.must_match:
                 # Refused now: the run would fail anyway, and mark an uploaded image as failed.
                 raise ValueError(must_match_message(row.name))
+            if image is not None and image not in {extra["id"] for extra in row.extra_images}:
+                raise ValueError(f"{row.name} has no image {image!r}")
             row = JobRow(project_id=project_id, kind="generate_asset", step="reference_image", asset_kind=kind,
-                         asset_id=asset_id)
+                         asset_id=asset_id, asset_image=image)
             return self._add(session, row)
 
     # Reading
@@ -282,6 +286,7 @@ def _job(row: JobRow) -> Job:
         effect=row.effect,
         asset_kind=row.asset_kind,
         asset_id=row.asset_id,
+        asset_image=row.asset_image,
         status=row.status,
         cancel_requested=row.cancel_requested,
         progress=row.progress,

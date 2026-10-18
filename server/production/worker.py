@@ -95,8 +95,9 @@ class Worker:
             run = self.pipeline.run if job.kind == "run" else self.pipeline.redo
             run(job.project_id, job.scene, job.step, job.shot, effect=job.effect, on_done=on_done)
         elif job.kind == "generate_asset":
-            self.pipeline.generate_asset(job.project_id, job.asset_kind, job.asset_id)
-            self.queue.add_progress(job.id, Action(job.step, Target.for_asset(job.asset_kind, job.asset_id)))
+            self.pipeline.generate_asset(job.project_id, job.asset_kind, job.asset_id, image=job.asset_image)
+            target = Target.for_asset(job.asset_kind, job.asset_id, job.asset_image)
+            self.queue.add_progress(job.id, Action(job.step, target))
         else:
             raise ValueError(f"Unknown job kind {job.kind!r}")
 

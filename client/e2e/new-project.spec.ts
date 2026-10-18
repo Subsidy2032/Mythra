@@ -87,6 +87,7 @@ test("creates the project with its characters, locations and images, then goes h
       // None chosen: the default voice speaks.
       voices: {},
       voiceSamples: {},
+      extraImages: {},
       // The JPEG arrives as a PNG, like every reference image the API stores.
       images: {
         "character/mara_voss": { bytes: expect.any(Number), png: true },
@@ -402,6 +403,59 @@ test("gives a suggestion a seed when its model takes one, and keeps the seed it 
 
   const { suggestions } = await apiState(request);
   expect(suggestions.map((suggestion: { seed?: number }) => suggestion.seed)).toEqual([77, undefined, 2 ** 30]);
+});
+
+test("adds more than one image to an entry, each labelled with what it shows", async ({ page, request }) => {
+  await openForm(page);
+  await fillProject(page);
+  const mara = await addEntry(page, "Character", "Mara Voss", "A weary keeper");
+  const addImage = mara.getByRole("button", { name: "Add image" });
+  // Another image comes once the one above has a file.
+  await expect(addImage).toHaveCount(0);
+  await imageInput(mara).first().setInputFiles(await image("mara.png", "png"));
+  // The main image's seed carries over to the images added after it.
+  await mara.getByRole("button", { name: "Seed for image", exact: true }).click();
+  await mara.locator("input[type=number]").fill("77");
+
+  await addImage.click();
+  await expect(addImage).toHaveCount(0);
+  const side = mara.getByRole("group", { name: "Image 2" });
+  await expect(side.getByRole("button", { name: "Seed for image", exact: true })).toHaveText("Seed 77");
+  await side.getByLabel("Shows").fill("Side view");
+  await imageInput(side).setInputFiles(await image("side.jpg", "jpeg"));
+  await expect(side.getByRole("img", { name: "Preview of side.jpg" })).toBeVisible();
+  // An image without a file is still added, to be generated later.
+  await addImage.click();
+  const back = mara.getByRole("group", { name: "Image 3" });
+  await expect(back.getByRole("button", { name: "Seed for image", exact: true })).toHaveText("Seed 77");
+
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(formError(page)).toHaveText('Image 3 of "Mara Voss" needs a label saying what it shows');
+  await back.getByLabel("Shows").fill("side view!");
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(formError(page)).toHaveText(
+    '"Mara Voss" has more than one image called "side view!": give them different labels',
+  );
+  await back.getByLabel("Shows").fill("Back");
+
+  // Suggesting an extra image draws what it shows.
+  await back.getByRole("button", { name: "Suggest image" }).click();
+  await expect(back.getByRole("img", { name: "Suggested image" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(page).toHaveURL("/");
+  const { projects, suggestions } = await apiState(request);
+  expect(projects[0].extraImages).toEqual({
+    "character/mara_voss": [
+      { id: "side_view", label: "Side view" },
+      { id: "back", label: "Back" },
+    ],
+  });
+  expect(projects[0].images).toEqual({
+    "character/mara_voss": { bytes: expect.any(Number), png: true },
+    "character/mara_voss/side_view": { bytes: expect.any(Number), png: true },
+  });
+  expect(suggestions[0]).toMatchObject({ field: "image", image_label: "Back", seed: 77 });
 });
 
 test("says why an image can't be suggested", async ({ page }) => {

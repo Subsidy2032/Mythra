@@ -12,6 +12,8 @@ class Target:
     effect: str | None = None
     asset_kind: AssetKind | None = None
     asset_id: str | None = None
+    # One of an asset's extra images; None for its main image.
+    image: str | None = None
 
     @classmethod
     def for_scene(cls, scene: int) -> "Target":
@@ -26,8 +28,8 @@ class Target:
         return cls(scene=scene, shot=shot, effect=effect)
 
     @classmethod
-    def for_asset(cls, kind: AssetKind, asset_id: str) -> "Target":
-        return cls(asset_kind=kind, asset_id=asset_id)
+    def for_asset(cls, kind: AssetKind, asset_id: str, image: str | None = None) -> "Target":
+        return cls(asset_kind=kind, asset_id=asset_id, image=image)
 
     @property
     def is_asset(self) -> bool:
@@ -36,7 +38,10 @@ class Target:
     def slot_key(self, step_name: str) -> str:
         """Key of this target's slot, in the scene's slots or, for assets, the project's asset slots."""
         if self.is_asset:
-            return f"{step_name}/{self.asset_kind}/{self.asset_id}"
+            # The main image's key is the one assets had before they had extra images.
+            if self.image is None:
+                return f"{step_name}/{self.asset_kind}/{self.asset_id}"
+            return f"{step_name}/{self.asset_kind}/{self.asset_id}/{self.image}"
         if self.effect is not None:
             return f"{step_name}/{self.shot}/{self.effect}"
         if self.shot is not None:
@@ -48,8 +53,8 @@ class Target:
         """Step name and target of a slot key; asset slots belong to the project, so they have no scene."""
         step_name, *rest = key.split("/")
         if scene is None:
-            kind, asset_id = rest
-            return step_name, cls.for_asset(kind, asset_id)
+            kind, asset_id, *image = rest
+            return step_name, cls.for_asset(kind, asset_id, image[0] if image else None)
         if len(rest) == 2:
             return step_name, cls.for_effect(scene, rest[0], rest[1])
         if rest:
@@ -58,7 +63,8 @@ class Target:
 
     def describe(self) -> str:
         if self.is_asset:
-            return f"{self.asset_kind} {self.asset_id}"
+            image = "" if self.image is None else f" image {self.image}"
+            return f"{self.asset_kind} {self.asset_id}{image}"
         if self.effect is not None:
             return f"scene {self.scene} {self.shot} {self.effect}"
         if self.shot is not None:

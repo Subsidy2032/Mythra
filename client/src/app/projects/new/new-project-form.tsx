@@ -18,6 +18,7 @@ import {
   type EntryInput,
   type EntryKind,
   type EntryRef,
+  type ExtraImageInput,
   type ModelChoices,
   type ModelRef,
   type ModelType,
@@ -28,15 +29,18 @@ import {
 import { createNewProject } from "./actions";
 import { ModelChooser } from "./models";
 import styles from "./new-project.module.css";
-import { SuggestImage, SuggestText } from "./suggestions";
+import { SuggestImage, SuggestText, type HeldSeed } from "./suggestions";
 import { DocumentList, TrackList, type Document, type Track } from "./tracks-and-documents";
 import { VoicePicker, type SpeechModel, type VoiceValue, type Voicing } from "./voices";
 
-type Entry = EntryInput & { key: number };
+// imageSeed: the main image's seed, which extra images start with.
+type Entry = EntryInput & { key: number; imageSeed?: number | null };
 // Whether the chosen text and image models take a seed, so their suggestions can be given one.
 type Seedable = { text: boolean; image: boolean };
 // Builds a suggestion request from the form as it is when the suggestion is asked for.
-type RequestFor = (field: SuggestionField, entry?: EntryRef) => SuggestionRequest;
+// imageLabel: for an extra image's suggestion, what it shows.
+type RequestFor = (field: SuggestionField, entry?: EntryRef, imageLabel?: string) => SuggestionRequest;
+type ExtraImage = ExtraImageInput & { key: number; seed?: number | null };
 
 let nextKey = 0;
 const newEntry = (kind: EntryKind): Entry => ({
@@ -129,7 +133,7 @@ export default function NewProjectForm({ models }: { models: Model[] }) {
     narratorVoiceConsent: narrator.consent,
     models: chosenModels,
   };
-  const requestFor: RequestFor = (field, entry) => suggestionRequest(input, field, entry);
+  const requestFor: RequestFor = (field, entry, imageLabel) => suggestionRequest(input, field, entry, imageLabel);
 
   // Another model can make other aspect ratios and offer other voices, so choices it can't keep are reset.
   function chooseModel(type: ModelType, model: ModelRef) {
@@ -378,13 +382,23 @@ function EntryList({
               />
             )}
           </div>
-          <ImagePicker
-            image={entry.image}
-            onChange={(image) => update(entry.key, { image })}
-            // A must-match prop's image has to be of the real thing.
-            suggest={entry.mustMatch ? null : () => requestFor("image", { kind, index })}
-            seedable={seedable.image}
-          />
+          <div className={styles.images}>
+            <ImagePicker
+              image={entry.image}
+              onChange={(image) => update(entry.key, { image })}
+              // A must-match prop's images have to be of the real thing.
+              suggest={entry.mustMatch ? null : () => requestFor("image", { kind, index })}
+              seedable={seedable.image}
+              seed={{ seed: entry.imageSeed ?? null, onSeed: (imageSeed) => update(entry.key, { imageSeed }) }}
+            />
+            <ExtraImageList
+              main={{ image: entry.image, seed: entry.imageSeed ?? null }}
+              images={(entry.extraImages ?? []) as ExtraImage[]}
+              onChange={(extraImages) => update(entry.key, { extraImages })}
+              suggest={entry.mustMatch ? null : (label) => requestFor("image", { kind, index }, label)}
+              seedable={seedable.image}
+            />
+          </div>
           <button
             type="button"
             className={styles.remove}
@@ -401,16 +415,88 @@ function EntryList({
   );
 }
 
+/**
+ * Reference images besides the main one, such as a side view, each with a label saying what it shows. Another can be
+ * added once the last image (main, when there are none) has a file, and starts with that image's seed.
+ */
+function ExtraImageList({
+  main,
+  images,
+  onChange,
+  suggest,
+  seedable,
+}: {
+  main: { image: File | null; seed: number | null };
+  images: ExtraImage[];
+  onChange: (images: ExtraImage[]) => void;
+  suggest: ((label: string) => SuggestionRequest) | null;
+  seedable: boolean;
+}) {
+  const update = (key: number, change: Partial<ExtraImage>) =>
+    onChange(images.map((image) => (image.key === key ? { ...image, ...change } : image)));
+  const last = images.at(-1);
+  const above = last ? { image: last.image, seed: last.seed ?? null } : main;
+  return (
+    <>
+      {images.map((extra, index) => (
+        <div key={extra.key} className={styles.extraImage} role="group" aria-label={`Image ${index + 2}`}>
+          <label>
+            Shows
+            <input
+              value={extra.label}
+              onChange={(event) => update(extra.key, { label: event.target.value })}
+              placeholder="Side view"
+              required
+            />
+          </label>
+          <ImagePicker
+            image={extra.image}
+            onChange={(image) => update(extra.key, { image })}
+            suggest={suggest && (() => suggest(extra.label))}
+            seedable={seedable}
+            seed={{ seed: extra.seed ?? null, onSeed: (seed) => update(extra.key, { seed }) }}
+            clearable={false}
+          />
+          <button
+            type="button"
+            className={styles.remove}
+            onClick={() => onChange(images.filter((other) => other.key !== extra.key))}
+          >
+            Remove image {index + 2}
+          </button>
+        </div>
+      ))}
+      {above.image && (
+        <>
+          <button
+            type="button"
+            className={styles.imageButton}
+            onClick={() => onChange([...images, { key: nextKey++, label: "", image: null, seed: above.seed }])}
+          >
+            Add image
+          </button>
+          {images.length === 0 && <p className={styles.hint}>More views or states, such as a side view.</p>}
+        </>
+      )}
+    </>
+  );
+}
+
+/** clearable: offers to remove the chosen file; an extra image is removed whole instead. seed: its suggestions'. */
 function ImagePicker({
   image,
   onChange,
   suggest,
   seedable,
+  seed,
+  clearable = true,
 }: {
   image: File | null;
   onChange: (image: File | null) => void;
   suggest: (() => SuggestionRequest) | null;
   seedable: boolean;
+  seed: HeldSeed;
+  clearable?: boolean;
 }) {
   const [error, setError] = useState<string | null>(null);
   const preview = useMemo(() => (image ? URL.createObjectURL(image) : null), [image]);
@@ -444,8 +530,8 @@ function ImagePicker({
           }}
         />
       </label>
-      {suggest && <SuggestImage request={suggest} onUse={choose} seedable={seedable} />}
-      {image && (
+      {suggest && <SuggestImage request={suggest} onUse={choose} seedable={seedable} seed={seed} />}
+      {image && clearable && (
         <button
           type="button"
           className={styles.remove}

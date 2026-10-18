@@ -1,6 +1,7 @@
-"""Makes a reference image for a character, location or prop in the bible, so they look the same in every shot.
+"""Makes a reference image for a character, location or prop in the bible, so they look the same in every shot:
+its main image, or an extra one showing what the extra image's label says (a side view, an open box).
 
-Must-match props (a real product) are never generated: their reference image has to be uploaded.
+Must-match props (a real product) are never generated: their reference images have to be uploaded.
 """
 
 from server.clients.payloads import ImageInput
@@ -18,7 +19,7 @@ class ReferenceImageStep(Step):
     EXTENSION = ".png"
 
     def targets(self, ctx):
-        """The assets shown in the scene's shots, each listed once."""
+        """The reference images the scene's shots use, each listed once."""
         targets = []
         for shot in ctx.shots():
             for target in reference_targets(ctx.project, shot):
@@ -31,8 +32,15 @@ class ReferenceImageStep(Step):
         entry = project.asset(target.asset_kind, target.asset_id)
         if entry is None:
             raise StepError(f"No {target.asset_kind} {target.asset_id!r} in the bible")
+        label = ""
+        if target.image is not None:
+            image = entry.extra_image(target.image)
+            if image is None:
+                raise StepError(f"{entry.name} has no image {target.image!r}")
+            label = image.label
         request = reference_request(
-            ctx.model(self), target.asset_kind, entry.name, entry.description, project.style, project.aspect_ratio
+            ctx.model(self), target.asset_kind, entry.name, entry.description, project.style, project.aspect_ratio,
+            label=label,
         )
         # An uploaded image of a real object stays right when its description or the style changes.
         hash_basis = {"must_match": True} if must_match(entry) else None
@@ -47,9 +55,20 @@ class ReferenceImageStep(Step):
 
 
 def reference_request(
-    model: Model, kind: AssetKind, name: str, description: str, style: str, project_aspect_ratio: str
+    model: Model,
+    kind: AssetKind,
+    name: str,
+    description: str,
+    style: str,
+    project_aspect_ratio: str,
+    *,
+    label: str = "",
 ) -> ImageInput:
-    """The request for a reference image; also used for suggested images (server/production/suggestions.py)."""
+    """The request for a reference image, an extra one showing label; also used for suggested images
+    (server/production/suggestions.py)."""
+    # The main image's prompt is unchanged from before extra images, so its takes don't go stale.
+    if label:
+        description = f"{description}. Showing: {label}"
     if kind == "character":
         prompt = f"Character reference of {name}: {description}. Full body, neutral pose, plain background."
         # Square suits a character or object reference; otherwise fall back to the project's shape.

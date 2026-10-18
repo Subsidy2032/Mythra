@@ -37,7 +37,9 @@ type Project = {
   voices: Record<string, Record<string, string>>;
   // "character/<id>" or "narrator" -> the recording its voice was cloned from.
   voiceSamples: Record<string, { file: string; bytes: number; consent: boolean }>;
-  // "<kind>/<id>" -> the uploaded reference image.
+  // "<kind>/<id>" -> its extra images.
+  extraImages: Record<string, { id: string; label: string }[]>;
+  // "<kind>/<id>", or "<kind>/<id>/<image>" for an extra image -> the uploaded reference image.
   images: Record<string, { bytes: number; png: boolean }>;
 };
 
@@ -246,7 +248,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       if (projects.has(id)) throw new HttpError(400, `Project '${id}' already exists`);
       const project = {
         ...{ id, title, premise, style, aspect_ratio, models },
-        ...{ characters: [], locations: [], props: [], tracks: [], documents: [], voices: {}, voiceSamples: {}, images: {} },
+        ...{ characters: [], locations: [], props: [], tracks: [], documents: [], voices: {}, voiceSamples: {}, extraImages: {}, images: {} },
       };
       projects.set(id, project);
       return [201, publicProject(project)];
@@ -324,8 +326,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   ],
   [
     "POST",
-    /^\/projects\/([\w-]+)\/assets\/(character|location|prop)\/(\w+)\/takes$/,
-    async (request, [projectId, kind, assetId]) => {
+    /^\/projects\/([\w-]+)\/assets\/(character|location|prop)\/(\w+)\/takes(?:\?image=(\w+))?$/,
+    async (request, [projectId, kind, assetId, image]) => {
       const project = projectOf(projectId);
       if (failUploads) throw new HttpError(409, "Can't upload reference_image for the asset yet");
       const form = await new Response(new Uint8Array(await readBody(request)), {
@@ -334,8 +336,25 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const file = form.get("file");
       if (!(file instanceof Blob)) return [422, { detail: [{ msg: "Field required" }] }];
       const data = Buffer.from(await file.arrayBuffer());
-      project.images[`${kind}/${assetId}`] = { bytes: data.length, png: data.subarray(0, 8).equals(PNG_SIGNATURE) };
+      const key = image ? `${kind}/${assetId}/${image}` : `${kind}/${assetId}`;
+      project.images[key] = { bytes: data.length, png: data.subarray(0, 8).equals(PNG_SIGNATURE) };
       return [201, {}];
+    },
+    "active",
+  ],
+  [
+    "POST",
+    /^\/projects\/([\w-]+)\/assets\/(character|location|prop)\/(\w+)\/images$/,
+    async (request, [projectId, kind, assetId]) => {
+      const project = projectOf(projectId);
+      const { label } = (await readJson(request)) as { label: string };
+      const image = { id: slug(label, "_"), label };
+      const images = (project.extraImages[`${kind}/${assetId}`] ??= []);
+      if (image.id === "main" || images.some(({ id }) => id === image.id)) {
+        throw new HttpError(400, `It already has an image '${image.id}'`);
+      }
+      images.push(image);
+      return [201, image];
     },
     "active",
   ],

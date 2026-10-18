@@ -32,9 +32,12 @@ from server.logs import log_context, log_event
 from server.production.audio import read_audio
 from server.production.context import StepContext
 from server.production.models import (
+    MAIN_IMAGE,
+    MAX_SEED,
     AssetKind,
     Character,
     Document,
+    ExtraImage,
     Location,
     ModelChoice,
     Project,
@@ -43,7 +46,6 @@ from server.production.models import (
     Script,
     Slot,
     Take,
-    MAX_SEED,
     Track,
     VoiceSample,
     check_document_sizes,
@@ -312,6 +314,39 @@ class Pipeline:
         self.store.save_project(project)
         _info("prop updated", prop=prop.id)
         return prop
+
+    @_logged
+    def add_extra_image(
+        self, project_id: str, kind: AssetKind, asset_id: str, label: str, *, image_id: str | None = None
+    ) -> ExtraImage:
+        """Add a reference image of an entry besides its main one, such as a side view; its takes come next, made
+        with the label or uploaded. Scripts can then choose it for the shots it fits."""
+        project = self.store.load_project(project_id)
+        entry = _require(project.asset(kind, asset_id), f"No {kind} {asset_id!r}")
+        if not label.strip():
+            raise ValueError("An image needs a label saying what it shows")
+        image = ExtraImage(id=image_id or _slug(label, "_"), label=label.strip())
+        if image.id == MAIN_IMAGE or entry.extra_image(image.id) is not None:
+            raise ValueError(f"{entry.name} already has an image {image.id!r}")
+        entry.extra_images.append(image)
+        self.store.save_project(project)
+        _info("image added", asset=f"{kind} {asset_id}", image=image.id)
+        return image
+
+    @_logged
+    def update_extra_image(
+        self, project_id: str, kind: AssetKind, asset_id: str, image_id: str, label: str
+    ) -> ExtraImage:
+        """Change what an extra image shows; a generated one goes stale."""
+        project = self.store.load_project(project_id)
+        entry = _require(project.asset(kind, asset_id), f"No {kind} {asset_id!r}")
+        image = _require(entry.extra_image(image_id), f"{entry.name} has no image {image_id!r}")
+        if not label.strip():
+            raise ValueError("An image needs a label saying what it shows")
+        image.label = label.strip()
+        self.store.save_project(project)
+        _info("image updated", asset=f"{kind} {asset_id}", image=image_id)
+        return image
 
     # Documents and music tracks
 
@@ -760,57 +795,72 @@ class Pipeline:
     # Bible assets (reference images), shared by every scene
 
     @_logged
-    def generate_asset(self, project_id: str, kind: AssetKind, asset_id: str) -> None:
-        """Generate a new reference image take for a character, location or prop that doesn't have to match."""
+    def generate_asset(self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None) -> None:
+        """Generate a new take of a reference image (the main one, or an extra image) of a character, location or
+        prop that doesn't have to match."""
         ctx = self._context(project_id)
         entry = ctx.project.asset(kind, asset_id)
         if must_match(entry):
             # Refused before running, so a failed run doesn't mark an uploaded image as failed.
             raise ValueError(must_match_message(entry.name))
-        self._run_target(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id))
+        self._run_target(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id, image))
 
     @_logged
-    def upload_asset(self, project_id: str, kind: AssetKind, asset_id: str, data: bytes) -> None:
+    def upload_asset(
+        self, project_id: str, kind: AssetKind, asset_id: str, data: bytes, *, image: str | None = None
+    ) -> None:
         ctx = self._context(project_id)
-        self._upload(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id), data, None)
+        self._upload(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id, image), data, None)
 
     @_logged
-    def select_asset_take(self, project_id: str, kind: AssetKind, asset_id: str, take: int) -> None:
+    def select_asset_take(
+        self, project_id: str, kind: AssetKind, asset_id: str, take: int, *, image: str | None = None
+    ) -> None:
         ctx = self._context(project_id)
-        self._select(ctx, self._asset_target(ctx, kind, asset_id), "reference_image", take)
+        self._select(ctx, self._asset_target(ctx, kind, asset_id, image), "reference_image", take)
 
     @_logged
-    def accept_asset(self, project_id: str, kind: AssetKind, asset_id: str) -> None:
+    def accept_asset(self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None) -> None:
         ctx = self._context(project_id)
-        self._accept(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id))
+        self._accept(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id, image))
 
     @_logged
-    def set_asset_seed(self, project_id: str, kind: AssetKind, asset_id: str, seed: int | None) -> None:
+    def set_asset_seed(
+        self, project_id: str, kind: AssetKind, asset_id: str, seed: int | None, *, image: str | None = None
+    ) -> None:
         """Pin the seed of a reference image (see set_seed)."""
         ctx = self._context(project_id)
-        self._set_seed(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id), seed)
+        self._set_seed(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id, image), seed)
 
     @_logged
-    def asset_status(self, project_id: str, kind: AssetKind, asset_id: str) -> SlotStatus:
+    def asset_status(
+        self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None
+    ) -> SlotStatus:
         ctx = self._context(project_id)
-        return self._status(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id))
+        return self._status(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id, image))
 
     @_logged
-    def asset_slot(self, project_id: str, kind: AssetKind, asset_id: str) -> Slot:
+    def asset_slot(self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None) -> Slot:
         ctx = self._context(project_id)
-        return ctx.slot("reference_image", self._asset_target(ctx, kind, asset_id))
+        return ctx.slot("reference_image", self._asset_target(ctx, kind, asset_id, image))
 
     @_logged
-    def asset_take_path(self, project_id: str, kind: AssetKind, asset_id: str, *, take: int | None = None) -> Path:
+    def asset_take_path(
+        self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None, take: int | None = None
+    ) -> Path:
         ctx = self._context(project_id)
-        return ctx.media_path(self._take(ctx, "reference_image", self._asset_target(ctx, kind, asset_id), take))
+        target = self._asset_target(ctx, kind, asset_id, image)
+        return ctx.media_path(self._take(ctx, "reference_image", target, take))
 
     # Internals
 
-    def _asset_target(self, ctx: StepContext, kind: AssetKind, asset_id: str) -> Target:
-        if ctx.project.asset(kind, asset_id) is None:
+    def _asset_target(self, ctx: StepContext, kind: AssetKind, asset_id: str, image: str | None = None) -> Target:
+        entry = ctx.project.asset(kind, asset_id)
+        if entry is None:
             raise ValueError(f"No {kind} {asset_id!r} in the bible")
-        return Target.for_asset(kind, asset_id)
+        if image is not None and entry.extra_image(image) is None:
+            raise LookupError(f"{entry.name} has no image {image!r}")
+        return Target.for_asset(kind, asset_id, image)
 
     def _context(self, project_id: str, scene: int | None = None) -> StepContext:
         project = self.store.load_project(project_id)

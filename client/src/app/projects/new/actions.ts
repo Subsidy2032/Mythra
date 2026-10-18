@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import {
   addBibleEntry,
   addDocument,
+  addExtraImage,
   ApiError,
   cloneVoice,
   createProject,
@@ -47,7 +48,7 @@ export type VoicesState = { voices: Voice[] } | { error: string };
 
 /**
  * Creates the project, then its characters (with their voices, chosen or cloned from a recording), locations and props
- * with their reference images, the narrator's voice, its music tracks and its documents, then goes home.
+ * with their reference images (the main one and extra ones), the narrator's voice, its music tracks and its documents, then goes home.
  */
 export async function createNewProject(_state: CreateProjectState, formData: FormData): Promise<CreateProjectState> {
   const token = await getSessionToken();
@@ -60,7 +61,7 @@ export async function createNewProject(_state: CreateProjectState, formData: For
   if (invalid) return { error: invalid };
 
   // Converted before anything is created, so a bad file doesn't leave a project behind.
-  const entries: { kind: EntryKind; entry: EntryInput; png: Uint8Array | null }[] = [];
+  const entries: { kind: EntryKind; entry: EntryInput; png: Uint8Array | null; extras: ExtraPng[] }[] = [];
   const lists = [
     ["character", input.characters],
     ["location", input.locations],
@@ -68,12 +69,16 @@ export async function createNewProject(_state: CreateProjectState, formData: For
   ] as const;
   for (const [kind, list] of lists) {
     for (const entry of list) {
-      try {
-        entries.push({ kind, entry, png: entry.image ? await toPng(entry.image) : null });
-      } catch (error) {
-        if (!(error instanceof InvalidImageError)) throw error;
-        return { error: `The image of ${ENTRY_LABELS[kind].one.toLowerCase()} "${entry.name}" can't be read` };
+      const of = `${ENTRY_LABELS[kind].one.toLowerCase()} "${entry.name}"`;
+      const png = await readablePng(entry.image);
+      if (png === undefined) return { error: `The image of ${of} can't be read` };
+      const extras: ExtraPng[] = [];
+      for (const { label, image } of entry.extraImages ?? []) {
+        const extra = await readablePng(image);
+        if (extra === undefined) return { error: `The image "${label.trim()}" of ${of} can't be read` };
+        extras.push({ label: label.trim(), png: extra });
       }
+      entries.push({ kind, entry, png, extras });
     }
   }
 
@@ -92,13 +97,18 @@ export async function createNewProject(_state: CreateProjectState, formData: For
   }
 
   try {
-    for (const { kind, entry, png } of entries) {
+    for (const { kind, entry, png, extras } of entries) {
       const added = await addBibleEntry(token, projectId, kind, {
         name: entry.name.trim(),
         description: entry.description.trim(),
         ...(kind === "prop" && { must_match: !!entry.mustMatch }),
       });
       if (png) await uploadReferenceImage(token, projectId, kind, added.id, png);
+      // An extra image without a file is still added, to be generated later.
+      for (const extra of extras) {
+        const image = await addExtraImage(token, projectId, kind, added.id, extra.label);
+        if (extra.png) await uploadReferenceImage(token, projectId, kind, added.id, extra.png, image.id);
+      }
       const { voice, voiceSample, voiceConsent } = entry;
       if (voiceSample) await cloneVoice(token, projectId, added.id, voiceSample, voiceSample.name, !!voiceConsent);
       else if (voice) await setCharacterVoice(token, projectId, added.id, voicePlatform, voice);
@@ -127,6 +137,19 @@ export async function createNewProject(_state: CreateProjectState, formData: For
     return { error: `${state.error}. The project "${projectId}" was created but couldn't be removed.` };
   }
   redirect("/");
+}
+
+type ExtraPng = { label: string; png: Uint8Array | null };
+
+/** The image as PNG, null without one, or undefined when it can't be read. */
+async function readablePng(image: File | null): Promise<Uint8Array | null | undefined> {
+  if (!image) return null;
+  try {
+    return await toPng(image);
+  } catch (error) {
+    if (!(error instanceof InvalidImageError)) throw error;
+    return undefined;
+  }
 }
 
 /** Asks the API to suggest one field of the form as it is. Images come back as PNG, like reference images. */

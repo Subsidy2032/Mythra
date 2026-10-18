@@ -170,18 +170,34 @@ export function addBibleEntry(
   return request(`/projects/${encodeURIComponent(projectId)}/${kind}s`, { method: "POST", token, body: entry });
 }
 
-/** Adds the image as a new take of the character's or location's reference image. */
+/** Adds the image as a new take of an entry's reference image: its main one, or with image, an extra one. */
 export function uploadReferenceImage(
   token: string,
   projectId: string,
   kind: EntryKind,
   assetId: string,
   png: Uint8Array,
+  image?: string,
 ): Promise<unknown> {
   const body = new FormData();
   body.set("file", new Blob([png as Uint8Array<ArrayBuffer>], { type: "image/png" }), `${assetId}.png`);
   const path = `/projects/${encodeURIComponent(projectId)}/assets/${kind}/${encodeURIComponent(assetId)}/takes`;
-  return request(path, { method: "POST", token, body });
+  return request(image ? `${path}?image=${encodeURIComponent(image)}` : path, { method: "POST", token, body });
+}
+
+/** A reference image besides an entry's main one; its ID is made from its label. */
+export type ExtraImage = { id: string; label: string };
+
+/** Adds a reference image besides the entry's main one, labelled with what it shows; its takes come next. */
+export function addExtraImage(
+  token: string,
+  projectId: string,
+  kind: EntryKind,
+  assetId: string,
+  label: string,
+): Promise<ExtraImage> {
+  const path = `/projects/${encodeURIComponent(projectId)}/assets/${kind}/${encodeURIComponent(assetId)}/images`;
+  return request(path, { method: "POST", token, body: { label } });
 }
 
 /** Adds a music track of the project's own; the API reads its format and length. */

@@ -66,6 +66,17 @@ class PropUpdate(BibleEntryUpdate):
     must_match: bool | None = None
 
 
+class ExtraImageCreate(Body):
+    # What the image shows, such as "side view"; a generated image is drawn as this.
+    label: str
+    # Made from the label when left out.
+    id: Id | None = None
+
+
+class ExtraImageUpdate(Body):
+    label: str
+
+
 class DocumentCreate(Body):
     name: str
     text: str = Field(max_length=MAX_DOCUMENT_CHARS)
@@ -140,6 +151,7 @@ class TargetOut(BaseModel):
     effect: str | None = None
     asset_kind: AssetKind | None = None
     asset_id: str | None = None
+    image: str | None = None
 
     @classmethod
     def of(cls, target: Target) -> "TargetOut":

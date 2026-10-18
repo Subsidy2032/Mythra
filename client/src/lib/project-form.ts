@@ -35,10 +35,18 @@ export type ModelType = (typeof MODEL_TYPES)[number];
 export type ModelRef = { platform: string; modelId: string };
 export type ModelChoices = Partial<Record<ModelType, ModelRef>>;
 
+/** A reference image besides an entry's main one, such as a side view: what it shows, and its file if chosen. */
+export type ExtraImageInput = {
+  label: string;
+  image: File | null;
+};
+
 export type EntryInput = {
   name: string;
   description: string;
+  // The main reference image.
   image: File | null;
+  extraImages?: ExtraImageInput[];
   // Props only: a real object (a product, logo or packaging) whose image is uploaded, never generated.
   mustMatch?: boolean;
   // Characters only: the ID of the voice they speak in, on the project's speech platform. None uses its default voice.
@@ -106,6 +114,8 @@ export type SuggestionRequest = {
   // For a character's, location's or prop's name, description or image, or a character's voice (without one, a
   // voice is the narrator's).
   entry?: EntryRef;
+  // For an image: what an extra image shows; left out for the main image.
+  image_label?: string;
 };
 
 export const ENTRY_LABELS: Record<EntryKind, { one: string; many: string }> = {
@@ -167,6 +177,27 @@ function nameClash(label: string, names: string[]): string | null {
 }
 
 /**
+ * An entry's extra images each need a label, which the API makes their ID from (like names), so labels must differ
+ * and not be "main", the main image's. A must-match entry's images all have to be photos of the real thing.
+ */
+function extraImagesProblem(entry: EntryInput): string | null {
+  const name = entry.name.trim();
+  const ids = new Set(["main"]);
+  for (const [index, extra] of (entry.extraImages ?? []).entries()) {
+    const label = extra.label.trim();
+    if (!label) return `Image ${index + 2} of "${name}" needs a label saying what it shows`;
+    const id = idFromName(label, "_");
+    if (!id) return `The label of image ${index + 2} of "${name}" needs at least one Latin letter or digit`;
+    if (ids.has(id)) return `"${name}" has more than one image called "${label}": give them different labels`;
+    ids.add(id);
+    if (entry.mustMatch && !extra.image) {
+      return `"${name}" must match exactly, so its image "${label}" needs a photo of the real thing`;
+    }
+  }
+  return null;
+}
+
+/**
  * A recording to clone a voice from must be audio, with the speaker's permission confirmed. Without one, when the
  * speech platform has no default voice (voiceRequired), every speaker needs a voice, or their lines can't be spoken.
  */
@@ -221,10 +252,13 @@ export function validateProject(input: ProjectInput, { voiceRequired = false } =
       if (entry.mustMatch && !entry.image) {
         return `"${entry.name.trim()}" must match exactly, so it needs an image of the real thing`;
       }
-      if (entry.image) {
-        const error = imageError(entry.image);
+      const problem = extraImagesProblem(entry);
+      if (problem) return problem;
+      for (const image of [entry.image, ...(entry.extraImages ?? []).map((extra) => extra.image)]) {
+        if (!image) continue;
+        const error = imageError(image);
         if (error) return error;
-        totalBytes += entry.image.size;
+        totalBytes += image.size;
       }
     }
   }
@@ -263,8 +297,9 @@ export function validateProject(input: ProjectInput, { voiceRequired = false } =
 
 /**
  * Fields: title, premise, style, aspect_ratio, narrator_voice, narrator_voice_sample, narrator_voice_consent,
- * model.<type> ("<platform>/<model ID>"); character.<n>.name / .description / .image / .voice / .voice_sample / .voice_consent (and location,
- * and prop with .must_match); track.<n>.name / .description / .file; document.<n>.name / .text.
+ * model.<type> ("<platform>/<model ID>"); character.<n>.name / .description / .image / .extra.<m>.label /
+ * .extra.<m>.image / .voice / .voice_sample / .voice_consent (and location, and prop with .must_match);
+ * track.<n>.name / .description / .file; document.<n>.name / .text.
  */
 export function toFormData(input: ProjectInput): FormData {
   const data = new FormData();
@@ -285,6 +320,10 @@ export function toFormData(input: ProjectInput): FormData {
       if (entry.voice) data.set(`${kind}.${index}.voice`, entry.voice);
       if (entry.voiceSample) data.set(`${kind}.${index}.voice_sample`, entry.voiceSample);
       if (entry.voiceConsent) data.set(`${kind}.${index}.voice_consent`, "on");
+      for (const [extra, { label, image }] of (entry.extraImages ?? []).entries()) {
+        data.set(`${kind}.${index}.extra.${extra}.label`, label);
+        if (image) data.set(`${kind}.${index}.extra.${extra}.image`, image);
+      }
     }
   }
   for (const [index, track] of input.tracks.entries()) {
@@ -312,10 +351,11 @@ export function fromFormData(data: FormData): ProjectInput {
     return value instanceof File && value.size > 0 ? value : null;
   };
   // The numbers of a list's items, in order, found by their name fields.
-  const indexes = (prefix: string) => {
+  // Numbered by the field every item has: name, or label for extra images.
+  const indexes = (prefix: string, field = "name") => {
     const found = new Set<number>();
     for (const key of data.keys()) {
-      const match = key.match(new RegExp(`^${prefix}\\.(\\d+)\\.name$`));
+      const match = key.match(new RegExp(`^${prefix.replaceAll(".", "\\.")}\\.(\\d+)\\.${field}$`));
       if (match) found.add(Number(match[1]));
     }
     return [...found].sort((a, b) => a - b);
@@ -325,6 +365,11 @@ export function fromFormData(data: FormData): ProjectInput {
       const voice = text(`${kind}.${index}.voice`);
       const voiceSample = file(`${kind}.${index}.voice_sample`);
       const voiceConsent = data.get(`${kind}.${index}.voice_consent`) === "on";
+      const extra = `${kind}.${index}.extra`;
+      const extraImages = indexes(extra, "label").map((number) => ({
+        label: text(`${extra}.${number}.label`),
+        image: file(`${extra}.${number}.image`),
+      }));
       return {
         name: text(`${kind}.${index}.name`),
         description: text(`${kind}.${index}.description`),
@@ -333,6 +378,7 @@ export function fromFormData(data: FormData): ProjectInput {
         ...(kind === "character" && voice && { voice }),
         ...(kind === "character" && voiceSample && { voiceSample }),
         ...(kind === "character" && voiceConsent && { voiceConsent }),
+        ...(extraImages.length > 0 && { extraImages }),
       };
     });
   return {
@@ -365,7 +411,12 @@ export function fromFormData(data: FormData): ProjectInput {
  * The request for a suggestion of a project field, or (with entry) of a character's, location's or prop's field. A
  * voice without entry is the narrator's.
  */
-export function suggestionRequest(input: ProjectInput, field: SuggestionField, entry?: EntryRef): SuggestionRequest {
+export function suggestionRequest(
+  input: ProjectInput,
+  field: SuggestionField,
+  entry?: EntryRef,
+  imageLabel?: string,
+): SuggestionRequest {
   const text = (entries: EntryInput[]) => entries.map(({ name, description }) => ({ name, description }));
   return {
     field,
@@ -382,6 +433,7 @@ export function suggestionRequest(input: ProjectInput, field: SuggestionField, e
     },
     models: apiModels(input.models),
     ...(entry && { entry }),
+    ...(imageLabel?.trim() && { image_label: imageLabel.trim() }),
   };
 }
 

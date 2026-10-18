@@ -199,6 +199,26 @@
   background: none;
 }
 
+/* An entry's reference images: the main one, then the extra ones. */
+
+.images {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+  min-width: 0;
+}
+
+.extraImage {
+  display: grid;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.form .extraImage input {
+  min-width: 0;
+}
+
 /* A music track or a document: its fields one under another. */
 
 .item {

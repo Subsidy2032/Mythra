@@ -112,6 +112,28 @@ describe("form data", () => {
     ]);
   });
 
+  it("round-trips extra images, with or without a file", () => {
+    const input = {
+      ...PROJECT,
+      props: [
+        {
+          ...entry("Fizz can"),
+          mustMatch: false,
+          extraImages: [
+            { label: "Open can", image: file("open.png", "image/png") },
+            { label: "Back", image: null },
+          ],
+        },
+      ],
+    };
+    const result = fromFormData(toFormData(input));
+    expect(result.props[0].extraImages).toEqual([
+      { label: "Open can", image: expect.any(File) },
+      { label: "Back", image: null },
+    ]);
+    expect(result.props[0].extraImages?.[0].image?.name).toBe("open.png");
+  });
+
   it("turns the CRLF line breaks of multipart encoding back into LF", () => {
     const data = toFormData({ ...PROJECT, premise: "One.\nTwo." });
     data.set("premise", "One.\r\nTwo.");
@@ -170,6 +192,12 @@ describe("suggestion requests", () => {
     expect(suggestionRequest(chosen, "title").models).toEqual({ text: { platform: "kit", model_id: "kit-text" } });
   });
 
+  it("sends what an extra image shows when suggesting it", () => {
+    const request = suggestionRequest(input, "image", { kind: "character", index: 0 }, " Side view ");
+    expect(request.image_label).toBe("Side view");
+    expect(suggestionRequest(input, "image", { kind: "character", index: 0 })).not.toHaveProperty("image_label");
+  });
+
   it("sends the voices chosen so far, and asks for the narrator's voice without an entry", () => {
     const voiced = { ...input, characters: [{ ...input.characters[0], voice: "deep" }], narratorVoice: "warm" };
     const request = suggestionRequest(voiced, "voice");
@@ -225,6 +253,40 @@ describe("validation", () => {
     );
     const large = file("big.png", "image/png", MAX_IMAGE_BYTES + 1);
     expect(validateProject({ ...PROJECT, characters: [entry("Mara", large)] })).toBe("big.png is larger than 10 MB");
+  });
+
+  const extras = (...labels: (string | [string, File])[]) =>
+    labels.map((label) => (typeof label === "string" ? { label, image: null } : { label: label[0], image: label[1] }));
+
+  it("needs a label for every extra image, each different and not the main image's", () => {
+    const mara = (extraImages: { label: string; image: File | null }[]) => ({ ...entry("Mara"), extraImages });
+    expect(validateProject({ ...PROJECT, characters: [mara(extras("Side view", "Back"))] })).toBeNull();
+    expect(validateProject({ ...PROJECT, characters: [mara(extras("Side view", " "))] })).toBe(
+      'Image 3 of "Mara" needs a label saying what it shows',
+    );
+    expect(validateProject({ ...PROJECT, characters: [mara(extras("Side view", "side-view!"))] })).toBe(
+      '"Mara" has more than one image called "side-view!": give them different labels',
+    );
+    expect(validateProject({ ...PROJECT, characters: [mara(extras("Main"))] })).toBe(
+      '"Mara" has more than one image called "Main": give them different labels',
+    );
+    expect(validateProject({ ...PROJECT, characters: [mara(extras("לילה"))] })).toBe(
+      'The label of image 2 of "Mara" needs at least one Latin letter or digit',
+    );
+    expect(validateProject({ ...PROJECT, characters: [mara(extras(["Side", file("s.gif", "image/gif")]))] })).toBe(
+      "s.gif isn't a PNG, JPEG or WebP image",
+    );
+  });
+
+  it("needs photos of every image of a prop that must match, and counts extra images in the total", () => {
+    const can = { ...entry("Fizz can", file("c.png", "image/png")), mustMatch: true, extraImages: extras("Open") };
+    expect(validateProject({ ...PROJECT, props: [can] })).toBe(
+      '"Fizz can" must match exactly, so its image "Open" needs a photo of the real thing',
+    );
+    const big = (name: string) => file(name, "image/png", MAX_IMAGE_BYTES);
+    const views = [2, 3, 4, 5, 6].map((n): [string, File] => [`View ${n}`, big(`${n}.png`)]);
+    const heavy = { ...entry("Mara", big("1.png")), extraImages: extras(...views) };
+    expect(validateProject({ ...PROJECT, characters: [heavy] })).toBe("The images add up to more than 50 MB");
   });
 
   it("needs a photo of props that must match", () => {

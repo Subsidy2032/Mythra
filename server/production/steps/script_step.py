@@ -5,7 +5,7 @@ import json
 import pydantic
 
 from server.constants.ai_platforms import ModelType
-from server.production.models import Project, SceneState, Script, Take
+from server.production.models import MAIN_IMAGE, Project, SceneState, Script, Shot, Take
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.target import Target
 
@@ -27,6 +27,7 @@ _EXAMPLE = {
             "location": "a location id",
             "characters": ["character ids visible in the shot"],
             "props": ["prop ids visible in the shot"],
+            "images": {"an id from characters, location or props": ["main", "or one of its other image ids"]},
             "line": "One spoken line, or empty",
             "speaker": "a character id, or null for the narrator",
             "line_kind": "dialogue if spoken on screen, otherwise narration",
@@ -124,6 +125,7 @@ def prepare_script(project: Project, scene: SceneState, script: Script, *, keep_
         unknown_props = [p for p in shot.props if p not in props]
         if unknown_props:
             raise StepError(f"{shot.id} refers to unknown props: {', '.join(unknown_props)}")
+        _check_images(project, shot)
         if shot.line_kind == "dialogue" and (shot.speaker is None or not shot.line):
             raise StepError(f"{shot.id} is dialogue, so it needs a line and a speaker")
 
@@ -147,6 +149,22 @@ def prepare_script(project: Project, scene: SceneState, script: Script, *, keep_
     return script
 
 
+def _check_images(project: Project, shot: Shot) -> None:
+    """A shot's images must be of entries in the shot, and be ones they have: MAIN_IMAGE, or an extra image."""
+    shown = [("character", c) for c in shot.characters] + [("prop", p) for p in shot.props]
+    if shot.location is not None:
+        shown.append(("location", shot.location))
+    for asset_id, images in shot.images.items():
+        kinds = [kind for kind, entry_id in shown if entry_id == asset_id]
+        if not kinds:
+            raise StepError(f"{shot.id} chooses images of {asset_id!r}, which isn't in the shot")
+        # Entries the script adds aren't in the bible yet, and have only a main image.
+        entries = [entry for kind in kinds if (entry := project.asset(kind, asset_id)) is not None]
+        for image in images:
+            if image != MAIN_IMAGE and not any(entry.extra_image(image) for entry in entries):
+                raise StepError(f"{shot.id} chooses image {image!r} of {asset_id!r}, which has no such image")
+
+
 def _assign_ids(items: list, used: set[str], prefix: str, next_number: int, keep_ids: bool) -> int:
     """Give items without an ID the next unused `prefix_NN`, check IDs are unique, and return the next number."""
     for item in items:
@@ -167,13 +185,22 @@ def _assign_ids(items: list, used: set[str], prefix: str, next_number: int, keep
     return next_number
 
 
+def _images(entry) -> str:
+    """An entry's other images, for the prompt's list of the bible."""
+    if not entry.extra_images:
+        return ""
+    return f" (other images: {', '.join(f'{image.id}: {image.label}' for image in entry.extra_images)})"
+
+
 def _prompt(project: Project, summaries: list[tuple[int, str]], direction: str | None) -> str:
-    characters = "\n".join(f"- {c.id}: {c.name}, {c.description}" for c in project.characters) or "None yet."
-    locations = "\n".join(f"- {loc.id}: {loc.name}, {loc.description}" for loc in project.locations) or "None yet."
+    characters = "\n".join(f"- {c.id}: {c.name}, {c.description}{_images(c)}" for c in project.characters)
+    locations = "\n".join(f"- {loc.id}: {loc.name}, {loc.description}{_images(loc)}" for loc in project.locations)
     props = "\n".join(
         f"- {prop.id}: {prop.name}, {prop.description}" + (" (must match exactly)" if prop.must_match else "")
+        + _images(prop)
         for prop in project.props
-    ) or "None yet."
+    )
+    characters, locations, props = (text or "None yet." for text in (characters, locations, props))
     tracks = "\n".join(
         f"- {track.id}: {track.name}, {track.duration_seconds:.0f}s"
         + (f", {track.description}" if track.description else "")
@@ -208,6 +235,10 @@ Direction for this scene: {direction or "Continue the story naturally."}
 
 Break the scene into short shots of a few seconds each, with at most one spoken line per shot.
 Refer to characters, locations and props by their ids, and list the props visible in each shot.
+Some have other images besides their main one (listed with them, by id). In a shot's images, give
+the ids of the images of an entry that fit what the camera sees, such as a side view for a profile
+shot; an entry left out shows its main image. Pick only the images that matter, since video models
+take only a few.
 Add any character, location or prop not listed above to new_characters, new_locations or new_props
 with a new lowercase id. Props marked "must match exactly" are real objects, such as the product
 being advertised: show them as they are, never redesign, relabel or invent variants of them.

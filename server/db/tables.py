@@ -110,6 +110,8 @@ class CharacterRow(Base):
     voices: Mapped[dict] = mapped_column(JSONB)
     # A VoiceSample (server/production/models.py), or null.
     voice_sample: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    # ExtraImages (server/production/models.py): reference images besides the main one.
+    extra_images: Mapped[list] = mapped_column(JSONB, server_default="[]")
 
 
 class LocationRow(Base):
@@ -120,6 +122,7 @@ class LocationRow(Base):
     position: Mapped[int] = mapped_column(Integer)
     name: Mapped[str] = mapped_column(Text)
     description: Mapped[str] = mapped_column(Text)
+    extra_images: Mapped[list] = mapped_column(JSONB, server_default="[]")
 
 
 class PropRow(Base):
@@ -131,6 +134,7 @@ class PropRow(Base):
     name: Mapped[str] = mapped_column(Text)
     description: Mapped[str] = mapped_column(Text)
     must_match: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    extra_images: Mapped[list] = mapped_column(JSONB, server_default="[]")
 
 
 class DocumentRow(Base):
@@ -199,6 +203,7 @@ class SlotRow(Base):
             "effect",
             "asset_kind",
             "asset_id",
+            "asset_image",
             name="uq_slots_target",
             postgresql_nulls_not_distinct=True,
         ),
@@ -219,6 +224,8 @@ class SlotRow(Base):
     effect: Mapped[str | None] = mapped_column(Id)
     asset_kind: Mapped[str | None] = mapped_column(String(16))
     asset_id: Mapped[str | None] = mapped_column(Id)
+    # One of the asset's extra images; NULL for its main image.
+    asset_image: Mapped[str | None] = mapped_column(Id)
     selected: Mapped[int | None] = mapped_column(Integer)
     skipped_hash: Mapped[str | None] = mapped_column(String(64))
     error: Mapped[str | None] = mapped_column(Text)
@@ -281,6 +288,8 @@ class JobRow(Base):
     effect: Mapped[str | None] = mapped_column(Id)
     asset_kind: Mapped[str | None] = mapped_column(String(16))
     asset_id: Mapped[str | None] = mapped_column(Id)
+    # One of the asset's extra images; NULL for its main image.
+    asset_image: Mapped[str | None] = mapped_column(Id)
     status: Mapped[str] = mapped_column(String(16), server_default="queued")
     cancel_requested: Mapped[bool] = mapped_column(Boolean, server_default=false())
     # Targets finished so far, as Target fields.

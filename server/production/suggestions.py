@@ -6,8 +6,8 @@ decides whether to use the suggestion, so it's made during the API request rathe
     title, premise, style   suggested by the text model from everything in the draft, documents included
     name, description       of one character, location or prop, also from everything in the draft
     image                   a character's, location's or prop's reference image, drawn from only its name and
-                            description and the project's style, with the reference image step's prompt
-                            (never for a must-match prop, whose image has to be of the real object)
+                            description and the project's style (and an extra image's label), with the reference
+                            image step's prompt (never for a must-match prop, whose images are of the real object)
     voice                   a character's voice (or, without an entry, the narrator's), chosen by the text model
                             from the voices the speech model offers; the suggestion is the voice's ID
 """
@@ -110,11 +110,15 @@ class SuggestionRequest(Record):
     # For a model that takes one (supports_seed): the same seed and form make the same suggestion. Without it, such a
     # model gets a new seed, returned with the suggestion.
     seed: Seed | None = None
+    # For an image: what an extra image shows (its label); empty for the entry's main image.
+    image_label: str = ""
 
     @model_validator(mode="after")
     def _check_entry(self) -> "SuggestionRequest":
         if self.project_id is not None and self.models:
             raise ValueError("A project's suggestions use its own models, so models are only for drafts")
+        if self.image_label and self.field != "image":
+            raise ValueError("image_label is only for images")
         if self.field in PROJECT_FIELDS:
             if self.entry is not None:
                 raise ValueError(f"{self.field} belongs to the project, so it takes no entry")
@@ -165,7 +169,8 @@ def suggest(request: SuggestionRequest, model: Model, voices: list[Voice] | None
         if not entry.name.strip() and not entry.description.strip():
             raise ValueError(f"Give the {request.entry.kind} a name or description before suggesting an image")
         image = reference_request(
-            model, request.entry.kind, entry.name, entry.description, draft.style, draft.aspect_ratio
+            model, request.entry.kind, entry.name, entry.description, draft.style, draft.aspect_ratio,
+            label=request.image_label.strip(),
         )
         return Suggestion(request.field, image=client.generate(image), seed=seed)
     return Suggestion(request.field, text=parse_text(client.generate(text_prompt(request))), seed=seed)

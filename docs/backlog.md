@@ -97,10 +97,11 @@ Tracks can only be a scene's music. Next steps:
 - **Fitting tracks to the scene.** A chosen track keeps its own length. Assembly should trim it with a fade, or loop it, to the scene's length, and the script could be told to pace the scene to the track.
 
 ### Several reference images per entry
-Characters, locations and props each have one reference image (the selected take), but one picture rarely covers how something looks from every side: a character from the front, the side and the back, a room from both ends, a product's front, back and open lid. Allow several images per entry, uploaded or generated (for example a character turnaround).
-- **Which ones a shot gets.** Video models take only a few reference images (`max_reference_images`), shared by everything in the shot. Send the images that fit the shot (the side of a product the camera sees), chosen by the script or by matching the shot's description, and keep the priority order (must-match props first).
-- **Keyframes** can take more references than videos, so they could get every image of what's in the shot.
-- **Staleness.** Changing one image should only make the shots that used it stale.
+Characters, locations and props can have extra reference images besides the main one, each labelled with what it shows ("side view", "open lid"), uploaded or generated from the label. The script chooses which images each shot uses (`shots[].images`), and only those reach its keyframe and video. What's left:
+- **Deleting and reordering extra images.** They can be added and relabelled, but not removed: removing one would also have to update the scripts whose shots chose it.
+- **Keyframes** can take more references than videos, so they could get every image of what's in the shot, not only the ones the shot chose.
+- **Choosing without the script.** A shot's images are only chosen when the script is written or edited. Adding an image later doesn't reach existing shots unless their script is edited. A step could match images to shots by their description.
+- **Characters the script adds** have only a main image; the script could ask for more (a turnaround).
 - **Character looks** (see Characters that change over the story) are a set of images too: a look could be one entry's images for one costume, so the two should be designed together.
 
 ### Seeds

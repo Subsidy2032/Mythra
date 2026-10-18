@@ -1,55 +1,87 @@
-"""Reference images of the bible's characters and locations, shared by every scene."""
+"""Reference images of the bible's characters, locations and props, shared by every scene.
+
+An asset has a main image and may have extra ones (a side view, an open box). The routes for one image's takes take
+?image= with an extra image's ID; without it they're for the main image.
+"""
 
 from fastapi import APIRouter, UploadFile
 from fastapi.responses import FileResponse
 
 from server.api.deps import Idle, PipelineDep, QueueDep
-from server.api.schemas import AssetOut, SeedChoice, SlotStatusOut, TakeChoice
+from server.api.schemas import AssetOut, ExtraImageCreate, ExtraImageUpdate, SeedChoice, SlotStatusOut, TakeChoice
 from server.production.jobs import Job
-from server.production.models import AssetKind, Slot
+from server.production.models import AssetKind, ExtraImage, Slot
 
 router = APIRouter(tags=["assets"])
 ASSET = "/projects/{project_id}/assets/{kind}/{asset_id}"
 
 
+@router.post(ASSET + "/images", status_code=201, dependencies=[Idle])
+def add_extra_image(
+    project_id: str, kind: AssetKind, asset_id: str, body: ExtraImageCreate, pipeline: PipelineDep
+) -> ExtraImage:
+    """Add a reference image besides the main one, labelled with what it shows; then upload or generate its takes."""
+    return pipeline.add_extra_image(project_id, kind, asset_id, body.label, image_id=body.id)
+
+
+@router.patch(ASSET + "/images/{image_id}", dependencies=[Idle])
+def update_extra_image(
+    project_id: str, kind: AssetKind, asset_id: str, image_id: str, body: ExtraImageUpdate, pipeline: PipelineDep
+) -> ExtraImage:
+    return pipeline.update_extra_image(project_id, kind, asset_id, image_id, body.label)
+
+
 @router.get(ASSET)
-def get_asset(project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep) -> AssetOut:
+def get_asset(
+    project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep, image: str | None = None
+) -> AssetOut:
     return AssetOut(
-        status=SlotStatusOut.of(pipeline.asset_status(project_id, kind, asset_id)),
-        slot=pipeline.asset_slot(project_id, kind, asset_id),
+        status=SlotStatusOut.of(pipeline.asset_status(project_id, kind, asset_id, image=image)),
+        slot=pipeline.asset_slot(project_id, kind, asset_id, image=image),
     )
 
 
 @router.post(ASSET + "/jobs", status_code=202)
-def generate(project_id: str, kind: AssetKind, asset_id: str, queue: QueueDep) -> Job:
+def generate(project_id: str, kind: AssetKind, asset_id: str, queue: QueueDep, image: str | None = None) -> Job:
     """Queue a new reference image take."""
-    return queue.enqueue_asset(project_id, kind, asset_id)
+    return queue.enqueue_asset(project_id, kind, asset_id, image)
 
 
 @router.post(ASSET + "/takes", status_code=201, dependencies=[Idle])
-def upload_take(project_id: str, kind: AssetKind, asset_id: str, file: UploadFile, pipeline: PipelineDep) -> Slot:
-    pipeline.upload_asset(project_id, kind, asset_id, file.file.read())
-    return pipeline.asset_slot(project_id, kind, asset_id)
+def upload_take(
+    project_id: str, kind: AssetKind, asset_id: str, file: UploadFile, pipeline: PipelineDep, image: str | None = None
+) -> Slot:
+    pipeline.upload_asset(project_id, kind, asset_id, file.file.read(), image=image)
+    return pipeline.asset_slot(project_id, kind, asset_id, image=image)
 
 
 @router.put(ASSET + "/selected", status_code=204, dependencies=[Idle])
-def select_take(project_id: str, kind: AssetKind, asset_id: str, body: TakeChoice, pipeline: PipelineDep) -> None:
-    pipeline.select_asset_take(project_id, kind, asset_id, body.take)
+def select_take(
+    project_id: str, kind: AssetKind, asset_id: str, body: TakeChoice, pipeline: PipelineDep, image: str | None = None
+) -> None:
+    pipeline.select_asset_take(project_id, kind, asset_id, body.take, image=image)
 
 
 @router.post(ASSET + "/accept", status_code=204, dependencies=[Idle])
-def accept(project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep) -> None:
-    pipeline.accept_asset(project_id, kind, asset_id)
+def accept(project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep, image: str | None = None) -> None:
+    pipeline.accept_asset(project_id, kind, asset_id, image=image)
 
 
 @router.put(ASSET + "/seed", status_code=204, dependencies=[Idle])
-def set_seed(project_id: str, kind: AssetKind, asset_id: str, body: SeedChoice, pipeline: PipelineDep) -> None:
+def set_seed(
+    project_id: str, kind: AssetKind, asset_id: str, body: SeedChoice, pipeline: PipelineDep, image: str | None = None
+) -> None:
     """Pin the seed of the reference image, like a scene output's."""
-    pipeline.set_asset_seed(project_id, kind, asset_id, body.seed)
+    pipeline.set_asset_seed(project_id, kind, asset_id, body.seed, image=image)
 
 
 @router.get(ASSET + "/file", response_class=FileResponse)
 def take_file(
-    project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep, take: int | None = None
+    project_id: str,
+    kind: AssetKind,
+    asset_id: str,
+    pipeline: PipelineDep,
+    image: str | None = None,
+    take: int | None = None,
 ) -> FileResponse:
-    return FileResponse(pipeline.asset_take_path(project_id, kind, asset_id, take=take))
+    return FileResponse(pipeline.asset_take_path(project_id, kind, asset_id, image=image, take=take))

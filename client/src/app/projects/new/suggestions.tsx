@@ -7,14 +7,17 @@ import { MAX_SEED, randomSeed, type SuggestionRequest } from "@/lib/project-form
 import { suggestField, type SuggestState } from "./actions";
 import styles from "./new-project.module.css";
 
+/** A field's seed kept by the form rather than the field, such as an image's, which images added after it get. */
+export type HeldSeed = { seed: number | null; onSeed: (seed: number | null) => void };
+
 /**
  * Asks for a suggestion of the form as it is when asked (request is called then), and keeps the answer. seedable:
- * the model that makes it takes a seed, so the field can give it one.
+ * the model that makes it takes a seed, so the field can give it one; held: the seed, when the form keeps it.
  */
-export function useSuggestion(request: () => SuggestionRequest, seedable = false) {
+export function useSuggestion(request: () => SuggestionRequest, seedable = false, held?: HeldSeed) {
   const [result, setResult] = useState<SuggestState | null>(null);
   const [pending, startTransition] = useTransition();
-  const seed = useSeed(seedable);
+  const seed = useSeed(seedable, held);
   const ask = () =>
     startTransition(async () => {
       const next = await suggestField({ ...request(), ...(seed.sent !== null && { seed: seed.sent }) });
@@ -26,9 +29,11 @@ export function useSuggestion(request: () => SuggestionRequest, seedable = false
 export type SeedState = ReturnType<typeof useSeed>;
 
 /** A field's seed: null for a new one with every suggestion, or one to give the model each time. */
-function useSeed(seedable: boolean) {
-  const [seed, setSeed] = useState<number | null>(null);
+function useSeed(seedable: boolean, held?: HeldSeed) {
+  const [own, setOwn] = useState<number | null>(null);
   const [open, setOpen] = useState(false);
+  const seed = held ? held.seed : own;
+  const setSeed = held ? held.onSeed : setOwn;
   // A seed is only sent while the field's model takes one; it's kept for when such a model is chosen again.
   return { seedable, seed, setSeed, open, setOpen, sent: seedable ? seed : null };
 }
@@ -157,12 +162,14 @@ export function SuggestImage({
   request,
   onUse,
   seedable = false,
+  seed: held,
 }: {
   request: () => SuggestionRequest;
   onUse: (image: File) => void;
   seedable?: boolean;
+  seed?: HeldSeed;
 }) {
-  const { result, pending, ask, clear, seed } = useSuggestion(request, seedable);
+  const { result, pending, ask, clear, seed } = useSuggestion(request, seedable, held);
   const image = result && "image" in result ? result : null;
   return (
     <>

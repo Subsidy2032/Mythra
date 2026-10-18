@@ -197,7 +197,8 @@ def test_api_props(client, project_id):
     created = client.post(f"/projects/{project_id}/props", json={"name": "Fizz", "description": "A red can",
                                                                  "must_match": True})
     assert created.status_code == 201
-    assert created.json() == {"id": "fizz", "name": "Fizz", "description": "A red can", "must_match": True}
+    assert created.json() == {"id": "fizz", "name": "Fizz", "description": "A red can", "must_match": True,
+                              "extra_images": []}
     lamp = client.post(f"/projects/{project_id}/props", json={"name": "Lamp", "description": "Brass"})
     assert lamp.json()["must_match"] is False
 

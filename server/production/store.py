@@ -193,11 +193,18 @@ class ProjectStore:
                 narrator_voice_sample=row.narrator_voice_sample,
                 characters=[
                     Character(id=c.id, name=c.name, description=c.description, voices=c.voices,
-                              voice_sample=c.voice_sample)
+                              voice_sample=c.voice_sample, extra_images=c.extra_images)
                     for c in characters
                 ],
-                locations=[Location(id=loc.id, name=loc.name, description=loc.description) for loc in locations],
-                props=[Prop(id=p.id, name=p.name, description=p.description, must_match=p.must_match) for p in props],
+                locations=[
+                    Location(id=loc.id, name=loc.name, description=loc.description, extra_images=loc.extra_images)
+                    for loc in locations
+                ],
+                props=[
+                    Prop(id=p.id, name=p.name, description=p.description, must_match=p.must_match,
+                         extra_images=p.extra_images)
+                    for p in props
+                ],
                 documents=[Document(id=d.id, name=d.name, text=d.text) for d in documents],
                 tracks=[
                     Track(id=t.id, name=t.name, description=t.description, media_key=t.media_key,
@@ -234,17 +241,18 @@ class ProjectStore:
                     session.execute(delete(table).where(table.project_id == project.id))
                 session.add_all(
                     CharacterRow(project_id=project.id, id=c.id, position=i, name=c.name, description=c.description,
-                                 voices=c.voices, voice_sample=_json(c.voice_sample))
+                                 voices=c.voices, voice_sample=_json(c.voice_sample),
+                                 extra_images=_json_list(c.extra_images))
                     for i, c in enumerate(project.characters)
                 )
                 session.add_all(
                     LocationRow(project_id=project.id, id=loc.id, position=i, name=loc.name,
-                                description=loc.description)
+                                description=loc.description, extra_images=_json_list(loc.extra_images))
                     for i, loc in enumerate(project.locations)
                 )
                 session.add_all(
                     PropRow(project_id=project.id, id=p.id, position=i, name=p.name, description=p.description,
-                            must_match=p.must_match)
+                            must_match=p.must_match, extra_images=_json_list(p.extra_images))
                     for i, p in enumerate(project.props)
                 )
                 session.add_all(
@@ -469,6 +477,10 @@ def _json(record: Record | None) -> dict | None:
     return None if record is None else record.model_dump(mode="json")
 
 
+def _json_list(records: list[Record]) -> list[dict]:
+    return [record.model_dump(mode="json") for record in records]
+
+
 def _flush(session: Session, conflict_message: str) -> None:
     try:
         session.flush()
@@ -483,6 +495,8 @@ def _scene_folder(number: int) -> str:
 def _media_key(project_id: str, step_name: str, target: Target, number: int, extension: str) -> str:
     if target.is_asset:
         folder = f"assets/{target.asset_kind}/{target.asset_id}/{step_name}"
+        if target.image is not None:
+            folder += f"/{target.image}"
     elif target.effect is not None:
         folder = f"{_scene_folder(target.scene)}/shots/{target.shot}/{step_name}/{target.effect}"
     elif target.shot is not None:
@@ -499,7 +513,7 @@ def _slots_query(project_id: str, scene_number: int | None):
 
 def _slot_key(row: SlotRow) -> str:
     if row.scene_number is None:
-        target = Target.for_asset(row.asset_kind, row.asset_id)
+        target = Target.for_asset(row.asset_kind, row.asset_id, row.asset_image)
     elif row.effect is not None:
         target = Target.for_effect(row.scene_number, row.shot, row.effect)
     elif row.shot is not None:
@@ -568,6 +582,7 @@ def _save_slots(
                 effect=target.effect,
                 asset_kind=target.asset_kind,
                 asset_id=target.asset_id,
+                asset_image=target.image,
             )
             session.add(row)
             session.flush()

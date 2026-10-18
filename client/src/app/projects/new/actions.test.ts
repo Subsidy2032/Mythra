@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   addBibleEntry,
   addDocument,
+  addExtraImage,
   ApiError,
   cloneVoice,
   createProject,
@@ -28,6 +29,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   createProject: vi.fn(),
   deleteProject: vi.fn(),
   addBibleEntry: vi.fn(),
+  addExtraImage: vi.fn(),
   uploadReferenceImage: vi.fn(),
   uploadTrack: vi.fn(),
   addDocument: vi.fn(),
@@ -146,6 +148,47 @@ it("removes the project when a voice is refused", async () => {
   vi.mocked(setNarratorVoice).mockRejectedValue(new ApiError(409, "project is busy"));
   expect(await submit({ ...PROJECT, narratorVoice: "warm" })).toEqual({ error: "project is busy" });
   expect(deleteProject).toHaveBeenCalledWith("t1", "night-signal");
+});
+
+it("adds extra images after the main one, uploading those that have a file", async () => {
+  vi.mocked(addExtraImage).mockImplementation(async (_token, _project, _kind, _id, label) => ({
+    id: label.toLowerCase().replace(/ /g, "_"),
+    label,
+  }));
+  const input: ProjectInput = {
+    ...PROJECT,
+    characters: [
+      {
+        name: "Mara Voss",
+        description: "",
+        image: await imageFile("mara.png", "png"),
+        extraImages: [
+          { label: " Side view ", image: await imageFile("side.jpg", "jpeg") },
+          { label: "Back", image: null },
+        ],
+      },
+    ],
+  };
+  expect(await redirectOf(submit(input))).toBe("/");
+
+  expect(vi.mocked(addExtraImage).mock.calls).toEqual([
+    ["t1", "night-signal", "character", "mara_voss", "Side view"],
+    ["t1", "night-signal", "character", "mara_voss", "Back"],
+  ]);
+  const uploads = vi.mocked(uploadReferenceImage).mock.calls;
+  expect(uploads.map(([, , kind, id, png, image]) => [kind, id, isPng(png), image])).toEqual([
+    ["character", "mara_voss", true, undefined],
+    ["character", "mara_voss", true, "side_view"],
+  ]);
+});
+
+it("refuses unreadable extra images before creating anything", async () => {
+  const fake = new File(["not an image"], "side.png", { type: "image/png" });
+  const mara = { name: "Mara", description: "", image: null, extraImages: [{ label: "Side", image: fake }] };
+  expect(await submit({ ...PROJECT, characters: [mara] })).toEqual({
+    error: 'The image "Side" of character "Mara" can\'t be read',
+  });
+  expect(createProject).not.toHaveBeenCalled();
 });
 
 it("creates props, then tracks, then documents", async () => {

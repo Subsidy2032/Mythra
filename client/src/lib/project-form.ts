@@ -1,3 +1,5 @@
+import type { Voice } from "@/lib/api";
+
 // The new-project form's fields, how they travel as FormData to the Server Action, and the checks both
 // sides run: the browser before submitting, the action again on what it receives.
 
@@ -10,6 +12,9 @@ export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
 export const MAX_TRACK_BYTES = 30 * 1024 * 1024;
 export const MAX_TOTAL_TRACK_BYTES = 60 * 1024 * 1024;
 export const AUDIO_EXTENSIONS = [".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac"];
+// Recordings a voice is cloned from, sent as they are like tracks (MAX_VOICE_SAMPLE_BYTES in the API's pipeline.py).
+export const MAX_VOICE_SAMPLE_BYTES = 10 * 1024 * 1024;
+export const MAX_TOTAL_VOICE_SAMPLE_BYTES = 30 * 1024 * 1024;
 // Documents go into prompts whole; the API's limits (server/production/models.py).
 export const MAX_DOCUMENT_CHARS = 20_000;
 export const MAX_TOTAL_DOCUMENT_CHARS = 60_000;
@@ -25,6 +30,12 @@ export type EntryInput = {
   image: File | null;
   // Props only: a real object (a product, logo or packaging) whose image is uploaded, never generated.
   mustMatch?: boolean;
+  // Characters only: the ID of the voice they speak in, on the project's speech platform. None uses its default voice.
+  voice?: string;
+  // Characters only: a recording of them to clone their voice from instead, with the user's confirmation that they
+  // have the speaker's permission.
+  voiceSample?: File | null;
+  voiceConsent?: boolean;
 };
 
 /** A music track of the project's own, such as a jingle, that scenes can use as their music. */
@@ -50,9 +61,15 @@ export type ProjectInput = {
   props: EntryInput[];
   tracks: TrackInput[];
   documents: DocumentInput[];
+  // Like characters' voices: "" uses the platform's default voice.
+  narratorVoice: string;
+  narratorVoiceSample: File | null;
+  narratorVoiceConsent: boolean;
+  // The platform of the default speech model, whose voices the form offers; voice IDs belong to it.
+  voicePlatform: string;
 };
 
-export type SuggestionField = "title" | "premise" | "style" | "name" | "description" | "image";
+export type SuggestionField = "title" | "premise" | "style" | "name" | "description" | "image" | "voice";
 
 /** A character, location or prop by its place in the form, since it has no ID before the project is created. */
 export type EntryRef = { kind: EntryKind; index: number };
@@ -65,12 +82,14 @@ export type SuggestionRequest = {
     premise: string;
     style: string;
     aspect_ratio: string;
-    characters: { name: string; description: string }[];
+    characters: { name: string; description: string; voice: string }[];
     locations: { name: string; description: string }[];
     props: { name: string; description: string; must_match: boolean }[];
     documents: { name: string; text: string }[];
+    narrator_voice: string;
   };
-  // For a character's, location's or prop's name, description or image.
+  // For a character's, location's or prop's name, description or image, or a character's voice (without one, a
+  // voice is the narrator's).
   entry?: EntryRef;
 };
 
@@ -101,12 +120,20 @@ export function imageError(file: File): string | null {
   return null;
 }
 
-export function trackError(file: File): string | null {
+function audioError(file: File, maxBytes: number): string | null {
   if (!AUDIO_EXTENSIONS.some((extension) => file.name.toLowerCase().endsWith(extension))) {
     return `${file.name} isn't an MP3, WAV, M4A, Ogg or FLAC file`;
   }
-  if (file.size > MAX_TRACK_BYTES) return `${file.name} is larger than ${MAX_TRACK_BYTES / 1024 / 1024} MB`;
+  if (file.size > maxBytes) return `${file.name} is larger than ${maxBytes / 1024 / 1024} MB`;
   return null;
+}
+
+export function trackError(file: File): string | null {
+  return audioError(file, MAX_TRACK_BYTES);
+}
+
+export function voiceSampleError(file: File): string | null {
+  return audioError(file, MAX_VOICE_SAMPLE_BYTES);
 }
 
 /** Finds names that would make the same ID (the API makes IDs from names) within one list. */
@@ -124,8 +151,47 @@ function nameClash(label: string, names: string[]): string | null {
   return null;
 }
 
-/** The first problem with the form, or null when it can be sent. */
-export function validateProject(input: ProjectInput): string | null {
+/**
+ * A recording to clone a voice from must be audio, with the speaker's permission confirmed. Otherwise, with the voices
+ * the form offers: a chosen voice must be one of them, and when none is the platform's default voice, every speaker
+ * needs one, or their lines can't be spoken.
+ */
+function voiceProblem(input: ProjectInput, voices: Voice[]): string | null {
+  const offered = new Set(voices.map((voice) => voice.id));
+  const needed = voices.length > 0 && !voices.some((voice) => voice.is_default);
+  const speakers = [
+    ...input.characters.map((character, index) => ({
+      who: character.name.trim() || `character ${index + 1}`,
+      voice: character.voice ?? "",
+      sample: character.voiceSample ?? null,
+      consent: !!character.voiceConsent,
+    })),
+    {
+      who: "the narrator",
+      voice: input.narratorVoice,
+      sample: input.narratorVoiceSample,
+      consent: input.narratorVoiceConsent,
+    },
+  ];
+  let sampleBytes = 0;
+  for (const { who, voice, sample, consent } of speakers) {
+    if (sample) {
+      const error = voiceSampleError(sample);
+      if (error) return error;
+      if (!consent) return `Confirm that you have permission to clone the voice of ${who}`;
+      sampleBytes += sample.size;
+    } else if (voice ? voices.length > 0 && !offered.has(voice) : needed) {
+      return `Choose a voice for ${who}`;
+    }
+  }
+  if (sampleBytes > MAX_TOTAL_VOICE_SAMPLE_BYTES) {
+    return `The voice recordings add up to more than ${MAX_TOTAL_VOICE_SAMPLE_BYTES / 1024 / 1024} MB`;
+  }
+  return null;
+}
+
+/** The first problem with the form, or null when it can be sent; voices are checked when the offered ones are given. */
+export function validateProject(input: ProjectInput, voices: Voice[] = []): string | null {
   if (!input.title.trim()) return "Give the project a title";
   if (!idFromName(input.title, "-")) return "The title needs at least one Latin letter or digit, to make the project's ID";
   if (!input.premise.trim()) return "Describe the premise";
@@ -177,12 +243,13 @@ export function validateProject(input: ProjectInput): string | null {
   if (characters > MAX_TOTAL_DOCUMENT_CHARS) {
     return `The documents add up to more than ${MAX_TOTAL_DOCUMENT_CHARS} characters`;
   }
-  return null;
+  return voiceProblem(input, voices);
 }
 
 /**
- * Fields: title, premise, style, aspect_ratio; character.<n>.name / .description / .image (and location, and prop
- * with .must_match); track.<n>.name / .description / .file; document.<n>.name / .text.
+ * Fields: title, premise, style, aspect_ratio, narrator_voice, narrator_voice_sample, narrator_voice_consent,
+ * voice_platform; character.<n>.name / .description / .image / .voice / .voice_sample / .voice_consent (and location,
+ * and prop with .must_match); track.<n>.name / .description / .file; document.<n>.name / .text.
  */
 export function toFormData(input: ProjectInput): FormData {
   const data = new FormData();
@@ -190,12 +257,19 @@ export function toFormData(input: ProjectInput): FormData {
   data.set("premise", input.premise);
   data.set("style", input.style);
   data.set("aspect_ratio", input.aspectRatio);
+  data.set("narrator_voice", input.narratorVoice);
+  if (input.narratorVoiceSample) data.set("narrator_voice_sample", input.narratorVoiceSample);
+  if (input.narratorVoiceConsent) data.set("narrator_voice_consent", "on");
+  data.set("voice_platform", input.voicePlatform);
   for (const kind of KINDS) {
     for (const [index, entry] of entriesOf(input, kind).entries()) {
       data.set(`${kind}.${index}.name`, entry.name);
       data.set(`${kind}.${index}.description`, entry.description);
       if (entry.image) data.set(`${kind}.${index}.image`, entry.image);
       if (entry.mustMatch) data.set(`${kind}.${index}.must_match`, "on");
+      if (entry.voice) data.set(`${kind}.${index}.voice`, entry.voice);
+      if (entry.voiceSample) data.set(`${kind}.${index}.voice_sample`, entry.voiceSample);
+      if (entry.voiceConsent) data.set(`${kind}.${index}.voice_consent`, "on");
     }
   }
   for (const [index, track] of input.tracks.entries()) {
@@ -232,12 +306,20 @@ export function fromFormData(data: FormData): ProjectInput {
     return [...found].sort((a, b) => a - b);
   };
   const entries = (kind: EntryKind): EntryInput[] =>
-    indexes(kind).map((index) => ({
-      name: text(`${kind}.${index}.name`),
-      description: text(`${kind}.${index}.description`),
-      image: file(`${kind}.${index}.image`),
-      ...(kind === "prop" && { mustMatch: data.get(`${kind}.${index}.must_match`) === "on" }),
-    }));
+    indexes(kind).map((index) => {
+      const voice = text(`${kind}.${index}.voice`);
+      const voiceSample = file(`${kind}.${index}.voice_sample`);
+      const voiceConsent = data.get(`${kind}.${index}.voice_consent`) === "on";
+      return {
+        name: text(`${kind}.${index}.name`),
+        description: text(`${kind}.${index}.description`),
+        image: file(`${kind}.${index}.image`),
+        ...(kind === "prop" && { mustMatch: data.get(`${kind}.${index}.must_match`) === "on" }),
+        ...(kind === "character" && voice && { voice }),
+        ...(kind === "character" && voiceSample && { voiceSample }),
+        ...(kind === "character" && voiceConsent && { voiceConsent }),
+      };
+    });
   return {
     title: text("title"),
     premise: text("premise"),
@@ -255,10 +337,17 @@ export function fromFormData(data: FormData): ProjectInput {
       name: text(`document.${index}.name`),
       text: text(`document.${index}.text`),
     })),
+    narratorVoice: text("narrator_voice"),
+    narratorVoiceSample: file("narrator_voice_sample"),
+    narratorVoiceConsent: data.get("narrator_voice_consent") === "on",
+    voicePlatform: text("voice_platform"),
   };
 }
 
-/** The request for a suggestion of a project field, or (with entry) of a character's, location's or prop's field. */
+/**
+ * The request for a suggestion of a project field, or (with entry) of a character's, location's or prop's field. A
+ * voice without entry is the narrator's.
+ */
 export function suggestionRequest(input: ProjectInput, field: SuggestionField, entry?: EntryRef): SuggestionRequest {
   const text = (entries: EntryInput[]) => entries.map(({ name, description }) => ({ name, description }));
   return {
@@ -268,10 +357,11 @@ export function suggestionRequest(input: ProjectInput, field: SuggestionField, e
       premise: input.premise,
       style: input.style,
       aspect_ratio: input.aspectRatio,
-      characters: text(input.characters),
+      characters: input.characters.map(({ name, description, voice }) => ({ name, description, voice: voice ?? "" })),
       locations: text(input.locations),
       props: input.props.map(({ name, description, mustMatch }) => ({ name, description, must_match: !!mustMatch })),
       documents: input.documents.map(({ name, text }) => ({ name, text })),
+      narrator_voice: input.narratorVoice,
     },
     ...(entry && { entry }),
   };

@@ -44,6 +44,7 @@ from server.production.models import (
     ModelChoice,
     Project,
     Prop,
+    Record,
     SceneState,
     Slot,
     Take,
@@ -114,6 +115,7 @@ class ProjectStore:
                     clip_seconds=list(model.clip_seconds),
                     aspect_ratios=list(model.aspect_ratios),
                     max_seconds=model.max_seconds,
+                    supports_voice_cloning=model.supports_voice_cloning,
                     retired=model.retired,
                     is_default=model.is_default,
                     notes=model.notes,
@@ -187,8 +189,11 @@ class ProjectStore:
                 style=row.style,
                 aspect_ratio=row.aspect_ratio,
                 narrator_voices=row.narrator_voices,
+                narrator_voice_sample=row.narrator_voice_sample,
                 characters=[
-                    Character(id=c.id, name=c.name, description=c.description, voices=c.voices) for c in characters
+                    Character(id=c.id, name=c.name, description=c.description, voices=c.voices,
+                              voice_sample=c.voice_sample)
+                    for c in characters
                 ],
                 locations=[Location(id=loc.id, name=loc.name, description=loc.description) for loc in locations],
                 props=[Prop(id=p.id, name=p.name, description=p.description, must_match=p.must_match) for p in props],
@@ -220,6 +225,7 @@ class ProjectStore:
                 row.style = project.style
                 row.aspect_ratio = project.aspect_ratio
                 row.narrator_voices = project.narrator_voices
+                row.narrator_voice_sample = _json(project.narrator_voice_sample)
                 row.version = project.version + 1
                 _flush(session, f"Project {project.id!r} was created by someone else at the same time")
 
@@ -227,7 +233,7 @@ class ProjectStore:
                     session.execute(delete(table).where(table.project_id == project.id))
                 session.add_all(
                     CharacterRow(project_id=project.id, id=c.id, position=i, name=c.name, description=c.description,
-                                 voices=c.voices)
+                                 voices=c.voices, voice_sample=_json(c.voice_sample))
                     for i, c in enumerate(project.characters)
                 )
                 session.add_all(
@@ -382,6 +388,16 @@ class ProjectStore:
         self.media.write(key, data)
         return key, digest
 
+    def write_voice_sample_file(
+        self, project_id: str, character_id: str | None, data: bytes, extension: str
+    ) -> tuple[str, str]:
+        """Write the recording a character's (or the narrator's, with None) voice is cloned from; returns key, hash."""
+        digest = content_hash(data)
+        speaker = "narrator" if character_id is None else f"characters/{character_id}"
+        key = f"{project_id}/voice_samples/{speaker}/{digest[:12]}{extension}"
+        self.media.write(key, data)
+        return key, digest
+
     def delete_media_file(self, key: str) -> None:
         self.media.delete(key)
 
@@ -394,7 +410,7 @@ class ProjectStore:
         return self.media_path(take).read_bytes()
 
     def orphaned_media(self, min_age: timedelta = ORPHAN_MIN_AGE) -> list[str]:
-        """Keys of media files that no take or track points to and that are older than min_age.
+        """Keys of media files that no take, track or voice sample points to and that are older than min_age.
 
         Newer files are left alone: a run writes its file just before saving the take that points to it.
         """
@@ -403,6 +419,9 @@ class ProjectStore:
         with self.sessions() as session:
             recorded = set(session.scalars(select(TakeRow.media_key).where(TakeRow.media_key.is_not(None))))
             recorded |= set(session.scalars(select(TrackRow.media_key)))
+            for column in (CharacterRow.voice_sample, ProjectRow.narrator_voice_sample):
+                samples = session.scalars(select(column).where(column.is_not(None)))
+                recorded |= {sample["media_key"] for sample in samples}
         return [key for key in candidates if key not in recorded]
 
     def delete_orphaned_media(self, min_age: timedelta = ORPHAN_MIN_AGE) -> list[str]:
@@ -434,10 +453,16 @@ def _model(row: ModelRow) -> Model:
         clip_seconds=tuple(row.clip_seconds),
         aspect_ratios=tuple(row.aspect_ratios),
         max_seconds=row.max_seconds,
+        supports_voice_cloning=row.supports_voice_cloning,
         retired=row.retired,
         is_default=row.is_default,
         notes=row.notes,
     )
+
+
+def _json(record: Record | None) -> dict | None:
+    """A record as it's stored in a JSONB column."""
+    return None if record is None else record.model_dump(mode="json")
 
 
 def _flush(session: Session, conflict_message: str) -> None:

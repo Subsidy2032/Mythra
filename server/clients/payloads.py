@@ -4,7 +4,7 @@ Text clients take and return a str; the other model types use these:
 
     IMAGE    ImageInput   -> bytes
     VIDEO    VideoInput   -> bytes
-    SPEECH   SpeechInput  -> AudioOutput
+    SPEECH   SpeechInput  -> AudioOutput   (speech clients also list their voices: Voice)
     MUSIC    MusicInput   -> bytes
     LIPSYNC  LipSyncInput -> bytes
     SOUND    SoundInput   -> bytes
@@ -33,6 +33,17 @@ class VideoInput:
 class SpeechInput:
     text: str
     voice: str
+
+
+@dataclass(frozen=True)
+class Voice:
+    """A voice a speech model can speak in; id is what SpeechInput.voice takes."""
+
+    id: str
+    name: str
+    description: str = ""
+    # A short recording of the voice, when the provider has one.
+    sample_url: str | None = None
 
 
 @dataclass(frozen=True)

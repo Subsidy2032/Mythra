@@ -77,6 +77,7 @@ class ModelRow(Base):
     clip_seconds: Mapped[list[int]] = mapped_column(ARRAY(Integer))
     aspect_ratios: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}")
     max_seconds: Mapped[int] = mapped_column(Integer, server_default="0")
+    supports_voice_cloning: Mapped[bool] = mapped_column(Boolean, server_default=false())
     retired: Mapped[bool] = mapped_column(Boolean)
     is_default: Mapped[bool] = mapped_column(Boolean, server_default=false())
     notes: Mapped[str] = mapped_column(Text)
@@ -91,6 +92,8 @@ class ProjectRow(Base):
     style: Mapped[str] = mapped_column(Text)
     aspect_ratio: Mapped[str] = mapped_column(String(16))
     narrator_voices: Mapped[dict] = mapped_column(JSONB)
+    # A VoiceSample (server/production/models.py), or null.
+    narrator_voice_sample: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     version: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -104,6 +107,8 @@ class CharacterRow(Base):
     name: Mapped[str] = mapped_column(Text)
     description: Mapped[str] = mapped_column(Text)
     voices: Mapped[dict] = mapped_column(JSONB)
+    # A VoiceSample (server/production/models.py), or null.
+    voice_sample: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
 
 
 class LocationRow(Base):

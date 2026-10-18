@@ -1,7 +1,9 @@
 """Shared test helpers: the test database, and a fake "kit" platform whose clients return controllable outputs."""
 
+import io
 import json
 import logging
+import wave
 from typing import Any, Callable
 
 import pytest
@@ -15,7 +17,8 @@ from sqlalchemy.orm import sessionmaker
 from server.api.app import create_app
 from server.auth.users import UserStore
 from server.clients.base_client import BaseClient
-from server.clients.payloads import AudioOutput
+from server.clients.payloads import AudioOutput, Voice
+from server.clients.speech_client import SpeechVoices, VoiceCloning
 from server.config import get_settings
 from server.constants.ai_platforms import Model, ModelType, Platform
 from server.db.engine import make_engine
@@ -77,6 +80,12 @@ def store(db_sessions, tmp_path):
 
 KIT_PLATFORM = "kit"
 KIT_VOICE = "kit-voice"
+# What the kit speech model offers; the first is the platform's default voice.
+KIT_VOICES = [
+    Voice(KIT_VOICE, "Kit", "A plain test voice"),
+    Voice("kit-deep", "Deep", "A low older voice", sample_url="https://voices.example/kit-deep.mp3"),
+    Voice("kit-bright", "Bright", "A light young voice"),
+]
 # The first model of each type is the one projects in tests use.
 KIT_MODELS = [
     Model(KIT_PLATFORM, "kit-text", ModelType.TEXT),
@@ -85,7 +94,7 @@ KIT_MODELS = [
           clip_seconds=(4, 8), aspect_ratios=("16:9", "1:1")),
     Model(KIT_PLATFORM, "kit-video-basic", ModelType.VIDEO, clip_seconds=(10,), aspect_ratios=("16:9",)),
     Model(KIT_PLATFORM, "kit-video-unknown", ModelType.VIDEO, aspect_ratios=("16:9",)),
-    Model(KIT_PLATFORM, "kit-speech", ModelType.SPEECH),
+    Model(KIT_PLATFORM, "kit-speech", ModelType.SPEECH, supports_voice_cloning=True),
     Model(KIT_PLATFORM, "kit-music", ModelType.MUSIC, max_seconds=300),
     Model(KIT_PLATFORM, "kit-sound", ModelType.SOUND, max_seconds=10),
     Model(KIT_PLATFORM, "kit-lipsync", ModelType.LIPSYNC),
@@ -124,6 +133,17 @@ def script_dict(shots=None, *, summary="The hero arrives in town.", music_needed
     }
 
 
+def wav(seconds: float = 2.0) -> bytes:
+    """A silent mono WAV file, made here so the tests need no audio fixtures."""
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as file:
+        file.setnchannels(1)
+        file.setsampwidth(2)
+        file.setframerate(8000)
+        file.writeframes(b"\0\0" * int(8000 * seconds))
+    return buffer.getvalue()
+
+
 DEFAULT_OUTPUTS: dict[ModelType, Callable[[Any], Any]] = {
     ModelType.TEXT: lambda prompt: json.dumps(script_dict()),
     ModelType.IMAGE: lambda request: f"image: {request.prompt[:20]}".encode(),
@@ -141,6 +161,8 @@ class Kit:
     def __init__(self) -> None:
         self.calls: list[tuple[ModelType, Any]] = []
         self.handlers: dict[ModelType, Callable[[Any], Any]] = {}
+        # The name and recording of every voice cloned.
+        self.clones: list[tuple[str, bytes]] = []
 
     def calls_of(self, model_type: ModelType) -> list[Any]:
         return [request for called_type, request in self.calls if called_type is model_type]
@@ -148,6 +170,7 @@ class Kit:
     def reset(self) -> None:
         self.calls.clear()
         self.handlers.clear()
+        self.clones.clear()
 
 
 KIT = Kit()
@@ -170,8 +193,11 @@ QUIET_PLATFORM = "kit-quiet"
 QUIET_SPEECH = Model(QUIET_PLATFORM, "kit-quiet-speech", ModelType.SPEECH)
 
 
-class QuietSpeechClient(Recording, BaseClient[Any, Any], platform=QUIET_PLATFORM, model_type=ModelType.SPEECH):
-    pass
+class QuietSpeechClient(
+    Recording, BaseClient[Any, Any], SpeechVoices, platform=QUIET_PLATFORM, model_type=ModelType.SPEECH
+):
+    def voices(self) -> list[Voice]:
+        return [Voice("hush", "Hush", "A whisper")]
 
 
 class KitTextClient(KitClient, model_type=ModelType.TEXT):
@@ -186,8 +212,13 @@ class KitVideoClient(KitClient, model_type=ModelType.VIDEO):
     pass
 
 
-class KitSpeechClient(KitClient, model_type=ModelType.SPEECH):
-    pass
+class KitSpeechClient(KitClient, SpeechVoices, VoiceCloning, model_type=ModelType.SPEECH):
+    def voices(self) -> list[Voice]:
+        return KIT_VOICES
+
+    def clone_voice(self, name: str, recording: bytes) -> Voice:
+        KIT.clones.append((name, recording))
+        return Voice(f"kit-clone-{len(KIT.clones)}", name)
 
 
 class KitMusicClient(KitClient, model_type=ModelType.MUSIC):

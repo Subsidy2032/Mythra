@@ -1,8 +1,8 @@
 import type { NextConfig } from "next";
 
-// Room for the new-project form's images and tracks (MAX_TOTAL_IMAGE_BYTES and MAX_TOTAL_TRACK_BYTES in
-// src/lib/project-form.ts) and its other fields.
-const MAX_REQUEST_BODY = "120mb";
+// Room for the new-project form's images, tracks and voice recordings (MAX_TOTAL_IMAGE_BYTES, MAX_TOTAL_TRACK_BYTES
+// and MAX_TOTAL_VOICE_SAMPLE_BYTES in src/lib/project-form.ts) and its other fields.
+const MAX_REQUEST_BODY = "160mb";
 
 const nextConfig: NextConfig = {
   // A self-contained server.js for the Docker image (see Dockerfile).

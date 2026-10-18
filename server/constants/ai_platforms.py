@@ -44,6 +44,8 @@ class Model:
     aspect_ratios: tuple[str, ...] = ()
     # Longest clip a sound or music model can make, in seconds; 0 means not set.
     max_seconds: int = 0
+    # Whether a speech model can make a new voice from a recording of a speaker.
+    supports_voice_cloning: bool = False
     retired: bool = False
     # The model new projects use for steps of its type; one per type.
     is_default: bool = False

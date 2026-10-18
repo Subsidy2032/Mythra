@@ -3,13 +3,21 @@ import random
 
 import pydantic
 import pytest
-from conftest import KIT_PLATFORM
+from conftest import KIT_PLATFORM, KIT_VOICES, QUIET_SPEECH
 
 from server.clients.base_client import BaseClient
 from server.clients.mock_client.mock_text_client import SUGGESTION_PROMPT_OPENING
+from server.clients.mock_client.mock_text_client import VOICES_HEADING as MOCK_VOICES_HEADING
 from server.constants.ai_platforms import ModelType
 from server.production.steps.base_step import StepError
-from server.production.suggestions import PROMPT_OPENING, SuggestionRequest, parse_text, text_prompt
+from server.production.suggestions import (
+    PROMPT_OPENING,
+    VOICES_HEADING,
+    SuggestionRequest,
+    offered_voice,
+    parse_text,
+    text_prompt,
+)
 
 DRAFT = {
     "title": "The Keeper",
@@ -33,6 +41,7 @@ def kit_defaults(store, kit, kit_catalog):
     """New projects (and suggestions without a project) use the kit platform."""
     store.set_default_model(KIT_PLATFORM, "kit-text")
     store.set_default_model(KIT_PLATFORM, "kit-image")
+    store.set_default_model(KIT_PLATFORM, "kit-speech")
     return kit
 
 
@@ -46,6 +55,15 @@ def test_project_fields_take_no_entry_and_entry_fields_need_one():
         request("description")
     with pytest.raises(pydantic.ValidationError, match="no location 1"):
         request("name", {"kind": "location", "index": 1})
+
+
+def test_voices_are_for_characters_or_without_an_entry_the_narrator():
+    assert request("voice").entry is None
+    assert request("voice", {"kind": "character", "index": 1}).target().voice == ""
+    with pytest.raises(pydantic.ValidationError, match="not a location"):
+        request("voice", {"kind": "location", "index": 0})
+    with pytest.raises(pydantic.ValidationError, match="no character 2"):
+        request("voice", {"kind": "character", "index": 2})
 
 
 # Text prompts
@@ -77,8 +95,57 @@ def test_text_prompt_marks_the_entry_to_fill_in():
     assert "different from the other characters' names" in prompt
 
 
+VOICED = [
+    {"name": "Elias", "description": "An old keeper with a white beard", "voice": "kit-deep"},
+    {"name": "Nell", "description": "His granddaughter, ten years old"},
+]
+
+
+def test_voice_prompt_lists_the_offered_voices_and_the_ones_taken():
+    prompt = text_prompt(request("voice", {"kind": "character", "index": 1}, characters=VOICED), KIT_VOICES)
+
+    assert prompt.startswith(PROMPT_OPENING)
+    assert "a voice for the marked character" in prompt
+    assert "1. Elias: An old keeper with a white beard (voice: kit-deep)\n" in prompt
+    assert "2. Nell: His granddaughter, ten years old   <- the one to fill in" in prompt
+    assert "Narrator's voice: (not filled in yet)\n" in prompt
+    assert (f"{VOICES_HEADING}\n- kit-voice: Kit, A plain test voice\n- kit-deep: Deep, A low older voice\n"
+            "- kit-bright: Bright, A light young voice\n") in prompt
+    assert "It has no voice yet" in prompt
+    assert "clearly different from the voices the other speakers have" in prompt
+    assert "Reply with only the voice's ID" in prompt
+
+
+def test_voice_prompt_for_the_narrator_marks_the_narrator():
+    prompt = text_prompt(request("voice", characters=VOICED, narrator_voice="kit-voice"), KIT_VOICES)
+
+    assert "a voice for the narrator" in prompt
+    assert "Narrator's voice: kit-voice   <- the one to fill in" in prompt
+    assert "It currently has the voice kit-voice" in prompt
+    assert "<- the one to fill in" not in prompt.split("Narrator's voice")[0]
+
+
+def test_other_prompts_leave_voices_out():
+    prompt = text_prompt(request("description", {"kind": "character", "index": 1}, characters=VOICED))
+
+    assert "kit-deep" not in prompt
+    assert VOICES_HEADING not in prompt
+
+
+@pytest.mark.parametrize(("reply", "voice_id"), [("kit-deep", "kit-deep"), ("KIT-DEEP", "kit-deep"),
+                                                 ("Bright", "kit-bright")])
+def test_offered_voice_matches_ids_and_names(reply, voice_id):
+    assert offered_voice(reply, KIT_VOICES) == voice_id
+
+
+def test_a_voice_that_isnt_offered_is_an_error():
+    with pytest.raises(StepError, match="isn't offered: Morgan Freeman"):
+        offered_voice("Morgan Freeman", KIT_VOICES)
+
+
 def test_mock_text_client_recognizes_suggestion_prompts():
     assert SUGGESTION_PROMPT_OPENING == PROMPT_OPENING
+    assert MOCK_VOICES_HEADING == VOICES_HEADING
 
 
 @pytest.mark.parametrize(("reply", "text"), [
@@ -139,6 +206,32 @@ def test_image_suggestion_needs_a_name_or_description(pipeline, kit_defaults):
     assert kit_defaults.calls == []
 
 
+def test_voice_suggestion_chooses_from_the_default_speech_models_voices(pipeline, kit_defaults):
+    prompts = []
+    kit_defaults.handlers[ModelType.TEXT] = lambda prompt: prompts.append(prompt) or '"kit-bright"'
+    voice_request = request("voice", {"kind": "character", "index": 1}, characters=VOICED)
+
+    suggestion = pipeline.suggest(voice_request)
+
+    assert (suggestion.field, suggestion.text) == ("voice", "kit-bright")
+    assert prompts == [text_prompt(voice_request, KIT_VOICES)]
+
+
+def test_voice_suggestion_refuses_a_voice_that_isnt_offered(pipeline, kit_defaults):
+    kit_defaults.handlers[ModelType.TEXT] = lambda prompt: "hush"
+
+    with pytest.raises(StepError, match="isn't offered"):
+        pipeline.suggest(request("voice"))
+
+
+def test_existing_project_suggests_voices_of_its_voice_model(pipeline, project_id, kit):
+    pipeline.set_model(project_id, "voice", QUIET_SPEECH.platform, QUIET_SPEECH.id)
+    kit.handlers[ModelType.TEXT] = lambda prompt: "hush"
+    narrator = SuggestionRequest(field="voice", draft=request("voice").draft, project_id=project_id)
+
+    assert pipeline.suggest(narrator).text == "hush"
+
+
 def test_existing_project_uses_its_chosen_models(pipeline, project_id, kit):
     # The catalog's defaults are still the mock platform's; the project chose the kit platform's models.
     kit.handlers[ModelType.TEXT] = lambda prompt: "Suggested premise"
@@ -169,6 +262,20 @@ def test_mock_text_client_replies_to_suggestions_with_text(store, monkeypatch):
     assert mock.generate("Write the next scene") == mock.OUTPUTS[-1]
 
 
+def test_mock_text_client_replies_to_voice_suggestions_with_a_listed_voice(store, monkeypatch):
+    model = store.load_catalog().default_model(ModelType.TEXT)
+    mock = BaseClient.get_client_class("mock", ModelType.TEXT)(model)
+    monkeypatch.setattr(random, "choice", lambda options: options[-1])
+
+    assert mock.generate(text_prompt(request("voice"), KIT_VOICES)) == "kit-bright"
+
+
+def test_mock_suggests_mock_voices(pipeline, monkeypatch):
+    monkeypatch.setattr(random, "choice", lambda options: options[1])
+
+    assert pipeline.suggest(request("voice")).text == "deep"
+
+
 def test_mock_images_are_png_files():
     mock = BaseClient.get_client_class("mock", ModelType.IMAGE)
     assert all(image.startswith(b"\x89PNG\r\n\x1a\n") for image in mock.OUTPUTS)
@@ -195,6 +302,14 @@ def test_api_suggests_images_base64_encoded(client, kit_defaults):
 
     assert response.json()["text"] is None
     assert base64.b64decode(response.json()["image_base64"]) == b"\x89PNG image"
+
+
+def test_api_suggests_voice_ids(client, kit_defaults):
+    kit_defaults.handlers[ModelType.TEXT] = lambda prompt: "kit-deep"
+
+    response = client.post("/suggestions", json={"field": "voice", "draft": {**DRAFT, "characters": VOICED}})
+
+    assert response.json() == {"field": "voice", "text": "kit-deep", "image_base64": None}
 
 
 def test_api_suggestion_errors(client, kit_defaults):

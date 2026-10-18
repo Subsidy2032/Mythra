@@ -67,6 +67,7 @@ A type is more than data: it needs code (a `ModelType` value in `server/constant
 | `clip_seconds` | Clip lengths a video model can generate, shortest first |
 | `aspect_ratios` | Shapes an image or video model can produce, such as `16:9`; image and video steps check the project's ratio against it before calling the provider |
 | `max_seconds` | Longest clip a sound or music model can make; a sound effect, or music for a scene, longer than this fails before the provider is called, and ambience is made at most this long and looped |
+| `supports_voice_cloning` | Whether a speech model can make a new voice from a recording of a speaker; its client must also implement `VoiceCloning` (`server/clients/speech_client.py`) |
 | `is_default` | The model new projects use for its type |
 | `notes` | Where and when the values were verified |
 

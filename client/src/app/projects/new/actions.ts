@@ -6,8 +6,11 @@ import {
   addBibleEntry,
   addDocument,
   ApiError,
+  cloneVoice,
   createProject,
   deleteProject,
+  setCharacterVoice,
+  setNarratorVoice,
   suggest,
   uploadReferenceImage,
   uploadTrack,
@@ -29,13 +32,14 @@ export type CreateProjectState = { error: string } | undefined;
 export type SuggestState = { text: string } | { image: string } | { error: string };
 
 /**
- * Creates the project, then its characters, locations and props with their reference images, its music tracks and
- * its documents, then goes home.
+ * Creates the project, then its characters (with their voices, chosen or cloned from a recording), locations and props
+ * with their reference images, the narrator's voice, its music tracks and its documents, then goes home.
  */
 export async function createNewProject(_state: CreateProjectState, formData: FormData): Promise<CreateProjectState> {
   const token = await getSessionToken();
   if (!token) redirect("/login");
   const input = fromFormData(formData);
+  // The voices offered aren't sent with the form; the browser checked them, and the API takes any voice ID.
   const invalid = validateProject(input);
   if (invalid) return { error: invalid };
 
@@ -78,6 +82,15 @@ export async function createNewProject(_state: CreateProjectState, formData: For
         ...(kind === "prop" && { must_match: !!entry.mustMatch }),
       });
       if (png) await uploadReferenceImage(token, projectId, kind, added.id, png);
+      const { voice, voiceSample, voiceConsent } = entry;
+      if (voiceSample) await cloneVoice(token, projectId, added.id, voiceSample, voiceSample.name, !!voiceConsent);
+      else if (voice) await setCharacterVoice(token, projectId, added.id, input.voicePlatform, voice);
+    }
+    const { narratorVoice, narratorVoiceSample, narratorVoiceConsent } = input;
+    if (narratorVoiceSample) {
+      await cloneVoice(token, projectId, null, narratorVoiceSample, narratorVoiceSample.name, narratorVoiceConsent);
+    } else if (narratorVoice) {
+      await setNarratorVoice(token, projectId, input.voicePlatform, narratorVoice);
     }
     for (const track of input.tracks) {
       const info = { name: track.name.trim(), description: track.description.trim() };

@@ -49,10 +49,33 @@ export type Model = {
   id: string;
   type: string;
   aspect_ratios: string[];
+  // Speech models: whether a voice can be cloned from a recording.
+  supports_voice_cloning: boolean;
   is_default: boolean;
 };
 
-/** Text for a text field, or a base64-encoded image file (in the image model's format) for an image. */
+/** A voice cloned from a recording, now the speaker's voice on platform. */
+export type ClonedVoice = {
+  platform: string;
+  voice_id: string;
+  duration_seconds: number;
+};
+
+/** A voice a speech model offers; voice IDs are stored per platform. */
+export type Voice = {
+  id: string;
+  name: string;
+  description: string;
+  // A short recording of the voice, when the provider has one.
+  sample_url: string | null;
+  // The platform's default voice, used for speakers who have none set.
+  is_default: boolean;
+};
+
+/**
+ * Text for a text field (a voice's ID for a voice), or a base64-encoded image file (in the image model's format) for
+ * an image.
+ */
 export type Suggestion = {
   field: SuggestionField;
   text: string | null;
@@ -167,9 +190,51 @@ export function addDocument(
   return request(`/projects/${encodeURIComponent(projectId)}/documents`, { method: "POST", token, body: document });
 }
 
+/** Sets a character's voice on a speech platform. */
+export function setCharacterVoice(
+  token: string,
+  projectId: string,
+  characterId: string,
+  platform: string,
+  voiceId: string,
+): Promise<void> {
+  const path = `/projects/${encodeURIComponent(projectId)}/characters/${encodeURIComponent(characterId)}/voices`;
+  return request(`${path}/${encodeURIComponent(platform)}`, { method: "PUT", token, body: { voice_id: voiceId } });
+}
+
+/** Sets the narrator's voice on a speech platform. */
+export function setNarratorVoice(token: string, projectId: string, platform: string, voiceId: string): Promise<void> {
+  const path = `/projects/${encodeURIComponent(projectId)}/narrator/voices/${encodeURIComponent(platform)}`;
+  return request(path, { method: "PUT", token, body: { voice_id: voiceId } });
+}
+
+/**
+ * Clones a character's (or, with null, the narrator's) voice from a recording, with the project's speech model; the
+ * new voice becomes theirs. consent: the user confirmed they have the speaker's permission.
+ */
+export function cloneVoice(
+  token: string,
+  projectId: string,
+  characterId: string | null,
+  recording: Blob,
+  fileName: string,
+  consent: boolean,
+): Promise<ClonedVoice> {
+  const body = new FormData();
+  body.set("file", recording, fileName);
+  body.set("consent", String(consent));
+  const speaker = characterId === null ? "narrator" : `characters/${encodeURIComponent(characterId)}`;
+  return request(`/projects/${encodeURIComponent(projectId)}/${speaker}/voice-sample`, { method: "PUT", token, body });
+}
+
 /** Models that can run, of one type. */
 export function listModels(token: string, type: string): Promise<Model[]> {
   return request(`/models?type=${encodeURIComponent(type)}`, { token });
+}
+
+/** The voices a speech model offers. */
+export function listVoices(token: string, platform: string, modelId: string): Promise<Voice[]> {
+  return request(`/models/${encodeURIComponent(platform)}/${encodeURIComponent(modelId)}/voices`, { token });
 }
 
 /** Asks the model for a value for one field of a project being created or edited; the API saves nothing. */

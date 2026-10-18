@@ -15,7 +15,7 @@ Join a scene's shots into one playable file: each shot's lip-synced clip (or its
 Different video models produce different resolutions and frame rates, and assembly needs clips that match. Record resolution and frame rate in the model catalog, and give projects a target format that the video step checks, as it already does for aspect ratios.
 
 ### Real provider clients
-Write clients for the real platforms in the model catalog (including a sound platform, which has no real models in the catalog yet), and fill in each model's capabilities (`clip_seconds`, `max_reference_images`, `supports_first_frame`, `aspect_ratios`, `max_seconds`) from the provider's documentation with a data migration (see `docs/model-catalog.md`). The seeded real models are marked unverified. Until a video model has `clip_seconds` and `aspect_ratios`, it can't run. Real speech platforms have no default voice, so characters and the narrator need voices set. API keys go in `.env` (the settings already read `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` and `ELEVENLABS_API_KEY`).
+Write clients for the real platforms in the model catalog (including a sound platform, which has no real models in the catalog yet), and fill in each model's capabilities (`clip_seconds`, `max_reference_images`, `supports_first_frame`, `aspect_ratios`, `max_seconds`) from the provider's documentation with a data migration (see `docs/model-catalog.md`). The seeded real models are marked unverified. Until a video model has `clip_seconds` and `aspect_ratios`, it can't run. Real speech platforms have no default voice, so characters and the narrator need voices set, and speech clients must list the voices they offer (`SpeechVoices.voices()` in `server/clients/speech_client.py`), with a sample URL where the provider has one. API keys go in `.env` (the settings already read `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` and `ELEVENLABS_API_KEY`).
 
 ### Faster status for long projects
 Every status check builds each step's request, and the script's request loads every earlier scene in full (with all their slots and takes) just to read one summary each. With many scenes that's a lot of database reads. Store each scene's script summary on the scene (updated when its script take changes) so earlier scenes don't have to be loaded.
@@ -25,6 +25,17 @@ Video generation costs money. Show an estimated cost before a job is queued. Not
 
 ### Characters that change over the story
 Each character has one reference image, so a costume change, an injury or aging between scenes can't be shown. Allow several "looks" per character (each with its own reference image), with the script saying which look a character has in a scene.
+
+### Character voices
+The new project form chooses each character's and the narrator's voice from the default speech model's voices (or the AI suggests one), or clones it from an uploaded recording, and stores its ID for that platform. What's still missing:
+- **Changing voices later.** There's no page for editing a project yet, so a voice can only be changed through the API (`PUT …/characters/{id}/voices/{platform}`, or `…/voice-sample`).
+- **Cloning again on another platform.** A cloned voice's ID only works on the platform it was made on. The recording is kept with the speaker, so switching the speech model could clone it again on the new platform (or the voice step could, the first time it needs it).
+- **Cloned voices left on the provider.** Replacing a recording, or a save that fails after cloning, leaves the old voice on the provider's account, where it may count against a voice limit. Track the voices made and delete the ones no longer used.
+- **Voice description.** A description on the character that doesn't depend on any provider ("low and gravelly, sixties, Scottish"). When a project moves to a speech model on another platform, the stored IDs mean nothing there, and the description lets a voice be picked again, by hand or by a suggestion.
+- **Characters the script adds** (`new_characters`) have no voice, so on a platform without a default voice their lines fail. The script step could describe the voice and the closest listed voice could be picked automatically, or the scene could wait until one is chosen.
+- **Designed voices.** Some providers (ElevenLabs) can create a voice from a description. The new voice lives on the provider's account, so making it is a run with takes that can be redone, and the resulting ID is what gets stored.
+- **Delivery.** A line is spoken the same way whatever is happening in the scene. The script could give each line a delivery note (whispered, angry, out of breath), passed to speech models that take instructions or style settings (a catalog capability).
+- **Looks and the library.** Aging (see Characters that change over the story) can change a voice too, so a look might carry its own voice. Library entries already plan to carry voices for each platform, and they should carry the description too.
 
 ### Native video audio
 Some video models generate sound along with the picture. Offer it as an alternative to the separate sound effect and ambience steps: a capability on video models, and a choice per project. Native audio can't be edited or redone separately and may contain unwanted speech, so the separate steps stay the default.

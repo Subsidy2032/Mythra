@@ -4,8 +4,11 @@ import {
   addBibleEntry,
   addDocument,
   ApiError,
+  cloneVoice,
   createProject,
   deleteProject,
+  setCharacterVoice,
+  setNarratorVoice,
   suggest,
   uploadReferenceImage,
   uploadTrack,
@@ -27,6 +30,9 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   uploadReferenceImage: vi.fn(),
   uploadTrack: vi.fn(),
   addDocument: vi.fn(),
+  setCharacterVoice: vi.fn(),
+  cloneVoice: vi.fn(),
+  setNarratorVoice: vi.fn(),
   suggest: vi.fn(),
 }));
 
@@ -40,6 +46,10 @@ const PROJECT: ProjectInput = {
   props: [],
   tracks: [],
   documents: [],
+  narratorVoice: "",
+  narratorVoiceSample: null,
+  narratorVoiceConsent: false,
+  voicePlatform: "mock",
 };
 
 beforeEach(() => {
@@ -85,6 +95,54 @@ it("creates the project, then its bible in order with PNG images, then goes home
   ]);
   expect(uploads.every(([, , , , png]) => isPng(png))).toBe(true);
   expect(deleteProject).not.toHaveBeenCalled();
+  // No voices were chosen, so the platform's default voice is used.
+  expect(setCharacterVoice).not.toHaveBeenCalled();
+  expect(setNarratorVoice).not.toHaveBeenCalled();
+});
+
+it("sets the chosen voices on the speech platform", async () => {
+  const input: ProjectInput = {
+    ...PROJECT,
+    characters: [
+      { name: "Mara Voss", description: "", image: null, voice: "deep" },
+      { name: "The Captain", description: "", image: null },
+    ],
+    narratorVoice: "warm",
+  };
+  expect(await redirectOf(submit(input))).toBe("/");
+
+  expect(vi.mocked(setCharacterVoice).mock.calls).toEqual([["t1", "night-signal", "mara_voss", "mock", "deep"]]);
+  expect(setNarratorVoice).toHaveBeenCalledWith("t1", "night-signal", "mock", "warm");
+});
+
+it("clones voices from recordings instead of choosing them", async () => {
+  const recording = new File(["RIFF audio"], "mara.wav", { type: "audio/wav" });
+  const input: ProjectInput = {
+    ...PROJECT,
+    characters: [
+      { name: "Mara Voss", description: "", image: null, voice: "deep", voiceSample: recording, voiceConsent: true },
+    ],
+    narratorVoiceSample: new File(["ID3 audio"], "narrator.mp3", { type: "audio/mpeg" }),
+    narratorVoiceConsent: true,
+  };
+  expect(await redirectOf(submit(input))).toBe("/");
+
+  const calls = vi.mocked(cloneVoice).mock.calls;
+  // A recording wins over a voice chosen before it.
+  const sent = calls.map(([token, project, character, , fileName, consent]) => [token, project, character, fileName, consent]);
+  expect(sent).toEqual([
+    ["t1", "night-signal", "mara_voss", "mara.wav", true],
+    ["t1", "night-signal", null, "narrator.mp3", true],
+  ]);
+  expect(await (calls[0][3] as Blob).text()).toBe("RIFF audio");
+  expect(setCharacterVoice).not.toHaveBeenCalled();
+  expect(setNarratorVoice).not.toHaveBeenCalled();
+});
+
+it("removes the project when a voice is refused", async () => {
+  vi.mocked(setNarratorVoice).mockRejectedValue(new ApiError(409, "project is busy"));
+  expect(await submit({ ...PROJECT, narratorVoice: "warm" })).toEqual({ error: "project is busy" });
+  expect(deleteProject).toHaveBeenCalledWith("t1", "night-signal");
 });
 
 it("creates props, then tracks, then documents", async () => {

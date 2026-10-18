@@ -1,11 +1,9 @@
-import io
 import json
-import wave
 from datetime import timedelta
 
 import pydantic
 import pytest
-from conftest import script_dict, shot, states
+from conftest import script_dict, shot, states, wav
 
 from server.constants.ai_platforms import ModelType
 from server.production import pipeline as pipeline_module
@@ -13,17 +11,6 @@ from server.production.audio import InvalidAudioError, read_audio
 from server.production.models import MAX_DOCUMENT_CHARS, MAX_TOTAL_DOCUMENT_CHARS
 from server.production.pipeline import StepFailedError
 from server.production.suggestions import SuggestionRequest, text_prompt
-
-
-def wav(seconds: float = 2.0) -> bytes:
-    """A silent mono WAV file, made here so the tests need no audio fixtures."""
-    buffer = io.BytesIO()
-    with wave.open(buffer, "wb") as file:
-        file.setnchannels(1)
-        file.setsampwidth(2)
-        file.setframerate(8000)
-        file.writeframes(b"\0\0" * int(8000 * seconds))
-    return buffer.getvalue()
 
 
 def scene_with(pipeline, project_id, kit, script) -> int:

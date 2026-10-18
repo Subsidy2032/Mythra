@@ -1,11 +1,15 @@
 """Projects and their bible: characters, locations, props, voices and the model each step uses."""
 
-from fastapi import APIRouter
+from typing import Annotated
 
-from server.api.deps import Idle, PipelineDep
+from fastapi import APIRouter, Form, UploadFile
+from fastapi.responses import FileResponse
+
+from server.api.deps import CurrentUserDep, Idle, PipelineDep
 from server.api.schemas import (
     BibleEntryCreate,
     BibleEntryUpdate,
+    ClonedVoiceOut,
     ModelChoiceIn,
     ProjectCreate,
     ProjectSummary,
@@ -14,7 +18,7 @@ from server.api.schemas import (
     PropUpdate,
     VoiceChoice,
 )
-from server.production.models import Character, Location, Project, Prop
+from server.production.models import Character, Location, ModelChoice, Project, Prop
 
 router = APIRouter(tags=["projects"])
 PROJECT = "/projects/{project_id}"
@@ -27,8 +31,9 @@ def list_projects(pipeline: PipelineDep) -> list[ProjectSummary]:
 
 @router.post("/projects", status_code=201)
 def create_project(body: ProjectCreate, pipeline: PipelineDep) -> Project:
+    models = {model_type: ModelChoice(**choice.model_dump()) for model_type, choice in body.models.items()}
     return pipeline.create_project(
-        body.title, body.premise, style=body.style, aspect_ratio=body.aspect_ratio, project_id=body.id
+        body.title, body.premise, style=body.style, aspect_ratio=body.aspect_ratio, project_id=body.id, models=models
     )
 
 
@@ -68,6 +73,41 @@ def set_character_voice(
 @router.put(PROJECT + "/narrator/voices/{platform}", status_code=204, dependencies=[Idle])
 def set_narrator_voice(project_id: str, platform: str, body: VoiceChoice, pipeline: PipelineDep) -> None:
     pipeline.set_voice(project_id, None, platform, body.voice_id)
+
+
+# A recording only becomes a voice with the speaker's permission (consent=true), recorded with the user's name.
+Consent = Annotated[bool, Form()]
+
+
+@router.put(PROJECT + "/characters/{character_id}/voice-sample", dependencies=[Idle])
+def clone_character_voice(
+    project_id: str, character_id: str, file: UploadFile, consent: Consent, pipeline: PipelineDep, user: CurrentUserDep
+) -> ClonedVoiceOut:
+    """Clone the character's voice from a recording of them (MP3, WAV, M4A, Ogg or FLAC, up to 10 MB), with the
+    project's speech model, during the request. The new voice becomes their voice on its platform."""
+    consent_by = user.username if consent else None
+    cloned = pipeline.clone_voice(project_id, character_id, file.file.read(), consent_by=consent_by)
+    return ClonedVoiceOut.of(cloned)
+
+
+@router.put(PROJECT + "/narrator/voice-sample", dependencies=[Idle])
+def clone_narrator_voice(
+    project_id: str, file: UploadFile, consent: Consent, pipeline: PipelineDep, user: CurrentUserDep
+) -> ClonedVoiceOut:
+    """Clone the narrator's voice from a recording, like a character's."""
+    consent_by = user.username if consent else None
+    cloned = pipeline.clone_voice(project_id, None, file.file.read(), consent_by=consent_by)
+    return ClonedVoiceOut.of(cloned)
+
+
+@router.get(PROJECT + "/characters/{character_id}/voice-sample/file", response_class=FileResponse)
+def character_voice_sample(project_id: str, character_id: str, pipeline: PipelineDep) -> FileResponse:
+    return FileResponse(pipeline.voice_sample_path(project_id, character_id))
+
+
+@router.get(PROJECT + "/narrator/voice-sample/file", response_class=FileResponse)
+def narrator_voice_sample(project_id: str, pipeline: PipelineDep) -> FileResponse:
+    return FileResponse(pipeline.voice_sample_path(project_id, None))
 
 
 @router.post(PROJECT + "/locations", status_code=201, dependencies=[Idle])

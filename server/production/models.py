@@ -25,12 +25,24 @@ class Record(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class VoiceSample(Record):
+    """A recording of a speaker that their voice was cloned from, kept with them so it can be cloned again."""
+
+    media_key: str
+    content_hash: str
+    duration_seconds: float
+    # The user who confirmed they have the speaker's permission to clone their voice, and when.
+    consent_by: str
+    consent_at: datetime
+
+
 class Character(Record):
     id: Id
     name: str
     description: str
     # Voice IDs are platform-specific, so they're stored per platform name.
     voices: dict[str, str] = {}
+    voice_sample: VoiceSample | None = None
 
 
 class Location(Record):
@@ -113,6 +125,7 @@ class Project(Record):
     style: str = ""
     aspect_ratio: AspectRatio = "16:9"
     narrator_voices: dict[str, str] = {}
+    narrator_voice_sample: VoiceSample | None = None
     characters: list[Character] = []
     locations: list[Location] = []
     props: list[Prop] = []

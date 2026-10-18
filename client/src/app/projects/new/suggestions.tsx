@@ -19,15 +19,20 @@ function useSuggestion(request: () => SuggestionRequest) {
   return { result, pending, ask, clear: () => setResult(null) };
 }
 
-/** A "Suggest" button for a text field, and the suggestion to use or dismiss. `label` names the field. */
+/**
+ * A "Suggest" button for a text field, and the suggestion to use or dismiss. `label` names the field, and `format`
+ * shows the suggestion when it isn't the text itself, such as a voice's ID.
+ */
 export function SuggestText({
   label,
   request,
   onUse,
+  format = (text) => text,
 }: {
   label: string;
   request: () => SuggestionRequest;
   onUse: (text: string) => void;
+  format?: (text: string) => string;
 }) {
   const { result, pending, ask, clear } = useSuggestion(request);
   const text = result && "text" in result ? result.text : null;
@@ -44,7 +49,7 @@ export function SuggestText({
       </button>
       {text !== null && (
         <div className={styles.suggestion} role="group" aria-label={`Suggested ${label}`}>
-          <p>{text}</p>
+          <p>{format(text)}</p>
           <div className={styles.suggestionActions}>
             <button
               type="button"

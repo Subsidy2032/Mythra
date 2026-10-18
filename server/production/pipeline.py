@@ -18,10 +18,14 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from server.catalog import Catalog
 from server.clients.base_client import BaseClient
+from server.clients.payloads import Voice
+from server.clients.speech_client import SpeechVoices, VoiceCloning
 from server.constants.ai_platforms import Model, ModelType
 from server.logs import log_context, log_event
 from server.production.audio import read_audio
@@ -39,6 +43,7 @@ from server.production.models import (
     Slot,
     Take,
     Track,
+    VoiceSample,
     check_document_sizes,
 )
 from server.production.steps.ambience_step import AmbienceStep
@@ -53,12 +58,20 @@ from server.production.steps.subtitles_step import SubtitlesStep
 from server.production.steps.video_step import VideoStep
 from server.production.steps.voice_step import VoiceStep
 from server.production.store import ProjectStore
-from server.production.suggestions import IMAGE_STEP, TEXT_STEP, Suggestion, SuggestionRequest, suggest
+from server.production.suggestions import (
+    IMAGE_STEP,
+    TEXT_STEP,
+    VOICE_STEP,
+    Suggestion,
+    SuggestionRequest,
+    suggest,
+)
 from server.production.target import Target
 
 logger = logging.getLogger(__name__)
 
 MAX_TRACK_BYTES = 30 * 1024 * 1024
+MAX_VOICE_SAMPLE_BYTES = 10 * 1024 * 1024
 
 # The order steps are offered in by next_actions(); dependencies decide what can actually run.
 STEPS: tuple[Step, ...] = (
@@ -106,6 +119,15 @@ class Action:
     target: Target
 
 
+@dataclass(frozen=True)
+class ClonedVoice:
+    """A voice made from a recording, now the speaker's voice on platform."""
+
+    platform: str
+    voice: Voice
+    sample: VoiceSample
+
+
 # Called after each target a run finishes; raising stops the run before the next target.
 OnDone = Callable[[Action], None]
 
@@ -141,12 +163,20 @@ class Pipeline:
         style: str = "",
         aspect_ratio: str = "16:9",
         project_id: str | None = None,
+        models: dict[ModelType, ModelChoice] | None = None,
     ) -> Project:
+        """Create a project. Every step of a type in models uses the model chosen for it; the others, the catalog's
+        default model of their type. A chosen model must be runnable (see set_model)."""
         project_id = project_id or _slug(title)
         if self.store.project_exists(project_id):
             raise ValueError(f"Project {project_id!r} already exists")
         catalog = self.store.load_catalog()
-        defaults = {step.NAME: catalog.default_model(step.MODEL_TYPE) for step in STEPS if step.MODEL_TYPE}
+        chosen = {model_type: _chosen(catalog, model_type, choice) for model_type, choice in (models or {}).items()}
+        defaults = {
+            step.NAME: chosen.get(step.MODEL_TYPE) or catalog.default_model(step.MODEL_TYPE)
+            for step in STEPS
+            if step.MODEL_TYPE
+        }
         project = Project(
             id=project_id,
             title=title,
@@ -384,17 +414,70 @@ class Pipeline:
         _info("voice set", character=character_id or "narrator", platform=platform, voice=voice_id)
 
     @_logged
+    def clone_voice(
+        self, project_id: str, character_id: str | None, recording: bytes, *, consent_by: str | None
+    ) -> ClonedVoice:
+        """Make a character's (or, with None, the narrator's) voice from a recording of the speaker.
+
+        The project's speech model clones it during the call, and the new voice becomes the speaker's voice on its
+        platform. The recording is kept with the speaker, replacing an earlier one. consent_by is the user who
+        confirmed they have the speaker's permission; without it, nothing is cloned.
+        """
+        if not consent_by:
+            raise ValueError("Confirm that you have the speaker's permission to clone their voice")
+        if len(recording) > MAX_VOICE_SAMPLE_BYTES:
+            raise ValueError(f"A voice recording can be at most {MAX_VOICE_SAMPLE_BYTES // 1024 // 1024} MB")
+        extension, seconds = read_audio(recording)
+        ctx = self._context(project_id)
+        project = ctx.project
+        character = None
+        if character_id is not None:
+            character = _require(project.character(character_id), f"No character {character_id!r}")
+        model = ctx.model(_step(VOICE_STEP))
+        client = BaseClient.get_client_class(model.platform, model.type)(model)
+        if not model.supports_voice_cloning or not isinstance(client, VoiceCloning):
+            raise ValueError(f"{model} can't clone voices; choose one of its voices instead")
+
+        started = time.perf_counter()
+        voice = client.clone_voice(f"{project.title}: {character.name if character else 'Narrator'}", recording)
+        _info("voice cloned", character=character_id or "narrator", model=str(model), voice=voice.id,
+              seconds=_since(started))
+        key, digest = self.store.write_voice_sample_file(project_id, character_id, recording, extension)
+        sample = VoiceSample(media_key=key, content_hash=digest, duration_seconds=seconds, consent_by=consent_by,
+                             consent_at=datetime.now(UTC))
+        if character is None:
+            replaced, project.narrator_voice_sample = project.narrator_voice_sample, sample
+            project.narrator_voices[model.platform] = voice.id
+        else:
+            replaced, character.voice_sample = character.voice_sample, sample
+            character.voices[model.platform] = voice.id
+        try:
+            self.store.save_project(project)
+        except Exception:
+            # The provider keeps the new voice; it's only unused.
+            self.store.delete_media_file(key)
+            raise
+        if replaced is not None and replaced.media_key != key:
+            self.store.delete_media_file(replaced.media_key)
+        return ClonedVoice(platform=model.platform, voice=voice, sample=sample)
+
+    def voice_sample_path(self, project_id: str, character_id: str | None) -> Path:
+        """The recording a character's (or, with None, the narrator's) voice was cloned from."""
+        project = self.store.load_project(project_id)
+        if character_id is None:
+            sample = _require(project.narrator_voice_sample, "The narrator's voice wasn't cloned from a recording")
+        else:
+            character = _require(project.character(character_id), f"No character {character_id!r}")
+            sample = _require(character.voice_sample, f"{character.name}'s voice wasn't cloned from a recording")
+        return self.store.media.path(sample.media_key)
+
+    @_logged
     def set_model(self, project_id: str, step_name: str, platform_name: str, model_id: str) -> None:
         """Choose the model a step uses. It must be in the catalog, of the step's type, not retired, and runnable."""
         step = _step(step_name)
         if step.MODEL_TYPE is None:
             raise ValueError(f"{step_name} doesn't use a model")
-        model = self.store.load_catalog().model(platform_name, model_id)
-        if model.type is not step.MODEL_TYPE:
-            raise ValueError(f"{step_name} needs a {step.MODEL_TYPE.value} model, not {model.type.value}")
-        if model.retired:
-            raise ValueError(f"{model} is retired")
-        BaseClient.get_client_class(model.platform, model.type)
+        model = _usable(self.store.load_catalog().model(platform_name, model_id), step.MODEL_TYPE, step_name)
         project = self.store.load_project(project_id)
         project.model_choices[step_name] = ModelChoice(platform=platform_name, model_id=model_id)
         self.store.save_project(project)
@@ -403,19 +486,30 @@ class Pipeline:
     def suggest(self, request: SuggestionRequest) -> Suggestion:
         """Suggest a value for one field of a project being created or edited (see suggestions.py); saves nothing.
 
-        An existing project's suggestions use the models its script and reference image steps use.
+        An existing project's suggestions use the models its script, reference image and voice steps use.
         """
         with log_context(project=request.project_id):
-            step = _step(IMAGE_STEP if request.field == "image" else TEXT_STEP)
-            if request.project_id is None:
-                model = self.store.load_catalog().default_model(step.MODEL_TYPE)
-            else:
-                model = self._context(request.project_id).model(step)
-            suggestion = suggest(request, model)
+            model = self._suggestion_model(request, IMAGE_STEP if request.field == "image" else TEXT_STEP)
+            # A voice is chosen from the voices of the model that will speak the lines.
+            voices = []
+            if request.field == "voice":
+                voices = _voices(self._suggestion_model(request, VOICE_STEP))
+            suggestion = suggest(request, model, voices)
             entry = request.entry
             # The model call itself is logged with its model and time.
             _info("suggestion made", field=request.field, entry=entry and f"{entry.kind} {entry.index}")
             return suggestion
+
+    def _suggestion_model(self, request: SuggestionRequest, step_name: str) -> Model:
+        """The project's model for a step, or without a project, the draft's model of its type or the default one."""
+        step = _step(step_name)
+        if request.project_id is not None:
+            return self._context(request.project_id).model(step)
+        catalog = self.store.load_catalog()
+        choice = request.models.get(step.MODEL_TYPE)
+        if choice is None:
+            return catalog.default_model(step.MODEL_TYPE)
+        return _chosen(catalog, step.MODEL_TYPE, choice)
 
     def available_models(self, model_type: ModelType | None = None) -> list[Model]:
         """Catalog models that can be chosen: not retired, and with a client to run them."""
@@ -424,6 +518,10 @@ class Pipeline:
             for model in self.store.load_catalog().models(model_type=model_type)
             if BaseClient.has_client(model.platform, model.type)
         ]
+
+    def voices(self, platform: str, model_id: str) -> list[Voice]:
+        """The voices a speech model offers, for characters and the narrator to choose from."""
+        return _voices(self.store.load_catalog().model(platform, model_id))
 
     def models_without_clients(self) -> list[Model]:
         """Catalog models (not retired) that can't run because no client is registered for them."""
@@ -901,6 +999,30 @@ def _step(name: str) -> Step:
         return STEPS_BY_NAME[name]
     except KeyError:
         raise ValueError(f"Unknown step {name!r}; steps are {', '.join(STEPS_BY_NAME)}") from None
+
+
+def _usable(model: Model, model_type: ModelType, user: str) -> Model:
+    """The model, if user (a step, or what a choice is for) can use it: of the type, not retired, and with a client."""
+    if model.type is not model_type:
+        raise ValueError(f"{user} needs a {model_type.value} model, not {model.type.value}")
+    if model.retired:
+        raise ValueError(f"{model} is retired")
+    BaseClient.get_client_class(model.platform, model.type)
+    return model
+
+
+def _chosen(catalog: Catalog, model_type: ModelType, choice: ModelChoice) -> Model:
+    """The model chosen for the steps of a type, which must be able to use it."""
+    return _usable(catalog.model(choice.platform, choice.model_id), model_type, f"The {model_type.value} model")
+
+
+def _voices(model: Model) -> list[Voice]:
+    if model.type is not ModelType.SPEECH:
+        raise ValueError(f"{model} isn't a speech model, so it has no voices")
+    client = BaseClient.get_client_class(model.platform, model.type)(model)
+    if not isinstance(client, SpeechVoices):
+        raise ValueError(f"The client of {model} can't list its voices")
+    return client.voices()
 
 
 def _require[T](value: T | None, message: str) -> T:

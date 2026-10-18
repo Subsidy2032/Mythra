@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
 
 import { ALICE_PASSWORD, apiState, formError, GENERATED, logIn, resetApi } from "./helpers";
@@ -28,6 +28,10 @@ async function fillProject(page: Page, title = "Night Signal") {
   await page.getByLabel(/^Premise/).fill("A lighthouse keeper hears from a ship that sank decades ago.");
 }
 
+// A character has two file inputs: its reference image and a recording to clone its voice from.
+const imageInput = (entry: Locator) => entry.locator('input[type=file][accept*="image"]');
+const recordingInput = (speaker: Locator) => speaker.getByLabel("Clone from a recording");
+
 /** Adds a character or location and fills it in; returns its fieldset. */
 async function addEntry(page: Page, kind: "Character" | "Location" | "Prop", name: string, description = "") {
   await page.getByRole("button", { name: `Add ${kind.toLowerCase()}` }).click();
@@ -47,11 +51,11 @@ test("creates the project with its characters, locations and images, then goes h
   await page.getByLabel("Aspect ratio").selectOption("1:1");
 
   const mara = await addEntry(page, "Character", "Mara Voss", "A weary keeper");
-  await mara.locator("input[type=file]").setInputFiles(await image("mara.jpg", "jpeg"));
+  await imageInput(mara).setInputFiles(await image("mara.jpg", "jpeg"));
   await expect(mara.getByRole("img", { name: "Preview of mara.jpg" })).toBeVisible();
   await addEntry(page, "Character", "The Captain");
   const tower = await addEntry(page, "Location", "Lighthouse", "A white tower on a black rock");
-  await tower.locator("input[type=file]").setInputFiles(await image("tower.png", "png"));
+  await imageInput(tower).setInputFiles(await image("tower.png", "png"));
 
   await page.getByRole("button", { name: "Create project" }).click();
   await expect(page).toHaveURL("/");
@@ -72,6 +76,9 @@ test("creates the project with its characters, locations and images, then goes h
       props: [],
       tracks: [],
       documents: [],
+      // None chosen: the default voice speaks.
+      voices: {},
+      voiceSamples: {},
       // The JPEG arrives as a PNG, like every reference image the API stores.
       images: {
         "character/mara_voss": { bytes: expect.any(Number), png: true },
@@ -97,7 +104,7 @@ test("says what's missing before sending anything", async ({ page, request }) =>
 test("refuses images that are too large or of another kind as soon as they're chosen", async ({ page }) => {
   await openForm(page);
   const mara = await addEntry(page, "Character", "Mara");
-  const input = mara.locator("input[type=file]");
+  const input = imageInput(mara);
 
   await input.setInputFiles({ name: "huge.png", mimeType: "image/png", buffer: Buffer.alloc(10 * 1024 * 1024 + 1) });
   await expect(mara.getByRole("alert")).toHaveText("huge.png is larger than 10 MB");
@@ -114,7 +121,7 @@ test("removes characters and images", async ({ page }) => {
   await openForm(page);
   await addEntry(page, "Character", "Mara");
   const captain = await addEntry(page, "Character", "The Captain");
-  await captain.locator("input[type=file]").setInputFiles(await image("captain.png", "png"));
+  await imageInput(captain).setInputFiles(await image("captain.png", "png"));
 
   await page.getByRole("group", { name: "Character 1" }).getByRole("button", { name: "Remove character" }).click();
   const only = page.getByRole("group", { name: /^Character \d+$/ });
@@ -130,7 +137,7 @@ test("when the API refuses part of the project, it's removed and the form keeps 
   await openForm(page);
   await fillProject(page);
   const mara = await addEntry(page, "Character", "Mara Voss");
-  await mara.locator("input[type=file]").setInputFiles(await image("mara.png", "png"));
+  await imageInput(mara).setInputFiles(await image("mara.png", "png"));
 
   await page.getByRole("button", { name: "Create project" }).click();
   await expect(formError(page)).toHaveText("Can't upload reference_image for the asset yet");
@@ -186,10 +193,11 @@ test("suggests a field from the form as it is, to use or dismiss", async ({ page
       premise: "A lighthouse keeper hears from a ship that sank decades ago.",
       style: "",
       aspect_ratio: "16:9",
-      characters: [{ name: "Mara Voss", description: "A weary keeper" }],
+      characters: [{ name: "Mara Voss", description: "A weary keeper", voice: "" }],
       locations: [],
       props: [],
       documents: [],
+      narrator_voice: "",
     },
   });
   // The second request has the style that was used.
@@ -221,6 +229,76 @@ test("suggests a character's fields and reference image", async ({ page, request
   ]);
 });
 
+test("chooses and suggests voices for characters and the narrator", async ({ page, request }) => {
+  await openForm(page);
+  await fillProject(page);
+  await addEntry(page, "Character", "Mara Voss", "A weary keeper");
+  await addEntry(page, "Character", "The Captain");
+  // addEntry's locator is the last character, which is now the Captain.
+  const mara = page.getByRole("group", { name: "Character 1" });
+
+  // The default speech model's voices, after the platform's default voice.
+  const maraVoice = mara.getByLabel(/^Voice/);
+  await expect(maraVoice.locator("option")).toHaveText(["Default voice (Plain)", "Plain", "Gravel", "Warm"]);
+  await expect(maraVoice).toHaveValue("");
+  await expect(mara.getByText("A clear, neutral voice")).toBeVisible();
+
+  await mara.getByRole("button", { name: "Suggest voice" }).click();
+  const suggested = mara.getByRole("group", { name: "Suggested voice" });
+  await expect(suggested).toHaveText(/Gravel: A low, rough older voice/);
+  await suggested.getByRole("button", { name: "Use" }).click();
+  await expect(maraVoice).toHaveValue("gravel");
+  await expect(mara.getByText("A low, rough older voice")).toBeVisible();
+  await expect(mara.getByLabel("A sample of Gravel")).toBeAttached();
+
+  const narrator = page.getByRole("region", { name: "Narrator" });
+  await narrator.getByRole("button", { name: "Suggest voice" }).click();
+  await narrator.getByRole("group", { name: "Suggested voice" }).getByRole("button", { name: "Use" }).click();
+  await expect(narrator.getByLabel(/^Voice/)).toHaveValue("warm");
+
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(page).toHaveURL("/");
+  const { projects, suggestions } = await apiState(request);
+  // The Captain keeps the default voice.
+  expect(projects[0].voices).toEqual({ "character/mara_voss": { fake: "gravel" }, narrator: { fake: "warm" } });
+  expect(suggestions.map(({ field, entry }: { field: string; entry: unknown }) => [field, entry])).toEqual([
+    ["voice", { kind: "character", index: 0 }],
+    ["voice", undefined],
+  ]);
+  // The narrator's suggestion knew Mara's voice.
+  expect(suggestions[1].draft.characters[0].voice).toBe("gravel");
+});
+
+test("clones voices from recordings, with the speaker's permission", async ({ page, request }) => {
+  await openForm(page);
+  await fillProject(page);
+  const mara = await addEntry(page, "Character", "Mara Voss");
+  const narrator = page.getByRole("region", { name: "Narrator" });
+
+  await recordingInput(mara).setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("hi") });
+  await expect(mara.getByRole("alert")).toHaveText("notes.txt isn't an MP3, WAV, M4A, Ogg or FLAC file");
+  await recordingInput(mara).setInputFiles({ name: "mara.wav", mimeType: "audio/wav", buffer: Buffer.from("RIFF") });
+  const recording = mara.getByRole("group", { name: "Voice recording" });
+  await expect(recording).toContainText("Voice cloned from mara.wav");
+  // The recording replaces choosing a voice.
+  await expect(mara.getByRole("combobox", { name: /^Voice/ })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(formError(page)).toHaveText("Confirm that you have permission to clone the voice of Mara Voss");
+  await recording.getByLabel("I have the speaker's permission to clone their voice").check();
+
+  // Removing a recording brings back the voices to choose from.
+  await recordingInput(narrator).setInputFiles({ name: "n.mp3", mimeType: "audio/mpeg", buffer: Buffer.from("ID3") });
+  await narrator.getByRole("button", { name: "Remove recording" }).click();
+  await expect(narrator.getByRole("combobox", { name: /^Voice/ })).toHaveValue("");
+
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(page).toHaveURL("/");
+  const [project] = (await apiState(request)).projects;
+  expect(project.voices).toEqual({ "character/mara_voss": { fake: "clone-of-mara.wav" } });
+  expect(project.voiceSamples).toEqual({ "character/mara_voss": { file: "mara.wav", bytes: 4, consent: true } });
+});
+
 test("says why an image can't be suggested", async ({ page }) => {
   await openForm(page);
   await page.getByRole("button", { name: "Add location" }).click();
@@ -243,7 +321,7 @@ test("creates a commercial with its product, a jingle and a brief", async ({ pag
   await expect(can.getByRole("button", { name: "Suggest image" })).toHaveCount(0);
   await page.getByRole("button", { name: "Create project" }).click();
   await expect(formError(page)).toHaveText('"Fizz can" must match exactly, so it needs an image of the real thing');
-  await can.locator("input[type=file]").setInputFiles(await image("can.jpg", "jpeg"));
+  await imageInput(can).setInputFiles(await image("can.jpg", "jpeg"));
 
   await page.getByRole("button", { name: "Add track" }).click();
   const jingle = page.getByRole("group", { name: "Track 1" });

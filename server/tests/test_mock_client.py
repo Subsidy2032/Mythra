@@ -43,3 +43,10 @@ class TestMockClientForEveryType:
 
         assert client.generate("any prompt") == client.OUTPUTS[-1]
         assert choices == [client.OUTPUTS]
+
+
+def test_mock_speech_offers_its_default_voice(store, mock_models):
+    model = mock_models[ai_platforms.ModelType.SPEECH]
+    voices = BaseClient.get_client_class("mock", model.type)(model).voices()
+
+    assert store.load_catalog().platform("mock").default_voice in {voice.id for voice in voices}

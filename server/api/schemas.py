@@ -5,9 +5,10 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from server.clients.payloads import Voice
 from server.constants.ai_platforms import Model, ModelType
 from server.production.models import MAX_DOCUMENT_CHARS, AspectRatio, AssetKind, Id, Slot
-from server.production.pipeline import Action, SlotState, SlotStatus
+from server.production.pipeline import Action, ClonedVoice, SlotState, SlotStatus
 from server.production.suggestions import SuggestionField
 from server.production.target import Target
 
@@ -28,6 +29,8 @@ class ProjectCreate(Body):
     aspect_ratio: AspectRatio = "16:9"
     # Made from the title when left out.
     id: Id | None = None
+    # The model every step of a type uses, by type; the others use the catalog's default model of their type.
+    models: dict[ModelType, "ModelChoiceIn"] = {}
 
 
 class ProjectUpdate(Body):
@@ -183,6 +186,7 @@ class ModelOut(BaseModel):
     clip_seconds: list[int]
     aspect_ratios: list[str]
     max_seconds: int
+    supports_voice_cloning: bool
     retired: bool
     is_default: bool
     notes: str
@@ -190,6 +194,31 @@ class ModelOut(BaseModel):
     @classmethod
     def of(cls, model: Model) -> "ModelOut":
         return cls(**dataclasses.asdict(model))
+
+
+class VoiceOut(BaseModel):
+    id: str
+    name: str
+    description: str
+    sample_url: str | None
+    # The platform's default voice, used for speakers who have none set.
+    is_default: bool
+
+    @classmethod
+    def of(cls, voice: Voice, default_voice: str | None) -> "VoiceOut":
+        return cls(**dataclasses.asdict(voice), is_default=voice.id == default_voice)
+
+
+class ClonedVoiceOut(BaseModel):
+    """A voice cloned from a recording, now the speaker's voice on platform."""
+
+    platform: str
+    voice_id: str
+    duration_seconds: float
+
+    @classmethod
+    def of(cls, cloned: ClonedVoice) -> "ClonedVoiceOut":
+        return cls(platform=cloned.platform, voice_id=cloned.voice.id, duration_seconds=cloned.sample.duration_seconds)
 
 
 class SuggestionOut(BaseModel):

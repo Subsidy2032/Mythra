@@ -8,6 +8,8 @@ decides whether to use the suggestion, so it's made during the API request rathe
     image                   a character's, location's or prop's reference image, drawn from only its name and
                             description and the project's style, with the reference image step's prompt
                             (never for a must-match prop, whose image has to be of the real object)
+    voice                   a character's voice (or, without an entry, the narrator's), chosen by the text model
+                            from the voices the speech model offers; the suggestion is the voice's ID
 """
 
 from dataclasses import dataclass
@@ -15,31 +17,43 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from server.constants.ai_platforms import Model
+from server.clients.payloads import Voice
+from server.constants.ai_platforms import Model, ModelType
 from server.production.context import client_for
 from server.production.models import (
     MAX_DOCUMENT_CHARS,
     AspectRatio,
     AssetKind,
     Id,
+    ModelChoice,
     Record,
     check_document_sizes,
 )
 from server.production.steps.base_step import StepError
 from server.production.steps.reference_image_step import must_match_message, reference_request
 
-SuggestionField = Literal["title", "premise", "style", "name", "description", "image"]
+SuggestionField = Literal["title", "premise", "style", "name", "description", "image", "voice"]
 PROJECT_FIELDS = ("title", "premise", "style")
 # The step whose chosen model makes each kind of suggestion in an existing project.
 TEXT_STEP = "script"
 IMAGE_STEP = "reference_image"
+# The voices offered are those of this step's model.
+VOICE_STEP = "voice"
 # Every text suggestion prompt starts with this; the mock text client looks for it to reply with text, not a script.
 PROMPT_OPENING = "You are helping to set up a movie project."
+# Heads the list of voices in a voice prompt, one "- <id>: <name>, <description>" per line; the mock text client
+# looks for it to reply with one of the IDs.
+VOICES_HEADING = "Voices to choose from (ID: name, description):"
 
 
 class DraftEntry(Record):
     name: str = ""
     description: str = ""
+
+
+class DraftCharacter(DraftEntry):
+    # The ID of the voice chosen so far, if any.
+    voice: str = ""
 
 
 class DraftProp(DraftEntry):
@@ -58,10 +72,11 @@ class ProjectDraft(Record):
     premise: str = ""
     style: str = ""
     aspect_ratio: AspectRatio = "16:9"
-    characters: list[DraftEntry] = []
+    characters: list[DraftCharacter] = []
     locations: list[DraftEntry] = []
     props: list[DraftProp] = []
     documents: list[DraftDocument] = []
+    narrator_voice: str = ""
 
     @model_validator(mode="after")
     def _check_documents(self) -> "ProjectDraft":
@@ -82,18 +97,27 @@ class EntryRef(Record):
 class SuggestionRequest(Record):
     field: SuggestionField
     draft: ProjectDraft
-    # The character, location or prop whose name, description or image is suggested.
+    # The character, location or prop whose name, description or image is suggested, or the character whose voice
+    # is (the narrator's without one).
     entry: EntryRef | None = None
-    # An existing project's chosen models are used; without one, the catalog's default models.
+    # An existing project's chosen models are used; without one, the models chosen in the draft, by type, or the
+    # catalog's default models.
     project_id: Id | None = None
+    models: dict[ModelType, ModelChoice] = {}
 
     @model_validator(mode="after")
     def _check_entry(self) -> "SuggestionRequest":
+        if self.project_id is not None and self.models:
+            raise ValueError("A project's suggestions use its own models, so models are only for drafts")
         if self.field in PROJECT_FIELDS:
             if self.entry is not None:
                 raise ValueError(f"{self.field} belongs to the project, so it takes no entry")
         elif self.entry is None:
-            raise ValueError(f"{self.field} belongs to a character, location or prop, so it needs an entry")
+            # Without an entry, a voice is the narrator's.
+            if self.field != "voice":
+                raise ValueError(f"{self.field} belongs to a character, location or prop, so it needs an entry")
+        elif self.field == "voice" and self.entry.kind != "character":
+            raise ValueError(f"Only characters and the narrator have voices, not a {self.entry.kind}")
         elif self.entry.index >= len(self.draft.entries(self.entry.kind)):
             raise ValueError(f"The draft has no {self.entry.kind} {self.entry.index}")
         return self
@@ -104,16 +128,21 @@ class SuggestionRequest(Record):
 
 @dataclass(frozen=True)
 class Suggestion:
-    """Text for a text field, or the image model's file for an image."""
+    """Text for a text field (a voice's ID for a voice), or the image model's file for an image."""
 
     field: SuggestionField
     text: str | None = None
     image: bytes | None = None
 
 
-def suggest(request: SuggestionRequest, model: Model) -> Suggestion:
-    """Ask the model (a text model, or an image model for images) for a suggestion."""
+def suggest(request: SuggestionRequest, model: Model, voices: list[Voice] | None = None) -> Suggestion:
+    """Ask the model (a text model, or an image model for images) for a suggestion; a voice is one of voices."""
     client = client_for(model)
+    if request.field == "voice":
+        if not voices:
+            raise ValueError("The speech model offers no voices to choose from")
+        reply = parse_text(client.generate(text_prompt(request, voices)))
+        return Suggestion(request.field, text=offered_voice(reply, voices))
     if request.field == "image":
         entry, draft = request.target(), request.draft
         if isinstance(entry, DraftProp) and entry.must_match:
@@ -140,6 +169,17 @@ def parse_text(reply: str) -> str:
     return text
 
 
+def offered_voice(reply: str, voices: list[Voice]) -> str:
+    """The ID of the voice the model chose, which it may have written in another case, or by its name."""
+    for voice in voices:
+        if reply == voice.id:
+            return voice.id
+    for voice in voices:
+        if reply.casefold() in (voice.id.casefold(), voice.name.casefold()):
+            return voice.id
+    raise StepError(f"The model chose a voice that isn't offered: {reply}")
+
+
 _PROJECT_ASKS = {
     "title": "a title for the movie: short and memorable",
     "premise": "the premise: what the story is about, in a few sentences",
@@ -162,21 +202,52 @@ _ENTRY_ASKS = {
         "markings), concrete enough to draw it the same way in every shot, in a sentence or two"
     ),
 }
+_VOICE_ASKS = {
+    "character": (
+        "a voice for the marked character: one that fits who they are (age, sex, personality, where they're from) "
+        "and the tone of the story"
+    ),
+    "narrator": "a voice for the narrator, who speaks the narration lines: one that fits the tone of the story",
+}
 _EMPTY = "(not filled in yet)"
+_MARK = "   <- the one to fill in"
 
 
-def text_prompt(request: SuggestionRequest) -> str:
+def text_prompt(request: SuggestionRequest, voices: list[Voice] | None = None) -> str:
+    """The prompt for a text field, or for a voice (chosen from voices)."""
     draft = request.draft
     if request.field in PROJECT_FIELDS:
         ask, current = _PROJECT_ASKS[request.field], getattr(draft, request.field)
+    elif request.field == "voice":
+        narrator = request.entry is None
+        ask = _VOICE_ASKS["narrator" if narrator else "character"]
+        current = draft.narrator_voice if narrator else request.target().voice
     else:
         ask, current = _ENTRY_ASKS[(request.entry.kind, request.field)], getattr(request.target(), request.field)
-    if current.strip():
+    if request.field == "voice":
+        if current.strip():
+            instruction = (
+                f"It currently has the voice {current.strip()}. Suggest the one that fits best, even if it's that one."
+            )
+        else:
+            instruction = "It has no voice yet, so suggest one that fits."
+        instruction += " Make it clearly different from the voices the other speakers have."
+    elif current.strip():
         instruction = f"It currently reads: {current.strip()}\nSuggest a better version that keeps what it's going for."
     else:
         instruction = "It's empty, so suggest one that fits."
     if request.field == "name":
         instruction += f" Make it clearly different from the other {request.entry.kind}s' names."
+    reply = "the voice's ID" if request.field == "voice" else f"the {request.field}"
+    voice_list = ""
+    if request.field == "voice":
+        offered = "\n".join(
+            f"- {voice.id}: {voice.name}" + (f", {voice.description.strip()}" if voice.description.strip() else "")
+            for voice in voices or []
+        )
+        narrator = draft.narrator_voice.strip() or _EMPTY
+        marked = _MARK if request.entry is None else ""
+        voice_list = f"\n\nNarrator's voice: {narrator}{marked}\n\n{VOICES_HEADING}\n{offered}"
     documents = "".join(
         f"\nProject document \"{document.name.strip()}\" (follow it):\n{document.text.strip()}\n"
         for document in draft.documents
@@ -197,10 +268,10 @@ Locations:
 {_entries(request, "location")}
 
 Props (products, objects and logos):
-{_entries(request, "prop")}
+{_entries(request, "prop")}{voice_list}
 
 {instruction}
-Keep it consistent with everything above. Reply with only the {request.field}, without quotes, labels or comments."""
+Keep it consistent with everything above. Reply with only {reply}, without quotes, labels or comments."""
 
 
 def _entries(request: SuggestionRequest, kind: AssetKind) -> str:
@@ -210,5 +281,8 @@ def _entries(request: SuggestionRequest, kind: AssetKind) -> str:
         line = f"{index + 1}. {entry.name.strip() or _EMPTY}: {entry.description.strip() or _EMPTY}"
         if isinstance(entry, DraftProp) and entry.must_match:
             line += " (a real object that must match exactly)"
-        lines.append(line + ("   <- the one to fill in" if marked else ""))
+        # Voices are only of interest when choosing one, so that speakers don't sound alike.
+        if request.field == "voice" and isinstance(entry, DraftCharacter) and entry.voice.strip():
+            line += f" (voice: {entry.voice.strip()})"
+        lines.append(line + (_MARK if marked else ""))
     return "\n".join(lines) or "None yet."

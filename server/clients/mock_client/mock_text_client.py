@@ -127,7 +127,7 @@ _SCRIPTS = (
 )
 
 
-# Replies to field suggestions (server/production/suggestions.py), whatever the field.
+# Replies to field suggestions (server/production/suggestions.py), whatever the field but a voice.
 _SUGGESTIONS = (
     "A lighthouse keeper finds a message in a bottle addressed to him, written in his own hand.",
     "Muted film look, handheld camera, cold blue light with warm practical lamps.",
@@ -135,6 +135,8 @@ _SUGGESTIONS = (
 )
 # The start of every suggestion prompt (PROMPT_OPENING in server/production/suggestions.py).
 SUGGESTION_PROMPT_OPENING = "You are helping to set up a movie project."
+# Heads the voices a voice suggestion chooses from, one "- <id>: ..." per line (VOICES_HEADING there).
+VOICES_HEADING = "Voices to choose from (ID: name, description):"
 
 
 class MockTextClient(MockClient[str, str], model_type=ModelType.TEXT):
@@ -143,5 +145,18 @@ class MockTextClient(MockClient[str, str], model_type=ModelType.TEXT):
 
     def generate(self, input_data: str) -> str:
         if input_data.startswith(SUGGESTION_PROMPT_OPENING):
-            return random.choice(self.SUGGESTIONS)
+            voices = _listed_voices(input_data)
+            return random.choice(voices or self.SUGGESTIONS)
         return super().generate(input_data)
+
+
+def _listed_voices(prompt: str) -> list[str]:
+    """The IDs of the voices a voice suggestion prompt lists, or none for other prompts."""
+    if VOICES_HEADING not in prompt:
+        return []
+    ids = []
+    for line in prompt.split(VOICES_HEADING, 1)[1].strip().splitlines():
+        if not line.startswith("- "):
+            break
+        ids.append(line[2:].split(":", 1)[0].strip())
+    return ids

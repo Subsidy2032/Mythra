@@ -46,7 +46,8 @@ def test_bible_editing(client, pipeline, project_id):
     hero = client.post(f"/projects/{project_id}/characters", json={"name": "Hero", "description": "Tired"})
     assert (hero.status_code, hero.json()["id"]) == (201, "hero")
     renamed = client.patch(f"/projects/{project_id}/characters/hero", json={"name": "The Hero"})
-    assert renamed.json() == {"id": "hero", "name": "The Hero", "description": "Tired", "voices": {}}
+    assert renamed.json() == {"id": "hero", "name": "The Hero", "description": "Tired", "voices": {},
+                              "voice_sample": None}
     assert client.put(f"/projects/{project_id}/characters/hero/voices/kit", json={"voice_id": "deep"}).status_code == 204
     assert client.put(f"/projects/{project_id}/narrator/voices/kit", json={"voice_id": "calm"}).status_code == 204
     town = client.post(f"/projects/{project_id}/locations", json={"name": "Town", "description": "Dusty"})
@@ -80,6 +81,23 @@ def test_model_catalog(client, kit_catalog):
     assert (kit_video["clip_seconds"], kit_video["supports_first_frame"]) == ([4, 8], True)
     # Every kit model has a client.
     assert not {model["platform"] for model in client.get("/models/unavailable").json()} & {"kit", "kit-quiet"}
+
+
+def test_speech_model_voices(client, kit_catalog):
+    voices = client.get("/models/kit/kit-speech/voices").json()
+    assert [(voice["id"], voice["is_default"]) for voice in voices] == [
+        ("kit-voice", True), ("kit-deep", False), ("kit-bright", False),
+    ]
+    assert voices[1] == {"id": "kit-deep", "name": "Deep", "description": "A low older voice",
+                         "sample_url": "https://voices.example/kit-deep.mp3", "is_default": False}
+    # A platform without a default voice.
+    assert client.get("/models/kit-quiet/kit-quiet-speech/voices").json()[0]["is_default"] is False
+
+    not_speech = client.get("/models/kit/kit-text/voices")
+    assert not_speech.status_code == 400
+    assert not_speech.json()["detail"] == "kit/kit-text isn't a speech model, so it has no voices"
+    assert client.get("/models/kit/nope/voices").status_code == 404
+    assert client.get("/models/nowhere/kit-speech/voices").status_code == 404
 
 
 # Scenes, running and status

@@ -78,6 +78,18 @@ Besides characters and locations, a project has three more kinds of material, fo
   - A script can choose a track as a scene's music (`music.track`). The music step then copies the track in as the scene's music take (source `track`, in the track's own format) instead of calling a music model. Fitting it to the scene's length is left to assembly.
   - Deleting a track deletes its file; scenes that already use it keep their copy, which turns stale. Track files count as used in the orphaned media scan.
 
+## Voices
+
+Each character, and the narrator, speaks in a voice of the project's speech model. Voice IDs belong to a platform, so they're stored per platform: `PUT /projects/{id}/characters/{character_id}/voices/{platform}` and `PUT /projects/{id}/narrator/voices/{platform}` with `{"voice_id"}`. A speaker without a voice on the platform uses the platform's default voice. Real platforms have none, so the voice step fails until one is set.
+
+`GET /models/{platform}/{model_id}/voices` lists the voices a speech model offers, as `[{"id", "name", "description", "sample_url", "is_default"}]`. `sample_url` is a recording of the voice when the provider has one, and `is_default` marks the platform's default voice. A model that isn't a speech model is 400.
+
+**Cloned voices.** `PUT /projects/{id}/characters/{character_id}/voice-sample` (and `PUT /projects/{id}/narrator/voice-sample`) takes a recording of the speaker: multipart with `file` (MP3, WAV, M4A, Ogg or FLAC, up to 10 MB) and `consent`.
+- **Consent.** `consent` must be `true`, confirming that the user has the speaker's permission to clone their voice. Otherwise the request is 400 and nothing is cloned. The user's name and the time are saved with the recording (`voice_sample.consent_by` and `consent_at`).
+- **Cloning.** The project's speech model clones the voice while the request waits, like a suggestion. The new voice becomes the speaker's voice on that model's platform, which makes their voice takes stale. A model without `supports_voice_cloning` (see `GET /models`) refuses the recording (400).
+- **Response.** `{"platform", "voice_id", "duration_seconds"}`.
+- **The recording** is kept with the speaker (`characters[].voice_sample`, `narrator_voice_sample`), so it could be cloned again on another platform. A new recording replaces it and its file. `GET .../voice-sample/file` returns it.
+
 ## Suggestions
 
 `POST /suggestions` asks a model for a value for one field of a project while it's being created or edited (`server/production/suggestions.py`). The body carries the form as it is, since there may be no project yet:
@@ -94,10 +106,11 @@ Besides characters and locations, a project has three more kinds of material, fo
 }
 ```
 
-- **Fields.** `title`, `premise` and `style` belong to the project and take no `entry`. `name`, `description` and `image` belong to the character, location or prop that `entry` points to (`kind` is `character`, `location` or `prop`), by its position in the draft's list (a new one has no ID yet).
+- **Fields.** `title`, `premise` and `style` belong to the project and take no `entry`. `name`, `description` and `image` belong to the character, location or prop that `entry` points to (`kind` is `character`, `location` or `prop`), by its position in the draft's list (a new one has no ID yet). `voice` is a character's voice with an `entry` (a `character` only), and the narrator's without one.
+- **Voices.** The text model chooses a voice from those the speech model offers (see Voices), from the whole draft. The draft's characters can carry the `voice` chosen so far, and the draft its `narrator_voice`, so that it picks one that sounds different from the others. The reply is the voice's ID. One that isn't offered is 409, and a speech model with no voices is 400.
 - **What the model sees.** A text field is suggested by the text model from the whole draft, including the field's current value, which it improves if there is one, and the draft's `documents` (`{"name", "text"}`, with the same limits as a project's). Props in the draft carry `must_match`. An image is drawn from only its entry's name and description and the project's style, with the reference image step's prompt and aspect ratio. It needs a name or a description, and isn't made for a must-match prop (400 otherwise).
-- **Models.** Without `project_id`, the catalog's default text and image models. With it, the models that project chose for its script and reference image steps.
-- **Response.** `{"field", "text", "image_base64"}`: the text for a text field, or the image file, base64-encoded, as the image model made it (usually PNG). An empty reply from the model is 409.
+- **Models.** Without `project_id`, the catalog's default text, image and speech models. With it, the models that project chose for its script, reference image and voice steps.
+- **Response.** `{"field", "text", "image_base64"}`: the text for a text field (a voice's ID for `voice`), or the image file, base64-encoded, as the image model made it (usually PNG). An empty reply from the model is 409.
 - **Run in the request.** The model is called while the request waits, not as a job. Nothing is saved (the user decides whether to use the suggestion), so it doesn't wait behind the project's jobs and works while one runs. An image can take a while.
 
 ## Editing while a job runs

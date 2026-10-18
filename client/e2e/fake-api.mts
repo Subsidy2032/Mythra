@@ -25,6 +25,10 @@ type Project = {
   props: Entry[];
   tracks: Track[];
   documents: Document[];
+  // "character/<id>" or "narrator" -> platform -> voice ID.
+  voices: Record<string, Record<string, string>>;
+  // "character/<id>" or "narrator" -> the recording its voice was cloned from.
+  voiceSamples: Record<string, { file: string; bytes: number; consent: boolean }>;
   // "<kind>/<id>" -> the uploaded reference image.
   images: Record<string, { bytes: number; png: boolean }>;
 };
@@ -42,6 +46,19 @@ let suggestions: Suggestion[] = [];
 const MODELS = [
   { platform: "fake", id: "fake-image", type: "image", aspect_ratios: ["1:1", "16:9"], is_default: true },
   { platform: "fake", id: "fake-video", type: "video", aspect_ratios: ["16:9", "9:16", "1:1"], is_default: true },
+  { platform: "fake", id: "fake-speech", type: "speech", aspect_ratios: [], supports_voice_cloning: true, is_default: true },
+];
+// What fake-speech offers; "plain" is the platform's default voice.
+const VOICES = [
+  { id: "plain", name: "Plain", description: "A clear, neutral voice", sample_url: null, is_default: true },
+  {
+    id: "gravel",
+    name: "Gravel",
+    description: "A low, rough older voice",
+    sample_url: "http://127.0.0.1:9/gravel.mp3",
+    is_default: false,
+  },
+  { id: "warm", name: "Warm", description: "A calm storyteller", sample_url: null, is_default: false },
 ];
 // A 4x4 PNG, the suggested image.
 const SUGGESTED_IMAGE =
@@ -181,6 +198,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     "user",
   ],
   ["GET", /^\/models\?type=(\w+)$/, async (_request, [type]) => [200, MODELS.filter((model) => model.type === type)], "active"],
+  ["GET", /^\/models\/fake\/fake-speech\/voices$/, async () => [200, VOICES], "active"],
   [
     "POST",
     /^\/projects$/,
@@ -190,7 +208,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       if (projects.has(id)) throw new HttpError(400, `Project '${id}' already exists`);
       const project = {
         ...{ id, title, premise, style, aspect_ratio },
-        ...{ characters: [], locations: [], props: [], tracks: [], documents: [], images: {} },
+        ...{ characters: [], locations: [], props: [], tracks: [], documents: [], voices: {}, voiceSamples: {}, images: {} },
       };
       projects.set(id, project);
       return [201, publicProject(project)];
@@ -222,6 +240,47 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       }
       entries.push(entry);
       return [201, entry];
+    },
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/projects\/([\w-]+)\/(characters\/\w+|narrator)\/voices\/([\w-]+)$/,
+    async (request, [projectId, speaker, platform]) => {
+      const project = projectOf(projectId);
+      const characterId = speaker.split("/")[1];
+      if (characterId && !project.characters.some((character) => character.id === characterId)) {
+        throw new HttpError(404, `No character '${characterId}'`);
+      }
+      const { voice_id } = (await readJson(request)) as Record<string, string>;
+      const key = characterId ? `character/${characterId}` : "narrator";
+      project.voices[key] = { ...project.voices[key], [platform]: voice_id };
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/projects\/([\w-]+)\/(characters\/\w+|narrator)\/voice-sample$/,
+    async (request, [projectId, speaker]) => {
+      const project = projectOf(projectId);
+      const characterId = speaker.split("/")[1];
+      if (characterId && !project.characters.some((character) => character.id === characterId)) {
+        throw new HttpError(404, `No character '${characterId}'`);
+      }
+      const form = await new Response(new Uint8Array(await readBody(request)), {
+        headers: { "Content-Type": request.headers["content-type"]! },
+      }).formData();
+      const file = form.get("file");
+      if (!(file instanceof File)) return [422, { detail: [{ msg: "Field required" }] }];
+      if (form.get("consent") !== "true") {
+        throw new HttpError(400, "Confirm that you have the speaker's permission to clone their voice");
+      }
+      const key = characterId ? `character/${characterId}` : "narrator";
+      const voiceId = `clone-of-${file.name}`;
+      project.voices[key] = { ...project.voices[key], fake: voiceId };
+      project.voiceSamples[key] = { file: file.name, bytes: file.size, consent: true };
+      return [200, { platform: "fake", voice_id: voiceId, duration_seconds: 1 }];
     },
     "active",
   ],
@@ -296,6 +355,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         }
         return [200, { field, text: null, image_base64: SUGGESTED_IMAGE }];
       }
+      // A voice's ID: the narrator gets the storyteller.
+      if (field === "voice") return [200, { field, text: entry ? "gravel" : "warm", image_base64: null }];
       const text = entry ? `Suggested ${field} of ${entry.kind} ${entry.index + 1}` : `Suggested ${field}`;
       return [200, { field, text, image_base64: null }];
     },

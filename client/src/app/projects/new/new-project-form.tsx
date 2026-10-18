@@ -21,6 +21,7 @@ import { createNewProject } from "./actions";
 import styles from "./new-project.module.css";
 import { SuggestImage, SuggestText } from "./suggestions";
 import { DocumentList, TrackList, type Document, type Track } from "./tracks-and-documents";
+import { offersVoices, VoicePicker, type SpeechVoices, type VoiceValue } from "./voices";
 
 type Entry = EntryInput & { key: number };
 // Builds a suggestion request from the form as it is when the suggestion is asked for.
@@ -33,6 +34,7 @@ const newEntry = (kind: EntryKind): Entry => ({
   description: "",
   image: null,
   ...(kind === "prop" && { mustMatch: false }),
+  ...(kind === "character" && { voice: "", voiceSample: null, voiceConsent: false }),
 });
 
 const PLACEHOLDERS: Record<EntryKind, { name: string; description: string }> = {
@@ -41,7 +43,7 @@ const PLACEHOLDERS: Record<EntryKind, { name: string; description: string }> = {
   prop: { name: "Fizz can", description: "A red 330 ml soda can with a white wave logo" },
 };
 
-export default function NewProjectForm({ aspectRatios }: { aspectRatios: string[] }) {
+export default function NewProjectForm({ aspectRatios, speech }: { aspectRatios: string[]; speech: SpeechVoices }) {
   const [state, dispatch, pending] = useActionState(createNewProject, undefined);
   const [title, setTitle] = useState("");
   const [premise, setPremise] = useState("");
@@ -52,14 +54,29 @@ export default function NewProjectForm({ aspectRatios }: { aspectRatios: string[
   const [props, setProps] = useState<Entry[]>([]);
   const [tracks, setTracks] = useState<Track[]>([]);
   const [documents, setDocuments] = useState<Document[]>([]);
+  const [narrator, setNarrator] = useState<VoiceValue>({ voice: "", sample: null, consent: false });
   const [invalid, setInvalid] = useState<string | null>(null);
-  const input = { title, premise, style, aspectRatio, characters, locations, props, tracks, documents };
+  const input = {
+    title,
+    premise,
+    style,
+    aspectRatio,
+    characters,
+    locations,
+    props,
+    tracks,
+    documents,
+    narratorVoice: narrator.voice,
+    narratorVoiceSample: narrator.sample,
+    narratorVoiceConsent: narrator.consent,
+    voicePlatform: speech.platform,
+  };
   const requestFor: RequestFor = (field, entry) => suggestionRequest(input, field, entry);
 
   // Sent by hand rather than through <form action>, which would clear the fields (and chosen files) on an error.
   function submit(event: FormEvent) {
     event.preventDefault();
-    const problem = validateProject(input);
+    const problem = validateProject(input, speech.voices);
     setInvalid(problem);
     if (problem) return;
     startTransition(() => dispatch(toFormData(input)));
@@ -120,7 +137,27 @@ export default function NewProjectForm({ aspectRatios }: { aspectRatios: string[
           </label>
         </section>
 
-        <EntryList kind="character" entries={characters} onChange={setCharacters} requestFor={requestFor} />
+        <EntryList
+          kind="character"
+          entries={characters}
+          onChange={setCharacters}
+          requestFor={requestFor}
+          speech={speech}
+        />
+        {offersVoices(speech) && (
+          <section className={styles.section} aria-label="Narrator">
+            <header>
+              <h2>Narrator</h2>
+              <p className={styles.hint}>Speaks the narration lines.</p>
+            </header>
+            <VoicePicker
+              speech={speech}
+              value={narrator}
+              onChange={setNarrator}
+              request={() => requestFor("voice")}
+            />
+          </section>
+        )}
         <EntryList kind="location" entries={locations} onChange={setLocations} requestFor={requestFor} />
         <EntryList kind="prop" entries={props} onChange={setProps} requestFor={requestFor} />
         <TrackList tracks={tracks} onChange={setTracks} />
@@ -151,11 +188,14 @@ function EntryList({
   entries,
   onChange,
   requestFor,
+  speech,
 }: {
   kind: EntryKind;
   entries: Entry[];
   onChange: (entries: Entry[]) => void;
   requestFor: RequestFor;
+  // Characters only: the voices they can speak in.
+  speech?: SpeechVoices;
 }) {
   const label = ENTRY_LABELS[kind];
   const update = (key: number, change: Partial<Entry>) =>
@@ -222,6 +262,16 @@ function EntryList({
                   A real product, logo or packaging. Its image has to be a photo of it; one isn&apos;t drawn.
                 </p>
               </div>
+            )}
+            {kind === "character" && speech && offersVoices(speech) && (
+              <VoicePicker
+                speech={speech}
+                value={{ voice: entry.voice ?? "", sample: entry.voiceSample ?? null, consent: !!entry.voiceConsent }}
+                onChange={({ voice, sample, consent }) =>
+                  update(entry.key, { voice, voiceSample: sample, voiceConsent: consent })
+                }
+                request={() => requestFor("voice", { kind, index })}
+              />
             )}
           </div>
           <ImagePicker

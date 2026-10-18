@@ -214,8 +214,15 @@
   gap: 8px;
 }
 
-.fileRow audio {
+.fileRow audio,
+.sample {
   width: 100%;
+}
+
+.recording {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 500;
 }
 
 .form .checkbox {

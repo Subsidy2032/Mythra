@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import type { Voice } from "@/lib/api";
 import {
   commonAspectRatios,
   FALLBACK_ASPECT_RATIOS,
@@ -8,6 +9,7 @@ import {
   MAX_DOCUMENT_CHARS,
   MAX_IMAGE_BYTES,
   MAX_TRACK_BYTES,
+  MAX_VOICE_SAMPLE_BYTES,
   suggestionRequest,
   toFormData,
   validateProject,
@@ -27,6 +29,10 @@ const PROJECT: ProjectInput = {
   props: [],
   tracks: [],
   documents: [],
+  narratorVoice: "",
+  narratorVoiceSample: null,
+  narratorVoiceConsent: false,
+  voicePlatform: "",
 };
 
 const file = (name: string, type: string, size = 10) => new File([new Uint8Array(size)], name, { type });
@@ -63,6 +69,36 @@ describe("form data", () => {
     expect(result.tracks[0].file?.name).toBe("jingle.mp3");
   });
 
+  it("round-trips the voices of characters and the narrator, and their platform", () => {
+    const input = {
+      ...PROJECT,
+      characters: [{ ...entry("Mara Voss"), voice: "deep" }, entry("The Captain")],
+      locations: [entry("The lighthouse")],
+      narratorVoice: "warm",
+      voicePlatform: "mock",
+    };
+    expect(fromFormData(toFormData(input))).toEqual(input);
+  });
+
+  it("round-trips the recordings voices are cloned from, and the consent to clone them", () => {
+    const input = {
+      ...PROJECT,
+      characters: [{ ...entry("Mara Voss"), voiceSample: file("mara.wav", "audio/wav"), voiceConsent: true }],
+      narratorVoiceSample: file("narrator.mp3", "audio/mpeg"),
+      narratorVoiceConsent: true,
+    };
+    const result = fromFormData(toFormData(input));
+    expect(result).toEqual({
+      ...input,
+      characters: [{ ...input.characters[0], voiceSample: expect.any(File) }],
+      narratorVoiceSample: expect.any(File),
+    });
+    expect([result.characters[0].voiceSample?.name, result.narratorVoiceSample?.name]).toEqual([
+      "mara.wav",
+      "narrator.mp3",
+    ]);
+  });
+
   it("turns the CRLF line breaks of multipart encoding back into LF", () => {
     const data = toFormData({ ...PROJECT, premise: "One.\nTwo." });
     data.set("premise", "One.\r\nTwo.");
@@ -96,10 +132,11 @@ describe("suggestion requests", () => {
     premise: PROJECT.premise,
     style: "Muted film look",
     aspect_ratio: "16:9",
-    characters: [{ name: "Mara Voss", description: "Mara Voss, described" }],
+    characters: [{ name: "Mara Voss", description: "Mara Voss, described", voice: "" }],
     locations: [{ name: "The lighthouse", description: "The lighthouse, described" }],
     props: [],
     documents: [],
+    narrator_voice: "",
   };
 
   it("sends the form's text without images", () => {
@@ -112,6 +149,16 @@ describe("suggestion requests", () => {
       draft,
       entry: { kind: "location", index: 0 },
     });
+  });
+
+  it("sends the voices chosen so far, and asks for the narrator's voice without an entry", () => {
+    const voiced = { ...input, characters: [{ ...input.characters[0], voice: "deep" }], narratorVoice: "warm" };
+    const request = suggestionRequest(voiced, "voice");
+    expect(request.entry).toBeUndefined();
+    expect(request.draft.characters).toEqual([
+      { name: "Mara Voss", description: "Mara Voss, described", voice: "deep" },
+    ]);
+    expect(request.draft.narrator_voice).toBe("warm");
   });
 });
 
@@ -209,6 +256,74 @@ describe("validation", () => {
       entry(`Character ${index}`, file(`${index}.png`, "image/png", MAX_IMAGE_BYTES)),
     );
     expect(validateProject({ ...PROJECT, characters })).toBe("The images add up to more than 50 MB");
+  });
+});
+
+describe("voice validation", () => {
+  const voice = (id: string, isDefault = false): Voice => ({
+    id,
+    name: id,
+    description: "",
+    sample_url: null,
+    is_default: isDefault,
+  });
+  const withDefault = [voice("default", true), voice("deep")];
+  const withoutDefault = [voice("deep"), voice("warm")];
+  const mara = (chosen?: string) => ({ ...entry("Mara"), ...(chosen !== undefined && { voice: chosen }) });
+
+  it("leaves speakers to the default voice when there is one", () => {
+    expect(validateProject({ ...PROJECT, characters: [mara()] }, withDefault)).toBeNull();
+    expect(validateProject({ ...PROJECT, characters: [mara("")] }, withDefault)).toBeNull();
+    const chosen = { ...PROJECT, characters: [mara("deep")], narratorVoice: "default" };
+    expect(validateProject(chosen, withDefault)).toBeNull();
+  });
+
+  it("needs a voice for every speaker when there's no default voice", () => {
+    expect(validateProject({ ...PROJECT, characters: [mara()] }, withoutDefault)).toBe("Choose a voice for Mara");
+    expect(validateProject({ ...PROJECT, characters: [mara("warm")] }, withoutDefault)).toBe(
+      "Choose a voice for the narrator",
+    );
+    const chosen = { ...PROJECT, characters: [mara("warm")], narratorVoice: "deep" };
+    expect(validateProject(chosen, withoutDefault)).toBeNull();
+  });
+
+  it("refuses voices that aren't offered", () => {
+    expect(validateProject({ ...PROJECT, characters: [mara("hush")] }, withDefault)).toBe("Choose a voice for Mara");
+    expect(validateProject({ ...PROJECT, narratorVoice: "hush" }, withDefault)).toBe(
+      "Choose a voice for the narrator",
+    );
+  });
+
+  const recording = (name = "mara.wav", size = 10) => file(name, "audio/wav", size);
+
+  it("takes a recording instead of a voice, with permission to clone it", () => {
+    const cloned = { ...mara(), voiceSample: recording(), voiceConsent: true };
+    expect(validateProject({ ...PROJECT, characters: [cloned], narratorVoice: "deep" }, withoutDefault)).toBeNull();
+    expect(validateProject({ ...PROJECT, characters: [{ ...cloned, voiceConsent: false }] })).toBe(
+      "Confirm that you have permission to clone the voice of Mara",
+    );
+    expect(validateProject({ ...PROJECT, narratorVoiceSample: recording("n.wav") })).toBe(
+      "Confirm that you have permission to clone the voice of the narrator",
+    );
+  });
+
+  it("refuses recordings that aren't audio or are too large", () => {
+    const sample = (narratorVoiceSample: File) => ({ ...PROJECT, narratorVoiceSample, narratorVoiceConsent: true });
+    expect(validateProject(sample(file("n.txt", "text/plain")))).toBe("n.txt isn't an MP3, WAV, M4A, Ogg or FLAC file");
+    expect(validateProject(sample(recording("n.wav", MAX_VOICE_SAMPLE_BYTES + 1)))).toBe("n.wav is larger than 10 MB");
+    const characters = Array.from({ length: 3 }, (_, index) => ({
+      ...entry(`Character ${index}`),
+      voiceSample: recording(`${index}.wav`, MAX_VOICE_SAMPLE_BYTES),
+      voiceConsent: true,
+    }));
+    expect(validateProject({ ...sample(recording()), characters })).toBe(
+      "The voice recordings add up to more than 30 MB",
+    );
+  });
+
+  it("doesn't check voices when none are offered", () => {
+    expect(validateProject({ ...PROJECT, characters: [mara("anything")] })).toBeNull();
+    expect(validateProject({ ...PROJECT, characters: [mara()] }, [])).toBeNull();
   });
 });
 

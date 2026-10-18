@@ -12,6 +12,7 @@ decides whether to use the suggestion, so it's made during the API request rathe
                             from the voices the speech model offers; the suggestion is the voice's ID
 """
 
+import random
 from dataclasses import dataclass
 from typing import Literal
 
@@ -23,10 +24,12 @@ from server.production.context import client_for
 from server.production.models import (
     MAX_DOCUMENT_CHARS,
     AspectRatio,
+    MAX_SEED,
     AssetKind,
     Id,
     ModelChoice,
     Record,
+    Seed,
     check_document_sizes,
 )
 from server.production.steps.base_step import StepError
@@ -104,6 +107,9 @@ class SuggestionRequest(Record):
     # catalog's default models.
     project_id: Id | None = None
     models: dict[ModelType, ModelChoice] = {}
+    # For a model that takes one (supports_seed): the same seed and form make the same suggestion. Without it, such a
+    # model gets a new seed, returned with the suggestion.
+    seed: Seed | None = None
 
     @model_validator(mode="after")
     def _check_entry(self) -> "SuggestionRequest":
@@ -134,17 +140,24 @@ class Suggestion:
     text: str | None = None
     image: bytes | None = None
     voice: Voice | None = None
+    # The seed the model was given, if it takes one.
+    seed: int | None = None
 
 
 def suggest(request: SuggestionRequest, model: Model, voices: list[Voice] | None = None) -> Suggestion:
     """Ask the model (a text model, or an image model for images) for a suggestion; a voice is one of voices."""
-    client = client_for(model)
+    if request.seed is not None and not model.supports_seed:
+        raise ValueError(f"{model} doesn't take a seed")
+    seed = None
+    if model.supports_seed:
+        seed = random.randint(0, MAX_SEED) if request.seed is None else request.seed
+    client = client_for(model, seed)
     if request.field == "voice":
         if not voices:
             raise ValueError("The speech model offers no voices to choose from")
         reply = parse_text(client.generate(text_prompt(request, voices)))
         voice = offered_voice(reply, voices)
-        return Suggestion(request.field, text=voice.id, voice=voice)
+        return Suggestion(request.field, text=voice.id, voice=voice, seed=seed)
     if request.field == "image":
         entry, draft = request.target(), request.draft
         if isinstance(entry, DraftProp) and entry.must_match:
@@ -154,8 +167,8 @@ def suggest(request: SuggestionRequest, model: Model, voices: list[Voice] | None
         image = reference_request(
             model, request.entry.kind, entry.name, entry.description, draft.style, draft.aspect_ratio
         )
-        return Suggestion(request.field, image=client.generate(image))
-    return Suggestion(request.field, text=parse_text(client.generate(text_prompt(request))))
+        return Suggestion(request.field, image=client.generate(image), seed=seed)
+    return Suggestion(request.field, text=parse_text(client.generate(text_prompt(request))), seed=seed)
 
 
 def parse_text(reply: str) -> str:

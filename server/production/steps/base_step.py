@@ -34,6 +34,9 @@ class Plan:
     skip_reason: str | None = None
     # Hashed in place of the prompt when the prompt contains context that shouldn't make the output stale.
     hash_basis: Any = None
+    # The seed the model is given. Planning sets the slot's pinned seed (an input, so it's hashed); a run without one
+    # picks a new seed just before producing.
+    seed: int | None = None
 
 
 @dataclass(frozen=True)

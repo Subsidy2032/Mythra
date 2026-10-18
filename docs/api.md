@@ -85,6 +85,13 @@ Besides characters and locations, a project has three more kinds of material, fo
 - **On creation.** `POST /projects` takes `"models"`: a model for each type, as `{"<type>": {"platform", "model_id"}}`. Every step of that type uses it, so the `image` model makes both reference images and keyframes, and the `sound` model makes both sound effects and ambience. Types left out get the catalog's default model. A model of the wrong type, a retired one or one without a client is 400, and nothing is created.
 - **Later.** `PUT /projects/{id}/models/{step}` with `{"platform", "model_id"}` changes the model of one step.
 
+## Seeds
+
+A model with `supports_seed` (see `GET /models`) is given a seed, so a result can be made again with the same request.
+- **Each run** gives the model a new seed, unless the output has a pinned one. The seed is recorded on the take (`takes[].seed`). Takes the model didn't make (uploaded, edited, or a track used as music) have none.
+- **Pinning.** `PUT /projects/{id}/scenes/{n}/slots/{step}/seed` (with `?shot=` and `?effect=` like the other slot routes) and `PUT /projects/{id}/assets/{kind}/{asset_id}/seed`, with `{"seed": <0 to 2147483647>}`, make every run use that seed, and `{"seed": null}` ends that. The slot shows it as `seed`. A pinned seed is an input: pinning, changing or unpinning it makes the output stale, and a seed picked at random never does. A step whose model doesn't take a seed refuses one (400). If the model is changed to one that doesn't, the pin is kept but not used.
+- **Suggestions** take an optional `"seed"` (see Suggestions).
+
 ## Voices
 
 Each character, and the narrator, speaks in a voice of the project's speech model. Voice IDs belong to a platform, so they're stored per platform: `PUT /projects/{id}/characters/{character_id}/voices/{platform}` and `PUT /projects/{id}/narrator/voices/{platform}` with `{"voice_id"}`. A speaker without a voice on the platform uses the platform's default voice. Real platforms have none, so the voice step fails until one is set.
@@ -114,6 +121,7 @@ Each character, and the narrator, speaks in a voice of the project's speech mode
 ```
 
 - **Fields.** `title`, `premise` and `style` belong to the project and take no `entry`. `name`, `description` and `image` belong to the character, location or prop that `entry` points to (`kind` is `character`, `location` or `prop`), by its position in the draft's list (a new one has no ID yet). `voice` is a character's voice with an `entry` (a `character` only), and the narrator's without one.
+- **Seed.** `"seed"` gives the model that makes the suggestion (text, image or, for a voice, text) that seed, if it takes one; it's 400 for a model that doesn't. Without it, such a model gets a new seed. The response's `seed` is the one used: sent again with the same form, it makes the same suggestion.
 - **Voices.** The text model chooses a voice from those the speech model offers (see Voices), from the whole draft. The draft's characters can carry the `voice` chosen so far, and the draft its `narrator_voice`, so that it picks one that sounds different from the others. The reply is the voice's ID. One that isn't offered is 409, and a speech model with no voices is 400.
 - **What the model sees.** A text field is suggested by the text model from the whole draft, including the field's current value, which it improves if there is one, and the draft's `documents` (`{"name", "text"}`, with the same limits as a project's). Props in the draft carry `must_match`. An image is drawn from only its entry's name and description and the project's style, with the reference image step's prompt and aspect ratio. It needs a name or a description, and isn't made for a must-match prop (400 otherwise).
 - **Models.** Without `project_id`, the models the draft chose so far, in `"models"` (by type, as when creating a project), and the catalog's default model for the other types. With `project_id`, the models that project chose for its script, reference image and voice steps; `models` is then refused (422).

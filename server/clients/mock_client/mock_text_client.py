@@ -1,7 +1,6 @@
 import json
-import random
 
-from server.clients.mock_client.mock_client import MockClient
+from server.clients.mock_client.mock_client import MockClient, pick
 from server.constants.ai_platforms import ModelType
 
 # Each output is a complete scene script, so the production pipeline can run end to end on Mock.
@@ -143,11 +142,11 @@ class MockTextClient(MockClient[str, str], model_type=ModelType.TEXT):
     OUTPUTS = tuple(json.dumps(script, indent=2) for script in _SCRIPTS)
     SUGGESTIONS = _SUGGESTIONS
 
-    def generate(self, input_data: str) -> str:
+    def generate(self, input_data: str, seed: int | None = None) -> str:
         if input_data.startswith(SUGGESTION_PROMPT_OPENING):
             voices = _listed_voices(input_data)
-            return random.choice(voices or self.SUGGESTIONS)
-        return super().generate(input_data)
+            return pick(voices or self.SUGGESTIONS, seed)
+        return super().generate(input_data, seed)
 
 
 def _listed_voices(prompt: str) -> list[str]:

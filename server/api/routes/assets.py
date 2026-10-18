@@ -4,7 +4,7 @@ from fastapi import APIRouter, UploadFile
 from fastapi.responses import FileResponse
 
 from server.api.deps import Idle, PipelineDep, QueueDep
-from server.api.schemas import AssetOut, SlotStatusOut, TakeChoice
+from server.api.schemas import AssetOut, SeedChoice, SlotStatusOut, TakeChoice
 from server.production.jobs import Job
 from server.production.models import AssetKind, Slot
 
@@ -40,6 +40,12 @@ def select_take(project_id: str, kind: AssetKind, asset_id: str, body: TakeChoic
 @router.post(ASSET + "/accept", status_code=204, dependencies=[Idle])
 def accept(project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep) -> None:
     pipeline.accept_asset(project_id, kind, asset_id)
+
+
+@router.put(ASSET + "/seed", status_code=204, dependencies=[Idle])
+def set_seed(project_id: str, kind: AssetKind, asset_id: str, body: SeedChoice, pipeline: PipelineDep) -> None:
+    """Pin the seed of the reference image, like a scene output's."""
+    pipeline.set_asset_seed(project_id, kind, asset_id, body.seed)
 
 
 @router.get(ASSET + "/file", response_class=FileResponse)

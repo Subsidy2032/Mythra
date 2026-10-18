@@ -14,9 +14,12 @@ PROMPT_PREVIEW_CHARS = 300
 
 
 class LoggedClient:
-    def __init__(self, client: BaseClient) -> None:
+    """seed: given to every call, for a model that takes one."""
+
+    def __init__(self, client: BaseClient, seed: int | None = None) -> None:
         self.client = client
         self.model = client.model
+        self.seed = seed
 
     def generate(self, input_data: Any) -> Any:
         model = str(self.model)
@@ -25,13 +28,17 @@ class LoggedClient:
             log_event(logger, logging.DEBUG, "model call prompt", model=model, prompt=_shorten(prompt))
         started = time.perf_counter()
         try:
-            output = self.client.generate(input_data)
+            # Clients that don't take a seed are never given one, so they needn't accept it.
+            if self.seed is None:
+                output = self.client.generate(input_data)
+            else:
+                output = self.client.generate(input_data, seed=self.seed)
         except Exception as error:
             log_event(logger, logging.WARNING, "model call failed", model=model, seconds=_since(started),
                       error=f"{type(error).__name__}: {error}")
             raise
         log_event(logger, logging.INFO, "model call finished", model=model, seconds=_since(started),
-                  prompt_chars=None if prompt is None else len(prompt))
+                  prompt_chars=None if prompt is None else len(prompt), seed=self.seed)
         return output
 
 

@@ -78,6 +78,7 @@ class ModelRow(Base):
     aspect_ratios: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}")
     max_seconds: Mapped[int] = mapped_column(Integer, server_default="0")
     supports_voice_cloning: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    supports_seed: Mapped[bool] = mapped_column(Boolean, server_default=false())
     retired: Mapped[bool] = mapped_column(Boolean)
     is_default: Mapped[bool] = mapped_column(Boolean, server_default=false())
     notes: Mapped[str] = mapped_column(Text)
@@ -221,6 +222,8 @@ class SlotRow(Base):
     selected: Mapped[int | None] = mapped_column(Integer)
     skipped_hash: Mapped[str | None] = mapped_column(String(64))
     error: Mapped[str | None] = mapped_column(Text)
+    # A seed every run uses (a pinned seed), or null for a new one each run.
+    seed: Mapped[int | None] = mapped_column(Integer)
 
 
 class TakeRow(Base):
@@ -238,6 +241,7 @@ class TakeRow(Base):
     prompt: Mapped[str] = mapped_column(Text)
     source: Mapped[str] = mapped_column(String(16))
     duration_seconds: Mapped[float | None] = mapped_column(Float)
+    seed: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

@@ -67,7 +67,7 @@ class ScriptStep(Step):
         )
 
     def produce(self, ctx, target, plan):
-        reply = ctx.client(self).generate(plan.prompt)
+        reply = ctx.client(self, plan).generate(plan.prompt)
         script = parse_script(reply)
         script = prepare_script(ctx.project, ctx.scene, script, keep_ids=False)
         return StepOutput(content=script.model_dump(mode="json"))

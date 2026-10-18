@@ -19,6 +19,8 @@ export const MAX_TOTAL_VOICE_SAMPLE_BYTES = 30 * 1024 * 1024;
 export const MAX_DOCUMENT_CHARS = 20_000;
 export const MAX_TOTAL_DOCUMENT_CHARS = 60_000;
 export const DOCUMENT_EXTENSIONS = [".txt", ".md"];
+// The largest seed models are given (MAX_SEED in server/production/models.py).
+export const MAX_SEED = 2 ** 31 - 1;
 // Offered when the default image and video models list no aspect ratios in common.
 export const FALLBACK_ASPECT_RATIOS = ["16:9", "9:16", "1:1"];
 
@@ -99,6 +101,8 @@ export type SuggestionRequest = {
   };
   // The models chosen so far, by type; suggestions use them rather than the defaults.
   models: Record<string, { platform: string; model_id: string }>;
+  // For a model that takes a seed: the same seed and form make the same suggestion.
+  seed?: number;
   // For a character's, location's or prop's name, description or image, or a character's voice (without one, a
   // voice is the narrator's).
   entry?: EntryRef;
@@ -379,6 +383,11 @@ export function suggestionRequest(input: ProjectInput, field: SuggestionField, e
     models: apiModels(input.models),
     ...(entry && { entry }),
   };
+}
+
+/** A seed from 0 to MAX_SEED, drawn with random (a number from 0 up to 1, like Math.random's). */
+export function randomSeed(random: () => number = Math.random): number {
+  return Math.floor(random() * (MAX_SEED + 1));
 }
 
 /** "<platform>/<model ID>": platforms have no slashes, but model IDs may. */

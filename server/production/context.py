@@ -1,5 +1,6 @@
 """What a step can see while planning and producing: the project, the current scene and their saved takes."""
 
+import dataclasses
 import hashlib
 import json
 from functools import cached_property
@@ -56,9 +57,17 @@ class StepContext:
             return self.catalog.default_model(step.MODEL_TYPE)
         return self.catalog.model(choice.platform, choice.model_id)
 
-    def client(self, step: Step) -> LoggedClient:
-        """A client for the step's model; every call through it is logged."""
-        return client_for(self.model(step))
+    def client(self, step: Step, plan: Plan) -> LoggedClient:
+        """A client for the step's model, giving it the plan's seed; every call through it is logged."""
+        return client_for(self.model(step), plan.seed)
+
+    def plan(self, step: Step, target: Target) -> Plan:
+        """The step's plan for a target, with the slot's pinned seed when the step's model takes one."""
+        plan = step.plan(self, target)
+        seed = self.slot(step.NAME, target).seed
+        if seed is None or step.MODEL_TYPE is None or not self.model(step).supports_seed:
+            return plan
+        return dataclasses.replace(plan, seed=seed)
 
     def plan_hash(self, step: Step, plan: Plan) -> str:
         basis = {
@@ -68,6 +77,9 @@ class StepContext:
             "skip": plan.skip_reason is not None,
             "files": {name: take.content_hash for name, take in plan.files.items()},
         }
+        # Only a pinned seed is an input; leaving it out otherwise keeps the hashes of takes made before seeds.
+        if plan.seed is not None:
+            basis["seed"] = plan.seed
         return hashlib.sha256(json.dumps(basis, sort_keys=True).encode()).hexdigest()
 
     # Slots and takes
@@ -160,9 +172,9 @@ class StepContext:
         return self.scene
 
 
-def client_for(model: Model) -> LoggedClient:
-    """A client for a model; every call through it is logged."""
-    return LoggedClient(BaseClient.get_client_class(model.platform, model.type)(model))
+def client_for(model: Model, seed: int | None = None) -> LoggedClient:
+    """A client for a model, giving every call the seed (for a model that takes one); every call is logged."""
+    return LoggedClient(BaseClient.get_client_class(model.platform, model.type)(model), seed)
 
 
 _EMPTY_SLOT = Slot().model_dump()

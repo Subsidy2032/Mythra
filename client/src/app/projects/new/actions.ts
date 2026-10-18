@@ -33,8 +33,14 @@ import { getSessionToken } from "@/lib/session";
 
 export type CreateProjectState = { error: string } | undefined;
 
-/** A suggested text (a voice's ID, with the voice), or a suggested image as base64 PNG, or why there's none. */
-export type SuggestState = { text: string; voice?: SuggestedVoice } | { image: string } | { error: string };
+/**
+ * A suggested text (a voice's ID, with the voice), or a suggested image as base64 PNG, with the seed it was made
+ * with if its model takes one; or why there's none.
+ */
+export type SuggestState =
+  | { text: string; voice?: SuggestedVoice; seed?: number }
+  | { image: string; seed?: number }
+  | { error: string };
 
 /** A speech model's voices, or why they can't be listed. */
 export type VoicesState = { voices: Voice[] } | { error: string };
@@ -137,10 +143,11 @@ export async function suggestField(suggestion: SuggestionRequest): Promise<Sugge
     if (error.status >= 500) return { error: "The model couldn't make a suggestion. Try again in a moment." };
     return { error: `Couldn't get a suggestion: ${error.message}` };
   }
-  if (result.text !== null) return { text: result.text, ...(result.voice && { voice: result.voice }) };
+  const seed = result.seed == null ? {} : { seed: result.seed };
+  if (result.text !== null) return { text: result.text, ...(result.voice && { voice: result.voice }), ...seed };
   try {
     const png = await toPng(new Blob([Buffer.from(result.image_base64 ?? "", "base64")]));
-    return { image: Buffer.from(png).toString("base64") };
+    return { image: Buffer.from(png).toString("base64"), ...seed };
   } catch (error) {
     if (!(error instanceof InvalidImageError)) throw error;
     return { error: "The suggested image can't be read" };

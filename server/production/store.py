@@ -116,6 +116,7 @@ class ProjectStore:
                     aspect_ratios=list(model.aspect_ratios),
                     max_seconds=model.max_seconds,
                     supports_voice_cloning=model.supports_voice_cloning,
+                    supports_seed=model.supports_seed,
                     retired=model.retired,
                     is_default=model.is_default,
                     notes=model.notes,
@@ -351,6 +352,7 @@ class ProjectStore:
         prompt: str = "",
         source: TakeSource = "generated",
         duration_seconds: float | None = None,
+        seed: int | None = None,
     ) -> Take:
         """Add a take holding either a media file (written now) or JSON content, and select it.
 
@@ -374,6 +376,7 @@ class ProjectStore:
             prompt=prompt,
             source=source,
             duration_seconds=duration_seconds,
+            seed=seed,
         )
         slot.takes.append(take)
         slot.selected = number
@@ -454,6 +457,7 @@ def _model(row: ModelRow) -> Model:
         aspect_ratios=tuple(row.aspect_ratios),
         max_seconds=row.max_seconds,
         supports_voice_cloning=row.supports_voice_cloning,
+        supports_seed=row.supports_seed,
         retired=row.retired,
         is_default=row.is_default,
         notes=row.notes,
@@ -520,11 +524,13 @@ def _load_slots(session: Session, project_id: str, scene_number: int | None) -> 
                 prompt=take.prompt,
                 source=take.source,
                 duration_seconds=take.duration_seconds,
+                seed=take.seed,
                 created_at=take.created_at,
             )
         )
     return {
-        _slot_key(row): Slot(takes=takes[row.id], selected=row.selected, skipped_hash=row.skipped_hash, error=row.error)
+        _slot_key(row): Slot(takes=takes[row.id], selected=row.selected, skipped_hash=row.skipped_hash,
+                             error=row.error, seed=row.seed)
         for row in rows
     }
 
@@ -568,6 +574,7 @@ def _save_slots(
         row.selected = slot.selected
         row.skipped_hash = slot.skipped_hash
         row.error = slot.error
+        row.seed = slot.seed
         for take in slot.takes:
             saved = saved_takes.get((row.id, take.number))
             if saved is not None:
@@ -583,6 +590,7 @@ def _save_slots(
                 prompt=take.prompt,
                 source=take.source,
                 duration_seconds=take.duration_seconds,
+                seed=take.seed,
             )
             session.add(take_row)
             added.append((take, take_row))

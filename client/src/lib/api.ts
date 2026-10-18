@@ -51,6 +51,8 @@ export type Model = {
   aspect_ratios: string[];
   // Speech models: whether a voice can be cloned from a recording.
   supports_voice_cloning: boolean;
+  // Whether the model takes a seed, which makes a result repeatable.
+  supports_seed: boolean;
   is_default: boolean;
   // Speech models: the voice speakers without one get on the model's platform; null means each needs one.
   default_voice: string | null;
@@ -86,6 +88,8 @@ export type Suggestion = {
   text: string | null;
   image_base64: string | null;
   voice?: SuggestedVoice | null;
+  // The seed the model was given, if it takes one.
+  seed?: number | null;
 };
 
 /** An error response from the API, with its `detail` message. */

@@ -367,6 +367,43 @@ test("clones voices from recordings, with the speaker's permission", async ({ pa
   expect(project.voiceSamples).toEqual({ "character/mara_voss": { file: "mara.wav", bytes: 4, consent: true } });
 });
 
+test("gives a suggestion a seed when its model takes one, and keeps the seed it was made with", async ({
+  page,
+  request,
+}) => {
+  await openForm(page);
+  const mara = await addEntry(page, "Character", "Mara Voss", "A weary keeper");
+  // The fake API has no text model that takes a seed, so text fields have no seed.
+  await expect(page.getByRole("button", { name: "Seed for title" })).toHaveCount(0);
+
+  await mara.getByRole("button", { name: "Seed for image", exact: true }).click();
+  const seed = mara.locator("input[type=number]");
+  await seed.fill("77");
+  await mara.getByRole("button", { name: "Suggest image" }).click();
+  const suggested = mara.getByRole("group", { name: "Suggested image" });
+  await expect(suggested).toContainText("Seed 77");
+  await expect(suggested.getByRole("button", { name: "Keep this seed" })).toHaveCount(0);
+
+  // Without a seed the model gets a new one, which can be kept for the next suggestions.
+  await seed.fill("");
+  await mara.getByRole("button", { name: "Suggest another" }).click();
+  await expect(suggested).toContainText("Seed 4242");
+  await suggested.getByRole("button", { name: "Keep this seed" }).click();
+  await expect(mara.getByRole("button", { name: "Seed for image", exact: true })).toHaveText("Seed 4242");
+  await expect(seed).toHaveValue("4242");
+
+  // A random seed is drawn here, to see and keep before suggesting.
+  await page.evaluate(() => (Math.random = () => 0.5));
+  await mara.getByRole("button", { name: "Random seed for image" }).click();
+  await expect(seed).toHaveValue(String(2 ** 30));
+
+  await mara.getByRole("button", { name: "Suggest another" }).click();
+  await expect(suggested).toContainText(`Seed ${2 ** 30}`);
+
+  const { suggestions } = await apiState(request);
+  expect(suggestions.map((suggestion: { seed?: number }) => suggestion.seed)).toEqual([77, undefined, 2 ** 30]);
+});
+
 test("says why an image can't be suggested", async ({ page }) => {
   await openForm(page);
   await page.getByRole("button", { name: "Add location" }).click();

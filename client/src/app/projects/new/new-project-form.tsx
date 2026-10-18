@@ -33,6 +33,8 @@ import { DocumentList, TrackList, type Document, type Track } from "./tracks-and
 import { VoicePicker, type SpeechModel, type VoiceValue, type Voicing } from "./voices";
 
 type Entry = EntryInput & { key: number };
+// Whether the chosen text and image models take a seed, so their suggestions can be given one.
+type Seedable = { text: boolean; image: boolean };
 // Builds a suggestion request from the form as it is when the suggestion is asked for.
 type RequestFor = (field: SuggestionField, entry?: EntryRef) => SuggestionRequest;
 
@@ -101,8 +103,13 @@ export default function NewProjectForm({ models }: { models: Model[] }) {
   const [narrator, setNarrator] = useState<VoiceValue>({ voice: "", sample: null, consent: false });
   // Each speech model's voices, by modelKey, once a field asked for them: then every voice field shows them.
   const [voiceLists, setVoiceLists] = useState<Record<string, Voice[]>>({});
+  const seedable: Seedable = {
+    text: !!chosenModel(models, chosenModels.text)?.supports_seed,
+    image: !!chosenModel(models, chosenModels.image)?.supports_seed,
+  };
   const voicing: Voicing | null = speech && {
     speech,
+    seedable: seedable.text,
     listed: voiceLists[modelKey(speech)] ?? null,
     onListed: (voices) => setVoiceLists((lists) => ({ ...lists, [modelKey(speech)]: voices })),
   };
@@ -169,7 +176,12 @@ export default function NewProjectForm({ models }: { models: Model[] }) {
               Title
               <input value={title} onChange={(event) => setTitle(event.target.value)} required autoFocus />
             </label>
-            <SuggestText label="title" request={() => requestFor("title")} onUse={setTitle} />
+            <SuggestText
+              label="title"
+              request={() => requestFor("title")}
+              onUse={setTitle}
+              seedable={seedable.text}
+            />
           </div>
           <div className={styles.field}>
             <label>
@@ -182,7 +194,12 @@ export default function NewProjectForm({ models }: { models: Model[] }) {
                 required
               />
             </label>
-            <SuggestText label="premise" request={() => requestFor("premise")} onUse={setPremise} />
+            <SuggestText
+              label="premise"
+              request={() => requestFor("premise")}
+              onUse={setPremise}
+              seedable={seedable.text}
+            />
           </div>
           <div className={styles.field}>
             <label>
@@ -194,7 +211,12 @@ export default function NewProjectForm({ models }: { models: Model[] }) {
                 placeholder="Muted film look, handheld camera, cold blue light"
               />
             </label>
-            <SuggestText label="style" request={() => requestFor("style")} onUse={setStyle} />
+            <SuggestText
+              label="style"
+              request={() => requestFor("style")}
+              onUse={setStyle}
+              seedable={seedable.text}
+            />
           </div>
           <label className={styles.narrow}>
             Aspect ratio
@@ -213,6 +235,7 @@ export default function NewProjectForm({ models }: { models: Model[] }) {
           entries={characters}
           onChange={setCharacters}
           requestFor={requestFor}
+          seedable={seedable}
           voicing={voicing}
         />
         {voicing && (
@@ -229,8 +252,14 @@ export default function NewProjectForm({ models }: { models: Model[] }) {
             />
           </section>
         )}
-        <EntryList kind="location" entries={locations} onChange={setLocations} requestFor={requestFor} />
-        <EntryList kind="prop" entries={props} onChange={setProps} requestFor={requestFor} />
+        <EntryList
+          kind="location"
+          entries={locations}
+          onChange={setLocations}
+          requestFor={requestFor}
+          seedable={seedable}
+        />
+        <EntryList kind="prop" entries={props} onChange={setProps} requestFor={requestFor} seedable={seedable} />
         <TrackList tracks={tracks} onChange={setTracks} />
         <DocumentList documents={documents} onChange={setDocuments} />
 
@@ -259,12 +288,14 @@ function EntryList({
   entries,
   onChange,
   requestFor,
+  seedable,
   voicing,
 }: {
   kind: EntryKind;
   entries: Entry[];
   onChange: (entries: Entry[]) => void;
   requestFor: RequestFor;
+  seedable: Seedable;
   // Characters only: the voices they can speak in.
   voicing?: Voicing | null;
 }) {
@@ -301,6 +332,7 @@ function EntryList({
                 label="name"
                 request={() => requestFor("name", { kind, index })}
                 onUse={(name) => update(entry.key, { name })}
+                seedable={seedable.text}
               />
             </div>
             <div className={styles.field}>
@@ -317,6 +349,7 @@ function EntryList({
                 label="description"
                 request={() => requestFor("description", { kind, index })}
                 onUse={(description) => update(entry.key, { description })}
+                seedable={seedable.text}
               />
             </div>
             {kind === "prop" && (
@@ -350,6 +383,7 @@ function EntryList({
             onChange={(image) => update(entry.key, { image })}
             // A must-match prop's image has to be of the real thing.
             suggest={entry.mustMatch ? null : () => requestFor("image", { kind, index })}
+            seedable={seedable.image}
           />
           <button
             type="button"
@@ -371,10 +405,12 @@ function ImagePicker({
   image,
   onChange,
   suggest,
+  seedable,
 }: {
   image: File | null;
   onChange: (image: File | null) => void;
   suggest: (() => SuggestionRequest) | null;
+  seedable: boolean;
 }) {
   const [error, setError] = useState<string | null>(null);
   const preview = useMemo(() => (image ? URL.createObjectURL(image) : null), [image]);
@@ -408,7 +444,7 @@ function ImagePicker({
           }}
         />
       </label>
-      {suggest && <SuggestImage request={suggest} onUse={choose} />}
+      {suggest && <SuggestImage request={suggest} onUse={choose} seedable={seedable} />}
       {image && (
         <button
           type="button"

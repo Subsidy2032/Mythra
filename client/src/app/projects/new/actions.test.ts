@@ -247,6 +247,15 @@ describe("suggestions", () => {
     expect(suggest).toHaveBeenCalledWith("t1", request);
   });
 
+  it("returns the seed a suggestion was made with", async () => {
+    vi.mocked(suggest).mockResolvedValue({ ...suggestion, text: "The Last Light", seed: 42 });
+    expect(await suggestField({ ...request, seed: 42 })).toEqual({ text: "The Last Light", seed: 42 });
+    expect(suggest).toHaveBeenCalledWith("t1", { ...request, seed: 42 });
+    const jpeg = new Uint8Array(await (await imageFile("s.jpg", "jpeg")).arrayBuffer());
+    vi.mocked(suggest).mockResolvedValue({ ...suggestion, image_base64: Buffer.from(jpeg).toString("base64"), seed: 7 });
+    expect(await suggestField(request)).toEqual({ image: expect.any(String), seed: 7 });
+  });
+
   it("returns a suggested voice with its ID", async () => {
     const voice = { id: "deep", name: "Deep", description: "Low", sample_url: null };
     vi.mocked(suggest).mockResolvedValue({ ...suggestion, field: "voice", text: "deep", voice });

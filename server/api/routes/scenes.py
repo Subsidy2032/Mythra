@@ -9,7 +9,15 @@ from fastapi import APIRouter, Form, UploadFile
 from fastapi.responses import FileResponse
 
 from server.api.deps import Idle, PipelineDep
-from server.api.schemas import ActionOut, Direction, SceneCreate, SceneCreated, SlotStatusOut, TakeChoice
+from server.api.schemas import (
+    ActionOut,
+    Direction,
+    SceneCreate,
+    SceneCreated,
+    SeedChoice,
+    SlotStatusOut,
+    TakeChoice,
+)
 from server.production.models import SceneState, Script, Slot
 
 router = APIRouter(tags=["scenes"])
@@ -110,6 +118,21 @@ def accept(
 ) -> None:
     """Keep the selected take even though its inputs changed, so it's no longer stale."""
     pipeline.accept(project_id, scene, step, shot=shot, effect=effect)
+
+
+@router.put(SLOT + "/seed", status_code=204, dependencies=[Idle])
+def set_seed(
+    project_id: str,
+    scene: int,
+    step: str,
+    body: SeedChoice,
+    pipeline: PipelineDep,
+    shot: str | None = None,
+    effect: str | None = None,
+) -> None:
+    """Pin the seed every run of the output uses (its model must take one), or with null, pick a new one each run.
+    Changing it makes the output stale."""
+    pipeline.set_seed(project_id, scene, step, body.seed, shot=shot, effect=effect)
 
 
 @router.get(SLOT + "/file", response_class=FileResponse)

@@ -103,5 +103,9 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
         return (platform, model_type) in BaseClient._registry
 
     @abstractmethod
-    def generate(self, input_data: InputT) -> OutputT:
-        """Send input to the model and return its output."""
+    def generate(self, input_data: InputT, seed: int | None = None) -> OutputT:
+        """Send input to the model and return its output.
+
+        Only clients of models whose catalog entry has supports_seed are given a seed; with the same seed and input,
+        the model should make the same output.
+        """

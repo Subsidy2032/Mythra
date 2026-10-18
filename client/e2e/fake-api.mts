@@ -18,6 +18,7 @@ type Suggestion = {
   draft: Draft;
   entry?: { kind: "character" | "location" | "prop"; index: number };
   models?: Record<string, { platform: string; model_id: string }>;
+  seed?: number;
 };
 type Project = {
   id: string;
@@ -54,7 +55,7 @@ let voiceLists: string[] = [];
 
 // The models that can run. Those that aren't the default of their type are there to be chosen instead.
 const MODELS = [
-  { platform: "fake", id: "fake-image", type: "image", aspect_ratios: ["1:1", "16:9"], is_default: true },
+  { platform: "fake", id: "fake-image", type: "image", aspect_ratios: ["1:1", "16:9"], is_default: true, supports_seed: true },
   { platform: "fake", id: "fake-image-wide", type: "image", aspect_ratios: ["16:9", "21:9"], is_default: false },
   { platform: "fake", id: "fake-video", type: "video", aspect_ratios: ["16:9", "9:16", "1:1"], is_default: true },
   {
@@ -390,7 +391,9 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         if (!target.name.trim() && !target.description.trim()) {
           throw new HttpError(400, `Give the ${entry!.kind} a name or description before suggesting an image`);
         }
-        return [200, { field, text: null, image_base64: SUGGESTED_IMAGE }];
+        // fake-image takes a seed: the one asked for, or a new one.
+        const seed = suggestion.models?.image?.model_id === "fake-image" ? (suggestion.seed ?? 4242) : null;
+        return [200, { field, text: null, image_base64: SUGGESTED_IMAGE, seed }];
       }
       if (field === "voice") {
         // A voice of the draft's speech model: on fake-speech, the narrator gets the storyteller.

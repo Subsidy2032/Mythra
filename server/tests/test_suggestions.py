@@ -6,6 +6,7 @@ import pytest
 from conftest import KIT_PLATFORM, KIT_VOICES, QUIET_SPEECH
 
 from server.clients.base_client import BaseClient
+from server.clients.mock_client.mock_speech_client import MockSpeechClient
 from server.clients.mock_client.mock_text_client import SUGGESTION_PROMPT_OPENING
 from server.clients.mock_client.mock_text_client import VOICES_HEADING as MOCK_VOICES_HEADING
 from server.constants.ai_platforms import ModelType
@@ -289,10 +290,14 @@ def test_mock_text_client_replies_to_voice_suggestions_with_a_listed_voice(store
     assert mock.generate(text_prompt(request("voice"), KIT_VOICES)) == "kit-bright"
 
 
-def test_mock_suggests_mock_voices(pipeline, monkeypatch):
-    monkeypatch.setattr(random, "choice", lambda options: options[1])
+def test_mock_suggests_mock_voices_by_seed(pipeline):
+    seeded = SuggestionRequest.model_validate({"field": "voice", "draft": DRAFT, "seed": 7})
 
-    assert pipeline.suggest(request("voice")).text == "deep"
+    suggestion = pipeline.suggest(seeded)
+
+    voices = [voice.id for voice in MockSpeechClient.VOICES]
+    assert (suggestion.text, suggestion.seed) == (random.Random(7).choice(voices), 7)
+    assert pipeline.suggest(seeded).text == suggestion.text
 
 
 def test_mock_images_are_png_files():
@@ -310,7 +315,8 @@ def test_api_suggests_text(client, kit_defaults):
                                                  "entry": {"kind": "character", "index": 0}})
 
     assert response.status_code == 200
-    assert response.json() == {"field": "description", "text": "A tired keeper", "image_base64": None, "voice": None}
+    assert response.json() == {"field": "description", "text": "A tired keeper", "image_base64": None, "voice": None,
+                               "seed": None}
 
 
 def test_api_suggests_images_base64_encoded(client, kit_defaults):
@@ -332,6 +338,7 @@ def test_api_suggests_voice_ids(client, kit_defaults):
         "field": "voice", "text": "kit-deep", "image_base64": None,
         "voice": {"id": "kit-deep", "name": "Deep", "description": "A low older voice",
                   "sample_url": "https://voices.example/kit-deep.mp3"},
+        "seed": None,
     }
 
 

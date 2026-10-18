@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from server.clients.payloads import Voice
 from server.constants.ai_platforms import Model, ModelType
-from server.production.models import MAX_DOCUMENT_CHARS, AspectRatio, AssetKind, Id, Slot
+from server.production.models import MAX_DOCUMENT_CHARS, AspectRatio, AssetKind, Id, Seed, Slot
 from server.production.pipeline import Action, ClonedVoice, SlotState, SlotStatus
 from server.production.suggestions import SuggestionField
 from server.production.target import Target
@@ -99,6 +99,12 @@ class TakeChoice(Body):
     take: int
 
 
+class SeedChoice(Body):
+    """A seed every run uses, or null for a new one each run."""
+
+    seed: Seed | None
+
+
 class RunRequest(Body):
     """Run a step for every target that needs work, or one shot or effect; redo makes new takes even of done ones.
 
@@ -187,6 +193,7 @@ class ModelOut(BaseModel):
     aspect_ratios: list[str]
     max_seconds: int
     supports_voice_cloning: bool
+    supports_seed: bool
     retired: bool
     is_default: bool
     notes: str
@@ -238,3 +245,5 @@ class SuggestionOut(BaseModel):
     image_base64: str | None = None
     # Set for voices (text is its ID), so it can be shown without listing every voice.
     voice: SuggestedVoiceOut | None = None
+    # The seed the model was given, if it takes one: sent again, it makes the same suggestion from the same form.
+    seed: int | None = None

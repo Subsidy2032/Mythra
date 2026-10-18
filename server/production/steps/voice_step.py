@@ -26,5 +26,5 @@ class VoiceStep(Step):
         return Plan(prompt=shot.line, params={"voice": voice})
 
     def produce(self, ctx, target, plan):
-        audio = ctx.client(self).generate(SpeechInput(text=plan.prompt, voice=plan.params["voice"]))
+        audio = ctx.client(self, plan).generate(SpeechInput(text=plan.prompt, voice=plan.params["voice"]))
         return StepOutput(audio.data, duration_seconds=audio.duration_seconds)

@@ -57,4 +57,4 @@ class MusicStep(Step):
                 extension=PurePosixPath(track.media_key).suffix,
             )
         request = MusicInput(prompt=plan.prompt, duration_seconds=plan.params["duration_seconds"])
-        return StepOutput(ctx.client(self).generate(request))
+        return StepOutput(ctx.client(self, plan).generate(request))

@@ -12,7 +12,7 @@ import {
 
 import { speechVoices } from "./actions";
 import styles from "./new-project.module.css";
-import { useSuggestion } from "./suggestions";
+import { SeedInput, SeedToggle, SeedUsed, useSuggestion } from "./suggestions";
 
 /**
  * The speech model chosen: a field lists its voices when asked to, never before, since listing them can call its
@@ -22,9 +22,14 @@ export type SpeechModel = ModelRef & { defaultVoice: string | null; canClone: bo
 
 /**
  * What every voice field shares: the speech model, and its voices once a field asked for them (onListed shares a
- * list with the other fields).
+ * list with the other fields). seedable: the text model, which suggests voices, takes a seed.
  */
-export type Voicing = { speech: SpeechModel; listed: Voice[] | null; onListed: (voices: Voice[]) => void };
+export type Voicing = {
+  speech: SpeechModel;
+  listed: Voice[] | null;
+  onListed: (voices: Voice[]) => void;
+  seedable: boolean;
+};
 
 /**
  * A speaker's voice in the form: a voice of the speech model ("" for the platform's default voice), or a recording of
@@ -44,6 +49,7 @@ export function VoicePicker({
   request,
   listed,
   onListed,
+  seedable,
 }: {
   speech: SpeechModel;
   value: VoiceValue;
@@ -51,6 +57,7 @@ export function VoicePicker({
   request: () => SuggestionRequest;
   listed: Voice[] | null;
   onListed: (voices: Voice[]) => void;
+  seedable: boolean;
 }) {
   const [error, setError] = useState<string | null>(null);
 
@@ -77,6 +84,7 @@ export function VoicePicker({
           request={request}
           voices={listed}
           onListed={onListed}
+          seedable={seedable}
         />
       )}
       {speech.canClone && !value.sample && (
@@ -114,6 +122,7 @@ function VoiceChoice({
   request,
   voices,
   onListed,
+  seedable,
 }: {
   speech: SpeechModel;
   voice: string;
@@ -121,6 +130,7 @@ function VoiceChoice({
   request: () => SuggestionRequest;
   voices: Voice[] | null;
   onListed: (voices: Voice[]) => void;
+  seedable: boolean;
 }) {
   const [listError, setListError] = useState<string | null>(null);
   const [listing, startListing] = useTransition();
@@ -173,6 +183,7 @@ function VoiceChoice({
       )}
       <SuggestVoice
         request={request}
+        seedable={seedable}
         describe={describe}
         onUse={(suggestion) => {
           setSuggested([...suggested, suggestion]);
@@ -202,29 +213,36 @@ function VoiceChoice({
 /** A "Suggest" button for a voice; the suggestion comes with the voice, so it's shown by name. */
 function SuggestVoice({
   request,
+  seedable,
   describe,
   onUse,
 }: {
   request: () => SuggestionRequest;
+  seedable: boolean;
   describe: (id: string) => string;
   onUse: (voice: SuggestedVoice) => void;
 }) {
-  const { result, pending, ask, clear } = useSuggestion(request);
+  const { result, pending, ask, clear, seed } = useSuggestion(request, seedable);
   const voice = result && "voice" in result ? result.voice : undefined;
   return (
     <>
-      <button
-        type="button"
-        className={styles.suggest}
-        onClick={ask}
-        disabled={pending}
-        aria-label={pending ? "Suggesting voice" : "Suggest voice"}
-      >
-        {pending ? "Suggesting…" : voice ? "Suggest another" : "Suggest"}
-      </button>
+      <div className={styles.suggestBar}>
+        <SeedToggle label="voice" seed={seed} />
+        <button
+          type="button"
+          className={styles.suggest}
+          onClick={ask}
+          disabled={pending}
+          aria-label={pending ? "Suggesting voice" : "Suggest voice"}
+        >
+          {pending ? "Suggesting…" : voice ? "Suggest another" : "Suggest"}
+        </button>
+      </div>
+      <SeedInput label="voice" seed={seed} />
       {voice && (
         <div className={styles.suggestion} role="group" aria-label="Suggested voice">
           <p>{voice.description ? `${voice.name}: ${voice.description}` : describe(voice.id)}</p>
+          <SeedUsed used={result && "text" in result ? result.seed : undefined} seed={seed} />
           {voice.sample_url && (
             <audio controls preload="none" src={voice.sample_url} aria-label={`A sample of ${voice.name}`} />
           )}

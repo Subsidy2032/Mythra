@@ -8,12 +8,14 @@ import {
   fromFormData,
   idFromName,
   initialModels,
+  MAX_SEED,
   MAX_DOCUMENT_CHARS,
   MAX_IMAGE_BYTES,
   MAX_TRACK_BYTES,
   MAX_VOICE_SAMPLE_BYTES,
   modelKey,
   modelRef,
+  randomSeed,
   suggestionRequest,
   toFormData,
   validateProject,
@@ -326,6 +328,7 @@ describe("models", () => {
     type,
     aspect_ratios: [],
     supports_voice_cloning: false,
+    supports_seed: false,
     is_default: isDefault,
     default_voice: null,
   });
@@ -343,6 +346,12 @@ describe("models", () => {
     expect(chosenModel(models, { platform: "fake", modelId: "small" })).toBe(models[0]);
     expect(chosenModel(models, { platform: "other", modelId: "small" })).toBeUndefined();
     expect(chosenModel(models, undefined)).toBeUndefined();
+  });
+
+  it("draws random seeds across the whole range", () => {
+    expect(randomSeed(() => 0)).toBe(0);
+    expect(randomSeed(() => 0.5)).toBe(2 ** 30);
+    expect(randomSeed(() => 0.9999999999)).toBe(MAX_SEED);
   });
 
   it("keys models by platform and ID, splitting at the platform's end", () => {

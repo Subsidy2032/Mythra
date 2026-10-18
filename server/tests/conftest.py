@@ -89,7 +89,7 @@ KIT_VOICES = [
 # The first model of each type is the one projects in tests use.
 KIT_MODELS = [
     Model(KIT_PLATFORM, "kit-text", ModelType.TEXT),
-    Model(KIT_PLATFORM, "kit-image", ModelType.IMAGE, aspect_ratios=("16:9", "1:1")),
+    Model(KIT_PLATFORM, "kit-image", ModelType.IMAGE, aspect_ratios=("16:9", "1:1"), supports_seed=True),
     Model(KIT_PLATFORM, "kit-video", ModelType.VIDEO, max_reference_images=2, supports_first_frame=True,
           clip_seconds=(4, 8), aspect_ratios=("16:9", "1:1")),
     Model(KIT_PLATFORM, "kit-video-basic", ModelType.VIDEO, clip_seconds=(10,), aspect_ratios=("16:9",)),
@@ -163,6 +163,8 @@ class Kit:
         self.handlers: dict[ModelType, Callable[[Any], Any]] = {}
         # The name and recording of every voice cloned.
         self.clones: list[tuple[str, bytes]] = []
+        # The seed of every call, by model type: None when the model was given none.
+        self.seeds: list[tuple[ModelType, int | None]] = []
 
     def calls_of(self, model_type: ModelType) -> list[Any]:
         return [request for called_type, request in self.calls if called_type is model_type]
@@ -171,6 +173,7 @@ class Kit:
         self.calls.clear()
         self.handlers.clear()
         self.clones.clear()
+        self.seeds.clear()
 
 
 KIT = Kit()
@@ -179,8 +182,9 @@ KIT = Kit()
 class Recording:
     """Client behavior shared by the kit platforms: record the call, then return the handler's output."""
 
-    def generate(self, input_data: Any) -> Any:
+    def generate(self, input_data: Any, seed: int | None = None) -> Any:
         KIT.calls.append((self.model_type, input_data))
+        KIT.seeds.append((self.model_type, seed))
         return KIT.handlers.get(self.model_type, DEFAULT_OUTPUTS[self.model_type])(input_data)
 
 

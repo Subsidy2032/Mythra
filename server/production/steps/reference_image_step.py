@@ -43,7 +43,7 @@ class ReferenceImageStep(Step):
         if must_match(entry):
             raise StepError(must_match_message(entry.name))
         request = ImageInput(prompt=plan.prompt, aspect_ratio=plan.params["aspect_ratio"])
-        return StepOutput(ctx.client(self).generate(request))
+        return StepOutput(ctx.client(self, plan).generate(request))
 
 
 def reference_request(

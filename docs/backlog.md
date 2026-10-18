@@ -104,10 +104,10 @@ Characters, locations and props each have one reference image (the selected take
 - **Character looks** (see Characters that change over the story) are a set of images too: a look could be one entry's images for one costume, so the two should be designed together.
 
 ### Seeds
-Image, video, music and sound models usually pick a random seed, so running the same request twice gives a different result, and a take can't be made again. Pass a seed to models that accept one.
-- **Catalog.** Not every provider takes a seed (some image and video APIs don't), so models need a `supports_seed` capability, filled in from the provider's docs like the others (`docs/model-catalog.md`).
-- **Recorded on takes.** Each take keeps the seed it was made with (one the pipeline chose if none was set), so a take that was liked can be made again with a small prompt change, or after a provider error.
-- **Pinned seeds.** A slot (or a whole project) can have a fixed seed, which then counts as an input: changing it makes the output stale. A seed the pipeline chose at random isn't an input, or every take would be stale at once.
+Models with `supports_seed` are given a seed: the slot's pinned seed, or a new one each run, recorded on the take. Suggestions in the new project form take one per field, and show the seed each suggestion was made with. What's left:
+- **Real models' capability.** Every real model still has `supports_seed` off. Fill it in from each provider's documentation (`docs/model-catalog.md`), and have their clients pass the seed on.
+- **A project-wide seed.** A seed for every output of a project, overridden by a slot's own. A slot's pin is only set through the API (`PUT …/slots/{step}/seed`, `PUT …/assets/{kind}/{id}/seed`), since the client has no page for scenes yet.
+- **Redoing a take with its seed.** A take records its seed, but making a take again with it takes two steps: pin the seed, then run. A "redo with this take's seed" action would do both.
 - **Limits.** The same seed only reproduces a result on the same model and version with the same request, and some providers don't promise even that. It helps keep a look consistent between redos, not between different shots.
 
 ### PDF documents

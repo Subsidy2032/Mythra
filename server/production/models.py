@@ -15,6 +15,9 @@ AspectRatio = Annotated[str, Field(pattern=r"^[1-9][0-9]*:[1-9][0-9]*$")]
 AssetKind = Literal["character", "location", "prop"]
 # "track": a project music track used as a scene's music.
 TakeSource = Literal["generated", "edited", "uploaded", "track"]
+# Seeds stay within a signed 32-bit integer, which every provider that takes one accepts.
+MAX_SEED = 2**31 - 1
+Seed = Annotated[int, Field(ge=0, le=MAX_SEED)]
 # Documents go into text prompts whole, so they're kept to a size prompts can hold.
 MAX_DOCUMENT_CHARS = 20_000
 MAX_TOTAL_DOCUMENT_CHARS = 60_000
@@ -97,6 +100,8 @@ class Take(Record):
     prompt: str = ""
     source: TakeSource = "generated"
     duration_seconds: float | None = None
+    # The seed the model was given, for a generated take of a model that takes one.
+    seed: Seed | None = None
     created_at: datetime | None = None
 
 
@@ -107,6 +112,8 @@ class Slot(Record):
     selected: int | None = None
     skipped_hash: str | None = None
     error: str | None = None
+    # A seed every run uses, so a result can be made again; without one, each run picks a new seed.
+    seed: Seed | None = None
 
     def take(self, number: int) -> Take:
         for take in self.takes:

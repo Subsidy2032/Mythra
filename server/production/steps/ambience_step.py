@@ -35,4 +35,4 @@ class AmbienceStep(Step):
         request = SoundInput(
             prompt=plan.prompt, duration_seconds=plan.params["duration_seconds"], loop=plan.params["loop"]
         )
-        return StepOutput(ctx.client(self).generate(request))
+        return StepOutput(ctx.client(self, plan).generate(request))

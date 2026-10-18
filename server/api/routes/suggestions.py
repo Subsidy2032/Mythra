@@ -18,4 +18,5 @@ def suggest(body: SuggestionRequest, pipeline: PipelineDep) -> SuggestionOut:
     suggestion = pipeline.suggest(body)
     image = None if suggestion.image is None else base64.b64encode(suggestion.image).decode()
     voice = None if suggestion.voice is None else SuggestedVoiceOut(**dataclasses.asdict(suggestion.voice))
-    return SuggestionOut(field=suggestion.field, text=suggestion.text, image_base64=image, voice=voice)
+    return SuggestionOut(field=suggestion.field, text=suggestion.text, image_base64=image, voice=voice,
+                         seed=suggestion.seed)

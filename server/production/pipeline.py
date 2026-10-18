@@ -14,10 +14,11 @@ A step can run for a target once all of its dependencies are done or skipped.
 import functools
 import inspect
 import logging
+import random
 import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -42,6 +43,7 @@ from server.production.models import (
     Script,
     Slot,
     Take,
+    MAX_SEED,
     Track,
     VoiceSample,
     check_document_sizes,
@@ -650,7 +652,7 @@ class Pipeline:
         step = _step("script")
         target = Target.for_scene(scene)
         prepared = prepare_script(ctx.project, ctx.scene, script, keep_ids=True)
-        input_hash = ctx.plan_hash(step, step.plan(ctx, target))
+        input_hash = ctx.plan_hash(step, ctx.plan(step, target))
         slot = ctx.slot(step.NAME, target)
         content = prepared.model_dump(mode="json")
         take = self.store.add_take(
@@ -698,6 +700,24 @@ class Pipeline:
         """Keep the selected take as it is even though its inputs changed, so it's no longer stale."""
         ctx = self._context(project_id, scene)
         self._accept(ctx, _step(step_name), self._target(ctx, step_name, scene, shot, effect))
+
+    @_logged
+    def set_seed(
+        self,
+        project_id: str,
+        scene: int,
+        step_name: str,
+        seed: int | None,
+        *,
+        shot: str | None = None,
+        effect: str | None = None,
+    ) -> None:
+        """Pin the seed every run of an output uses, or with None, let each run pick a new one.
+
+        The step's model must take a seed. A pinned seed is an input, so changing it makes the output stale.
+        """
+        ctx = self._context(project_id, scene)
+        self._set_seed(ctx, _step(step_name), self._target(ctx, step_name, scene, shot, effect), seed)
 
     @_logged
     def take_path(
@@ -765,6 +785,12 @@ class Pipeline:
         self._accept(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id))
 
     @_logged
+    def set_asset_seed(self, project_id: str, kind: AssetKind, asset_id: str, seed: int | None) -> None:
+        """Pin the seed of a reference image (see set_seed)."""
+        ctx = self._context(project_id)
+        self._set_seed(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id), seed)
+
+    @_logged
     def asset_status(self, project_id: str, kind: AssetKind, asset_id: str) -> SlotStatus:
         ctx = self._context(project_id)
         return self._status(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id))
@@ -826,7 +852,7 @@ class Pipeline:
         if slot.error is not None:
             return "failed", slot.error
         try:
-            current, message = ctx.plan_hash(step, step.plan(ctx, target)), None
+            current, message = ctx.plan_hash(step, ctx.plan(step, target)), None
         except StepError as error:
             current, message = None, str(error)
         if slot.skipped_hash is not None:
@@ -907,12 +933,15 @@ class Pipeline:
         started = time.perf_counter()
         _info("step started")
         try:
-            plan = step.plan(ctx, target)
+            plan = ctx.plan(step, target)
             input_hash = ctx.plan_hash(step, plan)
             take = None
             if plan.skip_reason is not None:
                 slot.skipped_hash, slot.selected, slot.error = input_hash, None, None
             else:
+                # Without a pinned seed, a model that takes one gets a new one, recorded so the take can be redone.
+                if plan.seed is None and step.MODEL_TYPE is not None and ctx.model(step).supports_seed:
+                    plan = replace(plan, seed=_new_seed())
                 output = step.produce(ctx, target, plan)
                 take = self.store.add_take(
                     ctx.project.id,
@@ -926,6 +955,8 @@ class Pipeline:
                     prompt=plan.prompt,
                     source=output.source,
                     duration_seconds=output.duration_seconds,
+                    # A take the model didn't make (such as a project track used as music) had no seed.
+                    seed=plan.seed if output.source == "generated" else None,
                 )
         except Exception as error:
             # Provider errors are recorded too, so a failed shot shows up in status and can be retried.
@@ -948,7 +979,7 @@ class Pipeline:
         if step.MODEL_TYPE is ModelType.SPEECH and duration_seconds is None:
             raise ValueError("Uploaded voice takes need duration_seconds")
         try:
-            input_hash = ctx.plan_hash(step, step.plan(ctx, target))
+            input_hash = ctx.plan_hash(step, ctx.plan(step, target))
         except StepError as error:
             raise StepNotReadyError(f"Can't upload {step.NAME} for {target.describe()} yet: {error}") from error
         slot = ctx.slot(step.NAME, target)
@@ -977,17 +1008,34 @@ class Pipeline:
         slot = ctx.slot(step.NAME, target)
         take = _require(slot.selected_take(), f"No {step.NAME} take is selected for {target.describe()}")
         try:
-            take.input_hash = ctx.plan_hash(step, step.plan(ctx, target))
+            take.input_hash = ctx.plan_hash(step, ctx.plan(step, target))
         except StepError as error:
             raise StepNotReadyError(f"Can't accept {step.NAME} for {target.describe()}: {error}") from error
         slot.error = None
         ctx.save()
         _info("take accepted", step=step.NAME, target=target.describe(), take=take.number)
 
+    def _set_seed(self, ctx: StepContext, step: Step, target: Target, seed: int | None) -> None:
+        if seed is not None:
+            if step.MODEL_TYPE is None:
+                raise ValueError(f"{step.NAME} doesn't use a model, so it takes no seed")
+            if not ctx.model(step).supports_seed:
+                raise ValueError(f"{ctx.model(step)} doesn't take a seed")
+            if not 0 <= seed <= MAX_SEED:
+                raise ValueError(f"A seed is a whole number from 0 to {MAX_SEED}")
+        ctx.slot(step.NAME, target).seed = seed
+        ctx.save()
+        _info("seed pinned" if seed is not None else "seed unpinned", step=step.NAME, target=target.describe(),
+              seed=seed)
+
     def _take(self, ctx: StepContext, step_name: str, target: Target, take: int | None) -> Take:
         slot = ctx.slot(step_name, target)
         chosen = slot.selected_take() if take is None else slot.take(take)
         return _require(chosen, f"No {step_name} take is selected for {target.describe()}")
+
+
+def _new_seed() -> int:
+    return random.randint(0, MAX_SEED)
 
 
 def _since(started: float) -> float:

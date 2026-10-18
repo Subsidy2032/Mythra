@@ -46,6 +46,8 @@ class Model:
     max_seconds: int = 0
     # Whether a speech model can make a new voice from a recording of a speaker.
     supports_voice_cloning: bool = False
+    # Whether the model takes a seed, which makes a result repeatable with the same request.
+    supports_seed: bool = False
     retired: bool = False
     # The model new projects use for steps of its type; one per type.
     is_default: bool = False

@@ -48,7 +48,7 @@ class VideoStep(Step):
             reference_images=tuple(ctx.read_media(take) for take in references),
             aspect_ratio=plan.params["aspect_ratio"],
         )
-        return StepOutput(ctx.client(self).generate(request))
+        return StepOutput(ctx.client(self, plan).generate(request))
 
 
 _VIDEO_STEP = VideoStep()

@@ -135,7 +135,7 @@ def test_other_prompts_leave_voices_out():
 @pytest.mark.parametrize(("reply", "voice_id"), [("kit-deep", "kit-deep"), ("KIT-DEEP", "kit-deep"),
                                                  ("Bright", "kit-bright")])
 def test_offered_voice_matches_ids_and_names(reply, voice_id):
-    assert offered_voice(reply, KIT_VOICES) == voice_id
+    assert offered_voice(reply, KIT_VOICES).id == voice_id
 
 
 def test_a_voice_that_isnt_offered_is_an_error():
@@ -213,7 +213,7 @@ def test_voice_suggestion_chooses_from_the_default_speech_models_voices(pipeline
 
     suggestion = pipeline.suggest(voice_request)
 
-    assert (suggestion.field, suggestion.text) == ("voice", "kit-bright")
+    assert (suggestion.field, suggestion.text, suggestion.voice) == ("voice", "kit-bright", KIT_VOICES[2])
     assert prompts == [text_prompt(voice_request, KIT_VOICES)]
 
 
@@ -230,6 +230,25 @@ def test_existing_project_suggests_voices_of_its_voice_model(pipeline, project_i
     narrator = SuggestionRequest(field="voice", draft=request("voice").draft, project_id=project_id)
 
     assert pipeline.suggest(narrator).text == "hush"
+
+
+def test_draft_suggestions_use_the_models_chosen_in_the_draft(pipeline, kit, kit_catalog):
+    # The catalog's defaults are the mock platform's; the draft chose the kit platform's text and speech models.
+    kit.handlers[ModelType.TEXT] = lambda prompt: "kit-deep"
+    models = {"text": {"platform": "kit", "model_id": "kit-text"},
+              "speech": {"platform": "kit", "model_id": "kit-speech"}}
+    voice = SuggestionRequest.model_validate({"field": "voice", "draft": DRAFT, "models": models})
+
+    assert pipeline.suggest(voice).text == "kit-deep"
+    assert len(kit.calls_of(ModelType.TEXT)) == 1
+
+
+def test_draft_models_must_suit_their_type(pipeline, kit, kit_catalog):
+    models = {"text": {"platform": "kit", "model_id": "kit-image"}}
+    with pytest.raises(ValueError, match="The text model needs a text model, not image"):
+        pipeline.suggest(SuggestionRequest.model_validate({"field": "title", "draft": DRAFT, "models": models}))
+    with pytest.raises(pydantic.ValidationError, match="only for drafts"):
+        SuggestionRequest.model_validate({"field": "title", "draft": DRAFT, "models": models, "project_id": "x"})
 
 
 def test_existing_project_uses_its_chosen_models(pipeline, project_id, kit):
@@ -291,7 +310,7 @@ def test_api_suggests_text(client, kit_defaults):
                                                  "entry": {"kind": "character", "index": 0}})
 
     assert response.status_code == 200
-    assert response.json() == {"field": "description", "text": "A tired keeper", "image_base64": None}
+    assert response.json() == {"field": "description", "text": "A tired keeper", "image_base64": None, "voice": None}
 
 
 def test_api_suggests_images_base64_encoded(client, kit_defaults):
@@ -309,7 +328,11 @@ def test_api_suggests_voice_ids(client, kit_defaults):
 
     response = client.post("/suggestions", json={"field": "voice", "draft": {**DRAFT, "characters": VOICED}})
 
-    assert response.json() == {"field": "voice", "text": "kit-deep", "image_base64": None}
+    assert response.json() == {
+        "field": "voice", "text": "kit-deep", "image_base64": None,
+        "voice": {"id": "kit-deep", "name": "Deep", "description": "A low older voice",
+                  "sample_url": "https://voices.example/kit-deep.mp3"},
+    }
 
 
 def test_api_suggestion_errors(client, kit_defaults):

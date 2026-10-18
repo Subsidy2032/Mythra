@@ -1,45 +1,58 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 
-import type { Voice } from "@/lib/api";
-import { AUDIO_EXTENSIONS, voiceSampleError, type SuggestionRequest } from "@/lib/project-form";
+import type { SuggestedVoice, Voice } from "@/lib/api";
+import {
+  AUDIO_EXTENSIONS,
+  voiceSampleError,
+  type ModelRef,
+  type SuggestionRequest,
+} from "@/lib/project-form";
 
+import { speechVoices } from "./actions";
 import styles from "./new-project.module.css";
-import { SuggestText } from "./suggestions";
+import { useSuggestion } from "./suggestions";
 
 /**
- * The voices of the speech model new projects use, its platform, and whether it can clone a voice from a recording.
- * No voices and no cloning when there's no such model.
+ * The speech model chosen: a field lists its voices when asked to, never before, since listing them can call its
+ * provider. defaultVoice: its platform's voice for speakers without one (null: each needs one).
  */
-export type SpeechVoices = { platform: string; voices: Voice[]; canClone: boolean };
+export type SpeechModel = ModelRef & { defaultVoice: string | null; canClone: boolean };
 
 /**
- * A speaker's voice in the form: one of the voices offered ("" for the platform's default voice), or a recording of
+ * What every voice field shares: the speech model, and its voices once a field asked for them (onListed shares a
+ * list with the other fields).
+ */
+export type Voicing = { speech: SpeechModel; listed: Voice[] | null; onListed: (voices: Voice[]) => void };
+
+/**
+ * A speaker's voice in the form: a voice of the speech model ("" for the platform's default voice), or a recording of
  * the speaker to clone one from, which takes the user's confirmation that they have the speaker's permission.
  */
 export type VoiceValue = { voice: string; sample: File | null; consent: boolean };
 
-/** Whether the form offers anything to choose a voice with. */
-export const offersVoices = (speech: SpeechVoices) => speech.voices.length > 0 || speech.canClone;
-
 /**
- * A character's or the narrator's voice: one of the voices offered, with its description and sample and a
- * suggestion, or a recording to clone it from when the speech model can.
+ * A character's or the narrator's voice: one of the speech model's voices, listed or suggested on request, or a
+ * recording to clone it from when the model can. listed: the model's voices, once any field asked for them, which
+ * onListed shares with the other fields.
  */
 export function VoicePicker({
   speech,
   value,
   onChange,
   request,
+  listed,
+  onListed,
 }: {
-  speech: SpeechVoices;
+  speech: SpeechModel;
   value: VoiceValue;
   onChange: (value: VoiceValue) => void;
   request: () => SuggestionRequest;
+  listed: Voice[] | null;
+  onListed: (voices: Voice[]) => void;
 }) {
   const [error, setError] = useState<string | null>(null);
-  const { voices, canClone } = speech;
 
   function choose(sample: File) {
     const problem = voiceSampleError(sample);
@@ -57,9 +70,16 @@ export function VoicePicker({
           onRemove={() => onChange({ ...value, sample: null, consent: false })}
         />
       ) : (
-        voices.length > 0 && <VoiceSelect voices={voices} value={value} onChange={onChange} request={request} />
+        <VoiceChoice
+          speech={speech}
+          voice={value.voice}
+          onChange={(voice) => onChange({ ...value, voice })}
+          request={request}
+          voices={listed}
+          onListed={onListed}
+        />
       )}
-      {canClone && !value.sample && (
+      {speech.canClone && !value.sample && (
         <>
           <label className={styles.imageButton}>
             Clone from a recording
@@ -86,42 +106,80 @@ export function VoicePicker({
   );
 }
 
-function VoiceSelect({
-  voices,
-  value,
+/** The voice chosen, the speech model's voices once asked for (here or in another field), and a suggested one. */
+function VoiceChoice({
+  speech,
+  voice,
   onChange,
   request,
+  voices,
+  onListed,
 }: {
-  voices: Voice[];
-  value: VoiceValue;
-  onChange: (value: VoiceValue) => void;
+  speech: SpeechModel;
+  voice: string;
+  onChange: (voice: string) => void;
   request: () => SuggestionRequest;
+  voices: Voice[] | null;
+  onListed: (voices: Voice[]) => void;
 }) {
-  const fallback = voices.find((option) => option.is_default);
-  const chosen = value.voice ? voices.find((option) => option.id === value.voice) : fallback;
+  const [listError, setListError] = useState<string | null>(null);
+  const [listing, startListing] = useTransition();
+  // Voices suggestions chose, to show them without listing every voice.
+  const [suggested, setSuggested] = useState<SuggestedVoice[]>([]);
+  const find = (id: string | null) => [...(voices ?? []), ...suggested].find((known) => known.id === id);
   const describe = (id: string) => {
-    const suggested = voices.find((option) => option.id === id);
-    if (!suggested) return id;
-    return suggested.description ? `${suggested.name}: ${suggested.description}` : suggested.name;
+    const known = find(id);
+    if (!known) return id;
+    return known.description ? `${known.name}: ${known.description}` : known.name;
   };
-  const setVoice = (voice: string) => onChange({ ...value, voice });
+  const fallback = find(speech.defaultVoice);
+  const chosen = voice ? find(voice) : fallback;
+  const defaultLabel = speech.defaultVoice ? `Default voice${fallback ? ` (${fallback.name})` : ""}` : "Choose a voice";
+
+  function list() {
+    startListing(async () => {
+      const result = await speechVoices({ platform: speech.platform, modelId: speech.modelId });
+      startListing(() => {
+        setListError("error" in result ? result.error : null);
+        if ("voices" in result) onListed(result.voices);
+      });
+    });
+  }
+
   return (
     <>
-      <label>
-        Voice
-        <select value={value.voice} onChange={(event) => setVoice(event.target.value)}>
-          <option value="" disabled={!fallback}>
-            {fallback ? `Default voice (${fallback.name})` : "Choose a voice"}
-          </option>
-          {voices.map((option) => (
-            <option key={option.id} value={option.id}>
-              {option.name}
+      {voices ? (
+        <label>
+          Voice
+          <select value={voice} onChange={(event) => onChange(event.target.value)}>
+            <option value="" disabled={!speech.defaultVoice}>
+              {defaultLabel}
             </option>
-          ))}
-        </select>
-      </label>
-      <SuggestText label="voice" request={request} onUse={setVoice} format={describe} />
-      {chosen?.description && <p className={styles.hint}>{chosen.description}</p>}
+            {voices.map((option) => (
+              <option key={option.id} value={option.id}>
+                {option.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : (
+        <div className={styles.fileRow} role="group" aria-label="Voice">
+          <p className={styles.fieldLabel}>Voice</p>
+          <p className={styles.hint}>{voice ? describe(voice) : speech.defaultVoice ? defaultLabel : "None chosen yet"}</p>
+          <button type="button" className={styles.imageButton} onClick={list} disabled={listing}>
+            {listing ? "Listing voices…" : "Show voices"}
+          </button>
+        </div>
+      )}
+      <SuggestVoice
+        request={request}
+        describe={describe}
+        onUse={(suggestion) => {
+          setSuggested([...suggested, suggestion]);
+          onChange(suggestion.id);
+        }}
+      />
+      {voices && chosen?.description && <p className={styles.hint}>{chosen.description}</p>}
       {chosen?.sample_url && (
         // Only fetched when played.
         <audio
@@ -131,6 +189,65 @@ function VoiceSelect({
           src={chosen.sample_url}
           aria-label={`A sample of ${chosen.name}`}
         />
+      )}
+      {listError && (
+        <p className={styles.error} role="alert">
+          {listError}
+        </p>
+      )}
+    </>
+  );
+}
+
+/** A "Suggest" button for a voice; the suggestion comes with the voice, so it's shown by name. */
+function SuggestVoice({
+  request,
+  describe,
+  onUse,
+}: {
+  request: () => SuggestionRequest;
+  describe: (id: string) => string;
+  onUse: (voice: SuggestedVoice) => void;
+}) {
+  const { result, pending, ask, clear } = useSuggestion(request);
+  const voice = result && "voice" in result ? result.voice : undefined;
+  return (
+    <>
+      <button
+        type="button"
+        className={styles.suggest}
+        onClick={ask}
+        disabled={pending}
+        aria-label={pending ? "Suggesting voice" : "Suggest voice"}
+      >
+        {pending ? "Suggesting…" : voice ? "Suggest another" : "Suggest"}
+      </button>
+      {voice && (
+        <div className={styles.suggestion} role="group" aria-label="Suggested voice">
+          <p>{voice.description ? `${voice.name}: ${voice.description}` : describe(voice.id)}</p>
+          {voice.sample_url && (
+            <audio controls preload="none" src={voice.sample_url} aria-label={`A sample of ${voice.name}`} />
+          )}
+          <div className={styles.suggestionActions}>
+            <button
+              type="button"
+              onClick={() => {
+                onUse(voice);
+                clear();
+              }}
+            >
+              Use
+            </button>
+            <button type="button" onClick={clear}>
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+      {result && "error" in result && (
+        <p className={styles.error} role="alert">
+          {result.error}
+        </p>
       )}
     </>
   );
@@ -153,7 +270,7 @@ function Recording({
   useEffect(() => () => URL.revokeObjectURL(preview), [preview]);
   return (
     <div className={styles.fileRow} role="group" aria-label="Voice recording">
-      <p className={styles.recording}>Voice cloned from {sample.name}</p>
+      <p className={styles.fieldLabel}>Voice cloned from {sample.name}</p>
       <audio controls src={preview} aria-label={`Preview of ${sample.name}`} />
       <label className={styles.checkbox}>
         <input type="checkbox" checked={consent} onChange={(event) => onConsent(event.target.checked)} />

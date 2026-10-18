@@ -72,6 +72,12 @@
   max-width: 200px;
 }
 
+.models {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px 16px;
+}
+
 .form button,
 .secondary {
   padding: 10px 16px;
@@ -219,7 +225,7 @@
   width: 100%;
 }
 
-.recording {
+.fieldLabel {
   margin: 0;
   font-size: 0.9rem;
   font-weight: 500;

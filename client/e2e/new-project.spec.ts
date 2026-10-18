@@ -15,6 +15,13 @@ async function image(name: string, format: "png" | "jpeg") {
   return { name, mimeType: `image/${format}`, buffer };
 }
 
+// The default model of each type the fake API offers, as the form sends them when none is changed.
+const DEFAULT_MODELS = {
+  image: { platform: "fake", model_id: "fake-image" },
+  video: { platform: "fake", model_id: "fake-video" },
+  speech: { platform: "fake", model_id: "fake-speech" },
+};
+
 async function openForm(page: Page) {
   await logIn(page, "alice", ALICE_PASSWORD);
   await expect(page).toHaveURL("/");
@@ -68,6 +75,7 @@ test("creates the project with its characters, locations and images, then goes h
       premise: "A lighthouse keeper hears from a ship that sank decades ago.",
       style: "Muted film look",
       aspect_ratio: "1:1",
+      models: DEFAULT_MODELS,
       characters: [
         { id: "mara_voss", name: "Mara Voss", description: "A weary keeper" },
         { id: "the_captain", name: "The Captain", description: "" },
@@ -199,6 +207,7 @@ test("suggests a field from the form as it is, to use or dismiss", async ({ page
       documents: [],
       narrator_voice: "",
     },
+    models: DEFAULT_MODELS,
   });
   // The second request has the style that was used.
   expect(suggestions[1].draft.style).toBe("Suggested style");
@@ -229,16 +238,22 @@ test("suggests a character's fields and reference image", async ({ page, request
   ]);
 });
 
-test("chooses and suggests voices for characters and the narrator", async ({ page, request }) => {
+test("lists voices once a field asks, for every field, and suggests them from the chosen model", async ({
+  page,
+  request,
+}) => {
   await openForm(page);
   await fillProject(page);
   await addEntry(page, "Character", "Mara Voss", "A weary keeper");
   await addEntry(page, "Character", "The Captain");
   // addEntry's locator is the last character, which is now the Captain.
   const mara = page.getByRole("group", { name: "Character 1" });
+  const maraVoice = mara.getByRole("combobox", { name: /^Voice/ });
+  await expect(mara.getByRole("group", { name: "Voice" })).toContainText("Default voice");
+  expect((await apiState(request)).voiceLists).toEqual([]);
 
-  // The default speech model's voices, after the platform's default voice.
-  const maraVoice = mara.getByLabel(/^Voice/);
+  await mara.getByRole("button", { name: "Show voices" }).click();
+  // The speech model's voices, after the platform's default voice.
   await expect(maraVoice.locator("option")).toHaveText(["Default voice (Plain)", "Plain", "Gravel", "Warm"]);
   await expect(maraVoice).toHaveValue("");
   await expect(mara.getByText("A clear, neutral voice")).toBeVisible();
@@ -251,14 +266,17 @@ test("chooses and suggests voices for characters and the narrator", async ({ pag
   await expect(mara.getByText("A low, rough older voice")).toBeVisible();
   await expect(mara.getByLabel("A sample of Gravel")).toBeAttached();
 
+  // The other fields show the list Mara's asked for, without asking again.
+  const captain = page.getByRole("group", { name: "Character 2" });
+  await expect(captain.getByRole("combobox", { name: /^Voice/ }).locator("option")).toHaveCount(4);
   const narrator = page.getByRole("region", { name: "Narrator" });
   await narrator.getByRole("button", { name: "Suggest voice" }).click();
   await narrator.getByRole("group", { name: "Suggested voice" }).getByRole("button", { name: "Use" }).click();
-  await expect(narrator.getByLabel(/^Voice/)).toHaveValue("warm");
+  await expect(narrator.getByRole("combobox", { name: /^Voice/ })).toHaveValue("warm");
 
   await page.getByRole("button", { name: "Create project" }).click();
   await expect(page).toHaveURL("/");
-  const { projects, suggestions } = await apiState(request);
+  const { projects, suggestions, voiceLists } = await apiState(request);
   // The Captain keeps the default voice.
   expect(projects[0].voices).toEqual({ "character/mara_voss": { fake: "gravel" }, narrator: { fake: "warm" } });
   expect(suggestions.map(({ field, entry }: { field: string; entry: unknown }) => [field, entry])).toEqual([
@@ -267,6 +285,56 @@ test("chooses and suggests voices for characters and the narrator", async ({ pag
   ]);
   // The narrator's suggestion knew Mara's voice.
   expect(suggestions[1].draft.characters[0].voice).toBe("gravel");
+  // Listed once, for every field.
+  expect(voiceLists).toEqual(["fake/fake-speech"]);
+});
+
+test("chooses models, which change the aspect ratios and voices on offer", async ({ page, request }) => {
+  await openForm(page);
+  await fillProject(page);
+  const models = page.getByRole("region", { name: "Models" });
+  // Only types with a model that can run.
+  await expect(models.getByRole("combobox")).toHaveCount(3);
+  const image = models.getByLabel(/^Image/);
+  await expect(image.locator("option")).toHaveText(["fake-image (fake), default", "fake-image-wide (fake)"]);
+
+  await image.selectOption("fake/fake-image-wide");
+  await expect(page.getByLabel("Aspect ratio").locator("option")).toHaveText(["16:9"]);
+
+  await addEntry(page, "Character", "Mara Voss");
+  const mara = page.getByRole("group", { name: "Character 1" });
+  await mara.getByRole("button", { name: "Show voices" }).click();
+  await mara.getByRole("combobox", { name: /^Voice/ }).selectOption("gravel");
+  await models.getByLabel(/^Speech/).selectOption("other/basic-speech");
+  // Gravel is fake-speech's: the other model's voices have to be listed again, and it can't clone voices.
+  await expect(mara.getByRole("group", { name: "Voice" })).toContainText("None chosen yet");
+  await expect(mara.getByLabel("Clone from a recording")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(formError(page)).toHaveText("Choose a voice for Mara Voss");
+  // A suggestion doesn't list the voices; it's shown by name.
+  const narrator = page.getByRole("region", { name: "Narrator" });
+  await narrator.getByRole("button", { name: "Suggest voice" }).click();
+  await narrator.getByRole("group", { name: "Suggested voice" }).getByRole("button", { name: "Use" }).click();
+  await expect(narrator.getByRole("group", { name: "Voice" })).toContainText("Basic");
+  await mara.getByRole("button", { name: "Show voices" }).click();
+  const maraVoice = mara.getByRole("combobox", { name: /^Voice/ });
+  await expect(maraVoice.locator("option")).toHaveText(["Choose a voice", "Basic"]);
+  await maraVoice.selectOption("basic");
+  await expect(narrator.getByRole("combobox", { name: /^Voice/ })).toHaveValue("basic");
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(page).toHaveURL("/");
+
+  const { projects, suggestions, voiceLists } = await apiState(request);
+  expect(projects[0].aspect_ratio).toBe("16:9");
+  expect(projects[0].models).toEqual({
+    ...DEFAULT_MODELS,
+    image: { platform: "fake", model_id: "fake-image-wide" },
+    speech: { platform: "other", model_id: "basic-speech" },
+  });
+  expect(projects[0].voices).toEqual({ "character/mara_voss": { other: "basic" }, narrator: { other: "basic" } });
+  expect(suggestions[0].models.speech).toEqual({ platform: "other", model_id: "basic-speech" });
+  expect(voiceLists).toEqual(["fake/fake-speech", "other/basic-speech"]);
 });
 
 test("clones voices from recordings, with the speaker's permission", async ({ page, request }) => {
@@ -287,10 +355,10 @@ test("clones voices from recordings, with the speaker's permission", async ({ pa
   await expect(formError(page)).toHaveText("Confirm that you have permission to clone the voice of Mara Voss");
   await recording.getByLabel("I have the speaker's permission to clone their voice").check();
 
-  // Removing a recording brings back the voices to choose from.
+  // Removing a recording brings back the voice to choose.
   await recordingInput(narrator).setInputFiles({ name: "n.mp3", mimeType: "audio/mpeg", buffer: Buffer.from("ID3") });
   await narrator.getByRole("button", { name: "Remove recording" }).click();
-  await expect(narrator.getByRole("combobox", { name: /^Voice/ })).toHaveValue("");
+  await expect(narrator.getByRole("group", { name: "Voice" })).toContainText("Default voice");
 
   await page.getByRole("button", { name: "Create project" }).click();
   await expect(page).toHaveURL("/");

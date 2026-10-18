@@ -13,7 +13,12 @@ type Track = { id: string; name: string; description: string; file: string; byte
 type Document = { id: string; name: string; text: string };
 type DraftEntry = { name: string; description: string; must_match?: boolean };
 type Draft = { characters: DraftEntry[]; locations: DraftEntry[]; props: DraftEntry[] };
-type Suggestion = { field: string; draft: Draft; entry?: { kind: "character" | "location" | "prop"; index: number } };
+type Suggestion = {
+  field: string;
+  draft: Draft;
+  entry?: { kind: "character" | "location" | "prop"; index: number };
+  models?: Record<string, { platform: string; model_id: string }>;
+};
 type Project = {
   id: string;
   title: string;
@@ -25,6 +30,8 @@ type Project = {
   props: Entry[];
   tracks: Track[];
   documents: Document[];
+  // Model type -> the model chosen for it.
+  models: Record<string, { platform: string; model_id: string }>;
   // "character/<id>" or "narrator" -> platform -> voice ID.
   voices: Record<string, Record<string, string>>;
   // "character/<id>" or "narrator" -> the recording its voice was cloned from.
@@ -42,11 +49,22 @@ let deletedProjects: string[] = [];
 let failUploads = false;
 // The bodies of POST /suggestions, in order.
 let suggestions: Suggestion[] = [];
+// The speech models whose voices were listed, as "<platform>/<id>", in order.
+let voiceLists: string[] = [];
 
+// The models that can run. Those that aren't the default of their type are there to be chosen instead.
 const MODELS = [
   { platform: "fake", id: "fake-image", type: "image", aspect_ratios: ["1:1", "16:9"], is_default: true },
+  { platform: "fake", id: "fake-image-wide", type: "image", aspect_ratios: ["16:9", "21:9"], is_default: false },
   { platform: "fake", id: "fake-video", type: "video", aspect_ratios: ["16:9", "9:16", "1:1"], is_default: true },
-  { platform: "fake", id: "fake-speech", type: "speech", aspect_ratios: [], supports_voice_cloning: true, is_default: true },
+  {
+    ...{ platform: "fake", id: "fake-speech", type: "speech", aspect_ratios: [], is_default: true },
+    ...{ supports_voice_cloning: true, default_voice: "plain" },
+  },
+  {
+    ...{ platform: "other", id: "basic-speech", type: "speech", aspect_ratios: [], is_default: false },
+    ...{ supports_voice_cloning: false, default_voice: null },
+  },
 ];
 // What fake-speech offers; "plain" is the platform's default voice.
 const VOICES = [
@@ -60,6 +78,11 @@ const VOICES = [
   },
   { id: "warm", name: "Warm", description: "A calm storyteller", sample_url: null, is_default: false },
 ];
+// Each speech model's voices, by "<platform>/<id>". basic-speech's platform has no default voice.
+const VOICES_BY_MODEL: Record<string, typeof VOICES> = {
+  "fake/fake-speech": VOICES,
+  "other/basic-speech": [{ id: "basic", name: "Basic", description: "", sample_url: null, is_default: false }],
+};
 // A 4x4 PNG, the suggested image.
 const SUGGESTED_IMAGE =
   "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEUlEQVR4nGM4sSoPjhiI4wAAEgEeATuJ/TIAAAAASUVORK5CYII=";
@@ -133,7 +156,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   [
     "GET",
     /^\/__state$/,
-    async () => [200, { projects: [...projects.values()], deletedProjects, suggestions }],
+    async () => [200, { projects: [...projects.values()], deletedProjects, suggestions, voiceLists }],
     "public",
   ],
   [
@@ -148,6 +171,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       projects = new Map();
       deletedProjects = [];
       suggestions = [];
+      voiceLists = [];
       failUploads = Boolean(body.failUploads);
       return [204];
     },
@@ -198,16 +222,29 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     "user",
   ],
   ["GET", /^\/models\?type=(\w+)$/, async (_request, [type]) => [200, MODELS.filter((model) => model.type === type)], "active"],
-  ["GET", /^\/models\/fake\/fake-speech\/voices$/, async () => [200, VOICES], "active"],
+  ["GET", /^\/models$/, async () => [200, MODELS], "active"],
+  [
+    "GET",
+    /^\/models\/([\w-]+)\/([\w-]+)\/voices$/,
+    async (_request, [platform, id]) => {
+      const voices = VOICES_BY_MODEL[`${platform}/${id}`];
+      if (!voices) throw new HttpError(404, `${platform} has no model '${id}'`);
+      voiceLists.push(`${platform}/${id}`);
+      return [200, voices];
+    },
+    "active",
+  ],
   [
     "POST",
     /^\/projects$/,
     async (request) => {
-      const { title, premise, style, aspect_ratio } = (await readJson(request)) as Record<string, string>;
+      const body = await readJson(request);
+      const { title, premise, style, aspect_ratio } = body as Record<string, string>;
+      const models = (body.models ?? {}) as Project["models"];
       const id = slug(title, "-");
       if (projects.has(id)) throw new HttpError(400, `Project '${id}' already exists`);
       const project = {
-        ...{ id, title, premise, style, aspect_ratio },
+        ...{ id, title, premise, style, aspect_ratio, models },
         ...{ characters: [], locations: [], props: [], tracks: [], documents: [], voices: {}, voiceSamples: {}, images: {} },
       };
       projects.set(id, project);
@@ -355,8 +392,14 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         }
         return [200, { field, text: null, image_base64: SUGGESTED_IMAGE }];
       }
-      // A voice's ID: the narrator gets the storyteller.
-      if (field === "voice") return [200, { field, text: entry ? "gravel" : "warm", image_base64: null }];
+      if (field === "voice") {
+        // A voice of the draft's speech model: on fake-speech, the narrator gets the storyteller.
+        const speech = suggestion.models?.speech;
+        const voices = VOICES_BY_MODEL[speech ? `${speech.platform}/${speech.model_id}` : "fake/fake-speech"];
+        const { id, name, description, sample_url } =
+          voices.find((voice) => voice.id === (entry ? "gravel" : "warm")) ?? voices[0];
+        return [200, { field, text: id, image_base64: null, voice: { id, name, description, sample_url } }];
+      }
       const text = entry ? `Suggested ${field} of ${entry.kind} ${entry.index + 1}` : `Suggested ${field}`;
       return [200, { field, text, image_base64: null }];
     },

@@ -7,6 +7,7 @@ import {
   cloneVoice,
   createProject,
   deleteProject,
+  listVoices,
   setCharacterVoice,
   setNarratorVoice,
   suggest,
@@ -18,7 +19,7 @@ import { SESSION_COOKIE } from "@/lib/session-cookie";
 import { imageFile, isPng } from "@/test/images";
 import { jar, redirectOf } from "@/test/next";
 
-import { createNewProject, suggestField } from "./actions";
+import { createNewProject, speechVoices, suggestField } from "./actions";
 
 vi.mock("next/headers", async () => (await import("@/test/next")).headersMock);
 vi.mock("next/navigation", async () => (await import("@/test/next")).navigationMock);
@@ -32,6 +33,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   addDocument: vi.fn(),
   setCharacterVoice: vi.fn(),
   cloneVoice: vi.fn(),
+  listVoices: vi.fn(),
   setNarratorVoice: vi.fn(),
   suggest: vi.fn(),
 }));
@@ -49,7 +51,7 @@ const PROJECT: ProjectInput = {
   narratorVoice: "",
   narratorVoiceSample: null,
   narratorVoiceConsent: false,
-  voicePlatform: "mock",
+  models: { speech: { platform: "mock", modelId: "mock-speech" } },
 };
 
 beforeEach(() => {
@@ -82,6 +84,7 @@ it("creates the project, then its bible in order with PNG images, then goes home
     premise: "A keeper hears from a sunken ship.",
     style: "",
     aspect_ratio: "9:16",
+    models: { speech: { platform: "mock", model_id: "mock-speech" } },
   });
   expect(vi.mocked(addBibleEntry).mock.calls).toEqual([
     ["t1", "night-signal", "character", { name: "Mara Voss", description: "A keeper" }],
@@ -244,6 +247,12 @@ describe("suggestions", () => {
     expect(suggest).toHaveBeenCalledWith("t1", request);
   });
 
+  it("returns a suggested voice with its ID", async () => {
+    const voice = { id: "deep", name: "Deep", description: "Low", sample_url: null };
+    vi.mocked(suggest).mockResolvedValue({ ...suggestion, field: "voice", text: "deep", voice });
+    expect(await suggestField(suggestionRequest(PROJECT, "voice"))).toEqual({ text: "deep", voice });
+  });
+
   it("returns images as PNG, whatever format the model made", async () => {
     const jpeg = new Uint8Array(await (await imageFile("s.jpg", "jpeg")).arrayBuffer());
     vi.mocked(suggest).mockResolvedValue({ ...suggestion, image_base64: Buffer.from(jpeg).toString("base64") });
@@ -271,5 +280,31 @@ describe("suggestions", () => {
     jar.clear();
     expect(await redirectOf(suggestField(request))).toBe("/login");
     expect(suggest).not.toHaveBeenCalled();
+  });
+});
+
+describe("voices", () => {
+  const model = { platform: "mock", modelId: "mock-speech" };
+
+  it("lists one speech model's voices, when asked", async () => {
+    const voices = [{ id: "deep", name: "Deep", description: "", sample_url: null, is_default: false }];
+    vi.mocked(listVoices).mockResolvedValue(voices);
+    expect(await speechVoices(model)).toEqual({ voices });
+    expect(listVoices).toHaveBeenCalledWith("t1", "mock", "mock-speech");
+  });
+
+  it.each([
+    [new ApiError(500, "Internal Server Error"), "The voices couldn't be listed. Try again in a moment."],
+    [new ApiError(404, "mock has no model 'x'"), "Couldn't list the voices: mock has no model 'x'"],
+    [new ApiError(400, "It isn't a speech model, so it has no voices"), "It isn't a speech model, so it has no voices"],
+  ])("shows why the voices can't be listed", async (error, message) => {
+    vi.mocked(listVoices).mockRejectedValue(error);
+    expect(await speechVoices(model)).toEqual({ error: message });
+  });
+
+  it("sends visitors without a session to the login page", async () => {
+    jar.clear();
+    expect(await redirectOf(speechVoices(model))).toBe("/login");
+    expect(listVoices).not.toHaveBeenCalled();
   });
 });

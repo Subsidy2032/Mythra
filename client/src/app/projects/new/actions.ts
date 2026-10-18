@@ -9,27 +9,35 @@ import {
   cloneVoice,
   createProject,
   deleteProject,
+  listVoices,
   setCharacterVoice,
   setNarratorVoice,
   suggest,
   uploadReferenceImage,
   uploadTrack,
+  type SuggestedVoice,
+  type Voice,
 } from "@/lib/api";
 import { InvalidImageError, toPng } from "@/lib/images";
 import {
+  apiModels,
   ENTRY_LABELS,
   fromFormData,
   validateProject,
   type EntryInput,
   type EntryKind,
+  type ModelRef,
   type SuggestionRequest,
 } from "@/lib/project-form";
 import { getSessionToken } from "@/lib/session";
 
 export type CreateProjectState = { error: string } | undefined;
 
-/** A suggested text, or a suggested image as base64 PNG, or why there's none. */
-export type SuggestState = { text: string } | { image: string } | { error: string };
+/** A suggested text (a voice's ID, with the voice), or a suggested image as base64 PNG, or why there's none. */
+export type SuggestState = { text: string; voice?: SuggestedVoice } | { image: string } | { error: string };
+
+/** A speech model's voices, or why they can't be listed. */
+export type VoicesState = { voices: Voice[] } | { error: string };
 
 /**
  * Creates the project, then its characters (with their voices, chosen or cloned from a recording), locations and props
@@ -41,6 +49,8 @@ export async function createNewProject(_state: CreateProjectState, formData: For
   const input = fromFormData(formData);
   // The voices offered aren't sent with the form; the browser checked them, and the API takes any voice ID.
   const invalid = validateProject(input);
+  // Voices are only offered when there's a speech model.
+  const voicePlatform = input.models.speech?.platform ?? "";
   if (invalid) return { error: invalid };
 
   // Converted before anything is created, so a bad file doesn't leave a project behind.
@@ -68,6 +78,7 @@ export async function createNewProject(_state: CreateProjectState, formData: For
       premise: input.premise.trim(),
       style: input.style.trim(),
       aspect_ratio: input.aspectRatio,
+      models: apiModels(input.models),
     });
     projectId = project.id;
   } catch (error) {
@@ -84,13 +95,13 @@ export async function createNewProject(_state: CreateProjectState, formData: For
       if (png) await uploadReferenceImage(token, projectId, kind, added.id, png);
       const { voice, voiceSample, voiceConsent } = entry;
       if (voiceSample) await cloneVoice(token, projectId, added.id, voiceSample, voiceSample.name, !!voiceConsent);
-      else if (voice) await setCharacterVoice(token, projectId, added.id, input.voicePlatform, voice);
+      else if (voice) await setCharacterVoice(token, projectId, added.id, voicePlatform, voice);
     }
     const { narratorVoice, narratorVoiceSample, narratorVoiceConsent } = input;
     if (narratorVoiceSample) {
       await cloneVoice(token, projectId, null, narratorVoiceSample, narratorVoiceSample.name, narratorVoiceConsent);
     } else if (narratorVoice) {
-      await setNarratorVoice(token, projectId, input.voicePlatform, narratorVoice);
+      await setNarratorVoice(token, projectId, voicePlatform, narratorVoice);
     }
     for (const track of input.tracks) {
       const info = { name: track.name.trim(), description: track.description.trim() };
@@ -126,13 +137,27 @@ export async function suggestField(suggestion: SuggestionRequest): Promise<Sugge
     if (error.status >= 500) return { error: "The model couldn't make a suggestion. Try again in a moment." };
     return { error: `Couldn't get a suggestion: ${error.message}` };
   }
-  if (result.text !== null) return { text: result.text };
+  if (result.text !== null) return { text: result.text, ...(result.voice && { voice: result.voice }) };
   try {
     const png = await toPng(new Blob([Buffer.from(result.image_base64 ?? "", "base64")]));
     return { image: Buffer.from(png).toString("base64") };
   } catch (error) {
     if (!(error instanceof InvalidImageError)) throw error;
     return { error: "The suggested image can't be read" };
+  }
+}
+
+/** Lists one speech model's voices, when a field asks for them: listing them can call the model's provider. */
+export async function speechVoices(model: ModelRef): Promise<VoicesState> {
+  const token = await getSessionToken();
+  if (!token) redirect("/login");
+  try {
+    return { voices: await listVoices(token, model.platform, model.modelId) };
+  } catch (error) {
+    if (!(error instanceof ApiError) || [400, 401, 403, 409, 422].includes(error.status)) return errorState(error);
+    // Like suggestions: a 5xx is usually the provider failing, and asking again may work.
+    if (error.status >= 500) return { error: "The voices couldn't be listed. Try again in a moment." };
+    return { error: `Couldn't list the voices: ${error.message}` };
   }
 }
 

@@ -1,15 +1,19 @@
 import { describe, expect, it } from "vitest";
 
-import type { Voice } from "@/lib/api";
+import type { Model } from "@/lib/api";
 import {
+  chosenModel,
   commonAspectRatios,
   FALLBACK_ASPECT_RATIOS,
   fromFormData,
   idFromName,
+  initialModels,
   MAX_DOCUMENT_CHARS,
   MAX_IMAGE_BYTES,
   MAX_TRACK_BYTES,
   MAX_VOICE_SAMPLE_BYTES,
+  modelKey,
+  modelRef,
   suggestionRequest,
   toFormData,
   validateProject,
@@ -32,7 +36,7 @@ const PROJECT: ProjectInput = {
   narratorVoice: "",
   narratorVoiceSample: null,
   narratorVoiceConsent: false,
-  voicePlatform: "",
+  models: {},
 };
 
 const file = (name: string, type: string, size = 10) => new File([new Uint8Array(size)], name, { type });
@@ -69,13 +73,20 @@ describe("form data", () => {
     expect(result.tracks[0].file?.name).toBe("jingle.mp3");
   });
 
-  it("round-trips the voices of characters and the narrator, and their platform", () => {
+  it("round-trips the voices of characters and the narrator", () => {
     const input = {
       ...PROJECT,
       characters: [{ ...entry("Mara Voss"), voice: "deep" }, entry("The Captain")],
       locations: [entry("The lighthouse")],
       narratorVoice: "warm",
-      voicePlatform: "mock",
+    };
+    expect(fromFormData(toFormData(input))).toEqual(input);
+  });
+
+  it("round-trips the models chosen, by type, even with slashes in their IDs", () => {
+    const input = {
+      ...PROJECT,
+      models: { speech: { platform: "mock", modelId: "mock-speech" }, video: { platform: "fal", modelId: "veo/4" } },
     };
     expect(fromFormData(toFormData(input))).toEqual(input);
   });
@@ -140,7 +151,7 @@ describe("suggestion requests", () => {
   };
 
   it("sends the form's text without images", () => {
-    expect(suggestionRequest(input, "premise")).toEqual({ field: "premise", draft });
+    expect(suggestionRequest(input, "premise")).toEqual({ field: "premise", draft, models: {} });
   });
 
   it("says which character or location the field belongs to", () => {
@@ -148,7 +159,13 @@ describe("suggestion requests", () => {
       field: "image",
       draft,
       entry: { kind: "location", index: 0 },
+      models: {},
     });
+  });
+
+  it("sends the models chosen, as the API names their fields", () => {
+    const chosen = { ...input, models: { text: { platform: "kit", modelId: "kit-text" } } };
+    expect(suggestionRequest(chosen, "title").models).toEqual({ text: { platform: "kit", model_id: "kit-text" } });
   });
 
   it("sends the voices chosen so far, and asks for the narrator's voice without an entry", () => {
@@ -260,45 +277,25 @@ describe("validation", () => {
 });
 
 describe("voice validation", () => {
-  const voice = (id: string, isDefault = false): Voice => ({
-    id,
-    name: id,
-    description: "",
-    sample_url: null,
-    is_default: isDefault,
-  });
-  const withDefault = [voice("default", true), voice("deep")];
-  const withoutDefault = [voice("deep"), voice("warm")];
+  const required = { voiceRequired: true };
   const mara = (chosen?: string) => ({ ...entry("Mara"), ...(chosen !== undefined && { voice: chosen }) });
 
-  it("leaves speakers to the default voice when there is one", () => {
-    expect(validateProject({ ...PROJECT, characters: [mara()] }, withDefault)).toBeNull();
-    expect(validateProject({ ...PROJECT, characters: [mara("")] }, withDefault)).toBeNull();
-    const chosen = { ...PROJECT, characters: [mara("deep")], narratorVoice: "default" };
-    expect(validateProject(chosen, withDefault)).toBeNull();
+  it("leaves speakers to the default voice when the platform has one", () => {
+    expect(validateProject({ ...PROJECT, characters: [mara()] })).toBeNull();
+    expect(validateProject({ ...PROJECT, characters: [mara("")] }, { voiceRequired: false })).toBeNull();
   });
 
-  it("needs a voice for every speaker when there's no default voice", () => {
-    expect(validateProject({ ...PROJECT, characters: [mara()] }, withoutDefault)).toBe("Choose a voice for Mara");
-    expect(validateProject({ ...PROJECT, characters: [mara("warm")] }, withoutDefault)).toBe(
-      "Choose a voice for the narrator",
-    );
-    const chosen = { ...PROJECT, characters: [mara("warm")], narratorVoice: "deep" };
-    expect(validateProject(chosen, withoutDefault)).toBeNull();
-  });
-
-  it("refuses voices that aren't offered", () => {
-    expect(validateProject({ ...PROJECT, characters: [mara("hush")] }, withDefault)).toBe("Choose a voice for Mara");
-    expect(validateProject({ ...PROJECT, narratorVoice: "hush" }, withDefault)).toBe(
-      "Choose a voice for the narrator",
-    );
+  it("needs a voice for every speaker when the platform has no default voice", () => {
+    expect(validateProject({ ...PROJECT, characters: [mara()] }, required)).toBe("Choose a voice for Mara");
+    expect(validateProject({ ...PROJECT, characters: [mara("warm")] }, required)).toBe("Choose a voice for the narrator");
+    expect(validateProject({ ...PROJECT, characters: [mara("warm")], narratorVoice: "deep" }, required)).toBeNull();
   });
 
   const recording = (name = "mara.wav", size = 10) => file(name, "audio/wav", size);
 
   it("takes a recording instead of a voice, with permission to clone it", () => {
     const cloned = { ...mara(), voiceSample: recording(), voiceConsent: true };
-    expect(validateProject({ ...PROJECT, characters: [cloned], narratorVoice: "deep" }, withoutDefault)).toBeNull();
+    expect(validateProject({ ...PROJECT, characters: [cloned], narratorVoice: "deep" }, required)).toBeNull();
     expect(validateProject({ ...PROJECT, characters: [{ ...cloned, voiceConsent: false }] })).toBe(
       "Confirm that you have permission to clone the voice of Mara",
     );
@@ -320,10 +317,37 @@ describe("voice validation", () => {
       "The voice recordings add up to more than 30 MB",
     );
   });
+});
 
-  it("doesn't check voices when none are offered", () => {
-    expect(validateProject({ ...PROJECT, characters: [mara("anything")] })).toBeNull();
-    expect(validateProject({ ...PROJECT, characters: [mara()] }, [])).toBeNull();
+describe("models", () => {
+  const model = (type: string, id: string, isDefault = false): Model => ({
+    platform: "fake",
+    id,
+    type,
+    aspect_ratios: [],
+    supports_voice_cloning: false,
+    is_default: isDefault,
+    default_voice: null,
+  });
+  const models = [model("image", "small"), model("image", "large", true), model("video", "clip"), model("text", "a")];
+
+  it("starts each type with its default model, or else the first one offered", () => {
+    expect(initialModels(models)).toEqual({
+      image: { platform: "fake", modelId: "large" },
+      video: { platform: "fake", modelId: "clip" },
+      text: { platform: "fake", modelId: "a" },
+    });
+  });
+
+  it("finds the model a choice refers to", () => {
+    expect(chosenModel(models, { platform: "fake", modelId: "small" })).toBe(models[0]);
+    expect(chosenModel(models, { platform: "other", modelId: "small" })).toBeUndefined();
+    expect(chosenModel(models, undefined)).toBeUndefined();
+  });
+
+  it("keys models by platform and ID, splitting at the platform's end", () => {
+    expect(modelKey({ platform: "fal", modelId: "veo/4" })).toBe("fal/veo/4");
+    expect(modelRef("fal/veo/4")).toEqual({ platform: "fal", modelId: "veo/4" });
   });
 });
 
@@ -335,7 +359,7 @@ describe("IDs and aspect ratios", () => {
     expect(idFromName("!!!", "_")).toBe("");
   });
 
-  it("offers the ratios both default models can make, in the video model's order", () => {
+  it("offers the ratios both chosen models can make, in the video model's order", () => {
     expect(commonAspectRatios(["1:1", "16:9", "4:3"], ["16:9", "9:16", "1:1"])).toEqual(["16:9", "1:1"]);
     expect(commonAspectRatios([], ["16:9"])).toEqual(FALLBACK_ASPECT_RATIOS);
   });

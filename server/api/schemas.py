@@ -22,6 +22,11 @@ class Body(BaseModel):
 # Requests
 
 
+class ModelChoiceIn(Body):
+    platform: str
+    model_id: str
+
+
 class ProjectCreate(Body):
     title: str
     premise: str
@@ -30,7 +35,7 @@ class ProjectCreate(Body):
     # Made from the title when left out.
     id: Id | None = None
     # The model every step of a type uses, by type; the others use the catalog's default model of their type.
-    models: dict[ModelType, "ModelChoiceIn"] = {}
+    models: dict[ModelType, ModelChoiceIn] = {}
 
 
 class ProjectUpdate(Body):
@@ -80,11 +85,6 @@ class TrackUpdate(Body):
 
 class VoiceChoice(Body):
     voice_id: str
-
-
-class ModelChoiceIn(Body):
-    platform: str
-    model_id: str
 
 
 class SceneCreate(Body):
@@ -190,10 +190,12 @@ class ModelOut(BaseModel):
     retired: bool
     is_default: bool
     notes: str
+    # Speech models: the voice speakers without one get on the model's platform; None means each needs one.
+    default_voice: str | None
 
     @classmethod
-    def of(cls, model: Model) -> "ModelOut":
-        return cls(**dataclasses.asdict(model))
+    def of(cls, model: Model, default_voice: str | None = None) -> "ModelOut":
+        return cls(**dataclasses.asdict(model), default_voice=default_voice)
 
 
 class VoiceOut(BaseModel):
@@ -221,9 +223,18 @@ class ClonedVoiceOut(BaseModel):
         return cls(platform=cloned.platform, voice_id=cloned.voice.id, duration_seconds=cloned.sample.duration_seconds)
 
 
+class SuggestedVoiceOut(BaseModel):
+    id: str
+    name: str
+    description: str
+    sample_url: str | None
+
+
 class SuggestionOut(BaseModel):
     field: SuggestionField
     # Set for text fields.
     text: str | None = None
     # Set for images: the file as the image model made it (usually PNG), base64-encoded.
     image_base64: str | None = None
+    # Set for voices (text is its ID), so it can be shown without listing every voice.
+    voice: SuggestedVoiceOut | None = None

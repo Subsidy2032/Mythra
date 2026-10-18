@@ -52,6 +52,8 @@ export type Model = {
   // Speech models: whether a voice can be cloned from a recording.
   supports_voice_cloning: boolean;
   is_default: boolean;
+  // Speech models: the voice speakers without one get on the model's platform; null means each needs one.
+  default_voice: string | null;
 };
 
 /** A voice cloned from a recording, now the speaker's voice on platform. */
@@ -72,14 +74,18 @@ export type Voice = {
   is_default: boolean;
 };
 
+/** A voice a suggestion chose, without listing every voice. */
+export type SuggestedVoice = Omit<Voice, "is_default">;
+
 /**
- * Text for a text field (a voice's ID for a voice), or a base64-encoded image file (in the image model's format) for
- * an image.
+ * Text for a text field (a voice's ID for a voice, with the voice), or a base64-encoded image file (in the image
+ * model's format) for an image.
  */
 export type Suggestion = {
   field: SuggestionField;
   text: string | null;
   image_base64: string | null;
+  voice?: SuggestedVoice | null;
 };
 
 /** An error response from the API, with its `detail` message. */
@@ -134,7 +140,14 @@ export function changePassword(token: string, currentPassword: string, newPasswo
 
 export function createProject(
   token: string,
-  project: { title: string; premise: string; style: string; aspect_ratio: string },
+  project: {
+    title: string;
+    premise: string;
+    style: string;
+    aspect_ratio: string;
+    // The model every step of a type uses, by type; the others use the default model of their type.
+    models: Record<string, { platform: string; model_id: string }>;
+  },
 ): Promise<Project> {
   return request("/projects", { method: "POST", token, body: project });
 }
@@ -227,9 +240,9 @@ export function cloneVoice(
   return request(`/projects/${encodeURIComponent(projectId)}/${speaker}/voice-sample`, { method: "PUT", token, body });
 }
 
-/** Models that can run, of one type. */
-export function listModels(token: string, type: string): Promise<Model[]> {
-  return request(`/models?type=${encodeURIComponent(type)}`, { token });
+/** Models that can run, of one type or of every type. */
+export function listModels(token: string, type?: string): Promise<Model[]> {
+  return request(type ? `/models?type=${encodeURIComponent(type)}` : "/models", { token });
 }
 
 /** The voices a speech model offers. */

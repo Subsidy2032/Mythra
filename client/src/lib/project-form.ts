@@ -1,4 +1,4 @@
-import type { Voice } from "@/lib/api";
+import type { Model } from "@/lib/api";
 
 // The new-project form's fields, how they travel as FormData to the Server Action, and the checks both
 // sides run: the browser before submitting, the action again on what it receives.
@@ -23,6 +23,15 @@ export const DOCUMENT_EXTENSIONS = [".txt", ".md"];
 export const FALLBACK_ASPECT_RATIOS = ["16:9", "9:16", "1:1"];
 
 export type EntryKind = "character" | "location" | "prop";
+
+// The API's model types (ModelType in server/constants/ai_platforms.py). A model is chosen per type, for every step
+// of that type.
+export const MODEL_TYPES = ["text", "image", "video", "speech", "music", "sound", "lipsync"] as const;
+export type ModelType = (typeof MODEL_TYPES)[number];
+
+/** A model in the catalog, by its platform and ID. */
+export type ModelRef = { platform: string; modelId: string };
+export type ModelChoices = Partial<Record<ModelType, ModelRef>>;
 
 export type EntryInput = {
   name: string;
@@ -65,8 +74,8 @@ export type ProjectInput = {
   narratorVoice: string;
   narratorVoiceSample: File | null;
   narratorVoiceConsent: boolean;
-  // The platform of the default speech model, whose voices the form offers; voice IDs belong to it.
-  voicePlatform: string;
+  // Types left out use the default model of their type. Voice IDs belong to the speech model's platform.
+  models: ModelChoices;
 };
 
 export type SuggestionField = "title" | "premise" | "style" | "name" | "description" | "image" | "voice";
@@ -88,6 +97,8 @@ export type SuggestionRequest = {
     documents: { name: string; text: string }[];
     narrator_voice: string;
   };
+  // The models chosen so far, by type; suggestions use them rather than the defaults.
+  models: Record<string, { platform: string; model_id: string }>;
   // For a character's, location's or prop's name, description or image, or a character's voice (without one, a
   // voice is the narrator's).
   entry?: EntryRef;
@@ -152,13 +163,10 @@ function nameClash(label: string, names: string[]): string | null {
 }
 
 /**
- * A recording to clone a voice from must be audio, with the speaker's permission confirmed. Otherwise, with the voices
- * the form offers: a chosen voice must be one of them, and when none is the platform's default voice, every speaker
- * needs one, or their lines can't be spoken.
+ * A recording to clone a voice from must be audio, with the speaker's permission confirmed. Without one, when the
+ * speech platform has no default voice (voiceRequired), every speaker needs a voice, or their lines can't be spoken.
  */
-function voiceProblem(input: ProjectInput, voices: Voice[]): string | null {
-  const offered = new Set(voices.map((voice) => voice.id));
-  const needed = voices.length > 0 && !voices.some((voice) => voice.is_default);
+function voiceProblem(input: ProjectInput, voiceRequired: boolean): string | null {
   const speakers = [
     ...input.characters.map((character, index) => ({
       who: character.name.trim() || `character ${index + 1}`,
@@ -180,7 +188,7 @@ function voiceProblem(input: ProjectInput, voices: Voice[]): string | null {
       if (error) return error;
       if (!consent) return `Confirm that you have permission to clone the voice of ${who}`;
       sampleBytes += sample.size;
-    } else if (voice ? voices.length > 0 && !offered.has(voice) : needed) {
+    } else if (!voice && voiceRequired) {
       return `Choose a voice for ${who}`;
     }
   }
@@ -190,8 +198,11 @@ function voiceProblem(input: ProjectInput, voices: Voice[]): string | null {
   return null;
 }
 
-/** The first problem with the form, or null when it can be sent; voices are checked when the offered ones are given. */
-export function validateProject(input: ProjectInput, voices: Voice[] = []): string | null {
+/**
+ * The first problem with the form, or null when it can be sent. voiceRequired: the chosen speech model's platform has
+ * no default voice.
+ */
+export function validateProject(input: ProjectInput, { voiceRequired = false } = {}): string | null {
   if (!input.title.trim()) return "Give the project a title";
   if (!idFromName(input.title, "-")) return "The title needs at least one Latin letter or digit, to make the project's ID";
   if (!input.premise.trim()) return "Describe the premise";
@@ -243,12 +254,12 @@ export function validateProject(input: ProjectInput, voices: Voice[] = []): stri
   if (characters > MAX_TOTAL_DOCUMENT_CHARS) {
     return `The documents add up to more than ${MAX_TOTAL_DOCUMENT_CHARS} characters`;
   }
-  return voiceProblem(input, voices);
+  return voiceProblem(input, voiceRequired);
 }
 
 /**
  * Fields: title, premise, style, aspect_ratio, narrator_voice, narrator_voice_sample, narrator_voice_consent,
- * voice_platform; character.<n>.name / .description / .image / .voice / .voice_sample / .voice_consent (and location,
+ * model.<type> ("<platform>/<model ID>"); character.<n>.name / .description / .image / .voice / .voice_sample / .voice_consent (and location,
  * and prop with .must_match); track.<n>.name / .description / .file; document.<n>.name / .text.
  */
 export function toFormData(input: ProjectInput): FormData {
@@ -260,7 +271,7 @@ export function toFormData(input: ProjectInput): FormData {
   data.set("narrator_voice", input.narratorVoice);
   if (input.narratorVoiceSample) data.set("narrator_voice_sample", input.narratorVoiceSample);
   if (input.narratorVoiceConsent) data.set("narrator_voice_consent", "on");
-  data.set("voice_platform", input.voicePlatform);
+  for (const [type, model] of Object.entries(input.models)) data.set(`model.${type}`, modelKey(model));
   for (const kind of KINDS) {
     for (const [index, entry] of entriesOf(input, kind).entries()) {
       data.set(`${kind}.${index}.name`, entry.name);
@@ -340,7 +351,9 @@ export function fromFormData(data: FormData): ProjectInput {
     narratorVoice: text("narrator_voice"),
     narratorVoiceSample: file("narrator_voice_sample"),
     narratorVoiceConsent: data.get("narrator_voice_consent") === "on",
-    voicePlatform: text("voice_platform"),
+    models: Object.fromEntries(
+      MODEL_TYPES.filter((type) => text(`model.${type}`)).map((type) => [type, modelRef(text(`model.${type}`))]),
+    ),
   };
 }
 
@@ -363,11 +376,45 @@ export function suggestionRequest(input: ProjectInput, field: SuggestionField, e
       documents: input.documents.map(({ name, text }) => ({ name, text })),
       narrator_voice: input.narratorVoice,
     },
+    models: apiModels(input.models),
     ...(entry && { entry }),
   };
 }
 
-/** Ratios both default models can produce, in the video model's order; see FALLBACK_ASPECT_RATIOS. */
+/** "<platform>/<model ID>": platforms have no slashes, but model IDs may. */
+export function modelKey({ platform, modelId }: ModelRef): string {
+  return `${platform}/${modelId}`;
+}
+
+export function modelRef(key: string): ModelRef {
+  const [platform, ...id] = key.split("/");
+  return { platform, modelId: id.join("/") };
+}
+
+/** Model choices as the API takes them. */
+export function apiModels(models: ModelChoices): Record<string, { platform: string; model_id: string }> {
+  return Object.fromEntries(
+    Object.entries(models).map(([type, { platform, modelId }]) => [type, { platform, model_id: modelId }]),
+  );
+}
+
+/** The model each type starts with: its default model, or else the first one offered. */
+export function initialModels(models: Model[]): ModelChoices {
+  const choices: ModelChoices = {};
+  for (const type of MODEL_TYPES) {
+    const offered = models.filter((model) => model.type === type);
+    const model = offered.find((candidate) => candidate.is_default) ?? offered[0];
+    if (model) choices[type] = { platform: model.platform, modelId: model.id };
+  }
+  return choices;
+}
+
+/** The catalog model a choice refers to, if it's offered. */
+export function chosenModel(models: Model[], choice: ModelRef | undefined): Model | undefined {
+  return choice && models.find((model) => model.platform === choice.platform && model.id === choice.modelId);
+}
+
+/** Ratios both chosen models can produce, in the video model's order; see FALLBACK_ASPECT_RATIOS. */
 export function commonAspectRatios(imageRatios: string[], videoRatios: string[]): string[] {
   const common = videoRatios.filter((ratio) => imageRatios.includes(ratio));
   return common.length ? common : FALLBACK_ASPECT_RATIOS;

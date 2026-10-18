@@ -8,7 +8,7 @@ import { suggestField, type SuggestState } from "./actions";
 import styles from "./new-project.module.css";
 
 /** Asks for a suggestion of the form as it is when asked (request is called then), and keeps the answer. */
-function useSuggestion(request: () => SuggestionRequest) {
+export function useSuggestion(request: () => SuggestionRequest) {
   const [result, setResult] = useState<SuggestState | null>(null);
   const [pending, startTransition] = useTransition();
   const ask = () =>
@@ -19,20 +19,15 @@ function useSuggestion(request: () => SuggestionRequest) {
   return { result, pending, ask, clear: () => setResult(null) };
 }
 
-/**
- * A "Suggest" button for a text field, and the suggestion to use or dismiss. `label` names the field, and `format`
- * shows the suggestion when it isn't the text itself, such as a voice's ID.
- */
+/** A "Suggest" button for a text field, and the suggestion to use or dismiss. `label` names the field. */
 export function SuggestText({
   label,
   request,
   onUse,
-  format = (text) => text,
 }: {
   label: string;
   request: () => SuggestionRequest;
   onUse: (text: string) => void;
-  format?: (text: string) => string;
 }) {
   const { result, pending, ask, clear } = useSuggestion(request);
   const text = result && "text" in result ? result.text : null;
@@ -49,7 +44,7 @@ export function SuggestText({
       </button>
       {text !== null && (
         <div className={styles.suggestion} role="group" aria-label={`Suggested ${label}`}>
-          <p>{format(text)}</p>
+          <p>{text}</p>
           <div className={styles.suggestionActions}>
             <button
               type="button"

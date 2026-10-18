@@ -3,25 +3,34 @@
 import Link from "next/link";
 import { startTransition, useActionState, useEffect, useMemo, useState, type FormEvent } from "react";
 
+import type { Model, Voice } from "@/lib/api";
 import {
+  chosenModel,
+  commonAspectRatios,
   ENTRY_LABELS,
   IMAGE_TYPES,
   imageError,
+  initialModels,
+  modelKey,
   suggestionRequest,
   toFormData,
   validateProject,
   type EntryInput,
   type EntryKind,
   type EntryRef,
+  type ModelChoices,
+  type ModelRef,
+  type ModelType,
   type SuggestionField,
   type SuggestionRequest,
 } from "@/lib/project-form";
 
 import { createNewProject } from "./actions";
+import { ModelChooser } from "./models";
 import styles from "./new-project.module.css";
 import { SuggestImage, SuggestText } from "./suggestions";
 import { DocumentList, TrackList, type Document, type Track } from "./tracks-and-documents";
-import { offersVoices, VoicePicker, type SpeechVoices, type VoiceValue } from "./voices";
+import { VoicePicker, type SpeechModel, type VoiceValue, type Voicing } from "./voices";
 
 type Entry = EntryInput & { key: number };
 // Builds a suggestion request from the form as it is when the suggestion is asked for.
@@ -43,11 +52,46 @@ const PLACEHOLDERS: Record<EntryKind, { name: string; description: string }> = {
   prop: { name: "Fizz can", description: "A red 330 ml soda can with a white wave logo" },
 };
 
-export default function NewProjectForm({ aspectRatios, speech }: { aspectRatios: string[]; speech: SpeechVoices }) {
+/** The aspect ratios the chosen image and video models can both make. */
+function ratiosFor(models: Model[], choices: ModelChoices): string[] {
+  const ratiosOf = (type: ModelType) => chosenModel(models, choices[type])?.aspect_ratios ?? [];
+  return commonAspectRatios(ratiosOf("image"), ratiosOf("video"));
+}
+
+/** The chosen speech model, if one can run; its voices are listed by the fields that ask for them. */
+function speechFor(models: Model[], choice: ModelRef | undefined): SpeechModel | null {
+  const model = chosenModel(models, choice);
+  if (!model) return null;
+  return {
+    platform: model.platform,
+    modelId: model.id,
+    defaultVoice: model.default_voice,
+    canClone: model.supports_voice_cloning,
+  };
+}
+
+/**
+ * A speaker's voice as far as another speech model can keep it: voice IDs belong to a platform, and a recording needs
+ * a model that clones.
+ */
+function keptVoice(value: VoiceValue, from: SpeechModel | null, to: SpeechModel | null): VoiceValue {
+  const canClone = !!to?.canClone;
+  return {
+    voice: from && to && from.platform === to.platform ? value.voice : "",
+    sample: canClone ? value.sample : null,
+    consent: canClone && value.consent,
+  };
+}
+
+/** models: those that can run, of every type. */
+export default function NewProjectForm({ models }: { models: Model[] }) {
   const [state, dispatch, pending] = useActionState(createNewProject, undefined);
   const [title, setTitle] = useState("");
   const [premise, setPremise] = useState("");
   const [style, setStyle] = useState("");
+  const [chosenModels, setChosenModels] = useState(() => initialModels(models));
+  const aspectRatios = ratiosFor(models, chosenModels);
+  const speech = speechFor(models, chosenModels.speech);
   const [aspectRatio, setAspectRatio] = useState(aspectRatios[0]);
   const [characters, setCharacters] = useState<Entry[]>([]);
   const [locations, setLocations] = useState<Entry[]>([]);
@@ -55,6 +99,13 @@ export default function NewProjectForm({ aspectRatios, speech }: { aspectRatios:
   const [tracks, setTracks] = useState<Track[]>([]);
   const [documents, setDocuments] = useState<Document[]>([]);
   const [narrator, setNarrator] = useState<VoiceValue>({ voice: "", sample: null, consent: false });
+  // Each speech model's voices, by modelKey, once a field asked for them: then every voice field shows them.
+  const [voiceLists, setVoiceLists] = useState<Record<string, Voice[]>>({});
+  const voicing: Voicing | null = speech && {
+    speech,
+    listed: voiceLists[modelKey(speech)] ?? null,
+    onListed: (voices) => setVoiceLists((lists) => ({ ...lists, [modelKey(speech)]: voices })),
+  };
   const [invalid, setInvalid] = useState<string | null>(null);
   const input = {
     title,
@@ -69,14 +120,32 @@ export default function NewProjectForm({ aspectRatios, speech }: { aspectRatios:
     narratorVoice: narrator.voice,
     narratorVoiceSample: narrator.sample,
     narratorVoiceConsent: narrator.consent,
-    voicePlatform: speech.platform,
+    models: chosenModels,
   };
   const requestFor: RequestFor = (field, entry) => suggestionRequest(input, field, entry);
+
+  // Another model can make other aspect ratios and offer other voices, so choices it can't keep are reset.
+  function chooseModel(type: ModelType, model: ModelRef) {
+    const next = { ...chosenModels, [type]: model };
+    setChosenModels(next);
+    const ratios = ratiosFor(models, next);
+    if (!ratios.includes(aspectRatio)) setAspectRatio(ratios[0]);
+    if (type !== "speech") return;
+    const nextSpeech = speechFor(models, model);
+    setNarrator(keptVoice(narrator, speech, nextSpeech));
+    setCharacters(
+      characters.map((character) => {
+        const { voice = "", voiceSample = null, voiceConsent = false } = character;
+        const kept = keptVoice({ voice, sample: voiceSample, consent: voiceConsent }, speech, nextSpeech);
+        return { ...character, voice: kept.voice, voiceSample: kept.sample, voiceConsent: kept.consent };
+      }),
+    );
+  }
 
   // Sent by hand rather than through <form action>, which would clear the fields (and chosen files) on an error.
   function submit(event: FormEvent) {
     event.preventDefault();
-    const problem = validateProject(input, speech.voices);
+    const problem = validateProject(input, { voiceRequired: !!speech && !speech.defaultVoice });
     setInvalid(problem);
     if (problem) return;
     startTransition(() => dispatch(toFormData(input)));
@@ -137,21 +206,23 @@ export default function NewProjectForm({ aspectRatios, speech }: { aspectRatios:
           </label>
         </section>
 
+        <ModelChooser models={models} chosen={chosenModels} onChoose={chooseModel} />
+
         <EntryList
           kind="character"
           entries={characters}
           onChange={setCharacters}
           requestFor={requestFor}
-          speech={speech}
+          voicing={voicing}
         />
-        {offersVoices(speech) && (
+        {voicing && (
           <section className={styles.section} aria-label="Narrator">
             <header>
               <h2>Narrator</h2>
               <p className={styles.hint}>Speaks the narration lines.</p>
             </header>
             <VoicePicker
-              speech={speech}
+              {...voicing}
               value={narrator}
               onChange={setNarrator}
               request={() => requestFor("voice")}
@@ -188,14 +259,14 @@ function EntryList({
   entries,
   onChange,
   requestFor,
-  speech,
+  voicing,
 }: {
   kind: EntryKind;
   entries: Entry[];
   onChange: (entries: Entry[]) => void;
   requestFor: RequestFor;
   // Characters only: the voices they can speak in.
-  speech?: SpeechVoices;
+  voicing?: Voicing | null;
 }) {
   const label = ENTRY_LABELS[kind];
   const update = (key: number, change: Partial<Entry>) =>
@@ -263,9 +334,9 @@ function EntryList({
                 </p>
               </div>
             )}
-            {kind === "character" && speech && offersVoices(speech) && (
+            {kind === "character" && voicing && (
               <VoicePicker
-                speech={speech}
+                {...voicing}
                 value={{ voice: entry.voice ?? "", sample: entry.voiceSample ?? null, consent: !!entry.voiceConsent }}
                 onChange={({ voice, sample, consent }) =>
                   update(entry.key, { voice, voiceSample: sample, voiceConsent: consent })

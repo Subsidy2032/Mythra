@@ -128,11 +128,12 @@ class SuggestionRequest(Record):
 
 @dataclass(frozen=True)
 class Suggestion:
-    """Text for a text field (a voice's ID for a voice), or the image model's file for an image."""
+    """Text for a text field (a voice's ID for a voice, with the voice), or the image model's file for an image."""
 
     field: SuggestionField
     text: str | None = None
     image: bytes | None = None
+    voice: Voice | None = None
 
 
 def suggest(request: SuggestionRequest, model: Model, voices: list[Voice] | None = None) -> Suggestion:
@@ -142,7 +143,8 @@ def suggest(request: SuggestionRequest, model: Model, voices: list[Voice] | None
         if not voices:
             raise ValueError("The speech model offers no voices to choose from")
         reply = parse_text(client.generate(text_prompt(request, voices)))
-        return Suggestion(request.field, text=offered_voice(reply, voices))
+        voice = offered_voice(reply, voices)
+        return Suggestion(request.field, text=voice.id, voice=voice)
     if request.field == "image":
         entry, draft = request.target(), request.draft
         if isinstance(entry, DraftProp) and entry.must_match:
@@ -169,14 +171,14 @@ def parse_text(reply: str) -> str:
     return text
 
 
-def offered_voice(reply: str, voices: list[Voice]) -> str:
-    """The ID of the voice the model chose, which it may have written in another case, or by its name."""
+def offered_voice(reply: str, voices: list[Voice]) -> Voice:
+    """The voice the model chose by its ID, which it may have written in another case, or by its name."""
     for voice in voices:
         if reply == voice.id:
-            return voice.id
+            return voice
     for voice in voices:
         if reply.casefold() in (voice.id.casefold(), voice.name.casefold()):
-            return voice.id
+            return voice
     raise StepError(f"The model chose a voice that isn't offered: {reply}")
 
 

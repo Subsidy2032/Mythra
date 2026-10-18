@@ -7,7 +7,7 @@ from server.catalog import ModelNotFoundError, PlatformNotFoundError
 from server.clients.base_client import ClientNotFoundError
 from server.constants.ai_platforms import Model, ModelType
 from server.production import pipeline as pipeline_module
-from server.production.models import Script
+from server.production.models import ModelChoice, Script
 from server.production.pipeline import Action, StepFailedError, StepNotReadyError
 from server.production.target import Target
 
@@ -27,6 +27,34 @@ def test_create_project_defaults_every_step_to_mock(pipeline):
     assert {choice.platform for choice in project.model_choices.values()} == {"mock"}
     assert set(project.model_choices) == {step.NAME for step in pipeline_module.STEPS if step.MODEL_TYPE}
     assert "subtitles" not in project.model_choices
+
+
+def test_create_project_with_chosen_models_for_every_step_of_their_type(pipeline, kit_catalog):
+    models = {ModelType.IMAGE: ModelChoice(platform="kit", model_id="kit-image"),
+              ModelType.SOUND: ModelChoice(platform="kit", model_id="kit-sound")}
+
+    project = pipeline.create_project("My Movie", "A premise", models=models)
+
+    chosen = {step: choice.platform for step, choice in project.model_choices.items()}
+    assert {step for step, platform in chosen.items() if platform == "kit"} == {
+        "reference_image", "keyframe", "sound_effect", "ambience",
+    }
+    assert project.model_choices["keyframe"].model_id == "kit-image"
+    assert pipeline.load_project(project.id).model_choices == project.model_choices
+
+
+def test_create_project_refuses_models_steps_cant_use(pipeline, store, kit_catalog):
+    store.add_model(Model("no-client", "some-text", ModelType.TEXT))
+    with pytest.raises(ValueError, match="The video model needs a video model, not text"):
+        pipeline.create_project("My Movie", "A premise", models={ModelType.VIDEO: ModelChoice(platform="kit",
+                                                                                            model_id="kit-text")})
+    with pytest.raises(ClientNotFoundError):
+        pipeline.create_project("My Movie", "A premise", models={ModelType.TEXT: ModelChoice(platform="no-client",
+                                                                                           model_id="some-text")})
+    with pytest.raises(ModelNotFoundError):
+        pipeline.create_project("My Movie", "A premise", models={ModelType.TEXT: ModelChoice(platform="kit",
+                                                                                           model_id="nope")})
+    assert not pipeline.store.project_exists("my-movie")
 
 
 def test_duplicate_project_fails(pipeline):

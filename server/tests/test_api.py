@@ -73,12 +73,27 @@ def test_choosing_models(client, pipeline, project_id):
     assert unknown.status_code == 404
 
 
+def test_creating_a_project_with_chosen_models(client, pipeline, kit_catalog):
+    models = {"speech": {"platform": "kit", "model_id": "kit-speech"}}
+    created = client.post("/projects", json={"title": "Voiced", "premise": "Talk", "models": models})
+
+    assert created.status_code == 201
+    assert pipeline.load_project("voiced").model_choices["voice"].model_id == "kit-speech"
+    wrong = client.post("/projects", json={"title": "Wrong", "premise": "x",
+                                           "models": {"speech": {"platform": "kit", "model_id": "kit-text"}}})
+    assert (wrong.status_code, wrong.json()["detail"]) == (400, "The speech model needs a speech model, not text")
+    assert client.post("/projects", json={"title": "Odd", "premise": "x", "models": {"smell": {}}}).status_code == 422
+
+
 def test_model_catalog(client, kit_catalog):
     videos = client.get("/models", params={"type": "video"}).json()
     assert {"kit-video", "kit-video-basic"} <= {model["id"] for model in videos}
     assert {model["type"] for model in videos} == {"video"}
     kit_video = next(model for model in videos if model["id"] == "kit-video")
     assert (kit_video["clip_seconds"], kit_video["supports_first_frame"]) == ([4, 8], True)
+    speech = {model["id"]: model["default_voice"] for model in client.get("/models?type=speech").json()}
+    assert (speech["kit-speech"], speech["kit-quiet-speech"]) == ("kit-voice", None)
+    assert kit_video["default_voice"] is None
     # Every kit model has a client.
     assert not {model["platform"] for model in client.get("/models/unavailable").json()} & {"kit", "kit-quiet"}
 

@@ -160,6 +160,52 @@
   object-fit: cover;
 }
 
+/* A thumbnail that opens the whole image (ZoomableImage). */
+.form button.zoomable {
+  display: block;
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: 8px;
+  cursor: zoom-in;
+}
+
+.zoomable img {
+  display: block;
+}
+
+/* The whole image, as large as the window allows, over a dimmed page. */
+.lightbox {
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  background: none;
+  border: none;
+}
+
+.lightbox::backdrop {
+  background: rgb(0 0 0 / 0.8);
+}
+
+.image .lightbox img {
+  display: block;
+  width: auto;
+  max-width: 94vw;
+  height: auto;
+  max-height: calc(94vh - 56px);
+  aspect-ratio: auto;
+  object-fit: contain;
+  border: none;
+}
+
+.form .lightbox button {
+  display: block;
+  margin: 12px auto 0;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
 .imagePlaceholder {
   display: grid;
   place-items: center;

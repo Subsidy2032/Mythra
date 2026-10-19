@@ -6,6 +6,7 @@ import { MAX_SEED, randomSeed, type SuggestionRequest } from "@/lib/project-form
 
 import { suggestField, type SuggestState } from "./actions";
 import styles from "./new-project.module.css";
+import { ZoomableImage } from "./zoomable-image";
 
 /** A field's seed kept by the form rather than the field, such as an image's, which images added after it get. */
 export type HeldSeed = { seed: number | null; onSeed: (seed: number | null) => void };
@@ -180,8 +181,7 @@ export function SuggestImage({
       <SeedInput label="image" seed={seed} />
       {image !== null && (
         <div className={styles.suggestion} role="group" aria-label="Suggested image">
-          {/* eslint-disable-next-line @next/next/no-img-element -- inline data; next/image can't optimize it */}
-          <img src={`data:image/png;base64,${image.image}`} alt="Suggested image" />
+          <ZoomableImage src={`data:image/png;base64,${image.image}`} alt="Suggested image" />
           <SeedUsed used={image.seed} seed={seed} />
           <div className={styles.suggestionActions}>
             <button

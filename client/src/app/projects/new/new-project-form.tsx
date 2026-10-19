@@ -32,6 +32,7 @@ import styles from "./new-project.module.css";
 import { SuggestImage, SuggestText, type HeldSeed } from "./suggestions";
 import { DocumentList, TrackList, type Document, type Track } from "./tracks-and-documents";
 import { VoicePicker, type SpeechModel, type VoiceValue, type Voicing } from "./voices";
+import { ZoomableImage } from "./zoomable-image";
 
 // imageSeed: the main image's seed, which extra images start with.
 type Entry = EntryInput & { key: number; imageSeed?: number | null };
@@ -512,8 +513,7 @@ function ImagePicker({
   return (
     <div className={styles.image}>
       {image && preview ? (
-        // eslint-disable-next-line @next/next/no-img-element -- a local blob preview; next/image can't optimize it
-        <img src={preview} alt={`Preview of ${image.name}`} />
+        <ZoomableImage src={preview} alt={`Preview of ${image.name}`} />
       ) : (
         <div className={styles.imagePlaceholder}>No image</div>
       )}

@@ -12,17 +12,24 @@ ENV PYTHONPATH=/app \
 
 WORKDIR /app
 
+# Optional extras from pyproject.toml to install too, comma-separated: "local" for models on the GPU (set by
+# compose.gpu.yaml). torch comes from the PyTorch CUDA index.
+ARG MYTHRA_SERVER_EXTRAS=""
+
 # Dependencies first, so changing the code doesn't reinstall them.
 COPY server/pyproject.toml server/pyproject.toml
-RUN python -c "import tomllib; print('\n'.join(tomllib.load(open('server/pyproject.toml', 'rb'))['project']['dependencies']))" \
-        > /tmp/requirements.txt \
-    && pip install -r /tmp/requirements.txt \
+RUN python -c "import sys, tomllib; project = tomllib.load(open('server/pyproject.toml', 'rb'))['project']; \
+extras = [name for name in sys.argv[1].split(',') if name]; \
+print('\n'.join(project['dependencies'] + [d for name in extras for d in project['optional-dependencies'][name]]))" \
+        "$MYTHRA_SERVER_EXTRAS" > /tmp/requirements.txt \
+    && pip install --extra-index-url https://download.pytorch.org/whl/cu130 -r /tmp/requirements.txt \
     && rm /tmp/requirements.txt
 
-# The media folder is created here, owned by the app user, so a new volume mounted on it is writable.
+# The media and model weights folders are created here, owned by the app user, so new volumes mounted on them
+# are writable.
 RUN useradd --create-home --uid 1000 mythra \
-    && mkdir -p /data/media \
-    && chown mythra:mythra /data/media
+    && mkdir -p /data/media /data/huggingface \
+    && chown mythra:mythra /data/media /data/huggingface
 
 COPY server server
 

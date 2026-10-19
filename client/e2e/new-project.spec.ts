@@ -239,6 +239,30 @@ test("suggests a character's fields and reference image", async ({ page, request
   ]);
 });
 
+test("opens reference images whole", async ({ page }) => {
+  await openForm(page);
+  const mara = await addEntry(page, "Character", "Mara Voss", "A weary keeper");
+
+  await mara.getByRole("button", { name: "Suggest image" }).click();
+  await mara.getByRole("button", { name: "Enlarge Suggested image" }).click();
+  const suggested = page.getByRole("dialog", { name: "Suggested image" });
+  await expect(suggested.getByRole("img", { name: "Suggested image" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(suggested).toBeHidden();
+
+  await mara.getByRole("button", { name: "Use image" }).click();
+  await mara.getByRole("button", { name: "Enlarge Preview of suggested.png" }).click();
+  const preview = page.getByRole("dialog", { name: "Preview of suggested.png" });
+  await expect(preview).toBeVisible();
+  await preview.getByRole("button", { name: "Close" }).click();
+  await expect(preview).toBeHidden();
+
+  // A click outside the image, on the backdrop, closes it too.
+  await mara.getByRole("button", { name: "Enlarge Preview of suggested.png" }).click();
+  await page.mouse.click(5, 5);
+  await expect(preview).toBeHidden();
+});
+
 test("lists voices once a field asks, for every field, and suggests them from the chosen model", async ({
   page,
   request,

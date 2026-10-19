@@ -20,6 +20,20 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["httpx2==2.13.1", "pytest==9.1.1"]
+# Models run on this machine's GPU (the Local platform, see docs/local-models.md). torch comes from the PyTorch
+# CUDA index: pip install --extra-index-url https://download.pytorch.org/whl/cu130 -e "server[local]"
+local = [
+    "accelerate==1.15.0",
+    "bitsandbytes==0.50.2",
+    "diffusers==0.41.0",
+    "huggingface_hub==1.33.0",
+    "pillow==13.0.0",
+    "torch==2.14.1",
+    "torchao==0.18.0",
+    # Not imported directly: Qwen-Image-2.1's text encoder processor needs it.
+    "torchvision==0.29.1",
+    "transformers==5.20.1",
+]
 
 # This file lives inside the package directory, so packages are searched for
 # from the parent directory to make "server" itself the importable package.

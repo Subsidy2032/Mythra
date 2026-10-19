@@ -1,0 +1,31 @@
+# Local models: the server image with the "local" extra (torch, diffusers, ...), and the API and workers on the
+# GPU, for the Local platform (see docs/local-models.md). Needs the NVIDIA Container Toolkit. Used on top of
+# compose.yaml:
+#
+#   docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
+#
+# or with COMPOSE_FILE=compose.yaml:compose.gpu.yaml in .env. Each process loads its own copy of a model, so
+# don't scale the workers up with it.
+
+x-gpu: &gpu
+  gpus: all
+  environment:
+    # Downloaded weights, kept across rebuilds and shared by the API and workers.
+    HF_HOME: /data/huggingface
+  volumes:
+    - huggingface:/data/huggingface
+
+services:
+  # Only migrate builds the server image; the API and workers use it.
+  migrate:
+    build:
+      args:
+        MYTHRA_SERVER_EXTRAS: local
+
+  # Image suggestions run in the API.
+  api: *gpu
+
+  worker: *gpu
+
+volumes:
+  huggingface:

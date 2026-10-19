@@ -14,6 +14,8 @@ docker compose logs -f api worker
 
 The API is on http://127.0.0.1:8000 (`MYTHRA_API_PORT` changes the port), with interactive docs at `/docs`. The `migrate` service brings the schema up to date and exits, and the API and workers only start once it has succeeded. Generated media lives in the `media` volume, which the workers write and the API serves.
 
+To run models on this machine's GPU (the Local platform), add `compose.gpu.yaml`; see `docs/local-models.md`.
+
 Stopping a worker (`docker compose stop worker`, or `down`) lets it finish its current job first, for up to 10 minutes (`stop_grace_period` in `compose.yaml`). A job still running after that is killed and later marked failed (see below).
 
 From the venv instead, for development (the tests also use the venv):

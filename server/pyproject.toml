@@ -26,8 +26,13 @@ local = [
     "accelerate==1.15.0",
     "bitsandbytes==0.50.2",
     "diffusers==0.41.0",
+    # Not imported directly: Kokoro's English pronunciation (misaki) needs spaCy's small English model.
+    "en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl#sha256=1932429db727d4bff3deed6b34cfc05df17794f4a52eeb26cf8928f7c1a0fb85",
     "huggingface_hub==1.33.0",
+    "kokoro==0.9.4",
+    "misaki[en]==0.9.4",
     "pillow==13.0.0",
+    "soundfile==0.14.0",
     "torch==2.14.1",
     "torchao==0.18.0",
     # Not imported directly: Qwen-Image-2.1's text encoder processor needs it.

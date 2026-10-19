@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     # "text" for reading in a terminal, "json" (one object per line) for a log collector.
     mythra_log_format: Literal["text", "json"] = "text"
 
+    # Where the Ollama service that runs local text models listens (see docs/local-models.md).
+    mythra_ollama_url: str = "http://127.0.0.1:11434"
+
     anthropic_api_key: SecretStr | None = None
     openai_api_key: SecretStr | None = None
     gemini_api_key: SecretStr | None = None

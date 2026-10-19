@@ -1,6 +1,6 @@
-# Local models: the server image with the "local" extra (torch, diffusers, ...), and the API and workers on the
-# GPU, for the Local platform (see docs/local-models.md). Needs the NVIDIA Container Toolkit. Used on top of
-# compose.yaml:
+# Local models: the server image with the "local" extra (torch, diffusers, ...), the API and workers on the GPU,
+# and Ollama for local text models, for the Local platform (see docs/local-models.md). Needs the NVIDIA Container
+# Toolkit. Used on top of compose.yaml:
 #
 #   docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
 #
@@ -12,8 +12,12 @@ x-gpu: &gpu
   environment:
     # Downloaded weights, kept across rebuilds and shared by the API and workers.
     HF_HOME: /data/huggingface
+    MYTHRA_OLLAMA_URL: http://ollama:11434
   volumes:
     - huggingface:/data/huggingface
+  depends_on:
+    ollama:
+      condition: service_started
 
 services:
   # Only migrate builds the server image; the API and workers use it.
@@ -22,10 +26,20 @@ services:
       args:
         MYTHRA_SERVER_EXTRAS: local
 
-  # Image suggestions run in the API.
+  # Image, text and voice suggestions run in the API.
   api: *gpu
 
   worker: *gpu
 
+  # Runs local text models for the API and workers; it isn't published outside compose.
+  ollama:
+    image: ollama/ollama:0.40.6
+    gpus: all
+    volumes:
+      - ollama:/root/.ollama
+    restart: unless-stopped
+
 volumes:
   huggingface:
+  # Models pulled into Ollama.
+  ollama:

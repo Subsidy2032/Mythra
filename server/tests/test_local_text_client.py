@@ -1,0 +1,89 @@
+import io
+import json
+import urllib.error
+import urllib.request
+
+import pytest
+
+from server.clients.base_client import BaseClient
+from server.clients.local_client import ollama_text
+from server.clients.local_client.local_text_client import LocalTextClient
+from server.config import get_settings
+from server.constants.ai_platforms import ModelType
+
+
+@pytest.fixture
+def model(store):
+    """The local text model as seeded in the test database."""
+    return store.load_catalog().model("local", "qwen3.5-9b")
+
+
+@pytest.fixture
+def requests(monkeypatch):
+    """Replaces Ollama with recording each request and answering "a reply"."""
+    sent = []
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def fake_urlopen(request, timeout):
+        sent.append((request.full_url, json.loads(request.data), timeout))
+        return Response(json.dumps({"message": {"role": "assistant", "content": "a reply"}}).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    return sent
+
+
+def test_registered_for_local_text():
+    assert BaseClient.get_client_class("local", ModelType.TEXT) is LocalTextClient
+
+
+def test_seeded_model_takes_a_seed(model):
+    assert model.supports_seed
+
+
+def test_asks_ollama_for_the_models_tag(model, requests):
+    assert LocalTextClient(model).generate("Write a scene", seed=7) == "a reply"
+
+    url, body, timeout = requests[0]
+    assert url == f"{get_settings().mythra_ollama_url}/api/chat"
+    assert body == {
+        "model": "qwen3.5:9b",
+        "messages": [{"role": "user", "content": "Write a scene"}],
+        "stream": False,
+        "think": True,
+        "keep_alive": 0,
+        "options": {"num_ctx": ollama_text.CONTEXT_TOKENS, "seed": 7},
+    }
+    assert timeout == ollama_text.TIMEOUT_SECONDS
+
+
+def test_without_a_seed_sends_none(model, requests):
+    LocalTextClient(model).generate("Write a scene")
+
+    assert requests[0][1]["options"] == {"num_ctx": ollama_text.CONTEXT_TOKENS}
+
+
+def test_a_model_not_pulled_says_how_to_pull_it(model, monkeypatch):
+    def refuse(request, timeout):
+        body = io.BytesIO(json.dumps({"error": "model 'qwen3.5:9b' not found"}).encode())
+        raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+
+    with pytest.raises(ollama_text.OllamaError, match="not found; pull it with: .*ollama pull qwen3.5:9b"):
+        LocalTextClient(model).generate("Write a scene")
+
+
+def test_says_when_ollama_isnt_reachable(model, monkeypatch):
+    def unreachable(request, timeout):
+        raise urllib.error.URLError("Connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", unreachable)
+
+    with pytest.raises(ollama_text.OllamaError, match="isn't reachable .*Connection refused"):
+        LocalTextClient(model).generate("Write a scene")

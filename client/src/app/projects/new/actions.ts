@@ -13,6 +13,7 @@ import {
   listVoices,
   setCharacterVoice,
   setNarratorVoice,
+  speakVoiceSample,
   suggest,
   uploadReferenceImage,
   uploadTrack,
@@ -45,6 +46,9 @@ export type SuggestState =
 
 /** A speech model's voices, or why they can't be listed. */
 export type VoicesState = { voices: Voice[] } | { error: string };
+
+/** A short line spoken in a voice, as base64 MP3, or why it can't be played. */
+export type VoiceSampleState = { audio: string } | { error: string };
 
 /**
  * Creates the project, then its characters (with their voices, chosen or cloned from a recording), locations and props
@@ -188,6 +192,19 @@ export async function speechVoices(model: ModelRef): Promise<VoicesState> {
     // Like suggestions: a 5xx is usually the provider failing, and asking again may work.
     if (error.status >= 500) return { error: "The voices couldn't be listed. Try again in a moment." };
     return { error: `Couldn't list the voices: ${error.message}` };
+  }
+}
+
+/** Has the speech model speak a short line in a voice, to hear it before choosing it; it runs the model. */
+export async function voiceSample(model: ModelRef, voiceId: string): Promise<VoiceSampleState> {
+  const token = await getSessionToken();
+  if (!token) redirect("/login");
+  try {
+    return { audio: (await speakVoiceSample(token, model.platform, model.modelId, voiceId)).audio_base64 };
+  } catch (error) {
+    if (!(error instanceof ApiError) || [400, 401, 403, 409, 422].includes(error.status)) return errorState(error);
+    if (error.status >= 500) return { error: "The voice couldn't be played. Try again in a moment." };
+    return { error: `Couldn't play the voice: ${error.message}` };
   }
 }
 

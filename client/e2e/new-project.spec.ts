@@ -314,6 +314,33 @@ test("lists voices once a field asks, for every field, and suggests them from th
   expect(voiceLists).toEqual(["fake/fake-speech"]);
 });
 
+test("plays a voice without a recording by having the model speak a line in it", async ({ page, request }) => {
+  await openForm(page);
+  const mara = await addEntry(page, "Character", "Mara Voss");
+
+  // The default voice, before any voice is listed.
+  await mara.getByRole("button", { name: "Play plain" }).click();
+  const plain = mara.getByLabel("A sample of plain");
+  await expect(plain).toBeAttached();
+  // A real MP3 the browser can play.
+  await expect.poll(() => plain.evaluate((audio: HTMLAudioElement) => audio.duration)).toBeGreaterThan(2);
+
+  await mara.getByRole("button", { name: "Show voices" }).click();
+  const voice = mara.getByRole("combobox", { name: /^Voice/ });
+  await voice.selectOption("warm");
+  await mara.getByRole("button", { name: "Play Warm" }).click();
+  await expect(mara.getByLabel("A sample of Warm")).toBeAttached();
+  // A voice with a recording from its provider plays that instead.
+  await voice.selectOption("gravel");
+  await expect(mara.getByLabel("A sample of Gravel")).toHaveAttribute("src", "http://127.0.0.1:9/gravel.mp3");
+  await expect(mara.getByRole("button", { name: /^Play/ })).toHaveCount(0);
+
+  // Going back to a voice already played doesn't speak it again.
+  await voice.selectOption("warm");
+  await expect(mara.getByLabel("A sample of Warm")).toBeAttached();
+  expect((await apiState(request)).spokenSamples).toEqual(["fake/fake-speech/plain", "fake/fake-speech/warm"]);
+});
+
 test("chooses models, which change the aspect ratios and voices on offer", async ({ page, request }) => {
   await openForm(page);
   await fillProject(page);

@@ -54,6 +54,8 @@ let failUploads = false;
 let suggestions: Suggestion[] = [];
 // The speech models whose voices were listed, as "<platform>/<id>", in order.
 let voiceLists: string[] = [];
+// The voices whose sample lines were spoken, as "<platform>/<id>/<voice>", in order.
+let spokenSamples: string[] = [];
 
 // The models that can run. Those that aren't the default of their type are there to be chosen instead.
 const MODELS = [
@@ -86,6 +88,10 @@ const VOICES_BY_MODEL: Record<string, typeof VOICES> = {
   "fake/fake-speech": VOICES,
   "other/basic-speech": [{ id: "basic", name: "Basic", description: "", sample_url: null, is_default: false }],
 };
+// 2.5 seconds of silence as a real MP3, a voice's sample line: MPEG-1 Layer III frames whose data is all zero.
+const SILENT_MP3 = Buffer.concat(
+  Array.from({ length: 96 }, () => Buffer.concat([Buffer.from([0xff, 0xfb, 0x10, 0xc4]), Buffer.alloc(100)])),
+).toString("base64");
 // A 4x4 PNG, the suggested image.
 const SUGGESTED_IMAGE =
   "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEUlEQVR4nGM4sSoPjhiI4wAAEgEeATuJ/TIAAAAASUVORK5CYII=";
@@ -159,7 +165,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   [
     "GET",
     /^\/__state$/,
-    async () => [200, { projects: [...projects.values()], deletedProjects, suggestions, voiceLists }],
+    async () => [200, { projects: [...projects.values()], deletedProjects, suggestions, voiceLists, spokenSamples }],
     "public",
   ],
   [
@@ -175,6 +181,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       deletedProjects = [];
       suggestions = [];
       voiceLists = [];
+      spokenSamples = [];
       failUploads = Boolean(body.failUploads);
       return [204];
     },
@@ -234,6 +241,18 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       if (!voices) throw new HttpError(404, `${platform} has no model '${id}'`);
       voiceLists.push(`${platform}/${id}`);
       return [200, voices];
+    },
+    "active",
+  ],
+  [
+    "POST",
+    /^\/models\/([\w-]+)\/([\w-]+)\/voices\/([\w-]+)\/sample$/,
+    async (_request, [platform, id, voice]) => {
+      const voices = VOICES_BY_MODEL[`${platform}/${id}`];
+      if (!voices) throw new HttpError(404, `${platform} has no model '${id}'`);
+      if (!voices.some((known) => known.id === voice)) throw new HttpError(404, `${platform}/${id} has no voice '${voice}'`);
+      spokenSamples.push(`${platform}/${id}/${voice}`);
+      return [200, { audio_base64: SILENT_MP3, duration_seconds: 2.5 }];
     },
     "active",
   ],

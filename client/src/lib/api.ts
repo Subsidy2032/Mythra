@@ -76,6 +76,12 @@ export type Voice = {
   is_default: boolean;
 };
 
+/** A short line spoken in a voice, to hear it before choosing it: an MP3 file, base64-encoded. */
+export type VoiceSample = {
+  audio_base64: string;
+  duration_seconds: number;
+};
+
 /** A voice a suggestion chose, without listing every voice. */
 export type SuggestedVoice = Omit<Voice, "is_default">;
 
@@ -268,6 +274,12 @@ export function listModels(token: string, type?: string): Promise<Model[]> {
 /** The voices a speech model offers. */
 export function listVoices(token: string, platform: string, modelId: string): Promise<Voice[]> {
   return request(`/models/${encodeURIComponent(platform)}/${encodeURIComponent(modelId)}/voices`, { token });
+}
+
+/** A short line spoken in one of a speech model's voices; it runs the model. */
+export function speakVoiceSample(token: string, platform: string, modelId: string, voiceId: string): Promise<VoiceSample> {
+  const path = `/models/${encodeURIComponent(platform)}/${encodeURIComponent(modelId)}/voices/${encodeURIComponent(voiceId)}/sample`;
+  return request(path, { method: "POST", token });
 }
 
 /** Asks the model for a value for one field of a project being created or edited; the API saves nothing. */

@@ -10,7 +10,7 @@ import {
   type SuggestionRequest,
 } from "@/lib/project-form";
 
-import { speechVoices } from "./actions";
+import { speechVoices, voiceSample } from "./actions";
 import styles from "./new-project.module.css";
 import { SeedInput, SeedToggle, SeedUsed, useSuggestion } from "./suggestions";
 
@@ -136,6 +136,7 @@ function VoiceChoice({
   const [listing, startListing] = useTransition();
   // Voices suggestions chose, to show them without listing every voice.
   const [suggested, setSuggested] = useState<SuggestedVoice[]>([]);
+  const [spoken, setSpoken] = useState<SpokenLines>({});
   const find = (id: string | null) => [...(voices ?? []), ...suggested].find((known) => known.id === id);
   const describe = (id: string) => {
     const known = find(id);
@@ -144,6 +145,8 @@ function VoiceChoice({
   };
   const fallback = find(speech.defaultVoice);
   const chosen = voice ? find(voice) : fallback;
+  // The voice the speaker would have, chosen or the default, to hear before creating the project.
+  const playing = voice || speech.defaultVoice;
   const defaultLabel = speech.defaultVoice ? `Default voice${fallback ? ` (${fallback.name})` : ""}` : "Choose a voice";
 
   function list() {
@@ -191,7 +194,7 @@ function VoiceChoice({
         }}
       />
       {voices && chosen?.description && <p className={styles.hint}>{chosen.description}</p>}
-      {chosen?.sample_url && (
+      {chosen?.sample_url ? (
         // Only fetched when played.
         <audio
           className={styles.sample}
@@ -200,10 +203,79 @@ function VoiceChoice({
           src={chosen.sample_url}
           aria-label={`A sample of ${chosen.name}`}
         />
+      ) : (
+        playing && (
+          <PlayVoice
+            speech={speech}
+            voice={playing}
+            name={chosen?.name ?? playing}
+            spoken={spoken}
+            setSpoken={setSpoken}
+          />
+        )
       )}
       {listError && (
         <p className={styles.error} role="alert">
           {listError}
+        </p>
+      )}
+    </>
+  );
+}
+
+/** Lines spoken in voices by PlayVoice, as base64 MP3, by "<platform>/<model>/<voice>". */
+type SpokenLines = Record<string, string>;
+
+/**
+ * A "Play" button for a voice without a recording from its provider: the speech model speaks a short line in it, then
+ * the line plays. The field keeps lines already spoken (spoken), so going back to a voice doesn't run the model again.
+ */
+function PlayVoice({
+  speech,
+  voice,
+  name,
+  spoken,
+  setSpoken,
+}: {
+  speech: SpeechModel;
+  voice: string;
+  name: string;
+  spoken: SpokenLines;
+  setSpoken: (update: (lines: SpokenLines) => SpokenLines) => void;
+}) {
+  // Why the voice it names couldn't be played; shown only while that voice is chosen.
+  const [error, setError] = useState<{ key: string; message: string } | null>(null);
+  const [pending, startTransition] = useTransition();
+  const key = `${speech.platform}/${speech.modelId}/${voice}`;
+
+  function play() {
+    startTransition(async () => {
+      const result = await voiceSample({ platform: speech.platform, modelId: speech.modelId }, voice);
+      startTransition(() => {
+        setError("error" in result ? { key, message: result.error } : null);
+        if ("audio" in result) setSpoken((lines) => ({ ...lines, [key]: result.audio }));
+      });
+    });
+  }
+
+  return (
+    <>
+      {spoken[key] ? (
+        <audio
+          className={styles.sample}
+          controls
+          autoPlay
+          src={`data:audio/mpeg;base64,${spoken[key]}`}
+          aria-label={`A sample of ${name}`}
+        />
+      ) : (
+        <button type="button" className={styles.imageButton} onClick={play} disabled={pending}>
+          {pending ? "Speaking…" : `Play ${name}`}
+        </button>
+      )}
+      {error?.key === key && (
+        <p className={styles.error} role="alert">
+          {error.message}
         </p>
       )}
     </>

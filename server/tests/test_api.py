@@ -1,8 +1,13 @@
+import base64
 import os
 import time
 
 import pytest
 from conftest import script_dict
+
+from server.clients.payloads import SpeechInput
+from server.constants.ai_platforms import ModelType
+from server.production.pipeline import VOICE_SAMPLE_LINE
 
 SCENE_1 = "/projects/test-movie/scenes/1"
 
@@ -113,6 +118,23 @@ def test_speech_model_voices(client, kit_catalog):
     assert not_speech.json()["detail"] == "kit/kit-text isn't a speech model, so it has no voices"
     assert client.get("/models/kit/nope/voices").status_code == 404
     assert client.get("/models/nowhere/kit-speech/voices").status_code == 404
+
+
+def test_voice_sample(client, kit_catalog, kit):
+    sample = client.post("/models/kit/kit-speech/voices/kit-deep/sample").json()
+
+    assert base64.b64decode(sample["audio_base64"]) == f"speech: {VOICE_SAMPLE_LINE}".encode()
+    assert sample["duration_seconds"] == 3.0
+    assert kit.calls_of(ModelType.SPEECH) == [SpeechInput(VOICE_SAMPLE_LINE, "kit-deep")]
+
+    unknown = client.post("/models/kit/kit-speech/voices/nobody/sample")
+    assert unknown.status_code == 404
+    assert unknown.json()["detail"] == "kit/kit-speech has no voice 'nobody'"
+    not_speech = client.post("/models/kit/kit-text/voices/kit-deep/sample")
+    assert not_speech.status_code == 400
+    assert not_speech.json()["detail"] == "A voice sample needs a speech model, not text"
+    assert client.post("/models/kit/nope/voices/kit-deep/sample").status_code == 404
+    assert len(kit.calls_of(ModelType.SPEECH)) == 1
 
 
 # Scenes, running and status

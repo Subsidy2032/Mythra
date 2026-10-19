@@ -103,6 +103,8 @@ Each character, and the narrator, speaks in a voice of the project's speech mode
 
 `GET /models/{platform}/{model_id}/voices` lists the voices a speech model offers (it may call the provider, so the web client only asks when a field asks to show them), as `[{"id", "name", "description", "sample_url", "is_default"}]`. `sample_url` is a recording of the voice when the provider has one, and `is_default` marks the platform's default voice. A model that isn't a speech model is 400.
 
+`POST /models/{platform}/{model_id}/voices/{voice_id}/sample` speaks a short fixed line in the voice, to hear one without a `sample_url` before choosing it, as `{"audio_base64", "duration_seconds"}` (MP3). It runs the model, so it can cost what a line does, and saves nothing. A voice the model doesn't offer is 404, and a model that isn't a speech model is 400.
+
 **Cloned voices.** `PUT /projects/{id}/characters/{character_id}/voice-sample` (and `PUT /projects/{id}/narrator/voice-sample`) takes a recording of the speaker: multipart with `file` (MP3, WAV, M4A, Ogg or FLAC, up to 10 MB) and `consent`.
 - **Consent.** `consent` must be `true`, confirming that the user has the speaker's permission to clone their voice. Otherwise the request is 400 and nothing is cloned. The user's name and the time are saved with the recording (`voice_sample.consent_by` and `consent_at`).
 - **Cloning.** The project's speech model clones the voice while the request waits, like a suggestion. The new voice becomes the speaker's voice on that model's platform, which makes their voice takes stale. A model without `supports_voice_cloning` (see `GET /models`) refuses the recording (400).

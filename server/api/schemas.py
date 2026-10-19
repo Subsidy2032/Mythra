@@ -1,11 +1,12 @@
 """Request bodies, and responses that aren't the production models themselves (those are returned as they are)."""
 
+import base64
 import dataclasses
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.clients.payloads import Voice
+from server.clients.payloads import AudioOutput, Voice
 from server.constants.ai_platforms import Model, ModelType
 from server.production.models import MAX_DOCUMENT_CHARS, AspectRatio, AssetKind, Id, Seed, Slot
 from server.production.pipeline import Action, ClonedVoice, SlotState, SlotStatus
@@ -228,6 +229,17 @@ class VoiceOut(BaseModel):
     @classmethod
     def of(cls, voice: Voice, default_voice: str | None) -> "VoiceOut":
         return cls(**dataclasses.asdict(voice), is_default=voice.id == default_voice)
+
+
+class VoiceSampleOut(BaseModel):
+    """A short line spoken in a voice: the file as the speech model made it (MP3), base64-encoded."""
+
+    audio_base64: str
+    duration_seconds: float
+
+    @classmethod
+    def of(cls, audio: AudioOutput) -> "VoiceSampleOut":
+        return cls(audio_base64=base64.b64encode(audio.data).decode(), duration_seconds=audio.duration_seconds)
 
 
 class ClonedVoiceOut(BaseModel):

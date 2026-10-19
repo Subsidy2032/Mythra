@@ -11,6 +11,7 @@ import {
   listVoices,
   setCharacterVoice,
   setNarratorVoice,
+  speakVoiceSample,
   suggest,
   uploadReferenceImage,
   uploadTrack,
@@ -20,7 +21,7 @@ import { SESSION_COOKIE } from "@/lib/session-cookie";
 import { imageFile, isPng } from "@/test/images";
 import { jar, redirectOf } from "@/test/next";
 
-import { createNewProject, speechVoices, suggestField } from "./actions";
+import { createNewProject, speechVoices, suggestField, voiceSample } from "./actions";
 
 vi.mock("next/headers", async () => (await import("@/test/next")).headersMock);
 vi.mock("next/navigation", async () => (await import("@/test/next")).navigationMock);
@@ -37,6 +38,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   cloneVoice: vi.fn(),
   listVoices: vi.fn(),
   setNarratorVoice: vi.fn(),
+  speakVoiceSample: vi.fn(),
   suggest: vi.fn(),
 }));
 
@@ -358,5 +360,30 @@ describe("voices", () => {
     jar.clear();
     expect(await redirectOf(speechVoices(model))).toBe("/login");
     expect(listVoices).not.toHaveBeenCalled();
+  });
+});
+
+describe("voice samples", () => {
+  const model = { platform: "local", modelId: "kokoro-82m" };
+
+  it("has the model speak a line in the voice", async () => {
+    vi.mocked(speakVoiceSample).mockResolvedValue({ audio_base64: "SUQz", duration_seconds: 3.5 });
+    expect(await voiceSample(model, "af_heart")).toEqual({ audio: "SUQz" });
+    expect(speakVoiceSample).toHaveBeenCalledWith("t1", "local", "kokoro-82m", "af_heart");
+  });
+
+  it.each([
+    [new ApiError(500, "Internal Server Error"), "The voice couldn't be played. Try again in a moment."],
+    [new ApiError(404, "local/kokoro-82m has no voice 'nobody'"), "Couldn't play the voice: local/kokoro-82m has no voice 'nobody'"],
+    [new ApiError(400, "A voice sample needs a speech model, not text"), "A voice sample needs a speech model, not text"],
+  ])("shows why the voice can't be played", async (error, message) => {
+    vi.mocked(speakVoiceSample).mockRejectedValue(error);
+    expect(await voiceSample(model, "nobody")).toEqual({ error: message });
+  });
+
+  it("sends visitors without a session to the login page", async () => {
+    jar.clear();
+    expect(await redirectOf(voiceSample(model, "af_heart"))).toBe("/login");
+    expect(speakVoiceSample).not.toHaveBeenCalled();
   });
 });

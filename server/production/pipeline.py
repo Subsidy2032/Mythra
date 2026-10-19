@@ -25,12 +25,12 @@ from typing import Literal
 
 from server.catalog import Catalog
 from server.clients.base_client import BaseClient
-from server.clients.payloads import Voice
+from server.clients.payloads import AudioOutput, SpeechInput, Voice
 from server.clients.speech_client import SpeechVoices, VoiceCloning
 from server.constants.ai_platforms import Model, ModelType
 from server.logs import log_context, log_event
 from server.production.audio import read_audio
-from server.production.context import StepContext
+from server.production.context import StepContext, client_for
 from server.production.models import (
     MAIN_IMAGE,
     MAX_SEED,
@@ -76,6 +76,8 @@ logger = logging.getLogger(__name__)
 
 MAX_TRACK_BYTES = 30 * 1024 * 1024
 MAX_VOICE_SAMPLE_BYTES = 10 * 1024 * 1024
+# What a voice says when it's played before being chosen (voice_sample).
+VOICE_SAMPLE_LINE = "Hello. This is how I sound when I read a line of your story."
 
 # The order steps are offered in by next_actions(); dependencies decide what can actually run.
 STEPS: tuple[Step, ...] = (
@@ -559,6 +561,16 @@ class Pipeline:
     def voices(self, platform: str, model_id: str) -> list[Voice]:
         """The voices a speech model offers, for characters and the narrator to choose from."""
         return _voices(self.store.load_catalog().model(platform, model_id))
+
+    def voice_sample(self, platform: str, model_id: str, voice_id: str) -> AudioOutput:
+        """VOICE_SAMPLE_LINE spoken in one of a speech model's voices, to hear it before choosing it; saves nothing.
+
+        It runs the model, so for a voice with a recording from its provider (sample_url), play that instead.
+        """
+        model = _usable(self.store.load_catalog().model(platform, model_id), ModelType.SPEECH, "A voice sample")
+        if voice_id not in {voice.id for voice in _voices(model)}:
+            raise LookupError(f"{model} has no voice {voice_id!r}")
+        return client_for(model).generate(SpeechInput(VOICE_SAMPLE_LINE, voice_id))
 
     def models_without_clients(self) -> list[Model]:
         """Catalog models (not retired) that can't run because no client is registered for them."""

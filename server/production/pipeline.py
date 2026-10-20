@@ -20,6 +20,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from enum import Enum
 from pathlib import Path
 from typing import Literal
 
@@ -40,6 +41,7 @@ from server.production.models import (
     ExtraImage,
     Location,
     ModelChoice,
+    Owner,
     Project,
     Prop,
     SceneState,
@@ -47,6 +49,7 @@ from server.production.models import (
     Slot,
     Take,
     Track,
+    TrackKind,
     VoiceSample,
     check_document_sizes,
 )
@@ -65,6 +68,7 @@ from server.production.store import ProjectStore
 from server.production.suggestions import (
     IMAGE_STEP,
     TEXT_STEP,
+    TRACK_STEPS,
     VOICE_STEP,
     Suggestion,
     SuggestionRequest,
@@ -93,6 +97,12 @@ STEPS: tuple[Step, ...] = (
     SubtitlesStep(),
 )
 STEPS_BY_NAME = {step.NAME: step for step in STEPS}
+
+class Keep(Enum):
+    """For an argument that can also be set to None: leave the value as it is."""
+
+    KEEP = "keep"
+
 
 SlotState = Literal["pending", "done", "skipped", "failed", "stale"]
 NEEDS_WORK = ("pending", "failed", "stale")
@@ -390,38 +400,59 @@ class Pipeline:
 
     @_logged
     def add_track(
-        self, project_id: str, name: str, data: bytes, *, description: str = "", track_id: str | None = None
+        self,
+        project_id: str,
+        name: str,
+        data: bytes,
+        *,
+        description: str = "",
+        kind: TrackKind = "music",
+        owner: Owner | None = None,
+        track_id: str | None = None,
     ) -> Track:
-        """Add a music track of the project's own (MP3, WAV, M4A, Ogg or FLAC), which scenes can use as their music."""
+        """Add audio of the project's own (MP3, WAV, M4A, Ogg or FLAC) that scenes reuse: music, a sound effect or
+        ambience, of the whole project or belonging to one of its characters, locations or props."""
         if len(data) > MAX_TRACK_BYTES:
             raise ValueError(f"A track can be at most {MAX_TRACK_BYTES // 1024 // 1024} MB")
         extension, seconds = read_audio(data)
         project = self.store.load_project(project_id)
+        _check_owner(project, owner)
         track_id = track_id or _slug(name, "_")
         if project.track(track_id):
             raise ValueError(f"Track {track_id!r} already exists")
         key, digest = self.store.write_track_file(project_id, track_id, data, extension)
-        track = Track(id=track_id, name=name, description=description, media_key=key, content_hash=digest,
-                      duration_seconds=seconds)
+        track = Track(id=track_id, name=name, description=description, kind=kind, owner=owner, media_key=key,
+                      content_hash=digest, duration_seconds=seconds)
         project.tracks.append(track)
         try:
             self.store.save_project(project)
         except Exception:
             self.store.delete_media_file(key)
             raise
-        _info("track added", track=track.id, seconds=seconds)
+        _info("track added", track=track.id, kind=kind, seconds=seconds)
         return track
 
     @_logged
     def update_track(
-        self, project_id: str, track_id: str, *, name: str | None = None, description: str | None = None
+        self,
+        project_id: str,
+        track_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        owner: Owner | None | Literal[Keep.KEEP] = Keep.KEEP,
     ) -> Track:
+        """Rename or describe a track, or change what it belongs to (None for the whole project). Its kind stays:
+        scripts use it as music, a sound effect or ambience."""
         project = self.store.load_project(project_id)
         track = _require(project.track(track_id), f"No track {track_id!r}")
         if name is not None:
             track.name = name
         if description is not None:
             track.description = description
+        if owner is not Keep.KEEP:
+            _check_owner(project, owner)
+            track.owner = owner
         self.store.save_project(project)
         _info("track updated", track=track_id)
         return track
@@ -525,10 +556,16 @@ class Pipeline:
     def suggest(self, request: SuggestionRequest) -> Suggestion:
         """Suggest a value for one field of a project being created or edited (see suggestions.py); saves nothing.
 
-        An existing project's suggestions use the models its script, reference image and voice steps use.
+        An existing project's suggestions use the models its script, reference image, voice, music and sound steps
+        use.
         """
         with log_context(project=request.project_id):
-            model = self._suggestion_model(request, IMAGE_STEP if request.field == "image" else TEXT_STEP)
+            step_name = TEXT_STEP
+            if request.field == "image":
+                step_name = IMAGE_STEP
+            elif request.field == "audio":
+                step_name = TRACK_STEPS[request.target_track().kind]
+            model = self._suggestion_model(request, step_name)
             # A voice is chosen from the voices of the model that will speak the lines.
             voices = []
             if request.field == "voice":
@@ -536,7 +573,8 @@ class Pipeline:
             suggestion = suggest(request, model, voices)
             entry = request.entry
             # The model call itself is logged with its model and time.
-            _info("suggestion made", field=request.field, entry=entry and f"{entry.kind} {entry.index}")
+            _info("suggestion made", field=request.field, entry=entry and f"{entry.kind} {entry.index}",
+                  track=request.track)
             return suggestion
 
     def _suggestion_model(self, request: SuggestionRequest, step_name: str) -> Model:
@@ -1133,6 +1171,12 @@ def _voices(model: Model) -> list[Voice]:
     if not isinstance(client, SpeechVoices):
         raise ValueError(f"The client of {model} can't list its voices")
     return client.voices()
+
+
+def _check_owner(project: Project, owner: Owner | None) -> None:
+    """A track can only belong to a character, location or prop in the bible."""
+    if owner is not None:
+        _require(project.asset(owner.kind, owner.id), f"No {owner.kind} {owner.id!r} for the track to belong to")
 
 
 def _require[T](value: T | None, message: str) -> T:

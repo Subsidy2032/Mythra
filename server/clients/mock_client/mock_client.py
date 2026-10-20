@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from typing import Any, ClassVar
 
 from server.clients.base_client import BaseClient, InputT, OutputT
+from server.clients.payloads import AudioOutput
 
 
 class MockClient(BaseClient[InputT, OutputT], platform="mock"):
@@ -19,3 +20,12 @@ class MockClient(BaseClient[InputT, OutputT], platform="mock"):
 def pick[T](options: Sequence[T], seed: int | None) -> T:
     """One of options at random, or the one a seed picks."""
     return random.choice(options) if seed is None else random.Random(seed).choice(options)
+
+
+def silent_mp3(seconds: float) -> AudioOutput:
+    """A real MP3 of silence, so mock audio can be played and read like a model's."""
+    # MPEG-1 Layer III, 32 kbps, 44.1 kHz, mono: each 104-byte frame holds 1152 samples. A frame whose side info and
+    # main data are all zero decodes as silence.
+    frame = b"\xff\xfb\x10\xc4" + bytes(100)
+    frames = max(1, round(seconds * 44100 / 1152))
+    return AudioOutput(frame * frames, frames * 1152 / 44100)

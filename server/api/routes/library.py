@@ -1,4 +1,4 @@
-"""A project's documents (a brief, brand guidelines) and its own music tracks."""
+"""A project's documents (a brief, brand guidelines) and its own tracks: music, sound effects and ambience."""
 
 from typing import Annotated
 
@@ -7,7 +7,8 @@ from fastapi.responses import FileResponse
 
 from server.api.deps import Idle, PipelineDep
 from server.api.schemas import DocumentCreate, DocumentUpdate, TrackUpdate
-from server.production.models import Document, Track
+from server.production.models import AssetKind, Document, Id, Owner, Track, TrackKind
+from server.production.pipeline import Keep
 
 router = APIRouter(tags=["documents and tracks"])
 PROJECT = "/projects/{project_id}"
@@ -36,14 +37,23 @@ def add_track(
     file: UploadFile,
     pipeline: PipelineDep,
     description: Annotated[str, Form()] = "",
+    kind: Annotated[TrackKind, Form()] = "music",
+    owner_kind: Annotated[AssetKind | None, Form()] = None,
+    owner_id: Annotated[Id | None, Form()] = None,
 ) -> Track:
-    """A music track of the project's own (MP3, WAV, M4A, Ogg or FLAC, up to 30 MB) that scenes can use as music."""
-    return pipeline.add_track(project_id, name, file.file.read(), description=description)
+    """Audio of the project's own (MP3, WAV, M4A, Ogg or FLAC, up to 30 MB) that scenes reuse: music, a sound effect
+    or ambience. It can belong to a character, location or prop (owner_kind and owner_id), or to the whole project."""
+    if (owner_kind is None) != (owner_id is None):
+        raise ValueError("Give both owner_kind and owner_id, or neither")
+    owner = None if owner_kind is None else Owner(kind=owner_kind, id=owner_id)
+    return pipeline.add_track(project_id, name, file.file.read(), description=description, kind=kind, owner=owner)
 
 
 @router.patch(PROJECT + "/tracks/{track_id}", dependencies=[Idle])
 def update_track(project_id: str, track_id: str, body: TrackUpdate, pipeline: PipelineDep) -> Track:
-    return pipeline.update_track(project_id, track_id, **body.model_dump())
+    """Rename or describe a track, or change what it belongs to; its kind can't change."""
+    owner = body.owner if "owner" in body.model_fields_set else Keep.KEEP
+    return pipeline.update_track(project_id, track_id, name=body.name, description=body.description, owner=owner)
 
 
 @router.delete(PROJECT + "/tracks/{track_id}", status_code=204, dependencies=[Idle])

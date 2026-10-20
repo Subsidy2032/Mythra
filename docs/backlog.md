@@ -4,7 +4,8 @@ Work deliberately left out of the first version of the scene production pipeline
 
 ## Next
 
-Nothing is queued; pick the next items from Later.
+### Local music and sound models
+Only Mock can make music, sound effects and ambience, so "Generate audio" in the new project form and the music, sound effect and ambience steps make silence. Add open-weight models on the Local platform (`docs/local-models.md`), as was done for images, text and speech: a music model (ideally one that takes a reference track, `supports_audio_reference`, for variations on a theme) and a sound model for effects and ambience. Check their licenses and fill in `max_seconds` and `supports_seed` from their documentation.
 
 ## Later
 
@@ -91,8 +92,13 @@ Characters and locations only exist inside a project (their rows and reference i
 Commercials usually end on a card with the logo, the product and a tagline, and often show legal text. Image and video models garble logos and lettering, even with a must-match reference. Composite them over the finished video at assembly instead (see Scene assembly): an end card per project or scene, made from uploaded images and typed text.
 
 ### More from a project's own audio
-Tracks can only be a scene's music. Next steps:
-- **Brand sounds as sound effects.** A sonic logo or a product's sound (a can opening), which the script places in a shot like other sound effects.
+A project's tracks are music, sound effects or ambience, uploaded or generated in the new project form, and can belong to a character, location or prop. Scripts reuse them as a scene's music or ambience or as a shot's effect, and can ask for music that's a variation on a track. Next steps:
+- **Editing tracks after creation.** There's no page for editing a project yet, so tracks can only be added, renamed or given another owner through the API, and their audio can't be generated again for an existing project (`POST /suggestions` with `project_id` can make it, but nothing in the client asks).
+- **Takes for a track's audio.** A generated track is a single file, chosen in the form before the project exists. Generating it as a bible asset with takes (like reference images) would let it be redone, compared and kept with its seed.
+- **Where a track came from.** Nothing records whether a track was uploaded or generated, or with which model, prompt and seed. That matters for licensing (a commercial needs to know what it may use) and for making a similar one again.
+- **Variations of effects and ambience.** Only music can be a variation on a track. The same creature could make a different sound in each scene (another growl in the same voice), or a place's ambience could change with the weather, given a sound model that takes a reference.
+- **Recurring sounds chosen automatically.** The script is told to prefer the tracks of the entries in a scene, but nothing makes it: a scene at the crypt may still describe new ambience. The ambience step could default to the location's own ambience track when the script asks for none.
+- **Voice effects.** A character's lines can't be processed the same way in every scene (reverb, pitch, distortion), so an eerie voice has to come from the voice itself. Effects per character, applied after the voice step or at assembly, would keep it consistent.
 - **Recorded voice-over.** A narration recording replaces generated speech: it needs a transcript to become the scene's narration lines, and the audio split into those lines.
 - **Fitting tracks to the scene.** A chosen track keeps its own length. Assembly should trim it with a fade, or loop it, to the scene's length, and the script could be told to pace the scene to the track.
 

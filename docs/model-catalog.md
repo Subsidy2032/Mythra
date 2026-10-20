@@ -66,7 +66,8 @@ A type is more than data: it needs code (a `ModelType` value in `server/constant
 | `supports_first_frame` | Whether a video model can start from a given image |
 | `clip_seconds` | Clip lengths a video model can generate, shortest first |
 | `aspect_ratios` | Shapes an image or video model can produce, such as `16:9`; image and video steps check the project's ratio against it before calling the provider |
-| `max_seconds` | Longest clip a sound or music model can make; a sound effect, or music for a scene, longer than this fails before the provider is called, and ambience is made at most this long and looped |
+| `max_seconds` | Longest clip a sound or music model can make; a sound effect, or music for a scene, longer than this fails before the provider is called, and ambience is made at most this long and looped. Generating a project's track in the new project form can't ask for more either |
+| `supports_audio_reference` | Whether a music model can be given a track to make a variation on (`MusicInput.reference_audio`), for music a script asks for as a variation on a project track; without it, the variation is made from the track's description only |
 | `supports_seed` | Whether the model takes a seed, which makes a result repeatable: runs give it the slot's pinned seed or a new one, recorded on the take; its client's `generate()` must pass `seed` on |
 | `supports_voice_cloning` | Whether a speech model can make a new voice from a recording of a speaker; its client must also implement `VoiceCloning` (`server/clients/speech_client.py`) |
 | `is_default` | The model new projects use for its type |

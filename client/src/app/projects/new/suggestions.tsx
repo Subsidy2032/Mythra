@@ -208,3 +208,68 @@ export function SuggestImage({
     </>
   );
 }
+
+// How a browser is told the format of generated audio, by the extension the API gives it.
+const AUDIO_TYPES: Record<string, string> = {
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".m4a": "audio/mp4",
+  ".ogg": "audio/ogg",
+  ".opus": "audio/ogg",
+  ".flac": "audio/flac",
+};
+
+/** A "Generate audio" button for a track, made by the music or sound model from its name, description and length. */
+export function SuggestAudio({
+  request,
+  onUse,
+  seedable = false,
+}: {
+  request: () => SuggestionRequest;
+  onUse: (audio: File) => void;
+  seedable?: boolean;
+}) {
+  const { result, pending, ask, clear, seed } = useSuggestion(request, seedable);
+  const audio = result && "audio" in result ? result : null;
+  const type = audio ? (AUDIO_TYPES[audio.extension] ?? "audio/mpeg") : "";
+  return (
+    <>
+      <button type="button" className={styles.imageButton} onClick={ask} disabled={pending}>
+        {pending ? "Generating…" : audio === null ? "Generate audio" : "Generate another"}
+      </button>
+      <SeedToggle label="audio" seed={seed} />
+      <SeedInput label="audio" seed={seed} />
+      {audio !== null && (
+        <div className={styles.suggestion} role="group" aria-label="Generated audio">
+          <audio
+            className={styles.sample}
+            controls
+            src={`data:${type};base64,${audio.audio}`}
+            aria-label="Preview of the generated audio"
+          />
+          <SeedUsed used={audio.seed} seed={seed} />
+          <div className={styles.suggestionActions}>
+            <button
+              type="button"
+              onClick={() => {
+                const bytes = Uint8Array.from(atob(audio.audio), (char) => char.charCodeAt(0));
+                onUse(new File([bytes], `generated${audio.extension}`, { type }));
+                clear();
+              }}
+            >
+              Use audio
+            </button>
+            <button type="button" onClick={clear}>
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+      {result && "error" in result && (
+        <p className={styles.error} role="alert">
+          {result.error}
+        </p>
+      )}
+    </>
+  );
+}

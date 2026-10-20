@@ -195,10 +195,14 @@ it("refuses unreadable extra images before creating anything", async () => {
 
 it("creates props, then tracks, then documents", async () => {
   const jingle = new File(["ID3 audio"], "jingle.mp3", { type: "audio/mpeg" });
+  const fizz = new File(["ID3 fizz"], "generated.mp3", { type: "audio/mpeg" });
   const input: ProjectInput = {
     ...PROJECT,
     props: [{ name: "Fizz can", description: "Red", image: await imageFile("can.jpg", "jpeg"), mustMatch: true }],
-    tracks: [{ name: " Jingle ", description: " Upbeat ", file: jingle }],
+    tracks: [
+      { name: " Jingle ", description: " Upbeat ", kind: "music", owner: null, seconds: 30, file: jingle },
+      { name: "Fizz", description: "", kind: "effect", owner: { kind: "prop", index: 0 }, seconds: 2, file: fizz },
+    ],
     documents: [{ name: "Brief ", text: "  Be bold.\n" }],
   };
   expect(await redirectOf(submit(input))).toBe("/");
@@ -210,10 +214,13 @@ it("creates props, then tracks, then documents", async () => {
   });
   const [[, , kind, id, png]] = vi.mocked(uploadReferenceImage).mock.calls;
   expect([kind, id, isPng(png)]).toEqual(["prop", "fizz_can", true]);
-  const [[token, project, track, file, fileName]] = vi.mocked(uploadTrack).mock.calls;
+  const [[token, project, track, file, fileName], [, , effect, , effectName]] = vi.mocked(uploadTrack).mock.calls;
   expect([token, project, fileName]).toEqual(["t1", "night-signal", "jingle.mp3"]);
-  expect(track).toEqual({ name: "Jingle", description: "Upbeat" });
+  expect(track).toEqual({ name: "Jingle", description: "Upbeat", kind: "music", owner: null });
   expect(await (file as Blob).text()).toBe("ID3 audio");
+  // The track belongs to the prop by the ID the API gave it.
+  expect(effect).toEqual({ name: "Fizz", description: "", kind: "effect", owner: { kind: "prop", id: "fizz_can" } });
+  expect(effectName).toBe("generated.mp3");
   // The text goes as it is: whitespace can matter in Markdown.
   expect(addDocument).toHaveBeenCalledWith("t1", "night-signal", { name: "Brief", text: "  Be bold.\n" });
 });
@@ -221,7 +228,8 @@ it("creates props, then tracks, then documents", async () => {
 it("removes the project when a track is refused", async () => {
   vi.mocked(uploadTrack).mockRejectedValue(new ApiError(400, "The file isn't MP3, WAV, M4A, Ogg or FLAC audio"));
   const jingle = new File(["?"], "jingle.mp3", { type: "audio/mpeg" });
-  const result = await submit({ ...PROJECT, tracks: [{ name: "Jingle", description: "", file: jingle }] });
+  const tracks = [{ name: "Jingle", description: "", kind: "music" as const, owner: null, seconds: 30, file: jingle }];
+  const result = await submit({ ...PROJECT, tracks });
   expect(result).toEqual({ error: "The file isn't MP3, WAV, M4A, Ogg or FLAC audio" });
   expect(deleteProject).toHaveBeenCalledWith("t1", "night-signal");
 });
@@ -310,9 +318,16 @@ describe("suggestions", () => {
   it("returns images as PNG, whatever format the model made", async () => {
     const jpeg = new Uint8Array(await (await imageFile("s.jpg", "jpeg")).arrayBuffer());
     vi.mocked(suggest).mockResolvedValue({ ...suggestion, image_base64: Buffer.from(jpeg).toString("base64") });
-    const result = await suggestField(suggestionRequest(PROJECT, "image", { kind: "character", index: 0 }));
+    const result = await suggestField(suggestionRequest(PROJECT, "image", { entry: { kind: "character", index: 0 } }));
     expect(result).toEqual({ image: expect.any(String) });
     expect(isPng(Buffer.from((result as { image: string }).image, "base64"))).toBe(true);
+  });
+
+  it("returns generated audio as it is, with its format", async () => {
+    const audio = Buffer.from("ID3 audio").toString("base64");
+    const generated = { ...suggestion, field: "audio" as const, audio_base64: audio, audio_extension: ".wav" };
+    vi.mocked(suggest).mockResolvedValue(generated);
+    expect(await suggestField(request)).toEqual({ audio, extension: ".wav" });
   });
 
   it("says so when the suggested image can't be read", async () => {

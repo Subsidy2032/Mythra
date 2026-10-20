@@ -14,6 +14,8 @@ import {
   modelKey,
   suggestionRequest,
   toFormData,
+  TRACK_KINDS,
+  TRACK_MODEL_TYPES,
   validateProject,
   type EntryInput,
   type EntryKind,
@@ -24,13 +26,22 @@ import {
   type ModelType,
   type SuggestionField,
   type SuggestionRequest,
+  type TrackKind,
 } from "@/lib/project-form";
 
 import { createNewProject } from "./actions";
 import { ModelChooser } from "./models";
 import styles from "./new-project.module.css";
 import { SuggestImage, SuggestText, type HeldSeed } from "./suggestions";
-import { DocumentList, TrackList, type Document, type Track } from "./tracks-and-documents";
+import {
+  DocumentList,
+  TrackList,
+  trackInput,
+  type Document,
+  type Owners,
+  type Track,
+  type TrackMaking,
+} from "./tracks-and-documents";
 import { VoicePicker, type SpeechModel, type VoiceValue, type Voicing } from "./voices";
 import { ZoomableImage } from "./zoomable-image";
 
@@ -119,6 +130,11 @@ export default function NewProjectForm({ models }: { models: Model[] }) {
     onListed: (voices) => setVoiceLists((lists) => ({ ...lists, [modelKey(speech)]: voices })),
   };
   const [invalid, setInvalid] = useState<string | null>(null);
+  const owners: Owners = {
+    character: characters.map(({ key, name }) => ({ key, name })),
+    location: locations.map(({ key, name }) => ({ key, name })),
+    prop: props.map(({ key, name }) => ({ key, name })),
+  };
   const input = {
     title,
     premise,
@@ -127,14 +143,28 @@ export default function NewProjectForm({ models }: { models: Model[] }) {
     characters,
     locations,
     props,
-    tracks,
+    tracks: tracks.map((track) => trackInput(track, owners)),
     documents,
     narratorVoice: narrator.voice,
     narratorVoiceSample: narrator.sample,
     narratorVoiceConsent: narrator.consent,
     models: chosenModels,
   };
-  const requestFor: RequestFor = (field, entry, imageLabel) => suggestionRequest(input, field, entry, imageLabel);
+  const requestFor: RequestFor = (field, entry, imageLabel) => suggestionRequest(input, field, { entry, imageLabel });
+  // Each kind of track is made by the chosen music or sound model.
+  const audioModel = (kind: TrackKind) => chosenModel(models, chosenModels[TRACK_MODEL_TYPES[kind]]);
+  const trackMaking: TrackMaking = {
+    request: (field, track) => suggestionRequest(input, field, { track }),
+    seedable: {
+      text: seedable.text,
+      audio: Object.fromEntries(
+        TRACK_KINDS.map((kind) => [kind, !!audioModel(kind)?.supports_seed]),
+      ) as Record<TrackKind, boolean>,
+    },
+    maxSeconds: Object.fromEntries(
+      TRACK_KINDS.map((kind) => [kind, audioModel(kind)?.max_seconds ?? 0]),
+    ) as Record<TrackKind, number>,
+  };
 
   // Another model can make other aspect ratios and offer other voices, so choices it can't keep are reset.
   function chooseModel(type: ModelType, model: ModelRef) {
@@ -265,7 +295,7 @@ export default function NewProjectForm({ models }: { models: Model[] }) {
           seedable={seedable}
         />
         <EntryList kind="prop" entries={props} onChange={setProps} requestFor={requestFor} seedable={seedable} />
-        <TrackList tracks={tracks} onChange={setTracks} />
+        <TrackList tracks={tracks} onChange={setTracks} owners={owners} making={trackMaking} />
         <DocumentList documents={documents} onChange={setDocuments} />
 
         <footer className={styles.footer}>

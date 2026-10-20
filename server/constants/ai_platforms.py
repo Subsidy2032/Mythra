@@ -48,6 +48,8 @@ class Model:
     supports_voice_cloning: bool = False
     # Whether the model takes a seed, which makes a result repeatable with the same request.
     supports_seed: bool = False
+    # Whether a music model can take a track to make a variation on, besides its prompt.
+    supports_audio_reference: bool = False
     retired: bool = False
     # The model new projects use for steps of its type; one per type.
     is_default: bool = False

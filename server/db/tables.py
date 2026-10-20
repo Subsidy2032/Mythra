@@ -37,6 +37,10 @@ NAMING_CONVENTION = {
 Id = String(64)
 
 
+def _one_of(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN ({', '.join(repr(value) for value in values)})"
+
+
 class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
 
@@ -79,6 +83,7 @@ class ModelRow(Base):
     max_seconds: Mapped[int] = mapped_column(Integer, server_default="0")
     supports_voice_cloning: Mapped[bool] = mapped_column(Boolean, server_default=false())
     supports_seed: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    supports_audio_reference: Mapped[bool] = mapped_column(Boolean, server_default=false())
     retired: Mapped[bool] = mapped_column(Boolean)
     is_default: Mapped[bool] = mapped_column(Boolean, server_default=false())
     notes: Mapped[str] = mapped_column(Text)
@@ -147,16 +152,27 @@ class DocumentRow(Base):
     text: Mapped[str] = mapped_column(Text)
 
 
+TRACK_KINDS = ("music", "effect", "ambience")
+
+
 class TrackRow(Base):
-    """A project's own music track; its file is in the media folder, like takes'."""
+    """A project's own music, sound effect or ambience; its file is in the media folder, like takes'."""
 
     __tablename__ = "tracks"
+    __table_args__ = (
+        CheckConstraint(_one_of("kind", TRACK_KINDS), name="kind"),
+        CheckConstraint("(owner_kind IS NULL) = (owner_id IS NULL)", name="whole_owner"),
+    )
 
     project_id: Mapped[str] = mapped_column(Id, ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
     id: Mapped[str] = mapped_column(Id, primary_key=True)
     position: Mapped[int] = mapped_column(Integer)
     name: Mapped[str] = mapped_column(Text)
     description: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(String(16), server_default="music")
+    # The character, location or prop it belongs to; both NULL for a track of the whole project.
+    owner_kind: Mapped[str | None] = mapped_column(String(16))
+    owner_id: Mapped[str | None] = mapped_column(Id)
     media_key: Mapped[str] = mapped_column(Text)
     content_hash: Mapped[str] = mapped_column(String(64))
     duration_seconds: Mapped[float] = mapped_column(Float)
@@ -254,10 +270,6 @@ class TakeRow(Base):
 
 JOB_KINDS = ("run", "redo", "run_all", "generate_asset")
 JOB_STATUSES = ("queued", "running", "succeeded", "failed", "cancelled")
-
-
-def _one_of(column: str, values: tuple[str, ...]) -> str:
-    return f"{column} IN ({', '.join(repr(value) for value in values)})"
 
 
 class JobRow(Base):

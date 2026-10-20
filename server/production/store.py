@@ -42,6 +42,7 @@ from server.production.models import (
     Document,
     Location,
     ModelChoice,
+    Owner,
     Project,
     Prop,
     Record,
@@ -117,6 +118,7 @@ class ProjectStore:
                     max_seconds=model.max_seconds,
                     supports_voice_cloning=model.supports_voice_cloning,
                     supports_seed=model.supports_seed,
+                    supports_audio_reference=model.supports_audio_reference,
                     retired=model.retired,
                     is_default=model.is_default,
                     notes=model.notes,
@@ -207,8 +209,9 @@ class ProjectStore:
                 ],
                 documents=[Document(id=d.id, name=d.name, text=d.text) for d in documents],
                 tracks=[
-                    Track(id=t.id, name=t.name, description=t.description, media_key=t.media_key,
-                          content_hash=t.content_hash, duration_seconds=t.duration_seconds)
+                    Track(id=t.id, name=t.name, description=t.description, kind=t.kind,
+                          owner=None if t.owner_kind is None else Owner(kind=t.owner_kind, id=t.owner_id),
+                          media_key=t.media_key, content_hash=t.content_hash, duration_seconds=t.duration_seconds)
                     for t in tracks
                 ],
                 model_choices={c.step: ModelChoice(platform=c.platform, model_id=c.model_id) for c in choices},
@@ -261,6 +264,7 @@ class ProjectStore:
                 )
                 session.add_all(
                     TrackRow(project_id=project.id, id=t.id, position=i, name=t.name, description=t.description,
+                             kind=t.kind, owner_kind=t.owner and t.owner.kind, owner_id=t.owner and t.owner.id,
                              media_key=t.media_key, content_hash=t.content_hash, duration_seconds=t.duration_seconds)
                     for i, t in enumerate(project.tracks)
                 )
@@ -466,6 +470,7 @@ def _model(row: ModelRow) -> Model:
         max_seconds=row.max_seconds,
         supports_voice_cloning=row.supports_voice_cloning,
         supports_seed=row.supports_seed,
+        supports_audio_reference=row.supports_audio_reference,
         retired=row.retired,
         is_default=row.is_default,
         notes=row.notes,

@@ -68,7 +68,7 @@ Then poll `GET /jobs/{job_id}` until `status` is `succeeded`, `failed` or `cance
 - **Cancelling.** `POST /jobs/{job_id}/cancel` cancels a queued job straight away. A running job stops after the target it's working on, because a model call can't be interrupted.
 - **Workers that stop.** A worker that crashes or is killed stops updating its job's heartbeat. After 5 minutes the job is marked failed, and the project's next job can start. It's never retried automatically, so paid work isn't repeated without asking.
 
-## Props, documents and music tracks
+## Props, documents and tracks
 
 Besides characters and locations, a project has three more kinds of material, for example for a commercial:
 
@@ -79,8 +79,12 @@ Besides characters and locations, a project has three more kinds of material, fo
   - **Their takes.** Every route under `/assets/{kind}/{asset_id}` (status, `/jobs`, `/takes`, `/selected`, `/accept`, `/seed`, `/file`) takes `?image=<image id>` for an extra image, and works on the main image without it. A generated extra image is drawn as its label says, and relabelling it makes it stale. A must-match prop's extra images have to be uploaded too.
   - **In shots.** The script sees each entry's extra images and chooses, per shot, which images fit: `shots[].images` maps an entry ID in the shot to image IDs (`main` for the main image), such as `{"mara": ["side_view"]}`. An entry left out shows its main image. Only the chosen images go to the shot's keyframe and video, in the reference order, so a new take of one image makes only the shots that use it stale. A script choosing an image of an entry that isn't in the shot, or one it doesn't have, fails.
 - **Documents** (`POST /projects/{id}/documents` with `{"name", "text"}`, `PATCH` and `DELETE .../documents/{document_id}`) are text the script step and text suggestions follow, such as a brief or brand guidelines: plain text or Markdown, up to 20,000 characters each and 60,000 in all. Changing one makes the scenes' scripts stale, like changing the premise.
-- **Music tracks** (`POST /projects/{id}/tracks`, multipart with `name`, `description` and `file`; `PATCH`, `DELETE`, and `GET .../tracks/{track_id}/file`) are the project's own music, such as a jingle: MP3, WAV, M4A, Ogg or FLAC, up to 30 MB. The API reads the length from the file and refuses anything that isn't audio (400).
-  - A script can choose a track as a scene's music (`music.track`). The music step then copies the track in as the scene's music take (source `track`, in the track's own format) instead of calling a music model. Fitting it to the scene's length is left to assembly.
+- **Tracks** (`POST /projects/{id}/tracks`, multipart with `name`, `description`, `kind`, `owner_kind`, `owner_id` and `file`; `PATCH`, `DELETE`, and `GET .../tracks/{track_id}/file`) are the project's own audio, which scenes reuse: MP3, WAV, M4A, Ogg or FLAC, up to 30 MB, uploaded or generated (see Suggestions). The API reads the length from the file and refuses anything that isn't audio (400).
+  - **Kind.** `kind` is `music` (the default: a jingle, a recurring theme), `effect` (a sound effect, such as a creature's signature whisper) or `ambience` (a place's background sound). It can't change later, since scripts use a track as that kind.
+  - **Owner.** `owner_kind` (`character`, `location` or `prop`) and `owner_id` make the track belong to an entry of the bible, such as the crypt's dripping ambience; give both or neither (400). Without them, it's the whole project's. `PATCH` with `{"owner": {"kind", "id"}}` or `{"owner": null}` changes it; leaving `owner` out keeps it. An owner that isn't in the bible is 404.
+  - **In scripts.** The script step sees the tracks by kind, with their owners, and is told to reuse them, preferring those of the entries in the scene. A scene's music can be a music track as it is (`music.track`), or new music made as a variation on one (`music.variation_of`, such as a recurring theme), not both. Its ambience can be an ambience track (`ambience.track`), and a shot's sound effect an effect track (`sounds[].track`), which then lasts as long as the track (its `duration_seconds` is set from it). A track that isn't there, or isn't of that kind, fails the script.
+  - **Copied in.** The music, ambience and sound effect steps copy a track the script uses in as their take (source `track`, in the track's own format) instead of calling a model. An effect still has to start within its shot's clip. Fitting music or ambience to the scene's length is left to assembly.
+  - **Variations.** Music made as a variation on a track is made by the music model from the track's name and description and the scene's cue; a model with `supports_audio_reference` is also sent the track's audio. Editing the track's description, or its file for such a model, makes the music stale.
   - Deleting a track deletes its file; scenes that already use it keep their copy, which turns stale. Track files count as used in the orphaned media scan.
 
 ## Models
@@ -93,7 +97,7 @@ Besides characters and locations, a project has three more kinds of material, fo
 ## Seeds
 
 A model with `supports_seed` (see `GET /models`) is given a seed, so a result can be made again with the same request.
-- **Each run** gives the model a new seed, unless the output has a pinned one. The seed is recorded on the take (`takes[].seed`). Takes the model didn't make (uploaded, edited, or a track used as music) have none.
+- **Each run** gives the model a new seed, unless the output has a pinned one. The seed is recorded on the take (`takes[].seed`). Takes the model didn't make (uploaded, edited, or a project track used as it is) have none.
 - **Pinning.** `PUT /projects/{id}/scenes/{n}/slots/{step}/seed` (with `?shot=` and `?effect=` like the other slot routes) and `PUT /projects/{id}/assets/{kind}/{asset_id}/seed`, with `{"seed": <0 to 2147483647>}`, make every run use that seed, and `{"seed": null}` ends that. The slot shows it as `seed`. A pinned seed is an input: pinning, changing or unpinning it makes the output stale, and a seed picked at random never does. A step whose model doesn't take a seed refuses one (400). If the model is changed to one that doesn't, the pin is kept but not used.
 - **Suggestions** take an optional `"seed"` (see Suggestions).
 
@@ -121,19 +125,21 @@ Each character, and the narrator, speaks in a voice of the project's speech mode
   "draft": {
     "title": "Night Signal", "premise": "...", "style": "Muted film look", "aspect_ratio": "16:9",
     "characters": [{"name": "Mara Voss", "description": ""}],
-    "locations": []
+    "locations": [],
+    "tracks": [{"name": "Theme", "description": "A slow music box waltz", "kind": "music", "seconds": 30}]
   },
   "entry": {"kind": "character", "index": 0}
 }
 ```
 
-- **Fields.** `title`, `premise` and `style` belong to the project and take no `entry`. `name`, `description` and `image` belong to the character, location or prop that `entry` points to (`kind` is `character`, `location` or `prop`), by its position in the draft's list (a new one has no ID yet). `voice` is a character's voice with an `entry` (a `character` only), and the narrator's without one.
+- **Fields.** `title`, `premise` and `style` belong to the project and take no `entry`. `name`, `description` and `image` belong to the character, location or prop that `entry` points to (`kind` is `character`, `location` or `prop`), by its position in the draft's list (a new one has no ID yet). `voice` is a character's voice with an `entry` (a `character` only), and the narrator's without one. `audio`, and the `name` and `description` of a track, belong to the draft's track that `"track"` points to, by its position (an `entry` then is 422).
 - **Seed.** `"seed"` gives the model that makes the suggestion (text, image or, for a voice, text) that seed, if it takes one; it's 400 for a model that doesn't. Without it, such a model gets a new seed. The response's `seed` is the one used: sent again with the same form, it makes the same suggestion.
 - **Voices.** The text model chooses a voice from those the speech model offers (see Voices), from the whole draft. The draft's characters can carry the `voice` chosen so far, and the draft its `narrator_voice`, so that it picks one that sounds different from the others. The reply is the voice's ID. One that isn't offered is 409, and a speech model with no voices is 400.
 - **What the model sees.** A text field is suggested by the text model from the whole draft, including the field's current value, which it improves if there is one, and the draft's `documents` (`{"name", "text"}`, with the same limits as a project's). Props in the draft carry `must_match`. An image is drawn from only its entry's name and description and the project's style, with the reference image step's prompt and aspect ratio; for an extra image, `"image_label"` says what it shows. It needs a name or a description, and isn't made for a must-match prop (400 otherwise).
-- **Models.** Without `project_id`, the models the draft chose so far, in `"models"` (by type, as when creating a project), and the catalog's default model for the other types. With `project_id`, the models that project chose for its script, reference image and voice steps; `models` is then refused (422).
-- **Response.** `{"field", "text", "image_base64", "voice"}`: the text for a text field (a voice's ID for `voice`, with `voice` as `{"id", "name", "description", "sample_url"}`, so it can be shown without listing every voice), or the image file, base64-encoded, as the image model made it (usually PNG). An empty reply from the model is 409.
-- **Run in the request.** The model is called while the request waits, not as a job. Nothing is saved (the user decides whether to use the suggestion), so it doesn't wait behind the project's jobs and works while one runs. An image can take a while.
+- **Audio.** A track's audio is made from its `name` and `description`, `seconds` long: music by the music model, and a sound effect or ambience by the sound model (ambience made to loop). It needs a name or description and a length, and the length can't be over the model's `max_seconds` (400 otherwise). Draft tracks carry their `kind`, `seconds` and `owner` (an entry of the draft, as `{"kind", "index"}`, which must exist). A file the model makes that isn't audio is 409.
+- **Models.** Without `project_id`, the models the draft chose so far, in `"models"` (by type, as when creating a project), and the catalog's default model for the other types. With `project_id`, the models that project chose for its script, reference image, voice, music, sound effect and ambience steps; `models` is then refused (422).
+- **Response.** `{"field", "text", "image_base64", "voice", "audio_base64", "audio_extension", "duration_seconds"}`: the text for a text field (a voice's ID for `voice`, with `voice` as `{"id", "name", "description", "sample_url"}`, so it can be shown without listing every voice), the image file, base64-encoded, as the image model made it (usually PNG), or the audio file, base64-encoded, with its format (the extension to save it with, such as `.mp3`) and length. An empty reply from the model is 409.
+- **Run in the request.** The model is called while the request waits, not as a job. Nothing is saved (the user decides whether to use the suggestion), so it doesn't wait behind the project's jobs and works while one runs. An image or audio can take a while.
 
 ## Editing while a job runs
 

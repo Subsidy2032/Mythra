@@ -56,6 +56,8 @@ class AudioOutput:
 class MusicInput:
     prompt: str
     duration_seconds: float
+    # A track (an audio file) to make a variation on, for models whose catalog entry has supports_audio_reference.
+    reference_audio: bytes | None = None
 
 
 @dataclass(frozen=True)

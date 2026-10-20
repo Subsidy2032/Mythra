@@ -9,14 +9,24 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 
 type User = { id: number; username: string; password: string; must_change_password: boolean };
 type Entry = { id: string; name: string; description: string; must_match?: boolean };
-type Track = { id: string; name: string; description: string; file: string; bytes: number };
+type Track = {
+  id: string;
+  name: string;
+  description: string;
+  kind: string;
+  owner: { kind: string; id: string } | null;
+  file: string;
+  bytes: number;
+};
 type Document = { id: string; name: string; text: string };
 type DraftEntry = { name: string; description: string; must_match?: boolean };
-type Draft = { characters: DraftEntry[]; locations: DraftEntry[]; props: DraftEntry[] };
+type DraftTrack = { name: string; description: string; kind: string; seconds: number };
+type Draft = { characters: DraftEntry[]; locations: DraftEntry[]; props: DraftEntry[]; tracks: DraftTrack[] };
 type Suggestion = {
   field: string;
   draft: Draft;
   entry?: { kind: "character" | "location" | "prop"; index: number };
+  track?: number;
   models?: Record<string, { platform: string; model_id: string }>;
   seed?: number;
 };
@@ -70,6 +80,8 @@ const MODELS = [
     ...{ platform: "other", id: "basic-speech", type: "speech", aspect_ratios: [], is_default: false },
     ...{ supports_voice_cloning: false, default_voice: null },
   },
+  { platform: "fake", id: "fake-music", type: "music", aspect_ratios: [], is_default: true, max_seconds: 120 },
+  { platform: "fake", id: "fake-sound", type: "sound", aspect_ratios: [], is_default: true, max_seconds: 30 },
 ];
 // What fake-speech offers; "plain" is the platform's default voice.
 const VOICES = [
@@ -387,13 +399,15 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       }).formData();
       const [name, description, file] = [form.get("name"), form.get("description"), form.get("file")];
       if (typeof name !== "string" || !(file instanceof File)) return [422, { detail: [{ msg: "Field required" }] }];
+      const [ownerKind, ownerId] = [form.get("owner_kind"), form.get("owner_id")];
+      const owner = typeof ownerKind === "string" ? { kind: ownerKind, id: String(ownerId) } : null;
       // The real API reads the audio; this one only refuses files whose name says they aren't.
       if (!/\.(mp3|wav|m4a|ogg|opus|flac)$/i.test(file.name)) {
         throw new HttpError(400, "The file isn't MP3, WAV, M4A, Ogg or FLAC audio");
       }
       const track = {
-        ...{ id: slug(name, "_"), name, description: String(description ?? "") },
-        ...{ file: file.name, bytes: file.size },
+        ...{ id: slug(name, "_"), name, description: String(description ?? ""), kind: String(form.get("kind")) },
+        ...{ owner, file: file.name, bytes: file.size },
       };
       project.tracks.push(track);
       return [201, { ...track, duration_seconds: 1 }];
@@ -440,6 +454,18 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         const { id, name, description, sample_url } =
           voices.find((voice) => voice.id === (entry ? "gravel" : "warm")) ?? voices[0];
         return [200, { field, text: id, image_base64: null, voice: { id, name, description, sample_url } }];
+      }
+      const { track } = suggestion;
+      if (field === "audio") {
+        const { name, description, seconds } = draft.tracks[track!];
+        if (!name.trim() && !description.trim()) {
+          throw new HttpError(400, "Give the track a name or description before generating its audio");
+        }
+        return [200, { field, text: null, image_base64: null, audio_base64: SILENT_MP3, audio_extension: ".mp3",
+                       duration_seconds: seconds }];
+      }
+      if (track !== undefined) {
+        return [200, { field, text: `Suggested ${field} of track ${track + 1}`, image_base64: null }];
       }
       const text = entry ? `Suggested ${field} of ${entry.kind} ${entry.index + 1}` : `Suggested ${field}`;
       return [200, { field, text, image_base64: null }];

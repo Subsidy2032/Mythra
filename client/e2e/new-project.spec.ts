@@ -20,6 +20,8 @@ const DEFAULT_MODELS = {
   image: { platform: "fake", model_id: "fake-image" },
   video: { platform: "fake", model_id: "fake-video" },
   speech: { platform: "fake", model_id: "fake-speech" },
+  music: { platform: "fake", model_id: "fake-music" },
+  sound: { platform: "fake", model_id: "fake-sound" },
 };
 
 async function openForm(page: Page) {
@@ -205,6 +207,7 @@ test("suggests a field from the form as it is, to use or dismiss", async ({ page
       characters: [{ name: "Mara Voss", description: "A weary keeper", voice: "" }],
       locations: [],
       props: [],
+      tracks: [],
       documents: [],
       narrator_voice: "",
     },
@@ -346,7 +349,7 @@ test("chooses models, which change the aspect ratios and voices on offer", async
   await fillProject(page);
   const models = page.getByRole("region", { name: "Models" });
   // Only types with a model that can run.
-  await expect(models.getByRole("combobox")).toHaveCount(3);
+  await expect(models.getByRole("combobox")).toHaveCount(5);
   const image = models.getByLabel(/^Image/);
   await expect(image.locator("option")).toHaveText(["fake-image (fake), default", "fake-image-wide (fake)"]);
 
@@ -562,11 +565,86 @@ test("creates a commercial with its product, a jingle and a brief", async ({ pag
   ]);
   expect(project.images).toEqual({ "prop/fizz_can": { bytes: expect.any(Number), png: true } });
   expect(project.tracks).toEqual([
-    { id: "jingle", name: "Jingle", description: "Upbeat whistling", file: "jingle.mp3", bytes: 20 },
+    {
+      ...{ id: "jingle", name: "Jingle", description: "Upbeat whistling", kind: "music", owner: null },
+      ...{ file: "jingle.mp3", bytes: 20 },
+    },
   ]);
   expect(project.documents).toEqual([
     { id: "brand_brief", name: "brand-brief", text: "# Tone\nFriendly, never sarcastic.\n" },
   ]);
+});
+
+test("generates sound effects and ambience that belong to the bible's entries", async ({ page, request }) => {
+  await openForm(page);
+  await fillProject(page, "The Hollow");
+  await addEntry(page, "Character", "Hollow Man", "A gaunt figure in the dark");
+  await addEntry(page, "Location", "Crypt", "A damp stone crypt");
+
+  await page.getByRole("button", { name: "Add track" }).click();
+  const whisper = page.getByRole("group", { name: "Track 1" });
+  await whisper.getByLabel("Kind").selectOption("effect");
+  // The length follows the kind until it's changed.
+  await expect(whisper.getByLabel("Length (seconds)")).toHaveValue("3");
+  await whisper.getByLabel("Belongs to").selectOption({ label: "Hollow Man" });
+  // Generating needs something to make it from.
+  await whisper.getByRole("button", { name: "Generate audio" }).click();
+  await expect(whisper.getByRole("alert")).toHaveText(
+    "Give the track a name or description before generating its audio",
+  );
+  await whisper.getByRole("button", { name: "Suggest name" }).click();
+  await whisper.getByRole("group", { name: "Suggested name" }).getByRole("button", { name: "Use" }).click();
+  await expect(whisper.getByLabel(/^Name/)).toHaveValue("Suggested name of track 1");
+  await whisper.getByLabel(/^Description/).fill("A dry, rasping whisper");
+  await whisper.getByRole("button", { name: "Generate audio" }).click();
+  const generated = whisper.getByLabel("Preview of the generated audio");
+  // A real MP3 the browser can play, heard before it's used.
+  await expect.poll(() => generated.evaluate((audio: HTMLAudioElement) => audio.duration)).toBeGreaterThan(2);
+  await whisper.getByRole("button", { name: "Use audio" }).click();
+  await expect(whisper.getByLabel("Preview of generated.mp3")).toBeVisible();
+
+  await page.getByRole("button", { name: "Add track" }).click();
+  const drip = page.getByRole("group", { name: "Track 2" });
+  await drip.getByLabel("Kind").selectOption("ambience");
+  await drip.getByLabel("Length (seconds)").fill("12");
+  await drip.getByLabel("Belongs to").selectOption({ label: "Crypt" });
+  await drip.getByLabel(/^Name/).fill("Dripping crypt");
+  await drip.getByRole("button", { name: "Generate audio" }).click();
+  await drip.getByRole("button", { name: "Use audio" }).click();
+
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(page).toHaveURL("/");
+  const { projects, suggestions } = await apiState(request);
+  expect(projects[0].tracks).toEqual([
+    {
+      ...{ id: "suggested_name_of_track_1", name: "Suggested name of track 1", description: "A dry, rasping whisper" },
+      ...{ kind: "effect", owner: { kind: "character", id: "hollow_man" } },
+      ...{ file: "generated.mp3", bytes: expect.any(Number) },
+    },
+    {
+      ...{ id: "dripping_crypt", name: "Dripping crypt", description: "", kind: "ambience" },
+      ...{ owner: { kind: "location", id: "crypt" }, file: "generated.mp3", bytes: expect.any(Number) },
+    },
+  ]);
+  const audio = suggestions.filter((suggestion: { field: string }) => suggestion.field === "audio");
+  expect(audio.at(-1)).toMatchObject({ track: 1, models: { sound: { platform: "fake", model_id: "fake-sound" } } });
+  expect(audio.at(-1).draft.tracks[1]).toEqual({
+    ...{ name: "Dripping crypt", description: "", kind: "ambience", seconds: 12 },
+    owner: { kind: "location", index: 0 },
+  });
+});
+
+test("a track's owner goes back to the whole project when its entry is removed", async ({ page }) => {
+  await openForm(page);
+  const crypt = await addEntry(page, "Location", "Crypt");
+  await page.getByRole("button", { name: "Add track" }).click();
+  const track = page.getByRole("group", { name: "Track 1" });
+  await track.getByLabel("Belongs to").selectOption({ label: "Crypt" });
+
+  await crypt.getByRole("button", { name: "Remove location" }).click();
+
+  await expect(track.getByLabel("Belongs to")).toHaveValue("");
+  await expect(track.getByLabel("Belongs to").locator("option")).toHaveText(["The whole project"]);
 });
 
 test("refuses tracks that aren't audio as soon as they're chosen", async ({ page }) => {

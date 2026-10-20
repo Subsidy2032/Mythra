@@ -1,9 +1,14 @@
-"""Makes each sound effect in a shot (a door slam, footsteps); assembly places it at its start time."""
+"""Makes each sound effect in a shot (a door slam, footsteps); assembly places it at its start time.
+
+When the effect is one of the project's effect tracks (a signature sound, such as a creature's whisper), that track
+is copied in instead (see tracks.py).
+"""
 
 from server.clients.payloads import SoundInput
 from server.constants.ai_platforms import ModelType
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.formats import max_seconds
+from server.production.steps.tracks import copy_track, track_plan
 from server.production.steps.video_step import shot_seconds
 from server.production.target import Target
 
@@ -34,6 +39,8 @@ class SoundEffectStep(Step):
                 f"{effect.id} starts at {effect.start_seconds:g}s but {shot.id}'s clip is {clip}s; "
                 "move it or shorten the shot"
             )
+        if effect.track is not None:
+            return track_plan(ctx, effect.track, "effect")
         model = ctx.model(self)
         if effect.duration_seconds > max_seconds(model):
             raise StepError(f"{effect.id} lasts {effect.duration_seconds:g}s but {model} makes at most "
@@ -44,5 +51,7 @@ class SoundEffectStep(Step):
         return Plan(prompt=prompt, params={"duration_seconds": effect.duration_seconds})
 
     def produce(self, ctx, target, plan):
+        if "track" in plan.params:
+            return copy_track(ctx, plan)
         request = SoundInput(prompt=plan.prompt, duration_seconds=plan.params["duration_seconds"])
         return StepOutput(ctx.client(self, plan).generate(request))

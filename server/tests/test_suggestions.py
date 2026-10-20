@@ -3,13 +3,13 @@ import random
 
 import pydantic
 import pytest
-from conftest import KIT_PLATFORM, KIT_VOICES, QUIET_SPEECH
+from conftest import KIT_PLATFORM, KIT_VOICES, QUIET_SPEECH, wav
 
 from server.clients.base_client import BaseClient
 from server.clients.mock_client.mock_speech_client import MockSpeechClient
 from server.clients.mock_client.mock_text_client import SUGGESTION_PROMPT_OPENING
 from server.clients.mock_client.mock_text_client import VOICES_HEADING as MOCK_VOICES_HEADING
-from server.constants.ai_platforms import ModelType
+from server.constants.ai_platforms import Model, ModelType
 from server.production.steps.base_step import StepError
 from server.production.suggestions import (
     PROMPT_OPENING,
@@ -315,8 +315,9 @@ def test_api_suggests_text(client, kit_defaults):
                                                  "entry": {"kind": "character", "index": 0}})
 
     assert response.status_code == 200
-    assert response.json() == {"field": "description", "text": "A tired keeper", "image_base64": None, "voice": None,
-                               "seed": None}
+    assert response.json() == {"field": "description", "text": "A tired keeper", "image_base64": None,
+                               "audio_base64": None, "audio_extension": None, "duration_seconds": None,
+                               "voice": None, "seed": None}
 
 
 def test_api_suggests_images_base64_encoded(client, kit_defaults):
@@ -336,10 +337,133 @@ def test_api_suggests_voice_ids(client, kit_defaults):
 
     assert response.json() == {
         "field": "voice", "text": "kit-deep", "image_base64": None,
+        "audio_base64": None, "audio_extension": None, "duration_seconds": None,
         "voice": {"id": "kit-deep", "name": "Deep", "description": "A low older voice",
                   "sample_url": "https://voices.example/kit-deep.mp3"},
         "seed": None,
     }
+
+
+# Tracks
+
+TRACKS = [
+    {"name": "Theme", "description": "A slow music box waltz", "kind": "music", "seconds": 30},
+    {"name": "Footsteps", "kind": "effect", "seconds": 2, "owner": {"kind": "character", "index": 0}},
+    {"name": "Surf", "description": "Waves on rocks", "kind": "ambience", "seconds": 8,
+     "owner": {"kind": "location", "index": 0}},
+]
+
+
+def track_request(field, track, **changes):
+    draft = {**DRAFT, "tracks": TRACKS, **changes}
+    return SuggestionRequest.model_validate({"field": field, "draft": draft, "track": track})
+
+
+@pytest.fixture
+def kit_audio(kit_defaults, store):
+    """Suggestions without a project use the kit music and sound models, which return real audio."""
+    store.set_default_model(KIT_PLATFORM, "kit-music")
+    store.set_default_model(KIT_PLATFORM, "kit-sound")
+    kit_defaults.handlers[ModelType.MUSIC] = lambda music: wav(music.duration_seconds)
+    kit_defaults.handlers[ModelType.SOUND] = lambda sound: wav(sound.duration_seconds)
+    return kit_defaults
+
+
+def test_audio_belongs_to_a_track_and_tracks_have_no_images():
+    with pytest.raises(pydantic.ValidationError, match="needs a track"):
+        request("audio")
+    with pytest.raises(pydantic.ValidationError, match="A track has no image"):
+        track_request("image", 0)
+    with pytest.raises(pydantic.ValidationError, match="no track 3"):
+        track_request("audio", 3)
+    with pytest.raises(pydantic.ValidationError, match="not both"):
+        SuggestionRequest.model_validate({"field": "name", "draft": {**DRAFT, "tracks": TRACKS}, "track": 0,
+                                          "entry": {"kind": "character", "index": 0}})
+
+
+def test_a_draft_tracks_owner_must_be_in_the_draft():
+    owned_by_nobody = [{"name": "Drip", "owner": {"kind": "prop", "index": 0}}]
+    with pytest.raises(pydantic.ValidationError, match="Track 1 belongs to prop 0, which isn't there"):
+        track_request("audio", 0, tracks=owned_by_nobody)
+
+
+def test_music_is_made_by_the_music_model_as_long_as_the_track_asks(pipeline, kit_audio):
+    suggestion = pipeline.suggest(track_request("audio", 0))
+
+    [music] = kit_audio.calls_of(ModelType.MUSIC)
+    assert (music.prompt, music.duration_seconds, music.reference_audio) == (
+        "Theme. A slow music box waltz", 30, None,
+    )
+    assert (suggestion.audio, suggestion.audio_extension, suggestion.audio_seconds) == (wav(30), ".wav", 30.0)
+
+
+def test_effects_are_made_by_the_sound_model_and_ambience_loops(pipeline, kit_audio):
+    pipeline.suggest(track_request("audio", 1))
+    pipeline.suggest(track_request("audio", 2))
+
+    effect, ambience = kit_audio.calls_of(ModelType.SOUND)
+    assert (effect.prompt, effect.duration_seconds, effect.loop) == ("Footsteps", 2, False)
+    assert ambience.prompt == "Surf. Waves on rocks. Continuous background ambience with no music or speech."
+    assert (ambience.duration_seconds, ambience.loop) == (8, True)
+    assert kit_audio.calls_of(ModelType.MUSIC) == []
+
+
+@pytest.mark.parametrize(("track", "error"), [
+    ({"kind": "effect", "seconds": 2}, "name or description"),
+    ({"name": "Thud", "kind": "effect"}, "Give the track a length"),
+    ({"name": "Thud", "kind": "effect", "seconds": 11}, "The track is 11s but kit/kit-sound makes at most 10s"),
+])
+def test_audio_is_checked_before_calling_the_model(pipeline, kit_audio, track, error):
+    with pytest.raises(ValueError, match=error):
+        pipeline.suggest(track_request("audio", 0, tracks=[track]))
+    assert kit_audio.calls == []
+
+
+def test_audio_that_isnt_audio_is_refused(pipeline, kit_audio):
+    kit_audio.handlers[ModelType.MUSIC] = lambda music: b"not audio"
+
+    with pytest.raises(StepError, match="audio can't be used"):
+        pipeline.suggest(track_request("audio", 0))
+
+
+def test_existing_project_makes_audio_with_its_own_models(pipeline, project_id, store, kit):
+    store.add_model(Model(KIT_PLATFORM, "kit-sound-long", ModelType.SOUND, max_seconds=60))
+    pipeline.set_model(project_id, "ambience", KIT_PLATFORM, "kit-sound-long")
+    kit.handlers[ModelType.SOUND] = lambda sound: wav(sound.duration_seconds)
+    # Longer than the default sound model makes, but not the project's ambience model.
+    draft = {**DRAFT, "tracks": [{"name": "Surf", "kind": "ambience", "seconds": 40}]}
+    long_surf = SuggestionRequest.model_validate({"field": "audio", "draft": draft, "track": 0,
+                                                  "project_id": project_id})
+
+    assert pipeline.suggest(long_surf).audio_seconds == 40.0
+
+
+def test_text_prompt_for_a_track_marks_it_and_lists_owners():
+    prompt = text_prompt(track_request("description", 1))
+
+    assert "a description of the marked sound effect" in prompt
+    assert "1. music, Theme: A slow music box waltz\n" in prompt
+    assert ("2. sound effect, Footsteps: (not filled in yet) (belongs to character 1, Elias)"
+            "   <- the one to fill in\n") in prompt
+    assert "3. ambience, Surf: Waves on rocks (belongs to location 1, Lighthouse)\n" in prompt
+    assert "It's empty" in prompt
+
+
+def test_text_prompt_for_a_tracks_name_asks_for_a_different_one():
+    prompt = text_prompt(track_request("name", 0))
+
+    assert "a name for the marked music track" in prompt
+    assert "It currently reads: Theme" in prompt
+    assert "different from the other tracks' names" in prompt
+
+
+def test_api_suggests_audio_base64_encoded(client, kit_audio):
+    response = client.post("/suggestions", json={"field": "audio", "draft": {**DRAFT, "tracks": TRACKS},
+                                                 "track": 1})
+
+    assert base64.b64decode(response.json()["audio_base64"]) == wav(2)
+    assert (response.json()["audio_extension"], response.json()["duration_seconds"]) == (".wav", 2.0)
+    assert response.json()["text"] is None
 
 
 def test_api_suggestion_errors(client, kit_defaults):

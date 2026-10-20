@@ -57,3 +57,58 @@ def test_downgrading_props_takes_them_out_of_saved_scripts(db_engine):
         assert content == {"summary": "S", "music": {"needed": False},
                            "shots": [{"id": "shot_01", "visual": "A"}, {"id": "shot_02", "visual": "B"}]}
         transaction.rollback()
+
+
+def test_downgrading_project_sounds_takes_tracks_out_of_scripts_and_drops_effect_tracks(db_engine):
+    script = {
+        "summary": "S",
+        "music": {"needed": True, "variation_of": "theme"},
+        "ambience": {"needed": True, "track": "halls"},
+        "shots": [
+            {"id": "shot_01", "visual": "A", "sounds": [
+                {"id": "sfx_01", "description": "Whisper", "start_seconds": 0, "duration_seconds": 1,
+                 "track": "whisper"},
+                {"id": "sfx_02", "description": "Thud", "start_seconds": 1, "duration_seconds": 1},
+            ]},
+            {"id": "shot_02", "visual": "B"},
+        ],
+    }
+    with db_engine.connect() as connection, connection.begin() as transaction:
+        connection.execute(text(
+            "INSERT INTO projects (id, title, premise, style, aspect_ratio, narrator_voices, version) "
+            "VALUES ('p', 'P', 'P', '', '16:9', '{}', 1)"
+        ))
+        connection.execute(text(
+            "INSERT INTO tracks (project_id, id, position, name, description, kind, media_key, content_hash, "
+            "duration_seconds) VALUES ('p', 'theme', 0, 'Theme', '', 'music', 'k1', 'h', 1), "
+            "('p', 'whisper', 1, 'Whisper', '', 'effect', 'k2', 'h', 1)"
+        ))
+        connection.execute(text(
+            "INSERT INTO scenes (project_id, number, next_shot_number, version) VALUES ('p', 1, 3, 1)"
+        ))
+        slot = connection.scalar(text(
+            "INSERT INTO slots (project_id, scene_number, step) VALUES ('p', 1, 'script') RETURNING id"
+        ))
+        connection.execute(
+            text("INSERT INTO takes (slot_id, number, content, content_hash, input_hash, prompt, source) "
+                 "VALUES (:slot, 1, CAST(:content AS jsonb), 'h', 'h', '', 'generated')"),
+            {"slot": slot, "content": json.dumps(script)},
+        )
+
+        command.downgrade(alembic_config(connection), "46487366e96c")
+
+        content = connection.scalar(text("SELECT content FROM takes WHERE slot_id = :slot"), {"slot": slot})
+        assert content == {
+            "summary": "S",
+            "music": {"needed": True},
+            "ambience": {"needed": True},
+            "shots": [
+                {"id": "shot_01", "visual": "A", "sounds": [
+                    {"id": "sfx_01", "description": "Whisper", "start_seconds": 0, "duration_seconds": 1},
+                    {"id": "sfx_02", "description": "Thud", "start_seconds": 1, "duration_seconds": 1},
+                ]},
+                {"id": "shot_02", "visual": "B"},
+            ],
+        }
+        assert list(connection.scalars(text("SELECT id FROM tracks"))) == ["theme"]
+        transaction.rollback()

@@ -21,9 +21,19 @@ import {
   validateProject,
   type EntryInput,
   type ProjectInput,
+  type TrackInput,
 } from "@/lib/project-form";
 
 const entry = (name: string, image: File | null = null): EntryInput => ({ name, description: `${name}, described`, image });
+const track = (name: string, audio: File | null, change: Partial<TrackInput> = {}): TrackInput => ({
+  name,
+  description: "",
+  kind: "music",
+  owner: null,
+  seconds: 30,
+  file: audio,
+  ...change,
+});
 
 const PROJECT: ProjectInput = {
   title: "Night Signal",
@@ -63,14 +73,20 @@ describe("form data", () => {
         { ...entry("Fizz can", file("can.png", "image/png")), mustMatch: true },
         { ...entry("Old lamp"), mustMatch: false },
       ],
-      tracks: [{ name: "Jingle", description: "Upbeat", file: file("jingle.mp3", "audio/mpeg") }],
+      tracks: [
+        track("Jingle", file("jingle.mp3", "audio/mpeg"), { description: "Upbeat" }),
+        track("Whisper", file("w.wav", "audio/wav"), { kind: "effect", owner: { kind: "prop", index: 1 }, seconds: 2 }),
+      ],
       documents: [{ name: "Brief", text: "Be bold.\nNever sarcastic." }],
     };
     const result = fromFormData(toFormData(input));
     expect(result).toEqual({
       ...input,
       props: [{ ...input.props[0], image: expect.any(File) }, input.props[1]],
-      tracks: [{ ...input.tracks[0], file: expect.any(File) }],
+      tracks: [
+        { ...input.tracks[0], file: expect.any(File) },
+        { ...input.tracks[1], file: expect.any(File) },
+      ],
     });
     expect(result.tracks[0].file?.name).toBe("jingle.mp3");
   });
@@ -170,6 +186,7 @@ describe("suggestion requests", () => {
     characters: [{ name: "Mara Voss", description: "Mara Voss, described", voice: "" }],
     locations: [{ name: "The lighthouse", description: "The lighthouse, described" }],
     props: [],
+    tracks: [],
     documents: [],
     narrator_voice: "",
   };
@@ -179,7 +196,7 @@ describe("suggestion requests", () => {
   });
 
   it("says which character or location the field belongs to", () => {
-    expect(suggestionRequest(input, "image", { kind: "location", index: 0 })).toEqual({
+    expect(suggestionRequest(input, "image", { entry: { kind: "location", index: 0 } })).toEqual({
       field: "image",
       draft,
       entry: { kind: "location", index: 0 },
@@ -193,9 +210,9 @@ describe("suggestion requests", () => {
   });
 
   it("sends what an extra image shows when suggesting it", () => {
-    const request = suggestionRequest(input, "image", { kind: "character", index: 0 }, " Side view ");
-    expect(request.image_label).toBe("Side view");
-    expect(suggestionRequest(input, "image", { kind: "character", index: 0 })).not.toHaveProperty("image_label");
+    const mara = { kind: "character", index: 0 } as const;
+    expect(suggestionRequest(input, "image", { entry: mara, imageLabel: " Side view " }).image_label).toBe("Side view");
+    expect(suggestionRequest(input, "image", { entry: mara })).not.toHaveProperty("image_label");
   });
 
   it("sends the voices chosen so far, and asks for the narrator's voice without an entry", () => {
@@ -214,12 +231,28 @@ describe("suggestion requests with props and documents", () => {
     const input = {
       ...PROJECT,
       props: [{ ...entry("Fizz can", file("can.png", "image/png")), mustMatch: true }],
-      tracks: [{ name: "Jingle", description: "", file: file("j.mp3", "audio/mpeg") }],
+      tracks: [track("Jingle", file("j.mp3", "audio/mpeg"))],
       documents: [{ name: "Brief", text: "Be bold." }],
     };
-    const { draft } = suggestionRequest(input, "description", { kind: "prop", index: 0 });
+    const { draft } = suggestionRequest(input, "description", { entry: { kind: "prop", index: 0 } });
     expect(draft.props).toEqual([{ name: "Fizz can", description: "Fizz can, described", must_match: true }]);
     expect(draft.documents).toEqual([{ name: "Brief", text: "Be bold." }]);
+  });
+
+  it("sends the tracks without their files, and which one a track's suggestion is for", () => {
+    const surf = track("Surf", file("s.mp3", "audio/mpeg"), {
+      kind: "ambience",
+      owner: { kind: "location", index: 0 },
+      seconds: 8,
+    });
+    const input = { ...PROJECT, locations: [entry("The lighthouse")], tracks: [track("Theme", null), surf] };
+    const request = suggestionRequest(input, "audio", { track: 1 });
+    expect(request.track).toBe(1);
+    expect(request.draft.tracks).toEqual([
+      { name: "Theme", description: "", kind: "music", owner: null, seconds: 30 },
+      { name: "Surf", description: "", kind: "ambience", owner: { kind: "location", index: 0 }, seconds: 8 },
+    ]);
+    expect(suggestionRequest(input, "title")).not.toHaveProperty("track");
   });
 });
 
@@ -298,10 +331,12 @@ describe("validation", () => {
     expect(validateProject({ ...PROJECT, props: [{ ...can, mustMatch: false }] })).toBeNull();
   });
 
-  const track = (name: string, audio: File | null) => ({ name, description: "", file: audio });
-
   it.each([
-    [track("Jingle", null), 'Choose the audio file of track "Jingle"'],
+    [track("Jingle", null), 'Upload or generate the audio of track "Jingle"'],
+    [track("Jingle", file("j.mp3", "audio/mpeg"), { kind: "noise" as TrackInput["kind"] }),
+      'Choose whether track "Jingle" is music, a sound effect or ambience'],
+    [track("Jingle", file("j.mp3", "audio/mpeg"), { owner: { kind: "character", index: 0 } }),
+      'Track "Jingle" belongs to a character that isn\'t in the project'],
     [track("Jingle", file("j.txt", "text/plain")), "j.txt isn't an MP3, WAV, M4A, Ogg or FLAC file"],
     [track("Jingle", file("j.mp3", "audio/mpeg", MAX_TRACK_BYTES + 1)), "j.mp3 is larger than 30 MB"],
     [track("", file("j.mp3", "audio/mpeg")), "Track 1 needs a name"],
@@ -310,7 +345,7 @@ describe("validation", () => {
   });
 
   it("accepts audio by its extension, whatever type the browser gives it", () => {
-    const tracks = [{ name: "Jingle", description: "", file: file("J.M4A", "") }];
+    const tracks = [track("Jingle", file("J.M4A", ""))];
     expect(validateProject({ ...PROJECT, tracks })).toBeNull();
   });
 
@@ -389,6 +424,7 @@ describe("models", () => {
     id,
     type,
     aspect_ratios: [],
+    max_seconds: 0,
     supports_voice_cloning: false,
     supports_seed: false,
     is_default: isDefault,

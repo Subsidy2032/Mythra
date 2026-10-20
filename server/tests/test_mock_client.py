@@ -3,9 +3,14 @@ import random
 import pytest
 
 from server.clients.base_client import BaseClient
+from server.clients.payloads import MusicInput, SoundInput
 from server.constants import ai_platforms
+from server.production.audio import read_audio
 
 MODEL_TYPES = list(ai_platforms.ModelType)
+# These make silence as long as they're asked for, rather than pick one of their outputs.
+AUDIO_TYPES = [ai_platforms.ModelType.MUSIC, ai_platforms.ModelType.SOUND]
+PICKING_TYPES = [model_type for model_type in MODEL_TYPES if model_type not in AUDIO_TYPES]
 
 
 @pytest.fixture
@@ -19,7 +24,7 @@ def test_catalog_has_a_mock_model_for_type(mock_models, model_type):
     assert model_type in mock_models
 
 
-@pytest.mark.parametrize("model_type", MODEL_TYPES, ids=lambda t: t.value)
+@pytest.mark.parametrize("model_type", PICKING_TYPES, ids=lambda t: t.value)
 class TestMockClientForEveryType:
     @pytest.fixture
     def client(self, mock_models, model_type):
@@ -50,3 +55,17 @@ def test_mock_speech_offers_its_default_voice(store, mock_models):
     voices = BaseClient.get_client_class("mock", model.type)(model).voices()
 
     assert store.load_catalog().platform("mock").default_voice in {voice.id for voice in voices}
+
+
+@pytest.mark.parametrize(("model_type", "request_"), [
+    (ai_platforms.ModelType.MUSIC, MusicInput("A slow waltz", duration_seconds=12)),
+    (ai_platforms.ModelType.SOUND, SoundInput("A door creaks", duration_seconds=2, loop=True)),
+], ids=["music", "sound"])
+def test_mock_audio_is_playable_and_as_long_as_asked_for(mock_models, model_type, request_):
+    model = mock_models[model_type]
+    audio = BaseClient.get_client_class("mock", model_type)(model).generate(request_)
+
+    extension, seconds = read_audio(audio)
+    assert extension == ".mp3"
+    # Within a few MP3 frames (26 ms each).
+    assert seconds == pytest.approx(request_.duration_seconds, abs=0.1)

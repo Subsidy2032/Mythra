@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from server.clients.payloads import AudioOutput, Voice
 from server.constants.ai_platforms import Model, ModelType
-from server.production.models import MAX_DOCUMENT_CHARS, AspectRatio, AssetKind, Id, Seed, Slot
+from server.production.models import MAX_DOCUMENT_CHARS, AspectRatio, AssetKind, Id, Owner, Seed, Slot
 from server.production.pipeline import Action, ClonedVoice, SlotState, SlotStatus
 from server.production.suggestions import SuggestionField
 from server.production.target import Target
@@ -93,6 +93,8 @@ class DocumentUpdate(Body):
 class TrackUpdate(Body):
     name: str | None = None
     description: str | None = None
+    # What the track belongs to; null for the whole project. Left out, it stays as it is.
+    owner: Owner | None = None
 
 
 class VoiceChoice(Body):
@@ -207,6 +209,7 @@ class ModelOut(BaseModel):
     max_seconds: int
     supports_voice_cloning: bool
     supports_seed: bool
+    supports_audio_reference: bool
     retired: bool
     is_default: bool
     notes: str
@@ -269,5 +272,10 @@ class SuggestionOut(BaseModel):
     image_base64: str | None = None
     # Set for voices (text is its ID), so it can be shown without listing every voice.
     voice: SuggestedVoiceOut | None = None
+    # Set for a track's audio: the file as the music or sound model made it, base64-encoded, its format (the extension
+    # to save it with, such as ".mp3") and its length.
+    audio_base64: str | None = None
+    audio_extension: str | None = None
+    duration_seconds: float | None = None
     # The seed the model was given, if it takes one: sent again, it makes the same suggestion from the same form.
     seed: int | None = None

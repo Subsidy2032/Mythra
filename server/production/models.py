@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 Id = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]*$", max_length=64)]
 AspectRatio = Annotated[str, Field(pattern=r"^[1-9][0-9]*:[1-9][0-9]*$")]
 AssetKind = Literal["character", "location", "prop"]
-# "track": a project music track used as a scene's music.
+# "track": one of the project's tracks used as it is, as a scene's music or ambience or as a sound effect.
 TakeSource = Literal["generated", "edited", "uploaded", "track"]
 # Seeds stay within a signed 32-bit integer, which every provider that takes one accepts.
 MAX_SEED = 2**31 - 1
@@ -22,6 +22,8 @@ Seed = Annotated[int, Field(ge=0, le=MAX_SEED)]
 MAX_DOCUMENT_CHARS = 20_000
 MAX_TOTAL_DOCUMENT_CHARS = 60_000
 LineKind = Literal["narration", "dialogue"]
+# What a project's track is for: a scene's music, a sound effect in a shot, or a scene's background ambience.
+TrackKind = Literal["music", "effect", "ambience"]
 
 
 class Record(BaseModel):
@@ -100,12 +102,23 @@ class Document(Record):
     text: str = Field(max_length=MAX_DOCUMENT_CHARS)
 
 
+class Owner(Record):
+    """The character, location or prop a track belongs to, such as a creature's growl or a place's ambience."""
+
+    kind: AssetKind
+    id: Id
+
+
 class Track(Record):
-    """A music track of the project's own, such as a brand's jingle, that a scene can use as its score."""
+    """Audio of the project's own, uploaded or generated, that scenes reuse: music (a brand's jingle, a theme), a
+    sound effect (a signature whisper) or ambience (a place's room tone)."""
 
     id: Id
     name: str
     description: str = ""
+    kind: TrackKind = "music"
+    # None for a track of the whole project.
+    owner: Owner | None = None
     media_key: str
     content_hash: str
     duration_seconds: float
@@ -195,8 +208,10 @@ class Project(Record):
 class MusicCue(Record):
     needed: bool
     description: str = ""
-    # One of the project's tracks to use instead of generated music.
+    # One of the project's music tracks to use instead of generated music.
     track: str | None = None
+    # One of the project's music tracks that generated music is a variation on, such as a recurring theme.
+    variation_of: str | None = None
 
 
 class AmbienceCue(Record):
@@ -204,6 +219,8 @@ class AmbienceCue(Record):
 
     needed: bool = False
     description: str = ""
+    # One of the project's ambience tracks to use instead of generated ambience.
+    track: str | None = None
 
 
 class SoundEffect(Record):
@@ -214,6 +231,8 @@ class SoundEffect(Record):
     description: str
     start_seconds: float = Field(ge=0)
     duration_seconds: float = Field(gt=0)
+    # One of the project's effect tracks to play instead of a generated effect; it lasts as long as the track.
+    track: str | None = None
 
 
 class Shot(Record):

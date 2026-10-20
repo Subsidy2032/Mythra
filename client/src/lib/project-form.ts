@@ -12,6 +12,13 @@ export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
 export const MAX_TRACK_BYTES = 30 * 1024 * 1024;
 export const MAX_TOTAL_TRACK_BYTES = 60 * 1024 * 1024;
 export const AUDIO_EXTENSIONS = [".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac"];
+// What a track is for (TrackKind in server/production/models.py), and the model type that generates it.
+export const TRACK_KINDS = ["music", "effect", "ambience"] as const;
+export type TrackKind = (typeof TRACK_KINDS)[number];
+export const TRACK_LABELS: Record<TrackKind, string> = { music: "Music", effect: "Sound effect", ambience: "Ambience" };
+export const TRACK_MODEL_TYPES = { music: "music", effect: "sound", ambience: "sound" } as const;
+// How long a new track's generated audio is, in seconds, until changed.
+export const DEFAULT_TRACK_SECONDS: Record<TrackKind, number> = { music: 30, effect: 3, ambience: 20 };
 // Recordings a voice is cloned from, sent as they are like tracks (MAX_VOICE_SAMPLE_BYTES in the API's pipeline.py).
 export const MAX_VOICE_SAMPLE_BYTES = 10 * 1024 * 1024;
 export const MAX_TOTAL_VOICE_SAMPLE_BYTES = 30 * 1024 * 1024;
@@ -57,10 +64,17 @@ export type EntryInput = {
   voiceConsent?: boolean;
 };
 
-/** A music track of the project's own, such as a jingle, that scenes can use as their music. */
+/**
+ * Audio of the project's own that scenes reuse: music (a jingle, a theme), a sound effect or ambience, uploaded or
+ * generated. It can belong to a character, location or prop.
+ */
 export type TrackInput = {
   name: string;
   description: string;
+  kind: TrackKind;
+  owner: EntryRef | null;
+  // How long its audio is made when it's generated.
+  seconds: number;
   file: File | null;
 };
 
@@ -88,7 +102,7 @@ export type ProjectInput = {
   models: ModelChoices;
 };
 
-export type SuggestionField = "title" | "premise" | "style" | "name" | "description" | "image" | "voice";
+export type SuggestionField = "title" | "premise" | "style" | "name" | "description" | "image" | "voice" | "audio";
 
 /** A character, location or prop by its place in the form, since it has no ID before the project is created. */
 export type EntryRef = { kind: EntryKind; index: number };
@@ -104,6 +118,7 @@ export type SuggestionRequest = {
     characters: { name: string; description: string; voice: string }[];
     locations: { name: string; description: string }[];
     props: { name: string; description: string; must_match: boolean }[];
+    tracks: { name: string; description: string; kind: TrackKind; owner: EntryRef | null; seconds: number }[];
     documents: { name: string; text: string }[];
     narrator_voice: string;
   };
@@ -116,6 +131,8 @@ export type SuggestionRequest = {
   entry?: EntryRef;
   // For an image: what an extra image shows; left out for the main image.
   image_label?: string;
+  // For a track's audio, name or description: its place in the form.
+  track?: number;
 };
 
 export const ENTRY_LABELS: Record<EntryKind, { one: string; many: string }> = {
@@ -270,7 +287,12 @@ export function validateProject(input: ProjectInput, { voiceRequired = false } =
   if (trackClash) return trackClash;
   let trackBytes = 0;
   for (const track of input.tracks) {
-    if (!track.file) return `Choose the audio file of track "${track.name.trim()}"`;
+    const name = track.name.trim();
+    if (!TRACK_KINDS.includes(track.kind)) return `Choose whether track "${name}" is music, a sound effect or ambience`;
+    if (track.owner && track.owner.index >= entriesOf(input, track.owner.kind).length) {
+      return `Track "${name}" belongs to a ${track.owner.kind} that isn't in the project`;
+    }
+    if (!track.file) return `Upload or generate the audio of track "${name}"`;
     const error = trackError(track.file);
     if (error) return error;
     trackBytes += track.file.size;
@@ -299,7 +321,7 @@ export function validateProject(input: ProjectInput, { voiceRequired = false } =
  * Fields: title, premise, style, aspect_ratio, narrator_voice, narrator_voice_sample, narrator_voice_consent,
  * model.<type> ("<platform>/<model ID>"); character.<n>.name / .description / .image / .extra.<m>.label /
  * .extra.<m>.image / .voice / .voice_sample / .voice_consent (and location, and prop with .must_match);
- * track.<n>.name / .description / .file; document.<n>.name / .text.
+ * track.<n>.name / .description / .kind / .owner ("<kind>.<n>") / .seconds / .file; document.<n>.name / .text.
  */
 export function toFormData(input: ProjectInput): FormData {
   const data = new FormData();
@@ -329,6 +351,9 @@ export function toFormData(input: ProjectInput): FormData {
   for (const [index, track] of input.tracks.entries()) {
     data.set(`track.${index}.name`, track.name);
     data.set(`track.${index}.description`, track.description);
+    data.set(`track.${index}.kind`, track.kind);
+    if (track.owner) data.set(`track.${index}.owner`, `${track.owner.kind}.${track.owner.index}`);
+    data.set(`track.${index}.seconds`, String(track.seconds));
     if (track.file) data.set(`track.${index}.file`, track.file);
   }
   for (const [index, document] of input.documents.entries()) {
@@ -392,6 +417,10 @@ export function fromFormData(data: FormData): ProjectInput {
     tracks: indexes("track").map((index) => ({
       name: text(`track.${index}.name`),
       description: text(`track.${index}.description`),
+      // Checked by validateProject.
+      kind: text(`track.${index}.kind`) as TrackKind,
+      owner: entryRef(text(`track.${index}.owner`)),
+      seconds: Number(text(`track.${index}.seconds`)) || 0,
       file: file(`track.${index}.file`),
     })),
     documents: indexes("document").map((index) => ({
@@ -407,15 +436,20 @@ export function fromFormData(data: FormData): ProjectInput {
   };
 }
 
+/** "<kind>.<n>", as toFormData sends a track's owner, or null for none (or anything else). */
+function entryRef(value: string): EntryRef | null {
+  const match = value.match(/^(character|location|prop)\.(\d+)$/);
+  return match ? { kind: match[1] as EntryKind, index: Number(match[2]) } : null;
+}
+
 /**
- * The request for a suggestion of a project field, or (with entry) of a character's, location's or prop's field. A
- * voice without entry is the narrator's.
+ * The request for a suggestion of a project field, of a character's, location's or prop's field (with entry), or of a
+ * track's (with track). A voice without entry is the narrator's.
  */
 export function suggestionRequest(
   input: ProjectInput,
   field: SuggestionField,
-  entry?: EntryRef,
-  imageLabel?: string,
+  { entry, imageLabel, track }: { entry?: EntryRef; imageLabel?: string; track?: number } = {},
 ): SuggestionRequest {
   const text = (entries: EntryInput[]) => entries.map(({ name, description }) => ({ name, description }));
   return {
@@ -428,12 +462,20 @@ export function suggestionRequest(
       characters: input.characters.map(({ name, description, voice }) => ({ name, description, voice: voice ?? "" })),
       locations: text(input.locations),
       props: input.props.map(({ name, description, mustMatch }) => ({ name, description, must_match: !!mustMatch })),
+      tracks: input.tracks.map(({ name, description, kind, owner, seconds }) => ({
+        name,
+        description,
+        kind,
+        owner,
+        seconds,
+      })),
       documents: input.documents.map(({ name, text }) => ({ name, text })),
       narrator_voice: input.narratorVoice,
     },
     models: apiModels(input.models),
     ...(entry && { entry }),
     ...(imageLabel?.trim() && { image_label: imageLabel.trim() }),
+    ...(track !== undefined && { track }),
   };
 }
 

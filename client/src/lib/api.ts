@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { EntryKind, SuggestionField, SuggestionRequest } from "@/lib/project-form";
+import type { EntryKind, SuggestionField, SuggestionRequest, TrackKind } from "@/lib/project-form";
 
 // The Mythra API (server/api). Called from the Next server only; the browser never talks to it.
 const API_URL = process.env.MYTHRA_API_URL ?? "http://127.0.0.1:8000";
@@ -35,6 +35,9 @@ export type Track = {
   id: string;
   name: string;
   description: string;
+  kind: TrackKind;
+  // The character, location or prop it belongs to; null for the whole project.
+  owner: { kind: EntryKind; id: string } | null;
   duration_seconds: number;
 };
 
@@ -53,6 +56,8 @@ export type Model = {
   supports_voice_cloning: boolean;
   // Whether the model takes a seed, which makes a result repeatable.
   supports_seed: boolean;
+  // Music and sound models: the longest audio they make, in seconds; 0 when it isn't known.
+  max_seconds: number;
   is_default: boolean;
   // Speech models: the voice speakers without one get on the model's platform; null means each needs one.
   default_voice: string | null;
@@ -86,14 +91,16 @@ export type VoiceSample = {
 export type SuggestedVoice = Omit<Voice, "is_default">;
 
 /**
- * Text for a text field (a voice's ID for a voice, with the voice), or a base64-encoded image file (in the image
- * model's format) for an image.
+ * Text for a text field (a voice's ID for a voice, with the voice), a base64-encoded image file (in the image model's
+ * format) for an image, or a base64-encoded audio file for a track's audio, with its format (as an extension).
  */
 export type Suggestion = {
   field: SuggestionField;
   text: string | null;
   image_base64: string | null;
   voice?: SuggestedVoice | null;
+  audio_base64?: string | null;
+  audio_extension?: string | null;
   // The seed the model was given, if it takes one.
   seed?: number | null;
 };
@@ -206,17 +213,22 @@ export function addExtraImage(
   return request(path, { method: "POST", token, body: { label } });
 }
 
-/** Adds a music track of the project's own; the API reads its format and length. */
+/** Adds music, a sound effect or ambience of the project's own; the API reads its format and length. */
 export function uploadTrack(
   token: string,
   projectId: string,
-  track: { name: string; description: string },
+  track: { name: string; description: string; kind: TrackKind; owner: { kind: EntryKind; id: string } | null },
   file: Blob,
   fileName: string,
 ): Promise<Track> {
   const body = new FormData();
   body.set("name", track.name);
   body.set("description", track.description);
+  body.set("kind", track.kind);
+  if (track.owner) {
+    body.set("owner_kind", track.owner.kind);
+    body.set("owner_id", track.owner.id);
+  }
   body.set("file", file, fileName);
   return request(`/projects/${encodeURIComponent(projectId)}/tracks`, { method: "POST", token, body });
 }

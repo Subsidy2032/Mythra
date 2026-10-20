@@ -5,8 +5,9 @@ import json
 import pydantic
 
 from server.constants.ai_platforms import ModelType
-from server.production.models import MAIN_IMAGE, Project, SceneState, Script, Shot, Take
+from server.production.models import MAIN_IMAGE, Project, SceneState, Script, Shot, Take, Track, TrackKind
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
+from server.production.steps.tracks import KIND_NAMES
 from server.production.target import Target
 
 _EXAMPLE = {
@@ -14,9 +15,14 @@ _EXAMPLE = {
     "music": {
         "needed": True,
         "description": "Style and mood of the score, or empty if not needed",
-        "track": "the id of one of the project's tracks to use as the score, or null to have music made",
+        "track": "the id of one of the project's music tracks to use as the score, or null to have music made",
+        "variation_of": "the id of a music track the music made is a variation on, or null",
     },
-    "ambience": {"needed": True, "description": "The scene's continuous background sound, e.g. heavy rain"},
+    "ambience": {
+        "needed": True,
+        "description": "The scene's continuous background sound, e.g. heavy rain",
+        "track": "the id of one of the project's ambience tracks to use, or null to have ambience made",
+    },
     "new_characters": [{"id": "lowercase_id", "name": "Name", "description": "Look and personality"}],
     "new_locations": [{"id": "lowercase_id", "name": "Name", "description": "What the place looks like"}],
     "new_props": [{"id": "lowercase_id", "name": "Name", "description": "What the object looks like"}],
@@ -36,11 +42,16 @@ _EXAMPLE = {
                     "description": "One distinct sound event, e.g. a metal door slams",
                     "start_seconds": 1.5,
                     "duration_seconds": 1.0,
+                    "track": "the id of one of the project's sound effect tracks to play, or null to have one made",
                 }
             ],
         }
     ],
 }
+
+
+# How the prompt heads the project's tracks of each kind.
+_TRACK_HEADINGS = {"music": "Music", "effect": "Sound effects", "ambience": "Ambience"}
 
 
 class ScriptStep(Step):
@@ -129,11 +140,23 @@ def prepare_script(project: Project, scene: SceneState, script: Script, *, keep_
         if shot.line_kind == "dialogue" and (shot.speaker is None or not shot.line):
             raise StepError(f"{shot.id} is dialogue, so it needs a line and a speaker")
 
-    if script.music.track is not None:
-        if project.track(script.music.track) is None:
-            raise StepError(f"The music refers to unknown track {script.music.track!r}")
-        if not script.music.needed:
-            raise StepError("The music has a track but isn't needed; set music.needed to use it")
+    if script.music.track is not None and script.music.variation_of is not None:
+        raise StepError("The music uses a track as it is or makes a variation on one, not both")
+    for track_id in (script.music.track, script.music.variation_of):
+        if track_id is not None:
+            _check_track(project, track_id, "music", "The music")
+            if not script.music.needed:
+                raise StepError("The music has a track but isn't needed; set music.needed to use it")
+    if script.ambience.track is not None:
+        _check_track(project, script.ambience.track, "ambience", "The ambience")
+        if not script.ambience.needed:
+            raise StepError("The ambience has a track but isn't needed; set ambience.needed to use it")
+    for shot in script.shots:
+        for effect in shot.sounds:
+            if effect.track is not None:
+                track = _check_track(project, effect.track, "effect", f"{effect.id} in {shot.id}")
+                # It plays for as long as the track lasts.
+                effect.duration_seconds = track.duration_seconds
 
     for character in script.new_characters:
         if project.character(character.id) is None:
@@ -147,6 +170,18 @@ def prepare_script(project: Project, scene: SceneState, script: Script, *, keep_
         if project.prop(prop.id) is None:
             project.props.append(prop)
     return script
+
+
+def _check_track(project: Project, track_id: str, kind: TrackKind, user: str) -> Track:
+    """The project's track a script refers to, which must be of the kind it's used as."""
+    track = project.track(track_id)
+    if track is None:
+        raise StepError(f"{user} refers to unknown track {track_id!r}")
+    if track.kind != kind:
+        raise StepError(
+            f"{user} uses track {track_id!r}, which is {KIND_NAMES[track.kind]}, not {KIND_NAMES[kind]}"
+        )
+    return track
 
 
 def _check_images(project: Project, shot: Shot) -> None:
@@ -192,6 +227,17 @@ def _images(entry) -> str:
     return f" (other images: {', '.join(f'{image.id}: {image.label}' for image in entry.extra_images)})"
 
 
+def _track(project: Project, track: Track) -> str:
+    """A track for the prompt's list of the project's audio, with what it belongs to."""
+    line = f"- {track.id}: {track.name}, {track.duration_seconds:.0f}s"
+    if track.description:
+        line += f", {track.description}"
+    if track.owner is not None:
+        owner = project.asset(track.owner.kind, track.owner.id)
+        line += f" (belongs to {track.owner.kind} {track.owner.id}" + (f", {owner.name})" if owner else ")")
+    return line
+
+
 def _prompt(project: Project, summaries: list[tuple[int, str]], direction: str | None) -> str:
     characters = "\n".join(f"- {c.id}: {c.name}, {c.description}{_images(c)}" for c in project.characters)
     locations = "\n".join(f"- {loc.id}: {loc.name}, {loc.description}{_images(loc)}" for loc in project.locations)
@@ -201,11 +247,10 @@ def _prompt(project: Project, summaries: list[tuple[int, str]], direction: str |
         for prop in project.props
     )
     characters, locations, props = (text or "None yet." for text in (characters, locations, props))
-    tracks = "\n".join(
-        f"- {track.id}: {track.name}, {track.duration_seconds:.0f}s"
-        + (f", {track.description}" if track.description else "")
-        for track in project.tracks
-    ) or "None."
+    tracks = "\n\n".join(
+        f"{heading}:\n" + ("\n".join(_track(project, t) for t in project.tracks if t.kind == kind) or "None.")
+        for kind, heading in _TRACK_HEADINGS.items()
+    )
     documents = "".join(
         f"\nProject document \"{document.name}\" (follow it):\n{document.text.strip()}\n"
         for document in project.documents
@@ -225,7 +270,7 @@ Locations:
 Props (products, objects and logos):
 {props}
 
-Music tracks of the project's own:
+The project's own audio, by kind:
 {tracks}
 
 Story so far:
@@ -243,10 +288,15 @@ Add any character, location or prop not listed above to new_characters, new_loca
 with a new lowercase id. Props marked "must match exactly" are real objects, such as the product
 being advertised: show them as they are, never redesign, relabel or invent variants of them.
 Set music.needed to true only if the scene benefits from a score. To score it with one of the
-project's tracks, set music.track to its id; otherwise leave it null and describe the music to
-make. Describe the background sound of the place in ambience. Give each shot the distinct sound
-events the audience should hear (none is fine), timed in seconds from the start of the shot; keep
-them within the shot's few seconds.
+project's music tracks as it is, set music.track to its id. To bring back a recurring theme in a
+new form, set music.variation_of to its id instead and describe the variation. Otherwise leave
+both null and describe the music to make. Describe the background sound of the place in ambience;
+to use one of the project's ambience tracks, set ambience.track to its id. Give each shot the
+distinct sound events the audience should hear (none is fine), timed in seconds from the start of
+the shot; keep them within the shot's few seconds. To play one of the project's sound effect
+tracks, set the sound's track to its id; it lasts as long as the track. Reuse the project's audio
+rather than describing new sounds like it, and prefer the audio that belongs to a character,
+location or prop when it's in the scene or shot.
 
 Reply with only a JSON object in this format:
 {json.dumps(_EXAMPLE, indent=2)}"""

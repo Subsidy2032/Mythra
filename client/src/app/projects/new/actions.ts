@@ -36,12 +36,14 @@ import { getSessionToken } from "@/lib/session";
 export type CreateProjectState = { error: string } | undefined;
 
 /**
- * A suggested text (a voice's ID, with the voice), or a suggested image as base64 PNG, with the seed it was made
- * with if its model takes one; or why there's none.
+ * A suggested text (a voice's ID, with the voice), a suggested image as base64 PNG, or a track's generated audio as
+ * base64 with its format (an extension such as ".mp3"), with the seed it was made with if its model takes one; or why
+ * there's none.
  */
 export type SuggestState =
   | { text: string; voice?: SuggestedVoice; seed?: number }
   | { image: string; seed?: number }
+  | { audio: string; extension: string; seed?: number }
   | { error: string };
 
 /** A speech model's voices, or why they can't be listed. */
@@ -52,7 +54,8 @@ export type VoiceSampleState = { audio: string } | { error: string };
 
 /**
  * Creates the project, then its characters (with their voices, chosen or cloned from a recording), locations and props
- * with their reference images (the main one and extra ones), the narrator's voice, its music tracks and its documents, then goes home.
+ * with their reference images (the main one and extra ones), the narrator's voice, its tracks (music, sound effects and
+ * ambience, with what they belong to) and its documents, then goes home.
  */
 export async function createNewProject(_state: CreateProjectState, formData: FormData): Promise<CreateProjectState> {
   const token = await getSessionToken();
@@ -100,6 +103,8 @@ export async function createNewProject(_state: CreateProjectState, formData: For
     return errorState(error);
   }
 
+  // The IDs the API gave each kind's entries, in the form's order, for the tracks that belong to them.
+  const ids: Record<EntryKind, string[]> = { character: [], location: [], prop: [] };
   try {
     for (const { kind, entry, png, extras } of entries) {
       const added = await addBibleEntry(token, projectId, kind, {
@@ -107,6 +112,7 @@ export async function createNewProject(_state: CreateProjectState, formData: For
         description: entry.description.trim(),
         ...(kind === "prop" && { must_match: !!entry.mustMatch }),
       });
+      ids[kind].push(added.id);
       if (png) await uploadReferenceImage(token, projectId, kind, added.id, png);
       // An extra image without a file is still added, to be generated later.
       for (const extra of extras) {
@@ -124,7 +130,8 @@ export async function createNewProject(_state: CreateProjectState, formData: For
       await setNarratorVoice(token, projectId, voicePlatform, narratorVoice);
     }
     for (const track of input.tracks) {
-      const info = { name: track.name.trim(), description: track.description.trim() };
+      const owner = track.owner && { kind: track.owner.kind, id: ids[track.owner.kind][track.owner.index] };
+      const info = { name: track.name.trim(), description: track.description.trim(), kind: track.kind, owner };
       await uploadTrack(token, projectId, info, track.file!, track.file!.name);
     }
     for (const document of input.documents) {
@@ -156,7 +163,10 @@ async function readablePng(image: File | null): Promise<Uint8Array | null | unde
   }
 }
 
-/** Asks the API to suggest one field of the form as it is. Images come back as PNG, like reference images. */
+/**
+ * Asks the API to suggest one field of the form as it is. Images come back as PNG, like reference images; audio in the
+ * format its model made it in.
+ */
 export async function suggestField(suggestion: SuggestionRequest): Promise<SuggestState> {
   const token = await getSessionToken();
   if (!token) redirect("/login");
@@ -172,6 +182,7 @@ export async function suggestField(suggestion: SuggestionRequest): Promise<Sugge
   }
   const seed = result.seed == null ? {} : { seed: result.seed };
   if (result.text !== null) return { text: result.text, ...(result.voice && { voice: result.voice }), ...seed };
+  if (result.audio_base64) return { audio: result.audio_base64, extension: result.audio_extension ?? ".mp3", ...seed };
   try {
     const png = await toPng(new Blob([Buffer.from(result.image_base64 ?? "", "base64")]));
     return { image: Buffer.from(png).toString("base64"), ...seed };

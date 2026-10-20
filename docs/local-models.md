@@ -7,6 +7,8 @@ The **Local** platform runs open-weight models on this machine instead of callin
 | `qwen-image-2.1-turbo` | image | the API and workers, on the GPU | [Qwen/Qwen-Image-2.1-Turbo](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo) | Qwen Research License: **non-commercial use only** |
 | `qwen3.5-9b` | text | the `ollama` service, on the GPU | [qwen3.5:9b](https://ollama.com/library/qwen3.5) | Apache 2.0 |
 | `kokoro-82m` | speech | the API and workers, on the CPU | [hexgrad/Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) | Apache 2.0 |
+| `acestep-v1.5-xl-turbo` | music | the API and workers, on the GPU | [ACE-Step/acestep-v15-xl-turbo-diffusers](https://huggingface.co/ACE-Step/acestep-v15-xl-turbo-diffusers) | MIT |
+| `stable-audio-3-medium` | sound (effects and ambience) | the API and workers, on the GPU | [stabilityai/stable-audio-3-medium](https://huggingface.co/stabilityai/stable-audio-3-medium) (gated) | Stability AI Community License: free under US$1M annual revenue; **commercial use needs registering** with Stability |
 
 They're for trying Mythra out without paying a provider, not for the best results.
 
@@ -51,6 +53,52 @@ A small text-to-speech model that runs on the CPU, so it never competes with the
 
 Its weights and voices are PyTorch `.pth`/`.pt` files rather than safetensors. Kokoro loads them with `torch.load(weights_only=True)`, which only accepts tensors and plain data, never code.
 
+## ACE-Step 1.5 XL Turbo
+
+ACE-Step 1.5 is the open-weight music model most often recommended in 2026, and one of the few under a license that allows commercial use. XL Turbo is its 4B-parameter DiT distilled to 8 steps; diffusers 0.41.0 runs it as `AceStepPipeline` (`ace_step_music.py`). The repo revision is pinned in `local_music_client.py`.
+
+- **Instrumental.** Every piece is asked for as instrumental (ACE-Step's `[Instrumental]` lyrics), since scores play under dialogue. The prompt is the music step's (or a track's) description.
+- **Variations.** A reference track is passed as the pipeline's `reference_audio`, which conditions the timbre and style, so the catalog sets `supports_audio_reference`. Three tracks made from the same prompt measured much closer to the theme in spectrum with the theme as reference than without it. Reference tracks are read with soundfile and resampled to 48 kHz with soxr, so WAV, FLAC, Ogg, Opus and MP3 work, but M4A (which needs ffmpeg) is refused.
+- **Seeds.** The same seed and request make the same file, byte for byte.
+- **Lengths.** Upstream supports 10 seconds to 10 minutes (`max_seconds` 600). Shorter pieces work too: a 4 s cue came out at full level.
+- **Output.** 48 kHz stereo, saved as MP3.
+
+To leave room on a 16 GB GPU, the transformer is stored as int8 (torchao) and model CPU offload keeps only the component in use on the GPU. VAE tiling decodes long pieces in parts. Measured on an RTX 5080:
+
+| | Peak VRAM | Time |
+|---|---|---|
+| First piece in a process (loads the model) | 4.3 GB | 15 s |
+| 30 s of music | 4.5 GB | 3 s |
+| 20 s with a reference track | 5.1 GB | 3 s |
+| 5 min | 4.9 GB | 13 s |
+| 10 min | 5.3 GB | 48 s |
+
+It keeps about 10.6 GB in RAM once loaded, and peaked at 16.7 GB while loading. The download is about 11 GB; `silence_latent.pt` in the repo is a pickled file only kept for debugging, so it's excluded.
+
+## Stable Audio 3 Medium
+
+Stability's open-weight text-to-audio model from May 2026 (1.4B), for sound effects and ambience; diffusers 0.41.0 runs it as `StableAudio3Pipeline` (`stable_audio_sound.py`).
+
+- **License.** The Stability AI Community License allows research, non-commercial use, and commercial use by people and organizations under US$1M of annual revenue, who have to register with Stability first. A product or site that uses it has to show "Powered by Stability AI", ship the license with it, and follow Stability's Acceptable Use Policy. The license files are kept with the converted weights.
+- **Gated.** The repo's terms have to be accepted on Hugging Face by the account whose `HF_TOKEN` is in `.env` (compose passes it to the API and workers).
+- **Converted once.** Stability publishes it in its own format, not diffusers', so `prepare()` downloads the pinned revision and runs diffusers' conversion script on it (pinned to the v0.41.0 tag and checked against its SHA-256 before it runs). The result goes to `$HF_HOME/mythra/stable-audio-3-medium-<revision>`, which the API and workers share, and is moved into place whole. The first use does this by itself, or run it beforehand (below). It takes about 20 s after the 10 GB download, and the converted copy takes another 9.7 GB.
+- **Why not small-sfx.** The 433M sound effect checkpoint is lighter and runs on the CPU, but its autoencoder (SAME-Small) doesn't fit diffusers' `AutoencoderSAME`: converting it fails on a decoder layer's shape.
+- **Loops.** Ambience asks for a loop, which the model can't make. Its output fades in over about 1.5 s and ends in up to 1 s of silence, so a loop is made 4 s longer: the first 2 s and last 1 s are cut, and the last remaining second is crossfaded into the start (`make_loop` in `local_audio.py`). The level and the samples run on across the seam.
+- **Seeds.** The same seed and prompt make the same file, byte for byte.
+- **Lengths.** The model makes up to 380 s, but decoding takes memory in proportion to the length, with no tiled decode in diffusers' autoencoder: 3 GB at 20 s, 9 GB at 120 s, and about 21 GB at 380 s by the same rate. `max_seconds` is 120, so it fits a 16 GB GPU; scenes longer than that loop the ambience.
+- **Output.** 44.1 kHz stereo, saved as MP3.
+
+Measured on an RTX 5080:
+
+| | Peak VRAM | Time |
+|---|---|---|
+| First sound in a process (loads the model) | 3.0 GB | 9 s |
+| A 3 s effect | 3.0 GB | 1.7 s |
+| 20 s of looping ambience | 3.0 GB | 1.7 s |
+| 120 s of looping ambience | 9.1 GB | 5.6 s |
+
+It keeps about 8.8 GB in RAM once loaded, and peaked at 11.8 GB while loading.
+
 ## Running it
 
 The libraries are the server's optional `local` extra. With Docker Compose, which needs the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html):
@@ -59,10 +107,12 @@ The libraries are the server's optional `local` extra. With Docker Compose, whic
 docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
 docker compose -f compose.yaml -f compose.gpu.yaml run --rm worker hf download Qwen/Qwen-Image-2.1-Turbo
 docker compose -f compose.yaml -f compose.gpu.yaml run --rm worker hf download hexgrad/Kokoro-82M
+docker compose -f compose.yaml -f compose.gpu.yaml run --rm worker hf download ACE-Step/acestep-v15-xl-turbo-diffusers --revision 200ba991ae448051e14b0183157e35c2d27c9fb0 --exclude silence_latent.pt
+docker compose -f compose.yaml -f compose.gpu.yaml run --rm worker python -m server.clients.local_client.stable_audio_sound
 docker compose -f compose.yaml -f compose.gpu.yaml exec ollama ollama pull qwen3.5:9b
 ```
 
-`COMPOSE_FILE=compose.yaml:compose.gpu.yaml` in `.env` saves passing `-f` every time. The Hugging Face downloads (about 33 GB and 0.3 GB) go in the `huggingface` volume and are shared by the API and the workers; Ollama keeps its models (about 7 GB) in the `ollama` volume. Without them, the first generation downloads the weights itself, which can take long enough for the job to fail.
+`COMPOSE_FILE=compose.yaml:compose.gpu.yaml` in `.env` saves passing `-f` every time. The Hugging Face downloads (about 33 GB, 0.3 GB, 11 GB, and 10 GB plus its 9.7 GB conversion) go in the `huggingface` volume and are shared by the API and the workers; Ollama keeps its models (about 7 GB) in the `ollama` volume. Without them, the first generation downloads the weights itself, which can take long enough for the job to fail.
 
 From the venv, with [Ollama](https://ollama.com/download) installed on the host (it listens on `MYTHRA_OLLAMA_URL`'s default):
 
@@ -70,6 +120,8 @@ From the venv, with [Ollama](https://ollama.com/download) installed on the host 
 .venv/bin/pip install --extra-index-url https://download.pytorch.org/whl/cu130 -e "server[local]"
 .venv/bin/hf download Qwen/Qwen-Image-2.1-Turbo
 .venv/bin/hf download hexgrad/Kokoro-82M
+.venv/bin/hf download ACE-Step/acestep-v15-xl-turbo-diffusers --revision 200ba991ae448051e14b0183157e35c2d27c9fb0 --exclude silence_latent.pt
+.venv/bin/python -m server.clients.local_client.stable_audio_sound
 ollama pull qwen3.5:9b
 ```
 
@@ -77,8 +129,8 @@ The tests don't need the extra: they replace the model.
 
 ## Things to know
 
-- **Each process loads its own copy.** The API (which runs suggestions) and every worker load the image and speech models on their first use and keep them. Don't scale the workers up with local models: each one takes another 13 GB of RAM, and they share one GPU. Ollama is shared, so the text model is loaded once at a time.
-- **Text and images share the GPU.** A text request loads about 8 GB while it runs. If an image is being made at the same time (a suggestion in the API during a job in the worker, say), the two can run out of VRAM together.
+- **Each process loads its own copy.** The API (which runs suggestions) and every worker load the image, speech, music and sound models on their first use and keep them. With all of them loaded, a process holds about 33 GB of RAM, so the API and one worker together can take more than 62 GB; on a machine with 64 GB, avoid using every local model in both at once. Don't scale the workers up with local models: each one takes that much again, and they share one GPU. Ollama is shared, so the text model is loaded once at a time.
+- **Text, images and music share the GPU.** A text request loads about 8 GB while it runs, an image up to 9.8 GB, music up to 5.3 GB and sound up to 9.1 GB. If two are made at the same time (a suggestion in the API during a job in the worker, say), they can run out of VRAM together.
 - **The first generation in a process is slower**, since it loads and quantizes the weights. Later ones take only the 8 steps.
 - **The `.venv` needs space.** The extra adds about 6 GB of libraries; if `/tmp` is small, point pip's temporary files elsewhere with `TMPDIR`.
 - **One generation at a time per process.** Generations wait for each other rather than share the GPU.

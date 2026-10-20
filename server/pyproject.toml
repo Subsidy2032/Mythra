@@ -33,6 +33,8 @@ local = [
     "misaki[en]==0.9.4",
     "pillow==13.0.0",
     "soundfile==0.14.0",
+    # Reference tracks are resampled to the rate the music model reads them at.
+    "soxr==1.1.0",
     "torch==2.14.1",
     "torchao==0.18.0",
     # Not imported directly: Qwen-Image-2.1's text encoder processor needs it.

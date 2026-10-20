@@ -4,8 +4,7 @@ Work deliberately left out of the first version of the scene production pipeline
 
 ## Next
 
-### Local music and sound models
-Only Mock can make music, sound effects and ambience, so "Generate audio" in the new project form and the music, sound effect and ambience steps make silence. Add open-weight models on the Local platform (`docs/local-models.md`), as was done for images, text and speech: a music model (ideally one that takes a reference track, `supports_audio_reference`, for variations on a theme) and a sound model for effects and ambience. Check their licenses and fill in `max_seconds` and `supports_seed` from their documentation.
+Nothing is queued; pick the next items from Later.
 
 ## Later
 
@@ -14,6 +13,12 @@ Join a scene's shots into one playable file: each shot's lip-synced clip (or its
 
 ### Matching clip formats
 Different video models produce different resolutions and frame rates, and assembly needs clips that match. Record resolution and frame rate in the model catalog, and give projects a target format that the video step checks, as it already does for aspect ratios.
+
+### Local models' memory
+Each process (the API and every worker) loads every local model it uses and keeps it: with the image, music and sound models all loaded, one holds about 33 GB of RAM, so the API and a worker together can exceed a 64 GB machine (`docs/local-models.md`). Models could be unloaded after a while unused, or the local models could run in one shared process that the API and workers call, as Ollama already does for text. The GPU has the same problem at a smaller scale: two generations at once in different processes can run out of VRAM.
+
+### Lighter and longer local sound
+Stable Audio 3 Medium runs sound effects and ambience. Its small sound effect checkpoint (433M, runs on the CPU) would leave the GPU free, but diffusers 0.41.0's `AutoencoderSAME` can't load its autoencoder yet. And without tiled decoding, the model is capped at 120 s (`max_seconds`) to fit 16 GB, although it can make 380 s. Revisit both with a later diffusers.
 
 ### Real provider clients
 Write clients for the real platforms in the model catalog (including a sound platform, which has no real models in the catalog yet), and fill in each model's capabilities (`clip_seconds`, `max_reference_images`, `supports_first_frame`, `aspect_ratios`, `max_seconds`) from the provider's documentation with a data migration (see `docs/model-catalog.md`). The seeded real models are marked unverified. Until a video model has `clip_seconds` and `aspect_ratios`, it can't run. Real speech platforms have no default voice, so characters and the narrator need voices set, and speech clients must list the voices they offer (`SpeechVoices.voices()` in `server/clients/speech_client.py`), with a sample URL where the provider has one. API keys go in `.env` (the settings already read `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` and `ELEVENLABS_API_KEY`).
@@ -125,6 +130,8 @@ Replace a step's single model call with a tool-using agent where it helps, for e
 
 ## Found while building
 
+- **A server test failed once, and which one is unknown.** On 2026-10-20 one full run of `pytest server` had 1 failure in 511 tests, right after the API and worker had been rebuilt and while a large download was running. The output wasn't kept, and the next 16 runs all passed. Tests must never fail by chance, so when it shows up again, keep the output (`-rf`) and make the test deterministic. Suspects are tests whose outcome depends on timing or on the shared test database.
+- **The new project form shows a model it doesn't use after a refresh.** On `/projects/new`, choose a model other than a type's default, then refresh the page: the model's select still shows the one chosen, but the form uses the default. Suggestions, aspect ratios, voices and the created project all get the default, with nothing on screen saying so. The likely cause is the browser restoring the select's value from before the refresh, while the form's state (`initialModels` in `src/lib/project-form.ts`) starts from the defaults and isn't told. The other fields may be affected the same way. Possible fixes: `autoComplete="off"` on the form or its selects so the browser doesn't restore them, or keep the choices somewhere that survives a refresh (the URL, or local storage) and start from them.
 - **Uploaded voice takes need their duration typed in.** It should be read from the audio file instead, as `read_audio` (`server/production/audio.py`) already does for music tracks.
 - **A job cancelled during its last target ends as `cancelled`** although all its work was done. The worker should only report cancelled when targets were actually left undone.
 - **Output file extensions are fixed per step** (`.mp3`, `.png`, `.mp4`), whatever format a provider actually returns.

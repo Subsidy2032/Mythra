@@ -10,10 +10,11 @@ configure_logging() once. Fields set with log_context() are added to everything 
 import json
 import logging
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from types import MappingProxyType
 from typing import Any
 
 from server.config import Settings, get_settings
@@ -21,7 +22,8 @@ from server.config import Settings, get_settings
 # Parent of every server.* logger; configure_logging() attaches its handler here.
 ROOT_LOGGER = "server"
 
-_context: ContextVar[dict[str, Any]] = ContextVar("log_context", default={})
+# Read-only, since every context shares the default: log_context() sets a new mapping instead of changing it.
+_context: ContextVar[Mapping[str, Any]] = ContextVar("log_context", default=MappingProxyType({}))
 
 
 @contextmanager
@@ -67,7 +69,7 @@ class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         data = {
             **getattr(record, "fields", {}),
-            "time": datetime.fromtimestamp(record.created, timezone.utc).isoformat(),
+            "time": datetime.fromtimestamp(record.created, UTC).isoformat(),
             "level": record.levelname,
             "logger": record.name,
             "message": record.getMessage(),

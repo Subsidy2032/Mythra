@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from server.production.models import AssetKind
+from server.production.models import AssetKind, asset_kind, required
 
 
 @dataclass(frozen=True)
@@ -35,6 +35,26 @@ class Target:
     def is_asset(self) -> bool:
         return self.asset_kind is not None
 
+    # The fields a step's scope guarantees its targets, raising ValueError for a target without them.
+
+    @property
+    def scene_number(self) -> int:
+        return required(self.scene, f"{self.describe()} isn't in a scene")
+
+    @property
+    def shot_id(self) -> str:
+        return required(self.shot, f"{self.describe()} isn't a shot")
+
+    @property
+    def effect_id(self) -> str:
+        return required(self.effect, f"{self.describe()} isn't a sound effect")
+
+    @property
+    def asset_ref(self) -> tuple[AssetKind, str]:
+        """The asset's kind and ID."""
+        message = f"{self.describe()} isn't an asset"
+        return required(self.asset_kind, message), required(self.asset_id, message)
+
     def slot_key(self, step_name: str) -> str:
         """Key of this target's slot, in the scene's slots or, for assets, the project's asset slots."""
         if self.is_asset:
@@ -54,7 +74,7 @@ class Target:
         step_name, *rest = key.split("/")
         if scene is None:
             kind, asset_id, *image = rest
-            return step_name, cls.for_asset(kind, asset_id, image[0] if image else None)
+            return step_name, cls.for_asset(asset_kind(kind), asset_id, image[0] if image else None)
         if len(rest) == 2:
             return step_name, cls.for_effect(scene, rest[0], rest[1])
         if rest:

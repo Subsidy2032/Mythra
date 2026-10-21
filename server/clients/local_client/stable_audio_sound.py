@@ -101,7 +101,9 @@ def prepare() -> Path:
 def _pipeline() -> Any:
     """The pipeline, converted on first use if needed and loaded once per process."""
     import torch
-    from diffusers import StableAudio3Pipeline
+
+    # diffusers exports its pipelines lazily, which Pyright takes for a private import.
+    from diffusers import StableAudio3Pipeline  # pyright: ignore[reportPrivateImportUsage]
 
     # Only safetensors, which hold nothing but tensors: never fall back to pickled weights, which can run code.
     pipeline = StableAudio3Pipeline.from_pretrained(prepare(), dtype=torch.bfloat16, use_safetensors=True)

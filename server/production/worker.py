@@ -14,6 +14,7 @@ import threading
 from server.config import get_settings
 from server.logs import configure_logging, log_context, log_event
 from server.production.jobs import HEARTBEAT_SECONDS, Job, JobQueue
+from server.production.models import AssetKind, required
 from server.production.pipeline import Action, Pipeline, StepFailedError, StepNotReadyError
 from server.production.target import Target
 
@@ -89,15 +90,20 @@ class Worker:
             if self.queue.get(job.id).cancel_requested:
                 raise JobCancelled
 
+        # The fields a job of its kind always has (JobQueue sets them).
+        missing = f"{job.kind} job {job.id} has no"
         if job.kind == "run_all":
-            self.pipeline.run_all(job.project_id, job.scene, on_done=on_done)
+            self.pipeline.run_all(job.project_id, required(job.scene, f"{missing} scene"), on_done=on_done)
         elif job.kind in ("run", "redo"):
             run = self.pipeline.run if job.kind == "run" else self.pipeline.redo
-            run(job.project_id, job.scene, job.step, job.shot, effect=job.effect, on_done=on_done)
+            scene, step = required(job.scene, f"{missing} scene"), required(job.step, f"{missing} step")
+            run(job.project_id, scene, step, job.shot, effect=job.effect, on_done=on_done)
         elif job.kind == "generate_asset":
-            self.pipeline.generate_asset(job.project_id, job.asset_kind, job.asset_id, image=job.asset_image)
-            target = Target.for_asset(job.asset_kind, job.asset_id, job.asset_image)
-            self.queue.add_progress(job.id, Action(job.step, target))
+            kind: AssetKind = required(job.asset_kind, f"{missing} asset")
+            asset_id = required(job.asset_id, f"{missing} asset")
+            self.pipeline.generate_asset(job.project_id, kind, asset_id, image=job.asset_image)
+            target = Target.for_asset(kind, asset_id, job.asset_image)
+            self.queue.add_progress(job.id, Action(required(job.step, f"{missing} step"), target))
         else:
             raise ValueError(f"Unknown job kind {job.kind!r}")
 

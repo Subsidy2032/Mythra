@@ -423,7 +423,7 @@ class Pipeline:
         *,
         name: str | None = None,
         description: str | None = None,
-        owner: Owner | None | Literal[Keep.KEEP] = Keep.KEEP,
+        owner: Owner | Literal[Keep.KEEP] | None = Keep.KEEP,
     ) -> Track:
         """Rename or describe a track, or change what it belongs to (None for the whole project). Its kind stays:
         scripts use it as music, a sound effect or ambience."""
@@ -565,6 +565,8 @@ class Pipeline:
         step = _step(step_name)
         if request.project_id is not None:
             return self._context(request.project_id).model(step)
+        if step.MODEL_TYPE is None:
+            raise ValueError(f"{step.NAME} doesn't use a model")
         catalog = self.store.load_catalog()
         choice = request.models.get(step.MODEL_TYPE)
         if choice is None:
@@ -719,7 +721,7 @@ class Pipeline:
         ctx = self._context(project_id, scene)
         step = _step("script")
         target = Target.for_scene(scene)
-        prepared = prepare_script(ctx.project, ctx.scene, script, keep_ids=True)
+        prepared = prepare_script(ctx.project, ctx.current_scene, script, keep_ids=True)
         input_hash = ctx.plan_hash(step, ctx.plan(step, target))
         slot = ctx.slot(step.NAME, target)
         content = prepared.model_dump(mode="json")
@@ -816,7 +818,7 @@ class Pipeline:
         """A take's media bytes, or its content for scripts (the selected take by default)."""
         ctx = self._context(project_id, scene)
         chosen = self._take(ctx, step_name, self._target(ctx, step_name, scene, shot, effect), take)
-        return chosen.content if chosen.media_key is None else ctx.read_media(chosen)
+        return ctx.read_media(chosen) if chosen.content is None else chosen.content
 
     @_logged
     def slot(

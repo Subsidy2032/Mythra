@@ -5,7 +5,7 @@ Real environment variables override values in .env.
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import PositiveFloat, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -42,6 +42,12 @@ class Settings(BaseSettings):
     gemini_api_key: SecretStr | None = None
     elevenlabs_api_key: SecretStr | None = None
 
+    @classmethod
+    def load(cls, env_file: Path | None = ENV_FILE, **values: Any) -> "Settings":
+        """Settings from the environment and env_file (None for none), with values taking precedence over both."""
+        # Pyright reads the required fields as required arguments; pydantic-settings fills them from the environment.
+        return cls(_env_file=env_file, **values)  # pyright: ignore[reportCallIssue]
+
     def database_url(self, database: str | None = None) -> URL:
         return URL.create(
             "postgresql+psycopg",
@@ -58,4 +64,4 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    return Settings.load()

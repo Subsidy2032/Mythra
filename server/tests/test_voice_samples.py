@@ -3,7 +3,7 @@ from datetime import timedelta
 import pytest
 from conftest import QUIET_SPEECH, states, wav
 
-from server.clients.base_client import BaseClient
+from server.clients.mock_client.mock_speech_client import MockSpeechClient
 from server.constants.ai_platforms import ModelType
 from server.production import pipeline as pipeline_module
 from server.production.audio import InvalidAudioError
@@ -113,7 +113,7 @@ def test_no_recording_no_file(pipeline, project_id):
 
 def test_mock_clones_the_same_recording_into_the_same_voice(store):
     model = store.load_catalog().model("mock", "mock-speech")
-    mock = BaseClient.get_client_class("mock", ModelType.SPEECH)(model)
+    mock = MockSpeechClient(model)
 
     assert model.supports_voice_cloning
     assert mock.clone_voice("A", wav()).id == mock.clone_voice("B", wav()).id != mock.clone_voice("A", wav(1.0)).id

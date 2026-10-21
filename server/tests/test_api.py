@@ -53,7 +53,8 @@ def test_bible_editing(client, pipeline, project_id):
     renamed = client.patch(f"/projects/{project_id}/characters/hero", json={"name": "The Hero"})
     assert renamed.json() == {"id": "hero", "name": "The Hero", "description": "Tired", "voices": {},
                               "voice_sample": None, "extra_images": []}
-    assert client.put(f"/projects/{project_id}/characters/hero/voices/kit", json={"voice_id": "deep"}).status_code == 204
+    hero_voice = client.put(f"/projects/{project_id}/characters/hero/voices/kit", json={"voice_id": "deep"})
+    assert hero_voice.status_code == 204
     assert client.put(f"/projects/{project_id}/narrator/voices/kit", json={"voice_id": "calm"}).status_code == 204
     town = client.post(f"/projects/{project_id}/locations", json={"name": "Town", "description": "Dusty"})
     assert town.status_code == 201
@@ -242,11 +243,13 @@ def test_uploading_takes(client, project_id, produced):
     assert (upload.json()["selected"], upload.json()["takes"][-1]["source"]) == (2, "uploaded")
     download = client.get(SCENE_1 + "/slots/keyframe/file", params={"shot": "shot_01"})
     assert download.content == b"my own frame"
-    assert client.get(SCENE_1 + "/slots/keyframe/file", params={"shot": "shot_01", "take": 1}).content != b"my own frame"
+    first_take = client.get(SCENE_1 + "/slots/keyframe/file", params={"shot": "shot_01", "take": 1})
+    assert first_take.content != b"my own frame"
 
     no_duration = client.post(SCENE_1 + "/slots/voice/takes", params={"shot": "shot_02"},
                               files={"file": ("line.mp3", b"audio", "audio/mpeg")})
-    assert (no_duration.status_code, no_duration.json()["detail"]) == (400, "Uploaded voice takes need duration_seconds")
+    assert no_duration.status_code == 400
+    assert no_duration.json()["detail"] == "Uploaded voice takes need duration_seconds"
     voice = client.post(SCENE_1 + "/slots/voice/takes", params={"shot": "shot_02"}, data={"duration_seconds": "2.5"},
                         files={"file": ("line.mp3", b"audio", "audio/mpeg")})
     assert voice.json()["takes"][-1]["duration_seconds"] == 2.5
@@ -308,7 +311,9 @@ def test_a_running_job_blocks_edits_but_not_reads_or_queuing(client, queue, proj
 
     busy = client.put(SCENE_1 + "/direction", json={"direction": "Rain"})
     assert busy.status_code == 409
-    assert busy.json()["detail"] == f"Project 'test-movie' is busy running job {job['id']}; wait for it to finish or cancel it"
+    assert busy.json()["detail"] == (
+        f"Project 'test-movie' is busy running job {job['id']}; wait for it to finish or cancel it"
+    )
     assert client.delete(f"/projects/{project_id}").status_code == 409
     assert client.post(f"/projects/{project_id}/characters", json={"name": "A", "description": "B"}).status_code == 409
 

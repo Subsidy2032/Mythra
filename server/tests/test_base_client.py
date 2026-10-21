@@ -34,7 +34,7 @@ def other_platform():
 
 def make_video_client(platform):
     class VideoClient(BaseClient[str, bytes], platform=platform, model_type=VIDEO):
-        def generate(self, input_data: str) -> bytes:
+        def generate(self, input_data: str, seed: int | None = None) -> bytes:
             return f"{self.model.id}: {input_data}".encode()
 
     return VideoClient
@@ -55,7 +55,7 @@ def test_same_platform_different_types_register_separately(platform):
     video_class = make_video_client(platform)
 
     class TextClient(BaseClient, platform=platform, model_type=TEXT):
-        def generate(self, input_data):
+        def generate(self, input_data, seed=None):
             return input_data
 
     assert BaseClient.get_client_class(platform, VIDEO) is video_class
@@ -79,7 +79,7 @@ def test_intermediate_base_is_not_registered_but_its_subclass_is(platform):
     assert BaseClient._registry == registry_before
 
     class VideoClient(IntermediateBase, platform=platform, model_type=VIDEO):
-        def generate(self, input_data):
+        def generate(self, input_data, seed=None):
             return input_data
 
     assert BaseClient.get_client_class(platform, VIDEO) is VideoClient
@@ -101,7 +101,7 @@ def test_subclass_of_platform_base_inherits_platform_and_registers(platform):
             return "shared platform logic"
 
     class VideoClient(PlatformBase[str, str], model_type=VIDEO):
-        def generate(self, input_data):
+        def generate(self, input_data, seed=None):
             return input_data
 
     assert VideoClient.platform == platform
@@ -114,7 +114,7 @@ def test_platform_base_cannot_be_instantiated(platform):
         pass
 
     with pytest.raises(TypeError):
-        PlatformBase(video_model(platform))
+        PlatformBase(video_model(platform))  # pyright: ignore[reportAbstractUsage]
 
 
 def test_subclass_may_redeclare_the_same_platform(platform):
@@ -122,7 +122,7 @@ def test_subclass_may_redeclare_the_same_platform(platform):
         pass
 
     class VideoClient(PlatformBase, platform=platform, model_type=VIDEO):
-        def generate(self, input_data):
+        def generate(self, input_data, seed=None):
             return input_data
 
     assert BaseClient.get_client_class(platform, VIDEO) is VideoClient
@@ -187,7 +187,7 @@ def test_generate_returns_output(platform):
 
 def test_base_client_cannot_be_instantiated(platform):
     with pytest.raises(TypeError):
-        BaseClient(video_model(platform))
+        BaseClient(video_model(platform))  # pyright: ignore[reportAbstractUsage]
 
 
 def test_client_without_generate_cannot_be_instantiated(platform):
@@ -195,4 +195,4 @@ def test_client_without_generate_cannot_be_instantiated(platform):
         pass
 
     with pytest.raises(TypeError, match="generate"):
-        NoGenerate(video_model(platform))
+        NoGenerate(video_model(platform))  # pyright: ignore[reportAbstractUsage]

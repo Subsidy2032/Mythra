@@ -4,6 +4,8 @@ its main image, or an extra one showing what the extra image's label says (a sid
 Must-match props (a real product) are never generated: their reference images have to be uploaded.
 """
 
+from typing import TypeGuard
+
 from server.clients.payloads import ImageInput
 from server.constants.ai_platforms import Model, ModelType
 from server.production.models import AssetKind, Prop
@@ -31,9 +33,10 @@ class ReferenceImageStep(Step):
 
     def plan(self, ctx, target):
         project = ctx.project
-        entry = project.asset(target.asset_kind, target.asset_id)
+        kind, asset_id = target.asset_ref
+        entry = project.asset(kind, asset_id)
         if entry is None:
-            raise StepError(f"No {target.asset_kind} {target.asset_id!r} in the bible")
+            raise StepError(f"No {kind} {asset_id!r} in the bible")
         label = ""
         if target.image is not None:
             image = entry.extra_image(target.image)
@@ -41,7 +44,7 @@ class ReferenceImageStep(Step):
                 raise StepError(f"{entry.name} has no image {target.image!r}")
             label = image.label
         request = reference_request(
-            ctx.model(self), target.asset_kind, entry.name, entry.description, project.style, project.aspect_ratio,
+            ctx.model(self), kind, entry.name, entry.description, project.style, project.aspect_ratio,
             label=label,
         )
         # An uploaded image of a real object stays right when its description or the style changes.
@@ -49,7 +52,7 @@ class ReferenceImageStep(Step):
         return Plan(prompt=request.prompt, params={"aspect_ratio": request.aspect_ratio}, hash_basis=hash_basis)
 
     def produce(self, ctx, target, plan):
-        entry = ctx.project.asset(target.asset_kind, target.asset_id)
+        entry = ctx.project.asset(*target.asset_ref)
         if must_match(entry):
             raise StepError(must_match_message(entry.name))
         request = ImageInput(prompt=plan.prompt, aspect_ratio=plan.params["aspect_ratio"])
@@ -86,7 +89,7 @@ def reference_request(
     return ImageInput(prompt=prompt, aspect_ratio=aspect_ratio)
 
 
-def must_match(entry) -> bool:
+def must_match(entry: object) -> TypeGuard[Prop]:
     return isinstance(entry, Prop) and entry.must_match
 
 

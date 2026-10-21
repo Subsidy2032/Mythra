@@ -27,32 +27,32 @@ class SubtitlesStep(Step):
     BEFORE = None
 
     def targets(self, ctx):
-        return [Target.for_scene(ctx.scene.number)]
+        return [Target.for_scene(ctx.current_scene.number)]
 
     def dependencies(self, ctx, target):
         # Line timings come from the voice takes.
-        voices = [("voice", Target.for_shot(target.scene, shot.id)) for shot in ctx.shots()]
-        return [("script", target)] + voices
+        voices = [("voice", Target.for_shot(target.scene_number, shot.assigned_id)) for shot in ctx.shots()]
+        return [("script", target), *voices]
 
     def plan(self, ctx, target):
         script = ctx.script()
         cues = []
         offset = 0.0
         for shot in script.shots:
-            clip = shot_seconds(ctx, target.scene, shot.id)
+            clip = shot_seconds(ctx, target.scene_number, shot.assigned_id)
             if shot.line:
-                duration = voice_seconds(ctx, Target.for_shot(target.scene, shot.id))
+                duration = voice_seconds(ctx, Target.for_shot(target.scene_number, shot.assigned_id))
                 if duration is None:
                     raise StepError(f"{shot.id} has no voice take yet, so its line can't be timed")
-                cues.append(_cue(shot.id, offset, offset + duration, _line_text(ctx, shot)))
+                cues.append(_cue(shot.assigned_id, offset, offset + duration, _line_text(ctx, shot)))
             for effect in shot.sounds:
                 if effect.start_seconds >= clip:
                     raise StepError(
                         f"{effect.id} starts at {effect.start_seconds:g}s but {shot.id}'s clip is {clip}s; "
                         "move it or shorten the shot"
                     )
-                start = offset + effect.start_seconds
-                cues.append(_cue(effect.id, start, start + effect.duration_seconds, _caption(effect.description)))
+                start, end = offset + effect.start_seconds, offset + effect.start_seconds + effect.duration_seconds
+                cues.append(_cue(effect.assigned_id, start, end, _caption(effect.description)))
             offset += clip
 
         opening = min(OPENING_CAPTION_SECONDS, offset)

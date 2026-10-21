@@ -198,7 +198,9 @@ def test_video_waits_for_voice_and_keyframe(pipeline, project_id, scene, kit):
 
 
 def test_video_sends_keyframe_references_and_a_clip_long_enough_for_the_line(pipeline, project_id, scene, kit):
-    kit.handlers[ModelType.SPEECH] = lambda request: AudioOutput(b"speech", 5.0 if request.text == "We made it." else 3.0)
+    kit.handlers[ModelType.SPEECH] = lambda request: AudioOutput(
+        b"speech", 5.0 if request.text == "We made it." else 3.0
+    )
     make_references(pipeline, project_id, scene)
     run_through(pipeline, project_id, scene, "voice", "keyframe", "video")
 

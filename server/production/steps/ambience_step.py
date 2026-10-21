@@ -25,12 +25,12 @@ class AmbienceStep(Step):
     BEFORE = None
 
     def targets(self, ctx):
-        return [Target.for_scene(ctx.scene.number)]
+        return [Target.for_scene(ctx.current_scene.number)]
 
     def dependencies(self, ctx, target):
         # The scene's length comes from its voice lines.
-        voices = [("voice", Target.for_shot(target.scene, shot.id)) for shot in ctx.shots()]
-        return [("script", target)] + voices
+        voices = [("voice", Target.for_shot(target.scene_number, shot.assigned_id)) for shot in ctx.shots()]
+        return [("script", target), *voices]
 
     def plan(self, ctx, target):
         script = ctx.script()
@@ -39,7 +39,7 @@ class AmbienceStep(Step):
         if script.ambience.track is not None:
             return track_plan(ctx, script.ambience.track, "ambience")
         # Scenes longer than the model's longest clip repeat it, so it's made to loop seamlessly.
-        duration = min(scene_seconds(ctx, target.scene), max_seconds(ctx.model(self)))
+        duration = min(scene_seconds(ctx, target.scene_number), max_seconds(ctx.model(self)))
         prompt = f"{script.ambience.description}. {AMBIENCE_PROMPT_ENDING}"
         return Plan(prompt=prompt, params={"duration_seconds": duration, "loop": True})
 

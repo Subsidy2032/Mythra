@@ -5,7 +5,8 @@ from datetime import timedelta
 import pydantic
 import pytest
 
-from server.production import models, store as store_module
+from server.production import models
+from server.production import store as store_module
 from server.production.media import MediaStore, content_hash
 from server.production.target import Target
 
@@ -28,7 +29,10 @@ def project(store):
     return project
 
 
-def media_take(store, slot, data=b"data", step="voice", target=Target.for_shot(1, "shot_01")):
+SHOT_1 = Target.for_shot(1, "shot_01")
+
+
+def media_take(store, slot, data=b"data", step="voice", target=SHOT_1):
     return store.add_take("test-project", step, target, slot, data=data, extension=".mp3", input_hash="h")
 
 
@@ -278,4 +282,4 @@ def test_unsafe_ids_are_rejected(bad_id):
 
 def test_unknown_fields_are_rejected():
     with pytest.raises(pydantic.ValidationError):
-        models.MusicCue(needed=True, descripton="typo")
+        models.MusicCue(needed=True, descripton="typo")  # pyright: ignore[reportCallIssue]

@@ -74,7 +74,7 @@ def test_model_basics():
     assert (model.max_reference_images, model.supports_first_frame, model.clip_seconds) == (0, False, ())
     assert not model.retired
     with pytest.raises(dataclasses.FrozenInstanceError):
-        model.id = "other"
+        model.id = "other"  # pyright: ignore[reportAttributeAccessIssue]
 
 
 # The seeded catalog in the database

@@ -78,7 +78,7 @@ def test_suggestions_read_the_documents_but_images_dont(pipeline, kit, store, ki
     draft = {"characters": [{"name": "Mara", "description": "A keeper"}],
              "documents": [{"name": "Brief", "text": "Use the word 'sparkle'."}]}
 
-    prompt = text_prompt(SuggestionRequest(field="premise", draft=draft))
+    prompt = text_prompt(SuggestionRequest.model_validate({"field": "premise", "draft": draft}))
     pipeline.suggest(SuggestionRequest.model_validate(
         {"field": "image", "draft": draft, "entry": {"kind": "character", "index": 0}}
     ))
@@ -91,7 +91,7 @@ def test_suggestions_read_the_documents_but_images_dont(pipeline, kit, store, ki
 def test_draft_documents_are_limited_too():
     too_long = [{"name": str(n), "text": "x" * MAX_DOCUMENT_CHARS} for n in range(4)]
     with pytest.raises(pydantic.ValidationError, match="together they can have"):
-        SuggestionRequest(field="title", draft={"documents": too_long})
+        SuggestionRequest.model_validate({"field": "title", "draft": {"documents": too_long}})
 
 
 def test_api_documents(client, project_id):

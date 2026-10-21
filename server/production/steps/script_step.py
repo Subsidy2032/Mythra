@@ -63,11 +63,11 @@ class ScriptStep(Step):
     BEFORE = None
 
     def targets(self, ctx):
-        return [Target.for_scene(ctx.scene.number)]
+        return [Target.for_scene(ctx.current_scene.number)]
 
     def plan(self, ctx, target):
         project = ctx.project
-        direction = ctx.scene.direction
+        direction = ctx.current_scene.direction
         return Plan(
             prompt=_prompt(project, ctx.previous_summaries(), direction),
             # The bible and earlier scenes are context; only these make a script outdated. Documents are
@@ -83,7 +83,7 @@ class ScriptStep(Step):
     def produce(self, ctx, target, plan):
         reply = ctx.client(self, plan).generate(plan.prompt)
         script = parse_script(reply)
-        script = prepare_script(ctx.project, ctx.scene, script, keep_ids=False)
+        script = prepare_script(ctx.project, ctx.current_scene, script, keep_ids=False)
         return StepOutput(content=script.model_dump(mode="json"))
 
     def check_take(self, ctx, take: Take):

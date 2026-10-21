@@ -8,11 +8,12 @@ of them come from model output.
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 Id = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]*$", max_length=64)]
 AspectRatio = Annotated[str, Field(pattern=r"^[1-9][0-9]*:[1-9][0-9]*$")]
 AssetKind = Literal["character", "location", "prop"]
+_ASSET_KIND = TypeAdapter(AssetKind)
 # "track": one of the project's tracks used as it is, as a scene's music or ambience or as a sound effect.
 TakeSource = Literal["generated", "edited", "uploaded", "track"]
 # Seeds stay within a signed 32-bit integer, which every provider that takes one accepts.
@@ -24,6 +25,18 @@ MAX_TOTAL_DOCUMENT_CHARS = 60_000
 LineKind = Literal["narration", "dialogue"]
 # What a project's track is for: a scene's music, a sound effect in a shot, or a scene's background ambience.
 TrackKind = Literal["music", "effect", "ambience"]
+
+
+def required[T](value: T | None, message: str) -> T:
+    """A value that's optional in general but always set where it's read, raising ValueError(message) if it isn't."""
+    if value is None:
+        raise ValueError(message)
+    return value
+
+
+def asset_kind(value: str) -> AssetKind:
+    """A string read back from a slot key or a row as an AssetKind, raising ValueError for any other string."""
+    return _ASSET_KIND.validate_python(value)
 
 
 class Record(BaseModel):
@@ -234,6 +247,11 @@ class SoundEffect(Record):
     # One of the project's effect tracks to play instead of a generated effect; it lasts as long as the track.
     track: str | None = None
 
+    @property
+    def assigned_id(self) -> Id:
+        """The ID, which every effect of a saved script has (prepare_script assigns them)."""
+        return required(self.id, f"The sound effect {self.description!r} has no ID yet")
+
 
 class Shot(Record):
     # Assigned by the pipeline when missing, and never reused within a scene.
@@ -251,6 +269,11 @@ class Shot(Record):
     speaker: str | None = None
     line_kind: LineKind = "narration"
     sounds: list[SoundEffect] = []
+
+    @property
+    def assigned_id(self) -> Id:
+        """The ID, which every shot of a saved script has (prepare_script assigns them)."""
+        return required(self.id, f"The shot {self.visual!r} has no ID yet")
 
 
 class Script(Record):

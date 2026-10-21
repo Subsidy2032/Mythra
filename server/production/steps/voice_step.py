@@ -15,10 +15,10 @@ class VoiceStep(Step):
     BEFORE = None
 
     def targets(self, ctx):
-        return [Target.for_shot(ctx.scene.number, shot.id) for shot in ctx.shots()]
+        return [Target.for_shot(ctx.current_scene.number, shot.assigned_id) for shot in ctx.shots()]
 
     def dependencies(self, ctx, target):
-        return [("script", Target.for_scene(target.scene))]
+        return [("script", Target.for_scene(target.scene_number))]
 
     def plan(self, ctx, target):
         shot = ctx.shot(target)

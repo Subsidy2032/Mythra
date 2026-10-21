@@ -26,7 +26,9 @@ _lock = threading.Lock()
 def _pipeline(repo: str, revision: str) -> Any:
     """The pipeline for a Hugging Face repo, downloaded on first use and loaded once per process."""
     import torch
-    from diffusers import AceStepPipeline, PipelineQuantizationConfig, TorchAoConfig
+
+    # diffusers exports these lazily, which Pyright takes for private imports.
+    from diffusers import AceStepPipeline, PipelineQuantizationConfig, TorchAoConfig  # pyright: ignore[reportPrivateImportUsage]
     from torchao.quantization import Int8WeightOnlyConfig
 
     quantization = PipelineQuantizationConfig(quant_mapping={"transformer": TorchAoConfig(Int8WeightOnlyConfig())})

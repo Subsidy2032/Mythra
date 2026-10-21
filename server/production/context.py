@@ -18,6 +18,7 @@ from server.production.steps.base_step import Plan, Step, StepError
 from server.production.store import ProjectStore
 from server.production.target import Target
 
+
 class StepContext:
     def __init__(self, store: ProjectStore, project: Project, scene: SceneState | None = None) -> None:
         self.store = store
@@ -26,6 +27,13 @@ class StepContext:
         self._scripts: dict[str, Script] = {}
         self._saved_project = _snapshot(project)
         self._saved_scene = _snapshot(scene)
+
+    @property
+    def current_scene(self) -> SceneState:
+        """The loaded scene, which every context a scene's steps run in has."""
+        if self.scene is None:
+            raise StepError("No scene is loaded")
+        return self.scene
 
     # Saving
 
@@ -108,7 +116,7 @@ class StepContext:
 
     def script(self, scene: SceneState | None = None) -> Script:
         """The selected script of a scene (the current scene by default)."""
-        scene = scene or self.scene
+        scene = scene or self.current_scene
         take = self.script_take(scene)
         if take is None:
             raise StepError(f"Scene {scene.number} has no script yet")
@@ -139,7 +147,7 @@ class StepContext:
         """Summaries of earlier scenes that have a usable script."""
         summaries = []
         for number in self.store.scene_numbers(self.project.id):
-            if number >= self.scene.number:
+            if number >= self.current_scene.number:
                 break
             scene = self.store.load_scene(self.project.id, number)
             try:

@@ -1,11 +1,13 @@
 import pytest
 
 from server.production.pipeline import STEPS
+from server.production.steps.base_step import Step
 from server.production.steps.order import StepOrderError, order_steps
 
 
-def step(name, after=None, before=None):
-    return type(f"{name.title()}Step", (), {"NAME": name, "AFTER": after, "BEFORE": before})
+def step(name, after=None, before=None) -> type[Step]:
+    """A step class that only has what ordering reads; it's never instantiated."""
+    return type(f"{name.title()}Step", (Step,), {"NAME": name, "AFTER": after, "BEFORE": before})
 
 
 def names(classes):

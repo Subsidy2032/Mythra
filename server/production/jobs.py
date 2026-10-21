@@ -276,7 +276,8 @@ def _require_project(session: Session, project_id: str) -> None:
 
 
 def _job(row: JobRow) -> Job:
-    return Job(
+    # Validated from a dict, which turns the stored strings into their Literal types.
+    return Job.model_validate(dict(
         id=row.id,
         project_id=row.project_id,
         scene=row.scene_number,
@@ -296,4 +297,4 @@ def _job(row: JobRow) -> Job:
         started_at=row.started_at,
         finished_at=row.finished_at,
         heartbeat_at=row.heartbeat_at,
-    )
+    ))

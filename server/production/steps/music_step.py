@@ -23,12 +23,12 @@ class MusicStep(Step):
     BEFORE = None
 
     def targets(self, ctx):
-        return [Target.for_scene(ctx.scene.number)]
+        return [Target.for_scene(ctx.current_scene.number)]
 
     def dependencies(self, ctx, target):
         # The scene's length comes from its voice lines.
-        voices = [("voice", Target.for_shot(target.scene, shot.id)) for shot in ctx.shots()]
-        return [("script", target)] + voices
+        voices = [("voice", Target.for_shot(target.scene_number, shot.assigned_id)) for shot in ctx.shots()]
+        return [("script", target), *voices]
 
     def plan(self, ctx, target):
         script = ctx.script()
@@ -37,7 +37,7 @@ class MusicStep(Step):
         if script.music.track is not None:
             return track_plan(ctx, script.music.track, "music")
         model = ctx.model(self)
-        duration = scene_seconds(ctx, target.scene)
+        duration = scene_seconds(ctx, target.scene_number)
         longest = max_seconds(model)
         if duration > longest:
             raise StepError(f"The scene is {duration}s but {model} makes at most {longest}s of music")
@@ -59,7 +59,7 @@ class MusicStep(Step):
             return copy_track(ctx, plan)
         reference = None
         if "theme" in plan.params:
-            reference = ctx.store.media.read(ctx.project.track(plan.params["theme"]).media_key)
+            reference = ctx.store.media.read(project_track(ctx, plan.params["theme"], "music").media_key)
         request = MusicInput(
             prompt=plan.prompt, duration_seconds=plan.params["duration_seconds"], reference_audio=reference
         )

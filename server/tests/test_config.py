@@ -29,37 +29,38 @@ def env_file(tmp_path, monkeypatch):
 
 
 def test_values_come_from_the_env_file(env_file):
-    settings = Settings(_env_file=env_file)
+    settings = Settings.load(env_file)
 
     url = settings.database_url()
     assert (url.host, url.port, url.username, url.password, url.database) == (
         "db.example", 6000, "user", "file-password", "main"
     )
     assert settings.test_database_url().database == "main_test"
+    assert settings.anthropic_api_key is not None
     assert settings.anthropic_api_key.get_secret_value() == "secret-key"
     assert settings.openai_api_key is None
 
 
 def test_environment_variables_override_the_file(env_file, monkeypatch):
     monkeypatch.setenv("MYTHRA_DB_PASSWORD", "env-password")
-    assert Settings(_env_file=env_file).database_url().password == "env-password"
+    assert Settings.load(env_file).database_url().password == "env-password"
 
 
 def test_missing_value_names_the_variable(env_file, monkeypatch):
     env_file.write_text(ENV_FILE.replace("MYTHRA_DB_HOST=db.example\n", ""))
     with pytest.raises(pydantic.ValidationError, match="mythra_db_host"):
-        Settings(_env_file=env_file)
+        Settings.load(env_file)
 
 
 def test_secrets_are_hidden_when_printed(env_file):
-    settings = Settings(_env_file=env_file)
+    settings = Settings.load(env_file)
     assert "secret-key" not in repr(settings)
     assert "file-password" not in repr(settings)
 
 
 def test_media_folder_defaults_to_the_server_data_folder(env_file, monkeypatch):
     monkeypatch.delenv("MYTHRA_MEDIA_DIR", raising=False)
-    assert Settings(_env_file=env_file).mythra_media_dir == MEDIA_DIR
+    assert Settings.load(env_file).mythra_media_dir == MEDIA_DIR
 
 
 def test_store_uses_the_media_folder_from_the_settings(tmp_path, monkeypatch):
@@ -75,7 +76,7 @@ def test_log_settings_come_from_the_env_file(env_file, monkeypatch):
     monkeypatch.delenv("MYTHRA_LOG_LEVEL", raising=False)
     monkeypatch.delenv("MYTHRA_LOG_FORMAT", raising=False)
     env_file.write_text(ENV_FILE + "MYTHRA_LOG_LEVEL=DEBUG\nMYTHRA_LOG_FORMAT=json\n")
-    settings = Settings(_env_file=env_file)
+    settings = Settings.load(env_file)
     assert (settings.mythra_log_level, settings.mythra_log_format) == ("DEBUG", "json")
 
 
@@ -85,13 +86,13 @@ def test_invalid_log_settings_are_rejected(env_file, monkeypatch, line):
     monkeypatch.delenv("MYTHRA_LOG_FORMAT", raising=False)
     env_file.write_text(ENV_FILE + line + "\n")
     with pytest.raises(pydantic.ValidationError):
-        Settings(_env_file=env_file)
+        Settings.load(env_file)
 
 
 def test_worker_poll_interval_must_be_positive(env_file, monkeypatch):
     monkeypatch.delenv("MYTHRA_WORKER_POLL_SECONDS", raising=False)
-    assert Settings(_env_file=env_file).mythra_worker_poll_seconds == 1.0
+    assert Settings.load(env_file).mythra_worker_poll_seconds == 1.0
 
     monkeypatch.setenv("MYTHRA_WORKER_POLL_SECONDS", "0")
     with pytest.raises(pydantic.ValidationError, match="mythra_worker_poll_seconds"):
-        Settings(_env_file=env_file)
+        Settings.load(env_file)

@@ -5,9 +5,9 @@ import pydantic
 import pytest
 from conftest import KIT_PLATFORM, KIT_VOICES, QUIET_SPEECH, wav
 
-from server.clients.base_client import BaseClient
+from server.clients.mock_client.mock_image_client import MockImageClient
 from server.clients.mock_client.mock_speech_client import MockSpeechClient
-from server.clients.mock_client.mock_text_client import SUGGESTION_PROMPT_OPENING
+from server.clients.mock_client.mock_text_client import SUGGESTION_PROMPT_OPENING, MockTextClient
 from server.clients.mock_client.mock_text_client import VOICES_HEADING as MOCK_VOICES_HEADING
 from server.constants.ai_platforms import Model, ModelType
 from server.production.steps.base_step import StepError
@@ -60,7 +60,7 @@ def test_project_fields_take_no_entry_and_entry_fields_need_one():
 
 def test_voices_are_for_characters_or_without_an_entry_the_narrator():
     assert request("voice").entry is None
-    assert request("voice", {"kind": "character", "index": 1}).target().voice == ""
+    assert request("voice", {"kind": "character", "index": 1}).target_character().voice == ""
     with pytest.raises(pydantic.ValidationError, match="not a location"):
         request("voice", {"kind": "location", "index": 0})
     with pytest.raises(pydantic.ValidationError, match="no character 2"):
@@ -264,8 +264,9 @@ def test_existing_project_uses_its_chosen_models(pipeline, project_id, kit):
 def test_suggestions_save_nothing(pipeline, project_id, kit):
     before = pipeline.load_project(project_id)
     entry = {"kind": "character", "index": 0}
-    pipeline.suggest(SuggestionRequest(field="image", draft=request("image", entry).draft, entry=entry,
-                                       project_id=project_id))
+    pipeline.suggest(SuggestionRequest.model_validate(
+        {"field": "image", "draft": request("image", entry).draft, "entry": entry, "project_id": project_id}
+    ))
 
     assert pipeline.load_project(project_id) == before
 
@@ -275,7 +276,7 @@ def test_suggestions_save_nothing(pipeline, project_id, kit):
 
 def test_mock_text_client_replies_to_suggestions_with_text(store, monkeypatch):
     model = store.load_catalog().default_model(ModelType.TEXT)
-    mock = BaseClient.get_client_class("mock", ModelType.TEXT)(model)
+    mock = MockTextClient(model)
     monkeypatch.setattr(random, "choice", lambda options: options[-1])
 
     assert mock.generate(text_prompt(request("title"))) == mock.SUGGESTIONS[-1]
@@ -284,7 +285,7 @@ def test_mock_text_client_replies_to_suggestions_with_text(store, monkeypatch):
 
 def test_mock_text_client_replies_to_voice_suggestions_with_a_listed_voice(store, monkeypatch):
     model = store.load_catalog().default_model(ModelType.TEXT)
-    mock = BaseClient.get_client_class("mock", ModelType.TEXT)(model)
+    mock = MockTextClient(model)
     monkeypatch.setattr(random, "choice", lambda options: options[-1])
 
     assert mock.generate(text_prompt(request("voice"), KIT_VOICES)) == "kit-bright"
@@ -301,7 +302,7 @@ def test_mock_suggests_mock_voices_by_seed(pipeline):
 
 
 def test_mock_images_are_png_files():
-    mock = BaseClient.get_client_class("mock", ModelType.IMAGE)
+    mock = MockImageClient
     assert all(image.startswith(b"\x89PNG\r\n\x1a\n") for image in mock.OUTPUTS)
 
 

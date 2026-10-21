@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["httpx2==2.13.1", "pytest==9.1.1"]
+dev = ["httpx2==2.13.1", "pyright[nodejs]==1.1.414", "pytest==9.1.1", "ruff==0.17.1"]
 # Models run on this machine's GPU (the Local platform, see docs/local-models.md). torch comes from the PyTorch
 # CUDA index: pip install --extra-index-url https://download.pytorch.org/whl/cu130 -e "server[local]"
 local = [
@@ -51,3 +51,34 @@ exclude = ["server.tests*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+ignore = [
+    # Pydantic copies a field's mutable default for each instance; Ruff can't tell that Record is a Pydantic model.
+    "RUF012",
+    # The clients share BaseClient's TypeVars; PEP 695 syntax would mean rewriting every generic client.
+    "UP046",
+    # Both guess types from names: SIM118 takes any .keys() for a dict's (MediaStore.keys() isn't), and SIM300 takes
+    # UPPER_CASE names for constants and flips comparisons that read naturally.
+    "SIM118",
+    "SIM300",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Migrations that have run stay as they were written.
+"db/migrations/versions/*" = ["E501", "RUF005"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["server"]
+
+[tool.pyright]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+# The repo's .venv, where the server is installed with its dev extra.
+venvPath = ".."
+venv = ".venv"

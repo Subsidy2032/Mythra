@@ -45,7 +45,7 @@ def add_track(
     or ambience. It can belong to a character, location or prop (owner_kind and owner_id), or to the whole project."""
     if (owner_kind is None) != (owner_id is None):
         raise ValueError("Give both owner_kind and owner_id, or neither")
-    owner = None if owner_kind is None else Owner(kind=owner_kind, id=owner_id)
+    owner = None if owner_kind is None or owner_id is None else Owner(kind=owner_kind, id=owner_id)
     return pipeline.add_track(project_id, name, file.file.read(), description=description, kind=kind, owner=owner)
 
 

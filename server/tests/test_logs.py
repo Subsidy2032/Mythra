@@ -23,7 +23,7 @@ def raised_exc_info():
 def settings(**overrides):
     values = dict(mythra_db_host="h", mythra_db_port=1, mythra_db_user="u", mythra_db_password="p",
                   mythra_db_name="n", mythra_test_db_name="t")
-    return Settings(_env_file=None, **{**values, **overrides})
+    return Settings.load(None, **{**values, **overrides})
 
 
 # Formatters
@@ -50,7 +50,8 @@ def test_records_without_fields_still_format():
 
 def test_json_format_is_one_parsable_object():
     data = json.loads(logs.JsonFormatter().format(make_record({"scene": 1}, raised_exc_info())))
-    assert (data["message"], data["level"], data["logger"], data["scene"]) == ("step finished", "INFO", "server.test", 1)
+    fields = (data["message"], data["level"], data["logger"], data["scene"])
+    assert fields == ("step finished", "INFO", "server.test", 1)
     assert "ValueError: boom" in data["error"]
     assert data["time"]
 

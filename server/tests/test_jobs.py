@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from conftest import DEFAULT_OUTPUTS, kit_project, states
@@ -10,7 +10,7 @@ from server.db.tables import JobRow
 from server.production.jobs import JobFinishedError, JobNotFoundError, ProjectBusyError
 from server.production.store import ProjectNotFoundError, SceneNotFoundError
 
-LONG_AGO = datetime(2026, 1, 1, tzinfo=timezone.utc)
+LONG_AGO = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def set_heartbeat(db_sessions, job_id, when):
@@ -263,7 +263,8 @@ def test_deleting_a_scene_or_project_deletes_its_jobs(pipeline, queue, db_sessio
     queue.enqueue_asset(project_id, "character", "hero")
 
     pipeline.delete_scene(project_id, 1)
-    assert [(job.scene, job.kind) for job in queue.for_project(project_id)] == [(2, "run_all"), (None, "generate_asset")]
+    jobs = [(job.scene, job.kind) for job in queue.for_project(project_id)]
+    assert jobs == [(2, "run_all"), (None, "generate_asset")]
 
     pipeline.delete_project(project_id)
     with db_sessions() as session:

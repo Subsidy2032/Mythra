@@ -15,7 +15,7 @@ class LipSyncStep(Step):
     BEFORE = None
 
     def targets(self, ctx):
-        return [Target.for_shot(ctx.scene.number, shot.id) for shot in ctx.shots()]
+        return [Target.for_shot(ctx.current_scene.number, shot.assigned_id) for shot in ctx.shots()]
 
     def dependencies(self, ctx, target):
         return [("video", target), ("voice", target)]

@@ -3,6 +3,7 @@ import random
 import pytest
 
 from server.clients.base_client import BaseClient
+from server.clients.mock_client.mock_speech_client import MockSpeechClient
 from server.clients.payloads import MusicInput, SoundInput
 from server.constants import ai_platforms
 from server.production.audio import read_audio
@@ -52,7 +53,7 @@ class TestMockClientForEveryType:
 
 def test_mock_speech_offers_its_default_voice(store, mock_models):
     model = mock_models[ai_platforms.ModelType.SPEECH]
-    voices = BaseClient.get_client_class("mock", model.type)(model).voices()
+    voices = MockSpeechClient(model).voices()
 
     assert store.load_catalog().platform("mock").default_voice in {voice.id for voice in voices}
 

@@ -2,6 +2,7 @@ import io
 import json
 import urllib.error
 import urllib.request
+from email.message import Message
 
 import pytest
 
@@ -28,7 +29,7 @@ def requests(monkeypatch):
             return self
 
         def __exit__(self, *exc):
-            return False
+            return None
 
     def fake_urlopen(request, timeout):
         sent.append((request.full_url, json.loads(request.data), timeout))
@@ -71,11 +72,11 @@ def test_without_a_seed_sends_none(model, requests):
 def test_a_model_not_pulled_says_how_to_pull_it(model, monkeypatch):
     def refuse(request, timeout):
         body = io.BytesIO(json.dumps({"error": "model 'qwen3.5:9b' not found"}).encode())
-        raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, body)
+        raise urllib.error.HTTPError(request.full_url, 404, "Not Found", Message(), body)
 
     monkeypatch.setattr(urllib.request, "urlopen", refuse)
 
-    with pytest.raises(ollama_text.OllamaError, match="not found; pull it with: .*ollama pull qwen3.5:9b"):
+    with pytest.raises(ollama_text.OllamaError, match=r"not found; pull it with: .*ollama pull qwen3\.5:9b"):
         LocalTextClient(model).generate("Write a scene")
 
 
@@ -85,5 +86,5 @@ def test_says_when_ollama_isnt_reachable(model, monkeypatch):
 
     monkeypatch.setattr(urllib.request, "urlopen", unreachable)
 
-    with pytest.raises(ollama_text.OllamaError, match="isn't reachable .*Connection refused"):
+    with pytest.raises(ollama_text.OllamaError, match=r"isn't reachable .*Connection refused"):
         LocalTextClient(model).generate("Write a scene")

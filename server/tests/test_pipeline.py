@@ -248,7 +248,8 @@ def test_voice_is_skipped_for_shots_without_a_line(pipeline, project_id, kit):
 
     pipeline.run(project_id, scene, "voice")
 
-    assert states(pipeline, project_id, scene, "voice") == {("voice", "shot_01"): "skipped", ("voice", "shot_02"): "done"}
+    voice_states = states(pipeline, project_id, scene, "voice")
+    assert voice_states == {("voice", "shot_01"): "skipped", ("voice", "shot_02"): "done"}
     assert len(kit.calls_of(ModelType.SPEECH)) == 1
 
 
@@ -270,7 +271,8 @@ def test_failure_on_one_shot_keeps_the_shots_before_it(pipeline, project_id, kit
     with pytest.raises(StepFailedError, match="provider refused"):
         pipeline.run(project_id, scene, "voice")
 
-    assert states(pipeline, project_id, scene, "voice") == {("voice", "shot_01"): "done", ("voice", "shot_02"): "failed"}
+    voice_states = states(pipeline, project_id, scene, "voice")
+    assert voice_states == {("voice", "shot_01"): "done", ("voice", "shot_02"): "failed"}
 
     kit.handlers.clear()
     kit.calls.clear()

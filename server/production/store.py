@@ -10,6 +10,7 @@ record them fails, they're deleted again. Takes that aren't saved yet have no cr
 import json
 import logging
 import time
+from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import Path
 
@@ -42,7 +43,6 @@ from server.production.models import (
     Document,
     Location,
     ModelChoice,
-    Owner,
     Project,
     Prop,
     Record,
@@ -51,6 +51,8 @@ from server.production.models import (
     Take,
     TakeSource,
     Track,
+    VoiceSample,
+    asset_kind,
 )
 from server.production.target import Target
 
@@ -192,10 +194,10 @@ class ProjectStore:
                 style=row.style,
                 aspect_ratio=row.aspect_ratio,
                 narrator_voices=row.narrator_voices,
-                narrator_voice_sample=row.narrator_voice_sample,
+                narrator_voice_sample=_voice_sample(row.narrator_voice_sample),
                 characters=[
                     Character(id=c.id, name=c.name, description=c.description, voices=c.voices,
-                              voice_sample=c.voice_sample, extra_images=c.extra_images)
+                              voice_sample=_voice_sample(c.voice_sample), extra_images=c.extra_images)
                     for c in characters
                 ],
                 locations=[
@@ -209,9 +211,12 @@ class ProjectStore:
                 ],
                 documents=[Document(id=d.id, name=d.name, text=d.text) for d in documents],
                 tracks=[
-                    Track(id=t.id, name=t.name, description=t.description, kind=t.kind,
-                          owner=None if t.owner_kind is None else Owner(kind=t.owner_kind, id=t.owner_id),
-                          media_key=t.media_key, content_hash=t.content_hash, duration_seconds=t.duration_seconds)
+                    # Validated from a dict, which turns the stored strings into their Literal types.
+                    Track.model_validate(dict(
+                        id=t.id, name=t.name, description=t.description, kind=t.kind,
+                        owner=None if t.owner_kind is None else dict(kind=t.owner_kind, id=t.owner_id),
+                        media_key=t.media_key, content_hash=t.content_hash, duration_seconds=t.duration_seconds,
+                    ))
                     for t in tracks
                 ],
                 model_choices={c.step: ModelChoice(platform=c.platform, model_id=c.model_id) for c in choices},
@@ -288,7 +293,8 @@ class ProjectStore:
         Rows go first: if deleting files then fails, they're orphans that delete_orphaned_media removes.
         """
         with self.sessions.begin() as session:
-            if session.execute(delete(ProjectRow).where(ProjectRow.id == project_id)).rowcount == 0:
+            query = delete(ProjectRow).where(ProjectRow.id == project_id)
+            if session.execute(query.returning(ProjectRow.id)).first() is None:
                 raise ProjectNotFoundError(f"No project {project_id!r}")
         return self.media.delete_folder(project_id)
 
@@ -344,7 +350,7 @@ class ProjectStore:
         """Delete a scene with its takes, then its media files; returns how many files went."""
         with self.sessions.begin() as session:
             query = delete(SceneRow).where(SceneRow.project_id == project_id, SceneRow.number == number)
-            if session.execute(query).rowcount == 0:
+            if session.execute(query.returning(SceneRow.number)).first() is None:
                 raise SceneNotFoundError(f"Project {project_id!r} has no scene {number}")
         return self.media.delete_folder(f"{project_id}/{_scene_folder(number)}")
 
@@ -435,8 +441,8 @@ class ProjectStore:
             recorded = set(session.scalars(select(TakeRow.media_key).where(TakeRow.media_key.is_not(None))))
             recorded |= set(session.scalars(select(TrackRow.media_key)))
             for column in (CharacterRow.voice_sample, ProjectRow.narrator_voice_sample):
-                samples = session.scalars(select(column).where(column.is_not(None)))
-                recorded |= {sample["media_key"] for sample in samples}
+                samples = session.scalars(select(column))
+                recorded |= {sample["media_key"] for sample in samples if sample is not None}
         return [key for key in candidates if key not in recorded]
 
     def delete_orphaned_media(self, min_age: timedelta = ORPHAN_MIN_AGE) -> list[str]:
@@ -482,8 +488,12 @@ def _json(record: Record | None) -> dict | None:
     return None if record is None else record.model_dump(mode="json")
 
 
-def _json_list(records: list[Record]) -> list[dict]:
+def _json_list(records: Sequence[Record]) -> list[dict]:
     return [record.model_dump(mode="json") for record in records]
+
+
+def _voice_sample(data: dict | None) -> VoiceSample | None:
+    return None if data is None else VoiceSample.model_validate(data)
 
 
 def _flush(session: Session, conflict_message: str) -> None:
@@ -503,11 +513,11 @@ def _media_key(project_id: str, step_name: str, target: Target, number: int, ext
         if target.image is not None:
             folder += f"/{target.image}"
     elif target.effect is not None:
-        folder = f"{_scene_folder(target.scene)}/shots/{target.shot}/{step_name}/{target.effect}"
+        folder = f"{_scene_folder(target.scene_number)}/shots/{target.shot}/{step_name}/{target.effect}"
     elif target.shot is not None:
-        folder = f"{_scene_folder(target.scene)}/shots/{target.shot}/{step_name}"
+        folder = f"{_scene_folder(target.scene_number)}/shots/{target.shot}/{step_name}"
     else:
-        folder = f"{_scene_folder(target.scene)}/{step_name}"
+        folder = f"{_scene_folder(target.scene_number)}/{step_name}"
     return f"{project_id}/{folder}/take_{number:02d}{extension}"
 
 
@@ -517,14 +527,15 @@ def _slots_query(project_id: str, scene_number: int | None):
 
 
 def _slot_key(row: SlotRow) -> str:
-    if row.scene_number is None:
-        target = Target.for_asset(row.asset_kind, row.asset_id, row.asset_image)
-    elif row.effect is not None:
-        target = Target.for_effect(row.scene_number, row.shot, row.effect)
-    elif row.shot is not None:
-        target = Target.for_shot(row.scene_number, row.shot)
-    else:
-        target = Target.for_scene(row.scene_number)
+    # The row holds the target's fields as save_scene wrote them.
+    target = Target(
+        scene=row.scene_number,
+        shot=row.shot,
+        effect=row.effect,
+        asset_kind=None if row.asset_kind is None else asset_kind(row.asset_kind),
+        asset_id=row.asset_id,
+        image=row.asset_image,
+    )
     return target.slot_key(row.step)
 
 
@@ -534,7 +545,7 @@ def _load_slots(session: Session, project_id: str, scene_number: int | None) -> 
     query = select(TakeRow).where(TakeRow.slot_id.in_(takes)).order_by(TakeRow.slot_id, TakeRow.number)
     for take in session.scalars(query):
         takes[take.slot_id].append(
-            Take(
+            Take.model_validate(dict(
                 number=take.number,
                 media_key=take.media_key,
                 content=take.content,
@@ -545,7 +556,7 @@ def _load_slots(session: Session, project_id: str, scene_number: int | None) -> 
                 duration_seconds=take.duration_seconds,
                 seed=take.seed,
                 created_at=take.created_at,
-            )
+            ))
         )
     return {
         _slot_key(row): Slot(takes=takes[row.id], selected=row.selected, skipped_hash=row.skipped_hash,

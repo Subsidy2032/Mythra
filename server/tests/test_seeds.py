@@ -3,7 +3,8 @@ import random
 import pytest
 from conftest import KIT_PLATFORM
 
-from server.clients.base_client import BaseClient
+from server.clients.mock_client.mock_image_client import MockImageClient
+from server.clients.payloads import ImageInput
 from server.constants.ai_platforms import Model, ModelType
 from server.production.models import MAX_SEED
 from server.production.suggestions import SuggestionRequest
@@ -105,10 +106,10 @@ def test_mock_models_take_seeds_and_make_the_same_output_for_the_same_one(store)
     for model in store.load_catalog().models("mock"):
         assert model.supports_seed, model
     model = store.load_catalog().model("mock", "mock-image")
-    mock = BaseClient.get_client_class("mock", ModelType.IMAGE)(model)
+    mock, cat = MockImageClient(model), ImageInput(prompt="a cat")
 
-    outputs = {mock.generate("a cat", seed=seed) for seed in range(20)}
-    assert mock.generate("a cat", seed=5) == mock.generate("a cat", seed=5) == random.Random(5).choice(mock.OUTPUTS)
+    outputs = {mock.generate(cat, seed=seed) for seed in range(20)}
+    assert mock.generate(cat, seed=5) == mock.generate(cat, seed=5) == random.Random(5).choice(mock.OUTPUTS)
     assert len(outputs) > 1
 
 

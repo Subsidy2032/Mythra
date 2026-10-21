@@ -27,14 +27,18 @@ _lock = threading.Lock()
 def _pipeline(repo: str) -> Any:
     """The pipeline for a Hugging Face repo, downloaded on first use and loaded once per process."""
     import torch
-    from diffusers import PipelineQuantizationConfig, QwenImage21Pipeline, TorchAoConfig
+
+    # diffusers exports these lazily, which Pyright takes for private imports.
+    from diffusers import PipelineQuantizationConfig, QwenImage21Pipeline, TorchAoConfig  # pyright: ignore[reportPrivateImportUsage]
     from torchao.quantization import Int8WeightOnlyConfig
     from transformers import BitsAndBytesConfig
 
     quantization = PipelineQuantizationConfig(
         quant_mapping={
             "transformer": TorchAoConfig(Int8WeightOnlyConfig()),
-            "text_encoder": BitsAndBytesConfig(
+            # diffusers takes transformers' quantization configs for transformers components, though its type
+            # annotation lists only its own.
+            "text_encoder": BitsAndBytesConfig(  # pyright: ignore[reportArgumentType]
                 load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.bfloat16
             ),
         }

@@ -22,20 +22,24 @@ class SoundEffectStep(Step):
     BEFORE = None
 
     def targets(self, ctx):
+        scene = ctx.current_scene.number
         return [
-            Target.for_effect(ctx.scene.number, shot.id, effect.id) for shot in ctx.shots() for effect in shot.sounds
+            Target.for_effect(scene, shot.assigned_id, effect.assigned_id)
+            for shot in ctx.shots()
+            for effect in shot.sounds
         ]
 
     def dependencies(self, ctx, target):
         # The effect has to start within the shot's clip, whose length comes from the shot's voice line.
-        return [("script", Target.for_scene(target.scene)), ("voice", Target.for_shot(target.scene, target.shot))]
+        scene = target.scene_number
+        return [("script", Target.for_scene(scene)), ("voice", Target.for_shot(scene, target.shot_id))]
 
     def plan(self, ctx, target):
         shot = ctx.shot(target)
         effect = next((effect for effect in shot.sounds if effect.id == target.effect), None)
         if effect is None:
             raise StepError(f"{shot.id} has no sound effect {target.effect}")
-        clip = shot_seconds(ctx, target.scene, shot.id)
+        clip = shot_seconds(ctx, target.scene_number, shot.assigned_id)
         if effect.start_seconds >= clip:
             raise StepError(
                 f"{effect.id} starts at {effect.start_seconds:g}s but {shot.id}'s clip is {clip}s; "

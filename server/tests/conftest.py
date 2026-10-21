@@ -4,7 +4,8 @@ import io
 import json
 import logging
 import wave
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 from alembic import command
@@ -181,6 +182,8 @@ KIT = Kit()
 
 class Recording:
     """Client behavior shared by the kit platforms: record the call, then return the handler's output."""
+
+    model_type: ModelType
 
     def generate(self, input_data: Any, seed: int | None = None) -> Any:
         KIT.calls.append((self.model_type, input_data))

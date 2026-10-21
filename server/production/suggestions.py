@@ -27,8 +27,8 @@ from server.production.audio import InvalidAudioError, read_audio
 from server.production.context import client_for
 from server.production.models import (
     MAX_DOCUMENT_CHARS,
-    AspectRatio,
     MAX_SEED,
+    AspectRatio,
     AssetKind,
     Id,
     ModelChoice,
@@ -36,6 +36,7 @@ from server.production.models import (
     Seed,
     TrackKind,
     check_document_sizes,
+    required,
 )
 from server.production.steps.ambience_step import AMBIENCE_PROMPT_ENDING
 from server.production.steps.base_step import StepError
@@ -166,11 +167,21 @@ class SuggestionRequest(Record):
             raise ValueError(f"The draft has no {self.entry.kind} {self.entry.index}")
         return self
 
+    # The validator checked that the field has the entry or track it needs, and that it's in the draft.
+
+    def target_ref(self) -> EntryRef:
+        return required(self.entry, f"{self.field} needs an entry")
+
     def target(self) -> DraftEntry:
-        return self.draft.entries(self.entry.kind)[self.entry.index]
+        ref = self.target_ref()
+        return self.draft.entries(ref.kind)[ref.index]
+
+    def target_character(self) -> DraftCharacter:
+        """The character whose voice is suggested."""
+        return self.draft.characters[self.target_ref().index]
 
     def target_track(self) -> DraftTrack:
-        return self.draft.tracks[self.track]
+        return self.draft.tracks[required(self.track, f"{self.field} needs a track")]
 
 
 @dataclass(frozen=True)
@@ -205,13 +216,13 @@ def suggest(request: SuggestionRequest, model: Model, voices: list[Voice] | None
         voice = offered_voice(reply, voices)
         return Suggestion(request.field, text=voice.id, voice=voice, seed=seed)
     if request.field == "image":
-        entry, draft = request.target(), request.draft
+        entry, kind, draft = request.target(), request.target_ref().kind, request.draft
         if isinstance(entry, DraftProp) and entry.must_match:
             raise ValueError(must_match_message(entry.name.strip() or "it"))
         if not entry.name.strip() and not entry.description.strip():
-            raise ValueError(f"Give the {request.entry.kind} a name or description before suggesting an image")
+            raise ValueError(f"Give the {kind} a name or description before suggesting an image")
         image = reference_request(
-            model, request.entry.kind, entry.name, entry.description, draft.style, draft.aspect_ratio,
+            model, kind, entry.name, entry.description, draft.style, draft.aspect_ratio,
             label=request.image_label.strip(),
         )
         return Suggestion(request.field, image=client.generate(image), seed=seed)
@@ -329,12 +340,13 @@ def text_prompt(request: SuggestionRequest, voices: list[Voice] | None = None) -
     elif request.field == "voice":
         narrator = request.entry is None
         ask = _VOICE_ASKS["narrator" if narrator else "character"]
-        current = draft.narrator_voice if narrator else request.target().voice
+        current = draft.narrator_voice if narrator else request.target_character().voice
     elif request.track is not None:
         track = request.target_track()
         ask, current = _TRACK_ASKS[(track.kind, request.field)], getattr(track, request.field)
     else:
-        ask, current = _ENTRY_ASKS[(request.entry.kind, request.field)], getattr(request.target(), request.field)
+        ask = _ENTRY_ASKS[(request.target_ref().kind, request.field)]
+        current = getattr(request.target(), request.field)
     if request.field == "voice":
         if current.strip():
             instruction = (
@@ -348,7 +360,7 @@ def text_prompt(request: SuggestionRequest, voices: list[Voice] | None = None) -
     else:
         instruction = "It's empty, so suggest one that fits."
     if request.field == "name":
-        others = "tracks" if request.track is not None else f"{request.entry.kind}s"
+        others = "tracks" if request.track is not None else f"{request.target_ref().kind}s"
         instruction += f" Make it clearly different from the other {others}' names."
     reply = "the voice's ID" if request.field == "voice" else f"the {request.field}"
     voice_list = ""

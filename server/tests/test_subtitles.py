@@ -101,7 +101,8 @@ def test_new_voice_timing_makes_the_subtitles_stale(pipeline, project_id, kit):
 
     assert states(pipeline, project_id, scene, "subtitles") == {("subtitles", None): "stale"}
     pipeline.run(project_id, scene, "subtitles")
-    assert "00:00:04.000 --> 00:00:06.000\nHERO: I'm home." in pipeline.read_take(project_id, scene, "subtitles").decode()
+    subtitles = pipeline.read_take(project_id, scene, "subtitles").decode()
+    assert "00:00:04.000 --> 00:00:06.000\nHERO: I'm home." in subtitles
 
 
 def test_edited_subtitles_can_be_uploaded(pipeline, project_id, kit):

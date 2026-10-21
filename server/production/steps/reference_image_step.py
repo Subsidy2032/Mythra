@@ -17,6 +17,8 @@ class ReferenceImageStep(Step):
     MODEL_TYPE = ModelType.IMAGE
     SCOPE = "asset"
     EXTENSION = ".png"
+    AFTER = "script"
+    BEFORE = None
 
     def targets(self, ctx):
         """The reference images the scene's shots use, each listed once."""

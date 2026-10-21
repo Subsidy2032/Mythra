@@ -23,6 +23,8 @@ class SubtitlesStep(Step):
     MODEL_TYPE = None
     SCOPE = "scene"
     EXTENSION = ".vtt"
+    AFTER = "music"
+    BEFORE = None
 
     def targets(self, ctx):
         return [Target.for_scene(ctx.scene.number)]

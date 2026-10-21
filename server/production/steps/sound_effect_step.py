@@ -18,6 +18,8 @@ class SoundEffectStep(Step):
     MODEL_TYPE = ModelType.SOUND
     SCOPE = "effect"
     EXTENSION = ".mp3"
+    AFTER = "lipsync"
+    BEFORE = None
 
     def targets(self, ctx):
         return [

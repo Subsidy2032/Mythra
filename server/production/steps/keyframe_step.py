@@ -13,6 +13,8 @@ class KeyframeStep(Step):
     MODEL_TYPE = ModelType.IMAGE
     SCOPE = "shot"
     EXTENSION = ".png"
+    AFTER = "voice"
+    BEFORE = None
 
     def targets(self, ctx):
         return [Target.for_shot(ctx.scene.number, shot.id) for shot in ctx.shots()]

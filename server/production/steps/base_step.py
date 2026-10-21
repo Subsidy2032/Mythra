@@ -57,6 +57,10 @@ class Step(ABC):
     MODEL_TYPE: ClassVar[ModelType | None]
     SCOPE: ClassVar[Scope]
     EXTENSION: ClassVar[str]
+    # Where next_actions() offers the step: the name of a step it comes after and of one it comes before, or None for
+    # no step on that side. Every step sets both, and together they must give exactly one order (see order.py).
+    AFTER: ClassVar[str | None]
+    BEFORE: ClassVar[str | None]
 
     @abstractmethod
     def targets(self, ctx: "StepContext") -> list[Target]:

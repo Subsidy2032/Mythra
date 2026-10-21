@@ -21,6 +21,8 @@ class AmbienceStep(Step):
     MODEL_TYPE = ModelType.SOUND
     SCOPE = "scene"
     EXTENSION = ".mp3"
+    AFTER = "sound_effect"
+    BEFORE = None
 
     def targets(self, ctx):
         return [Target.for_scene(ctx.scene.number)]

@@ -59,6 +59,8 @@ class ScriptStep(Step):
     MODEL_TYPE = ModelType.TEXT
     SCOPE = "scene"
     EXTENSION = ".json"
+    AFTER = None
+    BEFORE = None
 
     def targets(self, ctx):
         return [Target.for_scene(ctx.scene.number)]

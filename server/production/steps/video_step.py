@@ -13,6 +13,8 @@ class VideoStep(Step):
     MODEL_TYPE = ModelType.VIDEO
     SCOPE = "shot"
     EXTENSION = ".mp4"
+    AFTER = "keyframe"
+    BEFORE = None
 
     def targets(self, ctx):
         return [Target.for_shot(ctx.scene.number, shot.id) for shot in ctx.shots()]

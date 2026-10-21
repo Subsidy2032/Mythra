@@ -53,17 +53,10 @@ from server.production.models import (
     VoiceSample,
     check_document_sizes,
 )
-from server.production.steps.ambience_step import AmbienceStep
 from server.production.steps.base_step import Step, StepError
-from server.production.steps.keyframe_step import KeyframeStep
-from server.production.steps.lipsync_step import LipSyncStep
-from server.production.steps.music_step import MusicStep
-from server.production.steps.reference_image_step import ReferenceImageStep, must_match, must_match_message
-from server.production.steps.script_step import ScriptStep, prepare_script
-from server.production.steps.sound_effect_step import SoundEffectStep
-from server.production.steps.subtitles_step import SubtitlesStep
-from server.production.steps.video_step import VideoStep
-from server.production.steps.voice_step import VoiceStep
+from server.production.steps.order import order_steps, step_classes
+from server.production.steps.reference_image_step import must_match, must_match_message
+from server.production.steps.script_step import prepare_script
 from server.production.store import ProjectStore
 from server.production.suggestions import (
     IMAGE_STEP,
@@ -83,19 +76,9 @@ MAX_VOICE_SAMPLE_BYTES = 10 * 1024 * 1024
 # What a voice says when it's played before being chosen (voice_sample).
 VOICE_SAMPLE_LINE = "Hello. This is how I sound when I read a line of your story."
 
-# The order steps are offered in by next_actions(); dependencies decide what can actually run.
-STEPS: tuple[Step, ...] = (
-    ScriptStep(),
-    ReferenceImageStep(),
-    VoiceStep(),
-    KeyframeStep(),
-    VideoStep(),
-    LipSyncStep(),
-    SoundEffectStep(),
-    AmbienceStep(),
-    MusicStep(),
-    SubtitlesStep(),
-)
+# Every step in the steps package, in the order next_actions() offers them (each step's AFTER and BEFORE);
+# dependencies decide what can actually run.
+STEPS: tuple[Step, ...] = tuple(step_class() for step_class in order_steps(step_classes()))
 STEPS_BY_NAME = {step.NAME: step for step in STEPS}
 
 class Keep(Enum):

@@ -19,6 +19,8 @@ class MusicStep(Step):
     MODEL_TYPE = ModelType.MUSIC
     SCOPE = "scene"
     EXTENSION = ".mp3"
+    AFTER = "ambience"
+    BEFORE = None
 
     def targets(self, ctx):
         return [Target.for_scene(ctx.scene.number)]

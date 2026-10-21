@@ -11,6 +11,8 @@ class VoiceStep(Step):
     MODEL_TYPE = ModelType.SPEECH
     SCOPE = "shot"
     EXTENSION = ".mp3"
+    AFTER = "reference_image"
+    BEFORE = None
 
     def targets(self, ctx):
         return [Target.for_shot(ctx.scene.number, shot.id) for shot in ctx.shots()]

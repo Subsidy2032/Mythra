@@ -128,6 +128,10 @@ Documents are plain text or Markdown. Briefs often come as PDFs; extracting thei
 ### Agents inside steps
 Replace a step's single model call with a tool-using agent where it helps, for example a critic that checks a shot against the script and the bible and asks for a redo.
 
+### Changes that need edits in several places
+- **The client's copy of the API's types.** `client/src/lib/api.ts` repeats every response the client reads (`Project`, `Track`, `Model`, `Voice`…), so changing an API response means changing it there too, and a mismatch only shows at runtime. FastAPI already publishes an OpenAPI schema the client's types could come from. Don't generate TypeScript from the Python code itself.
+- **Records copied field by field to and from rows.** `server/production/store.py` lists every field of characters, locations, props and tracks when loading them and again when saving them. A new field on `Character` means the model, the table and its migration, both of those lists, the API schema and the client. Loading could validate rows straight into records (`model_validate(row, from_attributes=True)`); the JSON columns (voice samples, extra images) make saving harder.
+
 ## Found while building
 
 - **A server test failed once, and which one is unknown.** On 2026-10-20 one full run of `pytest server` had 1 failure in 511 tests, right after the API and worker had been rebuilt and while a large download was running. The output wasn't kept, and the next 16 runs all passed. Tests must never fail by chance, so when it shows up again, keep the output (`-rf`) and make the test deterministic. Suspects are tests whose outcome depends on timing or on the shared test database.

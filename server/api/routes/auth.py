@@ -7,6 +7,8 @@ from server.api.schemas import LoginRequest, PasswordChange
 from server.auth.users import Login, User
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+# Included without a login, since logging in is how a user gets a session; /me, /password and /logout check theirs.
+PUBLIC = True
 
 
 @router.post("/login")

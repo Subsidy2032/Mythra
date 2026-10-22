@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from server.api.deps import LoggedIn
-from server.api.routes import assets, auth, jobs, library, media, models, projects, scenes, suggestions
+from server.api.routes import route_modules
 from server.auth.users import AuthenticationError, PasswordChangeRequiredError, UserStore
 from server.clients.base_client import ClientNotFoundError
 from server.logs import configure_logging
@@ -44,10 +44,9 @@ def create_app(
     app.state.users = users or UserStore(app.state.pipeline.store.sessions)
     for error_class, status_code in ERROR_STATUS.items():
         app.add_exception_handler(error_class, _error_response(status_code))
-    # Logging in is the only thing allowed without a session; everything else needs a user with their own password.
-    app.include_router(auth.router)
-    for module in (projects, library, scenes, assets, jobs, models, media, suggestions):
-        app.include_router(module.router, dependencies=[LoggedIn])
+    # Everything needs a user with their own password, except the routes of a module that sets PUBLIC (logging in).
+    for module in route_modules():
+        app.include_router(module.router, dependencies=[] if getattr(module, "PUBLIC", False) else [LoggedIn])
     return app
 
 

@@ -7,7 +7,7 @@ import pydantic
 from server.constants.ai_platforms import ModelType
 from server.production.models import MAIN_IMAGE, Project, SceneState, Script, Shot, Take, Track, TrackKind
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
-from server.production.steps.tracks import KIND_NAMES
+from server.production.steps.tracks import track_kind, track_steps
 from server.production.target import Target
 
 _EXAMPLE = {
@@ -48,10 +48,6 @@ _EXAMPLE = {
         }
     ],
 }
-
-
-# How the prompt heads the project's tracks of each kind.
-_TRACK_HEADINGS = {"music": "Music", "effect": "Sound effects", "ambience": "Ambience"}
 
 
 class ScriptStep(Step):
@@ -181,7 +177,7 @@ def _check_track(project: Project, track_id: str, kind: TrackKind, user: str) ->
         raise StepError(f"{user} refers to unknown track {track_id!r}")
     if track.kind != kind:
         raise StepError(
-            f"{user} uses track {track_id!r}, which is {KIND_NAMES[track.kind]}, not {KIND_NAMES[kind]}"
+            f"{user} uses track {track_id!r}, which is {track_kind(track.kind).phrase}, not {track_kind(kind).phrase}"
         )
     return track
 
@@ -250,8 +246,9 @@ def _prompt(project: Project, summaries: list[tuple[int, str]], direction: str |
     )
     characters, locations, props = (text or "None yet." for text in (characters, locations, props))
     tracks = "\n\n".join(
-        f"{heading}:\n" + ("\n".join(_track(project, t) for t in project.tracks if t.kind == kind) or "None.")
-        for kind, heading in _TRACK_HEADINGS.items()
+        f"{track_kind(kind).heading}:\n"
+        + ("\n".join(_track(project, t) for t in project.tracks if t.kind == kind) or "None.")
+        for kind in track_steps()
     )
     documents = "".join(
         f"\nProject document \"{document.name}\" (follow it):\n{document.text.strip()}\n"

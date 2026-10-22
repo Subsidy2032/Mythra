@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { EntryKind, SuggestionField, SuggestionRequest, TrackKind } from "@/lib/project-form";
+import type { EntryKind, ModelType, SuggestionField, SuggestionRequest, TrackKind } from "@/lib/project-form";
 
 // The Mythra API (server/api). Called from the Next server only; the browser never talks to it.
 const API_URL = process.env.MYTHRA_API_URL ?? "http://127.0.0.1:8000";
@@ -61,6 +61,35 @@ export type Model = {
   is_default: boolean;
   // Speech models: the voice speakers without one get on the model's platform; null means each needs one.
   default_voice: string | null;
+};
+
+/** A kind of track a project can have, as the step that makes it describes it. */
+export type TrackKindRule = {
+  kind: TrackKind;
+  // Such as "Sound effect", and in a sentence, "a sound effect".
+  label: string;
+  phrase: string;
+  // The type of the model that makes its audio.
+  model_type: ModelType;
+  // How long a new track's generated audio is until changed, in seconds.
+  default_seconds: number;
+  // A track of the kind a project could have, shown in empty fields.
+  example_name: string;
+  example_description: string;
+};
+
+/** What a project can hold, for the form to check before sending it; the API checks everything again. */
+export type ProjectRules = {
+  max_seed: number;
+  max_document_chars: number;
+  max_total_document_chars: number;
+  max_track_bytes: number;
+  max_voice_sample_bytes: number;
+  // The extensions of the audio formats tracks and voice recordings can be in, such as ".mp3".
+  audio_extensions: string[];
+  // A model is chosen for each type, for every step of that type.
+  model_types: ModelType[];
+  track_kinds: TrackKindRule[];
 };
 
 /** A voice cloned from a recording, now the speaker's voice on platform. */
@@ -276,6 +305,10 @@ export function cloneVoice(
   body.set("consent", String(consent));
   const speaker = characterId === null ? "narrator" : `characters/${encodeURIComponent(characterId)}`;
   return request(`/projects/${encodeURIComponent(projectId)}/${speaker}/voice-sample`, { method: "PUT", token, body });
+}
+
+export function getProjectRules(token: string): Promise<ProjectRules> {
+  return request("/project-rules", { token });
 }
 
 /** Models that can run, of one type or of every type. */

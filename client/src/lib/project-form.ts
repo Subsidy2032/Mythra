@@ -1,42 +1,26 @@
-import type { Model } from "@/lib/api";
+import type { Model, ProjectRules, TrackKindRule } from "@/lib/api";
 
 // The new-project form's fields, how they travel as FormData to the Server Action, and the checks both
-// sides run: the browser before submitting, the action again on what it receives.
+// sides run: the browser before submitting, the action again on what it receives. What the API decides (its
+// limits, audio formats, model types and track kinds) comes from it as ProjectRules.
 
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 // Below serverActions.bodySizeLimit in next.config.ts, which also counts the form's other fields.
 export const MAX_TOTAL_IMAGE_BYTES = 50 * 1024 * 1024;
 // Converted to PNG before upload (src/lib/images.ts): reference images are stored as PNG.
 export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
-// Music tracks are sent as they are; the API reads their format and length (server/production/audio.py).
-export const MAX_TRACK_BYTES = 30 * 1024 * 1024;
+// Tracks and voice recordings are sent as they are, so these stay below the body size limit too.
 export const MAX_TOTAL_TRACK_BYTES = 60 * 1024 * 1024;
-export const AUDIO_EXTENSIONS = [".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac"];
-// What a track is for (TrackKind in server/production/models.py), and the model type that generates it.
-export const TRACK_KINDS = ["music", "effect", "ambience"] as const;
-export type TrackKind = (typeof TRACK_KINDS)[number];
-export const TRACK_LABELS: Record<TrackKind, string> = { music: "Music", effect: "Sound effect", ambience: "Ambience" };
-export const TRACK_MODEL_TYPES = { music: "music", effect: "sound", ambience: "sound" } as const;
-// How long a new track's generated audio is, in seconds, until changed.
-export const DEFAULT_TRACK_SECONDS: Record<TrackKind, number> = { music: 30, effect: 3, ambience: 20 };
-// Recordings a voice is cloned from, sent as they are like tracks (MAX_VOICE_SAMPLE_BYTES in the API's pipeline.py).
-export const MAX_VOICE_SAMPLE_BYTES = 10 * 1024 * 1024;
 export const MAX_TOTAL_VOICE_SAMPLE_BYTES = 30 * 1024 * 1024;
-// Documents go into prompts whole; the API's limits (server/production/models.py).
-export const MAX_DOCUMENT_CHARS = 20_000;
-export const MAX_TOTAL_DOCUMENT_CHARS = 60_000;
+// Documents are read in the browser, as text.
 export const DOCUMENT_EXTENSIONS = [".txt", ".md"];
-// The largest seed models are given (MAX_SEED in server/production/models.py).
-export const MAX_SEED = 2 ** 31 - 1;
 // Offered when the default image and video models list no aspect ratios in common.
 export const FALLBACK_ASPECT_RATIOS = ["16:9", "9:16", "1:1"];
 
 export type EntryKind = "character" | "location" | "prop";
-
-// The API's model types (ModelType in server/constants/ai_platforms.py). A model is chosen per type, for every step
-// of that type.
-export const MODEL_TYPES = ["text", "image", "video", "speech", "music", "sound", "lipsync"] as const;
-export type ModelType = (typeof MODEL_TYPES)[number];
+// One of ProjectRules.model_types and ProjectRules.track_kinds.
+export type ModelType = string;
+export type TrackKind = string;
 
 /** A model in the catalog, by its platform and ID. */
 export type ModelRef = { platform: string; modelId: string };
@@ -162,20 +146,30 @@ export function imageError(file: File): string | null {
   return null;
 }
 
-function audioError(file: File, maxBytes: number): string | null {
-  if (!AUDIO_EXTENSIONS.some((extension) => file.name.toLowerCase().endsWith(extension))) {
-    return `${file.name} isn't an MP3, WAV, M4A, Ogg or FLAC file`;
+/** The rule for a kind of track; a kind the API doesn't have gets the first kind's (validateProject reports it). */
+export function trackKindRule(rules: ProjectRules, kind: TrackKind): TrackKindRule {
+  return rules.track_kinds.find((rule) => rule.kind === kind) ?? rules.track_kinds[0];
+}
+
+/** "a, b or c". */
+export function orList(items: string[]): string {
+  return items.length > 1 ? `${items.slice(0, -1).join(", ")} or ${items.at(-1)}` : (items[0] ?? "");
+}
+
+function audioError(file: File, maxBytes: number, extensions: string[]): string | null {
+  if (!extensions.some((extension) => file.name.toLowerCase().endsWith(extension))) {
+    return `${file.name} isn't ${orList(extensions.map((extension) => extension.slice(1).toUpperCase()))} audio`;
   }
   if (file.size > maxBytes) return `${file.name} is larger than ${maxBytes / 1024 / 1024} MB`;
   return null;
 }
 
-export function trackError(file: File): string | null {
-  return audioError(file, MAX_TRACK_BYTES);
+export function trackError(file: File, rules: ProjectRules): string | null {
+  return audioError(file, rules.max_track_bytes, rules.audio_extensions);
 }
 
-export function voiceSampleError(file: File): string | null {
-  return audioError(file, MAX_VOICE_SAMPLE_BYTES);
+export function voiceSampleError(file: File, rules: ProjectRules): string | null {
+  return audioError(file, rules.max_voice_sample_bytes, rules.audio_extensions);
 }
 
 /** Finds names that would make the same ID (the API makes IDs from names) within one list. */
@@ -218,7 +212,7 @@ function extraImagesProblem(entry: EntryInput): string | null {
  * A recording to clone a voice from must be audio, with the speaker's permission confirmed. Without one, when the
  * speech platform has no default voice (voiceRequired), every speaker needs a voice, or their lines can't be spoken.
  */
-function voiceProblem(input: ProjectInput, voiceRequired: boolean): string | null {
+function voiceProblem(input: ProjectInput, rules: ProjectRules, voiceRequired: boolean): string | null {
   const speakers = [
     ...input.characters.map((character, index) => ({
       who: character.name.trim() || `character ${index + 1}`,
@@ -236,7 +230,7 @@ function voiceProblem(input: ProjectInput, voiceRequired: boolean): string | nul
   let sampleBytes = 0;
   for (const { who, voice, sample, consent } of speakers) {
     if (sample) {
-      const error = voiceSampleError(sample);
+      const error = voiceSampleError(sample, rules);
       if (error) return error;
       if (!consent) return `Confirm that you have permission to clone the voice of ${who}`;
       sampleBytes += sample.size;
@@ -254,7 +248,11 @@ function voiceProblem(input: ProjectInput, voiceRequired: boolean): string | nul
  * The first problem with the form, or null when it can be sent. voiceRequired: the chosen speech model's platform has
  * no default voice.
  */
-export function validateProject(input: ProjectInput, { voiceRequired = false } = {}): string | null {
+export function validateProject(
+  input: ProjectInput,
+  rules: ProjectRules,
+  { voiceRequired = false } = {},
+): string | null {
   if (!input.title.trim()) return "Give the project a title";
   if (!idFromName(input.title, "-")) return "The title needs at least one Latin letter or digit, to make the project's ID";
   if (!input.premise.trim()) return "Describe the premise";
@@ -288,12 +286,14 @@ export function validateProject(input: ProjectInput, { voiceRequired = false } =
   let trackBytes = 0;
   for (const track of input.tracks) {
     const name = track.name.trim();
-    if (!TRACK_KINDS.includes(track.kind)) return `Choose whether track "${name}" is music, a sound effect or ambience`;
+    if (!rules.track_kinds.some(({ kind }) => kind === track.kind)) {
+      return `Choose whether track "${name}" is ${orList(rules.track_kinds.map(({ phrase }) => phrase))}`;
+    }
     if (track.owner && track.owner.index >= entriesOf(input, track.owner.kind).length) {
       return `Track "${name}" belongs to a ${track.owner.kind} that isn't in the project`;
     }
     if (!track.file) return `Upload or generate the audio of track "${name}"`;
-    const error = trackError(track.file);
+    const error = trackError(track.file, rules);
     if (error) return error;
     trackBytes += track.file.size;
   }
@@ -306,15 +306,15 @@ export function validateProject(input: ProjectInput, { voiceRequired = false } =
   let characters = 0;
   for (const document of input.documents) {
     if (!document.text.trim()) return `Document "${document.name.trim()}" is empty`;
-    if (document.text.length > MAX_DOCUMENT_CHARS) {
-      return `Document "${document.name.trim()}" is longer than ${MAX_DOCUMENT_CHARS} characters`;
+    if (document.text.length > rules.max_document_chars) {
+      return `Document "${document.name.trim()}" is longer than ${rules.max_document_chars} characters`;
     }
     characters += document.text.length;
   }
-  if (characters > MAX_TOTAL_DOCUMENT_CHARS) {
-    return `The documents add up to more than ${MAX_TOTAL_DOCUMENT_CHARS} characters`;
+  if (characters > rules.max_total_document_chars) {
+    return `The documents add up to more than ${rules.max_total_document_chars} characters`;
   }
-  return voiceProblem(input, voiceRequired);
+  return voiceProblem(input, rules, voiceRequired);
 }
 
 /**
@@ -332,7 +332,7 @@ export function toFormData(input: ProjectInput): FormData {
   data.set("narrator_voice", input.narratorVoice);
   if (input.narratorVoiceSample) data.set("narrator_voice_sample", input.narratorVoiceSample);
   if (input.narratorVoiceConsent) data.set("narrator_voice_consent", "on");
-  for (const [type, model] of Object.entries(input.models)) data.set(`model.${type}`, modelKey(model));
+  for (const [type, model] of Object.entries(input.models)) if (model) data.set(`model.${type}`, modelKey(model));
   for (const kind of KINDS) {
     for (const [index, entry] of entriesOf(input, kind).entries()) {
       data.set(`${kind}.${index}.name`, entry.name);
@@ -418,7 +418,7 @@ export function fromFormData(data: FormData): ProjectInput {
       name: text(`track.${index}.name`),
       description: text(`track.${index}.description`),
       // Checked by validateProject.
-      kind: text(`track.${index}.kind`) as TrackKind,
+      kind: text(`track.${index}.kind`),
       owner: entryRef(text(`track.${index}.owner`)),
       seconds: Number(text(`track.${index}.seconds`)) || 0,
       file: file(`track.${index}.file`),
@@ -431,7 +431,9 @@ export function fromFormData(data: FormData): ProjectInput {
     narratorVoiceSample: file("narrator_voice_sample"),
     narratorVoiceConsent: data.get("narrator_voice_consent") === "on",
     models: Object.fromEntries(
-      MODEL_TYPES.filter((type) => text(`model.${type}`)).map((type) => [type, modelRef(text(`model.${type}`))]),
+      [...data.keys()]
+        .filter((key) => key.startsWith("model.") && text(key))
+        .map((key) => [key.slice("model.".length), modelRef(text(key))]),
     ),
   };
 }
@@ -479,9 +481,9 @@ export function suggestionRequest(
   };
 }
 
-/** A seed from 0 to MAX_SEED, drawn with random (a number from 0 up to 1, like Math.random's). */
-export function randomSeed(random: () => number = Math.random): number {
-  return Math.floor(random() * (MAX_SEED + 1));
+/** A seed from 0 to maxSeed (ProjectRules.max_seed), drawn with random (a number from 0 up to 1, like Math.random's). */
+export function randomSeed(maxSeed: number, random: () => number = Math.random): number {
+  return Math.floor(random() * (maxSeed + 1));
 }
 
 /** "<platform>/<model ID>": platforms have no slashes, but model IDs may. */
@@ -497,14 +499,16 @@ export function modelRef(key: string): ModelRef {
 /** Model choices as the API takes them. */
 export function apiModels(models: ModelChoices): Record<string, { platform: string; model_id: string }> {
   return Object.fromEntries(
-    Object.entries(models).map(([type, { platform, modelId }]) => [type, { platform, model_id: modelId }]),
+    Object.entries(models).flatMap(([type, model]) =>
+      model ? [[type, { platform: model.platform, model_id: model.modelId }]] : [],
+    ),
   );
 }
 
 /** The model each type starts with: its default model, or else the first one offered. */
-export function initialModels(models: Model[]): ModelChoices {
+export function initialModels(models: Model[], modelTypes: ModelType[]): ModelChoices {
   const choices: ModelChoices = {};
-  for (const type of MODEL_TYPES) {
+  for (const type of modelTypes) {
     const offered = models.filter((model) => model.type === type);
     const model = offered.find((candidate) => candidate.is_default) ?? offered[0];
     if (model) choices[type] = { platform: model.platform, modelId: model.id };

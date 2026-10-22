@@ -10,6 +10,7 @@ import {
   cloneVoice,
   createProject,
   deleteProject,
+  getProjectRules,
   listVoices,
   setCharacterVoice,
   setNarratorVoice,
@@ -62,7 +63,7 @@ export async function createNewProject(_state: CreateProjectState, formData: For
   if (!token) redirect("/login");
   const input = fromFormData(formData);
   // The voices offered aren't sent with the form; the browser checked them, and the API takes any voice ID.
-  const invalid = validateProject(input);
+  const invalid = validateProject(input, await getProjectRules(token));
   // Voices are only offered when there's a speech model.
   const voicePlatform = input.models.speech?.platform ?? "";
   if (invalid) return { error: invalid };

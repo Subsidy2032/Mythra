@@ -38,20 +38,19 @@ from server.production.models import (
     check_document_sizes,
     required,
 )
-from server.production.steps.ambience_step import AMBIENCE_PROMPT_ENDING
 from server.production.steps.base_step import StepError
 from server.production.steps.formats import max_seconds
 from server.production.steps.reference_image_step import must_match_message, reference_request
+from server.production.steps.tracks import track_kind, track_steps
 
 SuggestionField = Literal["title", "premise", "style", "name", "description", "image", "voice", "audio"]
 PROJECT_FIELDS = ("title", "premise", "style")
-# The step whose chosen model makes each kind of suggestion in an existing project.
+# The step whose chosen model makes each kind of suggestion in an existing project; a track's audio is made by the
+# step that makes its kind of track (track_steps).
 TEXT_STEP = "script"
 IMAGE_STEP = "reference_image"
 # The voices offered are those of this step's model.
 VOICE_STEP = "voice"
-# The step whose chosen model makes each kind of track.
-TRACK_STEPS: dict[TrackKind, str] = {"music": "music", "effect": "sound_effect", "ambience": "ambience"}
 # Every text suggestion prompt starts with this; the mock text client looks for it to reply with text, not a script.
 PROMPT_OPENING = "You are helping to set up a movie project."
 # Heads the list of voices in a voice prompt, one "- <id>: <name>, <description>" per line; the mock text client
@@ -240,8 +239,7 @@ def suggest(request: SuggestionRequest, model: Model, voices: list[Voice] | None
 def track_request(
     model: Model, kind: TrackKind, name: str, description: str, seconds: float
 ) -> MusicInput | SoundInput:
-    """The request for a track's audio: music for the music model, or a sound effect or ambience (made to loop) for
-    the sound model."""
+    """The request for a track's audio, as the step that makes its kind of track asks its model for one."""
     subject = ". ".join(part.strip() for part in (name, description) if part.strip())
     if not subject:
         raise ValueError("Give the track a name or description before generating its audio")
@@ -250,11 +248,7 @@ def track_request(
     longest = max_seconds(model)
     if seconds > longest:
         raise ValueError(f"The track is {seconds:g}s but {model} makes at most {longest}s")
-    if kind == "music":
-        return MusicInput(prompt=subject, duration_seconds=seconds)
-    if kind == "ambience":
-        return SoundInput(prompt=f"{subject}. {AMBIENCE_PROMPT_ENDING}", duration_seconds=seconds, loop=True)
-    return SoundInput(prompt=subject, duration_seconds=seconds)
+    return track_steps()[kind].track_input(subject, seconds)
 
 
 def parse_text(reply: str) -> str:
@@ -303,24 +297,6 @@ _ENTRY_ASKS = {
         "markings), concrete enough to draw it the same way in every shot, in a sentence or two"
     ),
 }
-_TRACK_ASKS = {
-    ("music", "name"): "a name for the marked music track",
-    ("music", "description"): (
-        "a description of the marked music track: genre, instruments, tempo and mood, concrete enough for a music "
-        "model to compose it, in a sentence or two"
-    ),
-    ("effect", "name"): "a name for the marked sound effect",
-    ("effect", "description"): (
-        "a description of the marked sound effect: what makes the sound and how it sounds (texture, pitch, how it "
-        "starts and fades), concrete enough for a sound model to make it, in a sentence"
-    ),
-    ("ambience", "name"): "a name for the marked ambience",
-    ("ambience", "description"): (
-        "a description of the marked ambience: the continuous background sound of a place (its sources, how near "
-        "or far, how busy), concrete enough for a sound model to make it, in a sentence"
-    ),
-}
-_TRACK_KINDS = {"music": "music", "effect": "sound effect", "ambience": "ambience"}
 _VOICE_ASKS = {
     "character": (
         "a voice for the marked character: one that fits who they are (age, sex, personality, where they're from) "
@@ -342,8 +318,9 @@ def text_prompt(request: SuggestionRequest, voices: list[Voice] | None = None) -
         ask = _VOICE_ASKS["narrator" if narrator else "character"]
         current = draft.narrator_voice if narrator else request.target_character().voice
     elif request.track is not None:
-        track = request.target_track()
-        ask, current = _TRACK_ASKS[(track.kind, request.field)], getattr(track, request.field)
+        track, kind = request.target_track(), track_kind(request.target_track().kind)
+        ask = {"name": kind.name_ask, "description": kind.description_ask}[request.field]
+        current = getattr(track, request.field)
     else:
         ask = _ENTRY_ASKS[(request.target_ref().kind, request.field)]
         current = getattr(request.target(), request.field)
@@ -418,7 +395,7 @@ def _entries(request: SuggestionRequest, kind: AssetKind) -> str:
 def _tracks(request: SuggestionRequest) -> str:
     lines = []
     for index, track in enumerate(request.draft.tracks):
-        line = f"{index + 1}. {_TRACK_KINDS[track.kind]}, {track.name.strip() or _EMPTY}: "
+        line = f"{index + 1}. {track_kind(track.kind).name}, {track.name.strip() or _EMPTY}: "
         line += track.description.strip() or _EMPTY
         if track.owner is not None:
             owner = request.draft.entries(track.owner.kind)[track.owner.index]

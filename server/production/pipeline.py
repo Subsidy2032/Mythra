@@ -57,11 +57,11 @@ from server.production.steps.base_step import Step, StepError
 from server.production.steps.order import order_steps, step_classes
 from server.production.steps.reference_image_step import must_match, must_match_message
 from server.production.steps.script_step import prepare_script
+from server.production.steps.tracks import track_steps
 from server.production.store import ProjectStore
 from server.production.suggestions import (
     IMAGE_STEP,
     TEXT_STEP,
-    TRACK_STEPS,
     VOICE_STEP,
     Suggestion,
     SuggestionRequest,
@@ -547,7 +547,7 @@ class Pipeline:
             if request.field == "image":
                 step_name = IMAGE_STEP
             elif request.field == "audio":
-                step_name = TRACK_STEPS[request.target_track().kind]
+                step_name = track_steps()[request.target_track().kind].NAME
             model = self._suggestion_model(request, step_name)
             # A voice is chosen from the voices of the model that will speak the lines.
             voices = []

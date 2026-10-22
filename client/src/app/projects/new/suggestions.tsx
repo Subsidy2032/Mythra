@@ -2,10 +2,11 @@
 
 import { useState, useTransition } from "react";
 
-import { MAX_SEED, randomSeed, type SuggestionRequest } from "@/lib/project-form";
+import { randomSeed, type SuggestionRequest } from "@/lib/project-form";
 
 import { suggestField, type SuggestState } from "./actions";
 import styles from "./new-project.module.css";
+import { useRules } from "./rules";
 import { ZoomableImage } from "./zoomable-image";
 
 /** A field's seed kept by the form rather than the field, such as an image's, which images added after it get. */
@@ -57,6 +58,7 @@ export function SeedToggle({ label, seed }: { label: string; seed: SeedState }) 
 
 /** The seed to suggest a field with, once shown: typed, made at random here, or empty for a new one each time. */
 export function SeedInput({ label, seed }: { label: string; seed: SeedState }) {
+  const maxSeed = useRules().max_seed;
   if (!seed.seedable || !seed.open) return null;
   return (
     <div className={styles.seedField}>
@@ -65,7 +67,7 @@ export function SeedInput({ label, seed }: { label: string; seed: SeedState }) {
         <input
         type="number"
         min={0}
-        max={MAX_SEED}
+        max={maxSeed}
         step={1}
         value={seed.seed ?? ""}
         placeholder="Random"
@@ -74,11 +76,11 @@ export function SeedInput({ label, seed }: { label: string; seed: SeedState }) {
           const value = event.target.value;
           if (value === "") return seed.setSeed(null);
           const number = Number(value);
-          if (Number.isInteger(number) && number >= 0 && number <= MAX_SEED) seed.setSeed(number);
+          if (Number.isInteger(number) && number >= 0 && number <= maxSeed) seed.setSeed(number);
           }}
         />
       </label>
-      <button type="button" onClick={() => seed.setSeed(randomSeed())} aria-label={`Random seed for ${label}`}>
+      <button type="button" onClick={() => seed.setSeed(randomSeed(maxSeed))} aria-label={`Random seed for ${label}`}>
         Random
       </button>
     </div>

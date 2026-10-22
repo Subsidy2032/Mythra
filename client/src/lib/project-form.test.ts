@@ -8,11 +8,7 @@ import {
   fromFormData,
   idFromName,
   initialModels,
-  MAX_SEED,
-  MAX_DOCUMENT_CHARS,
   MAX_IMAGE_BYTES,
-  MAX_TRACK_BYTES,
-  MAX_VOICE_SAMPLE_BYTES,
   modelKey,
   modelRef,
   randomSeed,
@@ -23,6 +19,7 @@ import {
   type ProjectInput,
   type TrackInput,
 } from "@/lib/project-form";
+import { RULES } from "@/test/rules";
 
 const entry = (name: string, image: File | null = null): EntryInput => ({ name, description: `${name}, described`, image });
 const track = (name: string, audio: File | null, change: Partial<TrackInput> = {}): TrackInput => ({
@@ -258,7 +255,7 @@ describe("suggestion requests with props and documents", () => {
 
 describe("validation", () => {
   it("accepts a complete project", () => {
-    expect(validateProject({ ...PROJECT, characters: [entry("Mara", file("m.jpg", "image/jpeg"))] })).toBeNull();
+    expect(validateProject({ ...PROJECT, characters: [entry("Mara", file("m.jpg", "image/jpeg"))] }, RULES)).toBeNull();
   });
 
   it.each([
@@ -269,23 +266,23 @@ describe("validation", () => {
     [{ characters: [entry(" ")] }, "Character 1 needs a name"],
     [{ locations: [entry("Harbour"), entry("?!")] }, "Location 2's name needs at least one Latin letter or digit"],
   ])("refuses %o", (change, message) => {
-    expect(validateProject({ ...PROJECT, ...change })).toBe(message);
+    expect(validateProject({ ...PROJECT, ...change }, RULES)).toBe(message);
   });
 
   it("refuses names the API would turn into the same ID", () => {
-    expect(validateProject({ ...PROJECT, characters: [entry("Anna Lee"), entry("anna-lee!")] })).toBe(
+    expect(validateProject({ ...PROJECT, characters: [entry("Anna Lee"), entry("anna-lee!")] }, RULES)).toBe(
       'Characters "Anna Lee" and "anna-lee!" are too alike: give them different names',
     );
     // A character and a location may share a name.
-    expect(validateProject({ ...PROJECT, characters: [entry("Harbour")], locations: [entry("Harbour")] })).toBeNull();
+    expect(validateProject({ ...PROJECT, characters: [entry("Harbour")], locations: [entry("Harbour")] }, RULES)).toBeNull();
   });
 
   it("refuses images that aren't PNG, JPEG or WebP, or are too large", () => {
-    expect(validateProject({ ...PROJECT, characters: [entry("Mara", file("m.gif", "image/gif"))] })).toBe(
+    expect(validateProject({ ...PROJECT, characters: [entry("Mara", file("m.gif", "image/gif"))] }, RULES)).toBe(
       "m.gif isn't a PNG, JPEG or WebP image",
     );
     const large = file("big.png", "image/png", MAX_IMAGE_BYTES + 1);
-    expect(validateProject({ ...PROJECT, characters: [entry("Mara", large)] })).toBe("big.png is larger than 10 MB");
+    expect(validateProject({ ...PROJECT, characters: [entry("Mara", large)] }, RULES)).toBe("big.png is larger than 10 MB");
   });
 
   const extras = (...labels: (string | [string, File])[]) =>
@@ -293,42 +290,42 @@ describe("validation", () => {
 
   it("needs a label for every extra image, each different and not the main image's", () => {
     const mara = (extraImages: { label: string; image: File | null }[]) => ({ ...entry("Mara"), extraImages });
-    expect(validateProject({ ...PROJECT, characters: [mara(extras("Side view", "Back"))] })).toBeNull();
-    expect(validateProject({ ...PROJECT, characters: [mara(extras("Side view", " "))] })).toBe(
+    expect(validateProject({ ...PROJECT, characters: [mara(extras("Side view", "Back"))] }, RULES)).toBeNull();
+    expect(validateProject({ ...PROJECT, characters: [mara(extras("Side view", " "))] }, RULES)).toBe(
       'Image 3 of "Mara" needs a label saying what it shows',
     );
-    expect(validateProject({ ...PROJECT, characters: [mara(extras("Side view", "side-view!"))] })).toBe(
+    expect(validateProject({ ...PROJECT, characters: [mara(extras("Side view", "side-view!"))] }, RULES)).toBe(
       '"Mara" has more than one image called "side-view!": give them different labels',
     );
-    expect(validateProject({ ...PROJECT, characters: [mara(extras("Main"))] })).toBe(
+    expect(validateProject({ ...PROJECT, characters: [mara(extras("Main"))] }, RULES)).toBe(
       '"Mara" has more than one image called "Main": give them different labels',
     );
-    expect(validateProject({ ...PROJECT, characters: [mara(extras("לילה"))] })).toBe(
+    expect(validateProject({ ...PROJECT, characters: [mara(extras("לילה"))] }, RULES)).toBe(
       'The label of image 2 of "Mara" needs at least one Latin letter or digit',
     );
-    expect(validateProject({ ...PROJECT, characters: [mara(extras(["Side", file("s.gif", "image/gif")]))] })).toBe(
+    expect(validateProject({ ...PROJECT, characters: [mara(extras(["Side", file("s.gif", "image/gif")]))] }, RULES)).toBe(
       "s.gif isn't a PNG, JPEG or WebP image",
     );
   });
 
   it("needs photos of every image of a prop that must match, and counts extra images in the total", () => {
     const can = { ...entry("Fizz can", file("c.png", "image/png")), mustMatch: true, extraImages: extras("Open") };
-    expect(validateProject({ ...PROJECT, props: [can] })).toBe(
+    expect(validateProject({ ...PROJECT, props: [can] }, RULES)).toBe(
       '"Fizz can" must match exactly, so its image "Open" needs a photo of the real thing',
     );
     const big = (name: string) => file(name, "image/png", MAX_IMAGE_BYTES);
     const views = [2, 3, 4, 5, 6].map((n): [string, File] => [`View ${n}`, big(`${n}.png`)]);
     const heavy = { ...entry("Mara", big("1.png")), extraImages: extras(...views) };
-    expect(validateProject({ ...PROJECT, characters: [heavy] })).toBe("The images add up to more than 50 MB");
+    expect(validateProject({ ...PROJECT, characters: [heavy] }, RULES)).toBe("The images add up to more than 50 MB");
   });
 
   it("needs a photo of props that must match", () => {
     const can = { ...entry("Fizz can"), mustMatch: true };
-    expect(validateProject({ ...PROJECT, props: [can] })).toBe(
+    expect(validateProject({ ...PROJECT, props: [can] }, RULES)).toBe(
       '"Fizz can" must match exactly, so it needs an image of the real thing',
     );
-    expect(validateProject({ ...PROJECT, props: [{ ...can, image: file("c.png", "image/png") }] })).toBeNull();
-    expect(validateProject({ ...PROJECT, props: [{ ...can, mustMatch: false }] })).toBeNull();
+    expect(validateProject({ ...PROJECT, props: [{ ...can, image: file("c.png", "image/png") }] }, RULES)).toBeNull();
+    expect(validateProject({ ...PROJECT, props: [{ ...can, mustMatch: false }] }, RULES)).toBeNull();
   });
 
   it.each([
@@ -337,23 +334,23 @@ describe("validation", () => {
       'Choose whether track "Jingle" is music, a sound effect or ambience'],
     [track("Jingle", file("j.mp3", "audio/mpeg"), { owner: { kind: "character", index: 0 } }),
       'Track "Jingle" belongs to a character that isn\'t in the project'],
-    [track("Jingle", file("j.txt", "text/plain")), "j.txt isn't an MP3, WAV, M4A, Ogg or FLAC file"],
-    [track("Jingle", file("j.mp3", "audio/mpeg", MAX_TRACK_BYTES + 1)), "j.mp3 is larger than 30 MB"],
+    [track("Jingle", file("j.txt", "text/plain")), "j.txt isn't MP3, WAV, M4A, OGG, OPUS or FLAC audio"],
+    [track("Jingle", file("j.mp3", "audio/mpeg", RULES.max_track_bytes + 1)), "j.mp3 is larger than 30 MB"],
     [track("", file("j.mp3", "audio/mpeg")), "Track 1 needs a name"],
   ])("refuses tracks %#", (refused, message) => {
-    expect(validateProject({ ...PROJECT, tracks: [refused] })).toBe(message);
+    expect(validateProject({ ...PROJECT, tracks: [refused] }, RULES)).toBe(message);
   });
 
   it("accepts audio by its extension, whatever type the browser gives it", () => {
     const tracks = [track("Jingle", file("J.M4A", ""))];
-    expect(validateProject({ ...PROJECT, tracks })).toBeNull();
+    expect(validateProject({ ...PROJECT, tracks }, RULES)).toBeNull();
   });
 
   it.each([
     [[{ name: "Brief", text: "  " }], 'Document "Brief" is empty'],
-    [[{ name: "Brief", text: "x".repeat(MAX_DOCUMENT_CHARS + 1) }], 'Document "Brief" is longer than 20000 characters'],
+    [[{ name: "Brief", text: "x".repeat(RULES.max_document_chars + 1) }], 'Document "Brief" is longer than 20000 characters'],
     [
-      Array.from({ length: 4 }, (_, index) => ({ name: `Part ${index}`, text: "x".repeat(MAX_DOCUMENT_CHARS) })),
+      Array.from({ length: 4 }, (_, index) => ({ name: `Part ${index}`, text: "x".repeat(RULES.max_document_chars) })),
       "The documents add up to more than 60000 characters",
     ],
     [
@@ -364,14 +361,14 @@ describe("validation", () => {
       'Documents "Brief" and "brief!" are too alike: give them different names',
     ],
   ])("refuses documents %#", (documents, message) => {
-    expect(validateProject({ ...PROJECT, documents })).toBe(message);
+    expect(validateProject({ ...PROJECT, documents }, RULES)).toBe(message);
   });
 
   it("refuses more than 50 MB of images in all", () => {
     const characters = Array.from({ length: 6 }, (_, index) =>
       entry(`Character ${index}`, file(`${index}.png`, "image/png", MAX_IMAGE_BYTES)),
     );
-    expect(validateProject({ ...PROJECT, characters })).toBe("The images add up to more than 50 MB");
+    expect(validateProject({ ...PROJECT, characters }, RULES)).toBe("The images add up to more than 50 MB");
   });
 });
 
@@ -380,39 +377,39 @@ describe("voice validation", () => {
   const mara = (chosen?: string) => ({ ...entry("Mara"), ...(chosen !== undefined && { voice: chosen }) });
 
   it("leaves speakers to the default voice when the platform has one", () => {
-    expect(validateProject({ ...PROJECT, characters: [mara()] })).toBeNull();
-    expect(validateProject({ ...PROJECT, characters: [mara("")] }, { voiceRequired: false })).toBeNull();
+    expect(validateProject({ ...PROJECT, characters: [mara()] }, RULES)).toBeNull();
+    expect(validateProject({ ...PROJECT, characters: [mara("")] }, RULES, { voiceRequired: false })).toBeNull();
   });
 
   it("needs a voice for every speaker when the platform has no default voice", () => {
-    expect(validateProject({ ...PROJECT, characters: [mara()] }, required)).toBe("Choose a voice for Mara");
-    expect(validateProject({ ...PROJECT, characters: [mara("warm")] }, required)).toBe("Choose a voice for the narrator");
-    expect(validateProject({ ...PROJECT, characters: [mara("warm")], narratorVoice: "deep" }, required)).toBeNull();
+    expect(validateProject({ ...PROJECT, characters: [mara()] }, RULES, required)).toBe("Choose a voice for Mara");
+    expect(validateProject({ ...PROJECT, characters: [mara("warm")] }, RULES, required)).toBe("Choose a voice for the narrator");
+    expect(validateProject({ ...PROJECT, characters: [mara("warm")], narratorVoice: "deep" }, RULES, required)).toBeNull();
   });
 
   const recording = (name = "mara.wav", size = 10) => file(name, "audio/wav", size);
 
   it("takes a recording instead of a voice, with permission to clone it", () => {
     const cloned = { ...mara(), voiceSample: recording(), voiceConsent: true };
-    expect(validateProject({ ...PROJECT, characters: [cloned], narratorVoice: "deep" }, required)).toBeNull();
-    expect(validateProject({ ...PROJECT, characters: [{ ...cloned, voiceConsent: false }] })).toBe(
+    expect(validateProject({ ...PROJECT, characters: [cloned], narratorVoice: "deep" }, RULES, required)).toBeNull();
+    expect(validateProject({ ...PROJECT, characters: [{ ...cloned, voiceConsent: false }] }, RULES)).toBe(
       "Confirm that you have permission to clone the voice of Mara",
     );
-    expect(validateProject({ ...PROJECT, narratorVoiceSample: recording("n.wav") })).toBe(
+    expect(validateProject({ ...PROJECT, narratorVoiceSample: recording("n.wav") }, RULES)).toBe(
       "Confirm that you have permission to clone the voice of the narrator",
     );
   });
 
   it("refuses recordings that aren't audio or are too large", () => {
     const sample = (narratorVoiceSample: File) => ({ ...PROJECT, narratorVoiceSample, narratorVoiceConsent: true });
-    expect(validateProject(sample(file("n.txt", "text/plain")))).toBe("n.txt isn't an MP3, WAV, M4A, Ogg or FLAC file");
-    expect(validateProject(sample(recording("n.wav", MAX_VOICE_SAMPLE_BYTES + 1)))).toBe("n.wav is larger than 10 MB");
+    expect(validateProject(sample(file("n.txt", "text/plain")), RULES)).toBe("n.txt isn't MP3, WAV, M4A, OGG, OPUS or FLAC audio");
+    expect(validateProject(sample(recording("n.wav", RULES.max_voice_sample_bytes + 1)), RULES)).toBe("n.wav is larger than 10 MB");
     const characters = Array.from({ length: 3 }, (_, index) => ({
       ...entry(`Character ${index}`),
-      voiceSample: recording(`${index}.wav`, MAX_VOICE_SAMPLE_BYTES),
+      voiceSample: recording(`${index}.wav`, RULES.max_voice_sample_bytes),
       voiceConsent: true,
     }));
-    expect(validateProject({ ...sample(recording()), characters })).toBe(
+    expect(validateProject({ ...sample(recording()), characters }, RULES)).toBe(
       "The voice recordings add up to more than 30 MB",
     );
   });
@@ -433,7 +430,7 @@ describe("models", () => {
   const models = [model("image", "small"), model("image", "large", true), model("video", "clip"), model("text", "a")];
 
   it("starts each type with its default model, or else the first one offered", () => {
-    expect(initialModels(models)).toEqual({
+    expect(initialModels(models, RULES.model_types)).toEqual({
       image: { platform: "fake", modelId: "large" },
       video: { platform: "fake", modelId: "clip" },
       text: { platform: "fake", modelId: "a" },
@@ -447,9 +444,9 @@ describe("models", () => {
   });
 
   it("draws random seeds across the whole range", () => {
-    expect(randomSeed(() => 0)).toBe(0);
-    expect(randomSeed(() => 0.5)).toBe(2 ** 30);
-    expect(randomSeed(() => 0.9999999999)).toBe(MAX_SEED);
+    expect(randomSeed(RULES.max_seed, () => 0)).toBe(0);
+    expect(randomSeed(RULES.max_seed, () => 0.5)).toBe(2 ** 30);
+    expect(randomSeed(RULES.max_seed, () => 0.9999999999)).toBe(RULES.max_seed);
   });
 
   it("keys models by platform and ID, splitting at the platform's end", () => {

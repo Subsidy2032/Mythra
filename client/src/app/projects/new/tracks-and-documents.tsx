@@ -2,15 +2,12 @@
 
 import { useEffect, useMemo, useState } from "react";
 
+import type { ProjectRules } from "@/lib/api";
 import {
-  AUDIO_EXTENSIONS,
-  DEFAULT_TRACK_SECONDS,
   DOCUMENT_EXTENSIONS,
   ENTRY_LABELS,
-  MAX_DOCUMENT_CHARS,
-  TRACK_KINDS,
-  TRACK_LABELS,
   trackError,
+  trackKindRule,
   type DocumentInput,
   type EntryKind,
   type SuggestionField,
@@ -20,6 +17,7 @@ import {
 } from "@/lib/project-form";
 
 import styles from "./new-project.module.css";
+import { useRules } from "./rules";
 import { SuggestAudio, SuggestText } from "./suggestions";
 
 // owner: the entry it belongs to by the form's key for it, which stays when other entries are removed.
@@ -37,22 +35,18 @@ export type TrackMaking = {
 };
 
 let nextKey = 0;
-const newTrack = (): Track => ({
+// Of the first kind the API lists.
+const newTrack = ({ track_kinds: [first] }: ProjectRules): Track => ({
   key: nextKey++,
   name: "",
   description: "",
-  kind: "music",
+  kind: first.kind,
   owner: null,
-  seconds: DEFAULT_TRACK_SECONDS.music,
+  seconds: first.default_seconds,
   file: null,
 });
 const newDocument = (): Document => ({ key: nextKey++, name: "", text: "" });
 
-const PLACEHOLDERS: Record<TrackKind, { name: string; description: string }> = {
-  music: { name: "Fizz jingle", description: "Upbeat whistled melody with ukulele, for the ending" },
-  effect: { name: "The whisper", description: "A dry, rasping whisper that seems to come from right behind you" },
-  ambience: { name: "Lighthouse surf", description: "Waves breaking on rocks, gulls, a distant foghorn" },
-};
 const OWNER_GROUPS: Record<EntryKind, string> = { character: "Characters", location: "Locations", prop: "Props" };
 
 /** The track as the form sends it: its owner by place in its list, or none when that entry was removed. */
@@ -83,6 +77,7 @@ export function TrackList({
   owners: Owners;
   making: TrackMaking;
 }) {
+  const rules = useRules();
   const update = updater(tracks, onChange);
   const inputs = tracks.map((track) => trackInput(track, owners));
   return (
@@ -97,6 +92,7 @@ export function TrackList({
       {tracks.map((track, index) => {
         const owner = inputs[index].owner;
         const max = making.maxSeconds[track.kind];
+        const kindRule = trackKindRule(rules, track.kind);
         return (
           <fieldset key={track.key} className={styles.item}>
             <legend>Track {index + 1}</legend>
@@ -106,16 +102,18 @@ export function TrackList({
                 <select
                   value={track.kind}
                   onChange={(event) => {
-                    const kind = event.target.value as TrackKind;
+                    const kind = event.target.value;
                     // A length left as it started follows the new kind's.
                     const seconds =
-                      track.seconds === DEFAULT_TRACK_SECONDS[track.kind] ? DEFAULT_TRACK_SECONDS[kind] : track.seconds;
+                      track.seconds === kindRule.default_seconds
+                        ? trackKindRule(rules, kind).default_seconds
+                        : track.seconds;
                     update(track.key, { kind, seconds });
                   }}
                 >
-                  {TRACK_KINDS.map((kind) => (
+                  {rules.track_kinds.map(({ kind, label }) => (
                     <option key={kind} value={kind}>
-                      {TRACK_LABELS[kind]}
+                      {label}
                     </option>
                   ))}
                 </select>
@@ -161,7 +159,7 @@ export function TrackList({
                 <input
                   value={track.name}
                   onChange={(event) => update(track.key, { name: event.target.value })}
-                  placeholder={PLACEHOLDERS[track.kind].name}
+                  placeholder={kindRule.example_name}
                   required
                 />
               </label>
@@ -179,7 +177,7 @@ export function TrackList({
                   value={track.description}
                   onChange={(event) => update(track.key, { description: event.target.value })}
                   rows={2}
-                  placeholder={PLACEHOLDERS[track.kind].description}
+                  placeholder={kindRule.example_description}
                 />
               </label>
               <SuggestText
@@ -205,7 +203,7 @@ export function TrackList({
           </fieldset>
         );
       })}
-      <button type="button" className={styles.secondary} onClick={() => onChange([...tracks, newTrack()])}>
+      <button type="button" className={styles.secondary} onClick={() => onChange([...tracks, newTrack(rules)])}>
         Add track
       </button>
     </section>
@@ -213,6 +211,7 @@ export function TrackList({
 }
 
 function AudioPicker({ file, onChange }: { file: File | null; onChange: (file: File) => void }) {
+  const rules = useRules();
   const [error, setError] = useState<string | null>(null);
   const preview = useMemo(() => (file ? URL.createObjectURL(file) : null), [file]);
   // Released when the file changes or the picker goes away.
@@ -224,13 +223,13 @@ function AudioPicker({ file, onChange }: { file: File | null; onChange: (file: F
         {file ? "Replace audio file" : "Audio file"}
         <input
           type="file"
-          accept={AUDIO_EXTENSIONS.join(",")}
+          accept={rules.audio_extensions.join(",")}
           onChange={(event) => {
             const chosen = event.target.files?.[0] ?? null;
             // Cleared so choosing the same file again still fires onChange.
             event.target.value = "";
             if (!chosen) return;
-            const problem = trackError(chosen);
+            const problem = trackError(chosen, rules);
             setError(problem);
             if (!problem) onChange(chosen);
           }}
@@ -254,6 +253,7 @@ export function DocumentList({
   documents: Document[];
   onChange: (documents: Document[]) => void;
 }) {
+  const maxChars = useRules().max_document_chars;
   const update = updater(documents, onChange);
   return (
     <section className={styles.section} aria-label="Documents">
@@ -285,8 +285,8 @@ export function DocumentList({
               required
             />
           </label>
-          <p className={document.text.length > MAX_DOCUMENT_CHARS ? styles.error : styles.hint}>
-            {document.text.length.toLocaleString("en")} / {MAX_DOCUMENT_CHARS.toLocaleString("en")} characters
+          <p className={document.text.length > maxChars ? styles.error : styles.hint}>
+            {document.text.length.toLocaleString("en")} / {maxChars.toLocaleString("en")} characters
           </p>
           <label className={styles.imageButton}>
             Load from file

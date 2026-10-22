@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { startTransition, useActionState, useEffect, useMemo, useState, type FormEvent } from "react";
 
-import type { Model, Voice } from "@/lib/api";
+import type { Model, ProjectRules, Voice } from "@/lib/api";
 import {
   chosenModel,
   commonAspectRatios,
@@ -14,8 +14,7 @@ import {
   modelKey,
   suggestionRequest,
   toFormData,
-  TRACK_KINDS,
-  TRACK_MODEL_TYPES,
+  trackKindRule,
   validateProject,
   type EntryInput,
   type EntryKind,
@@ -32,6 +31,7 @@ import {
 import { createNewProject } from "./actions";
 import { ModelChooser } from "./models";
 import styles from "./new-project.module.css";
+import { RulesProvider } from "./rules";
 import { SuggestImage, SuggestText, type HeldSeed } from "./suggestions";
 import {
   DocumentList,
@@ -102,12 +102,12 @@ function keptVoice(value: VoiceValue, from: SpeechModel | null, to: SpeechModel 
 }
 
 /** models: those that can run, of every type. */
-export default function NewProjectForm({ models }: { models: Model[] }) {
+export default function NewProjectForm({ models, rules }: { models: Model[]; rules: ProjectRules }) {
   const [state, dispatch, pending] = useActionState(createNewProject, undefined);
   const [title, setTitle] = useState("");
   const [premise, setPremise] = useState("");
   const [style, setStyle] = useState("");
-  const [chosenModels, setChosenModels] = useState(() => initialModels(models));
+  const [chosenModels, setChosenModels] = useState(() => initialModels(models, rules.model_types));
   const aspectRatios = ratiosFor(models, chosenModels);
   const speech = speechFor(models, chosenModels.speech);
   const [aspectRatio, setAspectRatio] = useState(aspectRatios[0]);
@@ -151,18 +151,18 @@ export default function NewProjectForm({ models }: { models: Model[] }) {
     models: chosenModels,
   };
   const requestFor: RequestFor = (field, entry, imageLabel) => suggestionRequest(input, field, { entry, imageLabel });
-  // Each kind of track is made by the chosen music or sound model.
-  const audioModel = (kind: TrackKind) => chosenModel(models, chosenModels[TRACK_MODEL_TYPES[kind]]);
+  // Each kind of track is made by the chosen model of its type.
+  const audioModel = (kind: TrackKind) => chosenModel(models, chosenModels[trackKindRule(rules, kind).model_type]);
   const trackMaking: TrackMaking = {
     request: (field, track) => suggestionRequest(input, field, { track }),
     seedable: {
       text: seedable.text,
       audio: Object.fromEntries(
-        TRACK_KINDS.map((kind) => [kind, !!audioModel(kind)?.supports_seed]),
+        rules.track_kinds.map(({ kind }) => [kind, !!audioModel(kind)?.supports_seed]),
       ) as Record<TrackKind, boolean>,
     },
     maxSeconds: Object.fromEntries(
-      TRACK_KINDS.map((kind) => [kind, audioModel(kind)?.max_seconds ?? 0]),
+      rules.track_kinds.map(({ kind }) => [kind, audioModel(kind)?.max_seconds ?? 0]),
     ) as Record<TrackKind, number>,
   };
 
@@ -187,7 +187,7 @@ export default function NewProjectForm({ models }: { models: Model[] }) {
   // Sent by hand rather than through <form action>, which would clear the fields (and chosen files) on an error.
   function submit(event: FormEvent) {
     event.preventDefault();
-    const problem = validateProject(input, { voiceRequired: !!speech && !speech.defaultVoice });
+    const problem = validateProject(input, rules, { voiceRequired: !!speech && !speech.defaultVoice });
     setInvalid(problem);
     if (problem) return;
     startTransition(() => dispatch(toFormData(input)));
@@ -195,6 +195,7 @@ export default function NewProjectForm({ models }: { models: Model[] }) {
 
   const error = invalid ?? state?.error;
   return (
+    <RulesProvider value={rules}>
     <main className={styles.page}>
       <form className={styles.form} onSubmit={submit} noValidate>
         <header>
@@ -315,6 +316,7 @@ export default function NewProjectForm({ models }: { models: Model[] }) {
         </footer>
       </form>
     </main>
+    </RulesProvider>
   );
 }
 

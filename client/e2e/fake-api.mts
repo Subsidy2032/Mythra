@@ -83,6 +83,45 @@ const MODELS = [
   { platform: "fake", id: "fake-music", type: "music", aspect_ratios: [], is_default: true, max_seconds: 120 },
   { platform: "fake", id: "fake-sound", type: "sound", aspect_ratios: [], is_default: true, max_seconds: 30 },
 ];
+// As the real GET /project-rules returns them.
+const PROJECT_RULES = {
+  max_seed: 2 ** 31 - 1,
+  max_document_chars: 20_000,
+  max_total_document_chars: 60_000,
+  max_track_bytes: 30 * 1024 * 1024,
+  max_voice_sample_bytes: 10 * 1024 * 1024,
+  audio_extensions: [".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac"],
+  model_types: ["text", "image", "video", "speech", "music", "lipsync", "sound"],
+  track_kinds: [
+    {
+      kind: "music",
+      label: "Music",
+      phrase: "music",
+      model_type: "music",
+      default_seconds: 30,
+      example_name: "Fizz jingle",
+      example_description: "Upbeat whistled melody with ukulele, for the ending",
+    },
+    {
+      kind: "effect",
+      label: "Sound effect",
+      phrase: "a sound effect",
+      model_type: "sound",
+      default_seconds: 3,
+      example_name: "The whisper",
+      example_description: "A dry, rasping whisper that seems to come from right behind you",
+    },
+    {
+      kind: "ambience",
+      label: "Ambience",
+      phrase: "ambience",
+      model_type: "sound",
+      default_seconds: 20,
+      example_name: "Lighthouse surf",
+      example_description: "Waves breaking on rocks, gulls, a distant foghorn",
+    },
+  ],
+};
 // What fake-speech offers; "plain" is the platform's default voice.
 const VOICES = [
   { id: "plain", name: "Plain", description: "A clear, neutral voice", sample_url: null, is_default: true },
@@ -245,6 +284,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   ],
   ["GET", /^\/models\?type=(\w+)$/, async (_request, [type]) => [200, MODELS.filter((model) => model.type === type)], "active"],
   ["GET", /^\/models$/, async () => [200, MODELS], "active"],
+  ["GET", /^\/project-rules$/, async () => [200, PROJECT_RULES], "active"],
   [
     "GET",
     /^\/models\/([\w-]+)\/([\w-]+)\/voices$/,

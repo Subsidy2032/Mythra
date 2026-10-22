@@ -8,6 +8,7 @@ import {
   cloneVoice,
   createProject,
   deleteProject,
+  getProjectRules,
   listVoices,
   setCharacterVoice,
   setNarratorVoice,
@@ -20,6 +21,7 @@ import { suggestionRequest, toFormData, type ProjectInput } from "@/lib/project-
 import { SESSION_COOKIE } from "@/lib/session-cookie";
 import { imageFile, isPng } from "@/test/images";
 import { jar, redirectOf } from "@/test/next";
+import { RULES } from "@/test/rules";
 
 import { createNewProject, speechVoices, suggestField, voiceSample } from "./actions";
 
@@ -29,6 +31,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   createProject: vi.fn(),
   deleteProject: vi.fn(),
+  getProjectRules: vi.fn(),
   addBibleEntry: vi.fn(),
   addExtraImage: vi.fn(),
   uploadReferenceImage: vi.fn(),
@@ -68,6 +71,7 @@ beforeEach(() => {
     ...entry,
   }));
   vi.mocked(deleteProject).mockResolvedValue(undefined);
+  vi.mocked(getProjectRules).mockResolvedValue(RULES);
 });
 
 const submit = (input: ProjectInput) => createNewProject(undefined, toFormData(input));

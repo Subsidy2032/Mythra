@@ -8,7 +8,7 @@ from server.clients.payloads import SoundInput
 from server.constants.ai_platforms import ModelType
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.formats import max_seconds
-from server.production.steps.tracks import copy_track, track_plan
+from server.production.steps.tracks import TrackKindInfo, copy_track, track_plan
 from server.production.steps.video_step import shot_seconds
 from server.production.target import Target
 
@@ -20,6 +20,24 @@ class SoundEffectStep(Step):
     EXTENSION = ".mp3"
     AFTER = "lipsync"
     BEFORE = None
+    TRACK = TrackKindInfo(
+        kind="effect",
+        name="sound effect",
+        phrase="a sound effect",
+        heading="Sound effects",
+        name_ask="a name for the marked sound effect",
+        description_ask=(
+            "a description of the marked sound effect: what makes the sound and how it sounds (texture, pitch, how "
+            "it starts and fades), concrete enough for a sound model to make it, in a sentence"
+        ),
+        default_seconds=3,
+        example_name="The whisper",
+        example_description="A dry, rasping whisper that seems to come from right behind you",
+    )
+
+    @classmethod
+    def track_input(cls, description, seconds):
+        return SoundInput(prompt=description, duration_seconds=seconds)
 
     def targets(self, ctx):
         scene = ctx.current_scene.number

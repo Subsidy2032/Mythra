@@ -12,6 +12,7 @@ from server.api.schemas import (
     ClonedVoiceOut,
     ModelChoiceIn,
     ProjectCreate,
+    ProjectRulesOut,
     ProjectSummary,
     ProjectUpdate,
     PropCreate,
@@ -22,6 +23,13 @@ from server.production.models import Character, Location, ModelChoice, Project, 
 
 router = APIRouter(tags=["projects"])
 PROJECT = "/projects/{project_id}"
+
+
+@router.get("/project-rules")
+def project_rules() -> ProjectRulesOut:
+    """Limits, accepted audio formats, model types and track kinds, for a form to check a project against before
+    sending it."""
+    return ProjectRulesOut.current()
 
 
 @router.get("/projects")

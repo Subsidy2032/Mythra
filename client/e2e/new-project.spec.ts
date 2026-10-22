@@ -399,7 +399,7 @@ test("clones voices from recordings, with the speaker's permission", async ({ pa
   const narrator = page.getByRole("region", { name: "Narrator" });
 
   await recordingInput(mara).setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("hi") });
-  await expect(mara.getByRole("alert")).toHaveText("notes.txt isn't an MP3, WAV, M4A, Ogg or FLAC file");
+  await expect(mara.getByRole("alert")).toHaveText("notes.txt isn't MP3, WAV, M4A, OGG, OPUS or FLAC audio");
   await recordingInput(mara).setInputFiles({ name: "mara.wav", mimeType: "audio/wav", buffer: Buffer.from("RIFF") });
   const recording = mara.getByRole("group", { name: "Voice recording" });
   await expect(recording).toContainText("Voice cloned from mara.wav");
@@ -653,7 +653,7 @@ test("refuses tracks that aren't audio as soon as they're chosen", async ({ page
   const track = page.getByRole("group", { name: "Track 1" });
   const notes = { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("x") };
   await track.locator("input[type=file]").setInputFiles(notes);
-  await expect(track.getByRole("alert")).toHaveText("notes.txt isn't an MP3, WAV, M4A, Ogg or FLAC file");
+  await expect(track.getByRole("alert")).toHaveText("notes.txt isn't MP3, WAV, M4A, OGG, OPUS or FLAC audio");
 });
 
 test("needs a user who chose their own password", async ({ page }) => {

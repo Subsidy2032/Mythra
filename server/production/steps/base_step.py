@@ -9,12 +9,14 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
+from server.clients.payloads import MusicInput, SoundInput
 from server.constants.ai_platforms import ModelType
 from server.production.models import Take, TakeSource
 from server.production.target import Target
 
 if TYPE_CHECKING:
     from server.production.context import StepContext
+    from server.production.steps.tracks import TrackKindInfo
 
 Scope = Literal["scene", "shot", "effect", "asset"]
 
@@ -61,6 +63,13 @@ class Step(ABC):
     # no step on that side. Every step sets both, and together they must give exactly one order (see order.py).
     AFTER: ClassVar[str | None]
     BEFORE: ClassVar[str | None]
+    # For the step that makes one kind of the project's tracks, and can use one of them as its output: that kind.
+    TRACK: ClassVar["TrackKindInfo | None"] = None
+
+    @classmethod
+    def track_input(cls, description: str, seconds: float) -> MusicInput | SoundInput:
+        """The request that makes a new track of the step's TRACK kind from its description."""
+        raise TypeError(f"{cls.NAME} doesn't make tracks")
 
     @abstractmethod
     def targets(self, ctx: "StepContext") -> list[Target]:

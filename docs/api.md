@@ -94,6 +94,10 @@ Besides characters and locations, a project has three more kinds of material, fo
 - **On creation.** `POST /projects` takes `"models"`: a model for each type, as `{"<type>": {"platform", "model_id"}}`. Every step of that type uses it, so the `image` model makes both reference images and keyframes, and the `sound` model makes both sound effects and ambience. Types left out get the catalog's default model. A model of the wrong type, a retired one or one without a client is 400, and nothing is created.
 - **Later.** `PUT /projects/{id}/models/{step}` with `{"platform", "model_id"}` changes the model of one step.
 
+## Project rules
+
+`GET /project-rules` returns what a project can hold, so a client can check a form before sending it: `max_seed`, the document limits (`max_document_chars`, `max_total_document_chars`), the file limits (`max_track_bytes`, `max_voice_sample_bytes`), `audio_extensions`, the `model_types` a model is chosen for, and the `track_kinds`. Each track kind has its `label`, its `phrase` in a sentence ("a sound effect"), the `model_type` that makes its audio, the `default_seconds` of a new one, and an `example_name` and `example_description`. They come from the step that makes the kind (its `TRACK`, see `server/production/steps/tracks.py`), so a new kind only needs its step. The API checks everything again.
+
 ## Seeds
 
 A model with `supports_seed` (see `GET /models`) is given a seed, so a result can be made again with the same request.

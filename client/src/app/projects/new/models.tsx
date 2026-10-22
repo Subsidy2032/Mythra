@@ -1,11 +1,13 @@
 "use client";
 
 import type { Model } from "@/lib/api";
-import { MODEL_TYPES, modelKey, modelRef, type ModelChoices, type ModelRef, type ModelType } from "@/lib/project-form";
+import { modelKey, modelRef, type ModelChoices, type ModelRef, type ModelType } from "@/lib/project-form";
 
 import styles from "./new-project.module.css";
+import { useRules } from "./rules";
 
-// What each type's model makes (the steps that use it, in server/production/steps/).
+// What each type's model makes (the steps that use it, in server/production/steps/). A type without a label here is
+// shown by its name.
 const MODEL_LABELS: Record<ModelType, string> = {
   text: "Text: scripts and suggestions",
   image: "Image: reference images and keyframes",
@@ -26,7 +28,7 @@ export function ModelChooser({
   chosen: ModelChoices;
   onChoose: (type: ModelType, model: ModelRef) => void;
 }) {
-  const types = MODEL_TYPES.filter((type) => models.some((model) => model.type === type));
+  const types = useRules().model_types.filter((type) => models.some((model) => model.type === type));
   return (
     <section className={styles.section} aria-label="Models">
       <header>
@@ -38,7 +40,7 @@ export function ModelChooser({
           const choice = chosen[type];
           return (
             <label key={type}>
-              {MODEL_LABELS[type]}
+              {MODEL_LABELS[type] ?? type}
               <select
                 value={choice ? modelKey(choice) : ""}
                 onChange={(event) => onChoose(type, modelRef(event.target.value))}

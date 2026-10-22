@@ -8,11 +8,11 @@ from server.clients.payloads import SoundInput
 from server.constants.ai_platforms import ModelType
 from server.production.steps.base_step import Plan, Step, StepOutput
 from server.production.steps.formats import max_seconds
-from server.production.steps.tracks import copy_track, track_plan
+from server.production.steps.tracks import TrackKindInfo, copy_track, track_plan
 from server.production.steps.video_step import scene_seconds
 from server.production.target import Target
 
-# Ends every ambience prompt, the scene's and a project track's generated in the new project form.
+# Ends every ambience prompt, the scene's and a project track's (track_input).
 AMBIENCE_PROMPT_ENDING = "Continuous background ambience with no music or speech."
 
 
@@ -23,6 +23,25 @@ class AmbienceStep(Step):
     EXTENSION = ".mp3"
     AFTER = "sound_effect"
     BEFORE = None
+    TRACK = TrackKindInfo(
+        kind="ambience",
+        name="ambience",
+        phrase="ambience",
+        heading="Ambience",
+        name_ask="a name for the marked ambience",
+        description_ask=(
+            "a description of the marked ambience: the continuous background sound of a place (its sources, how "
+            "near or far, how busy), concrete enough for a sound model to make it, in a sentence"
+        ),
+        default_seconds=20,
+        example_name="Lighthouse surf",
+        example_description="Waves breaking on rocks, gulls, a distant foghorn",
+    )
+
+    @classmethod
+    def track_input(cls, description, seconds):
+        # Made to loop, like the scene's own ambience, since it plays for as long as the scene.
+        return SoundInput(prompt=f"{description}. {AMBIENCE_PROMPT_ENDING}", duration_seconds=seconds, loop=True)
 
     def targets(self, ctx):
         return [Target.for_scene(ctx.current_scene.number)]

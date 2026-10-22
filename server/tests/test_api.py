@@ -104,6 +104,23 @@ def test_model_catalog(client, kit_catalog):
     assert not {model["platform"] for model in client.get("/models/unavailable").json()} & {"kit", "kit-quiet"}
 
 
+def test_project_rules(client):
+    rules = client.get("/project-rules").json()
+    assert (rules["max_seed"], rules["max_document_chars"], rules["max_track_bytes"]) == (2**31 - 1, 20_000, 30 << 20)
+    assert ".flac" in rules["audio_extensions"]
+    assert rules["model_types"] == [model_type.value for model_type in ModelType]
+    assert rules["track_kinds"][1] == {
+        "kind": "effect",
+        "label": "Sound effect",
+        "phrase": "a sound effect",
+        "model_type": "sound",
+        "default_seconds": 3,
+        "example_name": "The whisper",
+        "example_description": "A dry, rasping whisper that seems to come from right behind you",
+    }
+    assert [kind["kind"] for kind in rules["track_kinds"]] == ["music", "effect", "ambience"]
+
+
 def test_speech_model_voices(client, kit_catalog):
     voices = client.get("/models/kit/kit-speech/voices").json()
     assert [(voice["id"], voice["is_default"]) for voice in voices] == [

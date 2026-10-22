@@ -3,15 +3,11 @@
 import { useEffect, useMemo, useState, useTransition } from "react";
 
 import type { SuggestedVoice, Voice } from "@/lib/api";
-import {
-  AUDIO_EXTENSIONS,
-  voiceSampleError,
-  type ModelRef,
-  type SuggestionRequest,
-} from "@/lib/project-form";
+import { voiceSampleError, type ModelRef, type SuggestionRequest } from "@/lib/project-form";
 
 import { speechVoices, voiceSample } from "./actions";
 import styles from "./new-project.module.css";
+import { useRules } from "./rules";
 import { SeedInput, SeedToggle, SeedUsed, useSuggestion } from "./suggestions";
 
 /**
@@ -59,10 +55,11 @@ export function VoicePicker({
   onListed: (voices: Voice[]) => void;
   seedable: boolean;
 }) {
+  const rules = useRules();
   const [error, setError] = useState<string | null>(null);
 
   function choose(sample: File) {
-    const problem = voiceSampleError(sample);
+    const problem = voiceSampleError(sample, rules);
     setError(problem);
     if (!problem) onChange({ ...value, sample, consent: false });
   }
@@ -93,7 +90,7 @@ export function VoicePicker({
             Clone from a recording
             <input
               type="file"
-              accept={AUDIO_EXTENSIONS.join(",")}
+              accept={rules.audio_extensions.join(",")}
               onChange={(event) => {
                 const file = event.target.files?.[0] ?? null;
                 // Cleared so choosing the same file again still fires onChange.

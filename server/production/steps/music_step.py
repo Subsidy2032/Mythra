@@ -9,7 +9,7 @@ from server.clients.payloads import MusicInput
 from server.constants.ai_platforms import ModelType
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.formats import max_seconds
-from server.production.steps.tracks import copy_track, project_track, track_plan
+from server.production.steps.tracks import TrackKindInfo, copy_track, project_track, track_plan
 from server.production.steps.video_step import scene_seconds
 from server.production.target import Target
 
@@ -21,6 +21,24 @@ class MusicStep(Step):
     EXTENSION = ".mp3"
     AFTER = "ambience"
     BEFORE = None
+    TRACK = TrackKindInfo(
+        kind="music",
+        name="music",
+        phrase="music",
+        heading="Music",
+        name_ask="a name for the marked music track",
+        description_ask=(
+            "a description of the marked music track: genre, instruments, tempo and mood, concrete enough for a "
+            "music model to compose it, in a sentence or two"
+        ),
+        default_seconds=30,
+        example_name="Fizz jingle",
+        example_description="Upbeat whistled melody with ukulele, for the ending",
+    )
+
+    @classmethod
+    def track_input(cls, description, seconds):
+        return MusicInput(prompt=description, duration_seconds=seconds)
 
     def targets(self, ctx):
         return [Target.for_scene(ctx.current_scene.number)]

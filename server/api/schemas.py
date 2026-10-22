@@ -8,8 +8,29 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from server.clients.payloads import AudioOutput, Voice
 from server.constants.ai_platforms import Model, ModelType
-from server.production.models import MAX_DOCUMENT_CHARS, AspectRatio, AssetKind, Id, Owner, Seed, Slot
-from server.production.pipeline import Action, ClonedVoice, SlotState, SlotStatus
+from server.production.audio import EXTENSIONS as AUDIO_EXTENSIONS
+from server.production.models import (
+    MAX_DOCUMENT_CHARS,
+    MAX_SEED,
+    MAX_TOTAL_DOCUMENT_CHARS,
+    AspectRatio,
+    AssetKind,
+    Id,
+    Owner,
+    Seed,
+    Slot,
+    TrackKind,
+    required,
+)
+from server.production.pipeline import (
+    MAX_TRACK_BYTES,
+    MAX_VOICE_SAMPLE_BYTES,
+    Action,
+    ClonedVoice,
+    SlotState,
+    SlotStatus,
+)
+from server.production.steps.tracks import track_kind, track_steps
 from server.production.suggestions import SuggestionField
 from server.production.target import Target
 
@@ -279,3 +300,58 @@ class SuggestionOut(BaseModel):
     duration_seconds: float | None = None
     # The seed the model was given, if it takes one: sent again, it makes the same suggestion from the same form.
     seed: int | None = None
+
+
+class TrackKindOut(BaseModel):
+    kind: TrackKind
+    # How a track of the kind is labelled, such as "Sound effect", and named in a sentence, such as "a sound effect".
+    label: str
+    phrase: str
+    # The type of the model that makes its audio.
+    model_type: ModelType
+    # How long a new track's generated audio is until the user changes it, in seconds.
+    default_seconds: float
+    # A track of the kind a project could have, to show in empty fields.
+    example_name: str
+    example_description: str
+
+    @classmethod
+    def of(cls, kind: TrackKind) -> "TrackKindOut":
+        step, info = track_steps()[kind], track_kind(kind)
+        return cls(
+            kind=kind,
+            label=info.name[:1].upper() + info.name[1:],
+            phrase=info.phrase,
+            model_type=required(step.MODEL_TYPE, f"{step.NAME} makes {kind} tracks without a model"),
+            default_seconds=info.default_seconds,
+            example_name=info.example_name,
+            example_description=info.example_description,
+        )
+
+
+class ProjectRulesOut(BaseModel):
+    """What a project can hold, so a form can be checked before it's sent; the API checks everything again."""
+
+    max_seed: int
+    max_document_chars: int
+    max_total_document_chars: int
+    max_track_bytes: int
+    max_voice_sample_bytes: int
+    # The extensions of the audio formats tracks and voice recordings can be in.
+    audio_extensions: list[str]
+    # A model is chosen for each type, for every step of that type.
+    model_types: list[ModelType]
+    track_kinds: list[TrackKindOut]
+
+    @classmethod
+    def current(cls) -> "ProjectRulesOut":
+        return cls(
+            max_seed=MAX_SEED,
+            max_document_chars=MAX_DOCUMENT_CHARS,
+            max_total_document_chars=MAX_TOTAL_DOCUMENT_CHARS,
+            max_track_bytes=MAX_TRACK_BYTES,
+            max_voice_sample_bytes=MAX_VOICE_SAMPLE_BYTES,
+            audio_extensions=list(AUDIO_EXTENSIONS.values()),
+            model_types=list(ModelType),
+            track_kinds=[TrackKindOut.of(kind) for kind in track_steps()],
+        )

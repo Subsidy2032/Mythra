@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from typing import get_args
 
 import pytest
 from conftest import DEFAULT_OUTPUTS, kit_project, states
@@ -6,8 +7,8 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from server.constants.ai_platforms import ModelType
-from server.db.tables import JobRow
-from server.production.jobs import JobFinishedError, JobNotFoundError, ProjectBusyError
+from server.db.tables import JOB_KINDS, JOB_STATUSES, JobRow
+from server.production.jobs import JobFinishedError, JobKind, JobNotFoundError, JobStatus, ProjectBusyError
 from server.production.store import ProjectNotFoundError, SceneNotFoundError
 
 LONG_AGO = datetime(2026, 1, 1, tzinfo=UTC)
@@ -16,6 +17,10 @@ LONG_AGO = datetime(2026, 1, 1, tzinfo=UTC)
 def set_heartbeat(db_sessions, job_id, when):
     with db_sessions.begin() as session:
         session.execute(update(JobRow).where(JobRow.id == job_id).values(heartbeat_at=when))
+
+
+def test_the_database_takes_every_job_kind_and_status():
+    assert (JOB_KINDS, JOB_STATUSES) == (get_args(JobKind), get_args(JobStatus))
 
 
 # Order and claiming

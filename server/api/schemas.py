@@ -2,6 +2,7 @@
 
 import base64
 import dataclasses
+from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -25,6 +26,7 @@ from server.production.models import (
 from server.production.pipeline import (
     MAX_TRACK_BYTES,
     MAX_VOICE_SAMPLE_BYTES,
+    STEPS,
     Action,
     ClonedVoice,
     SlotState,
@@ -213,6 +215,9 @@ class AssetOut(BaseModel):
 class ProjectSummary(BaseModel):
     id: str
     title: str
+    premise: str
+    aspect_ratio: str
+    created_at: datetime
 
 
 class SceneCreated(BaseModel):
@@ -341,6 +346,9 @@ class ProjectRulesOut(BaseModel):
     audio_extensions: list[str]
     # A model is chosen for each type, for every step of that type.
     model_types: list[ModelType]
+    # The type of model each step that uses one takes, by step: a project's models are chosen per step
+    # (PUT /projects/{id}/models/{step}), so a type's model is changed for each of its steps.
+    model_steps: dict[str, ModelType]
     track_kinds: list[TrackKindOut]
 
     @classmethod
@@ -353,5 +361,6 @@ class ProjectRulesOut(BaseModel):
             max_voice_sample_bytes=MAX_VOICE_SAMPLE_BYTES,
             audio_extensions=list(AUDIO_EXTENSIONS.values()),
             model_types=list(ModelType),
+            model_steps={step.NAME: step.MODEL_TYPE for step in STEPS if step.MODEL_TYPE},
             track_kinds=[TrackKindOut.of(kind) for kind in track_steps()],
         )

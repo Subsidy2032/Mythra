@@ -17,13 +17,19 @@ import {
   type TrackKind,
 } from "@/lib/project-form";
 
-import styles from "./new-project.module.css";
+import styles from "./project-form.module.css";
+import { newKey } from "./keys";
 import { useRules } from "./rules";
 import { Section } from "./section";
 import { SuggestAudio, SuggestText } from "./suggestions";
 
-// owner: the entry it belongs to by the form's key for it, which stays when other entries are removed.
-export type Track = Omit<TrackInput, "owner"> & { key: number; owner: { kind: EntryKind; key: number } | null };
+// owner: the entry it belongs to by the form's key for it, which stays when other entries are removed. audioUrl: a
+// saved track's audio.
+export type Track = Omit<TrackInput, "owner"> & {
+  key: number;
+  owner: { kind: EntryKind; key: number } | null;
+  audioUrl?: string;
+};
 export type Document = DocumentInput & { key: number };
 // The characters, locations and props a track can belong to, by kind, in the form's order.
 export type Owners = Record<EntryKind, { key: number; name: string }[]>;
@@ -36,10 +42,9 @@ export type TrackMaking = {
   maxSeconds: Record<TrackKind, number>;
 };
 
-let nextKey = 0;
 // Of the first kind the API lists.
 const newTrack = ({ track_kinds: [first] }: ProjectRules): Track => ({
-  key: nextKey++,
+  key: newKey(),
   name: "",
   description: "",
   kind: first.kind,
@@ -47,15 +52,18 @@ const newTrack = ({ track_kinds: [first] }: ProjectRules): Track => ({
   seconds: first.default_seconds,
   file: null,
 });
-const newDocument = (): Document => ({ key: nextKey++, name: "", text: "" });
+const newDocument = (): Document => ({ key: newKey(), name: "", text: "" });
 
 const OWNER_GROUPS: Record<EntryKind, string> = { character: "Characters", location: "Locations", prop: "Props" };
 
 /** The track as the form sends it: its owner by place in its list, or none when that entry was removed. */
 export function trackInput(track: Track, owners: Owners): TrackInput {
-  const { name, description, kind, owner, seconds, file } = track;
+  const { name, description, kind, owner, seconds, file, id } = track;
   const index = owner ? owners[owner.kind].findIndex((entry) => entry.key === owner.key) : -1;
-  return { name, description, kind, seconds, file, owner: owner && index >= 0 ? { kind: owner.kind, index } : null };
+  return {
+    ...{ name, description, kind, seconds, file, ...(id && { id }) },
+    owner: owner && index >= 0 ? { kind: owner.kind, index } : null,
+  };
 }
 
 /** Updates one item of a list, found by its key. */
@@ -109,6 +117,8 @@ export function TrackList({
                 Kind
                 <select
                   value={track.kind}
+                  // Scripts use a saved track as its kind, so it can't change.
+                  disabled={!!track.id}
                   onChange={(event) => {
                     const kind = event.target.value;
                     // A length left as it started follows the new kind's.
@@ -149,17 +159,20 @@ export function TrackList({
                     ))}
                 </select>
               </label>
-              <label>
-                Length (seconds)
-                <input
-                  type="number"
-                  min={1}
-                  max={max || undefined}
-                  step={1}
-                  value={track.seconds || ""}
-                  onChange={(event) => update(track.key, { seconds: Number(event.target.value) })}
-                />
-              </label>
+              {/* How long generated audio is made; a saved track's audio stays. */}
+              {!track.id && (
+                <label>
+                  Length (seconds)
+                  <input
+                    type="number"
+                    min={1}
+                    max={max || undefined}
+                    step={1}
+                    value={track.seconds || ""}
+                    onChange={(event) => update(track.key, { seconds: Number(event.target.value) })}
+                  />
+                </label>
+              )}
             </div>
             <div className={styles.field}>
               <label>
@@ -195,12 +208,22 @@ export function TrackList({
                 seedable={making.seedable.text}
               />
             </div>
-            <AudioPicker file={track.file} onChange={(file) => update(track.key, { file })} />
-            <SuggestAudio
-              request={() => making.request("audio", index)}
-              onUse={(file) => update(track.key, { file })}
-              seedable={making.seedable.audio[track.kind]}
-            />
+            {track.audioUrl ? (
+              <div className={styles.fileRow} role="group" aria-label="Saved audio">
+                <p className={styles.fieldLabel}>Audio, {track.seconds} seconds</p>
+                <audio controls preload="none" src={track.audioUrl} aria-label={`The audio of ${track.name}`} />
+                <p className={styles.hint}>A saved track keeps its audio. For other audio, add another track.</p>
+              </div>
+            ) : (
+              <>
+                <AudioPicker file={track.file} onChange={(file) => update(track.key, { file })} />
+                <SuggestAudio
+                  request={() => making.request("audio", index)}
+                  onUse={(file) => update(track.key, { file })}
+                  seedable={making.seedable.audio[track.kind]}
+                />
+              </>
+            )}
             <button
               type="button"
               className={styles.remove}

@@ -1,0 +1,260 @@
+import { beforeEach, expect, it, vi } from "vitest";
+
+import {
+  addBibleEntry,
+  addDocument,
+  addExtraImage,
+  ApiError,
+  deleteDocument,
+  deleteTrack,
+  getProject,
+  getProjectRules,
+  listModels,
+  setCharacterVoice,
+  setNarratorVoice,
+  setStepModel,
+  updateBibleEntry,
+  updateDocument,
+  updateExtraImage,
+  updateProject,
+  updateTrack,
+  uploadReferenceImage,
+  uploadTrack,
+  type Model,
+  type Project,
+} from "@/lib/api";
+import { toFormData, type ProjectInput } from "@/lib/project-form";
+import { SESSION_COOKIE } from "@/lib/session-cookie";
+import { imageFile, isPng } from "@/test/images";
+import { jar, redirectOf } from "@/test/next";
+import { apiEntry, apiProject } from "@/test/projects";
+import { RULES } from "@/test/rules";
+
+import { saveProject } from "./actions";
+
+vi.mock("next/headers", async () => (await import("@/test/next")).headersMock);
+vi.mock("next/navigation", async () => (await import("@/test/next")).navigationMock);
+vi.mock("@/lib/api", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/api")>();
+  // Every call to the API mocked; ApiError stays a class.
+  const mock = ([name, value]: [string, unknown]) => [name, typeof value === "function" && name !== "ApiError" ? vi.fn() : value];
+  return Object.fromEntries(Object.entries(original).map(mock));
+});
+
+const SPEECH = { platform: "fake", modelId: "fake-speech" };
+const OLD_IMAGE = { platform: "fake", model_id: "old-image" };
+
+// The project as saved: Mara with a side view and a voice, a lighthouse, a theme of Mara's and a brief.
+const SAVED: Project = apiProject({
+  title: "Night Signal",
+  premise: "A keeper hears from a sunken ship.",
+  style: "Muted",
+  aspect_ratio: "16:9",
+  characters: [
+    apiEntry({ id: "mara", name: "Mara", extra_images: [{ id: "side", label: "Side" }], voices: { fake: "gravel" } }),
+  ],
+  locations: [apiEntry({ id: "lighthouse", name: "Lighthouse", description: "White tower" })],
+  tracks: [
+    {
+      ...{ id: "theme", name: "Theme", description: "Waltz", kind: "music", duration_seconds: 30 },
+      owner: { kind: "character", id: "mara" },
+    },
+    { id: "surf", name: "Surf", description: "", kind: "ambience", owner: null, duration_seconds: 20 },
+  ],
+  documents: [
+    { id: "brief", name: "Brief", text: "Keep it quiet." },
+    { id: "old", name: "Old", text: "Gone." },
+  ],
+  narrator_voices: { fake: "warm" },
+  model_choices: {
+    reference_image: OLD_IMAGE,
+    keyframe: OLD_IMAGE,
+    voice: { platform: SPEECH.platform, model_id: SPEECH.modelId },
+  },
+});
+
+// The form as the edit page starts it from SAVED.
+const UNCHANGED: ProjectInput = {
+  title: "Night Signal",
+  premise: "A keeper hears from a sunken ship.",
+  style: "Muted",
+  aspectRatio: "16:9",
+  characters: [
+    {
+      ...{ id: "mara", name: "Mara", description: "", image: null, hasImage: true, voice: "gravel" },
+      extraImages: [{ id: "side", label: "Side", image: null, hasImage: true }],
+    },
+  ],
+  locations: [{ id: "lighthouse", name: "Lighthouse", description: "White tower", image: null }],
+  props: [],
+  tracks: [
+    {
+      ...{ id: "theme", name: "Theme", description: "Waltz", kind: "music", seconds: 30, file: null },
+      owner: { kind: "character", index: 0 },
+    },
+    { id: "surf", name: "Surf", description: "", kind: "ambience", owner: null, seconds: 20, file: null },
+  ],
+  documents: [
+    { id: "brief", name: "Brief", text: "Keep it quiet." },
+    { id: "old", name: "Old", text: "Gone." },
+  ],
+  narratorVoice: "warm",
+  narratorVoiceSample: null,
+  narratorVoiceConsent: false,
+  models: { image: { platform: "fake", modelId: "old-image" }, speech: SPEECH },
+};
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  jar.clear();
+  jar.set(SESSION_COOKIE, "t1");
+  vi.mocked(getProjectRules).mockResolvedValue(RULES);
+  vi.mocked(getProject).mockResolvedValue(SAVED);
+  vi.mocked(addBibleEntry).mockImplementation(async (_token, _project, _kind, entry) =>
+    apiEntry({ id: entry.name.toLowerCase().replace(/ /g, "_"), ...entry }),
+  );
+  vi.mocked(updateBibleEntry).mockImplementation(async (_token, _project, _kind, id, fields) =>
+    apiEntry({ id, name: "", ...fields }),
+  );
+  vi.mocked(addExtraImage).mockImplementation(async (_token, _project, _kind, _entry, label) => ({
+    id: label.toLowerCase(),
+    label,
+  }));
+});
+
+const save = (input: ProjectInput) => saveProject("night-signal", undefined, toFormData(input));
+
+it("changes nothing when nothing changed, and goes home", async () => {
+  expect(await redirectOf(save(UNCHANGED))).toBe("/");
+  for (const write of [updateProject, setStepModel, updateBibleEntry, addBibleEntry, uploadReferenceImage]) {
+    expect(write).not.toHaveBeenCalled();
+  }
+  for (const write of [setCharacterVoice, setNarratorVoice, updateTrack, deleteTrack, updateDocument, addDocument]) {
+    expect(write).not.toHaveBeenCalled();
+  }
+  // Only the document removed from the form.
+  expect(deleteDocument).not.toHaveBeenCalledWith("t1", "night-signal", "brief");
+});
+
+it("sends only the project's fields that changed", async () => {
+  await redirectOf(save({ ...UNCHANGED, title: " Night Signals ", aspectRatio: "1:1" }));
+  expect(updateProject).toHaveBeenCalledWith("t1", "night-signal", { title: "Night Signals", aspect_ratio: "1:1" });
+});
+
+it("sets a type's new model on each of its steps", async () => {
+  const image = { platform: "fake", modelId: "new-image" };
+  await redirectOf(save({ ...UNCHANGED, models: { ...UNCHANGED.models, image } }));
+  const model = { platform: "fake", model_id: "new-image" };
+  expect(vi.mocked(setStepModel).mock.calls).toEqual([
+    ["t1", "night-signal", "reference_image", model],
+    ["t1", "night-signal", "keyframe", model],
+  ]);
+});
+
+it("changes saved entries, adds new ones, and uploads the images chosen as PNG", async () => {
+  const [mara] = UNCHANGED.characters;
+  const input: ProjectInput = {
+    ...UNCHANGED,
+    characters: [
+      {
+        ...mara,
+        name: "Mara Voss",
+        image: await imageFile("mara.jpg", "jpeg"),
+        extraImages: [
+          { id: "side", label: "Side view", image: null, hasImage: true },
+          { label: "Back", image: await imageFile("back.png", "png") },
+        ],
+      },
+      { name: "The Captain", description: "Drowned", image: null, voice: "" },
+    ],
+  };
+  expect(await redirectOf(save(input))).toBe("/");
+  expect(updateBibleEntry).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", { name: "Mara Voss" });
+  expect(addBibleEntry).toHaveBeenCalledWith("t1", "night-signal", "character", {
+    name: "The Captain",
+    description: "Drowned",
+  });
+  expect(updateExtraImage).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side", "Side view");
+  expect(addExtraImage).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "Back");
+  const uploads = vi.mocked(uploadReferenceImage).mock.calls;
+  expect(uploads.map(([, , kind, entry, , image]) => [kind, entry, image])).toEqual([
+    ["character", "mara", undefined],
+    ["character", "mara", "back"],
+  ]);
+  expect(uploads.every(([, , , , png]) => isPng(png))).toBe(true);
+});
+
+it("sets voices that changed, and the platform's default when it's chosen instead of a saved voice", async () => {
+  vi.mocked(listModels).mockResolvedValue([
+    { platform: "fake", id: "fake-speech", type: "speech", default_voice: "plain" } as Model,
+  ]);
+  const [mara] = UNCHANGED.characters;
+  await redirectOf(save({ ...UNCHANGED, characters: [{ ...mara, voice: "bright" }], narratorVoice: "" }));
+  expect(setCharacterVoice).toHaveBeenCalledWith("t1", "night-signal", "mara", "fake", "bright");
+  expect(setNarratorVoice).toHaveBeenCalledWith("t1", "night-signal", "fake", "plain");
+});
+
+it("deletes the tracks and documents removed first, then changes and adds the others", async () => {
+  const [theme] = UNCHANGED.tracks;
+  const file = new File(["ID3"], "surf.mp3", { type: "audio/mpeg" });
+  const input: ProjectInput = {
+    ...UNCHANGED,
+    tracks: [
+      { ...theme, owner: null, description: "A slow waltz" },
+      // Surf removed, and another added with its name.
+      { name: "Surf", description: "", kind: "ambience", owner: { kind: "location", index: 0 }, seconds: 20, file },
+    ],
+    documents: [{ id: "brief", name: "Brief", text: "Keep it quieter." }, { name: "Notes", text: "More." }],
+  };
+  expect(await redirectOf(save(input))).toBe("/");
+  expect(deleteTrack).toHaveBeenCalledWith("t1", "night-signal", "surf");
+  expect(vi.mocked(deleteTrack).mock.invocationCallOrder[0]).toBeLessThan(
+    vi.mocked(uploadTrack).mock.invocationCallOrder[0],
+  );
+  expect(updateTrack).toHaveBeenCalledWith("t1", "night-signal", "theme", { description: "A slow waltz", owner: null });
+  expect(uploadTrack).toHaveBeenCalledWith(
+    "t1",
+    "night-signal",
+    { name: "Surf", description: "", kind: "ambience", owner: { kind: "location", id: "lighthouse" } },
+    expect.any(File),
+    "surf.mp3",
+  );
+  expect(deleteDocument).toHaveBeenCalledWith("t1", "night-signal", "old");
+  expect(updateDocument).toHaveBeenCalledWith("t1", "night-signal", "brief", { text: "Keep it quieter." });
+  expect(addDocument).toHaveBeenCalledWith("t1", "night-signal", { name: "Notes", text: "More." });
+});
+
+it("keeps a saved must-match prop's image and a saved track's audio without new files", async () => {
+  vi.mocked(getProject).mockResolvedValue({
+    ...SAVED,
+    props: [apiEntry({ id: "can", name: "Fizz can", must_match: true })],
+  });
+  const props = [{ id: "can", name: "Fizz can", description: "", image: null, hasImage: true, mustMatch: true }];
+  expect(await redirectOf(save({ ...UNCHANGED, props }))).toBe("/");
+  expect(updateBibleEntry).not.toHaveBeenCalled();
+});
+
+it("says when changes before a failure were saved", async () => {
+  vi.mocked(addDocument).mockRejectedValue(new ApiError(409, "Project is busy"));
+  vi.mocked(getProject).mockResolvedValueOnce(SAVED).mockResolvedValueOnce({ ...SAVED, version: SAVED.version + 1 });
+  const input = { ...UNCHANGED, title: "Night Signals", documents: [{ name: "Notes", text: "More." }] };
+  expect(await save(input)).toEqual({
+    error: "Project is busy. Changes before it were saved: reload the page to see the project as it is now.",
+  });
+});
+
+it("says only why when nothing was saved", async () => {
+  vi.mocked(updateProject).mockRejectedValue(new ApiError(409, "Project is busy"));
+  expect(await save({ ...UNCHANGED, title: "Night Signals" })).toEqual({ error: "Project is busy" });
+});
+
+it("checks the form before changing anything", async () => {
+  expect(await save({ ...UNCHANGED, premise: " " })).toEqual({ error: "Describe the premise" });
+  expect(getProject).not.toHaveBeenCalled();
+});
+
+it("sends visitors without a session to the login page", async () => {
+  jar.clear();
+  expect(await redirectOf(save(UNCHANGED))).toBe("/login");
+  expect(getProject).not.toHaveBeenCalled();
+});

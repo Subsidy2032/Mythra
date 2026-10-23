@@ -1,8 +1,10 @@
-import type { Model, ProjectRules, TrackKindRule } from "@/lib/api";
+import type { ApiModelChoice, Model, ProjectRules, TrackKindRule } from "@/lib/api";
 
-// The new-project form's fields, how they travel as FormData to the Server Action, and the checks both
-// sides run: the browser before submitting, the action again on what it receives. What the API decides (its
-// limits, audio formats, model types and track kinds) comes from it as ProjectRules.
+// The project form's fields (for a new project, or one being edited), how they travel as FormData to the Server
+// Action, and the checks both sides run: the browser before submitting, the action again on what it receives. What
+// the API decides (its limits, audio formats, model types and track kinds) comes from it as ProjectRules.
+//
+// When editing, what's already saved carries its ID (and whether it has an image); what doesn't is new.
 
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 // Below serverActions.bodySizeLimit in next.config.ts, which also counts the form's other fields.
@@ -30,6 +32,9 @@ export type ModelChoices = Partial<Record<ModelType, ModelRef>>;
 export type ExtraImageInput = {
   label: string;
   image: File | null;
+  // Saved: its ID, and whether it has an image, which a chosen file replaces.
+  id?: string;
+  hasImage?: boolean;
 };
 
 export type EntryInput = {
@@ -37,6 +42,9 @@ export type EntryInput = {
   description: string;
   // The main reference image.
   image: File | null;
+  // Saved: its ID, and whether its main image is there, which a chosen file replaces.
+  id?: string;
+  hasImage?: boolean;
   extraImages?: ExtraImageInput[];
   // Props only: a real object (a product, logo or packaging) whose image is uploaded, never generated.
   mustMatch?: boolean;
@@ -60,12 +68,16 @@ export type TrackInput = {
   // How long its audio is made when it's generated.
   seconds: number;
   file: File | null;
+  // Saved: its ID. A saved track keeps its kind and audio.
+  id?: string;
 };
 
 /** Text that scripts and suggestions follow, such as a brief or brand guidelines. */
 export type DocumentInput = {
   name: string;
   text: string;
+  // Saved: its ID.
+  id?: string;
 };
 
 export type ProjectInput = {
@@ -201,7 +213,7 @@ function extraImagesProblem(entry: EntryInput): string | null {
     if (!id) return `The label of image ${index + 2} of "${name}" needs at least one Latin letter or digit`;
     if (ids.has(id)) return `"${name}" has more than one image called "${label}": give them different labels`;
     ids.add(id);
-    if (entry.mustMatch && !extra.image) {
+    if (entry.mustMatch && !extra.image && !extra.hasImage) {
       return `"${name}" must match exactly, so its image "${label}" needs a photo of the real thing`;
     }
   }
@@ -264,7 +276,7 @@ export function validateProject(
     const clash = nameClash(ENTRY_LABELS[kind].one, entries.map((entry) => entry.name));
     if (clash) return clash;
     for (const entry of entries) {
-      if (entry.mustMatch && !entry.image) {
+      if (entry.mustMatch && !entry.image && !entry.hasImage) {
         return `"${entry.name.trim()}" must match exactly, so it needs an image of the real thing`;
       }
       const problem = extraImagesProblem(entry);
@@ -292,6 +304,8 @@ export function validateProject(
     if (track.owner && track.owner.index >= entriesOf(input, track.owner.kind).length) {
       return `Track "${name}" belongs to a ${track.owner.kind} that isn't in the project`;
     }
+    // A saved track keeps its audio.
+    if (track.id) continue;
     if (!track.file) return `Upload or generate the audio of track "${name}"`;
     const error = trackError(track.file, rules);
     if (error) return error;
@@ -322,6 +336,7 @@ export function validateProject(
  * model.<type> ("<platform>/<model ID>"); character.<n>.name / .description / .image / .extra.<m>.label /
  * .extra.<m>.image / .voice / .voice_sample / .voice_consent (and location, and prop with .must_match);
  * track.<n>.name / .description / .kind / .owner ("<kind>.<n>") / .seconds / .file; document.<n>.name / .text.
+ * Saved items also have .id, and saved images .has_image.
  */
 export function toFormData(input: ProjectInput): FormData {
   const data = new FormData();
@@ -337,14 +352,18 @@ export function toFormData(input: ProjectInput): FormData {
     for (const [index, entry] of entriesOf(input, kind).entries()) {
       data.set(`${kind}.${index}.name`, entry.name);
       data.set(`${kind}.${index}.description`, entry.description);
+      if (entry.id) data.set(`${kind}.${index}.id`, entry.id);
+      if (entry.hasImage) data.set(`${kind}.${index}.has_image`, "on");
       if (entry.image) data.set(`${kind}.${index}.image`, entry.image);
       if (entry.mustMatch) data.set(`${kind}.${index}.must_match`, "on");
       if (entry.voice) data.set(`${kind}.${index}.voice`, entry.voice);
       if (entry.voiceSample) data.set(`${kind}.${index}.voice_sample`, entry.voiceSample);
       if (entry.voiceConsent) data.set(`${kind}.${index}.voice_consent`, "on");
-      for (const [extra, { label, image }] of (entry.extraImages ?? []).entries()) {
+      for (const [extra, { label, image, id, hasImage }] of (entry.extraImages ?? []).entries()) {
         data.set(`${kind}.${index}.extra.${extra}.label`, label);
         if (image) data.set(`${kind}.${index}.extra.${extra}.image`, image);
+        if (id) data.set(`${kind}.${index}.extra.${extra}.id`, id);
+        if (hasImage) data.set(`${kind}.${index}.extra.${extra}.has_image`, "on");
       }
     }
   }
@@ -355,10 +374,12 @@ export function toFormData(input: ProjectInput): FormData {
     if (track.owner) data.set(`track.${index}.owner`, `${track.owner.kind}.${track.owner.index}`);
     data.set(`track.${index}.seconds`, String(track.seconds));
     if (track.file) data.set(`track.${index}.file`, track.file);
+    if (track.id) data.set(`track.${index}.id`, track.id);
   }
   for (const [index, document] of input.documents.entries()) {
     data.set(`document.${index}.name`, document.name);
     data.set(`document.${index}.text`, document.text);
+    if (document.id) data.set(`document.${index}.id`, document.id);
   }
   return data;
 }
@@ -374,6 +395,11 @@ export function fromFormData(data: FormData): ProjectInput {
   const file = (name: string) => {
     const value = data.get(name);
     return value instanceof File && value.size > 0 ? value : null;
+  };
+  // A saved item's ID and whether it has an image, left out for new ones.
+  const saved = (prefix: string) => {
+    const id = text(`${prefix}.id`);
+    return { ...(id && { id }), ...(data.get(`${prefix}.has_image`) === "on" && { hasImage: true }) };
   };
   // The numbers of a list's items, in order, found by their name fields.
   // Numbered by the field every item has: name, or label for extra images.
@@ -394,11 +420,13 @@ export function fromFormData(data: FormData): ProjectInput {
       const extraImages = indexes(extra, "label").map((number) => ({
         label: text(`${extra}.${number}.label`),
         image: file(`${extra}.${number}.image`),
+        ...saved(`${extra}.${number}`),
       }));
       return {
         name: text(`${kind}.${index}.name`),
         description: text(`${kind}.${index}.description`),
         image: file(`${kind}.${index}.image`),
+        ...saved(`${kind}.${index}`),
         ...(kind === "prop" && { mustMatch: data.get(`${kind}.${index}.must_match`) === "on" }),
         ...(kind === "character" && voice && { voice }),
         ...(kind === "character" && voiceSample && { voiceSample }),
@@ -422,10 +450,12 @@ export function fromFormData(data: FormData): ProjectInput {
       owner: entryRef(text(`track.${index}.owner`)),
       seconds: Number(text(`track.${index}.seconds`)) || 0,
       file: file(`track.${index}.file`),
+      ...saved(`track.${index}`),
     })),
     documents: indexes("document").map((index) => ({
       name: text(`document.${index}.name`),
       text: text(`document.${index}.text`),
+      ...saved(`document.${index}`),
     })),
     narratorVoice: text("narrator_voice"),
     narratorVoiceSample: file("narrator_voice_sample"),
@@ -497,7 +527,7 @@ export function modelRef(key: string): ModelRef {
 }
 
 /** Model choices as the API takes them. */
-export function apiModels(models: ModelChoices): Record<string, { platform: string; model_id: string }> {
+export function apiModels(models: ModelChoices): Record<string, ApiModelChoice> {
   return Object.fromEntries(
     Object.entries(models).flatMap(([type, model]) =>
       model ? [[type, { platform: model.platform, model_id: model.modelId }]] : [],
@@ -525,4 +555,31 @@ export function chosenModel(models: Model[], choice: ModelRef | undefined): Mode
 export function commonAspectRatios(imageRatios: string[], videoRatios: string[]): string[] {
   const common = videoRatios.filter((ratio) => imageRatios.includes(ratio));
   return common.length ? common : FALLBACK_ASPECT_RATIOS;
+}
+
+/**
+ * A saved project's model of each type: the one its steps of the type use (ProjectRules.model_steps), from the first
+ * such step, since the form chooses one per type.
+ */
+export function modelsByType(choices: Record<string, ApiModelChoice>, modelSteps: Record<string, ModelType>): ModelChoices {
+  const models: ModelChoices = {};
+  for (const [step, type] of Object.entries(modelSteps)) {
+    const choice = choices[step];
+    if (choice && !models[type]) models[type] = { platform: choice.platform, modelId: choice.model_id };
+  }
+  return models;
+}
+
+/** The steps whose model has to change for each step of a type to use the model chosen for it, with that model. */
+export function changedStepModels(
+  choices: Record<string, ApiModelChoice>,
+  modelSteps: Record<string, ModelType>,
+  models: ModelChoices,
+): [string, ApiModelChoice][] {
+  return Object.entries(modelSteps).flatMap(([step, type]) => {
+    const model = models[type];
+    const current = choices[step];
+    if (!model || (current?.platform === model.platform && current.model_id === model.modelId)) return [];
+    return [[step, { platform: model.platform, model_id: model.modelId }]];
+  });
 }

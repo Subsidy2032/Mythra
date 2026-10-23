@@ -29,7 +29,11 @@ def test_project_lifecycle(client, kit_catalog):
     created = client.post("/projects", json={"title": "API Movie", "premise": "A premise", "style": "Noir"})
     assert created.status_code == 201
     assert created.json()["id"] == "api-movie"
-    assert client.get("/projects").json() == [{"id": "api-movie", "title": "API Movie"}]
+    [summary] = client.get("/projects").json()
+    assert {key: summary[key] for key in ("id", "title", "premise", "aspect_ratio")} == {
+        "id": "api-movie", "title": "API Movie", "premise": "A premise", "aspect_ratio": "16:9",
+    }
+    assert summary["created_at"]
 
     updated = client.patch("/projects/api-movie", json={"title": "Better Title"})
     assert (updated.json()["title"], updated.json()["style"]) == ("Better Title", "Noir")
@@ -109,6 +113,11 @@ def test_project_rules(client):
     assert (rules["max_seed"], rules["max_document_chars"], rules["max_track_bytes"]) == (2**31 - 1, 20_000, 30 << 20)
     assert ".flac" in rules["audio_extensions"]
     assert rules["model_types"] == [model_type.value for model_type in ModelType]
+    assert rules["model_steps"]["reference_image"] == rules["model_steps"]["keyframe"] == "image"
+    assert (rules["model_steps"]["sound_effect"], rules["model_steps"]["ambience"]) == ("sound", "sound")
+    # Steps without a model, such as subtitles, aren't there.
+    assert "subtitles" not in rules["model_steps"]
+    assert set(rules["model_steps"].values()) <= set(rules["model_types"])
     assert rules["track_kinds"][1] == {
         "kind": "effect",
         "label": "Sound effect",

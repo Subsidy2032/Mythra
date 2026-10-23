@@ -6,59 +6,26 @@ import {
   addBibleEntry,
   addDocument,
   addExtraImage,
-  ApiError,
   cloneVoice,
   createProject,
   deleteProject,
   getProjectRules,
-  listVoices,
   setCharacterVoice,
   setNarratorVoice,
-  speakVoiceSample,
-  suggest,
   uploadReferenceImage,
   uploadTrack,
-  type SuggestedVoice,
-  type Voice,
 } from "@/lib/api";
-import { InvalidImageError, toPng } from "@/lib/images";
-import {
-  apiModels,
-  ENTRY_LABELS,
-  fromFormData,
-  validateProject,
-  type EntryInput,
-  type EntryKind,
-  type ModelRef,
-  type SuggestionRequest,
-} from "@/lib/project-form";
+import { apiModels, ENTRY_LABELS, fromFormData, validateProject, type EntryInput, type EntryKind } from "@/lib/project-form";
 import { getSessionToken } from "@/lib/session";
 
-export type CreateProjectState = { error: string } | undefined;
-
-/**
- * A suggested text (a voice's ID, with the voice), a suggested image as base64 PNG, or a track's generated audio as
- * base64 with its format (an extension such as ".mp3"), with the seed it was made with if its model takes one; or why
- * there's none.
- */
-export type SuggestState =
-  | { text: string; voice?: SuggestedVoice; seed?: number }
-  | { image: string; seed?: number }
-  | { audio: string; extension: string; seed?: number }
-  | { error: string };
-
-/** A speech model's voices, or why they can't be listed. */
-export type VoicesState = { voices: Voice[] } | { error: string };
-
-/** A short line spoken in a voice, as base64 MP3, or why it can't be played. */
-export type VoiceSampleState = { audio: string } | { error: string };
+import { errorState, readablePng, type ExtraPng, type SaveState } from "../_form/action-errors";
 
 /**
  * Creates the project, then its characters (with their voices, chosen or cloned from a recording), locations and props
  * with their reference images (the main one and extra ones), the narrator's voice, its tracks (music, sound effects and
  * ambience, with what they belong to) and its documents, then goes home.
  */
-export async function createNewProject(_state: CreateProjectState, formData: FormData): Promise<CreateProjectState> {
+export async function createNewProject(_state: SaveState, formData: FormData): Promise<SaveState> {
   const token = await getSessionToken();
   if (!token) redirect("/login");
   const input = fromFormData(formData);
@@ -149,84 +116,4 @@ export async function createNewProject(_state: CreateProjectState, formData: For
     return { error: `${state.error}. The project "${projectId}" was created but couldn't be removed.` };
   }
   redirect("/");
-}
-
-type ExtraPng = { label: string; png: Uint8Array | null };
-
-/** The image as PNG, null without one, or undefined when it can't be read. */
-async function readablePng(image: File | null): Promise<Uint8Array | null | undefined> {
-  if (!image) return null;
-  try {
-    return await toPng(image);
-  } catch (error) {
-    if (!(error instanceof InvalidImageError)) throw error;
-    return undefined;
-  }
-}
-
-/**
- * Asks the API to suggest one field of the form as it is. Images come back as PNG, like reference images; audio in the
- * format its model made it in.
- */
-export async function suggestField(suggestion: SuggestionRequest): Promise<SuggestState> {
-  const token = await getSessionToken();
-  if (!token) redirect("/login");
-  let result;
-  try {
-    result = await suggest(token, suggestion);
-  } catch (error) {
-    if (!(error instanceof ApiError) || [400, 401, 403, 409, 422].includes(error.status)) return errorState(error);
-    // A suggestion only fills in one field, so other failures are shown beside it rather than as an error page.
-    // A 5xx is usually the model's provider failing, and asking again may work.
-    if (error.status >= 500) return { error: "The model couldn't make a suggestion. Try again in a moment." };
-    return { error: `Couldn't get a suggestion: ${error.message}` };
-  }
-  const seed = result.seed == null ? {} : { seed: result.seed };
-  if (result.text !== null) return { text: result.text, ...(result.voice && { voice: result.voice }), ...seed };
-  if (result.audio_base64) return { audio: result.audio_base64, extension: result.audio_extension ?? ".mp3", ...seed };
-  try {
-    const png = await toPng(new Blob([Buffer.from(result.image_base64 ?? "", "base64")]));
-    return { image: Buffer.from(png).toString("base64"), ...seed };
-  } catch (error) {
-    if (!(error instanceof InvalidImageError)) throw error;
-    return { error: "The suggested image can't be read" };
-  }
-}
-
-/** Lists one speech model's voices, when a field asks for them: listing them can call the model's provider. */
-export async function speechVoices(model: ModelRef): Promise<VoicesState> {
-  const token = await getSessionToken();
-  if (!token) redirect("/login");
-  try {
-    return { voices: await listVoices(token, model.platform, model.modelId) };
-  } catch (error) {
-    if (!(error instanceof ApiError) || [400, 401, 403, 409, 422].includes(error.status)) return errorState(error);
-    // Like suggestions: a 5xx is usually the provider failing, and asking again may work.
-    if (error.status >= 500) return { error: "The voices couldn't be listed. Try again in a moment." };
-    return { error: `Couldn't list the voices: ${error.message}` };
-  }
-}
-
-/** Has the speech model speak a short line in a voice, to hear it before choosing it; it runs the model. */
-export async function voiceSample(model: ModelRef, voiceId: string): Promise<VoiceSampleState> {
-  const token = await getSessionToken();
-  if (!token) redirect("/login");
-  try {
-    return { audio: (await speakVoiceSample(token, model.platform, model.modelId, voiceId)).audio_base64 };
-  } catch (error) {
-    if (!(error instanceof ApiError) || [400, 401, 403, 409, 422].includes(error.status)) return errorState(error);
-    if (error.status >= 500) return { error: "The voice couldn't be played. Try again in a moment." };
-    return { error: `Couldn't play the voice: ${error.message}` };
-  }
-}
-
-/** The message to show for an API error; sends the user to log in again when their session ended. */
-function errorState(error: unknown): { error: string } {
-  if (error instanceof ApiError) {
-    if (error.status === 401) redirect("/login");
-    if (error.status === 403) redirect("/change-password");
-    if (error.status === 400 || error.status === 409) return { error: error.message };
-    if (error.status === 422) return { error: "The API refused the form's values. Check them and try again." };
-  }
-  throw error;
 }

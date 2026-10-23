@@ -48,6 +48,12 @@ The web client (`client/`, see `docs/client.md`) logs in through the API; users 
 
 Passwords are hashed with scrypt. A wrong username or password, or a missing or expired session, is **401**. A user who still has the generated password gets **403** from everything but `/auth` until they change it.
 
+## Projects
+
+- `GET /projects` lists every project, newest first, as `{"id", "title", "premise", "aspect_ratio", "created_at"}`, without loading the rest of each. `GET /projects/{id}` returns one with its whole bible, its `model_choices` (by step) and its `version`, which every change to it increments.
+- `POST /projects` creates one (see Models). `PATCH /projects/{id}` changes its `title`, `premise`, `style` or `aspect_ratio`, and `DELETE` deletes it with its scenes, takes, media and queued jobs.
+- Characters, locations and props are added with `POST .../characters` (`/locations`, `/props`) and changed with `PATCH .../characters/{id}`. They can't be deleted yet (see `docs/backlog.md`).
+
 ## Jobs
 
 Queue a scene run with `POST /projects/{id}/scenes/{n}/jobs`:
@@ -92,11 +98,11 @@ Besides characters and locations, a project has three more kinds of material, fo
 `GET /models` lists the models that can run (with a client for their platform and type, not retired), optionally of one `type`. Speech models include their platform's `default_voice` (null when each speaker needs a voice), so a client knows whether a voice is required without listing the voices. `GET /models/unavailable` lists the ones that can't run yet.
 
 - **On creation.** `POST /projects` takes `"models"`: a model for each type, as `{"<type>": {"platform", "model_id"}}`. Every step of that type uses it, so the `image` model makes both reference images and keyframes, and the `sound` model makes both sound effects and ambience. Types left out get the catalog's default model. A model of the wrong type, a retired one or one without a client is 400, and nothing is created.
-- **Later.** `PUT /projects/{id}/models/{step}` with `{"platform", "model_id"}` changes the model of one step.
+- **Later.** `PUT /projects/{id}/models/{step}` with `{"platform", "model_id"}` changes the model of one step. To change a type's model, change it for each step of the type: `GET /project-rules` lists them (`model_steps`).
 
 ## Project rules
 
-`GET /project-rules` returns what a project can hold, so a client can check a form before sending it: `max_seed`, the document limits (`max_document_chars`, `max_total_document_chars`), the file limits (`max_track_bytes`, `max_voice_sample_bytes`), `audio_extensions`, the `model_types` a model is chosen for, and the `track_kinds`. Each track kind has its `label`, its `phrase` in a sentence ("a sound effect"), the `model_type` that makes its audio, the `default_seconds` of a new one, and an `example_name` and `example_description`. They come from the step that makes the kind (its `TRACK`, see `server/production/steps/tracks.py`), so a new kind only needs its step. The API checks everything again.
+`GET /project-rules` returns what a project can hold, so a client can check a form before sending it: `max_seed`, the document limits (`max_document_chars`, `max_total_document_chars`), the file limits (`max_track_bytes`, `max_voice_sample_bytes`), `audio_extensions`, the `model_types` a model is chosen for, the type each step that uses a model takes (`model_steps`, such as `{"keyframe": "image"}`), and the `track_kinds`. Each track kind has its `label`, its `phrase` in a sentence ("a sound effect"), the `model_type` that makes its audio, the `default_seconds` of a new one, and an `example_name` and `example_description`. They come from the step that makes the kind (its `TRACK`, see `server/production/steps/tracks.py`), so a new kind only needs its step. The API checks everything again.
 
 ## Seeds
 

@@ -5,6 +5,7 @@ import { startTransition, useActionState, useEffect, useMemo, useState, type For
 
 import { Icon, type IconName } from "@/components/icon";
 import type { Model, ProjectRules, Voice } from "@/lib/api";
+import type { SavedEntry, SavedProject } from "@/lib/saved-project";
 import {
   chosenModel,
   commonAspectRatios,
@@ -29,9 +30,10 @@ import {
   type TrackKind,
 } from "@/lib/project-form";
 
-import { createNewProject } from "./actions";
+import type { SaveState } from "./action-errors";
+import { newKey } from "./keys";
 import { ModelChooser } from "./models";
-import styles from "./new-project.module.css";
+import styles from "./project-form.module.css";
 import { RulesProvider } from "./rules";
 import { Section } from "./section";
 import { SuggestImage, SuggestText, type HeldSeed } from "./suggestions";
@@ -47,18 +49,25 @@ import {
 import { VoicePicker, type SpeechModel, type VoiceValue, type Voicing } from "./voices";
 import { ZoomableImage } from "./zoomable-image";
 
-// imageSeed: the main image's seed, which extra images start with.
-type Entry = EntryInput & { key: number; imageSeed?: number | null };
+// imageSeed: the main image's seed, which extra images start with. Saved: imageUrl, its image's URL, which a chosen
+// file replaces; savedVoices, a character's voice by speech platform; recording, the URL of the recording a
+// character's voice was cloned from.
+type Entry = EntryInput & {
+  key: number;
+  imageSeed?: number | null;
+  imageUrl?: string | null;
+  savedVoices?: Record<string, string>;
+  recording?: string | null;
+};
 // Whether the chosen text and image models take a seed, so their suggestions can be given one.
 type Seedable = { text: boolean; image: boolean };
 // Builds a suggestion request from the form as it is when the suggestion is asked for.
 // imageLabel: for an extra image's suggestion, what it shows.
 type RequestFor = (field: SuggestionField, entry?: EntryRef, imageLabel?: string) => SuggestionRequest;
-type ExtraImage = ExtraImageInput & { key: number; seed?: number | null };
+type ExtraImage = ExtraImageInput & { key: number; seed?: number | null; imageUrl?: string | null };
 
-let nextKey = 0;
 const newEntry = (kind: EntryKind): Entry => ({
-  key: nextKey++,
+  key: newKey(),
   name: "",
   description: "",
   image: null,
@@ -124,34 +133,112 @@ function speechFor(models: Model[], choice: ModelRef | undefined): SpeechModel |
 }
 
 /**
- * A speaker's voice as far as another speech model can keep it: voice IDs belong to a platform, and a recording needs
- * a model that clones.
+ * A speaker's voice as far as another speech model can keep it: voice IDs belong to a platform, so the voice is kept
+ * on the same platform, or else is the one saved for the new platform, if any. A recording needs a model that clones.
  */
-function keptVoice(value: VoiceValue, from: SpeechModel | null, to: SpeechModel | null): VoiceValue {
+function keptVoice(
+  value: VoiceValue,
+  from: SpeechModel | null,
+  to: SpeechModel | null,
+  saved: Record<string, string> = {},
+): VoiceValue {
   const canClone = !!to?.canClone;
+  const samePlatform = from && to && from.platform === to.platform;
   return {
-    voice: from && to && from.platform === to.platform ? value.voice : "",
+    voice: samePlatform ? value.voice : ((to && saved[to.platform]) ?? ""),
     sample: canClone ? value.sample : null,
     consent: canClone && value.consent,
   };
 }
 
-/** models: those that can run, of every type. */
-export default function NewProjectForm({ models, rules }: { models: Model[]; rules: ProjectRules }) {
-  const [state, dispatch, pending] = useActionState(createNewProject, undefined);
-  const [title, setTitle] = useState("");
-  const [premise, setPremise] = useState("");
-  const [style, setStyle] = useState("");
-  const [chosenModels, setChosenModels] = useState(() => initialModels(models, rules.model_types));
-  const aspectRatios = ratiosFor(models, chosenModels);
+/** The models a saved project's form starts with: its own, where they can still run, or else the defaults. */
+function startingModels(models: Model[], rules: ProjectRules, saved?: SavedProject): ModelChoices {
+  const choices = initialModels(models, rules.model_types);
+  for (const [type, model] of Object.entries(saved?.models ?? {})) {
+    if (chosenModel(models, model)) choices[type] = model;
+  }
+  return choices;
+}
+
+/**
+ * The form's lists as a saved project has them, each item with a key; tracks find their owners by those keys. The keys
+ * count down from -1, apart from newKey's, and the same on the server and in the browser: a track's owner is rendered
+ * by its key.
+ */
+function startingLists(saved: SavedProject | undefined, speech: SpeechModel | null) {
+  let last = 0;
+  const startingKey = () => --last;
+  const entry = (kind: EntryKind) => (from: SavedEntry): Entry => ({
+    key: startingKey(),
+    id: from.id,
+    name: from.name,
+    description: from.description,
+    image: null,
+    hasImage: !!from.image,
+    imageUrl: from.image,
+    extraImages: from.extraImages.map(({ id, label, image }) => ({
+      ...{ key: startingKey(), id, label, image: null },
+      ...{ hasImage: !!image, imageUrl: image },
+    })) as ExtraImage[],
+    ...(kind === "prop" && { mustMatch: from.mustMatch }),
+    ...(kind === "character" && {
+      voice: (speech && from.voices[speech.platform]) ?? "",
+      ...{ voiceSample: null, voiceConsent: false, savedVoices: from.voices, recording: from.recording },
+    }),
+  });
+  const characters = (saved?.characters ?? []).map(entry("character"));
+  const locations = (saved?.locations ?? []).map(entry("location"));
+  const props = (saved?.props ?? []).map(entry("prop"));
+  const lists = { character: characters, location: locations, prop: props };
+  const tracks = (saved?.tracks ?? []).map(
+    ({ id, name, description, kind, owner, seconds, audio }): Track => {
+      const ownerEntry = owner && lists[owner.kind].find((entry) => entry.id === owner.id);
+      return {
+        ...{ key: startingKey(), id, name, description, kind, seconds, file: null, audioUrl: audio },
+        owner: ownerEntry ? { kind: owner.kind, key: ownerEntry.key } : null,
+      };
+    },
+  );
+  const documents = (saved?.documents ?? []).map((document): Document => ({ key: startingKey(), ...document }));
+  return { characters, locations, props, tracks, documents };
+}
+
+/**
+ * The project form: a new project's, or with saved, one being edited. action: the Server Action that saves it.
+ * models: those that can run, of every type.
+ */
+export default function ProjectForm({
+  models,
+  rules,
+  action,
+  saved,
+}: {
+  models: Model[];
+  rules: ProjectRules;
+  action: (state: SaveState, data: FormData) => Promise<SaveState>;
+  saved?: SavedProject;
+}) {
+  const [state, dispatch, pending] = useActionState(action, undefined);
+  const [title, setTitle] = useState(saved?.title ?? "");
+  const [premise, setPremise] = useState(saved?.premise ?? "");
+  const [style, setStyle] = useState(saved?.style ?? "");
+  const [chosenModels, setChosenModels] = useState(() => startingModels(models, rules, saved));
   const speech = speechFor(models, chosenModels.speech);
-  const [aspectRatio, setAspectRatio] = useState(aspectRatios[0]);
-  const [characters, setCharacters] = useState<Entry[]>([]);
-  const [locations, setLocations] = useState<Entry[]>([]);
-  const [props, setProps] = useState<Entry[]>([]);
-  const [tracks, setTracks] = useState<Track[]>([]);
-  const [documents, setDocuments] = useState<Document[]>([]);
-  const [narrator, setNarrator] = useState<VoiceValue>({ voice: "", sample: null, consent: false });
+  const [aspectRatio, setAspectRatio] = useState(() => saved?.aspectRatio ?? ratiosFor(models, chosenModels)[0]);
+  // A saved project's ratio stays on offer until another model is chosen, even if its models can't make it.
+  const offeredRatios = ratiosFor(models, chosenModels);
+  const aspectRatios = offeredRatios.includes(aspectRatio) ? offeredRatios : [aspectRatio, ...offeredRatios];
+  const [starting] = useState(() => startingLists(saved, speech));
+  const [characters, setCharacters] = useState<Entry[]>(starting.characters);
+  const [locations, setLocations] = useState<Entry[]>(starting.locations);
+  const [props, setProps] = useState<Entry[]>(starting.props);
+  const [tracks, setTracks] = useState<Track[]>(starting.tracks);
+  const [documents, setDocuments] = useState<Document[]>(starting.documents);
+  const [narrator, setNarrator] = useState<VoiceValue>({
+    voice: (speech && saved?.narratorVoices[speech.platform]) ?? "",
+    sample: null,
+    consent: false,
+  });
   // Each speech model's voices, by modelKey, once a field asked for them: then every voice field shows them.
   const [voiceLists, setVoiceLists] = useState<Record<string, Voice[]>>({});
   const seedable: Seedable = {
@@ -209,11 +296,12 @@ export default function NewProjectForm({ models, rules }: { models: Model[]; rul
     if (!ratios.includes(aspectRatio)) setAspectRatio(ratios[0]);
     if (type !== "speech") return;
     const nextSpeech = speechFor(models, model);
-    setNarrator(keptVoice(narrator, speech, nextSpeech));
+    setNarrator(keptVoice(narrator, speech, nextSpeech, saved?.narratorVoices));
     setCharacters(
       characters.map((character) => {
-        const { voice = "", voiceSample = null, voiceConsent = false } = character;
-        const kept = keptVoice({ voice, sample: voiceSample, consent: voiceConsent }, speech, nextSpeech);
+        const { voice = "", voiceSample = null, voiceConsent = false, savedVoices } = character;
+        const value = { voice, sample: voiceSample, consent: voiceConsent };
+        const kept = keptVoice(value, speech, nextSpeech, savedVoices);
         return { ...character, voice: kept.voice, voiceSample: kept.sample, voiceConsent: kept.consent };
       }),
     );
@@ -264,12 +352,25 @@ export default function NewProjectForm({ models, rules }: { models: Model[]; rul
           <form className={styles.form} onSubmit={submit} noValidate>
             <header className={styles.hero}>
               <div>
-                <p className={styles.eyebrow}>New production</p>
-                <h1>New project</h1>
-                <p className={styles.hint}>
-                  The bible every scene is written and drawn from. Everything but the title and premise can be added
-                  later too.
-                </p>
+                {saved ? (
+                  <>
+                    <p className={styles.eyebrow}>Edit production</p>
+                    <h1>{saved.title}</h1>
+                    <p className={styles.hint}>
+                      The bible every scene is written and drawn from. Once saved, scenes made from what changed are
+                      out of date.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p className={styles.eyebrow}>New production</p>
+                    <h1>New project</h1>
+                    <p className={styles.hint}>
+                      The bible every scene is written and drawn from. Everything but the title and premise can be
+                      added later too.
+                    </p>
+                  </>
+                )}
               </div>
               <Slate
                 title={title}
@@ -294,7 +395,7 @@ export default function NewProjectForm({ models, rules }: { models: Model[]; rul
                     onChange={(event) => setTitle(event.target.value)}
                     placeholder="Night Signal"
                     required
-                    autoFocus
+                    autoFocus={!saved}
                   />
                 </label>
                 <SuggestText
@@ -369,6 +470,7 @@ export default function NewProjectForm({ models, rules }: { models: Model[]; rul
                   value={narrator}
                   onChange={setNarrator}
                   request={() => requestFor("voice")}
+                  recording={saved?.narratorRecording ?? null}
                 />
               </Section>
             )}
@@ -400,7 +502,7 @@ export default function NewProjectForm({ models, rules }: { models: Model[]; rul
                 </Link>
                 <button type="submit" className={styles.primary} disabled={pending}>
                   <Icon name="story" size={16} />
-                  {pending ? "Creating…" : "Create project"}
+                  {saved ? (pending ? "Saving…" : "Save changes") : pending ? "Creating…" : "Create project"}
                 </button>
               </div>
             </footer>
@@ -531,12 +633,14 @@ function EntryList({
                   update(entry.key, { voice, voiceSample: sample, voiceConsent: consent })
                 }
                 request={() => requestFor("voice", { kind, index })}
+                recording={entry.recording ?? null}
               />
             )}
           </div>
           <div className={styles.images}>
             <ImagePicker
               image={entry.image}
+              saved={entry.imageUrl ?? null}
               onChange={(image) => update(entry.key, { image })}
               // A must-match prop's images have to be of the real thing.
               suggest={entry.mustMatch ? null : () => requestFor("image", { kind, index })}
@@ -544,20 +648,23 @@ function EntryList({
               seed={{ seed: entry.imageSeed ?? null, onSeed: (imageSeed) => update(entry.key, { imageSeed }) }}
             />
             <ExtraImageList
-              main={{ image: entry.image, seed: entry.imageSeed ?? null }}
+              main={{ hasImage: !!(entry.image || entry.imageUrl), seed: entry.imageSeed ?? null }}
               images={(entry.extraImages ?? []) as ExtraImage[]}
               onChange={(extraImages) => update(entry.key, { extraImages })}
               suggest={entry.mustMatch ? null : (label) => requestFor("image", { kind, index }, label)}
               seedable={seedable.image}
             />
           </div>
-          <button
-            type="button"
-            className={styles.remove}
-            onClick={() => onChange(entries.filter((other) => other.key !== entry.key))}
-          >
-            Remove {label.one.toLowerCase()}
-          </button>
+          {/* The API can't delete a saved entry, which scenes may show. */}
+          {!entry.id && (
+            <button
+              type="button"
+              className={styles.remove}
+              onClick={() => onChange(entries.filter((other) => other.key !== entry.key))}
+            >
+              Remove {label.one.toLowerCase()}
+            </button>
+          )}
         </fieldset>
       ))}
       <button type="button" className={styles.add} onClick={() => onChange([...entries, newEntry(kind)])}>
@@ -570,7 +677,8 @@ function EntryList({
 
 /**
  * Reference images besides the main one, such as a side view, each with a label saying what it shows. Another can be
- * added once the last image (main, when there are none) has a file, and starts with that image's seed.
+ * added once the last image (main, when there are none) has a file or a saved image, and starts with that image's
+ * seed. Saved ones can be relabelled and given a new image, but not removed.
  */
 function ExtraImageList({
   main,
@@ -579,7 +687,7 @@ function ExtraImageList({
   suggest,
   seedable,
 }: {
-  main: { image: File | null; seed: number | null };
+  main: { hasImage: boolean; seed: number | null };
   images: ExtraImage[];
   onChange: (images: ExtraImage[]) => void;
   suggest: ((label: string) => SuggestionRequest) | null;
@@ -588,7 +696,7 @@ function ExtraImageList({
   const update = (key: number, change: Partial<ExtraImage>) =>
     onChange(images.map((image) => (image.key === key ? { ...image, ...change } : image)));
   const last = images.at(-1);
-  const above = last ? { image: last.image, seed: last.seed ?? null } : main;
+  const above = last ? { hasImage: !!(last.image || last.imageUrl), seed: last.seed ?? null } : main;
   return (
     <>
       {images.map((extra, index) => (
@@ -604,27 +712,30 @@ function ExtraImageList({
           </label>
           <ImagePicker
             image={extra.image}
+            saved={extra.imageUrl ?? null}
             onChange={(image) => update(extra.key, { image })}
             suggest={suggest && (() => suggest(extra.label))}
             seedable={seedable}
             seed={{ seed: extra.seed ?? null, onSeed: (seed) => update(extra.key, { seed }) }}
             clearable={false}
           />
-          <button
-            type="button"
-            className={styles.remove}
-            onClick={() => onChange(images.filter((other) => other.key !== extra.key))}
-          >
-            Remove image {index + 2}
-          </button>
+          {!extra.id && (
+            <button
+              type="button"
+              className={styles.remove}
+              onClick={() => onChange(images.filter((other) => other.key !== extra.key))}
+            >
+              Remove image {index + 2}
+            </button>
+          )}
         </div>
       ))}
-      {above.image && (
+      {above.hasImage && (
         <>
           <button
             type="button"
             className={styles.imageButton}
-            onClick={() => onChange([...images, { key: nextKey++, label: "", image: null, seed: above.seed }])}
+            onClick={() => onChange([...images, { key: newKey(), label: "", image: null, seed: above.seed }])}
           >
             Add image
           </button>
@@ -635,9 +746,13 @@ function ExtraImageList({
   );
 }
 
-/** clearable: offers to remove the chosen file; an extra image is removed whole instead. seed: its suggestions'. */
+/**
+ * clearable: offers to remove the chosen file; an extra image is removed whole instead. seed: its suggestions'. saved:
+ * the URL of the image a saved entry has, shown until a file replaces it.
+ */
 function ImagePicker({
   image,
+  saved,
   onChange,
   suggest,
   seedable,
@@ -645,6 +760,7 @@ function ImagePicker({
   clearable = true,
 }: {
   image: File | null;
+  saved: string | null;
   onChange: (image: File | null) => void;
   suggest: (() => SuggestionRequest) | null;
   seedable: boolean;
@@ -666,6 +782,8 @@ function ImagePicker({
     <div className={styles.image}>
       {image && preview ? (
         <ZoomableImage src={preview} alt={`Preview of ${image.name}`} />
+      ) : saved ? (
+        <ZoomableImage src={saved} alt="Saved image" />
       ) : (
         <div className={styles.imagePlaceholder}>
           <Icon name="image" size={22} />
@@ -673,7 +791,7 @@ function ImagePicker({
         </div>
       )}
       <label className={styles.imageButton}>
-        {image ? "Replace image" : "Reference image"}
+        {image || saved ? "Replace image" : "Reference image"}
         <input
           type="file"
           accept={IMAGE_TYPES.join(",")}

@@ -16,12 +16,14 @@ export type Login = {
   user: User;
 };
 
-export type Project = {
+/** A project as GET /projects lists it, newest first. */
+export type ProjectSummary = {
   id: string;
   title: string;
   premise: string;
-  style: string;
   aspect_ratio: string;
+  // ISO 8601.
+  created_at: string;
 };
 
 /** A character, location or prop in the project's bible. */
@@ -29,7 +31,40 @@ export type BibleEntry = {
   id: string;
   name: string;
   description: string;
+  extra_images: ExtraImage[];
+  // Props only.
+  must_match?: boolean;
+  // Characters only: their voice by speech platform, and the recording one was cloned from, if any.
+  voices?: Record<string, string>;
+  voice_sample?: object | null;
 };
+
+/** What a model choice refers to, as the API takes and returns it. */
+export type ApiModelChoice = { platform: string; model_id: string };
+
+/** A project with its bible, as GET /projects/{id} returns it (only what the client uses). */
+export type Project = {
+  id: string;
+  title: string;
+  premise: string;
+  style: string;
+  aspect_ratio: string;
+  characters: BibleEntry[];
+  locations: BibleEntry[];
+  props: BibleEntry[];
+  tracks: Track[];
+  documents: Document[];
+  // The narrator's voice by speech platform, and the recording one was cloned from, if any.
+  narrator_voices: Record<string, string>;
+  narrator_voice_sample: object | null;
+  // The model each step uses, by step (see ProjectRules.model_steps).
+  model_choices: Record<string, ApiModelChoice>;
+  // Counts the project's saves.
+  version: number;
+};
+
+/** One reference image's takes; selected is the take in use, if there's one. */
+export type AssetSlot = { takes: { number: number }[]; selected: number | null };
 
 export type Track = {
   id: string;
@@ -89,6 +124,8 @@ export type ProjectRules = {
   audio_extensions: string[];
   // A model is chosen for each type, for every step of that type.
   model_types: ModelType[];
+  // The type of model each step that uses one takes, by step; a project's models are changed per step.
+  model_steps: Record<string, ModelType>;
   track_kinds: TrackKindRule[];
 };
 
@@ -192,7 +229,7 @@ export function createProject(
     style: string;
     aspect_ratio: string;
     // The model every step of a type uses, by type; the others use the default model of their type.
-    models: Record<string, { platform: string; model_id: string }>;
+    models: Record<string, ApiModelChoice>;
   },
 ): Promise<Project> {
   return request("/projects", { method: "POST", token, body: project });
@@ -200,6 +237,113 @@ export function createProject(
 
 export function deleteProject(token: string, projectId: string): Promise<void> {
   return request(`/projects/${encodeURIComponent(projectId)}`, { method: "DELETE", token });
+}
+
+export function listProjects(token: string): Promise<ProjectSummary[]> {
+  return request("/projects", { token });
+}
+
+export function getProject(token: string, projectId: string): Promise<Project> {
+  return request(`/projects/${encodeURIComponent(projectId)}`, { token });
+}
+
+/** Changes the fields given; the others stay. */
+export function updateProject(
+  token: string,
+  projectId: string,
+  fields: Partial<{ title: string; premise: string; style: string; aspect_ratio: string }>,
+): Promise<Project> {
+  return request(`/projects/${encodeURIComponent(projectId)}`, { method: "PATCH", token, body: fields });
+}
+
+/** Sets the model one step uses. */
+export function setStepModel(token: string, projectId: string, step: string, model: ApiModelChoice): Promise<void> {
+  const path = `/projects/${encodeURIComponent(projectId)}/models/${encodeURIComponent(step)}`;
+  return request(path, { method: "PUT", token, body: model });
+}
+
+/** Changes the fields given of a character, location or prop; must_match is for props only. */
+export function updateBibleEntry(
+  token: string,
+  projectId: string,
+  kind: EntryKind,
+  entryId: string,
+  fields: Partial<{ name: string; description: string; must_match: boolean }>,
+): Promise<BibleEntry> {
+  const path = `/projects/${encodeURIComponent(projectId)}/${kind}s/${encodeURIComponent(entryId)}`;
+  return request(path, { method: "PATCH", token, body: fields });
+}
+
+const assetPath = (projectId: string, kind: EntryKind, assetId: string) =>
+  `/projects/${encodeURIComponent(projectId)}/assets/${kind}/${encodeURIComponent(assetId)}`;
+
+/** The takes of an entry's reference image: its main one, or with image, an extra one. */
+export async function getAssetSlot(
+  token: string,
+  projectId: string,
+  kind: EntryKind,
+  assetId: string,
+  image?: string,
+): Promise<AssetSlot> {
+  const path = assetPath(projectId, kind, assetId);
+  const asset = await request<{ slot: AssetSlot }>(image ? `${path}?image=${encodeURIComponent(image)}` : path, { token });
+  return asset.slot;
+}
+
+/** Relabels one of an entry's extra images; its ID stays. */
+export function updateExtraImage(
+  token: string,
+  projectId: string,
+  kind: EntryKind,
+  assetId: string,
+  imageId: string,
+  label: string,
+): Promise<ExtraImage> {
+  const path = `${assetPath(projectId, kind, assetId)}/images/${encodeURIComponent(imageId)}`;
+  return request(path, { method: "PATCH", token, body: { label } });
+}
+
+/** Changes a track's name, description or owner (null: the whole project's); its kind and audio stay. */
+export function updateTrack(
+  token: string,
+  projectId: string,
+  trackId: string,
+  fields: Partial<{ name: string; description: string; owner: { kind: EntryKind; id: string } | null }>,
+): Promise<Track> {
+  const path = `/projects/${encodeURIComponent(projectId)}/tracks/${encodeURIComponent(trackId)}`;
+  return request(path, { method: "PATCH", token, body: fields });
+}
+
+/** Deletes a track and its file; scenes that use it keep their copy. */
+export function deleteTrack(token: string, projectId: string, trackId: string): Promise<void> {
+  const path = `/projects/${encodeURIComponent(projectId)}/tracks/${encodeURIComponent(trackId)}`;
+  return request(path, { method: "DELETE", token });
+}
+
+export function updateDocument(
+  token: string,
+  projectId: string,
+  documentId: string,
+  fields: Partial<{ name: string; text: string }>,
+): Promise<Document> {
+  const path = `/projects/${encodeURIComponent(projectId)}/documents/${encodeURIComponent(documentId)}`;
+  return request(path, { method: "PATCH", token, body: fields });
+}
+
+export function deleteDocument(token: string, projectId: string, documentId: string): Promise<void> {
+  const path = `/projects/${encodeURIComponent(projectId)}/documents/${encodeURIComponent(documentId)}`;
+  return request(path, { method: "DELETE", token });
+}
+
+/**
+ * A file of a project as the API serves it (a reference image's take, a track, a voice recording), by its path under
+ * /projects/, for the browser to load through the client: the API's response as it is, errors included. range: the
+ * browser's Range header, so audio can be played from any point.
+ */
+export function fetchProjectFile(token: string, path: string, range: string | null): Promise<Response> {
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+  if (range) headers.Range = range;
+  return fetch(`${API_URL}/projects/${path}`, { headers, cache: "no-store" });
 }
 
 /** must_match is for props only: a real object whose reference image is uploaded, never generated. */
@@ -223,7 +367,7 @@ export function uploadReferenceImage(
 ): Promise<unknown> {
   const body = new FormData();
   body.set("file", new Blob([png as Uint8Array<ArrayBuffer>], { type: "image/png" }), `${assetId}.png`);
-  const path = `/projects/${encodeURIComponent(projectId)}/assets/${kind}/${encodeURIComponent(assetId)}/takes`;
+  const path = `${assetPath(projectId, kind, assetId)}/takes`;
   return request(image ? `${path}?image=${encodeURIComponent(image)}` : path, { method: "POST", token, body });
 }
 
@@ -238,7 +382,7 @@ export function addExtraImage(
   assetId: string,
   label: string,
 ): Promise<ExtraImage> {
-  const path = `/projects/${encodeURIComponent(projectId)}/assets/${kind}/${encodeURIComponent(assetId)}/images`;
+  const path = `${assetPath(projectId, kind, assetId)}/images`;
   return request(path, { method: "POST", token, body: { label } });
 }
 

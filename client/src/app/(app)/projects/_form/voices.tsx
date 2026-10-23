@@ -6,7 +6,7 @@ import type { SuggestedVoice, Voice } from "@/lib/api";
 import { voiceSampleError, type ModelRef, type SuggestionRequest } from "@/lib/project-form";
 
 import { speechVoices, voiceSample } from "./actions";
-import styles from "./new-project.module.css";
+import styles from "./project-form.module.css";
 import { useRules } from "./rules";
 import { SeedInput, SeedToggle, SeedUsed, useSuggestion } from "./suggestions";
 
@@ -36,7 +36,7 @@ export type VoiceValue = { voice: string; sample: File | null; consent: boolean 
 /**
  * A character's or the narrator's voice: one of the speech model's voices, listed or suggested on request, or a
  * recording to clone it from when the model can. listed: the model's voices, once any field asked for them, which
- * onListed shares with the other fields.
+ * onListed shares with the other fields. recording: the URL of the recording a saved speaker's voice was cloned from.
  */
 export function VoicePicker({
   speech,
@@ -46,6 +46,7 @@ export function VoicePicker({
   listed,
   onListed,
   seedable,
+  recording = null,
 }: {
   speech: SpeechModel;
   value: VoiceValue;
@@ -54,6 +55,7 @@ export function VoicePicker({
   listed: Voice[] | null;
   onListed: (voices: Voice[]) => void;
   seedable: boolean;
+  recording?: string | null;
 }) {
   const rules = useRules();
   const [error, setError] = useState<string | null>(null);
@@ -83,6 +85,13 @@ export function VoicePicker({
           onListed={onListed}
           seedable={seedable}
         />
+      )}
+      {recording && !value.sample && (
+        <div className={styles.fileRow} role="group" aria-label="Saved recording">
+          <p className={styles.fieldLabel}>Cloned from a recording</p>
+          {/* Only fetched when played. */}
+          <audio controls preload="none" src={recording} aria-label="The recording the voice was cloned from" />
+        </div>
       )}
       {speech.canClone && !value.sample && (
         <>

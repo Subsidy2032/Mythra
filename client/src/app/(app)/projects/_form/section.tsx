@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 import { Icon, type IconName } from "@/components/icon";
 
-import styles from "./new-project.module.css";
+import styles from "./project-form.module.css";
 
 /**
  * One part of the form, as a card with a numbered header. The number comes from a CSS counter, so it follows the

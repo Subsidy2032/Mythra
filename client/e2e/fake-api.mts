@@ -2,8 +2,9 @@
 // It keeps what the client relies on: status codes, detail messages, the 12-character minimum, ending other
 // sessions on a password change, and IDs made from names. The real routes are tested with pytest.
 //
-// Tests set it up with POST /__reset {"users": [{username, password, must_change_password}], "failUploads"?},
-// and read what the client created (and the suggestions it asked for) with GET /__state.
+// Tests set it up with POST /__reset {"users": [{username, password, must_change_password}], "failUploads"?}, or
+// make uploads fail later with POST /__fail-uploads, and read what the client created (and the suggestions it asked
+// for) with GET /__state. Projects can also be listed, read and edited, as the home and edit pages do.
 // Run with: PORT=4010 node e2e/fake-api.mts
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
@@ -53,11 +54,17 @@ type Project = {
   images: Record<string, { bytes: number; png: boolean }>;
 };
 
+// What the API keeps of a project besides what /__state shows: when it was created, its saves, the model of each
+// step, and the files uploaded, by "<kind>/<id>[/<image>]" for reference images, "track/<id>" and "voice/<speaker>".
+type Kept = { created: string; version: number; steps: Record<string, { platform: string; model_id: string }> };
+type Files = Record<string, { data: Buffer; type: string }>;
+
 let users = new Map<string, User>();
 // Session token -> username. Tokens count up, so runs are the same every time.
 let sessions = new Map<string, string>();
 let tokensIssued = 0;
 let projects = new Map<string, Project>();
+let kept = new Map<string, Kept & { files: Files }>();
 let deletedProjects: string[] = [];
 let failUploads = false;
 // The bodies of POST /suggestions, in order.
@@ -92,6 +99,17 @@ const PROJECT_RULES = {
   max_voice_sample_bytes: 10 * 1024 * 1024,
   audio_extensions: [".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac"],
   model_types: ["text", "image", "video", "speech", "music", "lipsync", "sound"],
+  model_steps: {
+    script: "text",
+    reference_image: "image",
+    keyframe: "image",
+    video: "video",
+    voice: "speech",
+    lipsync: "lipsync",
+    music: "music",
+    sound_effect: "sound",
+    ambience: "sound",
+  } as Record<string, string>,
   track_kinds: [
     {
       kind: "music",
@@ -149,13 +167,60 @@ const SUGGESTED_IMAGE =
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 const publicUser = ({ id, username, must_change_password }: User) => ({ id, username, must_change_password });
-const publicProject = ({ id, title, premise, style, aspect_ratio }: Project) => ({
-  id,
-  title,
-  premise,
-  style,
-  aspect_ratio,
-});
+
+/** The project as GET /projects/{id} returns it. */
+function publicProject(project: Project) {
+  const { id, title, premise, style, aspect_ratio } = project;
+  const { version, steps } = kept.get(id)!;
+  const sample = (speaker: string) => (project.voiceSamples[speaker] ? { consent_by: "alice" } : null);
+  const entries = (kind: string, list: Entry[]) =>
+    list.map((entry) => ({ ...entry, extra_images: project.extraImages[`${kind}/${entry.id}`] ?? [] }));
+  return {
+    ...{ id, title, premise, style, aspect_ratio, version, model_choices: steps },
+    characters: entries("character", project.characters).map((character) => ({
+      ...character,
+      voices: project.voices[`character/${character.id}`] ?? {},
+      voice_sample: sample(`character/${character.id}`),
+    })),
+    locations: entries("location", project.locations),
+    props: entries("prop", project.props),
+    tracks: project.tracks.map(({ id, name, description, kind, owner }) => ({
+      ...{ id, name, description, kind, owner, duration_seconds: 1 },
+    })),
+    documents: project.documents,
+    narrator_voices: project.voices.narrator ?? {},
+    narrator_voice_sample: sample("narrator"),
+  };
+}
+
+/** Each step's model: the one chosen for its type, or else its type's default. */
+function stepModels(models: Project["models"]): Kept["steps"] {
+  return Object.fromEntries(
+    Object.entries(PROJECT_RULES.model_steps).flatMap(([step, type]) => {
+      const fallback = MODELS.find((model) => model.type === type && model.is_default);
+      const choice = models[type] ?? (fallback && { platform: fallback.platform, model_id: fallback.id });
+      return choice ? [[step, choice]] : [];
+    }),
+  );
+}
+
+function entriesOf(project: Project, kind: string): Entry[] {
+  const entries = { character: project.characters, location: project.locations, prop: project.props }[kind];
+  if (!entries) throw new HttpError(404, `No kind '${kind}'`);
+  return entries;
+}
+
+function entryOf(project: Project, kind: string, id: string): Entry {
+  const entry = entriesOf(project, kind).find((other) => other.id === id);
+  if (!entry) throw new HttpError(404, `No ${kind} '${id}'`);
+  return entry;
+}
+
+function fileOf(projectId: string, key: string): [number, { file: Buffer; type: string }] {
+  const file = kept.get(projectId)?.files[key];
+  if (!file) throw new HttpError(404, `No file for ${key}`);
+  return [200, { file: file.data, type: file.type }];
+}
 
 // _slug in server/production/pipeline.py.
 function slug(text: string, separator: string): string {
@@ -229,11 +294,21 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       sessions = new Map();
       tokensIssued = 0;
       projects = new Map();
+      kept = new Map();
       deletedProjects = [];
       suggestions = [];
       voiceLists = [];
       spokenSamples = [];
       failUploads = Boolean(body.failUploads);
+      return [204];
+    },
+    "public",
+  ],
+  [
+    "POST",
+    /^\/__fail-uploads$/,
+    async () => {
+      failUploads = true;
       return [204];
     },
     "public",
@@ -322,6 +397,9 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         ...{ characters: [], locations: [], props: [], tracks: [], documents: [], voices: {}, voiceSamples: {}, extraImages: {}, images: {} },
       };
       projects.set(id, project);
+      // Created a second apart, so the newest is first whatever the clock.
+      const created = new Date(Date.UTC(2026, 9, 1) + projects.size * 1000).toISOString();
+      kept.set(id, { created, version: 1, steps: stepModels(models), files: {} });
       return [201, publicProject(project)];
     },
     "active",
@@ -332,6 +410,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async (_request, [id]) => {
       projectOf(id);
       projects.delete(id);
+      kept.delete(id);
       deletedProjects.push(id);
       return [204];
     },
@@ -391,6 +470,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const voiceId = `clone-of-${file.name}`;
       project.voices[key] = { ...project.voices[key], fake: voiceId };
       project.voiceSamples[key] = { file: file.name, bytes: file.size, consent: true };
+      kept.get(projectId)!.files[`voice/${key}`] = { data: Buffer.from(await file.arrayBuffer()), type: file.type };
       return [200, { platform: "fake", voice_id: voiceId, duration_seconds: 1 }];
     },
     "active",
@@ -409,6 +489,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const data = Buffer.from(await file.arrayBuffer());
       const key = image ? `${kind}/${assetId}/${image}` : `${kind}/${assetId}`;
       project.images[key] = { bytes: data.length, png: data.subarray(0, 8).equals(PNG_SIGNATURE) };
+      kept.get(projectId)!.files[key] = { data, type: "image/png" };
       return [201, {}];
     },
     "active",
@@ -450,6 +531,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         ...{ owner, file: file.name, bytes: file.size },
       };
       project.tracks.push(track);
+      kept.get(projectId)!.files[`track/${track.id}`] = { data: Buffer.from(await file.arrayBuffer()), type: "audio/mpeg" };
       return [201, { ...track, duration_seconds: 1 }];
     },
     "active",
@@ -464,6 +546,114 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       project.documents.push(document);
       return [201, document];
     },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects$/,
+    async () => {
+      const summaries = [...projects.values()].map(({ id, title, premise, aspect_ratio }) => ({
+        ...{ id, title, premise, aspect_ratio, created_at: kept.get(id)!.created },
+      }));
+      return [200, summaries.sort((a, b) => b.created_at.localeCompare(a.created_at))];
+    },
+    "active",
+  ],
+  ["GET", /^\/projects\/([\w-]+)$/, async (_request, [id]) => [200, publicProject(projectOf(id))], "active"],
+  [
+    "PATCH",
+    /^\/projects\/([\w-]+)$/,
+    async (request, [id]) => {
+      const project = projectOf(id);
+      Object.assign(project, await readJson(request));
+      return [200, publicProject(project)];
+    },
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/projects\/([\w-]+)\/models\/(\w+)$/,
+    async (request, [id, step]) => {
+      projectOf(id);
+      if (!(step in PROJECT_RULES.model_steps)) throw new HttpError(400, `Unknown step '${step}'`);
+      kept.get(id)!.steps[step] = (await readJson(request)) as { platform: string; model_id: string };
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "PATCH",
+    /^\/projects\/([\w-]+)\/(character|location|prop)s\/(\w+)$/,
+    async (request, [projectId, kind, id]) => {
+      const entry = entryOf(projectOf(projectId), kind, id);
+      Object.assign(entry, await readJson(request));
+      return [200, entry];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/assets\/(character|location|prop)\/(\w+)(?:\?image=(\w+))?$/,
+    async (_request, [projectId, kind, id, image]) => {
+      const project = projectOf(projectId);
+      entryOf(project, kind, id);
+      // One take at most: the image uploaded last.
+      const uploaded = project.images[image ? `${kind}/${id}/${image}` : `${kind}/${id}`];
+      return [200, { status: {}, slot: { takes: uploaded ? [{ number: 1 }] : [], selected: uploaded ? 1 : null } }];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/assets\/(character|location|prop)\/(\w+)\/file\?(.*)$/,
+    async (_request, [projectId, kind, id, query]) => {
+      const image = new URLSearchParams(query).get("image");
+      return fileOf(projectId, image ? `${kind}/${id}/${image}` : `${kind}/${id}`);
+    },
+    "active",
+  ],
+  [
+    "PATCH",
+    /^\/projects\/([\w-]+)\/assets\/(character|location|prop)\/(\w+)\/images\/(\w+)$/,
+    async (request, [projectId, kind, id, imageId]) => {
+      const image = projectOf(projectId).extraImages[`${kind}/${id}`]?.find((other) => other.id === imageId);
+      if (!image) throw new HttpError(404, `No image '${imageId}'`);
+      image.label = String((await readJson(request)).label);
+      return [200, image];
+    },
+    "active",
+  ],
+  [
+    "PATCH",
+    /^\/projects\/([\w-]+)\/(track|document)s\/(\w+)$/,
+    async (request, [projectId, kind, id]) => {
+      const project = projectOf(projectId);
+      const items: { id: string }[] = kind === "track" ? project.tracks : project.documents;
+      const item = items.find((other) => other.id === id);
+      if (!item) throw new HttpError(404, `No ${kind} '${id}'`);
+      Object.assign(item, await readJson(request));
+      return [200, item];
+    },
+    "active",
+  ],
+  [
+    "DELETE",
+    /^\/projects\/([\w-]+)\/(track|document)s\/(\w+)$/,
+    async (_request, [projectId, kind, id]) => {
+      const project = projectOf(projectId);
+      const items: { id: string }[] = kind === "track" ? project.tracks : project.documents;
+      const index = items.findIndex((other) => other.id === id);
+      if (index < 0) throw new HttpError(404, `No ${kind} '${id}'`);
+      items.splice(index, 1);
+      return [204];
+    },
+    "active",
+  ],
+  ["GET", /^\/projects\/([\w-]+)\/tracks\/(\w+)\/file$/, async (_request, [id, track]) => fileOf(id, `track/${track}`), "active"],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/(?:characters\/(\w+)|narrator)\/voice-sample\/file$/,
+    async (_request, [id, character]) => fileOf(id, `voice/${character ? `character/${character}` : "narrator"}`),
     "active",
   ],
   [
@@ -523,6 +713,14 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     }
     if (access === "user") userFor(request);
     const [status, body] = await handler(request, match.slice(1));
+    // Every change to a project saves it, which counts its versions, as the real API does.
+    const changed = request.url!.match(/^\/projects\/([\w-]+)(?:\/|$)/)?.[1];
+    if (method !== "GET" && changed && kept.has(changed)) kept.get(changed)!.version += 1;
+    if (body && typeof body === "object" && "file" in body && Buffer.isBuffer(body.file)) {
+      const { file, type } = body as { file: Buffer; type: string };
+      response.writeHead(status, { "Content-Type": type, "Content-Length": file.length });
+      return void response.end(file);
+    }
     return send(response, status, body);
   }
   send(response, 404, { detail: `No route ${request.method} ${request.url}` });

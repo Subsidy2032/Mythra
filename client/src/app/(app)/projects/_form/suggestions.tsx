@@ -5,7 +5,7 @@ import { useState, useTransition } from "react";
 import { randomSeed, type SuggestionRequest } from "@/lib/project-form";
 
 import { suggestField, type SuggestState } from "./actions";
-import styles from "./new-project.module.css";
+import styles from "./project-form.module.css";
 import { useRules } from "./rules";
 import { ZoomableImage } from "./zoomable-image";
 

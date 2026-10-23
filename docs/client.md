@@ -1,6 +1,6 @@
 # Web client
 
-The client (`client/`) is a Next.js app (App Router, TypeScript). For now it has a login page, a page for changing the password, an empty home page, and a form for creating a project at `/projects/new`. It talks to the API (`docs/api.md`) from the Next server only: the browser never calls the API, and the session token stays in an httpOnly cookie.
+The client (`client/`) is a Next.js app (App Router, TypeScript). For now it has a login page, a page for changing the password, a home page listing the projects, and a form for creating a project (`/projects/new`) or editing one (`/projects/{id}/edit`). It talks to the API (`docs/api.md`) from the Next server only: the browser never calls the API, and the session token stays in an httpOnly cookie.
 
 The logged-in pages are in the `src/app/(app)/` route group (the folder name isn't part of their URLs), whose layout puts the app bar (`src/components/app-bar.tsx`) over them; a page's name in the bar comes from its path there. Login and change-password stay outside it. The app's mark (`src/components/app-icon.tsx`), the film strip from the icon set in `src/components/icon.tsx` on an amber tile, is drawn in the bar and, at build time, as the browser and iOS icons (`src/app/icon.tsx`, `src/app/apple-icon.tsx`). `src/proxy.ts` lets the icons through without a session, so the login page shows them too.
 
@@ -59,9 +59,13 @@ curl --cacert mythra-root.crt -I https://localhost:9743/   # 307 to /login
 
 Deleting the `caddy-data` volume makes a new CA, which has to be trusted again. For a real certificate, replace `tls internal` in the Caddyfile with the certificate and key files.
 
+## Home
+
+`/` (`src/app/(app)/page.tsx`) lists the projects from `GET /projects`, newest first, as posters: the title over a color made from the project's ID, the premise, the aspect ratio and the date it was created. Each opens the project's edit page, and "New project" opens the form. With no projects, it says so and offers only that.
+
 ## Creating a project
 
-`/projects/new` (`src/app/(app)/projects/new/`) sets the project's title, premise, style and aspect ratio; its characters, locations and props, each with an optional reference image; its music and sounds; and its documents (see `docs/api.md`). There's no link to it yet; the home page is still empty, and creating a project goes back to it.
+The form lives in `src/app/(app)/projects/_form/` (a private folder: no route), shared by the new-project and edit pages, which each give it the Server Action that saves it. `/projects/new` (`src/app/(app)/projects/new/`) sets the project's title, premise, style and aspect ratio; its characters, locations and props, each with an optional reference image; its music and sounds; and its documents (see `docs/api.md`). Creating a project goes back home.
 
 - **Layout.** Each part of the form is a numbered section card (`section.tsx`, numbered by a CSS counter), listed with its counts in a rail beside the form that marks the one being read (a row of chips on narrow screens). A clapperboard "slate" at the top and the action bar kept at the bottom of the window sum up the project so far. The colors are the tokens in `globals.css` (see Themes above).
 - **The API's rules.** The page loads `GET /project-rules` with the models and gives it to the form (`rules.tsx`, read with `useRules()`): the document, track and voice recording limits, the audio formats, the model types to choose and the track kinds with their labels and examples. The Server Action loads it again to check what it receives. Only what's the client's own, such as the image limits and the request size limits, is in `src/lib/project-form.ts`.
@@ -73,6 +77,18 @@ Deleting the `caddy-data` volume makes a new CA, which has to be trusted again. 
 - **Names** become IDs the way the API makes them (lowercase, only `a-z` and `0-9`), so the form refuses two names that would clash within one list (characters, locations, props, tracks or documents), and names or titles without a Latin letter or digit.
 - **Suggestions.** Each text field has a "Suggest" link (tracks' names and descriptions too), and each character, location and prop a "Suggest image" button. The `suggestField` Server Action sends the form's text as it is (no images) to `POST /suggestions` (see `docs/api.md`) and shows the suggestion under the field to use or dismiss. Suggested images are converted to PNG in the action, like chosen ones, and used as the entry's image.
 - **One request per part.** The action creates the project, then each character, location and prop (uploading its image), then each track and document. If any of that fails, it deletes the project again and shows why, and the form keeps everything that was filled in (it's sent without `<form action>`, which would clear the fields and chosen files).
+
+## Editing a project
+
+`/projects/{id}/edit` (`src/app/(app)/projects/[id]/edit/`) is the same form, started from the project as saved (`src/lib/saved-project.ts`), with its title as the heading and "Save changes" to send it. An unknown project is a 404.
+
+- **What's saved shows as saved.** Reference images and voice recordings show the file in use, and tracks their audio, through `/files/...` (`src/app/files/[...path]/route.ts`). The browser can't call the API, so that route loads a project's file from it with the session's token: only reference images, tracks and voice recordings, with range requests passed on so audio can seek. A chosen image replaces the saved one; there's no deleting a saved one.
+- **What can't change isn't offered.** The API can't delete a character, location, prop or extra image, so only new ones have "Remove". A saved track keeps its kind and audio (scripts use it as that kind; there's no route for other audio), so it shows neither the kind to choose nor the length, upload or "Generate audio". Saved tracks and documents can be removed.
+- **Models** are chosen per type, like a new project's, though the API keeps one per step: the form starts from the model of each type's first step (`modelsByType` in `src/lib/project-form.ts`), and saving sets the chosen model on each step of the type that uses another (`GET /project-rules`' `model_steps`). A saved model that can't run any more isn't offered, and the type starts from its default instead; a saved aspect ratio stays on offer even if the models can't make it, until another model is chosen.
+- **Voices** are per speech platform: each speaker starts with their voice on the chosen model's platform, and choosing another speech model shows their voice on its platform, if they have one. Choosing the default voice for a speaker who has another sets the default's ID, since a voice can't be unset.
+- **Saving only what changed.** The `saveProject` action loads the project again and compares: it patches the fields that differ, adds what's new (uploading the images chosen), sets changed voices and models, and deletes the tracks and documents removed (before adding, so a new one can take a removed one's name). Nothing is sent for what didn't change.
+- **No rollback.** Each change is its own request, so one that fails leaves those before it saved. The project's `version` tells whether any did, and then the error says so and suggests reloading. Sending the form again can't add anything twice, since the API refuses an ID that's taken.
+- **Keys.** The form's list items have keys, from `newKey()` (`keys.ts`) for new ones. The saved ones' keys count down from -1, the same on the server and in the browser, since a track's owner is rendered by its key.
 
 ## Sessions
 

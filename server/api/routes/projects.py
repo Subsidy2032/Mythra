@@ -34,7 +34,8 @@ def project_rules() -> ProjectRulesOut:
 
 @router.get("/projects")
 def list_projects(pipeline: PipelineDep) -> list[ProjectSummary]:
-    return [ProjectSummary(id=id_, title=title) for id_, title in pipeline.store.project_summaries()]
+    """Every project, newest first."""
+    return [ProjectSummary(**summary._asdict()) for summary in pipeline.store.project_summaries()]
 
 
 @router.post("/projects", status_code=201)

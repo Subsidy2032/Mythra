@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Model } from "@/lib/api";
 import {
+  changedStepModels,
   chosenModel,
   commonAspectRatios,
   FALLBACK_ASPECT_RATIOS,
@@ -11,6 +12,7 @@ import {
   MAX_IMAGE_BYTES,
   modelKey,
   modelRef,
+  modelsByType,
   randomSeed,
   suggestionRequest,
   toFormData,
@@ -166,6 +168,27 @@ describe("form data", () => {
     const data = toFormData({ ...PROJECT, characters: [entry("Mara")] });
     data.set("character.0.image", new File([], ""));
     expect(fromFormData(data).characters[0].image).toBeNull();
+  });
+});
+
+describe("form data of a project being edited", () => {
+  it("keeps saved items' IDs, and which saved images there are", async () => {
+    const input: ProjectInput = {
+      ...PROJECT,
+      characters: [
+        {
+          ...{ id: "mara", name: "Mara", description: "", image: null, hasImage: true },
+          extraImages: [
+            { id: "side", label: "Side", image: null, hasImage: true },
+            { label: "Back", image: null },
+          ],
+        },
+        entry("The Captain"),
+      ],
+      tracks: [track("Theme", null, { id: "theme" })],
+      documents: [{ id: "brief", name: "Brief", text: "Quiet." }, { name: "Notes", text: "More." }],
+    };
+    expect(fromFormData(toFormData(input))).toEqual(input);
   });
 });
 
@@ -372,6 +395,19 @@ describe("validation", () => {
   });
 });
 
+describe("validation of a project being edited", () => {
+  it("takes a saved image for a must-match prop, and a saved track's audio", () => {
+    const can = { ...entry("Fizz can"), mustMatch: true, id: "can", hasImage: true };
+    const theme = track("Theme", null, { id: "theme" });
+    expect(validateProject({ ...PROJECT, props: [can], tracks: [theme] }, RULES)).toBeNull();
+    const side = { label: "Side", image: null, id: "side", hasImage: true };
+    expect(validateProject({ ...PROJECT, props: [{ ...can, extraImages: [side] }] }, RULES)).toBeNull();
+    expect(validateProject({ ...PROJECT, props: [{ ...can, hasImage: false }] }, RULES)).toBe(
+      '"Fizz can" must match exactly, so it needs an image of the real thing',
+    );
+  });
+});
+
 describe("voice validation", () => {
   const required = { voiceRequired: true };
   const mara = (chosen?: string) => ({ ...entry("Mara"), ...(chosen !== undefined && { voice: chosen }) });
@@ -412,6 +448,30 @@ describe("voice validation", () => {
     expect(validateProject({ ...sample(recording()), characters }, RULES)).toBe(
       "The voice recordings add up to more than 30 MB",
     );
+  });
+});
+
+describe("a saved project's models", () => {
+  const STEPS = { script: "text", reference_image: "image", keyframe: "image", voice: "speech" };
+  const old = { platform: "fake", model_id: "old" };
+
+  it("are the models its steps use, by type", () => {
+    const choices = { script: { platform: "fake", model_id: "writer" }, reference_image: old, keyframe: old };
+    expect(modelsByType(choices, STEPS)).toEqual({
+      text: { platform: "fake", modelId: "writer" },
+      image: { platform: "fake", modelId: "old" },
+    });
+  });
+
+  it("change on each step of a type whose model was changed", () => {
+    // The keyframe step already uses the new model; voice has none chosen, so it stays.
+    const choices = { reference_image: old, keyframe: { platform: "fake", model_id: "new" } };
+    expect(changedStepModels(choices, STEPS, { image: { platform: "fake", modelId: "new" } })).toEqual([
+      ["reference_image", { platform: "fake", model_id: "new" }],
+    ]);
+    expect(changedStepModels(choices, STEPS, modelsByType(choices, STEPS))).toEqual([
+      ["keyframe", { platform: "fake", model_id: "old" }],
+    ]);
   });
 });
 

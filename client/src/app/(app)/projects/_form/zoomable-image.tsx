@@ -2,7 +2,7 @@
 
 import { useRef } from "react";
 
-import styles from "./new-project.module.css";
+import styles from "./project-form.module.css";
 
 /**
  * An image shown as a cropped thumbnail that opens whole, as large as the window allows, when pressed. Escape, the

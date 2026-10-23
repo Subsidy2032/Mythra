@@ -11,8 +11,9 @@ import json
 import logging
 import time
 from collections.abc import Sequence
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
@@ -61,6 +62,16 @@ logger = logging.getLogger(__name__)
 # How old an unrecorded media file must be before it counts as orphaned.
 ORPHAN_MIN_AGE = timedelta(hours=1)
 
+
+
+class ProjectSummary(NamedTuple):
+    """A project as a list of projects shows it: the columns of its row that say what it is."""
+
+    id: str
+    title: str
+    premise: str
+    aspect_ratio: str
+    created_at: datetime
 
 class ProjectNotFoundError(LookupError):
     pass
@@ -162,11 +173,13 @@ class ProjectStore:
         with self.sessions() as session:
             return list(session.scalars(select(ProjectRow.id).order_by(ProjectRow.id)))
 
-    def project_summaries(self) -> list[tuple[str, str]]:
-        """Every project's ID and title, without loading the rest of each project."""
+    def project_summaries(self) -> list["ProjectSummary"]:
+        """Every project, newest first, without loading the rest of each project."""
         with self.sessions() as session:
-            query = select(ProjectRow.id, ProjectRow.title).order_by(ProjectRow.id)
-            return [(row.id, row.title) for row in session.execute(query)]
+            query = select(*(getattr(ProjectRow, field) for field in ProjectSummary._fields)).order_by(
+                ProjectRow.created_at.desc(), ProjectRow.id
+            )
+            return [ProjectSummary(*row) for row in session.execute(query)]
 
     def load_project(self, project_id: str) -> Project:
         with self.sessions() as session:

@@ -4,7 +4,7 @@ import { Icon, type IconName } from "@/components/icon";
 import type { Model } from "@/lib/api";
 import { modelKey, modelRef, type ModelChoices, type ModelRef, type ModelType } from "@/lib/project-form";
 
-import styles from "./new-project.module.css";
+import styles from "./project-form.module.css";
 import { useRules } from "./rules";
 import { Section } from "./section";
 

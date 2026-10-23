@@ -9,6 +9,17 @@ export const RULES: ProjectRules = {
   max_voice_sample_bytes: 10 * 1024 * 1024,
   audio_extensions: [".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac"],
   model_types: ["text", "image", "video", "speech", "music", "lipsync", "sound"],
+  model_steps: {
+    script: "text",
+    reference_image: "image",
+    keyframe: "image",
+    video: "video",
+    voice: "speech",
+    lipsync: "lipsync",
+    music: "music",
+    sound_effect: "sound",
+    ambience: "sound",
+  },
   track_kinds: [
     {
       kind: "music",

@@ -176,7 +176,7 @@ export function SuggestImage({
   const image = result && "image" in result ? result : null;
   return (
     <>
-      <button type="button" className={styles.imageButton} onClick={ask} disabled={pending}>
+      <button type="button" className={`${styles.imageButton} ${styles.generate}`} onClick={ask} disabled={pending}>
         {pending ? "Suggesting…" : image === null ? "Suggest image" : "Suggest another"}
       </button>
       <SeedToggle label="image" seed={seed} />
@@ -236,7 +236,7 @@ export function SuggestAudio({
   const type = audio ? (AUDIO_TYPES[audio.extension] ?? "audio/mpeg") : "";
   return (
     <>
-      <button type="button" className={styles.imageButton} onClick={ask} disabled={pending}>
+      <button type="button" className={`${styles.imageButton} ${styles.generate}`} onClick={ask} disabled={pending}>
         {pending ? "Generating…" : audio === null ? "Generate audio" : "Generate another"}
       </button>
       <SeedToggle label="audio" seed={seed} />

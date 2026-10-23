@@ -1,24 +1,42 @@
 :root {
   color-scheme: light dark;
-  --background: #f6f6f4;
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  /* Light: warm paper, with a tungsten amber for actions. */
+  --background: #f4f2ee;
   --surface: #ffffff;
-  --text: #1c1c1e;
-  --muted: #6b6b70;
-  --border: #d9d9dc;
-  --accent: #3b5bdb;
+  --surface-raised: #faf9f6;
+  --field: #ffffff;
+  --text: #18171c;
+  --muted: #67656e;
+  --border: #e3e0d9;
+  --border-strong: #cbc7be;
+  --accent: #b45309;
+  --accent-strong: #92400e;
+  --accent-soft: rgb(180 83 9 / 0.08);
   --accent-text: #ffffff;
+  --spotlight: rgb(217 119 6 / 0.08);
+  --shadow: 0 1px 2px rgb(24 23 28 / 0.04), 0 8px 24px -12px rgb(24 23 28 / 0.12);
   --error: #c92a2a;
 }
 
+/* Dark: a screening room, lit by the same amber. */
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #141416;
-    --surface: #1f1f23;
-    --text: #ececef;
-    --muted: #9a9aa2;
-    --border: #34343a;
-    --accent: #748ffc;
-    --accent-text: #141416;
+    --background: #0a0a0d;
+    --surface: #131317;
+    --surface-raised: #18181d;
+    --field: #0e0e12;
+    --text: #f1efe9;
+    --muted: #9a98a2;
+    --border: #26262d;
+    --border-strong: #3a3a43;
+    --accent: #f5b544;
+    --accent-strong: #e0962a;
+    --accent-soft: rgb(245 181 68 / 0.1);
+    --accent-text: #1a1206;
+    --spotlight: rgb(245 181 68 / 0.09);
+    --shadow: 0 1px 0 rgb(255 255 255 / 0.03) inset, 0 12px 32px -16px rgb(0 0 0 / 0.6);
     --error: #ff8787;
   }
 }
@@ -32,7 +50,7 @@ body {
   min-height: 100vh;
   background: var(--background);
   color: var(--text);
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: var(--font-sans);
   line-height: 1.5;
 }
 

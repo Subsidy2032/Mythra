@@ -18,6 +18,7 @@ import {
 
 import styles from "./new-project.module.css";
 import { useRules } from "./rules";
+import { Icon, Section } from "./section";
 import { SuggestAudio, SuggestText } from "./suggestions";
 
 // owner: the entry it belongs to by the form's key for it, which stays when other entries are removed.
@@ -81,21 +82,27 @@ export function TrackList({
   const update = updater(tracks, onChange);
   const inputs = tracks.map((track) => trackInput(track, owners));
   return (
-    <section className={styles.section} aria-label="Music and sounds">
-      <header>
-        <h2>Music and sounds</h2>
-        <p className={styles.hint}>
+    <Section
+      id="tracks"
+      icon="track"
+      title="Music and sounds"
+      hint={
+        <>
           Music, sound effects and ambience that scenes reuse, such as a jingle, a recurring theme, a creature&apos;s
           whisper or a place&apos;s background sound. Upload them or generate them.
-        </p>
-      </header>
+        </>
+      }
+    >
       {tracks.map((track, index) => {
         const owner = inputs[index].owner;
         const max = making.maxSeconds[track.kind];
         const kindRule = trackKindRule(rules, track.kind);
         return (
           <fieldset key={track.key} className={styles.item}>
-            <legend>Track {index + 1}</legend>
+            <legend>
+              <Icon name="track" size={14} />
+              Track {index + 1}
+            </legend>
             <div className={styles.trackSettings}>
               <label>
                 Kind
@@ -203,10 +210,11 @@ export function TrackList({
           </fieldset>
         );
       })}
-      <button type="button" className={styles.secondary} onClick={() => onChange([...tracks, newTrack(rules)])}>
+      <button type="button" className={styles.add} onClick={() => onChange([...tracks, newTrack(rules)])}>
+        <Icon name="plus" />
         Add track
       </button>
-    </section>
+    </Section>
   );
 }
 
@@ -256,16 +264,18 @@ export function DocumentList({
   const maxChars = useRules().max_document_chars;
   const update = updater(documents, onChange);
   return (
-    <section className={styles.section} aria-label="Documents">
-      <header>
-        <h2>Documents</h2>
-        <p className={styles.hint}>
-          A brief or brand guidelines that every script and suggestion follows. Plain text or Markdown.
-        </p>
-      </header>
+    <Section
+      id="documents"
+      icon="document"
+      title="Documents"
+      hint="A brief or brand guidelines that every script and suggestion follows. Plain text or Markdown."
+    >
       {documents.map((document, index) => (
         <fieldset key={document.key} className={styles.item}>
-          <legend>Document {index + 1}</legend>
+          <legend>
+            <Icon name="document" size={14} />
+            Document {index + 1}
+          </legend>
           <label>
             Name
             <input
@@ -311,9 +321,10 @@ export function DocumentList({
           </button>
         </fieldset>
       ))}
-      <button type="button" className={styles.secondary} onClick={() => onChange([...documents, newDocument()])}>
+      <button type="button" className={styles.add} onClick={() => onChange([...documents, newDocument()])}>
+        <Icon name="plus" />
         Add document
       </button>
-    </section>
+    </Section>
   );
 }

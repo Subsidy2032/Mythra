@@ -32,6 +32,7 @@ import { createNewProject } from "./actions";
 import { ModelChooser } from "./models";
 import styles from "./new-project.module.css";
 import { RulesProvider } from "./rules";
+import { Icon, Section, type IconName } from "./section";
 import { SuggestImage, SuggestText, type HeldSeed } from "./suggestions";
 import {
   DocumentList,
@@ -64,11 +65,44 @@ const newEntry = (kind: EntryKind): Entry => ({
   ...(kind === "character" && { voice: "", voiceSample: null, voiceConsent: false }),
 });
 
+const ENTRY_HINTS: Record<EntryKind, string> = {
+  character: "The cast: who appears, how they look and how they sound.",
+  location: "Where the scenes take place.",
+  prop: "Products, props and logos to show in the shots.",
+};
+
 const PLACEHOLDERS: Record<EntryKind, { name: string; description: string }> = {
   character: { name: "Mara Voss", description: "A weary lighthouse keeper in her sixties, grey braid, oilskin coat" },
   location: { name: "The lighthouse", description: "A white tower on a black rock, battered by waves, lamp room glowing" },
   prop: { name: "Fizz can", description: "A red 330 ml soda can with a white wave logo" },
 };
+
+// The form's sections in order, for the rail beside it; count: how many it has, for those that list things.
+type RailItem = { id: string; label: string; icon: IconName; count?: number };
+
+/** The id of the section being read: the last one whose top has passed the upper part of the window. */
+function useActiveSection(ids: string[]): string {
+  const [active, setActive] = useState(ids[0]);
+  const joined = ids.join(" ");
+  useEffect(() => {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) if (entry.isIntersecting) setActive(entry.target.id);
+      },
+      // A band from just under the app bar to 40% down the window.
+      { rootMargin: "-80px 0px -60% 0px" },
+    );
+    for (const id of joined.split(" ")) {
+      const section = document.getElementById(id);
+      if (section) observer.observe(section);
+    }
+    return () => observer.disconnect();
+  }, [joined]);
+  return active;
+}
+
+/** "3 characters", "1 location": a count with the word for one or many. */
+const counted = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
 
 /** The aspect ratios the chosen image and video models can both make. */
 function ratiosFor(models: Model[], choices: ModelChoices): string[] {
@@ -194,129 +228,233 @@ export default function NewProjectForm({ models, rules }: { models: Model[]; rul
   }
 
   const error = invalid ?? state?.error;
+  const rail: RailItem[] = [
+    { id: "story", label: "Story", icon: "story" },
+    { id: "models", label: "Models", icon: "models" },
+    { id: "characters", label: "Characters", icon: "character", count: characters.length },
+    ...(voicing ? [{ id: "narrator", label: "Narrator", icon: "narrator" as const }] : []),
+    { id: "locations", label: "Locations", icon: "location", count: locations.length },
+    { id: "props", label: "Props", icon: "prop", count: props.length },
+    { id: "tracks", label: "Music and sounds", icon: "track", count: tracks.length },
+    { id: "documents", label: "Documents", icon: "document", count: documents.length },
+  ];
+  const active = useActiveSection(rail.map(({ id }) => id));
   return (
     <RulesProvider value={rules}>
-    <main className={styles.page}>
-      <form className={styles.form} onSubmit={submit} noValidate>
-        <header>
-          <h1>New project</h1>
-          <p className={styles.hint}>
-            The bible every scene is written and drawn from. Everything but the title and premise can be added
-            later too.
-          </p>
-        </header>
+    <div className={styles.page}>
+      <header className={styles.appBar}>
+        <Link href="/" className={styles.brand}>
+          <span className={styles.brandMark}>
+            <Icon name="logo" size={16} />
+          </span>
+          Mythra
+        </Link>
+        <span className={styles.crumb}>New project</span>
+        <span className={styles.status}>Draft</span>
+      </header>
 
-        <section className={styles.section}>
-          <div className={styles.field}>
-            <label>
-              Title
-              <input value={title} onChange={(event) => setTitle(event.target.value)} required autoFocus />
-            </label>
-            <SuggestText
-              label="title"
-              request={() => requestFor("title")}
-              onUse={setTitle}
-              seedable={seedable.text}
-            />
-          </div>
-          <div className={styles.field}>
-            <label>
-              Premise
-              <textarea
-                value={premise}
-                onChange={(event) => setPremise(event.target.value)}
-                rows={4}
-                placeholder="What the story is about, in a few sentences"
-                required
+      <div className={styles.layout}>
+        <nav className={styles.rail} aria-label="Sections">
+          <p className={styles.railTitle}>Production bible</p>
+          {rail.map(({ id, label, icon, count }, index) => (
+            <a
+              key={id}
+              href={`#${id}`}
+              className={`${styles.railLink} ${id === active ? styles.active : ""}`}
+              aria-current={id === active ? "location" : undefined}
+            >
+              <span className={styles.railNumber}>{String(index + 1).padStart(2, "0")}</span>
+              <Icon name={icon} size={16} />
+              <span>{label}</span>
+              {count !== undefined && <span className={styles.count}>{count}</span>}
+            </a>
+          ))}
+        </nav>
+
+        <main className={styles.main}>
+          <form className={styles.form} onSubmit={submit} noValidate>
+            <header className={styles.hero}>
+              <div>
+                <p className={styles.eyebrow}>New production</p>
+                <h1>New project</h1>
+                <p className={styles.hint}>
+                  The bible every scene is written and drawn from. Everything but the title and premise can be added
+                  later too.
+                </p>
+              </div>
+              <Slate
+                title={title}
+                aspectRatio={aspectRatio}
+                counts={{
+                  Cast: characters.length,
+                  Locations: locations.length,
+                  Props: props.length,
+                  Tracks: tracks.length,
+                  Docs: documents.length,
+                }}
               />
-            </label>
-            <SuggestText
-              label="premise"
-              request={() => requestFor("premise")}
-              onUse={setPremise}
-              seedable={seedable.text}
-            />
-          </div>
-          <div className={styles.field}>
-            <label>
-              Style <span className={styles.optional}>optional</span>
-              <textarea
-                value={style}
-                onChange={(event) => setStyle(event.target.value)}
-                rows={2}
-                placeholder="Muted film look, handheld camera, cold blue light"
-              />
-            </label>
-            <SuggestText
-              label="style"
-              request={() => requestFor("style")}
-              onUse={setStyle}
-              seedable={seedable.text}
-            />
-          </div>
-          <label className={styles.narrow}>
-            Aspect ratio
-            <select value={aspectRatio} onChange={(event) => setAspectRatio(event.target.value)}>
-              {aspectRatios.map((ratio) => (
-                <option key={ratio}>{ratio}</option>
-              ))}
-            </select>
-          </label>
-        </section>
-
-        <ModelChooser models={models} chosen={chosenModels} onChoose={chooseModel} />
-
-        <EntryList
-          kind="character"
-          entries={characters}
-          onChange={setCharacters}
-          requestFor={requestFor}
-          seedable={seedable}
-          voicing={voicing}
-        />
-        {voicing && (
-          <section className={styles.section} aria-label="Narrator">
-            <header>
-              <h2>Narrator</h2>
-              <p className={styles.hint}>Speaks the narration lines.</p>
             </header>
-            <VoicePicker
-              {...voicing}
-              value={narrator}
-              onChange={setNarrator}
-              request={() => requestFor("voice")}
-            />
-          </section>
-        )}
-        <EntryList
-          kind="location"
-          entries={locations}
-          onChange={setLocations}
-          requestFor={requestFor}
-          seedable={seedable}
-        />
-        <EntryList kind="prop" entries={props} onChange={setProps} requestFor={requestFor} seedable={seedable} />
-        <TrackList tracks={tracks} onChange={setTracks} owners={owners} making={trackMaking} />
-        <DocumentList documents={documents} onChange={setDocuments} />
 
-        <footer className={styles.footer}>
-          {error && (
-            <p className={styles.error} role="alert">
-              {error}
-            </p>
-          )}
-          <div className={styles.actions}>
-            <Link href="/" className={styles.secondary}>
-              Cancel
-            </Link>
-            <button type="submit" disabled={pending}>
-              {pending ? "Creating…" : "Create project"}
-            </button>
-          </div>
-        </footer>
-      </form>
-    </main>
+            <Section id="story" icon="story" title="Story" hint="What the movie is about and how it looks.">
+              <div className={styles.field}>
+                <label>
+                  Title
+                  <input
+                    className={styles.titleInput}
+                    value={title}
+                    onChange={(event) => setTitle(event.target.value)}
+                    placeholder="Night Signal"
+                    required
+                    autoFocus
+                  />
+                </label>
+                <SuggestText
+                  label="title"
+                  request={() => requestFor("title")}
+                  onUse={setTitle}
+                  seedable={seedable.text}
+                />
+              </div>
+              <div className={styles.field}>
+                <label>
+                  Premise
+                  <textarea
+                    value={premise}
+                    onChange={(event) => setPremise(event.target.value)}
+                    rows={4}
+                    placeholder="What the story is about, in a few sentences"
+                    required
+                  />
+                </label>
+                <SuggestText
+                  label="premise"
+                  request={() => requestFor("premise")}
+                  onUse={setPremise}
+                  seedable={seedable.text}
+                />
+              </div>
+              <div className={styles.field}>
+                <label>
+                  Style <span className={styles.optional}>optional</span>
+                  <textarea
+                    value={style}
+                    onChange={(event) => setStyle(event.target.value)}
+                    rows={2}
+                    placeholder="Muted film look, handheld camera, cold blue light"
+                  />
+                </label>
+                <SuggestText
+                  label="style"
+                  request={() => requestFor("style")}
+                  onUse={setStyle}
+                  seedable={seedable.text}
+                />
+              </div>
+              <div className={styles.ratioRow}>
+                <label className={styles.narrow}>
+                  Aspect ratio
+                  <select value={aspectRatio} onChange={(event) => setAspectRatio(event.target.value)}>
+                    {aspectRatios.map((ratio) => (
+                      <option key={ratio}>{ratio}</option>
+                    ))}
+                  </select>
+                </label>
+                <Frame ratio={aspectRatio} />
+              </div>
+            </Section>
+
+            <ModelChooser models={models} chosen={chosenModels} onChoose={chooseModel} />
+
+            <EntryList
+              kind="character"
+              entries={characters}
+              onChange={setCharacters}
+              requestFor={requestFor}
+              seedable={seedable}
+              voicing={voicing}
+            />
+            {voicing && (
+              <Section id="narrator" icon="narrator" title="Narrator" hint="Speaks the narration lines.">
+                <VoicePicker
+                  {...voicing}
+                  value={narrator}
+                  onChange={setNarrator}
+                  request={() => requestFor("voice")}
+                />
+              </Section>
+            )}
+            <EntryList
+              kind="location"
+              entries={locations}
+              onChange={setLocations}
+              requestFor={requestFor}
+              seedable={seedable}
+            />
+            <EntryList kind="prop" entries={props} onChange={setProps} requestFor={requestFor} seedable={seedable} />
+            <TrackList tracks={tracks} onChange={setTracks} owners={owners} making={trackMaking} />
+            <DocumentList documents={documents} onChange={setDocuments} />
+
+            <footer className={styles.actionBar}>
+              {error ? (
+                <p className={styles.error} role="alert">
+                  {error}
+                </p>
+              ) : (
+                <p className={styles.summary}>
+                  {title.trim() || "Untitled"} · {aspectRatio} · {counted(characters.length, "character")},{" "}
+                  {counted(locations.length, "location")}, {counted(props.length, "prop")}
+                </p>
+              )}
+              <div className={styles.actions}>
+                <Link href="/" className={styles.secondary}>
+                  Cancel
+                </Link>
+                <button type="submit" className={styles.primary} disabled={pending}>
+                  <Icon name="story" size={16} />
+                  {pending ? "Creating…" : "Create project"}
+                </button>
+              </div>
+            </footer>
+          </form>
+        </main>
+      </div>
+    </div>
     </RulesProvider>
+  );
+}
+
+/** A frame of the aspect ratio, such as "16:9", to see its shape. */
+function Frame({ ratio }: { ratio: string }) {
+  const [width, height] = ratio.split(":").map(Number);
+  return (
+    <div className={styles.frame} aria-hidden>
+      <span style={{ aspectRatio: width && height ? `${width} / ${height}` : undefined }}>{ratio}</span>
+    </div>
+  );
+}
+
+/** The project at a glance, chalked on a clapperboard; it repeats the form, so it's hidden from screen readers. */
+function Slate({ title, aspectRatio, counts }: { title: string; aspectRatio: string; counts: Record<string, number> }) {
+  return (
+    <div className={styles.slate} aria-hidden>
+      <div className={styles.slateBar} />
+      <dl className={styles.slateGrid}>
+        <div className={styles.slateTitle}>
+          <dt>Production</dt>
+          <dd>{title.trim() || "Untitled"}</dd>
+        </div>
+        <div>
+          <dt>Ratio</dt>
+          <dd>{aspectRatio}</dd>
+        </div>
+        {Object.entries(counts).map(([label, count]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{count}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
   );
 }
 
@@ -340,18 +478,11 @@ function EntryList({
   const update = (key: number, change: Partial<Entry>) =>
     onChange(entries.map((entry) => (entry.key === key ? { ...entry, ...change } : entry)));
   return (
-    <section className={styles.section} aria-label={label.many}>
-      {kind === "prop" ? (
-        <header>
-          <h2>{label.many}</h2>
-          <p className={styles.hint}>Products, props and logos to show in the shots.</p>
-        </header>
-      ) : (
-        <h2>{label.many}</h2>
-      )}
+    <Section id={`${kind}s`} icon={kind} title={label.many} hint={ENTRY_HINTS[kind]}>
       {entries.map((entry, index) => (
-        <fieldset key={entry.key} className={styles.entry}>
+        <fieldset key={entry.key} className={styles.entry} data-kind={kind}>
           <legend>
+            <Icon name={kind} size={14} />
             {label.one} {index + 1}
           </legend>
           <div className={styles.entryFields}>
@@ -441,10 +572,11 @@ function EntryList({
           </button>
         </fieldset>
       ))}
-      <button type="button" className={styles.secondary} onClick={() => onChange([...entries, newEntry(kind)])}>
+      <button type="button" className={styles.add} onClick={() => onChange([...entries, newEntry(kind)])}>
+        <Icon name="plus" />
         Add {label.one.toLowerCase()}
       </button>
-    </section>
+    </Section>
   );
 }
 
@@ -547,7 +679,10 @@ function ImagePicker({
       {image && preview ? (
         <ZoomableImage src={preview} alt={`Preview of ${image.name}`} />
       ) : (
-        <div className={styles.imagePlaceholder}>No image</div>
+        <div className={styles.imagePlaceholder}>
+          <Icon name="image" size={22} />
+          No image
+        </div>
       )}
       <label className={styles.imageButton}>
         {image ? "Replace image" : "Reference image"}

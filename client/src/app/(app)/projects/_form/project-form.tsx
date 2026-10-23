@@ -92,19 +92,30 @@ const PLACEHOLDERS: Record<EntryKind, { name: string; description: string }> = {
 // The form's sections in order, for the rail beside it; count: how many it has, for those that list things.
 type RailItem = { id: string; label: string; icon: IconName; count?: number };
 
-/** The id of the section being read: the last one whose top has passed the upper part of the window. */
+/**
+ * The id of the section being read: the first, in the form's order, of those in the upper part of the window. Each
+ * change says only which sections came in or went out, so the ones in it are kept; taking the last one to come in
+ * kept a short section marked after the window jumped past it.
+ */
 function useActiveSection(ids: string[]): string {
   const [active, setActive] = useState(ids[0]);
   const joined = ids.join(" ");
   useEffect(() => {
+    const order = joined.split(" ");
+    const inBand = new Set<string>();
     const observer = new IntersectionObserver(
       (entries) => {
-        for (const entry of entries) if (entry.isIntersecting) setActive(entry.target.id);
+        for (const entry of entries) {
+          if (entry.isIntersecting) inBand.add(entry.target.id);
+          else inBand.delete(entry.target.id);
+        }
+        const first = order.find((id) => inBand.has(id));
+        if (first) setActive(first);
       },
       // A band from just under the app bar to 40% down the window.
       { rootMargin: "-80px 0px -60% 0px" },
     );
-    for (const id of joined.split(" ")) {
+    for (const id of order) {
       const section = document.getElementById(id);
       if (section) observer.observe(section);
     }
@@ -469,13 +480,16 @@ export default function ProjectForm({
             />
             {voicing && (
               <Section id="narrator" icon="narrator" title="Narrator" hint="Speaks the narration lines.">
-                <VoicePicker
-                  {...voicing}
-                  value={narrator}
-                  onChange={setNarrator}
-                  request={() => requestFor("voice")}
-                  recording={saved?.narratorRecording ?? null}
-                />
+                {/* In a card like the other sections' characters, tracks and documents. */}
+                <div className={styles.speaker}>
+                  <VoicePicker
+                    {...voicing}
+                    value={narrator}
+                    onChange={setNarrator}
+                    request={() => requestFor("voice")}
+                    recording={saved?.narratorRecording ?? null}
+                  />
+                </div>
               </Section>
             )}
             <EntryList

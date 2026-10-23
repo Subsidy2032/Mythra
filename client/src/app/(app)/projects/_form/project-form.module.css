@@ -536,7 +536,8 @@
 /* One character, location or prop: its reference images beside its fields, shaped for what they show. */
 
 .entry,
-.item {
+.item,
+.speaker {
   min-width: 0;
   margin: 0;
   padding: 20px;

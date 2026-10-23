@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 
+import { Icon } from "@/components/icon";
 import type { ProjectRules } from "@/lib/api";
 import {
   DOCUMENT_EXTENSIONS,
@@ -18,7 +19,7 @@ import {
 
 import styles from "./new-project.module.css";
 import { useRules } from "./rules";
-import { Icon, Section } from "./section";
+import { Section } from "./section";
 import { SuggestAudio, SuggestText } from "./suggestions";
 
 // owner: the entry it belongs to by the form's key for it, which stays when other entries are removed.

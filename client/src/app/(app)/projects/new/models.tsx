@@ -1,11 +1,12 @@
 "use client";
 
+import { Icon, type IconName } from "@/components/icon";
 import type { Model } from "@/lib/api";
 import { modelKey, modelRef, type ModelChoices, type ModelRef, type ModelType } from "@/lib/project-form";
 
 import styles from "./new-project.module.css";
 import { useRules } from "./rules";
-import { Icon, Section, type IconName } from "./section";
+import { Section } from "./section";
 
 // What each type's model makes (the steps that use it, in server/production/steps/). A type without a label here is
 // shown by its name.

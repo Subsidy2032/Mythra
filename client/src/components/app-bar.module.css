@@ -1,0 +1,40 @@
+.appBar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: var(--app-bar-height);
+  padding: 0 24px;
+  background: color-mix(in srgb, var(--background) 80%, transparent);
+  backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--border);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.crumb {
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.crumb::before {
+  content: "/";
+  margin-right: 12px;
+  color: var(--border-strong);
+}
+
+@media (max-width: 560px) {
+  .appBar {
+    padding: 0 16px;
+  }
+}

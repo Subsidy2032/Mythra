@@ -2,6 +2,7 @@
   color-scheme: light dark;
   --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  --app-bar-height: 56px;
   /* Light: warm paper, with a tungsten amber for actions. */
   --background: #f4f2ee;
   --surface: #ffffff;

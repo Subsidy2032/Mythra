@@ -2,6 +2,8 @@
 
 The client (`client/`) is a Next.js app (App Router, TypeScript). For now it has a login page, a page for changing the password, an empty home page, and a form for creating a project at `/projects/new`. It talks to the API (`docs/api.md`) from the Next server only: the browser never calls the API, and the session token stays in an httpOnly cookie.
 
+The logged-in pages are in the `src/app/(app)/` route group (the folder name isn't part of their URLs), whose layout puts the app bar (`src/components/app-bar.tsx`) over them; a page's name in the bar comes from its path there. Login and change-password stay outside it. The app's mark (`src/components/app-icon.tsx`), the film strip from the icon set in `src/components/icon.tsx` on an amber tile, is drawn in the bar and, at build time, as the browser and iOS icons (`src/app/icon.tsx`, `src/app/apple-icon.tsx`). `src/proxy.ts` lets the icons through without a session, so the login page shows them too.
+
 ## Running it
 
 With Docker Compose, the `client` service serves Next on plain HTTP inside compose, and the `caddy` service serves it over HTTPS:
@@ -57,7 +59,7 @@ Deleting the `caddy-data` volume makes a new CA, which has to be trusted again. 
 
 ## Creating a project
 
-`/projects/new` (`src/app/projects/new/`) sets the project's title, premise, style and aspect ratio; its characters, locations and props, each with an optional reference image; its music and sounds; and its documents (see `docs/api.md`). There's no link to it yet; the home page is still empty, and creating a project goes back to it.
+`/projects/new` (`src/app/(app)/projects/new/`) sets the project's title, premise, style and aspect ratio; its characters, locations and props, each with an optional reference image; its music and sounds; and its documents (see `docs/api.md`). There's no link to it yet; the home page is still empty, and creating a project goes back to it.
 
 - **Layout.** Each part of the form is a numbered section card (`section.tsx`, numbered by a CSS counter), listed with its counts in a rail beside the form that marks the one being read (a row of chips on narrow screens). A clapperboard "slate" at the top and the action bar kept at the bottom of the window sum up the project so far. The colors are the tokens in `globals.css`: warm paper in light mode, a dark screening room in dark mode, with an amber accent in both.
 - **The API's rules.** The page loads `GET /project-rules` with the models and gives it to the form (`rules.tsx`, read with `useRules()`): the document, track and voice recording limits, the audio formats, the model types to choose and the track kinds with their labels and examples. The Server Action loads it again to check what it receives. Only what's the client's own, such as the image limits and the request size limits, is in `src/lib/project-form.ts`.
@@ -73,5 +75,5 @@ Deleting the `caddy-data` volume makes a new CA, which has to be trusted again. 
 ## Sessions
 
 - `src/proxy.ts` sends requests without a session cookie to `/login`. It doesn't check the session, so it's only a shortcut.
-- Pages check the session with the API: `requireUser()` (`src/lib/session.ts`) sends a visitor who isn't logged in to `/login`, and a user with a generated password to `/change-password`. Every new page should call it.
+- Pages check the session with the API: `requireUser()` (`src/lib/session.ts`) sends a visitor who isn't logged in to `/login`, and a user with a generated password to `/change-password`. Every new page should call it, and go in `src/app/(app)/` unless it's for logged-out visitors.
 - The login and change-password forms are Server Actions next to their pages (`actions.ts`), so they also work without JavaScript.

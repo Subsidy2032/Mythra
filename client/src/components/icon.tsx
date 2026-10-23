@@ -1,9 +1,5 @@
-import type { ReactNode } from "react";
-
-import styles from "./new-project.module.css";
-
 // Stroke icons on a 24-unit grid, drawn in the text's color.
-const ICONS = {
+export const ICONS = {
   logo: "M3 4h18v16H3zM7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4",
   story: "M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 11l-.6-2.3a2 2 0 0 1 1.4-2.5L17 2.6a2 2 0 0 1 2.4 1.4L20 6 3 11M7 5.3l3 3.8M13 3.6l3 3.9",
   models: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6",
@@ -38,37 +34,5 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
     >
       <path d={ICONS[name]} />
     </svg>
-  );
-}
-
-/**
- * One part of the form, as a card with a numbered header. The number comes from a CSS counter, so it follows the
- * sections shown; the rail beside the form numbers them the same way. id: the rail's link to it.
- */
-export function Section({
-  id,
-  icon,
-  title,
-  hint,
-  children,
-}: {
-  id: string;
-  icon: IconName;
-  title: string;
-  hint?: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <section id={id} className={styles.section} aria-label={title}>
-      <header className={styles.sectionHeader}>
-        <span className={styles.sectionIcon}>
-          <Icon name={icon} size={20} />
-        </span>
-        <span className={styles.sectionNumber} aria-hidden />
-        <h2>{title}</h2>
-        {hint && <p className={styles.hint}>{hint}</p>}
-      </header>
-      {children}
-    </section>
   );
 }

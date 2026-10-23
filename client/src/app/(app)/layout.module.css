@@ -1,0 +1,6 @@
+.shell {
+  min-height: 100vh;
+  background:
+    radial-gradient(1100px 480px at 72% -120px, var(--spotlight), transparent 70%),
+    var(--background);
+}

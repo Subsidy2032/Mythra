@@ -13,6 +13,7 @@ export function proxy(request: NextRequest) {
   return NextResponse.next();
 }
 
+// Not the login page, static files or the app's icons (app/icon.tsx, app/apple-icon.tsx), which the login page shows too.
 export const config = {
-  matcher: ["/((?!login|_next/static|_next/image|favicon.ico).*)"],
+  matcher: ["/((?!login|_next/static|_next/image|favicon.ico|icon|apple-icon).*)"],
 };

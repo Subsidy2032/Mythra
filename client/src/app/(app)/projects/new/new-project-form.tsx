@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { startTransition, useActionState, useEffect, useMemo, useState, type FormEvent } from "react";
 
+import { Icon, type IconName } from "@/components/icon";
 import type { Model, ProjectRules, Voice } from "@/lib/api";
 import {
   chosenModel,
@@ -32,7 +33,7 @@ import { createNewProject } from "./actions";
 import { ModelChooser } from "./models";
 import styles from "./new-project.module.css";
 import { RulesProvider } from "./rules";
-import { Icon, Section, type IconName } from "./section";
+import { Section } from "./section";
 import { SuggestImage, SuggestText, type HeldSeed } from "./suggestions";
 import {
   DocumentList,
@@ -241,18 +242,6 @@ export default function NewProjectForm({ models, rules }: { models: Model[]; rul
   const active = useActiveSection(rail.map(({ id }) => id));
   return (
     <RulesProvider value={rules}>
-    <div className={styles.page}>
-      <header className={styles.appBar}>
-        <Link href="/" className={styles.brand}>
-          <span className={styles.brandMark}>
-            <Icon name="logo" size={16} />
-          </span>
-          Mythra
-        </Link>
-        <span className={styles.crumb}>New project</span>
-        <span className={styles.status}>Draft</span>
-      </header>
-
       <div className={styles.layout}>
         <nav className={styles.rail} aria-label="Sections">
           <p className={styles.railTitle}>Production bible</p>
@@ -418,7 +407,6 @@ export default function NewProjectForm({ models, rules }: { models: Model[]; rul
           </form>
         </main>
       </div>
-    </div>
     </RulesProvider>
   );
 }

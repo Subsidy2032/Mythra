@@ -5,11 +5,14 @@ import {
   addDocument,
   addExtraImage,
   ApiError,
+  deleteBibleEntry,
   deleteDocument,
+  deleteExtraImage,
   deleteTrack,
   getProject,
   getProjectRules,
   listModels,
+  replaceTrackFile,
   setCharacterVoice,
   setNarratorVoice,
   setStepModel,
@@ -132,6 +135,7 @@ it("changes nothing when nothing changed, and goes home", async () => {
   for (const write of [setCharacterVoice, setNarratorVoice, updateTrack, deleteTrack, updateDocument, addDocument]) {
     expect(write).not.toHaveBeenCalled();
   }
+  for (const write of [deleteBibleEntry, deleteExtraImage, replaceTrackFile]) expect(write).not.toHaveBeenCalled();
   // Only the document removed from the form.
   expect(deleteDocument).not.toHaveBeenCalledWith("t1", "night-signal", "brief");
 });
@@ -222,6 +226,33 @@ it("deletes the tracks and documents removed first, then changes and adds the ot
   expect(deleteDocument).toHaveBeenCalledWith("t1", "night-signal", "old");
   expect(updateDocument).toHaveBeenCalledWith("t1", "night-signal", "brief", { text: "Keep it quieter." });
   expect(addDocument).toHaveBeenCalledWith("t1", "night-signal", { name: "Notes", text: "More." });
+});
+
+it("deletes the entries and extra images removed, before adding others", async () => {
+  const [mara] = UNCHANGED.characters;
+  const input: ProjectInput = {
+    ...UNCHANGED,
+    // Mara without her side view; the lighthouse removed, and another location added with its name.
+    characters: [{ ...mara, extraImages: [] }],
+    locations: [{ name: "Lighthouse", description: "Rebuilt", image: null }],
+  };
+  expect(await redirectOf(save(input))).toBe("/");
+  expect(deleteExtraImage).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side");
+  expect(deleteBibleEntry).toHaveBeenCalledWith("t1", "night-signal", "location", "lighthouse");
+  expect(deleteBibleEntry).not.toHaveBeenCalledWith("t1", "night-signal", "character", "mara");
+  expect(vi.mocked(deleteBibleEntry).mock.invocationCallOrder[0]).toBeLessThan(
+    vi.mocked(addBibleEntry).mock.invocationCallOrder[0],
+  );
+});
+
+it("gives a saved track another kind and new audio, keeping it", async () => {
+  const [theme, surf] = UNCHANGED.tracks;
+  const file = new File(["ID3"], "theme.mp3", { type: "audio/mpeg" });
+  await redirectOf(save({ ...UNCHANGED, tracks: [{ ...theme, kind: "ambience", file }, surf] }));
+  expect(updateTrack).toHaveBeenCalledWith("t1", "night-signal", "theme", { kind: "ambience" });
+  expect(replaceTrackFile).toHaveBeenCalledWith("t1", "night-signal", "theme", expect.any(File), "theme.mp3");
+  expect(uploadTrack).not.toHaveBeenCalled();
+  expect(deleteTrack).not.toHaveBeenCalled();
 });
 
 it("keeps a saved must-match prop's image and a saved track's audio without new files", async () => {

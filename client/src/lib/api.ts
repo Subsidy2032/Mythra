@@ -63,6 +63,18 @@ export type Project = {
   version: number;
 };
 
+/**
+ * Something of the project the scenes' scripts use, with the scenes whose script uses it: a character, location or
+ * prop (with image, one of its extra images), or a track, used as_kind. Deleting it makes those scripts stale.
+ */
+export type ScriptUse = {
+  kind: EntryKind | "track";
+  id: string;
+  image: string | null;
+  as_kind: TrackKind | null;
+  scenes: number[];
+};
+
 /** One reference image's takes; selected is the take in use, if there's one. */
 export type AssetSlot = { takes: { number: number }[]; selected: number | null };
 
@@ -247,6 +259,10 @@ export function getProject(token: string, projectId: string): Promise<Project> {
   return request(`/projects/${encodeURIComponent(projectId)}`, { token });
 }
 
+export function getScriptUses(token: string, projectId: string): Promise<ScriptUse[]> {
+  return request(`/projects/${encodeURIComponent(projectId)}/script-uses`, { token });
+}
+
 /** Changes the fields given; the others stay. */
 export function updateProject(
   token: string,
@@ -272,6 +288,15 @@ export function updateBibleEntry(
 ): Promise<BibleEntry> {
   const path = `/projects/${encodeURIComponent(projectId)}/${kind}s/${encodeURIComponent(entryId)}`;
   return request(path, { method: "PATCH", token, body: fields });
+}
+
+/**
+ * Deletes a character, location or prop with its reference images (and a character's voice recording); its tracks
+ * become the whole project's. Scenes that show it go stale until their script is redone.
+ */
+export function deleteBibleEntry(token: string, projectId: string, kind: EntryKind, entryId: string): Promise<void> {
+  const path = `/projects/${encodeURIComponent(projectId)}/${kind}s/${encodeURIComponent(entryId)}`;
+  return request(path, { method: "DELETE", token });
 }
 
 const assetPath = (projectId: string, kind: EntryKind, assetId: string) =>
@@ -303,15 +328,46 @@ export function updateExtraImage(
   return request(path, { method: "PATCH", token, body: { label } });
 }
 
-/** Changes a track's name, description or owner (null: the whole project's); its kind and audio stay. */
+/** Deletes one of an entry's extra images with its takes; shots that chose it show the main image instead. */
+export function deleteExtraImage(
+  token: string,
+  projectId: string,
+  kind: EntryKind,
+  assetId: string,
+  imageId: string,
+): Promise<void> {
+  const path = `${assetPath(projectId, kind, assetId)}/images/${encodeURIComponent(imageId)}`;
+  return request(path, { method: "DELETE", token });
+}
+
+/** Changes a track's name, description, kind or owner (null: the whole project's). */
 export function updateTrack(
   token: string,
   projectId: string,
   trackId: string,
-  fields: Partial<{ name: string; description: string; owner: { kind: EntryKind; id: string } | null }>,
+  fields: Partial<{
+    name: string;
+    description: string;
+    kind: TrackKind;
+    owner: { kind: EntryKind; id: string } | null;
+  }>,
 ): Promise<Track> {
   const path = `/projects/${encodeURIComponent(projectId)}/tracks/${encodeURIComponent(trackId)}`;
   return request(path, { method: "PATCH", token, body: fields });
+}
+
+/** Gives a track other audio, keeping its ID; the API reads its format and length. */
+export function replaceTrackFile(
+  token: string,
+  projectId: string,
+  trackId: string,
+  file: Blob,
+  fileName: string,
+): Promise<Track> {
+  const body = new FormData();
+  body.set("file", file, fileName);
+  const path = `/projects/${encodeURIComponent(projectId)}/tracks/${encodeURIComponent(trackId)}/file`;
+  return request(path, { method: "PUT", token, body });
 }
 
 /** Deletes a track and its file; scenes that use it keep their copy. */

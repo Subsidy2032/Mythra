@@ -31,6 +31,12 @@ def update_extra_image(
     return pipeline.update_extra_image(project_id, kind, asset_id, image_id, body.label)
 
 
+@router.delete(ASSET + "/images/{image_id}", status_code=204, dependencies=[Idle])
+def delete_extra_image(project_id: str, kind: AssetKind, asset_id: str, image_id: str, pipeline: PipelineDep) -> None:
+    """Delete the extra image with its takes. Scripts whose shots chose it go stale (see /script-uses)."""
+    pipeline.delete_extra_image(project_id, kind, asset_id, image_id)
+
+
 @router.get(ASSET)
 def get_asset(
     project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep, image: str | None = None

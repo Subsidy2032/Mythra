@@ -35,6 +35,16 @@ def test_cloned_voice_becomes_the_characters_voice(pipeline, project_id, kit):
     assert pipeline.voice_sample_path(project_id, "hero").read_bytes() == wav(3.0)
 
 
+def test_deleting_a_character_deletes_their_recording(pipeline, project_id, kit):
+    pipeline.add_character(project_id, "Hero", "A tired traveller")
+    pipeline.clone_voice(project_id, "hero", wav(3.0), consent_by="alice")
+    recording = pipeline.voice_sample_path(project_id, "hero")
+
+    pipeline.delete_entry(project_id, "character", "hero")
+
+    assert not recording.exists()
+
+
 def test_narrator_voice_can_be_cloned(pipeline, project_id, kit):
     pipeline.clone_voice(project_id, None, wav(), consent_by="alice")
 

@@ -71,6 +71,13 @@ def test_bible_editing(client, pipeline, project_id):
     missing = client.patch(f"/projects/{project_id}/characters/nobody", json={"name": "X"})
     assert (missing.status_code, missing.json()["detail"]) == (404, "No character 'nobody'")
 
+    assert client.post(f"/projects/{project_id}/props", json={"name": "Can", "description": ""}).status_code == 201
+    for path in ("characters/hero", "locations/town", "props/can"):
+        assert client.delete(f"/projects/{project_id}/{path}").status_code == 204
+        assert client.delete(f"/projects/{project_id}/{path}").status_code == 404
+    project = pipeline.load_project(project_id)
+    assert (project.characters, project.locations, project.props) == ([], [], [])
+
 
 def test_choosing_models(client, pipeline, project_id):
     assert client.put(f"/projects/{project_id}/models/video", json={"platform": "kit",

@@ -80,7 +80,7 @@ test("lists the projects newest first, each leading to its edit page", async ({ 
   await expect(page.getByRole("heading", { name: "Night Signal", level: 1 })).toBeVisible();
 });
 
-test("shows the project as saved, with what can't change left out", async ({ page, request }) => {
+test("shows the project as saved", async ({ page, request }) => {
   await savedProject(request);
   await openEditor(page);
   await expect(page.getByText("Edit production")).toBeVisible();
@@ -98,22 +98,111 @@ test("shows the project as saved, with what can't change left out", async ({ pag
     await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(8);
   }
   await expect(mara.getByLabel("Shows")).toHaveValue("Side");
-  // Saved entries and their images can't be deleted.
-  await expect(mara.getByRole("button", { name: "Remove character" })).toHaveCount(0);
-  await expect(mara.getByRole("button", { name: "Remove image 2" })).toHaveCount(0);
   await mara.getByRole("button", { name: "Show voices" }).click();
   await expect(mara.getByRole("combobox", { name: /^Voice/ })).toHaveValue("gravel");
 
   const theme = page.getByRole("group", { name: "Track 1" });
-  await expect(theme.getByLabel("Kind")).toBeDisabled();
+  await expect(theme.getByLabel("Kind")).toHaveValue("music");
   await expect(theme.getByLabel("Belongs to")).toHaveValue(/^character\./);
   await expect(theme.getByRole("group", { name: "Saved audio" })).toBeVisible();
-  await expect(theme.getByRole("button", { name: "Generate audio" })).toHaveCount(0);
+  await expect(theme.getByText("Replace audio file")).toBeVisible();
   await expect(page.getByRole("group", { name: "Document 2" }).getByLabel("Name")).toHaveValue("Old notes");
+});
 
-  // A new entry can be removed again.
-  await page.getByRole("button", { name: "Add character" }).click();
-  await expect(page.getByRole("group", { name: "Character 2" }).getByRole("button", { name: "Remove character" })).toBeVisible();
+/** Says the scripts of scenes 1 and 3 show Mara, scene 3's her side view, and scene 1's uses the theme as music. */
+async function scriptsUseMara(request: APIRequestContext) {
+  const scriptUse = (kind: string, id: string, scenes: number[], fields = {}) => ({
+    ...{ kind, id, image: null, as_kind: null, scenes },
+    ...fields,
+  });
+  await request.post(`${API_URL}/__script-uses/night-signal`, {
+    data: [
+      scriptUse("character", "mara", [1, 3]),
+      scriptUse("character", "mara", [3], { image: "side" }),
+      scriptUse("track", "theme", [1], { as_kind: "music" }),
+    ],
+  });
+}
+
+test("asks before removing what scripts use, since their scripts go out of date", async ({ page, request }) => {
+  await savedProject(request);
+  await scriptsUseMara(request);
+  await openEditor(page);
+  const mara = page.getByRole("group", { name: "Character 1" });
+  await mara.getByRole("button", { name: "Remove character" }).click();
+  const confirm = page.getByRole("dialog", { name: "Remove Mara?" });
+  await expect(confirm).toContainText(
+    "The scripts of scenes 1 and 3 use Mara. Once you save, those scripts will be out of date until they're " +
+      "written again.",
+  );
+  await confirm.getByRole("button", { name: "Keep" }).click();
+  await expect(confirm).toBeHidden();
+  await expect(mara).toBeVisible();
+
+  await mara.getByRole("button", { name: "Remove image 2" }).click();
+  await expect(page.getByRole("dialog", { name: 'Remove the image "Side"?' })).toContainText("Scene 3's script uses");
+  await page.keyboard.press("Escape");
+  await expect(mara.getByLabel("Shows")).toHaveValue("Side");
+
+  // What no script uses goes at once.
+  await page.getByRole("group", { name: "Location 1" }).getByRole("button", { name: "Remove location" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("group", { name: "Location 1" })).toHaveCount(0);
+
+  await mara.getByRole("button", { name: "Remove character" }).click();
+  await page.getByRole("dialog", { name: "Remove Mara?" }).getByRole("button", { name: "Remove" }).click();
+  await expect(page.getByRole("group", { name: "Character 1" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL("/");
+  const [project] = (await apiState(request)).projects;
+  expect(project.characters).toEqual([]);
+  expect(project.locations).toEqual([]);
+});
+
+test("deletes what was removed, and gives a track another kind and new audio", async ({ page, request }) => {
+  await savedProject(request);
+  await scriptsUseMara(request);
+  await openEditor(page);
+  const theme = page.getByRole("group", { name: "Track 1" });
+  await theme.getByLabel("Kind").selectOption("effect");
+  await expect(theme).toContainText(
+    "Scene 1's script uses it as music. Once you save, that script will be out of date.",
+  );
+  await theme.getByLabel("Replace audio file").setInputFiles({
+    name: "whistle.mp3",
+    mimeType: "audio/mpeg",
+    buffer: Buffer.from("ID3 whistle"),
+  });
+  await expect(theme.getByRole("group", { name: "Saved audio" })).toHaveCount(0);
+  await page.getByRole("group", { name: "Character 1" }).getByRole("button", { name: "Remove image 2" }).click();
+  await page.getByRole("dialog", { name: 'Remove the image "Side"?' }).getByRole("button", { name: "Remove" }).click();
+  await page.getByRole("group", { name: "Location 1" }).getByRole("button", { name: "Remove location" }).click();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL("/");
+
+  const [project] = (await apiState(request)).projects;
+  expect(project.locations).toEqual([]);
+  expect(project.extraImages).toEqual({});
+  expect(Object.keys(project.images)).toEqual(["character/mara"]);
+  expect(project.tracks).toEqual([
+    {
+      ...{ id: "theme", name: "Theme", description: "Waltz", kind: "effect" },
+      ...{ owner: { kind: "character", id: "mara" }, file: "whistle.mp3", bytes: 11 },
+    },
+  ]);
+
+  // Removing Mara makes her theme the whole project's.
+  await page.getByRole("link", { name: /Night Signal/ }).click();
+  await page.getByRole("group", { name: "Character 1" }).getByRole("button", { name: "Remove character" }).click();
+  await page.getByRole("dialog", { name: "Remove Mara?" }).getByRole("button", { name: "Remove" }).click();
+  await expect(page.getByRole("group", { name: "Track 1" }).getByLabel("Belongs to")).toHaveValue("");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL("/");
+  const [after] = (await apiState(request)).projects;
+  expect(after.characters).toEqual([]);
+  expect(after.images).toEqual({});
+  expect(after.voices).toEqual({});
+  expect(after.tracks[0].owner).toBeNull();
 });
 
 test("saves the changes and goes home", async ({ page, request }) => {

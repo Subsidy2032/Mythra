@@ -1,7 +1,7 @@
 import logging
 
 import pytest
-from conftest import kit_project, states
+from conftest import kit_project, states, wav
 from sqlalchemy import func, select
 
 from server.db.tables import CharacterRow, LocationRow, ModelChoiceRow, SceneRow, SlotRow, TakeRow
@@ -65,6 +65,76 @@ def test_deleting_a_missing_project_fails(pipeline):
 def test_a_deleted_project_id_can_be_used_again(pipeline, project_id):
     pipeline.delete_project(project_id)
     assert pipeline.create_project("Test Movie", "A new premise").id == project_id
+
+
+# The bible
+
+
+def test_deleting_an_entry_removes_its_images_and_frees_its_tracks(pipeline, store, db_sessions, project_id):
+    pipeline.add_character(project_id, "Hero", "A tired traveller")
+    pipeline.add_extra_image(project_id, "character", "hero", "Side view")
+    pipeline.add_location(project_id, "Town", "Dusty")
+    for image in (None, "side_view"):
+        pipeline.upload_asset(project_id, "character", "hero", b"\x89PNG hero", image=image)
+    pipeline.upload_asset(project_id, "location", "town", b"\x89PNG town")
+    pipeline.add_track(project_id, "Theme", wav(), owner=models.Owner(kind="character", id="hero"))
+
+    pipeline.delete_entry(project_id, "character", "hero")
+
+    project = pipeline.load_project(project_id)
+    assert (project.characters, [location.id for location in project.locations]) == ([], ["town"])
+    assert project.track("theme").owner is None
+    assert media_keys(store, f"{project_id}/assets/character") == []
+    assert len(media_keys(store, f"{project_id}/assets/location/town")) == 1
+    with db_sessions() as session:
+        assert session.scalars(select(SlotRow.asset_id).where(SlotRow.project_id == project_id)).all() == ["town"]
+    with pytest.raises(LookupError, match="No character 'hero'"):
+        pipeline.delete_entry(project_id, "character", "hero")
+
+
+def test_scripts_and_shots_that_use_a_deleted_entry_go_stale_and_say_why(pipeline, project_id):
+    # The kit's script adds the hero and the town; the hero speaks in the second shot.
+    scene = produce_scene(pipeline, project_id)
+
+    pipeline.delete_entry(project_id, "character", "hero")
+
+    statuses = {(status.step, status.target.shot): status for status in pipeline.status(project_id, scene)}
+    assert (statuses[("voice", "shot_02")].state, statuses[("voice", "shot_02")].message) == (
+        "stale", "Unknown speaker 'hero'",
+    )
+    assert statuses[("keyframe", "shot_02")].state == "stale"
+    assert "character hero" in statuses[("keyframe", "shot_02")].message
+    assert statuses[("reference_image", None)].message == "No character 'hero' in the bible"
+    assert statuses[("keyframe", "shot_01")].state == "done"
+    assert (statuses[("script", None)].state, statuses[("script", None)].message) == (
+        "stale", "The script uses character 'hero', which was deleted",
+    )
+
+
+def test_a_script_isnt_stale_for_what_it_doesnt_use(pipeline, project_id):
+    pipeline.add_location(project_id, "Harbour", "A grey harbour")
+    scene = produce_scene(pipeline, project_id)
+
+    pipeline.delete_entry(project_id, "location", "harbour")
+
+    assert states(pipeline, project_id, scene, "script") == {("script", None): "done"}
+
+
+def test_script_uses_lists_the_scenes_that_use_each_thing(pipeline, project_id):
+    first, second = produce_scene(pipeline, project_id), produce_scene(pipeline, project_id)
+    pipeline.new_scene(project_id)  # No script yet.
+
+    uses = {(use.kind, use.id): scenes for use, scenes in pipeline.script_uses(project_id)}
+
+    # The kit's script shows the town in both shots, and the hero speaks in the second.
+    assert uses == {("location", "town"): [first, second], ("character", "hero"): [first, second]}
+
+
+def test_api_script_uses(client, pipeline, project_id):
+    scene = produce_scene(pipeline, project_id)
+    uses = client.get(f"/projects/{project_id}/script-uses").json()
+    assert {"kind": "character", "id": "hero", "image": None, "as_kind": None, "scenes": [scene]} in uses
+    assert client.get("/projects/missing/script-uses").status_code == 404
 
 
 # Scenes

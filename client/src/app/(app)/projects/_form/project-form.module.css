@@ -480,6 +480,59 @@
   border-color: color-mix(in srgb, var(--error) 35%, transparent);
 }
 
+/* Asks before removing something scenes' scripts use. */
+.confirm {
+  width: min(440px, calc(100vw - 32px));
+  padding: 24px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 24px 64px -24px rgb(0 0 0 / 0.6);
+}
+
+.confirm::backdrop {
+  background: rgb(0 0 0 / 0.55);
+  backdrop-filter: blur(3px);
+}
+
+.confirm h3 {
+  margin: 0 0 8px;
+  font-size: 1.1rem;
+}
+
+.confirm p {
+  margin: 0;
+  color: var(--muted);
+}
+
+.confirmActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.form .confirmActions button {
+  padding: 8px 18px;
+  font-weight: 600;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.form .confirmActions button:hover {
+  border-color: var(--border-strong);
+}
+
+/* Dark text in the dark theme, where the error color is light. */
+.form .confirmActions .danger {
+  color: light-dark(#fff, #1a0606);
+  background: var(--error);
+  border-color: var(--error);
+}
+
 /* One character, location or prop: its reference images beside its fields, shaped for what they show. */
 
 .entry,

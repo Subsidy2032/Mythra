@@ -19,16 +19,20 @@ import {
 
 import styles from "./project-form.module.css";
 import { newKey } from "./keys";
+import { RemoveButton, scriptsOf } from "./remove-button";
 import { useRules } from "./rules";
 import { Section } from "./section";
 import { SuggestAudio, SuggestText } from "./suggestions";
 
-// owner: the entry it belongs to by the form's key for it, which stays when other entries are removed. audioUrl: a
-// saved track's audio.
+// owner: the entry it belongs to by the form's key for it, which stays when other entries are removed. audioUrl,
+// savedKind and scenes: a saved track's audio, which a chosen file replaces, its kind, and the scenes whose scripts
+// use it.
 export type Track = Omit<TrackInput, "owner"> & {
   key: number;
   owner: { kind: EntryKind; key: number } | null;
   audioUrl?: string;
+  savedKind?: TrackKind;
+  scenes?: number[];
 };
 export type Document = DocumentInput & { key: number };
 // The characters, locations and props a track can belong to, by kind, in the form's order.
@@ -117,8 +121,6 @@ export function TrackList({
                 Kind
                 <select
                   value={track.kind}
-                  // Scripts use a saved track as its kind, so it can't change.
-                  disabled={!!track.id}
                   onChange={(event) => {
                     const kind = event.target.value;
                     // A length left as it started follows the new kind's.
@@ -159,21 +161,26 @@ export function TrackList({
                     ))}
                 </select>
               </label>
-              {/* How long generated audio is made; a saved track's audio stays. */}
-              {!track.id && (
-                <label>
-                  Length (seconds)
-                  <input
-                    type="number"
-                    min={1}
-                    max={max || undefined}
-                    step={1}
-                    value={track.seconds || ""}
-                    onChange={(event) => update(track.key, { seconds: Number(event.target.value) })}
-                  />
-                </label>
-              )}
+              {/* How long generated audio is made. */}
+              <label>
+                Length (seconds)
+                <input
+                  type="number"
+                  min={1}
+                  max={max || undefined}
+                  step={1}
+                  value={track.seconds || ""}
+                  onChange={(event) => update(track.key, { seconds: Number(event.target.value) })}
+                />
+              </label>
             </div>
+            {track.scenes?.length && track.kind !== track.savedKind ? (
+              <p className={styles.hint}>
+                {scriptsOf(track.scenes)} {track.scenes.length === 1 ? "uses" : "use"} it as{" "}
+                {trackKindRule(rules, track.savedKind ?? track.kind).phrase}. Once you save,{" "}
+                {track.scenes.length === 1 ? "that script" : "those scripts"} will be out of date.
+              </p>
+            ) : null}
             <div className={styles.field}>
               <label>
                 Name
@@ -208,29 +215,28 @@ export function TrackList({
                 seedable={making.seedable.text}
               />
             </div>
-            {track.audioUrl ? (
+            {track.audioUrl && !track.file && (
               <div className={styles.fileRow} role="group" aria-label="Saved audio">
-                <p className={styles.fieldLabel}>Audio, {track.seconds} seconds</p>
+                <p className={styles.fieldLabel}>Saved audio</p>
                 <audio controls preload="none" src={track.audioUrl} aria-label={`The audio of ${track.name}`} />
-                <p className={styles.hint}>A saved track keeps its audio. For other audio, add another track.</p>
               </div>
-            ) : (
-              <>
-                <AudioPicker file={track.file} onChange={(file) => update(track.key, { file })} />
-                <SuggestAudio
-                  request={() => making.request("audio", index)}
-                  onUse={(file) => update(track.key, { file })}
-                  seedable={making.seedable.audio[track.kind]}
-                />
-              </>
             )}
-            <button
-              type="button"
-              className={styles.remove}
-              onClick={() => onChange(tracks.filter((other) => other.key !== track.key))}
-            >
-              Remove track
-            </button>
+            <AudioPicker
+              file={track.file}
+              saved={!!track.audioUrl}
+              onChange={(file) => update(track.key, { file })}
+            />
+            <SuggestAudio
+              request={() => making.request("audio", index)}
+              onUse={(file) => update(track.key, { file })}
+              seedable={making.seedable.audio[track.kind]}
+            />
+            <RemoveButton
+              label="Remove track"
+              name={track.name.trim() || "this track"}
+              scenes={track.scenes}
+              onRemove={() => onChange(tracks.filter((other) => other.key !== track.key))}
+            />
           </fieldset>
         );
       })}
@@ -242,7 +248,8 @@ export function TrackList({
   );
 }
 
-function AudioPicker({ file, onChange }: { file: File | null; onChange: (file: File) => void }) {
+/** saved: the track has saved audio, which a chosen file replaces. */
+function AudioPicker({ file, saved, onChange }: { file: File | null; saved: boolean; onChange: (file: File) => void }) {
   const rules = useRules();
   const [error, setError] = useState<string | null>(null);
   const preview = useMemo(() => (file ? URL.createObjectURL(file) : null), [file]);
@@ -252,7 +259,7 @@ function AudioPicker({ file, onChange }: { file: File | null; onChange: (file: F
   return (
     <div className={styles.fileRow}>
       <label className={styles.imageButton}>
-        {file ? "Replace audio file" : "Audio file"}
+        {file || saved ? "Replace audio file" : "Audio file"}
         <input
           type="file"
           accept={rules.audio_extensions.join(",")}

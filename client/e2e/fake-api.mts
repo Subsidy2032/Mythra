@@ -2,9 +2,11 @@
 // It keeps what the client relies on: status codes, detail messages, the 12-character minimum, ending other
 // sessions on a password change, and IDs made from names. The real routes are tested with pytest.
 //
-// Tests set it up with POST /__reset {"users": [{username, password, must_change_password}], "failUploads"?}, or
-// make uploads fail later with POST /__fail-uploads, and read what the client created (and the suggestions it asked
-// for) with GET /__state. Projects can also be listed, read and edited, as the home and edit pages do.
+// Tests set it up with POST /__reset {"users": [{username, password, must_change_password}], "failUploads"?}, make
+// uploads fail later with POST /__fail-uploads, say what a project's scenes' scripts use with POST
+// /__script-uses/<project> (a list as GET /projects/<project>/script-uses returns it), and read what the client
+// created (and the suggestions it asked for) with GET /__state. Projects can also be listed, read and edited, as the
+// home and edit pages do.
 // Run with: PORT=4010 node e2e/fake-api.mts
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
@@ -56,7 +58,12 @@ type Project = {
 
 // What the API keeps of a project besides what /__state shows: when it was created, its saves, the model of each
 // step, and the files uploaded, by "<kind>/<id>[/<image>]" for reference images, "track/<id>" and "voice/<speaker>".
-type Kept = { created: string; version: number; steps: Record<string, { platform: string; model_id: string }> };
+type Kept = {
+  created: string;
+  version: number;
+  steps: Record<string, { platform: string; model_id: string }>;
+  scriptUses: object[];
+};
 type Files = Record<string, { data: Buffer; type: string }>;
 
 let users = new Map<string, User>();
@@ -315,6 +322,17 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   ],
   [
     "POST",
+    /^\/__script-uses\/([\w-]+)$/,
+    async (request, [id]) => {
+      const project = kept.get(id);
+      if (!project) throw new HttpError(404, `No project '${id}'`);
+      project.scriptUses = JSON.parse((await readBody(request)).toString());
+      return [204];
+    },
+    "public",
+  ],
+  [
+    "POST",
     /^\/auth\/login$/,
     async (request) => {
       const { username, password } = await readJson(request);
@@ -399,7 +417,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       projects.set(id, project);
       // Created a second apart, so the newest is first whatever the clock.
       const created = new Date(Date.UTC(2026, 9, 1) + projects.size * 1000).toISOString();
-      kept.set(id, { created, version: 1, steps: stepModels(models), files: {} });
+      kept.set(id, { created, version: 1, steps: stepModels(models), scriptUses: [], files: {} });
       return [201, publicProject(project)];
     },
     "active",
@@ -561,6 +579,15 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   ],
   ["GET", /^\/projects\/([\w-]+)$/, async (_request, [id]) => [200, publicProject(projectOf(id))], "active"],
   [
+    "GET",
+    /^\/projects\/([\w-]+)\/script-uses$/,
+    async (_request, [id]) => {
+      projectOf(id);
+      return [200, kept.get(id)!.scriptUses];
+    },
+    "active",
+  ],
+  [
     "PATCH",
     /^\/projects\/([\w-]+)$/,
     async (request, [id]) => {
@@ -588,6 +615,58 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const entry = entryOf(projectOf(projectId), kind, id);
       Object.assign(entry, await readJson(request));
       return [200, entry];
+    },
+    "active",
+  ],
+  [
+    "DELETE",
+    /^\/projects\/([\w-]+)\/(character|location|prop)s\/(\w+)$/,
+    async (_request, [projectId, kind, id]) => {
+      const project = projectOf(projectId);
+      const entries = entriesOf(project, kind);
+      entries.splice(entries.indexOf(entryOf(project, kind, id)), 1);
+      // Its images, extra images, voice and recording go with it, and its tracks become the project's.
+      const files = kept.get(projectId)!.files;
+      for (const key of Object.keys(project.images)) if (key.startsWith(`${kind}/${id}`)) delete project.images[key];
+      for (const key of Object.keys(files)) if (key.startsWith(`${kind}/${id}`)) delete files[key];
+      delete project.extraImages[`${kind}/${id}`];
+      delete project.voices[`${kind}/${id}`];
+      delete project.voiceSamples[`${kind}/${id}`];
+      for (const track of project.tracks) if (track.owner?.kind === kind && track.owner.id === id) track.owner = null;
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "DELETE",
+    /^\/projects\/([\w-]+)\/assets\/(character|location|prop)\/(\w+)\/images\/(\w+)$/,
+    async (_request, [projectId, kind, id, imageId]) => {
+      const project = projectOf(projectId);
+      const images = project.extraImages[`${kind}/${id}`] ?? [];
+      const index = images.findIndex((image) => image.id === imageId);
+      if (index < 0) throw new HttpError(404, `No image '${imageId}'`);
+      images.splice(index, 1);
+      if (images.length === 0) delete project.extraImages[`${kind}/${id}`];
+      delete project.images[`${kind}/${id}/${imageId}`];
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/projects\/([\w-]+)\/tracks\/(\w+)\/file$/,
+    async (request, [projectId, id]) => {
+      const project = projectOf(projectId);
+      const track = project.tracks.find((other) => other.id === id);
+      if (!track) throw new HttpError(404, `No track '${id}'`);
+      const form = await new Response(new Uint8Array(await readBody(request)), {
+        headers: { "Content-Type": request.headers["content-type"]! },
+      }).formData();
+      const file = form.get("file");
+      if (!(file instanceof File)) return [422, { detail: [{ msg: "Field required" }] }];
+      Object.assign(track, { file: file.name, bytes: file.size });
+      kept.get(projectId)!.files[`track/${id}`] = { data: Buffer.from(await file.arrayBuffer()), type: "audio/mpeg" };
+      return [200, { ...track, duration_seconds: 1 }];
     },
     "active",
   ],

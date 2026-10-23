@@ -56,7 +56,7 @@ from server.production.models import (
 from server.production.steps.base_step import Step, StepError
 from server.production.steps.order import order_steps, step_classes
 from server.production.steps.reference_image_step import must_match, must_match_message
-from server.production.steps.script_step import prepare_script
+from server.production.steps.script_step import ScriptUse, prepare_script, script_uses
 from server.production.steps.tracks import track_steps
 from server.production.store import ProjectStore
 from server.production.suggestions import (
@@ -343,6 +343,37 @@ class Pipeline:
         _info("image updated", asset=f"{kind} {asset_id}", image=image_id)
         return image
 
+    @_logged
+    def delete_entry(self, project_id: str, kind: AssetKind, entry_id: str) -> None:
+        """Delete a character, location or prop with its reference images (their takes and files) and, for a
+        character, the recording its voice was cloned from. Its tracks become the whole project's.
+
+        Scripts that use it go stale (see ScriptStep.outdated), like those that use a deleted track, and say so;
+        script_uses lists them beforehand.
+        """
+        project = self.store.load_project(project_id)
+        entry = _require(project.asset(kind, entry_id), f"No {kind} {entry_id!r}")
+        entries = project.entries(kind)
+        del entries[[other.id for other in entries].index(entry_id)]
+        for track in project.tracks:
+            if track.owner is not None and (track.owner.kind, track.owner.id) == (kind, entry_id):
+                track.owner = None
+        _drop_asset_slots(project, kind, entry_id)
+        self.store.save_project(project)
+        if isinstance(entry, Character) and entry.voice_sample is not None:
+            self.store.delete_media_file(entry.voice_sample.media_key)
+        _info("entry deleted", asset=f"{kind} {entry_id}")
+
+    @_logged
+    def delete_extra_image(self, project_id: str, kind: AssetKind, asset_id: str, image_id: str) -> None:
+        """Delete one of an entry's extra images with its takes and files. Scripts whose shots chose it go stale."""
+        project = self.store.load_project(project_id)
+        entry = _require(project.asset(kind, asset_id), f"No {kind} {asset_id!r}")
+        entry.extra_images.remove(_require(entry.extra_image(image_id), f"{entry.name} has no image {image_id!r}"))
+        _drop_asset_slots(project, kind, asset_id, image_id)
+        self.store.save_project(project)
+        _info("image deleted", asset=f"{kind} {asset_id}", image=image_id)
+
     # Documents and music tracks
 
     @_logged
@@ -423,21 +454,48 @@ class Pipeline:
         *,
         name: str | None = None,
         description: str | None = None,
+        kind: TrackKind | None = None,
         owner: Owner | Literal[Keep.KEEP] | None = Keep.KEEP,
     ) -> Track:
-        """Rename or describe a track, or change what it belongs to (None for the whole project). Its kind stays:
-        scripts use it as music, a sound effect or ambience."""
+        """Rename or describe a track, change its kind, or what it belongs to (None for the whole project). Scripts
+        that use it as another kind go stale."""
         project = self.store.load_project(project_id)
         track = _require(project.track(track_id), f"No track {track_id!r}")
         if name is not None:
             track.name = name
         if description is not None:
             track.description = description
+        if kind is not None:
+            track.kind = kind
         if owner is not Keep.KEEP:
             _check_owner(project, owner)
             track.owner = owner
         self.store.save_project(project)
         _info("track updated", track=track_id)
+        return track
+
+    @_logged
+    def replace_track_file(self, project_id: str, track_id: str, data: bytes) -> Track:
+        """Give a track other audio, keeping its ID, which scripts refer to. Scenes that copied the old audio in go
+        stale, since their plans hold the file's hash, and so does music made as a variation on it by a model that
+        hears the track."""
+        if len(data) > MAX_TRACK_BYTES:
+            raise ValueError(f"A track can be at most {MAX_TRACK_BYTES // 1024 // 1024} MB")
+        extension, seconds = read_audio(data)
+        project = self.store.load_project(project_id)
+        track = _require(project.track(track_id), f"No track {track_id!r}")
+        old_key = track.media_key
+        key, digest = self.store.write_track_file(project_id, track_id, data, extension)
+        track.media_key, track.content_hash, track.duration_seconds = key, digest, seconds
+        try:
+            self.store.save_project(project)
+        except Exception:
+            if key != old_key:
+                self.store.delete_media_file(key)
+            raise
+        if key != old_key:
+            self.store.delete_media_file(old_key)
+        _info("track replaced", track=track_id, seconds=seconds)
         return track
 
     @_logged
@@ -629,6 +687,21 @@ class Pipeline:
         """
         files = self.store.delete_scene(project_id, scene)
         _info("scene deleted", files=files)
+
+    @_logged
+    def script_uses(self, project_id: str) -> list[tuple[ScriptUse, list[int]]]:
+        """What the scenes' selected scripts use of the project (see script_uses), each with the scenes whose script
+        uses it, so a client can say which scripts deleting or changing it puts out of date."""
+        ctx = self._context(project_id)
+        scenes: dict[ScriptUse, list[int]] = {}
+        for number in self.store.scene_numbers(project_id):
+            try:
+                script = ctx.script(self.store.load_scene(project_id, number))
+            except StepError:
+                continue
+            for use in script_uses(script):
+                scenes.setdefault(use, []).append(number)
+        return list(scenes.items())
 
     @_logged
     def set_direction(self, project_id: str, scene: int, direction: str | None) -> None:
@@ -948,6 +1021,9 @@ class Pipeline:
         problem = step.check_take(ctx, take)
         if problem is not None:
             return "failed", problem
+        reason = step.outdated(ctx, take)
+        if reason is not None:
+            return "stale", message or reason
         return ("done" if take.input_hash == current else "stale"), message
 
     def _waiting_on(self, ctx: StepContext, step: Step, target: Target) -> list[str]:
@@ -1156,6 +1232,15 @@ def _voices(model: Model) -> list[Voice]:
     if not isinstance(client, SpeechVoices):
         raise ValueError(f"The client of {model} can't list its voices")
     return client.voices()
+
+
+def _drop_asset_slots(project: Project, kind: AssetKind, asset_id: str, image: str | None = None) -> None:
+    """Remove the slots of an entry's reference images, or with image, of that one extra image. Saving the project
+    then deletes them with their takes and files."""
+    for key in list(project.asset_slots):
+        _, target = Target.from_slot_key(key, None)
+        if target.asset_ref == (kind, asset_id) and (image is None or target.image == image):
+            del project.asset_slots[key]
 
 
 def _check_owner(project: Project, owner: Owner | None) -> None:

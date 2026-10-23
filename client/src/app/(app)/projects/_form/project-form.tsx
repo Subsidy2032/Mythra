@@ -34,6 +34,7 @@ import type { SaveState } from "./action-errors";
 import { newKey } from "./keys";
 import { ModelChooser } from "./models";
 import styles from "./project-form.module.css";
+import { RemoveButton } from "./remove-button";
 import { RulesProvider } from "./rules";
 import { Section } from "./section";
 import { SuggestImage, SuggestText, type HeldSeed } from "./suggestions";
@@ -51,20 +52,21 @@ import { ZoomableImage } from "./zoomable-image";
 
 // imageSeed: the main image's seed, which extra images start with. Saved: imageUrl, its image's URL, which a chosen
 // file replaces; savedVoices, a character's voice by speech platform; recording, the URL of the recording a
-// character's voice was cloned from.
+// character's voice was cloned from; scenes, those whose scripts use it.
 type Entry = EntryInput & {
   key: number;
   imageSeed?: number | null;
   imageUrl?: string | null;
   savedVoices?: Record<string, string>;
   recording?: string | null;
+  scenes?: number[];
 };
 // Whether the chosen text and image models take a seed, so their suggestions can be given one.
 type Seedable = { text: boolean; image: boolean };
 // Builds a suggestion request from the form as it is when the suggestion is asked for.
 // imageLabel: for an extra image's suggestion, what it shows.
 type RequestFor = (field: SuggestionField, entry?: EntryRef, imageLabel?: string) => SuggestionRequest;
-type ExtraImage = ExtraImageInput & { key: number; seed?: number | null; imageUrl?: string | null };
+type ExtraImage = ExtraImageInput & { key: number; seed?: number | null; imageUrl?: string | null; scenes?: number[] };
 
 const newEntry = (kind: EntryKind): Entry => ({
   key: newKey(),
@@ -176,10 +178,11 @@ function startingLists(saved: SavedProject | undefined, speech: SpeechModel | nu
     image: null,
     hasImage: !!from.image,
     imageUrl: from.image,
-    extraImages: from.extraImages.map(({ id, label, image }) => ({
+    extraImages: from.extraImages.map(({ id, label, image, scenes }) => ({
       ...{ key: startingKey(), id, label, image: null },
-      ...{ hasImage: !!image, imageUrl: image },
+      ...{ hasImage: !!image, imageUrl: image, scenes },
     })) as ExtraImage[],
+    scenes: from.scenes,
     ...(kind === "prop" && { mustMatch: from.mustMatch }),
     ...(kind === "character" && {
       voice: (speech && from.voices[speech.platform]) ?? "",
@@ -191,10 +194,11 @@ function startingLists(saved: SavedProject | undefined, speech: SpeechModel | nu
   const props = (saved?.props ?? []).map(entry("prop"));
   const lists = { character: characters, location: locations, prop: props };
   const tracks = (saved?.tracks ?? []).map(
-    ({ id, name, description, kind, owner, seconds, audio }): Track => {
+    ({ id, name, description, kind, owner, seconds, audio, scenes }): Track => {
       const ownerEntry = owner && lists[owner.kind].find((entry) => entry.id === owner.id);
       return {
-        ...{ key: startingKey(), id, name, description, kind, seconds, file: null, audioUrl: audio },
+        ...{ key: startingKey(), id, name, description, kind, seconds, file: null, audioUrl: audio, savedKind: kind },
+        scenes,
         owner: ownerEntry ? { kind: owner.kind, key: ownerEntry.key } : null,
       };
     },
@@ -655,16 +659,13 @@ function EntryList({
               seedable={seedable.image}
             />
           </div>
-          {/* The API can't delete a saved entry, which scenes may show. */}
-          {!entry.id && (
-            <button
-              type="button"
-              className={styles.remove}
-              onClick={() => onChange(entries.filter((other) => other.key !== entry.key))}
-            >
-              Remove {label.one.toLowerCase()}
-            </button>
-          )}
+          {/* A saved one is deleted with its images when the form is saved. */}
+          <RemoveButton
+            label={`Remove ${label.one.toLowerCase()}`}
+            name={entry.name.trim() || `this ${label.one.toLowerCase()}`}
+            scenes={entry.scenes}
+            onRemove={() => onChange(entries.filter((other) => other.key !== entry.key))}
+          />
         </fieldset>
       ))}
       <button type="button" className={styles.add} onClick={() => onChange([...entries, newEntry(kind)])}>
@@ -678,7 +679,7 @@ function EntryList({
 /**
  * Reference images besides the main one, such as a side view, each with a label saying what it shows. Another can be
  * added once the last image (main, when there are none) has a file or a saved image, and starts with that image's
- * seed. Saved ones can be relabelled and given a new image, but not removed.
+ * seed.
  */
 function ExtraImageList({
   main,
@@ -719,15 +720,12 @@ function ExtraImageList({
             seed={{ seed: extra.seed ?? null, onSeed: (seed) => update(extra.key, { seed }) }}
             clearable={false}
           />
-          {!extra.id && (
-            <button
-              type="button"
-              className={styles.remove}
-              onClick={() => onChange(images.filter((other) => other.key !== extra.key))}
-            >
-              Remove image {index + 2}
-            </button>
-          )}
+          <RemoveButton
+            label={`Remove image ${index + 2}`}
+            name={extra.label.trim() ? `the image "${extra.label.trim()}"` : "this image"}
+            scenes={extra.scenes}
+            onRemove={() => onChange(images.filter((other) => other.key !== extra.key))}
+          />
         </div>
       ))}
       {above.hasImage && (

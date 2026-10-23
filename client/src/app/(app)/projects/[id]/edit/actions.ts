@@ -7,7 +7,9 @@ import {
   addDocument,
   addExtraImage,
   cloneVoice,
+  deleteBibleEntry,
   deleteDocument,
+  deleteExtraImage,
   deleteTrack,
   getProject,
   getProjectRules,
@@ -20,6 +22,7 @@ import {
   updateExtraImage,
   updateProject,
   updateTrack,
+  replaceTrackFile,
   uploadReferenceImage,
   uploadTrack,
   type BibleEntry,
@@ -46,10 +49,10 @@ function changed<T extends Record<string, unknown>>(next: T, current: Record<str
 const isEmpty = (fields: object) => Object.keys(fields).length === 0;
 
 /**
- * Saves the edit form, then goes home. It loads the project as it is now and changes only what differs: the
- * project's fields and its steps' models, then its characters, locations and props (adding new ones, uploading the
- * images chosen, setting voices), the narrator's voice, and its tracks and documents, deleting those removed from the
- * form. A saved entry or extra image can't be deleted; the form doesn't offer it.
+ * Saves the edit form, then goes home. It loads the project as it is now and changes only what differs: it deletes
+ * what was removed from the form (characters, locations, props, their extra images, tracks and documents), then
+ * changes the project's fields and its steps' models, its characters, locations and props (adding new ones, uploading
+ * the images chosen, setting voices), the narrator's voice, and its tracks (with new audio, if chosen) and documents.
  *
  * Each change is its own request, so one that fails leaves those before it saved, and the error says so. Sending the
  * form again can't add anything twice: IDs are made from names, and the API refuses one that's taken.
@@ -105,6 +108,9 @@ function entryLists(input: ProjectInput): [EntryKind, EntryInput[]][] {
   ];
 }
 
+/** IDs of the saved items the form still has, which aren't to be deleted. */
+const keptIds = (items: { id?: string }[]) => new Set(items.flatMap((item) => (item.id ? [item.id] : [])));
+
 async function saveChanges(
   token: string,
   project: Project,
@@ -113,6 +119,34 @@ async function saveChanges(
   pngs: Map<File, Uint8Array>,
 ) {
   const projectId = project.id;
+  const savedLists: Record<EntryKind, BibleEntry[]> = {
+    character: project.characters,
+    location: project.locations,
+    prop: project.props,
+  };
+
+  // Removed ones first, so a new one can take a removed one's name. A deleted entry's tracks become the project's,
+  // as the form shows them.
+  for (const [kind, entries] of entryLists(input)) {
+    const kept = keptIds(entries);
+    for (const saved of savedLists[kind]) {
+      if (!kept.has(saved.id)) {
+        await deleteBibleEntry(token, projectId, kind, saved.id);
+        continue;
+      }
+      const keptImages = keptIds(entries.find((entry) => entry.id === saved.id)!.extraImages ?? []);
+      for (const image of saved.extra_images) {
+        if (!keptImages.has(image.id)) await deleteExtraImage(token, projectId, kind, saved.id, image.id);
+      }
+    }
+  }
+  const keptTracks = keptIds(input.tracks);
+  for (const track of project.tracks) if (!keptTracks.has(track.id)) await deleteTrack(token, projectId, track.id);
+  const keptDocuments = keptIds(input.documents);
+  for (const document of project.documents) {
+    if (!keptDocuments.has(document.id)) await deleteDocument(token, projectId, document.id);
+  }
+
   const fields = changed(
     { title: input.title.trim(), premise: input.premise.trim(), style: input.style.trim(), aspect_ratio: input.aspectRatio },
     project,
@@ -137,11 +171,6 @@ async function saveChanges(
 
   // The IDs of each kind's entries in the form's order, for the tracks that belong to them.
   const ids: Record<EntryKind, string[]> = { character: [], location: [], prop: [] };
-  const savedLists: Record<EntryKind, BibleEntry[]> = {
-    character: project.characters,
-    location: project.locations,
-    prop: project.props,
-  };
   for (const [kind, entries] of entryLists(input)) {
     for (const entry of entries) {
       const name = entry.name.trim();
@@ -188,9 +217,6 @@ async function saveChanges(
     if (voice) await setNarratorVoice(token, projectId, speech!.platform, voice);
   }
 
-  // Removed ones first, so a new one can take a removed one's name.
-  const keptTracks = new Set(input.tracks.flatMap((track) => (track.id ? [track.id] : [])));
-  for (const track of project.tracks) if (!keptTracks.has(track.id)) await deleteTrack(token, projectId, track.id);
   for (const track of input.tracks) {
     const owner = track.owner && { kind: track.owner.kind, id: ids[track.owner.kind][track.owner.index] };
     const info = { name: track.name.trim(), description: track.description.trim() };
@@ -199,15 +225,12 @@ async function saveChanges(
       await uploadTrack(token, projectId, { ...info, kind: track.kind, owner }, track.file!, track.file!.name);
       continue;
     }
-    const fields: Parameters<typeof updateTrack>[3] = changed(info, saved);
+    const fields: Parameters<typeof updateTrack>[3] = changed({ ...info, kind: track.kind }, saved);
     if (saved.owner?.kind !== owner?.kind || saved.owner?.id !== owner?.id) fields.owner = owner;
     if (!isEmpty(fields)) await updateTrack(token, projectId, saved.id, fields);
+    if (track.file) await replaceTrackFile(token, projectId, saved.id, track.file, track.file.name);
   }
 
-  const keptDocuments = new Set(input.documents.flatMap((document) => (document.id ? [document.id] : [])));
-  for (const document of project.documents) {
-    if (!keptDocuments.has(document.id)) await deleteDocument(token, projectId, document.id);
-  }
   for (const document of input.documents) {
     const info = { name: document.name.trim(), text: document.text };
     const saved = document.id ? project.documents.find((other) => other.id === document.id) : undefined;

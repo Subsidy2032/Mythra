@@ -1,11 +1,13 @@
 """Writes a scene as a list of shots, from the premise, the bible, earlier scenes and the user's direction."""
 
 import json
+from dataclasses import dataclass
+from typing import Literal
 
 import pydantic
 
 from server.constants.ai_platforms import ModelType
-from server.production.models import MAIN_IMAGE, Project, SceneState, Script, Shot, Take, Track, TrackKind
+from server.production.models import MAIN_IMAGE, AssetKind, Project, SceneState, Script, Shot, Take, Track, TrackKind
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.tracks import track_kind, track_steps
 from server.production.target import Target
@@ -88,6 +90,75 @@ class ScriptStep(Step):
         except pydantic.ValidationError as error:
             return f"Script is invalid: {error}"
         return None
+
+    def outdated(self, ctx, take: Take):
+        """The bible is only context for a script, but one that uses something deleted since, or a track as a kind it
+        isn't any more, has to be written again."""
+        script = Script.model_validate(take.content)
+        problems = [problem for use in script_uses(script) if (problem := _missing(ctx.project, use)) is not None]
+        return f"The script uses {'; '.join(problems)}" if problems else None
+
+
+@dataclass(frozen=True)
+class ScriptUse:
+    """Something of the project a script uses: an entry of the bible, or with image, one of its extra images; or a
+    track, used as_kind (music, a sound effect or ambience)."""
+
+    kind: AssetKind | Literal["track"]
+    id: str
+    image: str | None = None
+    as_kind: TrackKind | None = None
+
+
+def script_uses(script: Script) -> list[ScriptUse]:
+    """What a script's shots show and say, and the tracks its music, ambience and sound effects use, each once."""
+    uses: list[ScriptUse] = []
+    for track_id in (script.music.track, script.music.variation_of):
+        if track_id is not None:
+            uses.append(ScriptUse("track", track_id, as_kind="music"))
+    if script.ambience.track is not None:
+        uses.append(ScriptUse("track", script.ambience.track, as_kind="ambience"))
+    for shot in script.shots:
+        shown = _shown(shot)
+        uses += [ScriptUse(kind, entry_id) for kind, entry_id in shown]
+        if shot.speaker is not None:
+            uses.append(ScriptUse("character", shot.speaker))
+        for asset_id, images in shot.images.items():
+            uses += [
+                ScriptUse(kind, asset_id, image=image)
+                for image in images
+                if image != MAIN_IMAGE
+                for kind, entry_id in shown
+                if entry_id == asset_id
+            ]
+        uses += [ScriptUse("track", effect.track, as_kind="effect") for effect in shot.sounds if effect.track]
+    return list(dict.fromkeys(uses))
+
+
+def _missing(project: Project, use: ScriptUse) -> str | None:
+    """What's wrong with something a script uses, if it isn't in the project as the script uses it."""
+    if use.kind == "track":
+        track = project.track(use.id)
+        if track is None:
+            return f"track {use.id!r}, which was deleted"
+        if use.as_kind is not None and track.kind != use.as_kind:
+            return f"track {use.id!r} as {track_kind(use.as_kind).phrase}, but it's {track_kind(track.kind).phrase} now"
+        return None
+    entry = project.asset(use.kind, use.id)
+    if entry is None:
+        return f"{use.kind} {use.id!r}, which was deleted"
+    if use.image is not None and entry.extra_image(use.image) is None:
+        return f"image {use.image!r} of {use.kind} {use.id!r}, which was deleted"
+    return None
+
+
+def _shown(shot: Shot) -> list[tuple[AssetKind, str]]:
+    """The entries a shot shows, by kind and ID."""
+    shown: list[tuple[AssetKind, str]] = [("character", c) for c in shot.characters]
+    shown.extend(("prop", p) for p in shot.props)
+    if shot.location is not None:
+        shown.append(("location", shot.location))
+    return shown
 
 
 def parse_script(reply: str) -> Script:
@@ -184,9 +255,7 @@ def _check_track(project: Project, track_id: str, kind: TrackKind, user: str) ->
 
 def _check_images(project: Project, shot: Shot) -> None:
     """A shot's images must be of entries in the shot, and be ones they have: MAIN_IMAGE, or an extra image."""
-    shown = [("character", c) for c in shot.characters] + [("prop", p) for p in shot.props]
-    if shot.location is not None:
-        shown.append(("location", shot.location))
+    shown = _shown(shot)
     for asset_id, images in shot.images.items():
         kinds = [kind for kind, entry_id in shown if entry_id == asset_id]
         if not kinds:

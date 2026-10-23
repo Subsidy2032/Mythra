@@ -17,6 +17,7 @@ from server.api.schemas import (
     ProjectUpdate,
     PropCreate,
     PropUpdate,
+    ScriptUseOut,
     VoiceChoice,
 )
 from server.production.models import Character, Location, ModelChoice, Project, Prop
@@ -49,6 +50,16 @@ def create_project(body: ProjectCreate, pipeline: PipelineDep) -> Project:
 @router.get(PROJECT)
 def get_project(project_id: str, pipeline: PipelineDep) -> Project:
     return pipeline.load_project(project_id)
+
+
+@router.get(PROJECT + "/script-uses")
+def script_uses(project_id: str, pipeline: PipelineDep) -> list[ScriptUseOut]:
+    """What the scenes' scripts use of the project, each with the scenes whose script uses it: deleting it, or using
+    a track as another kind, makes those scripts stale."""
+    return [
+        ScriptUseOut(kind=use.kind, id=use.id, image=use.image, as_kind=use.as_kind, scenes=scenes)
+        for use, scenes in pipeline.script_uses(project_id)
+    ]
 
 
 @router.patch(PROJECT, dependencies=[Idle])
@@ -119,6 +130,13 @@ def narrator_voice_sample(project_id: str, pipeline: PipelineDep) -> FileRespons
     return FileResponse(pipeline.voice_sample_path(project_id, None))
 
 
+@router.delete(PROJECT + "/characters/{character_id}", status_code=204, dependencies=[Idle])
+def delete_character(project_id: str, character_id: str, pipeline: PipelineDep) -> None:
+    """Delete the character with its reference images and voice recording. Scripts that use it go stale (see
+    /script-uses)."""
+    pipeline.delete_entry(project_id, "character", character_id)
+
+
 @router.post(PROJECT + "/locations", status_code=201, dependencies=[Idle])
 def add_location(project_id: str, body: BibleEntryCreate, pipeline: PipelineDep) -> Location:
     return pipeline.add_location(project_id, body.name, body.description, location_id=body.id)
@@ -127,6 +145,12 @@ def add_location(project_id: str, body: BibleEntryCreate, pipeline: PipelineDep)
 @router.patch(PROJECT + "/locations/{location_id}", dependencies=[Idle])
 def update_location(project_id: str, location_id: str, body: BibleEntryUpdate, pipeline: PipelineDep) -> Location:
     return pipeline.update_location(project_id, location_id, name=body.name, description=body.description)
+
+
+@router.delete(PROJECT + "/locations/{location_id}", status_code=204, dependencies=[Idle])
+def delete_location(project_id: str, location_id: str, pipeline: PipelineDep) -> None:
+    """Delete the location with its reference images; see delete_entry."""
+    pipeline.delete_entry(project_id, "location", location_id)
 
 
 @router.post(PROJECT + "/props", status_code=201, dependencies=[Idle])
@@ -138,6 +162,12 @@ def add_prop(project_id: str, body: PropCreate, pipeline: PipelineDep) -> Prop:
 @router.patch(PROJECT + "/props/{prop_id}", dependencies=[Idle])
 def update_prop(project_id: str, prop_id: str, body: PropUpdate, pipeline: PipelineDep) -> Prop:
     return pipeline.update_prop(project_id, prop_id, **body.model_dump())
+
+
+@router.delete(PROJECT + "/props/{prop_id}", status_code=204, dependencies=[Idle])
+def delete_prop(project_id: str, prop_id: str, pipeline: PipelineDep) -> None:
+    """Delete the prop with its reference images; see delete_entry."""
+    pipeline.delete_entry(project_id, "prop", prop_id)
 
 
 @router.put(PROJECT + "/models/{step}", status_code=204, dependencies=[Idle])

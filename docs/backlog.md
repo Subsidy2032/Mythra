@@ -71,9 +71,6 @@ Jobs (`server/production/jobs.py`) run one at a time per project, and the API re
 ### Object storage for media
 Media files live on the server's disk (`MYTHRA_MEDIA_DIR`). Moving them to S3-compatible storage would let several servers share them; takes already store relative keys, so only `MediaStore` (`server/production/media.py`) needs a new implementation.
 
-### Deleting characters, locations and props
-The bible can only grow: the API has no route to delete a character, location or prop, so the client's edit page (`/projects/{id}/edit`) only offers to remove ones that aren't saved yet. Deleting one needs to handle scripts that refer to it (refuse, or mark those scripts stale), the tracks that belong to it, and its reference image takes.
-
 ### More users
 Every API route needs a logged-in user (`docs/api.md`), but the only user is `mythra`, and every user can see and change every project. Add signing up or inviting users, a way to log out from the client, and, once there are several users, who owns which project. The API speaks plain HTTP and only listens on localhost; serve it through Caddy before using it from other machines.
 
@@ -98,7 +95,6 @@ Commercials usually end on a card with the logo, the product and a tagline, and 
 
 ### More from a project's own audio
 A project's tracks are music, sound effects or ambience, uploaded or generated in the new project form, and can belong to a character, location or prop. Scripts reuse them as a scene's music or ambience or as a shot's effect, and can ask for music that's a variation on a track. Next steps:
-- **Replacing a track's audio.** The edit page can rename a saved track, change its description or owner, or delete it, but not give it other audio: `PATCH .../tracks/{id}` takes no file, and deleting it and adding another changes its ID, which scenes refer to. A file on the PATCH (or a takes route, below) would keep the ID.
 - **Takes for a track's audio.** A generated track is a single file, chosen in the form before the project exists. Generating it as a bible asset with takes (like reference images) would let it be redone, compared and kept with its seed.
 - **Where a track came from.** Nothing records whether a track was uploaded or generated, or with which model, prompt and seed. That matters for licensing (a commercial needs to know what it may use) and for making a similar one again.
 - **Variations of effects and ambience.** Only music can be a variation on a track. The same creature could make a different sound in each scene (another growl in the same voice), or a place's ambience could change with the weather, given a sound model that takes a reference.
@@ -109,7 +105,7 @@ A project's tracks are music, sound effects or ambience, uploaded or generated i
 
 ### Several reference images per entry
 Characters, locations and props can have extra reference images besides the main one, each labelled with what it shows ("side view", "open lid"), uploaded or generated from the label. The script chooses which images each shot uses (`shots[].images`), and only those reach its keyframe and video. What's left:
-- **Deleting and reordering extra images.** They can be added and relabelled (in the edit page too), but not removed: removing one would also have to update the scripts whose shots chose it.
+- **Reordering extra images.** They can be added, relabelled and deleted (a shot that chose a deleted one shows the main image), but their order is the order they were added in.
 - **Keyframes** can take more references than videos, so they could get every image of what's in the shot, not only the ones the shot chose.
 - **Choosing without the script.** A shot's images are only chosen when the script is written or edited. Adding an image later doesn't reach existing shots unless their script is edited. A step could match images to shots by their description.
 - **Characters the script adds** have only a main image; the script could ask for more (a turnaround).

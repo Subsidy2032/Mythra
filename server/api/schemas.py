@@ -116,6 +116,7 @@ class DocumentUpdate(Body):
 class TrackUpdate(Body):
     name: str | None = None
     description: str | None = None
+    kind: TrackKind | None = None
     # What the track belongs to; null for the whole project. Left out, it stays as it is.
     owner: Owner | None = None
 
@@ -218,6 +219,17 @@ class ProjectSummary(BaseModel):
     premise: str
     aspect_ratio: str
     created_at: datetime
+
+
+class ScriptUseOut(BaseModel):
+    """Something of the project the scenes' scripts use: a character, location or prop (with image, one of its extra
+    images), or a track, used as_kind; and the scenes whose script uses it."""
+
+    kind: str
+    id: str
+    image: str | None
+    as_kind: TrackKind | None
+    scenes: list[int]
 
 
 class SceneCreated(BaseModel):

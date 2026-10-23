@@ -217,6 +217,10 @@ class Project(Record):
         find = {"character": self.character, "location": self.location, "prop": self.prop}.get(kind)
         return None if find is None else find(asset_id)
 
+    def entries(self, kind: AssetKind) -> list[Character] | list[Location] | list[Prop]:
+        """The bible's characters, locations or props."""
+        return {"character": self.characters, "location": self.locations, "prop": self.props}[kind]
+
 
 class MusicCue(Record):
     needed: bool

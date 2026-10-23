@@ -290,7 +290,7 @@ class ProjectStore:
                     ModelChoiceRow(project_id=project.id, step=step, platform=c.platform, model_id=c.model_id)
                     for step, c in project.model_choices.items()
                 )
-                added = _save_slots(session, project.id, None, project.asset_slots)
+                added, removed = _save_slots(session, project.id, None, project.asset_slots)
         except Exception as error:
             if isinstance(error, ConcurrentEditError):
                 log_event(logger, logging.WARNING, "save conflict", project=project.id, version=project.version,
@@ -299,6 +299,7 @@ class ProjectStore:
             raise
         project.version += 1
         _mark_saved(added)
+        self._delete_files(removed)
 
     def delete_project(self, project_id: str) -> int:
         """Delete a project with its bible, scenes and takes, then its media files; returns how many files went.
@@ -349,7 +350,7 @@ class ProjectStore:
                 row.next_effect_number = scene.next_effect_number
                 row.version = scene.version + 1
                 _flush(session, f"Scene {scene.number} was created by someone else at the same time")
-                added = _save_slots(session, project_id, scene.number, scene.slots)
+                added, removed = _save_slots(session, project_id, scene.number, scene.slots)
         except Exception as error:
             if isinstance(error, ConcurrentEditError):
                 log_event(logger, logging.WARNING, "save conflict", project=project_id, scene=scene.number,
@@ -358,6 +359,7 @@ class ProjectStore:
             raise
         scene.version += 1
         _mark_saved(added)
+        self._delete_files(removed)
 
     def delete_scene(self, project_id: str, number: int) -> int:
         """Delete a scene with its takes, then its media files; returns how many files went."""
@@ -467,6 +469,11 @@ class ProjectStore:
         self.media.remove_empty_folders()
         log_event(logger, logging.INFO, "deleted orphaned media", files=len(orphans))
         return orphans
+
+    def _delete_files(self, keys: list[str]) -> None:
+        """Delete the media files of slots a save removed. Failing leaves orphans, which delete_orphaned_media finds."""
+        for key in keys:
+            self.media.delete(key)
 
     def _discard(self, takes: list[Take]) -> None:
         """Delete the media files of takes whose save failed."""
@@ -589,14 +596,21 @@ def _mark_saved(added: list[tuple[Take, TakeRow]]) -> None:
 
 def _save_slots(
     session: Session, project_id: str, scene_number: int | None, slots: dict[str, Slot]
-) -> list[tuple[Take, TakeRow]]:
-    """Write slots and their takes, returning the takes added. Saved takes only ever change input_hash (accept)."""
+) -> tuple[list[tuple[Take, TakeRow]], list[str]]:
+    """Write slots and their takes, returning the takes added and the media keys of the slots removed: slots are
+    saved whole, so a slot that isn't there any more (a deleted entry's reference images) is deleted with its takes.
+    Saved takes only ever change input_hash (accept)."""
     added = []
     rows = {_slot_key(row): row for row in session.scalars(_slots_query(project_id, scene_number))}
     saved_takes = {
         (take.slot_id, take.number): take
         for take in session.scalars(select(TakeRow).where(TakeRow.slot_id.in_([row.id for row in rows.values()])))
     }
+    gone = {row.id for key, row in rows.items() if key not in slots}
+    removed = [take.media_key for take in saved_takes.values() if take.slot_id in gone and take.media_key]
+    if gone:
+        # Their takes go with them (ON DELETE CASCADE).
+        session.execute(delete(SlotRow).where(SlotRow.id.in_(gone)))
     for key, slot in slots.items():
         row = rows.get(key)
         if row is None:
@@ -640,4 +654,4 @@ def _save_slots(
             added.append((take, take_row))
     # Flushing fills in created_at, which marks the takes as saved once the transaction commits.
     session.flush()
-    return added
+    return added, removed

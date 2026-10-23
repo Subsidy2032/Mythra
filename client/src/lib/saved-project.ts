@@ -1,10 +1,22 @@
 import "server-only";
 
-import { getAssetSlot, getProject, type BibleEntry, type Project, type ProjectRules } from "@/lib/api";
+import {
+  getAssetSlot,
+  getProject,
+  getScriptUses,
+  type BibleEntry,
+  type Project,
+  type ProjectRules,
+  type ScriptUse,
+} from "@/lib/api";
 import { modelsByType, type EntryKind, type ModelChoices, type TrackKind } from "@/lib/project-form";
 
 // A saved project as the edit form starts from it: its fields, and the URLs the browser loads its files from, through
-// the client's /files route (src/app/files/[...path]/route.ts), since only the Next server can call the API.
+// the client's /files route (src/app/files/[...path]/route.ts), since only the Next server can call the API. What
+// scenes' scripts use has the scenes, since removing it puts their scripts out of date.
+
+/** The scenes whose scripts use something, in order; none for what no script uses. */
+export type Scenes = number[];
 
 /** A saved character, location or prop. image: its image's URL, null without one. */
 export type SavedEntry = {
@@ -13,7 +25,8 @@ export type SavedEntry = {
   description: string;
   mustMatch: boolean;
   image: string | null;
-  extraImages: { id: string; label: string; image: string | null }[];
+  extraImages: { id: string; label: string; image: string | null; scenes: Scenes }[];
+  scenes: Scenes;
   // Characters: their voice by speech platform, and the recording one was cloned from, if any.
   voices: Record<string, string>;
   recording: string | null;
@@ -27,6 +40,7 @@ export type SavedTrack = {
   owner: { kind: EntryKind; id: string } | null;
   seconds: number;
   audio: string;
+  scenes: Scenes;
 };
 
 export type SavedProject = {
@@ -59,7 +73,15 @@ async function imageUrl(token: string, projectId: string, kind: EntryKind, entry
   return `${fileUrl(projectId, "assets", kind, entryId, "file")}?${query}`;
 }
 
-async function savedEntries(token: string, project: Project, kind: EntryKind, entries: BibleEntry[]) {
+/** The scenes whose scripts use one thing: an entry (anything of it, its extra images too), an image, or a track. */
+function scenesOf(uses: ScriptUse[], kind: ScriptUse["kind"], id: string, image?: string): Scenes {
+  const scenes = uses
+    .filter((use) => use.kind === kind && use.id === id && (image === undefined || use.image === image))
+    .flatMap((use) => use.scenes);
+  return [...new Set(scenes)].sort((a, b) => a - b);
+}
+
+async function savedEntries(token: string, project: Project, uses: ScriptUse[], kind: EntryKind, entries: BibleEntry[]) {
   return Promise.all(
     entries.map(
       async (entry): Promise<SavedEntry> => ({
@@ -73,8 +95,10 @@ async function savedEntries(token: string, project: Project, kind: EntryKind, en
             id,
             label,
             image: await imageUrl(token, project.id, kind, entry.id, id),
+            scenes: scenesOf(uses, kind, entry.id, id),
           })),
         ),
+        scenes: scenesOf(uses, kind, entry.id),
         voices: entry.voices ?? {},
         recording: entry.voice_sample ? fileUrl(project.id, "characters", entry.id, "voice-sample", "file") : null,
       }),
@@ -84,11 +108,11 @@ async function savedEntries(token: string, project: Project, kind: EntryKind, en
 
 /** The project as the edit form starts from it. */
 export async function loadSavedProject(token: string, projectId: string, rules: ProjectRules): Promise<SavedProject> {
-  const project = await getProject(token, projectId);
+  const [project, uses] = await Promise.all([getProject(token, projectId), getScriptUses(token, projectId)]);
   const [characters, locations, props] = await Promise.all([
-    savedEntries(token, project, "character", project.characters),
-    savedEntries(token, project, "location", project.locations),
-    savedEntries(token, project, "prop", project.props),
+    savedEntries(token, project, uses, "character", project.characters),
+    savedEntries(token, project, uses, "location", project.locations),
+    savedEntries(token, project, uses, "prop", project.props),
   ]);
   return {
     id: project.id,
@@ -106,6 +130,7 @@ export async function loadSavedProject(token: string, projectId: string, rules: 
       ...{ id, name, description, kind, owner },
       seconds: Math.round(duration_seconds),
       audio: fileUrl(project.id, "tracks", id, "file"),
+      scenes: scenesOf(uses, "track", id),
     })),
     documents: project.documents.map(({ id, name, text }) => ({ id, name, text })),
   };

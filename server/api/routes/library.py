@@ -51,9 +51,18 @@ def add_track(
 
 @router.patch(PROJECT + "/tracks/{track_id}", dependencies=[Idle])
 def update_track(project_id: str, track_id: str, body: TrackUpdate, pipeline: PipelineDep) -> Track:
-    """Rename or describe a track, or change what it belongs to; its kind can't change."""
+    """Rename or describe a track, change its kind, or what it belongs to. Scenes whose script uses it as another
+    kind go stale until the script is redone."""
     owner = body.owner if "owner" in body.model_fields_set else Keep.KEEP
-    return pipeline.update_track(project_id, track_id, name=body.name, description=body.description, owner=owner)
+    return pipeline.update_track(
+        project_id, track_id, name=body.name, description=body.description, kind=body.kind, owner=owner
+    )
+
+
+@router.put(PROJECT + "/tracks/{track_id}/file", dependencies=[Idle])
+def replace_track_file(project_id: str, track_id: str, file: UploadFile, pipeline: PipelineDep) -> Track:
+    """Give the track other audio, keeping its ID; scenes that copied the old audio go stale."""
+    return pipeline.replace_track_file(project_id, track_id, file.file.read())
 
 
 @router.delete(PROJECT + "/tracks/{track_id}", status_code=204, dependencies=[Idle])

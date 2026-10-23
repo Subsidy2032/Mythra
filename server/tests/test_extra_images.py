@@ -98,6 +98,20 @@ def test_must_match_props_images_are_all_uploaded(pipeline, project_id, kit):
     assert pipeline.asset_status(project_id, "prop", "fizz", image="open_can").state == "done"
 
 
+def test_deleting_an_image_deletes_its_takes(pipeline, project_id, store, hero):
+    pipeline.upload_asset(project_id, "character", hero, b"\x89PNG main")
+    pipeline.upload_asset(project_id, "character", hero, b"\x89PNG side", image="side_view")
+    side = pipeline.asset_take_path(project_id, "character", hero, image="side_view")
+
+    pipeline.delete_extra_image(project_id, "character", hero, "side_view")
+
+    assert pipeline.load_project(project_id).character(hero).extra_images == []
+    assert not side.exists()
+    assert pipeline.asset_status(project_id, "character", hero).state == "done"
+    with pytest.raises(LookupError, match="has no image 'side_view'"):
+        pipeline.delete_extra_image(project_id, "character", hero, "side_view")
+
+
 def test_extra_images_and_their_takes_are_not_orphans(pipeline, project_id, store, hero):
     pipeline.upload_asset(project_id, "character", hero, b"\x89PNG side", image="side_view")
     key = pipeline.asset_slot(project_id, "character", hero, image="side_view").takes[0].media_key
@@ -129,6 +143,21 @@ def test_shots_use_the_images_the_script_chose(pipeline, project_id, kit, hero, 
     pipeline.run(project_id, scene, "keyframe")
 
     assert keyframe_references(kit) == [(b"side",), (b"main", b"side"), (b"main",)]
+
+
+def test_scripts_whose_shots_chose_a_deleted_image_go_stale(pipeline, project_id, kit, hero, uploaded):
+    profile = shot("Hero in profile", characters=[hero], images={hero: ["side_view"]})
+    scene = scene_with(pipeline, project_id, kit, profile)
+    pipeline.run(project_id, scene, "keyframe")
+
+    pipeline.delete_extra_image(project_id, "character", hero, "side_view")
+
+    [script] = [status for status in pipeline.status(project_id, scene) if status.step == "script"]
+    assert (script.state, script.message) == (
+        "stale", "The script uses image 'side_view' of character 'hero', which was deleted",
+    )
+    # Its keyframe waits for the script to be redone.
+    assert states(pipeline, project_id, scene, "keyframe") == {("keyframe", "shot_01"): "stale"}
 
 
 def test_scene_runs_make_the_images_its_shots_use(pipeline, project_id, kit, hero):
@@ -229,3 +258,7 @@ def test_api_extra_images(client, project_id, kit, worker, hero):
 
     assert client.get(asset, params={"image": "nope"}).status_code == 404
     assert client.post(asset + "/jobs", params={"image": "nope"}).status_code == 400
+
+    assert client.delete(asset + "/images/back").status_code == 204
+    assert client.get(asset, params={"image": "back"}).status_code == 404
+    assert client.delete(asset + "/images/back").status_code == 404

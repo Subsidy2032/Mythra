@@ -90,3 +90,8 @@ class Step(ABC):
     def check_take(self, ctx: "StepContext", take: Take) -> str | None:
         """Return a problem with a saved take, or None if it's usable."""
         return None
+
+    def outdated(self, ctx: "StepContext", take: Take) -> str | None:
+        """Why a usable take no longer fits the project, though it was made from the inputs it has now (such as a
+        script that uses a character since deleted), which makes it stale; or None."""
+        return None

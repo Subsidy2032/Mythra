@@ -181,6 +181,49 @@ def test_music_goes_stale_when_its_track_is_deleted(pipeline, project_id, kit):
     assert pipeline.take_path(project_id, scene, "music").read_bytes() == wav()
 
 
+def test_replacing_a_tracks_audio_keeps_its_id_and_makes_its_copies_stale(pipeline, project_id, kit):
+    pipeline.add_track(project_id, "Jingle", wav(2.0))
+    scene = scene_with(pipeline, project_id, kit, scored_with("jingle"))
+    pipeline.run(project_id, scene, "voice")
+    pipeline.run(project_id, scene, "music")
+    old = pipeline.track_path(project_id, "jingle")
+
+    track = pipeline.replace_track_file(project_id, "jingle", wav(3.0))
+
+    assert (track.id, track.duration_seconds) == ("jingle", 3.0)
+    assert pipeline.track_path(project_id, "jingle").read_bytes() == wav(3.0)
+    assert not old.exists()
+    assert states(pipeline, project_id, scene, "music") == {("music", None): "stale"}
+    with pytest.raises(InvalidAudioError):
+        pipeline.replace_track_file(project_id, "jingle", b"not audio")
+    assert pipeline.track_path(project_id, "jingle").read_bytes() == wav(3.0)
+
+
+def test_a_track_of_another_kind_makes_the_scenes_using_it_stale(pipeline, project_id, kit):
+    pipeline.add_track(project_id, "Jingle", wav())
+    scene = scene_with(pipeline, project_id, kit, scored_with("jingle"))
+    pipeline.run(project_id, scene, "voice")
+    pipeline.run(project_id, scene, "music")
+
+    pipeline.update_track(project_id, "jingle", kind="ambience")
+
+    [status] = [s for s in pipeline.status(project_id, scene) if s.step == "music"]
+    assert status.state == "stale"
+    assert "as music, but it's ambience" in status.message
+    [script] = [s for s in pipeline.status(project_id, scene) if s.step == "script"]
+    assert (script.state, script.message) == ("stale", "The script uses track 'jingle' as music, but it's ambience now")
+
+
+def test_scripts_that_use_a_deleted_track_go_stale(pipeline, project_id, kit):
+    pipeline.add_track(project_id, "Jingle", wav())
+    scene = scene_with(pipeline, project_id, kit, scored_with("jingle"))
+
+    pipeline.delete_track(project_id, "jingle")
+
+    [script] = [s for s in pipeline.status(project_id, scene) if s.step == "script"]
+    assert (script.state, script.message) == ("stale", "The script uses track 'jingle', which was deleted")
+
+
 @pytest.mark.parametrize(("script", "error"), [
     (scored_with("ghost"), "unknown track 'ghost'"),
     (scored_with("jingle", needed=False), "isn't needed"),
@@ -202,6 +245,11 @@ def test_api_tracks(client, project_id):
     }
     assert client.get(f"/projects/{project_id}/tracks/jingle/file").content == wav(1.0)
     assert client.patch(f"/projects/{project_id}/tracks/jingle", json={"name": "Theme"}).json()["name"] == "Theme"
+    assert client.patch(f"/projects/{project_id}/tracks/jingle", json={"kind": "effect"}).json()["kind"] == "effect"
+    assert client.patch(f"/projects/{project_id}/tracks/jingle", json={"kind": "noise"}).status_code == 422
+    replaced = client.put(f"/projects/{project_id}/tracks/jingle/file", files={"file": ("new.wav", wav(2.0))})
+    assert (replaced.status_code, replaced.json()["duration_seconds"]) == (200, 2.0)
+    assert client.get(f"/projects/{project_id}/tracks/jingle/file").content == wav(2.0)
 
     bad = client.post(f"/projects/{project_id}/tracks", data={"name": "Bad"}, files={"file": ("x.mp3", b"nope")})
     assert (bad.status_code, bad.json()["detail"]) == (400, "The file isn't MP3, WAV, M4A, Ogg or FLAC audio")

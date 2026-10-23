@@ -5,6 +5,7 @@ import pydantic
 import pytest
 from conftest import DEFAULT_OUTPUTS, script_dict, shot, states
 
+from server.clients.mock_client.mock_mp4 import mp4_shape
 from server.clients.payloads import AudioOutput
 from server.constants.ai_platforms import Model, ModelType
 from server.production.pipeline import StepFailedError, StepNotReadyError
@@ -346,6 +347,13 @@ def test_whole_scenes_run_on_the_mock_platform(pipeline, monkeypatch, pick):
         pipeline.run_all(project.id, scene)
         assert pipeline.next_actions(project.id, scene) == []
         assert set(states(pipeline, project.id, scene).values()) <= {"done", "skipped"}
+        # Videos are real MP4s of the project's shape, and a lip-synced clip is as long as its video.
+        for status in pipeline.status(project.id, scene):
+            if status.step == "lipsync" and status.state == "done":
+                shot = status.target.shot
+                video = mp4_shape(pipeline.read_take(project.id, scene, "video", shot=shot))
+                assert video and video[1:] == (160, 90)
+                assert mp4_shape(pipeline.read_take(project.id, scene, "lipsync", shot=shot)) == video
 
 
 def test_default_outputs_cover_every_model_type():

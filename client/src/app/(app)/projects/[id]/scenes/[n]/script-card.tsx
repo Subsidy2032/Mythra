@@ -1,0 +1,118 @@
+import Link from "next/link";
+
+import controls from "@/components/controls.module.css";
+import { Icon } from "@/components/icon";
+import { StateBadge } from "@/components/state-badge";
+import type { Project, Script } from "@/lib/api";
+import { needsWork, type Cell } from "@/lib/scene-board";
+
+import { ActionButton } from "../../action-button";
+import { runScene } from "./actions";
+import styles from "./scene.module.css";
+
+/** A cue of the script's music or ambience in words: what's new, or which of the project's tracks it uses. */
+function cue(
+  project: Project,
+  { needed, description, track, variation_of }: Script["music"] & { variation_of?: string | null },
+  none: string,
+) {
+  const name = (id: string) => project.tracks.find((each) => each.id === id)?.name ?? id;
+  if (!needed) return none;
+  if (track) return `The track “${name(track)}”`;
+  if (variation_of) return `New, based on “${name(variation_of)}”: ${description}`;
+  return description || "New, as the scene calls for";
+}
+
+/**
+ * The scene's script: its summary, its music and ambience, and where it stands, with ways to write it (by the text
+ * model or by hand), edit it, or write another; its takes open from the badge.
+ */
+export function ScriptCard({
+  projectId,
+  scene,
+  project,
+  script,
+  cell,
+}: {
+  projectId: string;
+  scene: number;
+  busy: boolean;
+  project: Project;
+  script: Script | null;
+  cell: Cell | null;
+}) {
+  const editor = `/projects/${encodeURIComponent(projectId)}/scenes/${scene}/script`;
+  const run = (action: "run" | "redo") => runScene.bind(null, projectId, scene, { action, step: "script" });
+  const queued = cell?.state === "queued" || cell?.state === "making";
+  return (
+    <section className={styles.scriptCard} aria-labelledby="script">
+      <header className={styles.cardHeader}>
+        <h2 id="script">
+          <Icon name="document" size={18} />
+          Script
+        </h2>
+        {cell && (
+          <Link href="?output=script" scroll={false} className={styles.takesLink}>
+            <StateBadge state={cell.state} />
+            {cell.status.takes > 0 && <span>{cell.status.takes === 1 ? "1 take" : `${cell.status.takes} takes`}</span>}
+          </Link>
+        )}
+      </header>
+      {script ? (
+        <>
+          <p className={styles.scriptSummary}>{script.summary}</p>
+          <dl className={styles.cues}>
+            <div>
+              <dt>Music</dt>
+              <dd>{cue(project, script.music, "None")}</dd>
+            </div>
+            <div>
+              <dt>Ambience</dt>
+              <dd>{cue(project, script.ambience, "None")}</dd>
+            </div>
+            <div>
+              <dt>Shots</dt>
+              <dd>{script.shots.length}</dd>
+            </div>
+          </dl>
+        </>
+      ) : (
+        <p className={controls.hint}>
+          No script yet. The text model writes it from the direction, the project&apos;s bible and the scenes before; or
+          write it yourself.
+        </p>
+      )}
+      {cell?.status.message && needsWork(cell.status.state) && <p className={styles.message}>{cell.status.message}</p>}
+      <div className={styles.cardActions}>
+        {script ? (
+          <>
+            <Link href={editor} className={controls.secondary}>
+              Edit script
+            </Link>
+            {cell && needsWork(cell.status.state) ? (
+              <ActionButton action={run("run")} className={controls.primary} pendingLabel="Queuing…" disabled={queued}>
+                <Icon name="redo" size={16} />
+                Write it again
+              </ActionButton>
+            ) : (
+              <ActionButton action={run("redo")} className={controls.secondary} pendingLabel="Queuing…" disabled={queued}>
+                <Icon name="redo" size={16} />
+                Write another take
+              </ActionButton>
+            )}
+          </>
+        ) : (
+          <>
+            <ActionButton action={run("run")} className={controls.primary} pendingLabel="Queuing…" disabled={queued}>
+              <Icon name="play" size={16} />
+              {queued ? "Writing…" : "Write script"}
+            </ActionButton>
+            <Link href={editor} className={controls.secondary}>
+              Write it yourself
+            </Link>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}

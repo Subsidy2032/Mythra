@@ -17,12 +17,13 @@ import logging
 import random
 import re
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 from server.catalog import Catalog
 from server.clients.base_client import BaseClient
@@ -113,6 +114,19 @@ class SlotStatus:
 
 
 @dataclass(frozen=True)
+class SceneSummary:
+    number: int
+    direction: str | None
+    # The script's summary, or None while the scene has no usable script.
+    summary: str | None
+    shots: int
+    # The first shot with a keyframe, to show the scene by.
+    cover_shot: str | None
+    # How many of the scene's outputs are in each state (only the states some are in).
+    states: dict[SlotState, int]
+
+
+@dataclass(frozen=True)
 class Action:
     step: str
     target: Target
@@ -127,8 +141,9 @@ class ClonedVoice:
     sample: VoiceSample
 
 
-# Called after each target a run finishes; raising stops the run before the next target.
-OnDone = Callable[[Action], None]
+# Called before each target a run starts (on_start) or after each it finishes (on_done); raising from on_done stops
+# the run before the next target.
+OnAction = Callable[[Action], None]
 
 
 def _logged(method):
@@ -668,6 +683,42 @@ class Pipeline:
         return self.store.scene_numbers(project_id)
 
     @_logged
+    def scene_summaries(self, project_id: str) -> list[SceneSummary]:
+        """Every scene with its script's summary and how far along its outputs are, in scene order.
+
+        This builds every scene's status, so it reads as much as calling status() for each.
+        """
+        project = self.store.load_project(project_id)
+        summaries = []
+        for number in self.store.scene_numbers(project_id):
+            ctx = StepContext(self.store, project, self.store.load_scene(project_id, number))
+            try:
+                script: Script | None = ctx.script()
+            except StepError:
+                script = None
+            shots = script.shots if script else []
+            states = Counter[SlotState](status.state for status in self._statuses(ctx))
+            cover = next(
+                (
+                    shot.assigned_id
+                    for shot in shots
+                    if ctx.selected_take("keyframe", Target.for_shot(number, shot.assigned_id))
+                ),
+                None,
+            )
+            summaries.append(
+                SceneSummary(
+                    number=number,
+                    direction=ctx.current_scene.direction,
+                    summary=script.summary if script else None,
+                    shots=len(shots),
+                    cover_shot=cover,
+                    states=dict(states),
+                )
+            )
+        return summaries
+
+    @_logged
     def load_scene(self, project_id: str, scene: int) -> SceneState:
         return self.store.load_scene(project_id, scene)
 
@@ -719,8 +770,7 @@ class Pipeline:
 
     @_logged
     def status(self, project_id: str, scene: int) -> list[SlotStatus]:
-        ctx = self._context(project_id, scene)
-        return [self._status(ctx, step, target) for step in STEPS for target in step.targets(ctx)]
+        return self._statuses(self._context(project_id, scene))
 
     @_logged
     def next_actions(self, project_id: str, scene: int) -> list[Action]:
@@ -742,10 +792,11 @@ class Pipeline:
         shot: str | None = None,
         *,
         effect: str | None = None,
-        on_done: OnDone | None = None,
+        on_start: OnAction | None = None,
+        on_done: OnAction | None = None,
     ) -> list[Target]:
         """Run a step for every target that needs work (or just one shot or effect), returning the targets run."""
-        return self._run(project_id, scene, step_name, shot, effect, redo=False, on_done=on_done)
+        return self._run(project_id, scene, step_name, shot, effect, redo=False, on_start=on_start, on_done=on_done)
 
     @_logged
     def redo(
@@ -756,28 +807,33 @@ class Pipeline:
         shot: str | None = None,
         *,
         effect: str | None = None,
-        on_done: OnDone | None = None,
+        on_start: OnAction | None = None,
+        on_done: OnAction | None = None,
     ) -> list[Target]:
         """Generate a new take for every target (or just one shot or effect), even ones that are already done."""
-        return self._run(project_id, scene, step_name, shot, effect, redo=True, on_done=on_done)
+        return self._run(project_id, scene, step_name, shot, effect, redo=True, on_start=on_start, on_done=on_done)
 
     @_logged
-    def run_next(self, project_id: str, scene: int) -> Action | None:
+    def run_next(self, project_id: str, scene: int, *, on_start: OnAction | None = None) -> Action | None:
         """Run the first available action, returning it, or None when nothing can run."""
         actions = self.next_actions(project_id, scene)
         if not actions:
             return None
         action = actions[0]
         ctx = self._context(project_id, scene)
+        if on_start is not None:
+            on_start(action)
         self._run_target(ctx, _step(action.step), action.target)
         return action
 
     @_logged
-    def run_all(self, project_id: str, scene: int, *, on_done: OnDone | None = None) -> list[Action]:
+    def run_all(
+        self, project_id: str, scene: int, *, on_start: OnAction | None = None, on_done: OnAction | None = None
+    ) -> list[Action]:
         """Run actions until nothing can run; a failure stops it and raises StepFailedError."""
         done = []
         started = time.perf_counter()
-        while (action := self.run_next(project_id, scene)) is not None:
+        while (action := self.run_next(project_id, scene, on_start=on_start)) is not None:
             if done and done[-1] == action:
                 raise RuntimeError(f"{action.step} for {action.target.describe()} still needs work after running")
             done.append(action)
@@ -817,10 +873,11 @@ class Pipeline:
         duration_seconds: float | None = None,
     ) -> None:
         """Save a file you made yourself as a new take of a step's output."""
-        if step_name == "script":
+        step = _step(step_name)
+        if not step.UPLOADABLE:
             raise ValueError("Use edit_script for scripts")
         ctx = self._context(project_id, scene)
-        self._upload(ctx, _step(step_name), self._target(ctx, step_name, scene, shot, effect), data, duration_seconds)
+        self._upload(ctx, step, self._target(ctx, step_name, scene, shot, effect), data, duration_seconds)
 
     @_logged
     def select_take(
@@ -948,6 +1005,19 @@ class Pipeline:
         return self._status(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id, image))
 
     @_logged
+    def references(self, project_id: str) -> list[SlotStatus]:
+        """The status of every reference image in the bible: each character's, then each location's and prop's, the
+        main image before the extra ones."""
+        ctx = self._context(project_id)
+        step = _step("reference_image")
+        return [
+            self._status(ctx, step, Target.for_asset(kind, entry.id, image))
+            for kind in get_args(AssetKind)
+            for entry in ctx.project.entries(kind)
+            for image in [None, *(extra.id for extra in entry.extra_images)]
+        ]
+
+    @_logged
     def asset_slot(self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None) -> Slot:
         ctx = self._context(project_id)
         return ctx.slot("reference_image", self._asset_target(ctx, kind, asset_id, image))
@@ -1007,12 +1077,17 @@ class Pipeline:
 
     def _state(self, ctx: StepContext, step: Step, target: Target) -> tuple[SlotState, str | None]:
         slot = ctx.slot(step.NAME, target)
+        try:
+            plan = ctx.plan(step, target)
+            current, message = ctx.plan_hash(step, plan), None
+        except StepError as error:
+            plan, current, message = None, None, str(error)
+        # What the plan says isn't needed is skipped from the start, saying why, without a run having to find out;
+        # a take still in use from before is stale, so a run clears it.
+        if plan is not None and plan.skip_reason is not None:
+            return ("stale" if slot.selected is not None else "skipped"), plan.skip_reason
         if slot.error is not None:
             return "failed", slot.error
-        try:
-            current, message = ctx.plan_hash(step, ctx.plan(step, target)), None
-        except StepError as error:
-            current, message = None, str(error)
         if slot.skipped_hash is not None:
             return ("skipped" if slot.skipped_hash == current else "stale"), message
         take = slot.selected_take()
@@ -1034,6 +1109,10 @@ class Pipeline:
             if state not in SATISFIED:
                 waiting.append(f"{dep_name} for {dep_target.describe()} ({state})")
         return waiting
+
+    def _statuses(self, ctx: StepContext) -> list[SlotStatus]:
+        """The status of every output of the context's scene, in step order."""
+        return [self._status(ctx, step, target) for step in STEPS for target in step.targets(ctx)]
 
     def _status(self, ctx: StepContext, step: Step, target: Target) -> SlotStatus:
         state, message = self._state(ctx, step, target)
@@ -1057,7 +1136,8 @@ class Pipeline:
         effect: str | None,
         *,
         redo: bool,
-        on_done: OnDone | None,
+        on_start: OnAction | None,
+        on_done: OnAction | None,
     ) -> list[Target]:
         ctx = self._context(project_id, scene)
         step = _step(step_name)
@@ -1077,6 +1157,8 @@ class Pipeline:
             details = "; ".join(f"{t.describe()} waits on {', '.join(w)}" for t, w in not_ready.items())
             raise StepNotReadyError(f"{step_name} can't run yet: {details}")
         for target in targets:
+            if on_start is not None:
+                on_start(Action(step_name, target))
             self._run_target(ctx, step, target)
             if on_done is not None:
                 on_done(Action(step_name, target))
@@ -1138,7 +1220,8 @@ class Pipeline:
         self, ctx: StepContext, step: Step, target: Target, data: bytes, duration_seconds: float | None
     ) -> None:
         if step.MODEL_TYPE is ModelType.SPEECH and duration_seconds is None:
-            raise ValueError("Uploaded voice takes need duration_seconds")
+            # Later steps time the shot by its voice, so the length is read from the file when it isn't given.
+            _, duration_seconds = read_audio(data)
         try:
             input_hash = ctx.plan_hash(step, ctx.plan(step, target))
         except StepError as error:

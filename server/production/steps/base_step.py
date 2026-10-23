@@ -55,6 +55,8 @@ class StepOutput:
 
 class Step(ABC):
     NAME: ClassVar[str]
+    # What a client calls the step's output, such as "Sound effects".
+    LABEL: ClassVar[str]
     # None for steps that build their output from what's already made, without calling a model.
     MODEL_TYPE: ClassVar[ModelType | None]
     SCOPE: ClassVar[Scope]
@@ -65,6 +67,8 @@ class Step(ABC):
     BEFORE: ClassVar[str | None]
     # For the step that makes one kind of the project's tracks, and can use one of them as its output: that kind.
     TRACK: ClassVar["TrackKindInfo | None"] = None
+    # Whether a file made elsewhere can be uploaded as a take (the script is edited instead).
+    UPLOADABLE: ClassVar[bool] = True
 
     @classmethod
     def track_input(cls, description: str, seconds: float) -> MusicInput | SoundInput:

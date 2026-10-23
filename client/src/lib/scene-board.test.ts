@@ -1,0 +1,203 @@
+import { expect, it } from "vitest";
+
+import type { Job, Script, SlotState, SlotStatus, Target } from "@/lib/api";
+import {
+  buildBoard,
+  cellState,
+  describeJob,
+  idLabel,
+  outputKey,
+  parseOutputKey,
+  progressOf,
+  runSummary,
+} from "@/lib/scene-board";
+import { RULES } from "@/test/rules";
+
+const STEPS = RULES.steps;
+const NO_TARGET: Target = { scene: 1, shot: null, effect: null, asset_kind: null, asset_id: null, image: null };
+
+/** A status row of scene 1, done and ready unless said otherwise. */
+function status(step: string, target: Partial<Target> = {}, fields: Partial<SlotStatus> = {}): SlotStatus {
+  return {
+    step,
+    target: { ...NO_TARGET, ...target },
+    state: "done",
+    ready: true,
+    takes: 1,
+    selected: 1,
+    message: null,
+    ...fields,
+  };
+}
+
+const reference = (id: string, fields: Partial<SlotStatus> = {}) =>
+  status("reference_image", { scene: null, asset_kind: "character", asset_id: id }, fields);
+
+function job(fields: Partial<Job>): Job {
+  return {
+    id: 1,
+    project_id: "night-signal",
+    scene: 1,
+    kind: "run_all",
+    step: null,
+    shot: null,
+    effect: null,
+    asset_kind: null,
+    asset_id: null,
+    asset_image: null,
+    status: "queued",
+    cancel_requested: false,
+    progress: [],
+    current: null,
+    error: null,
+    ...fields,
+  };
+}
+
+const shot = (id: string, sounds: string[] = []): Script["shots"][number] => ({
+  id,
+  visual: `Visual of ${id}`,
+  camera: "",
+  location: null,
+  characters: [],
+  props: [],
+  images: {},
+  line: "",
+  speaker: null,
+  line_kind: "narration",
+  sounds: sounds.map((effect) => ({ id: effect, description: effect, start_seconds: 0, duration_seconds: 1 })),
+});
+
+// The script lists shot_02 first: the board follows the script, not the status.
+const SCRIPT: Script = {
+  summary: "Mara climbs the tower.",
+  music: { needed: true, description: "Strings" },
+  ambience: { needed: false, description: "" },
+  shots: [shot("shot_02"), shot("shot_01", ["sfx_01", "sfx_02"])],
+  new_characters: [],
+  new_locations: [],
+  new_props: [],
+};
+
+const STATUS: SlotStatus[] = [
+  status("script"),
+  reference("mara"),
+  status("voice", { shot: "shot_01" }),
+  status("voice", { shot: "shot_02" }, { state: "stale", message: "The line changed" }),
+  status("video", { shot: "shot_01" }, { state: "pending", selected: null, takes: 0 }),
+  status("video", { shot: "shot_02" }, { state: "pending", selected: null, takes: 0, ready: false }),
+  status("lipsync", { shot: "shot_01" }, { state: "skipped" }),
+  status("sound_effect", { shot: "shot_01", effect: "sfx_01" }),
+  status("sound_effect", { shot: "shot_01", effect: "sfx_02" }, { state: "failed", message: "Too long" }),
+  status("music", {}, { state: "pending", selected: null, takes: 0, ready: false }),
+];
+
+it("lays a scene out as its script, references, a row per shot and the scene's own outputs", () => {
+  const board = buildBoard(STEPS, STATUS, SCRIPT, []);
+
+  expect(board.script?.key).toBe("script");
+  expect(board.references.map((cell) => cell.key)).toEqual(["reference_image/character/mara"]);
+  expect(board.shotSteps.map((step) => step.name)).toEqual(["voice", "keyframe", "video", "lipsync", "sound_effect"]);
+  expect(board.shots.map((row) => row.id)).toEqual(["shot_02", "shot_01"]);
+  const [second, first] = board.shots;
+  expect(second.shot?.visual).toBe("Visual of shot_02");
+  expect(first.cells.sound_effect.map((cell) => cell.key)).toEqual([
+    "sound_effect/shot_01/sfx_01",
+    "sound_effect/shot_01/sfx_02",
+  ]);
+  expect(first.cells.keyframe).toBeUndefined();
+  expect(board.sceneCells.map((cell) => cell.key)).toEqual(["music"]);
+});
+
+it("keeps a shot the script no longer has, after the script's", () => {
+  const board = buildBoard(STEPS, [...STATUS, status("voice", { shot: "shot_09" })], SCRIPT, []);
+  expect(board.shots.map((row) => [row.id, row.shot])).toEqual([
+    ["shot_02", expect.anything()],
+    ["shot_01", expect.anything()],
+    ["shot_09", null],
+  ]);
+});
+
+it("says what each step has done, what it can make now and what waits", () => {
+  const progress = Object.fromEntries(buildBoard(STEPS, STATUS, SCRIPT, []).progress.map((each) => [each.step.name, each]));
+
+  expect(Object.keys(progress)).toEqual(["script", "reference_image", "voice", "video", "lipsync", "sound_effect", "music"]);
+  expect([progress.voice.done, progress.voice.total, progress.voice.state]).toEqual([1, 2, "stale"]);
+  expect(progress.voice.runnable.map((cell) => cell.key)).toEqual(["voice/shot_02"]);
+  // shot_02's video waits for what it's made from; shot_01's can be made.
+  expect([progress.video.state, progress.video.waiting]).toEqual(["pending", 1]);
+  expect(progress.video.runnable.map((cell) => cell.key)).toEqual(["video/shot_01"]);
+  expect([progress.lipsync.done, progress.lipsync.state]).toEqual([1, "skipped"]);
+  expect(progress.sound_effect.state).toBe("failed");
+  expect([progress.music.state, progress.music.runnable]).toEqual(["waiting", []]);
+});
+
+it("counts what running the scene would make, by step", () => {
+  const summary = runSummary(buildBoard(STEPS, STATUS, SCRIPT, []));
+  expect(summary.map(({ step, count }) => [step.name, count])).toEqual([
+    ["voice", 1],
+    ["video", 2],
+    ["sound_effect", 1],
+    ["music", 1],
+  ]);
+});
+
+it("shows what a job is making, and what it will make", () => {
+  const video = STATUS[4];
+  const done = STATUS[2];
+  const running = job({ status: "running", current: { step: "video", scene: 1, shot: "shot_01" } });
+
+  expect(cellState(video, [running])).toBe("making");
+  // A scene run will make what needs work, not what's done.
+  expect(cellState(STATUS[5], [running])).toBe("queued");
+  expect(cellState(done, [running])).toBe("done");
+  // A redo makes new takes of done ones; once it has, it's done with them.
+  const redo = job({ kind: "redo", step: "voice", shot: "shot_01" });
+  expect(cellState(done, [redo])).toBe("queued");
+  expect(cellState(done, [{ ...redo, progress: [{ step: "voice", scene: 1, shot: "shot_01" }] }])).toBe("done");
+  // A run of one shot leaves the others, and another scene's job leaves this one's.
+  expect(cellState(video, [job({ kind: "run", step: "video", shot: "shot_02" })])).toBe("pending");
+  expect(cellState(video, [job({ scene: 2 })])).toBe("pending");
+  // Without a job, what can't be made yet waits.
+  expect(cellState(STATUS[5], [])).toBe("waiting");
+  // What isn't needed stays so, even under a redo of its step.
+  expect(cellState(STATUS[6], [job({ kind: "redo", step: "lipsync" })])).toBe("skipped");
+  const image = job({ kind: "generate_asset", scene: null, step: "reference_image", asset_kind: "character", asset_id: "mara" });
+  expect(cellState(reference("mara"), [image])).toBe("queued");
+  expect(cellState(reference("tom"), [image])).toBe("done");
+});
+
+it("names each output by a key the URL can carry, and reads it back", () => {
+  const keys = STATUS.map(outputKey);
+  expect(keys).toContain("sound_effect/shot_01/sfx_02");
+  for (const each of STATUS) {
+    const parsed = parseOutputKey(outputKey(each), STEPS, each.target.scene);
+    expect(parsed && [parsed.step.name, parsed.target]).toEqual([each.step, each.target]);
+  }
+  const extra = parseOutputKey("reference_image/prop/lamp/open_lid", STEPS, null);
+  expect(extra?.target).toEqual({ ...NO_TARGET, scene: null, asset_kind: "prop", asset_id: "lamp", image: "open_lid" });
+
+  for (const wrong of ["nope", "video", "video/shot_01/sfx_01", "music/shot_01", "reference_image/vehicle/van", "voice/"]) {
+    expect(parseOutputKey(wrong, STEPS, 1)).toBeNull();
+  }
+  // A scene's outputs need the scene.
+  expect(parseOutputKey("video/shot_01", STEPS, null)).toBeNull();
+});
+
+it("describes jobs and targets in words", () => {
+  expect([idLabel("shot_03"), idLabel("sfx_10"), idLabel("intro")]).toEqual(["Shot 3", "Effect 10", "intro"]);
+  expect(describeJob(job({}), STEPS)).toBe("Everything in Scene 1");
+  expect(describeJob(job({ kind: "redo", step: "keyframe", shot: "shot_02" }), STEPS)).toBe(
+    "New take of keyframe · Scene 1, Shot 2",
+  );
+  const running = job({ status: "running", current: { step: "sound_effect", scene: 1, shot: "shot_01", effect: "sfx_02" } });
+  expect(describeJob(running, STEPS)).toBe("Sound effects · Scene 1, Shot 1, Effect 2");
+  const image = job({ kind: "generate_asset", scene: null, step: "reference_image", asset_id: "mara", asset_image: "side" });
+  expect(describeJob(image, STEPS)).toBe("Reference images · mara, side");
+});
+
+it("adds up a scene's states for its progress bar", () => {
+  const states: Partial<Record<SlotState, number>> = { done: 5, skipped: 1, stale: 2, failed: 1, pending: 3 };
+  expect(progressOf(states)).toEqual({ finished: 6, stale: 2, failed: 1, pending: 3, total: 12 });
+  expect(progressOf({})).toEqual({ finished: 0, stale: 0, failed: 0, pending: 0, total: 0 });
+});

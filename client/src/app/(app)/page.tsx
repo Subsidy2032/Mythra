@@ -3,18 +3,12 @@ import Link from "next/link";
 
 import { Icon } from "@/components/icon";
 import { listProjects, type ProjectSummary } from "@/lib/api";
+import { hueOf } from "@/lib/hue";
 import { getSessionToken, requireUser } from "@/lib/session";
 
 import styles from "./home.module.css";
 
 const DATE = new Intl.DateTimeFormat("en", { dateStyle: "medium" });
-
-/** A hue from the project's ID, so each poster keeps its own color. */
-function hueOf(id: string): number {
-  let hash = 0;
-  for (const char of id) hash = (hash * 31 + char.charCodeAt(0)) % 360;
-  return hash;
-}
 
 /** Every project, newest first, as posters that open the project; and a way to start a new one. */
 export default async function Home() {
@@ -60,11 +54,11 @@ function NewProjectLink() {
   );
 }
 
-/** A project as a poster, which leads to editing it: its title over its color, its premise, ratio and date. */
+/** A project as a poster, which opens it: its title over its color, its premise, ratio and date. */
 function Poster({ project }: { project: ProjectSummary }) {
   return (
     <Link
-      href={`/projects/${encodeURIComponent(project.id)}/edit`}
+      href={`/projects/${encodeURIComponent(project.id)}`}
       className={styles.poster}
       style={{ "--hue": hueOf(project.id) } as CSSProperties}
     >

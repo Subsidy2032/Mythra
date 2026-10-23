@@ -49,4 +49,16 @@ export const RULES: ProjectRules = {
       example_description: "Waves breaking on rocks, gulls, a distant foghorn",
     },
   ],
+  steps: [
+    { name: "script", label: "Script", scope: "scene", model_type: "text", media: "script", uploadable: false },
+    { name: "reference_image", label: "Reference images", scope: "asset", model_type: "image", media: "image", uploadable: true },
+    { name: "voice", label: "Voice", scope: "shot", model_type: "speech", media: "audio", uploadable: true },
+    { name: "keyframe", label: "Keyframe", scope: "shot", model_type: "image", media: "image", uploadable: true },
+    { name: "video", label: "Video", scope: "shot", model_type: "video", media: "video", uploadable: true },
+    { name: "lipsync", label: "Lip sync", scope: "shot", model_type: "lipsync", media: "video", uploadable: true },
+    { name: "sound_effect", label: "Sound effects", scope: "effect", model_type: "sound", media: "audio", uploadable: true },
+    { name: "ambience", label: "Ambience", scope: "scene", model_type: "sound", media: "audio", uploadable: true },
+    { name: "music", label: "Music", scope: "scene", model_type: "music", media: "audio", uploadable: true },
+    { name: "subtitles", label: "Subtitles", scope: "scene", model_type: null, media: "captions", uploadable: true },
+  ],
 };

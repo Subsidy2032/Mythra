@@ -10,6 +10,7 @@ worker that stopped; it's marked failed, not queued again, so paid work isn't re
 
 import dataclasses
 import logging
+from collections.abc import Collection
 from datetime import datetime, timedelta
 from typing import Literal
 
@@ -67,6 +68,8 @@ class Job(Record):
     cancel_requested: bool
     # Each finished target: its step and target fields, such as {"step": "video", "scene": 1, "shot": "s1"}.
     progress: list[dict]
+    # The target a running job is working on, the same way; None between targets and once it's finished.
+    current: dict | None = None
     error: str | None
     worker: str | None
     created_at: datetime
@@ -135,12 +138,12 @@ class JobQueue:
                 raise JobNotFoundError(f"No job {job_id}")
             return _job(row)
 
-    def for_project(self, project_id: str, status: JobStatus | None = None) -> list[Job]:
-        """A project's jobs, oldest first."""
+    def for_project(self, project_id: str, statuses: Collection[JobStatus] = ()) -> list[Job]:
+        """A project's jobs, oldest first: those in one of statuses, or every one without any."""
         with self.sessions() as session:
             query = select(JobRow).where(JobRow.project_id == project_id).order_by(JobRow.id)
-            if status is not None:
-                query = query.where(JobRow.status == status)
+            if statuses:
+                query = query.where(JobRow.status.in_(statuses))
             return [_job(row) for row in session.scalars(query)]
 
     def running_job(self, project_id: str) -> int | None:
@@ -216,18 +219,25 @@ class JobQueue:
                 update(JobRow).where(JobRow.id == job_id, JobRow.status == "running").values(heartbeat_at=func.now())
             )
 
-    def add_progress(self, job_id: int, action: Action) -> None:
-        done = {"step": action.step, **{k: v for k, v in dataclasses.asdict(action.target).items() if v is not None}}
-        appended = JobRow.progress.op("||")(literal([done], JSONB))
+    def start_target(self, job_id: int, action: Action) -> None:
+        """Record the target the job is starting on as its current one."""
         with self.sessions.begin() as session:
-            session.execute(update(JobRow).where(JobRow.id == job_id).values(progress=appended))
+            session.execute(update(JobRow).where(JobRow.id == job_id).values(current=_action_fields(action)))
+
+    def add_progress(self, job_id: int, action: Action) -> None:
+        """Record a target the job finished; it has none current until it starts the next."""
+        appended = JobRow.progress.op("||")(literal([_action_fields(action)], JSONB))
+        with self.sessions.begin() as session:
+            session.execute(update(JobRow).where(JobRow.id == job_id).values(progress=appended, current=None))
 
     def finish(self, job_id: int, status: JobStatus, error: str | None = None) -> None:
         if status not in FINISHED:
             raise ValueError(f"A job can't finish as {status!r}")
         with self.sessions.begin() as session:
             session.execute(
-                update(JobRow).where(JobRow.id == job_id).values(status=status, error=error, finished_at=func.now())
+                update(JobRow)
+                .where(JobRow.id == job_id)
+                .values(status=status, error=error, finished_at=func.now(), current=None)
             )
 
     def mark_stale(self, now: datetime | None = None, max_age: timedelta = STALE_AFTER) -> list[int]:
@@ -237,7 +247,9 @@ class JobQueue:
             stale = session.execute(
                 update(JobRow)
                 .where(JobRow.status == "running", JobRow.heartbeat_at < cutoff)
-                .values(status="failed", error="The worker running this job stopped", finished_at=func.now())
+                .values(
+                    status="failed", error="The worker running this job stopped", finished_at=func.now(), current=None
+                )
                 .returning(JobRow.id, JobRow.project_id, JobRow.worker)
             ).all()
         for job_id, project_id, worker in stale:
@@ -270,6 +282,11 @@ def _check_target_args(step_name: str | None, shot: str | None, effect: str | No
         raise ValueError(f"{step_name} isn't per shot")
 
 
+def _action_fields(action: Action) -> dict:
+    """An action's step and the fields of its target that are set, as jobs store them."""
+    return {"step": action.step, **{k: v for k, v in dataclasses.asdict(action.target).items() if v is not None}}
+
+
 def _require_project(session: Session, project_id: str) -> None:
     if session.get(ProjectRow, project_id) is None:
         raise ProjectNotFoundError(f"No project {project_id!r}")
@@ -291,6 +308,7 @@ def _job(row: JobRow) -> Job:
         status=row.status,
         cancel_requested=row.cancel_requested,
         progress=row.progress,
+        current=row.current,
         error=row.error,
         worker=row.worker,
         created_at=row.created_at,

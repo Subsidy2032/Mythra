@@ -14,6 +14,7 @@ from server.api.schemas import (
     Direction,
     SceneCreate,
     SceneCreated,
+    SceneSummaryOut,
     SeedChoice,
     SlotStatusOut,
     TakeChoice,
@@ -27,8 +28,9 @@ SLOT = SCENE + "/slots/{step}"
 
 
 @router.get(SCENES)
-def list_scenes(project_id: str, pipeline: PipelineDep) -> list[int]:
-    return pipeline.scenes(project_id)
+def list_scenes(project_id: str, pipeline: PipelineDep) -> list[SceneSummaryOut]:
+    """Every scene with its script's summary and how many of its outputs are in each state."""
+    return [SceneSummaryOut.of(summary) for summary in pipeline.scene_summaries(project_id)]
 
 
 @router.post(SCENES, status_code=201, dependencies=[Idle])
@@ -92,7 +94,8 @@ def upload_take(
     shot: str | None = None,
     effect: str | None = None,
 ) -> Slot:
-    """Save a file you made yourself as a new, selected take. Voice takes need duration_seconds."""
+    """Save a file you made yourself as a new, selected take. A voice take's duration_seconds is read from the file
+    when it isn't given."""
     pipeline.upload(
         project_id, scene, step, file.file.read(), shot=shot, effect=effect, duration_seconds=duration_seconds
     )

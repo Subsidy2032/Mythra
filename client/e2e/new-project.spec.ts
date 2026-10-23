@@ -67,7 +67,7 @@ test("creates the project with its characters, locations and images, then goes h
   await imageInput(tower).setInputFiles(await image("tower.png", "png"));
 
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(page).toHaveURL("/");
+  await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
 
   const { projects } = await apiState(request);
   expect(projects).toEqual([
@@ -164,7 +164,7 @@ test("shows the API's reason when the project already exists", async ({ page }) 
   await openForm(page);
   await fillProject(page);
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(page).toHaveURL("/");
+  await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
 
   await page.goto("/projects/new");
   await fillProject(page, "night signal!");
@@ -233,7 +233,7 @@ test("suggests a character's fields and reference image", async ({ page, request
   await expect(captain.getByRole("img", { name: "Preview of suggested.png" })).toBeVisible();
 
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(page).toHaveURL("/");
+  await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
   const { projects, suggestions } = await apiState(request);
   expect(projects[0].images).toEqual({ "character/the_captain": { bytes: expect.any(Number), png: true } });
   expect(suggestions.map(({ field, entry }: { field: string; entry: unknown }) => [field, entry])).toEqual([
@@ -303,7 +303,7 @@ test("lists voices once a field asks, for every field, and suggests them from th
   await expect(narrator.getByRole("combobox", { name: /^Voice/ })).toHaveValue("warm");
 
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(page).toHaveURL("/");
+  await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
   const { projects, suggestions, voiceLists } = await apiState(request);
   // The Captain keeps the default voice.
   expect(projects[0].voices).toEqual({ "character/mara_voss": { fake: "gravel" }, narrator: { fake: "warm" } });
@@ -378,7 +378,7 @@ test("chooses models, which change the aspect ratios and voices on offer", async
   await maraVoice.selectOption("basic");
   await expect(narrator.getByRole("combobox", { name: /^Voice/ })).toHaveValue("basic");
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(page).toHaveURL("/");
+  await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
 
   const { projects, suggestions, voiceLists } = await apiState(request);
   expect(projects[0].aspect_ratio).toBe("16:9");
@@ -416,7 +416,7 @@ test("clones voices from recordings, with the speaker's permission", async ({ pa
   await expect(narrator.getByRole("group", { name: "Voice" })).toContainText("Default voice");
 
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(page).toHaveURL("/");
+  await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
   const [project] = (await apiState(request)).projects;
   expect(project.voices).toEqual({ "character/mara_voss": { fake: "clone-of-mara.wav" } });
   expect(project.voiceSamples).toEqual({ "character/mara_voss": { file: "mara.wav", bytes: 4, consent: true } });
@@ -497,7 +497,7 @@ test("adds more than one image to an entry, each labelled with what it shows", a
   await expect(back.getByRole("img", { name: "Suggested image" })).toBeVisible();
 
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(page).toHaveURL("/");
+  await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
   const { projects, suggestions } = await apiState(request);
   expect(projects[0].extraImages).toEqual({
     "character/mara_voss": [
@@ -558,7 +558,7 @@ test("creates a commercial with its product, a jingle and a brief", async ({ pag
   await expect(brief.getByLabel(/^Text/)).toHaveValue("# Tone\nFriendly, never sarcastic.\n");
 
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(page).toHaveURL("/");
+  await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
   const [project] = (await apiState(request)).projects;
   expect(project.props).toEqual([
     { id: "fizz_can", name: "Fizz can", description: "A red soda can with a white wave logo", must_match: true },
@@ -613,7 +613,7 @@ test("generates sound effects and ambience that belong to the bible's entries", 
   await drip.getByRole("button", { name: "Use audio" }).click();
 
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(page).toHaveURL("/");
+  await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
   const { projects, suggestions } = await apiState(request);
   expect(projects[0].tracks).toEqual([
     {

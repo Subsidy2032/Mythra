@@ -24,6 +24,8 @@
     0 1px 0 light-dark(transparent, rgb(255 255 255 / 0.03)) inset,
     0 10px 28px -14px light-dark(rgb(24 23 28 / 0.16), rgb(0 0 0 / 0.6));
   --error: light-dark(#c92a2a, #ff8787);
+  --success: light-dark(#2f7d4f, #6fcf97);
+  --warning: light-dark(#a15c00, #f0b35a);
 }
 
 :root[data-theme="light"] {

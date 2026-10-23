@@ -128,7 +128,7 @@ beforeEach(() => {
 const save = (input: ProjectInput) => saveProject("night-signal", undefined, toFormData(input));
 
 it("changes nothing when nothing changed, and goes home", async () => {
-  expect(await redirectOf(save(UNCHANGED))).toBe("/");
+  expect(await redirectOf(save(UNCHANGED))).toBe("/projects/night-signal");
   for (const write of [updateProject, setStepModel, updateBibleEntry, addBibleEntry, uploadReferenceImage]) {
     expect(write).not.toHaveBeenCalled();
   }
@@ -172,7 +172,7 @@ it("changes saved entries, adds new ones, and uploads the images chosen as PNG",
       { name: "The Captain", description: "Drowned", image: null, voice: "" },
     ],
   };
-  expect(await redirectOf(save(input))).toBe("/");
+  expect(await redirectOf(save(input))).toBe("/projects/night-signal");
   expect(updateBibleEntry).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", { name: "Mara Voss" });
   expect(addBibleEntry).toHaveBeenCalledWith("t1", "night-signal", "character", {
     name: "The Captain",
@@ -210,7 +210,7 @@ it("deletes the tracks and documents removed first, then changes and adds the ot
     ],
     documents: [{ id: "brief", name: "Brief", text: "Keep it quieter." }, { name: "Notes", text: "More." }],
   };
-  expect(await redirectOf(save(input))).toBe("/");
+  expect(await redirectOf(save(input))).toBe("/projects/night-signal");
   expect(deleteTrack).toHaveBeenCalledWith("t1", "night-signal", "surf");
   expect(vi.mocked(deleteTrack).mock.invocationCallOrder[0]).toBeLessThan(
     vi.mocked(uploadTrack).mock.invocationCallOrder[0],
@@ -236,7 +236,7 @@ it("deletes the entries and extra images removed, before adding others", async (
     characters: [{ ...mara, extraImages: [] }],
     locations: [{ name: "Lighthouse", description: "Rebuilt", image: null }],
   };
-  expect(await redirectOf(save(input))).toBe("/");
+  expect(await redirectOf(save(input))).toBe("/projects/night-signal");
   expect(deleteExtraImage).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side");
   expect(deleteBibleEntry).toHaveBeenCalledWith("t1", "night-signal", "location", "lighthouse");
   expect(deleteBibleEntry).not.toHaveBeenCalledWith("t1", "night-signal", "character", "mara");
@@ -261,7 +261,7 @@ it("keeps a saved must-match prop's image and a saved track's audio without new 
     props: [apiEntry({ id: "can", name: "Fizz can", must_match: true })],
   });
   const props = [{ id: "can", name: "Fizz can", description: "", image: null, hasImage: true, mustMatch: true }];
-  expect(await redirectOf(save({ ...UNCHANGED, props }))).toBe("/");
+  expect(await redirectOf(save({ ...UNCHANGED, props }))).toBe("/projects/night-signal");
   expect(updateBibleEntry).not.toHaveBeenCalled();
 });
 

@@ -3,7 +3,9 @@
 import { useEffect, useMemo, useState } from "react";
 
 import { Icon } from "@/components/icon";
+import { Section } from "@/components/section";
 import type { ProjectRules } from "@/lib/api";
+import { newKey } from "@/lib/keys";
 import {
   DOCUMENT_EXTENSIONS,
   ENTRY_LABELS,
@@ -18,10 +20,8 @@ import {
 } from "@/lib/project-form";
 
 import styles from "./project-form.module.css";
-import { newKey } from "./keys";
 import { RemoveButton, scriptsOf } from "./remove-button";
 import { useRules } from "./rules";
-import { Section } from "./section";
 import { SuggestAudio, SuggestText } from "./suggestions";
 
 // owner: the entry it belongs to by the form's key for it, which stays when other entries are removed. audioUrl,

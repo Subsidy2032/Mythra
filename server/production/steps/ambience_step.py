@@ -18,6 +18,7 @@ AMBIENCE_PROMPT_ENDING = "Continuous background ambience with no music or speech
 
 class AmbienceStep(Step):
     NAME = "ambience"
+    LABEL = "Ambience"
     MODEL_TYPE = ModelType.SOUND
     SCOPE = "scene"
     EXTENSION = ".mp3"

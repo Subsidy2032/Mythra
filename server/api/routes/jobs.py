@@ -1,6 +1,8 @@
 """Queuing runs for workers, following them, and cancelling them."""
 
-from fastapi import APIRouter
+from typing import Annotated
+
+from fastapi import APIRouter, Query
 
 from server.api.deps import PipelineDep, QueueDep
 from server.api.schemas import RunRequest
@@ -17,10 +19,14 @@ def queue_run(project_id: str, scene: int, body: RunRequest, queue: QueueDep) ->
 
 
 @router.get("/projects/{project_id}/jobs")
-def project_jobs(project_id: str, pipeline: PipelineDep, queue: QueueDep, status: JobStatus | None = None) -> list[Job]:
+def project_jobs(
+    project_id: str, pipeline: PipelineDep, queue: QueueDep, status: Annotated[list[JobStatus] | None, Query()] = None
+) -> list[Job]:
+    """The project's jobs, oldest first; ?status= (repeated for several) keeps those in one of the statuses, such as
+    ?status=queued&status=running for the ones not finished."""
     if not pipeline.store.project_exists(project_id):
         raise ProjectNotFoundError(f"No project {project_id!r}")
-    return queue.for_project(project_id, status)
+    return queue.for_project(project_id, status or ())
 
 
 @router.get("/jobs/{job_id}")

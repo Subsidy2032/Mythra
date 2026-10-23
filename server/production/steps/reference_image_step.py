@@ -16,6 +16,7 @@ from server.production.steps.shot_prompt import reference_targets
 
 class ReferenceImageStep(Step):
     NAME = "reference_image"
+    LABEL = "Reference images"
     MODEL_TYPE = ModelType.IMAGE
     SCOPE = "asset"
     EXTENSION = ".png"

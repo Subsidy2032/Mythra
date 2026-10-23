@@ -1,0 +1,311 @@
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+
+import { ALICE_PASSWORD, apiState, asAlice, formError, logIn, moveJobs, resetApi } from "./helpers";
+
+test.beforeEach(async ({ request }) => {
+  await resetApi(request);
+});
+
+/** Night Signal, with Mara and the lighthouse; with scripted, a scene whose script is written. */
+async function project(request: APIRequestContext, { scripted = false } = {}) {
+  const call = await asAlice(request);
+  await call("POST", "/projects", { data: { title: "Night Signal", premise: "A keeper hears from a sunken ship.", aspect_ratio: "16:9" } });
+  await call("POST", "/projects/night-signal/characters", { data: { name: "Mara", description: "A keeper" } });
+  await call("POST", "/projects/night-signal/locations", { data: { name: "Lighthouse", description: "A white tower" } });
+  if (scripted) {
+    await call("POST", "/projects/night-signal/scenes", { data: { direction: "Mara hears the signal" } });
+    await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "script" } });
+    await moveJobs(request, "finish");
+  }
+  return call;
+}
+
+async function openScene(page: Page) {
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+  await page.goto("/projects/night-signal/scenes/1");
+}
+
+const jobsBar = (page: Page) => page.getByRole("complementary", { name: "Jobs" });
+const shots = (page: Page) => page.getByRole("table").getByRole("row");
+
+test("a project's page adds a scene from its direction and opens it", async ({ page, request }) => {
+  await project(request);
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await page.getByRole("link", { name: /Night Signal/ }).click();
+  await expect(page.getByRole("heading", { name: "Night Signal", level: 1 })).toBeVisible();
+  // Mara and the lighthouse, without images yet.
+  await expect(page.getByRole("link", { name: /Main/ })).toHaveCount(2);
+
+  await page.getByLabel(/What happens in this scene/).fill("Mara climbs the tower in the storm");
+  await page.getByRole("button", { name: "New scene" }).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  await expect(page.getByRole("heading", { name: "Mara climbs the tower in the storm", level: 1 })).toBeVisible();
+  await expect(page.getByText(/The shots come from the script/)).toBeVisible();
+
+  await page.getByRole("link", { name: "← Night Signal" }).click();
+  const card = page.getByRole("link", { name: /Scene 01/ });
+  await expect(card).toContainText("Mara climbs the tower in the storm");
+  await expect(card).toContainText("No script yet");
+});
+
+test("writing the script shows the job, then a row per shot", async ({ page, request }) => {
+  await project(request);
+  const call = await asAlice(request);
+  await call("POST", "/projects/night-signal/scenes", { data: {} });
+  await openScene(page);
+  await expect(page.getByRole("heading", { name: "The story goes on from the scenes before.", level: 1 })).toBeVisible();
+
+  await page.getByRole("button", { name: "Write script" }).click();
+  await expect(jobsBar(page)).toContainText("Script · Scene 1 · waiting for a worker to start it");
+  await moveJobs(request, "start");
+  await expect(jobsBar(page)).toContainText("Script · Scene 1");
+  await expect(page.getByRole("button", { name: "Writing…" })).toBeDisabled();
+  await moveJobs(request, "finish");
+
+  await expect(jobsBar(page)).toBeHidden();
+  await expect(page.getByText("The story goes on.")).toBeVisible();
+  // A header row and two shots: the narration has no lip sync, Mara's line has.
+  await expect(shots(page)).toHaveCount(3);
+  await expect(shots(page).nth(1)).toContainText("Nobody had lit the lamp in years.");
+  await expect(shots(page).nth(2)).toContainText("Mara “Who's there?”");
+  // What isn't needed says why from the start, and opens nothing.
+  const lipsync = shots(page).nth(1).getByLabel("Lip sync: Not needed");
+  await expect(lipsync).toContainText("Only dialogue shots need lip sync");
+  await expect(shots(page).nth(1).getByRole("link", { name: /^Lip sync/ })).toHaveCount(0);
+  await expect(shots(page).nth(2).getByRole("link", { name: "Lip sync: Waiting" })).toBeVisible();
+  await page.goto("/projects/night-signal/scenes/1?output=lipsync/shot_01");
+  await expect(shots(page)).toHaveCount(3);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(shots(page).nth(1).getByRole("link", { name: "Voice: Not made yet" })).toBeVisible();
+  await expect(shots(page).nth(1).getByRole("link", { name: "Video: Waiting" })).toBeVisible();
+});
+
+test("running the scene says what it will make, then makes it", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  await openScene(page);
+
+  await page.getByRole("button", { name: "Run scene" }).click();
+  const dialog = page.getByRole("dialog", { name: "Run scene 1?" });
+  await expect(dialog.getByRole("listitem")).toHaveText([
+    "Reference images2",
+    "Voice2",
+    "Keyframe2",
+    "Video2",
+    "Lip sync1",
+    "Sound effects1",
+    "Music1",
+    "Subtitles1",
+  ]);
+  await dialog.getByRole("button", { name: "Run" }).click();
+  await expect(jobsBar(page)).toContainText("Everything in Scene 1");
+  await expect(page.getByRole("button", { name: "Running…" })).toBeDisabled();
+  await moveJobs(request, "finish");
+
+  await expect(jobsBar(page)).toBeHidden();
+  await expect(page.getByRole("button", { name: "All done" })).toBeDisabled();
+  await expect(shots(page).nth(2).getByRole("link", { name: "Video: Done, take 1" })).toBeVisible();
+  const [job] = (await apiState(request)).jobs.slice(-1);
+  expect(job.kind).toBe("run_all");
+});
+
+test("a step runs on its own from the strip", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  await openScene(page);
+  const strip = page.getByRole("navigation", { name: "Steps" });
+  await expect(strip.getByRole("listitem").filter({ hasText: "Voice" })).toContainText("0/2");
+
+  await strip.getByRole("button", { name: "Make voice" }).click();
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1");
+  await moveJobs(request, "finish");
+  await expect(strip.getByRole("listitem").filter({ hasText: "Voice" })).toContainText("2/2");
+  const [job] = (await apiState(request)).jobs.slice(-1);
+  expect([job.kind, job.step, job.shot]).toEqual(["run", "voice", null]);
+});
+
+test("a failed job says why, and stopping cancels what waits", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  const call = await asAlice(request);
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "keyframe" } });
+  await openScene(page);
+  await expect(jobsBar(page)).toContainText("1 more queued");
+
+  await moveJobs(request, "fail", "The speech model is down");
+  await expect(jobsBar(page).getByRole("alert")).toContainText("failed: The speech model is down");
+  await jobsBar(page).getByRole("button", { name: "Stop" }).click();
+  await expect(jobsBar(page).getByRole("button", { name: "Stop" })).toBeHidden();
+  await jobsBar(page).getByRole("button", { name: "Dismiss" }).click();
+  await expect(jobsBar(page)).toBeHidden();
+  expect((await apiState(request)).jobs.map((job: { status: string }) => job.status)).toEqual([
+    "succeeded",
+    "failed",
+    "cancelled",
+  ]);
+});
+
+test("a running job holds back edits, and a scene can be deleted after", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  const call = await asAlice(request);
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await moveJobs(request, "start");
+  await openScene(page);
+  await expect(page.getByRole("button", { name: "Delete" })).toBeDisabled();
+
+  await moveJobs(request, "finish");
+  await expect(page.getByRole("button", { name: "Delete" })).toBeEnabled();
+  await page.getByRole("button", { name: "Delete" }).click();
+  await page.getByRole("dialog", { name: "Delete scene 1?" }).getByRole("button", { name: "Delete" }).click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  await expect(page.getByRole("link", { name: /Scene 01/ })).toHaveCount(0);
+});
+
+// The take panel.
+
+const drawer = (page: Page) => page.getByRole("dialog");
+
+test("a shot's output opens its takes, to make another and choose between them", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  const call = await asAlice(request);
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await moveJobs(request, "finish");
+  await openScene(page);
+
+  await shots(page).nth(1).getByRole("link", { name: "Voice: Done, take 1" }).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1?output=voice/shot_01");
+  await expect(drawer(page).getByRole("heading", { name: "Shot 1" })).toBeVisible();
+  await expect(drawer(page).getByRole("button", { name: /Take 1/ })).toContainText("In use");
+
+  await drawer(page).getByRole("button", { name: "Make another take" }).click();
+  await expect(drawer(page).getByRole("button", { name: "Queued…" })).toBeDisabled();
+  await moveJobs(request, "finish");
+  await expect(drawer(page).getByRole("button", { name: /Take 2/ })).toContainText("In use");
+
+  await drawer(page).getByRole("button", { name: /Take 1/ }).click();
+  await drawer(page).getByRole("button", { name: "Use take 1" }).click();
+  await expect(drawer(page).getByRole("button", { name: /Take 1/ })).toContainText("In use");
+
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  await expect(shots(page).nth(1).getByRole("link", { name: "Voice: Done, take 1" })).toBeVisible();
+});
+
+test("an out-of-date script can be kept as it is", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  await openScene(page);
+  await page.getByRole("button", { name: "Change direction" }).click();
+  await page.getByLabel(/What happens in this scene/).fill("Mara hears the signal again");
+  await page.getByRole("button", { name: "Save direction" }).click();
+  await expect(page.getByRole("heading", { name: "Mara hears the signal again", level: 1 })).toBeVisible();
+
+  await page.getByRole("link", { name: /Out of date/ }).click();
+  await expect(drawer(page)).toContainText("What it was made from changed");
+  await drawer(page).getByRole("button", { name: "Keep as it is" }).click();
+  await expect(drawer(page).getByText("Done", { exact: true })).toBeVisible();
+});
+
+test("a take can be uploaded, and a seed pinned for models that take one", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  await openScene(page);
+  await shots(page).nth(1).getByRole("link", { name: /^Keyframe/ }).click();
+
+  await drawer(page).getByLabel(/Upload a take/).setInputFiles({
+    name: "frame.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEUlEQVR4nGM4sSoPjhiI4wAAEgEeATuJ/TIAAAAASUVORK5CYII=",
+      "base64",
+    ),
+  });
+  await drawer(page).getByRole("button", { name: "Upload", exact: true }).click();
+  await expect(drawer(page).getByRole("button", { name: /Take 1/ })).toContainText("Uploaded");
+  await expect(drawer(page).getByRole("img", { name: "Take 1" })).toBeVisible();
+
+  // fake-image takes a seed; pinning one makes the take out of date.
+  await drawer(page).getByLabel(/^Seed/).fill("42");
+  await drawer(page).getByRole("button", { name: "Pin" }).click();
+  await expect(drawer(page).getByText("Out of date")).toBeVisible();
+  await expect(drawer(page).getByRole("button", { name: "Unpin" })).toBeVisible();
+});
+
+test("a reference image is made from the project's page", async ({ page, request }) => {
+  await project(request);
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+  await page.goto("/projects/night-signal");
+  await page.getByRole("link", { name: /Main/ }).last().click();
+  await expect(drawer(page).getByRole("heading", { name: "Lighthouse · Main image" })).toBeVisible();
+
+  await drawer(page).getByRole("button", { name: "Make it" }).click();
+  await moveJobs(request, "finish");
+  await expect(drawer(page).getByRole("img", { name: "Take 1" })).toBeVisible();
+  const [job] = (await apiState(request)).jobs;
+  expect([job.kind, job.asset_kind, job.asset_id]).toEqual(["generate_asset", "location", "lighthouse"]);
+});
+
+// The script editor.
+
+test("the script is edited shot by shot, and what changed goes out of date", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  const call = await asAlice(request);
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await moveJobs(request, "finish");
+  await openScene(page);
+  await page.getByRole("link", { name: "Edit script" }).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1/script");
+
+  const first = page.getByRole("group", { name: "Shot 1" });
+  await expect(first.getByLabel("What it shows")).toHaveValue("The lighthouse at dusk");
+  await first.getByLabel(/^Words/).fill("Nobody had lit it since the wreck.");
+  await first.getByRole("button", { name: "Add sound effect" }).click();
+  const effect = first.getByRole("group", { name: "Shot 1, sound effect 2" });
+  await effect.getByLabel("What it is").fill("Thunder");
+  await effect.getByLabel("Starts at (s)").fill("1.5");
+
+  await page.getByRole("button", { name: "Add shot" }).click();
+  const third = page.getByRole("group", { name: "Shot 3" });
+  await third.getByLabel("Line").selectOption({ label: "Said by Mara" });
+  await page.getByRole("button", { name: "Save script" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Shot 3" })).toHaveText("Shot 3: describe what it shows");
+  await third.getByLabel("What it shows").fill("Mara runs down the stairs");
+  await page.getByRole("button", { name: "Save script" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Shot 3" })).toHaveText("Shot 3: write the line, or make it narration");
+  await third.getByLabel(/^Words/).fill("It's them.");
+  await page.getByRole("button", { name: "Move Shot 3 up" }).click();
+  await expect(page.getByRole("group", { name: "Shot 2" }).getByLabel("What it shows")).toHaveValue("Mara runs down the stairs");
+  await page.getByRole("button", { name: "Save script" }).click();
+
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  await expect(shots(page)).toHaveCount(4);
+  await expect(shots(page).nth(1).getByRole("link", { name: "Voice: Out of date, take 1" })).toBeVisible();
+  await expect(shots(page).nth(3).getByRole("link", { name: "Voice: Done, take 1" })).toBeVisible();
+  const script = (await apiState(request)).scenes["night-signal"]["1"].slots.script.takes[1].content;
+  expect(script.shots.map((shot: { id: string }) => shot.id)).toEqual(["shot_01", "shot_03", "shot_02"]);
+  expect(script.shots[0].sounds.map((sound: { description: string }) => sound.description)).toEqual(["A gull cries", "Thunder"]);
+  expect(script.shots[1]).toMatchObject({ line_kind: "dialogue", speaker: "mara", line: "It's them." });
+});
+
+test("a scene's first script can be written by hand", async ({ page, request }) => {
+  await project(request);
+  const call = await asAlice(request);
+  await call("POST", "/projects/night-signal/scenes", { data: {} });
+  await openScene(page);
+  await page.getByRole("link", { name: "Write it yourself" }).click();
+  await expect(page.getByRole("heading", { name: "Write the script", level: 1 })).toBeVisible();
+
+  await page.getByRole("button", { name: "Save script" }).click();
+  await expect(formError(page)).toHaveText("Give the script a summary: later scenes are written from it");
+  await page.getByRole("textbox", { name: "Summary" }).fill("The lamp lights itself.");
+  await page.getByRole("combobox", { name: /^Music/ }).selectOption({ label: "New music" });
+  await page.getByLabel("What it sounds like").fill("A music box");
+  const shot = page.getByRole("group", { name: "Shot 1" });
+  await shot.getByLabel("What it shows").fill("The lamp flickers on");
+  await shot.getByLabel("Location").selectOption({ label: "Lighthouse" });
+  await shot.getByRole("checkbox", { name: "Mara" }).check();
+  await page.getByRole("button", { name: "Save script" }).click();
+
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  await expect(page.getByText("The lamp lights itself.")).toBeVisible();
+  await expect(shots(page)).toHaveCount(2);
+  await expect(page.getByRole("region", { name: "Who and what is in it" })).toContainText("Mara");
+});

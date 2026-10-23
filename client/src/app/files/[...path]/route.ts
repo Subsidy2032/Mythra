@@ -1,15 +1,17 @@
 import { fetchProjectFile } from "@/lib/api";
 import { getSessionToken } from "@/lib/session";
 
-// The files of a project the browser shows (src/lib/saved-project.ts makes their URLs), by their path under the API's
+// The files of a project the browser shows (src/lib/files.ts makes their URLs), by their path under the API's
 // /projects/: only these, so the route can't be used to call the rest of the API.
+// IDs are lowercase letters, digits, _ and -; a scene is its number, and a step its name.
 const FILES = [
-  /^[\w-]+\/assets\/(character|location|prop)\/\w+\/file$/,
-  /^[\w-]+\/tracks\/\w+\/file$/,
-  /^[\w-]+\/(characters\/\w+|narrator)\/voice-sample\/file$/,
+  /^[\w-]+\/assets\/(character|location|prop)\/[\w-]+\/file$/,
+  /^[\w-]+\/tracks\/[\w-]+\/file$/,
+  /^[\w-]+\/(characters\/[\w-]+|narrator)\/voice-sample\/file$/,
+  /^[\w-]+\/scenes\/\d+\/slots\/\w+\/file$/,
 ];
-// What's passed on to the API: which extra image, and which take.
-const QUERY = ["image", "take"];
+// What's passed on to the API: which extra image, shot or sound effect, and which take.
+const QUERY = ["image", "shot", "effect", "take"];
 // The API's headers the browser gets.
 const PASSED_ON = ["Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"];
 

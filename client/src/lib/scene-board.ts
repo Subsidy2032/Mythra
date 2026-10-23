@@ -1,0 +1,256 @@
+import type { Job, JobTarget, Script, Shot, SlotRef, SlotState, SlotStatus, StepInfo, Target } from "@/lib/api";
+import type { EntryKind } from "@/lib/project-form";
+
+// A scene's outputs laid out as a storyboard: the script, the reference images it uses, a row of cells per shot (one
+// per step, or one per sound effect), and the scene's own sound. What the steps are and how their outputs look comes
+// from the API's rules (StepInfo), so a new step needs no change here.
+
+/**
+ * Where a cell stands: the API's state, or, while a job covers it, queued or making; waiting when it needs work but
+ * what it's made from isn't done yet.
+ */
+export type CellState = SlotState | "waiting" | "queued" | "making";
+
+export const STATE_LABELS: Record<CellState, string> = {
+  done: "Done",
+  skipped: "Not needed",
+  pending: "Not made yet",
+  failed: "Failed",
+  stale: "Out of date",
+  waiting: "Waiting",
+  queued: "Queued",
+  making: "Making…",
+};
+
+const NEEDS_WORK: SlotState[] = ["pending", "failed", "stale"];
+
+/** Whether the API's state needs a run: not made yet, failed, or out of date. */
+export const needsWork = (state: SlotState) => NEEDS_WORK.includes(state);
+
+/** One output: its status, what the board shows, and its key (see outputKey). */
+export type Cell = { status: SlotStatus; state: CellState; key: string };
+
+/** A shot's row: the shot from the script (null if the script doesn't have it any more), and its cells by step. */
+export type ShotRow = { id: string; shot: Shot | null; cells: Record<string, Cell[]> };
+
+/**
+ * How far a step is: its outputs that are done (or not needed) out of all, the state that matters most, the outputs
+ * a run of the step would make now (they need work, what they're made from is done, and no job has them), and how many
+ * others need work but wait for what they're made from.
+ */
+export type StepProgress = {
+  step: StepInfo;
+  done: number;
+  total: number;
+  state: CellState | null;
+  runnable: Cell[];
+  waiting: number;
+};
+
+export type Board = {
+  script: Cell | null;
+  references: Cell[];
+  // The steps with a cell per shot (or per sound effect in it), in order: the storyboard's columns.
+  shotSteps: StepInfo[];
+  shots: ShotRow[];
+  // The scene's own outputs after the script, such as its ambience, music and subtitles.
+  sceneCells: Cell[];
+  progress: StepProgress[];
+};
+
+// Which state a step shows when its outputs differ: the first of these that one is in, so what can be done comes
+// before what waits.
+const PRIORITY: CellState[] = ["making", "failed", "queued", "stale", "pending", "waiting", "done", "skipped"];
+
+const TARGET_FIELDS = ["scene", "shot", "effect", "asset_kind", "asset_id", "image"] as const;
+
+/** Whether a job's target (current, or one of its progress) is the status's. */
+function isTarget(jobTarget: JobTarget, status: SlotStatus): boolean {
+  return (
+    jobTarget.step === status.step &&
+    TARGET_FIELDS.every((field) => (jobTarget[field] ?? null) === (status.target[field] ?? null))
+  );
+}
+
+/** Whether a job will work on the output, if it hasn't yet: what it runs, as far as the output needs it. */
+function covers(job: Job, status: SlotStatus): boolean {
+  if (job.progress.some((done) => isTarget(done, status))) return false;
+  const { target } = status;
+  if (job.kind === "generate_asset") {
+    return (
+      status.step === job.step &&
+      target.asset_kind === job.asset_kind &&
+      target.asset_id === job.asset_id &&
+      (target.image ?? null) === (job.asset_image ?? null)
+    );
+  }
+  if (job.scene !== target.scene) return false;
+  // A scene run makes everything that needs work; a redo makes new takes even of what's done.
+  if (job.kind === "run_all") return needsWork(status.state);
+  return (
+    job.step === status.step &&
+    (job.shot === null || job.shot === target.shot) &&
+    (job.effect === null || job.effect === target.effect) &&
+    (job.kind === "redo" || needsWork(status.state))
+  );
+}
+
+/** What the board shows for an output, given the project's jobs that haven't finished. */
+export function cellState(status: SlotStatus, jobs: Job[]): CellState {
+  // Not needed whatever a job does: a run of it only says so again.
+  if (status.state === "skipped") return "skipped";
+  const running = jobs.find((job) => job.status === "running");
+  if (running?.current && isTarget(running.current, status)) return "making";
+  if (jobs.some((job) => covers(job, status))) return "queued";
+  if (needsWork(status.state) && !status.ready) return "waiting";
+  return status.state;
+}
+
+/**
+ * An output's key, as the page's URL names the one whose takes are open: the step, then the shot and sound effect
+ * ("video/shot_02", "sound_effect/shot_02/sfx_01", "music"), or the entry and image of a reference image
+ * ("reference_image/character/mara", "reference_image/character/mara/side_view").
+ */
+export function outputKey({ step, target }: { step: string; target: Target }): string {
+  const parts = target.asset_kind
+    ? [target.asset_kind, target.asset_id, target.image]
+    : [target.shot, target.effect];
+  return [step, ...parts.filter((part) => part != null)].join("/");
+}
+
+/**
+ * The step and target an output key names, in a scene (null for a reference image's), or null if it doesn't name one
+ * of the steps' outputs in the shape their scope has.
+ */
+export function parseOutputKey(
+  key: string,
+  steps: StepInfo[],
+  scene: number | null,
+): { step: StepInfo; target: Target } | null {
+  const [name, ...parts] = key.split("/");
+  const step = steps.find((each) => each.name === name);
+  const empty: Target = { scene, shot: null, effect: null, asset_kind: null, asset_id: null, image: null };
+  if (!step || parts.some((part) => !part)) return null;
+  if (step.scope === "asset") {
+    const [kind, id, image = null, ...rest] = parts;
+    if (!["character", "location", "prop"].includes(kind) || !id || rest.length) return null;
+    return { step, target: { ...empty, scene: null, asset_kind: kind as EntryKind, asset_id: id, image } };
+  }
+  const length = { scene: 0, shot: 1, effect: 2 }[step.scope];
+  if (scene === null || parts.length !== length) return null;
+  return { step, target: { ...empty, shot: parts[0] ?? null, effect: parts[1] ?? null } };
+}
+
+/** The slot of a scene's output. */
+export function slotOf(step: string, target: Target): SlotRef {
+  return { scene: target.scene!, step, shot: target.shot, effect: target.effect };
+}
+
+/** The state that matters most of several, or null for none. */
+export function mostPressing(states: CellState[]): CellState | null {
+  return PRIORITY.find((state) => states.includes(state)) ?? null;
+}
+
+/** A scene's outputs, given its status (in step order), the steps, its script (null without one) and active jobs. */
+export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Script | null, jobs: Job[]): Board {
+  const byName = new Map(steps.map((step) => [step.name, step]));
+  const cell = (status: SlotStatus): Cell => ({ status, state: cellState(status, jobs), key: outputKey(status) });
+  const board: Board = { script: null, references: [], shotSteps: [], shots: [], sceneCells: [], progress: [] };
+
+  // Shots in the script's order; one the status has but the script doesn't comes after them.
+  const rows = new Map<string, ShotRow>();
+  for (const shot of script?.shots ?? []) {
+    if (shot.id) rows.set(shot.id, { id: shot.id, shot, cells: {} });
+  }
+  const cellsOf = new Map<string, Cell[]>();
+  for (const status of statuses) {
+    const step = byName.get(status.step);
+    if (!step) continue;
+    const made = cell(status);
+    cellsOf.set(step.name, [...(cellsOf.get(step.name) ?? []), made]);
+    if (step.scope === "asset") board.references.push(made);
+    else if (step.media === "script") board.script = made;
+    else if (step.scope === "scene") board.sceneCells.push(made);
+    else {
+      const id = status.target.shot!;
+      const row = rows.get(id) ?? { id, shot: null, cells: {} };
+      rows.set(id, row);
+      row.cells[step.name] = [...(row.cells[step.name] ?? []), made];
+    }
+  }
+  board.shots = [...rows.values()];
+  board.shotSteps = steps.filter((step) => step.scope === "shot" || step.scope === "effect");
+  board.progress = steps
+    .filter((step) => cellsOf.has(step.name))
+    .map((step) => {
+      const cells = cellsOf.get(step.name)!;
+      const done = cells.filter((each) => each.state === "done" || each.state === "skipped").length;
+      const runnable = cells.filter((each) => NEEDS_WORK.includes(each.state as SlotState));
+      const waiting = cells.filter((each) => each.state === "waiting").length;
+      const state = mostPressing(cells.map((each) => each.state));
+      return { step, done, total: cells.length, state, runnable, waiting };
+    });
+  return board;
+}
+
+/**
+ * What running the whole scene would make now: each step with outputs that need work, and how many. Steps after the
+ * script only know their outputs once it exists, so before that it's the script and the scene's own outputs.
+ */
+export function runSummary(board: Board): { step: StepInfo; count: number }[] {
+  return board.progress
+    .map(({ step }) => {
+      const ofStep = (each: Cell) => each.status.step === step.name;
+      const cells = [
+        ...(board.script && ofStep(board.script) ? [board.script] : []),
+        ...board.references.filter(ofStep),
+        ...board.shots.flatMap((row) => row.cells[step.name] ?? []),
+        ...board.sceneCells.filter(ofStep),
+      ];
+      return { step, count: cells.filter((each) => needsWork(each.status.state)).length };
+    })
+    .filter(({ count }) => count > 0);
+}
+
+/** A scene's outputs by how far along they are, for a progress bar: finished, out of date, failed, and the rest. */
+export function progressOf(states: Partial<Record<SlotState, number>>) {
+  const count = (state: SlotState) => states[state] ?? 0;
+  const finished = count("done") + count("skipped");
+  const total = Object.values(states).reduce((sum, n) => sum + (n ?? 0), 0);
+  return { finished, stale: count("stale"), failed: count("failed"), pending: count("pending"), total };
+}
+
+/** A shot's or sound effect's ID as people read it: "shot_03" is "Shot 3", "sfx_01" "Effect 1"; others as they are. */
+export function idLabel(id: string): string {
+  const match = /^(shot|sfx)_0*(\d+)$/.exec(id);
+  if (!match) return id;
+  return `${match[1] === "shot" ? "Shot" : "Effect"} ${match[2]}`;
+}
+
+/** Where a target is, in words: "Scene 2, Shot 3, Effect 1", or for a reference image, "mara, side_view". */
+export function describeTarget(target: Partial<Target>): string {
+  if (target.asset_id) return [target.asset_id, target.image].filter(Boolean).join(", ");
+  return [
+    target.scene != null && `Scene ${target.scene}`,
+    target.shot && idLabel(target.shot),
+    target.effect && idLabel(target.effect),
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
+/** What a job is doing, or will do, in a few words: "Video · Scene 2, Shot 3". */
+export function describeJob(job: Job, steps: StepInfo[]): string {
+  const label = (name: string | null) => steps.find((step) => step.name === name)?.label ?? name ?? "";
+  if (job.status === "running" && job.current) return `${label(job.current.step)} · ${describeTarget(job.current)}`;
+  const where = describeTarget({
+    scene: job.scene,
+    shot: job.shot,
+    effect: job.effect,
+    asset_id: job.asset_id,
+    image: job.asset_image,
+  });
+  if (job.kind === "run_all") return `Everything in ${where}`;
+  if (job.kind === "redo") return `New take of ${label(job.step).toLowerCase()} · ${where}`;
+  return `${label(job.step)} · ${where}`;
+}

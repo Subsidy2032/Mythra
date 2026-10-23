@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { ApiError } from "@/lib/api";
 import { InvalidImageError, toPng } from "@/lib/images";
 
-// What the forms' Server Actions share besides the actions themselves, which a "use server" file can only export.
+// What the Server Actions share besides the actions themselves, which a "use server" file can only export.
 
 /** What a form's saving action returns: nothing when it went home, or why it couldn't save. */
 export type SaveState = { error: string } | undefined;
@@ -28,7 +28,8 @@ export function errorState(error: unknown): { error: string } {
   if (error instanceof ApiError) {
     if (error.status === 401) redirect("/login");
     if (error.status === 403) redirect("/change-password");
-    if (error.status === 400 || error.status === 409) return { error: error.message };
+    // Refused, gone (such as a scene deleted elsewhere), busy or out of date: the API says which.
+    if ([400, 404, 409].includes(error.status)) return { error: error.message };
     if (error.status === 422) return { error: "The API refused the form's values. Check them and try again." };
   }
   throw error;

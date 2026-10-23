@@ -1,0 +1,61 @@
+"use client";
+
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+
+import controls from "./controls.module.css";
+
+/**
+ * Asks before doing something that can't be taken back, such as deleting a scene (danger), or that costs, such as
+ * running one. trigger renders what opens it, given the function that does. The cancel button is focused first, so
+ * Enter (or Escape) keeps things as they are.
+ */
+export function ConfirmDialog({
+  trigger,
+  title,
+  children,
+  confirm,
+  cancel = "Keep",
+  danger = true,
+  onConfirm,
+}: {
+  trigger: (open: () => void) => ReactNode;
+  title: string;
+  children: ReactNode;
+  // The confirming button's label, such as "Remove".
+  confirm: string;
+  cancel?: string;
+  danger?: boolean;
+  onConfirm: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useId();
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (open && !dialog.current?.open) dialog.current?.showModal();
+  }, [open]);
+  return (
+    <>
+      {trigger(() => setOpen(true))}
+      <dialog ref={dialog} className={controls.dialog} aria-labelledby={heading} onClose={() => setOpen(false)}>
+        <h3 id={heading}>{title}</h3>
+        <div className={controls.dialogBody}>{children}</div>
+        {/* Buttons rather than a form with method="dialog": the dialog may be inside another form. */}
+        <div className={controls.dialogActions}>
+          <button type="button" autoFocus onClick={() => dialog.current?.close()}>
+            {cancel}
+          </button>
+          <button
+            type="button"
+            className={danger ? controls.danger : controls.accept}
+            onClick={() => {
+              dialog.current?.close();
+              onConfirm();
+            }}
+          >
+            {confirm}
+          </button>
+        </div>
+      </dialog>
+    </>
+  );
+}

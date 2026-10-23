@@ -9,7 +9,7 @@ Nothing is queued; pick the next items from Later.
 ## Later
 
 ### Scene assembly
-Join a scene's shots into one playable file: each shot's lip-synced clip (or its video, when the shot has no dialogue), its voice line, its sound effects at their start times, and the scene's ambience (looped as needed) and music underneath, with the scene's WebVTT captions as a subtitle track. Likely done with ffmpeg. The mock clients will need to output real (tiny) media files so assembly can be tested end to end.
+Join a scene's shots into one playable file: each shot's lip-synced clip (or its video, when the shot has no dialogue), its voice line, its sound effects at their start times, and the scene's ambience (looped as needed) and music underneath, with the scene's WebVTT captions as a subtitle track. Likely done with ffmpeg. The Mock platform already makes real (tiny) files to assemble: PNG keyframes, MP3 audio, and H.264 MP4 videos and lip-synced clips (`server/clients/mock_client/mock_mp4.py`), the clips with the voice as their sound.
 
 ### Matching clip formats
 Different video models produce different resolutions and frame rates, and assembly needs clips that match. Record resolution and frame rate in the model catalog, and give projects a target format that the video step checks, as it already does for aspect ratios.
@@ -27,14 +27,13 @@ Write clients for the real platforms in the model catalog (including a sound pla
 Every status check builds each step's request, and the script's request loads every earlier scene in full (with all their slots and takes) just to read one summary each. With many scenes that's a lot of database reads. Store each scene's script summary on the scene (updated when its script take changes) so earlier scenes don't have to be loaded.
 
 ### Cost estimates and limits
-Video generation costs money. Show an estimated cost before a job is queued. Nothing limits cost yet either: a script with 40 shots would queue 40 videos. Add limits such as a maximum number of shots per scene and a spending cap per job.
+Video generation costs money. Show an estimated cost before a job is queued: the scene page's "Run scene" already asks first, listing how many of each output it will make, and could add each one's price from the catalog. Nothing limits cost yet either: a script with 40 shots would queue 40 videos. Add limits such as a maximum number of shots per scene and a spending cap per job.
 
 ### Characters that change over the story
 Each character has one reference image, so a costume change, an injury or aging between scenes can't be shown. Allow several "looks" per character (each with its own reference image), with the script saying which look a character has in a scene.
 
 ### Character voices
-The new project form chooses each character's and the narrator's voice from the default speech model's voices (or the AI suggests one), or clones it from an uploaded recording, and stores its ID for that platform. What's still missing:
-- **Changing voices later.** There's no page for editing a project yet, so a voice can only be changed through the API (`PUT …/characters/{id}/voices/{platform}`, or `…/voice-sample`).
+The project form (new or edited) chooses each character's and the narrator's voice from the speech model's voices (or the AI suggests one), or clones it from an uploaded recording, and stores its ID for that platform. What's still missing:
 - **Voices lost when the form's speech model changes.** Choosing another speech model in the new project form clears the voices chosen when the new model is on another platform, since voice IDs belong to a platform. It also drops uploaded recordings when the new model can't clone voices. The user has to choose them again without being told why. The form could say which voices were cleared, offer the closest voice of the new model (a suggestion from the old voice's name and description), and keep a recording, flagged until a model that clones is chosen, instead of dropping it.
 - **Cloning again on another platform.** A cloned voice's ID only works on the platform it was made on. The recording is kept with the speaker, so switching the speech model could clone it again on the new platform (or the voice step could, the first time it needs it).
 - **Cloned voices left on the provider.** Replacing a recording, or a save that fails after cloning, leaves the old voice on the provider's account, where it may count against a voice limit. Track the voices made and delete the ones no longer used.
@@ -114,7 +113,7 @@ Characters, locations and props can have extra reference images besides the main
 ### Seeds
 Models with `supports_seed` are given a seed: the slot's pinned seed, or a new one each run, recorded on the take. Suggestions in the new project form take one per field, and show the seed each suggestion was made with. What's left:
 - **Real models' capability.** Every real model still has `supports_seed` off. Fill it in from each provider's documentation (`docs/model-catalog.md`), and have their clients pass the seed on.
-- **A project-wide seed.** A seed for every output of a project, overridden by a slot's own. A slot's pin is only set through the API (`PUT …/slots/{step}/seed`, `PUT …/assets/{kind}/{id}/seed`), since the client has no page for scenes yet.
+- **A project-wide seed.** A seed for every output of a project, overridden by a slot's own, which the take panel pins.
 - **Redoing a take with its seed.** A take records its seed, but making a take again with it takes two steps: pin the seed, then run. A "redo with this take's seed" action would do both.
 - **Limits.** The same seed only reproduces a result on the same model and version with the same request, and some providers don't promise even that. It helps keep a look consistent between redos, not between different shots.
 
@@ -125,18 +124,25 @@ Documents are plain text or Markdown. Briefs often come as PDFs; extracting thei
 Replace a step's single model call with a tool-using agent where it helps, for example a critic that checks a shot against the script and the bible and asks for a redo.
 
 ### Changes that need edits in several places
-- **The client's copy of the API's types.** `client/src/lib/api.ts` repeats every response the client reads (`Project`, `Track`, `Model`, `Voice`…), so changing an API response means changing it there too, and a mismatch only shows at runtime. FastAPI already publishes an OpenAPI schema the client's types could come from. Don't generate TypeScript from the Python code itself.
+- **The client's copy of the API's types.** `client/src/lib/api.ts` repeats every response the client reads (`Project`, `Track`, `Model`, `Voice`…), so changing an API response means changing it there too, and a mismatch only shows at runtime. FastAPI already publishes an OpenAPI schema the client's types could come from. Don't generate TypeScript from the Python code itself. The production pages added about fifteen more (`SlotStatus`, `Slot`, `Take`, `Job`, `Script`, `StepInfo`…), and `e2e/fake-api.mts` repeats much of the API's behaviour too.
 - **Records copied field by field to and from rows.** `server/production/store.py` lists every field of characters, locations, props and tracks when loading them and again when saving them. A new field on `Character` means the model, the table and its migration, both of those lists, the API schema and the client. Loading could validate rows straight into records (`model_validate(row, from_attributes=True)`); the JSON columns (voice samples, extra images) make saving harder.
+
+### More for the production pages
+The project page, the scene's storyboard, the take panel and the script editor (`docs/client.md`) cover running a scene and choosing its takes. Next:
+- **Animatic.** Play each shot's keyframe for as long as its voice lasts, with the voice and music under it, to check the timing before paying for videos. It's a cheap stand-in in the browser until scene assembly exists.
+- **Suggestions in the script editor**, as in the project form: "Suggest" for a shot's visual or line, or a whole new shot, from the scene so far.
+- **Comparing takes** side by side, rather than one at a time in the take panel.
+- **The edit page while a job runs.** Saving the project form while one of its jobs runs gets 409 ("project is busy"); the jobs bar that says so is only on the project and scene pages. The edit page could show it too, through a layout for every `/projects/{id}` page.
+- **Characters the script editor can't add.** It only offers what's in the bible; adding someone new means saving the script, adding them in the project form, and coming back.
+- **One seed control.** The take panel pins a slot's seed (`SeedPin` in `take-drawer.tsx`), and the project form's suggestions take one (`SeedInput` in `_form/suggestions.tsx`): two controls for the same kind of value.
 
 ## Found while building
 
 - **A server test failed once, and which one is unknown.** On 2026-10-20 one full run of `pytest server` had 1 failure in 511 tests, right after the API and worker had been rebuilt and while a large download was running. The output wasn't kept, and the next 16 runs all passed. Tests must never fail by chance, so when it shows up again, keep the output (`-rf`) and make the test deterministic. Suspects are tests whose outcome depends on timing or on the shared test database.
 - **The new project form shows a model it doesn't use after a refresh.** On `/projects/new`, choose a model other than a type's default, then refresh the page: the model's select still shows the one chosen, but the form uses the default. Suggestions, aspect ratios, voices and the created project all get the default, with nothing on screen saying so. The likely cause is the browser restoring the select's value from before the refresh, while the form's state (`initialModels` in `src/lib/project-form.ts`) starts from the defaults and isn't told. The other fields may be affected the same way. Possible fixes: `autoComplete="off"` on the form or its selects so the browser doesn't restore them, or keep the choices somewhere that survives a refresh (the URL, or local storage) and start from them.
-- **Uploaded voice takes need their duration typed in.** It should be read from the audio file instead, as `read_audio` (`server/production/audio.py`) already does for music tracks.
 - **A job cancelled during its last target ends as `cancelled`** although all its work was done. The worker should only report cancelled when targets were actually left undone.
 - **Output file extensions are fixed per step** (`.mp3`, `.png`, `.mp4`), whatever format a provider actually returns.
 - **Uploaded takes aren't checked.** The API saves any upload with the step's extension, so a JPEG or a text file uploaded as a reference image is stored and served as `.png`. The client converts images to PNG first, but the API should check the format itself (and convert or refuse).
 - **IDs need Latin letters or digits.** Project, character and location IDs are made from their names with only `a-z` and `0-9` kept, so a title or name in another script (Hebrew, for example) can't be used, and "Zoë" becomes `zo`. IDs could be transliterated, or generated, with the name kept separately.
-- **Suggestions only in the new project form.** `POST /suggestions` also serves editing (`project_id` picks the project's models), but the client has no page for editing a project yet.
 - **Suggesting can't be stopped.** A suggestion is a model call during the request; leaving the page doesn't cancel it, and a slow image model holds the request (and an API thread) until it's done.
 - **Creating a project with its bible takes several requests.** The client creates the project, then each character and location, then uploads each image, and deletes the project if any part fails. One API request that creates it all in one transaction would leave nothing half-made even if the client stops midway.

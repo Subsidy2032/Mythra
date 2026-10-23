@@ -13,7 +13,15 @@ from server.production.jobs import Job
 from server.production.models import AssetKind, ExtraImage, Slot
 
 router = APIRouter(tags=["assets"])
-ASSET = "/projects/{project_id}/assets/{kind}/{asset_id}"
+ASSETS = "/projects/{project_id}/assets"
+ASSET = ASSETS + "/{kind}/{asset_id}"
+
+
+@router.get(ASSETS)
+def list_assets(project_id: str, pipeline: PipelineDep) -> list[SlotStatusOut]:
+    """The status of every reference image: each character's, then each location's and prop's, the main image before
+    the extra ones."""
+    return [SlotStatusOut.of(status) for status in pipeline.references(project_id)]
 
 
 @router.post(ASSET + "/images", status_code=201, dependencies=[Idle])

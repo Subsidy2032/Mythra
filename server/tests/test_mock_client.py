@@ -9,9 +9,15 @@ from server.constants import ai_platforms
 from server.production.audio import read_audio
 
 MODEL_TYPES = list(ai_platforms.ModelType)
-# These make silence as long as they're asked for, rather than pick one of their outputs.
-AUDIO_TYPES = [ai_platforms.ModelType.MUSIC, ai_platforms.ModelType.SOUND]
-PICKING_TYPES = [model_type for model_type in MODEL_TYPES if model_type not in AUDIO_TYPES]
+# These make what they're asked for (silence as long as asked for, a video of the shape and length asked for) rather
+# than pick one of their outputs; test_mock_mp4.py tests the videos.
+MADE_TO_ORDER = [
+    ai_platforms.ModelType.MUSIC,
+    ai_platforms.ModelType.SOUND,
+    ai_platforms.ModelType.VIDEO,
+    ai_platforms.ModelType.LIPSYNC,
+]
+PICKING_TYPES = [model_type for model_type in MODEL_TYPES if model_type not in MADE_TO_ORDER]
 
 
 @pytest.fixture

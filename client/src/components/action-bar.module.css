@@ -1,0 +1,63 @@
+/* A form's summary (or why it can't be sent) and its buttons, kept at the bottom of the window. */
+
+.bar {
+  position: sticky;
+  bottom: 16px;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+  margin-top: 8px;
+  padding: 12px 12px 12px 20px;
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  backdrop-filter: blur(16px);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 20px 48px -16px rgb(0 0 0 / 0.45);
+}
+
+.summary,
+.error {
+  flex: 1 1 240px;
+  min-width: 0;
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.summary {
+  overflow: hidden;
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.error {
+  color: var(--error);
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-left: auto;
+}
+
+@media (max-width: 560px) {
+  .bar {
+    bottom: 8px;
+    padding: 12px;
+  }
+
+  .summary {
+    display: none;
+  }
+
+  .actions {
+    flex: 1;
+  }
+
+  .actions > * {
+    flex: 1;
+  }
+}

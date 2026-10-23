@@ -1,0 +1,330 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState, useTransition, type FormEvent } from "react";
+
+import controls from "@/components/controls.module.css";
+import { Icon } from "@/components/icon";
+import { StateBadge } from "@/components/state-badge";
+import type { SaveState } from "@/lib/action-errors";
+import type { Script, Slot, StepInfo, Take } from "@/lib/api";
+import { idLabel, type CellState } from "@/lib/scene-board";
+
+import { chooseTake, keepTake, makeTake, pinSeed, uploadOutputTake, type Output } from "./take-actions";
+import styles from "./take-drawer.module.css";
+
+const DATE = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
+const SOURCES: Record<Take["source"], string> = {
+  generated: "Made by the model",
+  edited: "Edited",
+  uploaded: "Uploaded",
+  track: "The project's track",
+};
+// What an upload of each kind of output can be.
+const ACCEPT: Record<StepInfo["media"], string> = {
+  script: "",
+  image: "image/png,image/jpeg,image/webp",
+  audio: "audio/*",
+  video: "video/*",
+  captions: ".vtt,text/vtt",
+};
+
+/**
+ * The takes of one output, beside the page (which the URL's ?output= opens): the take looked at, every take with how
+ * it was made, and what can be done: use another take, make one (or another), upload one, keep an out-of-date one as
+ * it is, and pin the seed. Closing it goes to closeHref, the page without it. urls: each take's file; poster: the
+ * image a video is shown by. needed: it isn't made, failed or is out of date; ready: what it's made from is done.
+ * generates: whether the model can make it (a must-match prop's image can only be
+ * uploaded). seedable: whether the step's model takes a seed. busy: a job of the project runs, so edits wait.
+ */
+export function TakeDrawer({
+  projectId,
+  output,
+  step,
+  title,
+  state,
+  message,
+  needed,
+  ready,
+  slot,
+  urls,
+  poster,
+  closeHref,
+  busy,
+  generates,
+  seedable,
+  maxSeed,
+}: {
+  projectId: string;
+  output: Output;
+  step: StepInfo;
+  title: string;
+  state: CellState;
+  message: string | null;
+  needed: boolean;
+  ready: boolean;
+  slot: Slot;
+  urls: Record<number, string>;
+  poster: string | null;
+  closeHref: string;
+  busy: boolean;
+  generates: boolean;
+  seedable: boolean;
+  maxSeed: number;
+}) {
+  const router = useRouter();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [pending, startTransition] = useTransition();
+  const [error, setError] = useState<string | null>(null);
+  // The take looked at: the one in use, until another is chosen; a new one in use is looked at when it comes.
+  const [looked, setLooked] = useState(slot.selected ?? slot.takes.at(-1)?.number ?? null);
+  const [lastSelected, setLastSelected] = useState(slot.selected);
+  if (slot.selected !== lastSelected) {
+    setLastSelected(slot.selected);
+    setLooked(slot.selected);
+  }
+  const take = slot.takes.find((each) => each.number === looked) ?? null;
+  const making = state === "queued" || state === "making";
+
+  useEffect(() => {
+    if (!dialog.current?.open) dialog.current?.showModal();
+  }, []);
+
+  function run(action: () => Promise<SaveState>) {
+    startTransition(async () => {
+      const result = await action();
+      setError(result?.error ?? null);
+      router.refresh();
+    });
+  }
+
+  function upload(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    run(async () => {
+      const result = await uploadOutputTake(projectId, output, step.media, data);
+      if (!result) form.reset();
+      return result;
+    });
+  }
+
+  const busyTitle = busy ? "Wait for the running job to finish, or stop it" : undefined;
+  return (
+    <dialog
+      ref={dialog}
+      className={styles.drawer}
+      aria-labelledby="take-drawer-title"
+      onClose={() => router.replace(closeHref, { scroll: false })}
+      // A click on the backdrop targets the dialog itself.
+      onClick={(event) => event.target === event.currentTarget && dialog.current?.close()}
+    >
+      <div className={styles.panel}>
+        <header className={styles.header}>
+          <div>
+            <p className={controls.eyebrow}>{step.label}</p>
+            <h2 id="take-drawer-title">{title}</h2>
+          </div>
+          <button type="button" className={styles.close} onClick={() => dialog.current?.close()} aria-label="Close">
+            ×
+          </button>
+        </header>
+
+        <div className={styles.state}>
+          <StateBadge state={state} />
+          {message && <p>{message}</p>}
+          {!message && state === "waiting" && <p>It waits for what it&apos;s made from to be done.</p>}
+        </div>
+
+        <div className={styles.preview}>
+          {take ? <Preview take={take} step={step} url={urls[take.number]} poster={poster} /> : <p>No take yet.</p>}
+        </div>
+
+        {slot.takes.length > 0 && (
+          <ol className={styles.takes} aria-label="Takes">
+            {slot.takes.map((each) => (
+              <li key={each.number}>
+                <button
+                  type="button"
+                  className={styles.take}
+                  aria-pressed={each.number === looked}
+                  onClick={() => setLooked(each.number)}
+                >
+                  <span className={styles.takeName}>
+                    Take {each.number}
+                    {each.number === slot.selected && <span className={styles.inUse}>In use</span>}
+                  </span>
+                  <span className={styles.takeMeta}>
+                    {SOURCES[each.source]}
+                    {each.seed !== null && ` · seed ${each.seed}`}
+                    {each.created_at && ` · ${DATE.format(new Date(each.created_at))}`}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ol>
+        )}
+
+        {error && (
+          <p className={controls.error} role="alert">
+            {error}
+          </p>
+        )}
+
+        <div className={styles.actions}>
+          {take && take.number !== slot.selected && (
+            <button
+              type="button"
+              className={controls.primary}
+              disabled={pending || busy}
+              title={busyTitle}
+              onClick={() => run(() => chooseTake(projectId, output, take.number))}
+            >
+              <Icon name="check" size={16} />
+              Use take {take.number}
+            </button>
+          )}
+          {state === "stale" && (
+            <button
+              type="button"
+              className={controls.secondary}
+              disabled={pending || busy}
+              title={busyTitle ?? "Keep the take in use although what it was made from changed"}
+              onClick={() => run(() => keepTake(projectId, output))}
+            >
+              Keep as it is
+            </button>
+          )}
+          {generates && (
+            <button
+              type="button"
+              className={slot.takes.length && !needed ? controls.secondary : controls.primary}
+              disabled={pending || making || (!ready && !slot.takes.length)}
+              title={!ready ? "What it's made from isn't done yet" : undefined}
+              onClick={() => run(() => makeTake(projectId, output, !needed))}
+            >
+              <Icon name={slot.takes.length ? "redo" : "play"} size={16} />
+              {making ? "Queued…" : slot.takes.length ? "Make another take" : "Make it"}
+            </button>
+          )}
+        </div>
+
+        {step.uploadable && (
+          <form className={`${styles.upload} ${controls.fields}`} onSubmit={upload}>
+            <label>
+              Upload a take <span className={controls.optional}>made elsewhere</span>
+              <input type="file" name="file" accept={ACCEPT[step.media]} required />
+            </label>
+            <button type="submit" className={controls.secondary} disabled={pending || busy} title={busyTitle}>
+              <Icon name="upload" size={16} />
+              Upload
+            </button>
+          </form>
+        )}
+
+        {seedable && (
+          <SeedPin seed={slot.seed} max={maxSeed} disabled={pending || busy} onPin={(seed) => run(() => pinSeed(projectId, output, seed))} />
+        )}
+
+        {take?.prompt && (
+          <details className={styles.prompt}>
+            <summary>What the model was asked</summary>
+            <pre>{take.prompt}</pre>
+          </details>
+        )}
+      </div>
+    </dialog>
+  );
+}
+
+/** The take: an image, a player, the captions' text, or the script's shots. */
+function Preview({ take, step, url, poster }: { take: Take; step: StepInfo; url?: string; poster: string | null }) {
+  if (step.media === "script") return <ScriptPreview script={take.content as Script | null} />;
+  if (!url) return null;
+  if (step.media === "image") {
+    // eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it
+    return <img src={url} alt={`Take ${take.number}`} />;
+  }
+  if (step.media === "video") {
+    return <video key={url} src={url} poster={poster ?? undefined} controls preload="metadata" aria-label={`Take ${take.number}`} />;
+  }
+  if (step.media === "audio") return <audio key={url} src={url} controls preload="metadata" aria-label={`Take ${take.number}`} />;
+  return <Captions url={url} />;
+}
+
+/** A subtitles file's text, loaded when shown. */
+function Captions({ url }: { url: string }) {
+  const [text, setText] = useState<string | null>(null);
+  useEffect(() => {
+    let current = true;
+    fetch(url)
+      .then((response) => (response.ok ? response.text() : "The captions couldn't be loaded."))
+      .then((loaded) => current && setText(loaded));
+    return () => {
+      current = false;
+    };
+  }, [url]);
+  return <pre className={styles.captions}>{text ?? "Loading…"}</pre>;
+}
+
+/** A script take: its summary and a line per shot. */
+function ScriptPreview({ script }: { script: Script | null }) {
+  if (!script) return <p>This take has no script.</p>;
+  return (
+    <div className={styles.script}>
+      <p>{script.summary}</p>
+      <ol>
+        {script.shots.map((shot, index) => (
+          <li key={shot.id ?? index}>
+            <strong>{shot.id ? idLabel(shot.id) : `Shot ${index + 1}`}</strong> {shot.visual}
+            {shot.line && <em> “{shot.line}”</em>}
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+/**
+ * The seed every run of the output uses, pinned so a new take comes out the same way (and changing it makes the
+ * output out of date), or none, for a new one each run.
+ */
+function SeedPin({
+  seed,
+  max,
+  disabled,
+  onPin,
+}: {
+  seed: number | null;
+  max: number;
+  disabled: boolean;
+  onPin: (seed: number | null) => void;
+}) {
+  const [value, setValue] = useState(seed === null ? "" : String(seed));
+  const number = Number(value);
+  const valid = value.trim() !== "" && Number.isInteger(number) && number >= 0 && number <= max;
+  return (
+    <form
+      className={`${styles.seed} ${controls.fields}`}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (valid) onPin(number);
+      }}
+    >
+      <label>
+        Seed <span className={controls.optional}>{seed === null ? "a new one each run" : `pinned: ${seed}`}</span>
+        <input inputMode="numeric" value={value} onChange={(event) => setValue(event.target.value)} placeholder="0 to 2147483647" />
+      </label>
+      <div className={styles.seedButtons}>
+        <button type="submit" className={controls.secondary} disabled={disabled || !valid || number === seed}>
+          Pin
+        </button>
+        {seed !== null && (
+          <button type="button" className={controls.secondary} disabled={disabled} onClick={() => onPin(null)}>
+            Unpin
+          </button>
+        )}
+      </div>
+    </form>
+  );
+}

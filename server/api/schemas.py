@@ -29,9 +29,11 @@ from server.production.pipeline import (
     STEPS,
     Action,
     ClonedVoice,
+    SceneSummary,
     SlotState,
     SlotStatus,
 )
+from server.production.steps.base_step import Scope, Step
 from server.production.steps.tracks import track_kind, track_steps
 from server.production.suggestions import SuggestionField
 from server.production.target import Target
@@ -236,6 +238,19 @@ class SceneCreated(BaseModel):
     number: int
 
 
+class SceneSummaryOut(BaseModel):
+    number: int
+    direction: str | None
+    summary: str | None
+    shots: int
+    cover_shot: str | None
+    states: dict[SlotState, int]
+
+    @classmethod
+    def of(cls, summary: SceneSummary) -> "SceneSummaryOut":
+        return cls(**dataclasses.asdict(summary))
+
+
 class ModelOut(BaseModel):
     platform: str
     id: str
@@ -346,6 +361,37 @@ class TrackKindOut(BaseModel):
         )
 
 
+# How a client shows each step's output, by the step's file extension.
+StepMedia = Literal["script", "image", "audio", "video", "captions"]
+MEDIA: dict[str, StepMedia] = {
+    ".json": "script",
+    ".png": "image",
+    ".mp3": "audio",
+    ".mp4": "video",
+    ".vtt": "captions",
+}
+
+
+class StepOut(BaseModel):
+    name: str
+    label: str
+    scope: Scope
+    model_type: ModelType | None
+    media: StepMedia
+    uploadable: bool
+
+    @classmethod
+    def of(cls, step: Step) -> "StepOut":
+        return cls(
+            name=step.NAME,
+            label=step.LABEL,
+            scope=step.SCOPE,
+            model_type=step.MODEL_TYPE,
+            media=MEDIA[step.EXTENSION],
+            uploadable=step.UPLOADABLE,
+        )
+
+
 class ProjectRulesOut(BaseModel):
     """What a project can hold, so a form can be checked before it's sent; the API checks everything again."""
 
@@ -362,6 +408,8 @@ class ProjectRulesOut(BaseModel):
     # (PUT /projects/{id}/models/{step}), so a type's model is changed for each of its steps.
     model_steps: dict[str, ModelType]
     track_kinds: list[TrackKindOut]
+    # Every step, in the order a scene runs them.
+    steps: list[StepOut]
 
     @classmethod
     def current(cls) -> "ProjectRulesOut":
@@ -375,4 +423,5 @@ class ProjectRulesOut(BaseModel):
             model_types=list(ModelType),
             model_steps={step.NAME: step.MODEL_TYPE for step in STEPS if step.MODEL_TYPE},
             track_kinds=[TrackKindOut.of(kind) for kind in track_steps()],
+            steps=[StepOut.of(step) for step in STEPS],
         )

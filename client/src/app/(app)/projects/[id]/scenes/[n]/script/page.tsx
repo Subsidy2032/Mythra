@@ -1,0 +1,52 @@
+import type { Metadata } from "next";
+import { notFound } from "next/navigation";
+
+import { ApiError, getProject, getScript, listJobs, type BibleEntry, type Script } from "@/lib/api";
+import { getSessionToken, requireUser } from "@/lib/session";
+
+import { saveSceneScript } from "./actions";
+import { ScriptForm, type BibleChoice } from "./script-form";
+
+export const metadata: Metadata = {
+  title: "Script · Mythra",
+};
+
+const choices = (entries: BibleEntry[]): BibleChoice[] =>
+  entries.map(({ id, name, extra_images }) => ({ id, name, images: extra_images }));
+
+/** The scene's script in a form, its shots one by one; a scene without one starts from an empty shot. */
+export default async function ScriptPage({ params }: PageProps<"/projects/[id]/scenes/[n]/script">) {
+  await requireUser();
+  const { id, n } = await params;
+  const scene = Number(n);
+  if (!Number.isInteger(scene) || scene < 1) notFound();
+  const token = (await getSessionToken())!;
+  const [project, script, jobs] = await Promise.all([
+    getProject(token, id),
+    // 409 while the scene has no script.
+    getScript(token, id, scene).catch((error): Script | null => {
+      if (error instanceof ApiError && error.status === 409) return null;
+      throw error;
+    }),
+    listJobs(token, id, ["running"]),
+  ]).catch((error) => {
+    if (error instanceof ApiError && error.status === 404) notFound();
+    throw error;
+  });
+  return (
+    <ScriptForm
+      projectId={project.id}
+      projectTitle={project.title}
+      scene={scene}
+      script={script}
+      bible={{
+        characters: choices(project.characters),
+        locations: choices(project.locations),
+        props: choices(project.props),
+        tracks: project.tracks.map(({ id: trackId, name, kind }) => ({ id: trackId, name, kind })),
+      }}
+      busy={jobs.length > 0}
+      action={saveSceneScript.bind(null, project.id, scene)}
+    />
+  );
+}

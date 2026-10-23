@@ -3,11 +3,11 @@ import os
 import time
 
 import pytest
-from conftest import script_dict
+from conftest import script_dict, wav
 
 from server.clients.payloads import SpeechInput
 from server.constants.ai_platforms import ModelType
-from server.production.pipeline import VOICE_SAMPLE_LINE
+from server.production.pipeline import STEPS, VOICE_SAMPLE_LINE
 
 SCENE_1 = "/projects/test-movie/scenes/1"
 
@@ -137,6 +137,27 @@ def test_project_rules(client):
     assert [kind["kind"] for kind in rules["track_kinds"]] == ["music", "effect", "ambience"]
 
 
+def test_project_rules_steps(client):
+    steps = client.get("/project-rules").json()["steps"]
+    # In the order a scene runs them.
+    assert [step["name"] for step in steps] == [step.NAME for step in STEPS]
+    by_name = {step["name"]: step for step in steps}
+    assert by_name["sound_effect"] == {
+        "name": "sound_effect",
+        "label": "Sound effects",
+        "scope": "effect",
+        "model_type": "sound",
+        "media": "audio",
+        "uploadable": True,
+    }
+    assert [by_name[name]["media"] for name in ("script", "keyframe", "video", "subtitles")] == [
+        "script", "image", "video", "captions",
+    ]
+    # The script is edited, not uploaded; subtitles are made without a model.
+    assert (by_name["script"]["uploadable"], by_name["subtitles"]["model_type"]) == (False, None)
+    assert by_name["reference_image"]["scope"] == "asset"
+
+
 def test_speech_model_voices(client, kit_catalog):
     voices = client.get("/models/kit/kit-speech/voices").json()
     assert [(voice["id"], voice["is_default"]) for voice in voices] == [
@@ -190,7 +211,22 @@ def test_producing_a_scene_through_a_job(client, pipeline, project_id, produced)
     assert video.status_code == 200
     assert video.content == pipeline.read_take(project_id, 1, "video", shot="shot_01")
     assert client.get(SCENE_1).json()["number"] == 1
-    assert client.get(f"/projects/{project_id}/scenes").json() == [1]
+    states = {}
+    for row in client.get(SCENE_1 + "/status").json():
+        states[row["state"]] = states.get(row["state"], 0) + 1
+    assert client.get(f"/projects/{project_id}/scenes").json() == [
+        {"number": 1, "direction": None, "summary": "The hero arrives in town.", "shots": 2, "cover_shot": "shot_01",
+         "states": states},
+    ]
+    assert set(states) == {"done", "skipped"}
+
+
+def test_scene_summaries_before_a_script(client, project_id):
+    client.post(f"/projects/{project_id}/scenes", json={"direction": "At dawn"})
+    [scene] = client.get(f"/projects/{project_id}/scenes").json()
+    assert (scene["direction"], scene["summary"], scene["shots"], scene["cover_shot"]) == ("At dawn", None, 0, None)
+    assert scene["states"]["pending"] >= 1
+    assert client.get("/projects/nope/scenes").status_code == 404
 
 
 def test_queuing_runs_for_one_step(client, project_id, worker):
@@ -279,10 +315,14 @@ def test_uploading_takes(client, project_id, produced):
     first_take = client.get(SCENE_1 + "/slots/keyframe/file", params={"shot": "shot_01", "take": 1})
     assert first_take.content != b"my own frame"
 
-    no_duration = client.post(SCENE_1 + "/slots/voice/takes", params={"shot": "shot_02"},
-                              files={"file": ("line.mp3", b"audio", "audio/mpeg")})
-    assert no_duration.status_code == 400
-    assert no_duration.json()["detail"] == "Uploaded voice takes need duration_seconds"
+    # Without a duration, it's read from the file, which then has to be audio.
+    read = client.post(SCENE_1 + "/slots/voice/takes", params={"shot": "shot_02"},
+                       files={"file": ("line.wav", wav(1.5), "audio/wav")})
+    assert read.json()["takes"][-1]["duration_seconds"] == 1.5
+    not_audio = client.post(SCENE_1 + "/slots/voice/takes", params={"shot": "shot_02"},
+                            files={"file": ("line.mp3", b"audio", "audio/mpeg")})
+    assert not_audio.status_code == 400
+    assert not_audio.json()["detail"] == "The file isn't MP3, WAV, M4A, Ogg or FLAC audio"
     voice = client.post(SCENE_1 + "/slots/voice/takes", params={"shot": "shot_02"}, data={"duration_seconds": "2.5"},
                         files={"file": ("line.mp3", b"audio", "audio/mpeg")})
     assert voice.json()["takes"][-1]["duration_seconds"] == 2.5
@@ -321,6 +361,25 @@ def test_reference_images(client, project_id, worker):
     assert client.get(f"/projects/{project_id}/assets/vehicle/hero").status_code == 422
 
 
+def test_listing_every_reference_image(client, project_id, worker):
+    project = f"/projects/{project_id}"
+    client.post(project + "/props", json={"name": "Lamp", "description": "Brass"})
+    client.post(project + "/characters", json={"name": "Hero", "description": "Tired"})
+    client.post(project + "/assets/character/hero/images", json={"label": "Side view"})
+    client.post(project + "/assets/character/hero/jobs")
+    worker.run_once()
+
+    listed = client.get(project + "/assets").json()
+    assert [(row["target"]["asset_kind"], row["target"]["asset_id"], row["target"]["image"], row["state"])
+            for row in listed] == [
+        ("character", "hero", None, "done"),
+        ("character", "hero", "side_view", "pending"),
+        ("prop", "lamp", None, "pending"),
+    ]
+    assert (listed[0]["step"], listed[0]["takes"], listed[0]["selected"]) == ("reference_image", 1, 1)
+    assert client.get("/projects/nope/assets").status_code == 404
+
+
 # Jobs
 
 
@@ -333,6 +392,9 @@ def test_cancelling_jobs(client, project_id):
     again = client.post(f"/jobs/{job['id']}/cancel")
     assert (again.status_code, again.json()["detail"]) == (409, f"Job {job['id']} already finished (cancelled)")
     assert client.get(f"/projects/{project_id}/jobs", params={"status": "queued"}).json() == []
+    active = client.post(SCENE_1 + "/jobs", json={"action": "run_all"}).json()
+    listed = client.get(f"/projects/{project_id}/jobs", params={"status": ["queued", "running"]}).json()
+    assert [(job["id"], job["current"]) for job in listed] == [(active["id"], None)]
     assert client.get("/jobs/999999").status_code == 404
     assert client.get("/projects/nope/jobs").status_code == 404
 

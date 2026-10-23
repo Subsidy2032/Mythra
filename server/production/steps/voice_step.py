@@ -8,6 +8,7 @@ from server.production.target import Target
 
 class VoiceStep(Step):
     NAME = "voice"
+    LABEL = "Voice"
     MODEL_TYPE = ModelType.SPEECH
     SCOPE = "shot"
     EXTENSION = ".mp3"

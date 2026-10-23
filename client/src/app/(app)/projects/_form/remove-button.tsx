@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef } from "react";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 
 import styles from "./project-form.module.css";
 
@@ -25,43 +25,17 @@ export function RemoveButton({
   scenes?: number[];
   onRemove: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const heading = useId();
+  const button = (onClick: () => void) => (
+    <button type="button" className={styles.remove} onClick={onClick}>
+      {label}
+    </button>
+  );
+  if (!scenes.length) return button(onRemove);
   const one = scenes.length === 1;
   return (
-    <>
-      <button
-        type="button"
-        className={styles.remove}
-        onClick={() => (scenes.length ? dialog.current?.showModal() : onRemove())}
-      >
-        {label}
-      </button>
-      {scenes.length > 0 && (
-        <dialog ref={dialog} className={styles.confirm} aria-labelledby={heading}>
-          <h3 id={heading}>Remove {name}?</h3>
-          <p>
-            {scriptsOf(scenes)} {one ? "uses" : "use"} {name}. Once you save, {one ? "that script" : "those scripts"}{" "}
-            will be out of date until {one ? "it's" : "they're"} written again.
-          </p>
-          <div className={styles.confirmActions}>
-            {/* Focused first, so Enter keeps it. */}
-            <button type="button" autoFocus onClick={() => dialog.current?.close()}>
-              Keep
-            </button>
-            <button
-              type="button"
-              className={styles.danger}
-              onClick={() => {
-                dialog.current?.close();
-                onRemove();
-              }}
-            >
-              Remove
-            </button>
-          </div>
-        </dialog>
-      )}
-    </>
+    <ConfirmDialog trigger={button} title={`Remove ${name}?`} confirm="Remove" onConfirm={onRemove}>
+      {scriptsOf(scenes)} {one ? "uses" : "use"} {name}. Once you save, {one ? "that script" : "those scripts"} will
+      be out of date until {one ? "it's" : "they're"} written again.
+    </ConfirmDialog>
   );
 }

@@ -17,9 +17,9 @@ def _png(red: int, green: int, blue: int, size: int = 16) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
 
+# Violet, the astronaut's planet; grey, the rooftop in the rain; sand, the lighthouse at dusk.
+COLORS = ((90, 70, 160), (70, 80, 95), (200, 170, 110))
+
+
 class MockImageClient(MockClient[ImageInput, bytes], model_type=ModelType.IMAGE):
-    OUTPUTS = (
-        _png(90, 70, 160),  # violet, the astronaut's planet
-        _png(70, 80, 95),  # grey, the rooftop in the rain
-        _png(200, 170, 110),  # sand, the lighthouse at dusk
-    )
+    OUTPUTS = tuple(_png(*color) for color in COLORS)

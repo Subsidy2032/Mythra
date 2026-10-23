@@ -54,15 +54,27 @@ def test_step_runs_are_logged(pipeline, project_id, kit, logged):
     scene = scene_with_script(pipeline, project_id)
     pipeline.run(project_id, scene, "voice")
 
+    # shot_01 has no line, so it isn't needed and doesn't run.
     voice = [r for r in logged.records if r.fields.get("step") == "voice" if r.name.endswith("pipeline")]
     assert [(r.getMessage(), r.fields["target"]) for r in voice] == [
-        ("step started", "scene 1 shot_01"),
-        ("step skipped", "scene 1 shot_01"),
         ("step started", "scene 1 shot_02"),
         ("step finished", "scene 1 shot_02"),
     ]
-    assert voice[1].fields["reason"] == "The shot has no spoken line"
-    assert voice[3].fields["take"] == 1
+    assert voice[1].fields["take"] == 1
+
+
+def test_a_take_no_longer_needed_is_cleared_and_logged(pipeline, project_id, kit, logged):
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots=[shot(line="Hi"), shot(line="Hello")]))
+    scene = scene_with_script(pipeline, project_id)
+    pipeline.run(project_id, scene, "voice")
+    script = pipeline.script(project_id, scene)
+    script.shots[0].line = ""
+    pipeline.edit_script(project_id, scene, script)
+
+    pipeline.run(project_id, scene, "voice")
+
+    [skipped] = records(logged, "step skipped")
+    assert (skipped.fields["target"], skipped.fields["reason"]) == ("scene 1 shot_01", "The shot has no spoken line")
 
 
 def test_provider_failure_logs_the_call_and_the_step_with_a_traceback(pipeline, project_id, kit, logged):

@@ -64,10 +64,43 @@ def test_worker_runs_a_scene_and_records_each_target(pipeline, queue, worker, pr
     assert (finished.id, finished.status, finished.error) == (job.id, "succeeded", None)
     assert finished.finished_at is not None
     assert set(states(pipeline, project_id, scene).values()) <= {"done", "skipped"}
-    # Every slot of the scene ran once, the script first.
+    # Every slot of the scene that's needed ran once, the script first.
     assert finished.progress[0] == {"step": "script", "scene": scene}
-    assert len(finished.progress) == len(pipeline.status(project_id, scene))
+    needed = [status for status in pipeline.status(project_id, scene) if status.state != "skipped"]
+    assert len(finished.progress) == len(needed)
     assert worker.run_once() is None
+
+
+def test_a_running_job_shows_the_target_it_works_on(pipeline, queue, worker, project_id, kit):
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    job = queue.enqueue_run(project_id, scene, "run", step="voice")
+    # What the job shows while each line is spoken, and what it had finished by then.
+    seen = []
+
+    def speak(request):
+        running = queue.get(job.id)
+        seen.append((running.current, len(running.progress)))
+        return DEFAULT_OUTPUTS[ModelType.SPEECH](request)
+
+    kit.handlers[ModelType.SPEECH] = speak
+    finished = worker.run_once()
+
+    assert seen == [
+        ({"step": "voice", "scene": scene, "shot": "shot_01"}, 0),
+        ({"step": "voice", "scene": scene, "shot": "shot_02"}, 1),
+    ]
+    assert (finished.status, finished.current) == ("succeeded", None)
+
+
+def test_an_asset_job_shows_its_image_while_it_runs(pipeline, queue, worker, project_id, kit):
+    pipeline.add_character(project_id, "Hero", "A tired traveller")
+    job = queue.enqueue_asset(project_id, "character", "hero")
+    seen = []
+    kit.handlers[ModelType.IMAGE] = lambda request: seen.append(queue.get(job.id).current) or b"image"
+
+    assert worker.run_once().current is None
+    assert seen == [{"step": "reference_image", "asset_kind": "character", "asset_id": "hero"}]
 
 
 def test_worker_runs_one_step_for_one_shot(pipeline, queue, worker, project_id, kit):
@@ -245,7 +278,8 @@ def test_jobs_are_listed_per_project_and_status(pipeline, queue, project_id):
     queue.request_cancel(second.id)
 
     assert [job.id for job in queue.for_project(project_id)] == [first.id, second.id]
-    assert [job.id for job in queue.for_project(project_id, "cancelled")] == [second.id]
+    assert [job.id for job in queue.for_project(project_id, ["cancelled"])] == [second.id]
+    assert [job.id for job in queue.for_project(project_id, ["queued", "running"])] == [first.id]
 
 
 def test_a_running_job_makes_the_project_busy(pipeline, queue, project_id):

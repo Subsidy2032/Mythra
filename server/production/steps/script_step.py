@@ -55,11 +55,13 @@ _EXAMPLE = {
 
 class ScriptStep(Step):
     NAME = "script"
+    LABEL = "Script"
     MODEL_TYPE = ModelType.TEXT
     SCOPE = "scene"
     EXTENSION = ".json"
     AFTER = None
     BEFORE = None
+    UPLOADABLE = False
 
     def targets(self, ctx):
         return [Target.for_scene(ctx.current_scene.number)]

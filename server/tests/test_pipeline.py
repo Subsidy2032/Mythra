@@ -253,6 +253,45 @@ def test_voice_is_skipped_for_shots_without_a_line(pipeline, project_id, kit):
     assert len(kit.calls_of(ModelType.SPEECH)) == 1
 
 
+def test_what_isnt_needed_is_skipped_from_the_start_saying_why(pipeline, project_id, kit):
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots=[shot(), shot(line="Hello")]))
+    scene = run_script(pipeline, project_id)
+
+    # Before anything but the script has run.
+    skipped = {
+        (status.step, status.target.shot): status.message
+        for status in pipeline.status(project_id, scene)
+        if status.state == "skipped"
+    }
+    assert skipped == {
+        ("voice", "shot_01"): "The shot has no spoken line",
+        ("lipsync", "shot_01"): "Only dialogue shots need lip sync",
+        ("lipsync", "shot_02"): "Only dialogue shots need lip sync",
+        ("ambience", None): "The script says this scene has no background ambience",
+        ("music", None): "The script says this scene doesn't need music",
+    }
+    assert ("voice", Target.for_shot(scene, "shot_01")) not in {
+        (action.step, action.target) for action in pipeline.next_actions(project_id, scene)
+    }
+
+
+def test_a_take_no_longer_needed_is_stale_until_a_run_clears_it(pipeline, project_id, kit):
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots=[shot(line="Hi"), shot(line="Hello")]))
+    scene = run_script(pipeline, project_id)
+    pipeline.run(project_id, scene, "voice")
+    script = pipeline.script(project_id, scene)
+    script.shots[0].line = ""
+    pipeline.edit_script(project_id, scene, script)
+
+    statuses = pipeline.status(project_id, scene)
+    [status] = [each for each in statuses if each.step == "voice" and each.target.shot == "shot_01"]
+    assert (status.state, status.message) == ("stale", "The shot has no spoken line")
+    assert [target.shot for target in pipeline.run(project_id, scene, "voice")] == ["shot_01"]
+    assert states(pipeline, project_id, scene, "voice")[("voice", "shot_01")] == "skipped"
+    assert pipeline.slot(project_id, scene, "voice", shot="shot_01").selected is None
+    assert len(kit.calls_of(ModelType.SPEECH)) == 2
+
+
 def test_unknown_shot_is_rejected(pipeline, project_id):
     scene = pipeline.new_scene(project_id)
     with pytest.raises(ValueError):

@@ -1,0 +1,240 @@
+/* An output's takes, in a panel on the right of the window over the dimmed page. */
+
+.drawer {
+  width: min(520px, 100vw);
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0 0 0 auto;
+  padding: 0;
+  color: var(--text);
+  background: var(--surface);
+  border: none;
+  border-left: 1px solid var(--border);
+  box-shadow: -24px 0 64px -24px rgb(0 0 0 / 0.5);
+}
+
+.drawer::backdrop {
+  background: rgb(0 0 0 / 0.45);
+  backdrop-filter: blur(2px);
+}
+
+.panel {
+  display: grid;
+  gap: 18px;
+  align-content: start;
+  min-height: 100%;
+  padding: 24px;
+}
+
+.header {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.header h2 {
+  margin: 0;
+  font-size: 1.3rem;
+  line-height: 1.25;
+}
+
+.close {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  font: inherit;
+  font-size: 1.4rem;
+  line-height: 1;
+  color: var(--muted);
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.close:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.state {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+
+.state p {
+  margin: 0;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+/* The take looked at, as large as the panel allows. */
+.preview {
+  display: grid;
+  place-items: center;
+  min-height: 120px;
+  overflow: hidden;
+  color: var(--muted);
+  background: var(--field);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.preview > :is(img, video) {
+  display: block;
+  width: 100%;
+  max-height: 50vh;
+  object-fit: contain;
+  background: #000;
+}
+
+.preview > audio {
+  width: calc(100% - 24px);
+  margin: 12px;
+}
+
+.captions {
+  width: 100%;
+  margin: 0;
+  padding: 14px;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+}
+
+.script {
+  width: 100%;
+  padding: 14px 16px;
+  color: var(--text);
+  font-size: 0.88rem;
+}
+
+.script p {
+  margin: 0 0 10px;
+}
+
+.script ol {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+}
+
+.script em {
+  color: var(--muted);
+}
+
+/* Every take, newest last, the one looked at marked. */
+.takes {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.take {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 12px;
+  font: inherit;
+  color: var(--text);
+  text-align: left;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.take:hover {
+  border-color: var(--border-strong);
+}
+
+.take[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.takeName {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+.inUse {
+  padding: 0 8px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--accent-text);
+  background: var(--accent);
+  border-radius: 999px;
+}
+
+.takeMeta {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.actions,
+.seedButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.upload,
+.seed {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.upload input[type="file"] {
+  padding: 8px;
+  font-size: 0.85rem;
+}
+
+.prompt {
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.prompt summary {
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.prompt pre {
+  max-height: 280px;
+  margin: 10px 0 0;
+  padding: 12px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  white-space: pre-wrap;
+  background: var(--field);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+@media (max-width: 560px) {
+  .panel {
+    padding: 18px 16px;
+  }
+
+  .upload,
+  .seed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

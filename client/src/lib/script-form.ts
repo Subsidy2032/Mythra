@@ -1,0 +1,174 @@
+import type { Script, Shot } from "@/lib/api";
+import { newKey } from "@/lib/keys";
+
+// A scene's script as the script editor holds it, and back. Fields are kept as typed (numbers as text) until the
+// script is sent; IDs of saved shots and sound effects go back as they were, so their takes stay theirs. The API checks
+// everything again (what each shot shows must be in the bible, and so on).
+
+/** A shot's sound effect: what it is (or an effect track), when it starts in the shot and how long it lasts. */
+export type SoundInput = { key: number; id: string | null; description: string; start: string; duration: string; track: string };
+
+/** A shot. location and speaker are "" for none (the narrator, for speaker). images: by entry, the images to show. */
+export type ShotInput = {
+  key: number;
+  id: string | null;
+  visual: string;
+  camera: string;
+  location: string;
+  characters: string[];
+  props: string[];
+  images: Record<string, string[]>;
+  lineKind: Shot["line_kind"];
+  speaker: string;
+  line: string;
+  sounds: SoundInput[];
+};
+
+/** None, new music (or ambience), a project's track as it is, or (music only) new music based on a track. */
+export type CueMode = "none" | "new" | "track" | "variation";
+export type CueInput = { mode: CueMode; description: string; track: string };
+
+export type ScriptInput = {
+  summary: string;
+  music: CueInput;
+  ambience: CueInput;
+  shots: ShotInput[];
+  // What the script added to the bible, passed on as it was.
+  added: Pick<Script, "new_characters" | "new_locations" | "new_props">;
+};
+
+export function blankSound(): SoundInput {
+  return { key: newKey(), id: null, description: "", start: "0", duration: "2", track: "" };
+}
+
+export function blankShot(): ShotInput {
+  return {
+    ...{ key: newKey(), id: null, visual: "", camera: "", location: "", characters: [], props: [], images: {} },
+    ...{ lineKind: "narration", speaker: "", line: "", sounds: [] },
+  };
+}
+
+function cueInput({ needed, description, track, variation_of }: Script["music"]): CueInput {
+  if (!needed) return { mode: "none", description, track: "" };
+  if (track) return { mode: "track", description, track };
+  if (variation_of) return { mode: "variation", description, track: variation_of };
+  return { mode: "new", description, track: "" };
+}
+
+/**
+ * The editor's fields for a script, or for a new one (null). Keys count down from -1 in order, the same on the server
+ * and in the browser; new items get keys from newKey().
+ */
+export function toScriptInput(script: Script | null): ScriptInput {
+  if (!script) {
+    return {
+      summary: "",
+      music: { mode: "none", description: "", track: "" },
+      ambience: { mode: "none", description: "", track: "" },
+      shots: [{ ...blankShot(), key: -1 }],
+      added: { new_characters: [], new_locations: [], new_props: [] },
+    };
+  }
+  let key = 0;
+  return {
+    summary: script.summary,
+    music: cueInput(script.music),
+    ambience: cueInput(script.ambience),
+    shots: script.shots.map((shot) => ({
+      key: --key,
+      id: shot.id ?? null,
+      visual: shot.visual,
+      camera: shot.camera,
+      location: shot.location ?? "",
+      characters: shot.characters,
+      props: shot.props,
+      images: shot.images,
+      lineKind: shot.line_kind,
+      speaker: shot.speaker ?? "",
+      line: shot.line,
+      sounds: shot.sounds.map((sound) => ({
+        key: --key,
+        id: sound.id ?? null,
+        description: sound.description,
+        start: String(sound.start_seconds),
+        duration: String(sound.duration_seconds),
+        track: sound.track ?? "",
+      })),
+    })),
+    added: { new_characters: script.new_characters, new_locations: script.new_locations, new_props: script.new_props },
+  };
+}
+
+function cue({ mode, description, track }: CueInput): Script["music"] {
+  return {
+    needed: mode !== "none",
+    description: mode === "none" ? "" : description.trim(),
+    track: mode === "track" ? track : null,
+    variation_of: mode === "variation" ? track : null,
+  };
+}
+
+/** The script to send, from valid fields (see validateScript). */
+export function fromScriptInput(input: ScriptInput): Script {
+  const { needed, description, track } = cue(input.ambience);
+  return {
+    summary: input.summary.trim(),
+    music: cue(input.music),
+    // Ambience can't be a variation.
+    ambience: { needed, description, track },
+    shots: input.shots.map((shot) => {
+      // Only the images of entries the shot still shows.
+      const shown = new Set([...shot.characters, shot.location, ...shot.props]);
+      return {
+        id: shot.id,
+        visual: shot.visual.trim(),
+        camera: shot.camera.trim(),
+        location: shot.location || null,
+        characters: shot.characters,
+        props: shot.props,
+        images: Object.fromEntries(Object.entries(shot.images).filter(([entry, ids]) => shown.has(entry) && ids.length)),
+        line: shot.line.trim(),
+        // The narrator speaks narration, whoever was chosen before.
+        speaker: shot.lineKind === "dialogue" ? shot.speaker || null : null,
+        line_kind: shot.lineKind,
+        sounds: shot.sounds.map((sound) => ({
+          id: sound.id,
+          description: sound.description.trim(),
+          start_seconds: Number(sound.start),
+          // A track lasts as long as it does; the API sets it.
+          duration_seconds: sound.track ? 1 : Number(sound.duration),
+          track: sound.track || null,
+        })),
+      };
+    }),
+    ...input.added,
+  };
+}
+
+/** Why the script can't be saved, or null. */
+export function validateScript(input: ScriptInput): string | null {
+  if (!input.summary.trim()) return "Give the script a summary: later scenes are written from it";
+  for (const [name, { mode, description, track }] of [
+    ["music", input.music],
+    ["ambience", input.ambience],
+  ] as const) {
+    if ((mode === "track" || mode === "variation") && !track) return `Choose the track the ${name} uses`;
+    if (mode === "new" && !description.trim()) return `Describe the ${name}, or choose none`;
+  }
+  if (!input.shots.length) return "A script needs at least one shot";
+  for (const [index, shot] of input.shots.entries()) {
+    const name = `Shot ${index + 1}`;
+    if (!shot.visual.trim()) return `${name}: describe what it shows`;
+    if (shot.lineKind === "dialogue" && !shot.speaker) return `${name}: choose who speaks the line`;
+    if (shot.lineKind === "dialogue" && !shot.line.trim()) return `${name}: write the line, or make it narration`;
+    for (const [number, sound] of shot.sounds.entries()) {
+      const effect = `${name}, sound effect ${number + 1}`;
+      if (!sound.track && !sound.description.trim()) return `${effect}: describe it, or choose a track`;
+      const start = Number(sound.start);
+      if (sound.start.trim() === "" || !Number.isFinite(start) || start < 0) return `${effect}: start at 0 seconds or later`;
+      const duration = Number(sound.duration);
+      if (!sound.track && !(Number.isFinite(duration) && duration > 0)) return `${effect}: give it a length in seconds`;
+    }
+  }
+  return null;
+}

@@ -20,6 +20,7 @@ LINE_WIDTH = 42
 
 class SubtitlesStep(Step):
     NAME = "subtitles"
+    LABEL = "Subtitles"
     MODEL_TYPE = None
     SCOPE = "scene"
     EXTENSION = ".vtt"

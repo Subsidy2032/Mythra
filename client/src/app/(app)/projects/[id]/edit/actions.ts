@@ -2,6 +2,7 @@
 
 import { redirect } from "next/navigation";
 
+import { errorState, readablePng, type SaveState } from "@/lib/action-errors";
 import {
   addBibleEntry,
   addDocument,
@@ -39,8 +40,6 @@ import {
 } from "@/lib/project-form";
 import { getSessionToken } from "@/lib/session";
 
-import { errorState, readablePng, type SaveState } from "../../_form/action-errors";
-
 /** The fields of next whose values differ from current's. */
 function changed<T extends Record<string, unknown>>(next: T, current: Record<string, unknown>): Partial<T> {
   return Object.fromEntries(Object.entries(next).filter(([field, value]) => current[field] !== value)) as Partial<T>;
@@ -49,10 +48,11 @@ function changed<T extends Record<string, unknown>>(next: T, current: Record<str
 const isEmpty = (fields: object) => Object.keys(fields).length === 0;
 
 /**
- * Saves the edit form, then goes home. It loads the project as it is now and changes only what differs: it deletes
- * what was removed from the form (characters, locations, props, their extra images, tracks and documents), then
- * changes the project's fields and its steps' models, its characters, locations and props (adding new ones, uploading
- * the images chosen, setting voices), the narrator's voice, and its tracks (with new audio, if chosen) and documents.
+ * Saves the edit form, then goes back to the project. It loads the project as it is now and changes only what differs:
+ * it deletes what was removed from the form (characters, locations, props, their extra images, tracks and documents),
+ * then changes the project's fields and its steps' models, its characters, locations and props (adding new ones,
+ * uploading the images chosen, setting voices), the narrator's voice, and its tracks (with new audio, if chosen) and
+ * documents.
  *
  * Each change is its own request, so one that fails leaves those before it saved, and the error says so. Sending the
  * form again can't add anything twice: IDs are made from names, and the API refuses one that's taken.
@@ -97,7 +97,7 @@ export async function saveProject(projectId: string, _state: SaveState, formData
     if (now.version === project.version) return state;
     return { error: `${state.error}. Changes before it were saved: reload the page to see the project as it is now.` };
   }
-  redirect("/");
+  redirect(`/projects/${encodeURIComponent(projectId)}`);
 }
 
 function entryLists(input: ProjectInput): [EntryKind, EntryInput[]][] {

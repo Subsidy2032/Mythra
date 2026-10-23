@@ -1,0 +1,88 @@
+import type { CSSProperties } from "react";
+import type { Metadata } from "next";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+
+import {
+  ApiError,
+  getProject,
+  getProjectRules,
+  getScene,
+  getSceneStatus,
+  getScript,
+  listJobs,
+  type Script,
+} from "@/lib/api";
+import { buildBoard, runSummary } from "@/lib/scene-board";
+import { getSessionToken, requireUser } from "@/lib/session";
+
+import { LiveJobs } from "../../live-jobs";
+import { OutputDrawer } from "../../output-drawer";
+import { SceneHeader } from "./scene-header";
+import styles from "./scene.module.css";
+import { ScriptCard } from "./script-card";
+import { StepStrip } from "./step-strip";
+import { ReferenceStrip, SceneSound, Storyboard } from "./storyboard";
+
+export const metadata: Metadata = {
+  title: "Scene · Mythra",
+};
+
+/** The scene's storyboard: its script, the steps' progress, a row per shot with each step's output, and its sound. */
+export default async function ScenePage({ params, searchParams }: PageProps<"/projects/[id]/scenes/[n]">) {
+  await requireUser();
+  const { id, n } = await params;
+  const { output } = await searchParams;
+  const number = Number(n);
+  if (!Number.isInteger(number) || number < 1) notFound();
+  const token = (await getSessionToken())!;
+  const [project, rules, scene, statuses, jobs, script] = await Promise.all([
+    getProject(token, id),
+    getProjectRules(token),
+    getScene(token, id, number),
+    getSceneStatus(token, id, number),
+    listJobs(token, id, ["queued", "running"]),
+    // 409 while the scene has no script.
+    getScript(token, id, number).catch((error): Script | null => {
+      if (error instanceof ApiError && error.status === 409) return null;
+      throw error;
+    }),
+  ]).catch((error) => {
+    if (error instanceof ApiError && error.status === 404) notFound();
+    throw error;
+  });
+  const board = buildBoard(rules.steps, statuses, script, jobs);
+  // Edits wait while a job runs (the API refuses them); queuing more doesn't.
+  const busy = jobs.some((job) => job.status === "running");
+  const context = { projectId: project.id, scene: number, busy };
+  return (
+    <main className={styles.page} style={{ "--ratio": project.aspect_ratio.replace(":", " / ") } as CSSProperties}>
+      <Link href={`/projects/${encodeURIComponent(project.id)}`} className={styles.back}>
+        ← {project.title}
+      </Link>
+      <SceneHeader
+        {...context}
+        direction={scene.direction}
+        summary={runSummary(board).map(({ step, count }) => ({ label: step.label, count }))}
+        scripted={script !== null}
+        running={jobs.some((job) => job.scene === number)}
+      />
+      <ScriptCard {...context} project={project} script={script} cell={board.script} />
+      <StepStrip {...context} progress={board.progress} />
+      <ReferenceStrip project={project} cells={board.references} />
+      <Storyboard project={project} board={board} steps={rules.steps} />
+      <SceneSound project={project} cells={board.sceneCells} steps={rules.steps} />
+      <LiveJobs projectId={project.id} jobs={jobs} steps={rules.steps} />
+      <OutputDrawer
+        token={token}
+        project={project}
+        rules={rules}
+        statuses={statuses}
+        jobs={jobs}
+        output={typeof output === "string" ? output : undefined}
+        scene={number}
+        closeHref={`/projects/${encodeURIComponent(project.id)}/scenes/${number}`}
+      />
+    </main>
+  );
+}

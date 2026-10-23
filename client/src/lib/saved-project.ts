@@ -9,11 +9,11 @@ import {
   type ProjectRules,
   type ScriptUse,
 } from "@/lib/api";
+import { fileUrl, referenceUrl } from "@/lib/files";
 import { modelsByType, type EntryKind, type ModelChoices, type TrackKind } from "@/lib/project-form";
 
-// A saved project as the edit form starts from it: its fields, and the URLs the browser loads its files from, through
-// the client's /files route (src/app/files/[...path]/route.ts), since only the Next server can call the API. What
-// scenes' scripts use has the scenes, since removing it puts their scripts out of date.
+// A saved project as the edit form starts from it: its fields, and the URLs the browser loads its files from (see
+// src/lib/files.ts). What scenes' scripts use has the scenes, since removing it puts their scripts out of date.
 
 /** The scenes whose scripts use something, in order; none for what no script uses. */
 export type Scenes = number[];
@@ -60,17 +60,10 @@ export type SavedProject = {
   documents: { id: string; name: string; text: string }[];
 };
 
-/** The URL the browser loads a project file from: its path under the API's /projects/{id}/. */
-function fileUrl(projectId: string, ...path: string[]): string {
-  return `/files/${[projectId, ...path].map(encodeURIComponent).join("/")}`;
-}
-
-/** The URL of a reference image's take in use, or null without one. The take's number keeps the URL to that file. */
+/** The URL of a reference image's take in use, or null without one. */
 async function imageUrl(token: string, projectId: string, kind: EntryKind, entryId: string, image?: string) {
   const { selected } = await getAssetSlot(token, projectId, kind, entryId, image);
-  if (selected === null) return null;
-  const query = new URLSearchParams({ take: String(selected), ...(image && { image }) });
-  return `${fileUrl(projectId, "assets", kind, entryId, "file")}?${query}`;
+  return selected === null ? null : referenceUrl(projectId, kind, entryId, selected, image);
 }
 
 /** The scenes whose scripts use one thing: an entry (anything of it, its extra images too), an image, or a track. */

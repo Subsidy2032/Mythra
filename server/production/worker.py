@@ -85,6 +85,9 @@ class Worker:
             log_event(logger, logging.INFO, "job finished")
 
     def _dispatch(self, job: Job) -> None:
+        def on_start(action: Action) -> None:
+            self.queue.start_target(job.id, action)
+
         def on_done(action: Action) -> None:
             self.queue.add_progress(job.id, action)
             if self.queue.get(job.id).cancel_requested:
@@ -93,17 +96,19 @@ class Worker:
         # The fields a job of its kind always has (JobQueue sets them).
         missing = f"{job.kind} job {job.id} has no"
         if job.kind == "run_all":
-            self.pipeline.run_all(job.project_id, required(job.scene, f"{missing} scene"), on_done=on_done)
+            scene = required(job.scene, f"{missing} scene")
+            self.pipeline.run_all(job.project_id, scene, on_start=on_start, on_done=on_done)
         elif job.kind in ("run", "redo"):
             run = self.pipeline.run if job.kind == "run" else self.pipeline.redo
             scene, step = required(job.scene, f"{missing} scene"), required(job.step, f"{missing} step")
-            run(job.project_id, scene, step, job.shot, effect=job.effect, on_done=on_done)
+            run(job.project_id, scene, step, job.shot, effect=job.effect, on_start=on_start, on_done=on_done)
         elif job.kind == "generate_asset":
             kind: AssetKind = required(job.asset_kind, f"{missing} asset")
             asset_id = required(job.asset_id, f"{missing} asset")
+            action = Action(required(job.step, f"{missing} step"), Target.for_asset(kind, asset_id, job.asset_image))
+            on_start(action)
             self.pipeline.generate_asset(job.project_id, kind, asset_id, image=job.asset_image)
-            target = Target.for_asset(kind, asset_id, job.asset_image)
-            self.queue.add_progress(job.id, Action(required(job.step, f"{missing} step"), target))
+            self.queue.add_progress(job.id, action)
         else:
             raise ValueError(f"Unknown job kind {job.kind!r}")
 

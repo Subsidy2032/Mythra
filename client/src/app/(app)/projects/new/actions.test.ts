@@ -81,7 +81,7 @@ it("creates the project, then its bible in order with PNG images, then goes home
     ],
     locations: [{ name: "Lighthouse", description: "White tower", image: await imageFile("tower.webp", "webp") }],
   };
-  expect(await redirectOf(submit(input))).toBe("/");
+  expect(await redirectOf(submit(input))).toBe("/projects/night-signal");
 
   expect(createProject).toHaveBeenCalledWith("t1", {
     title: "Night Signal",
@@ -116,7 +116,7 @@ it("sets the chosen voices on the speech platform", async () => {
     ],
     narratorVoice: "warm",
   };
-  expect(await redirectOf(submit(input))).toBe("/");
+  expect(await redirectOf(submit(input))).toBe("/projects/night-signal");
 
   expect(vi.mocked(setCharacterVoice).mock.calls).toEqual([["t1", "night-signal", "mara_voss", "mock", "deep"]]);
   expect(setNarratorVoice).toHaveBeenCalledWith("t1", "night-signal", "mock", "warm");
@@ -132,7 +132,7 @@ it("clones voices from recordings instead of choosing them", async () => {
     narratorVoiceSample: new File(["ID3 audio"], "narrator.mp3", { type: "audio/mpeg" }),
     narratorVoiceConsent: true,
   };
-  expect(await redirectOf(submit(input))).toBe("/");
+  expect(await redirectOf(submit(input))).toBe("/projects/night-signal");
 
   const calls = vi.mocked(cloneVoice).mock.calls;
   // A recording wins over a voice chosen before it.
@@ -171,7 +171,7 @@ it("adds extra images after the main one, uploading those that have a file", asy
       },
     ],
   };
-  expect(await redirectOf(submit(input))).toBe("/");
+  expect(await redirectOf(submit(input))).toBe("/projects/night-signal");
 
   expect(vi.mocked(addExtraImage).mock.calls).toEqual([
     ["t1", "night-signal", "character", "mara_voss", "Side view"],
@@ -205,7 +205,7 @@ it("creates props, then tracks, then documents", async () => {
     ],
     documents: [{ name: "Brief ", text: "  Be bold.\n" }],
   };
-  expect(await redirectOf(submit(input))).toBe("/");
+  expect(await redirectOf(submit(input))).toBe("/projects/night-signal");
 
   expect(addBibleEntry).toHaveBeenCalledWith("t1", "night-signal", "prop", {
     name: "Fizz can",

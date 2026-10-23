@@ -1,5 +1,6 @@
 import "server-only";
 
+import { query } from "@/lib/files";
 import type { EntryKind, ModelType, SuggestionField, SuggestionRequest, TrackKind } from "@/lib/project-form";
 
 // The Mythra API (server/api). Called from the Next server only; the browser never talks to it.
@@ -75,8 +76,152 @@ export type ScriptUse = {
   scenes: number[];
 };
 
-/** One reference image's takes; selected is the take in use, if there's one. */
-export type AssetSlot = { takes: { number: number }[]; selected: number | null };
+/** How a take was made: by the step's model, edited (a script), uploaded, or a project track used as it is. */
+export type TakeSource = "generated" | "edited" | "uploaded" | "track";
+
+/** One version of an output. A script's is its content; the others' is a file, served by the slot's file route. */
+export type Take = {
+  number: number;
+  content: Record<string, unknown> | null;
+  // What the model was asked; empty for takes it didn't make.
+  prompt: string;
+  source: TakeSource;
+  duration_seconds: number | null;
+  // The seed the model was given, if it takes one.
+  seed: number | null;
+  // ISO 8601; null for takes made before it was recorded.
+  created_at: string | null;
+};
+
+/**
+ * One output's takes (a scene's, a shot's, a sound effect's or a reference image's); selected is the take in use, if
+ * there's one. error: why its last run failed. seed: the seed pinned for every run, if any.
+ */
+export type Slot = {
+  takes: Take[];
+  selected: number | null;
+  error: string | null;
+  seed: number | null;
+};
+
+/** done and skipped are finished; pending, failed and stale need work. */
+export type SlotState = "pending" | "done" | "skipped" | "failed" | "stale";
+
+/** What an output is for: a scene, a shot or a sound effect in it, or an entry's reference image. */
+export type Target = {
+  scene: number | null;
+  shot: string | null;
+  effect: string | null;
+  asset_kind: EntryKind | null;
+  asset_id: string | null;
+  // An extra image of the entry; null for its main one.
+  image: string | null;
+};
+
+/**
+ * Where one output of a step stands. ready: what it needs is done, so it can run. message: why it failed, why it's
+ * stale, or what it can't be made from yet. takes: how many it has.
+ */
+export type SlotStatus = {
+  step: string;
+  target: Target;
+  state: SlotState;
+  ready: boolean;
+  takes: number;
+  selected: number | null;
+  message: string | null;
+};
+
+/** A scene as GET /projects/{id}/scenes lists it, with how many of its outputs are in each state. */
+export type SceneSummary = {
+  number: number;
+  direction: string | null;
+  // The script's summary; null without a script.
+  summary: string | null;
+  shots: number;
+  // The first shot with a keyframe, to show the scene by.
+  cover_shot: string | null;
+  states: Partial<Record<SlotState, number>>;
+};
+
+/** A scene as GET /projects/{id}/scenes/{n} returns it (only what the client uses). */
+export type Scene = {
+  number: number;
+  direction: string | null;
+};
+
+export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+
+/** A step and the fields of its target that are set, as jobs record them. */
+export type JobTarget = { step: string } & Partial<Target>;
+
+/**
+ * A run queued for a worker: a scene's (run_all, or one step's run or redo, for one shot or effect or every one), or
+ * a reference image's (generate_asset). A project's jobs run one at a time, in the order they were queued.
+ */
+export type Job = {
+  id: number;
+  project_id: string;
+  scene: number | null;
+  kind: "run" | "redo" | "run_all" | "generate_asset";
+  step: string | null;
+  shot: string | null;
+  effect: string | null;
+  asset_kind: EntryKind | null;
+  asset_id: string | null;
+  asset_image: string | null;
+  status: JobStatus;
+  // A running job stops after its current target once cancelled.
+  cancel_requested: boolean;
+  // The targets it finished, and the one it's working on.
+  progress: JobTarget[];
+  current: JobTarget | null;
+  error: string | null;
+};
+
+/** What a scene job does: everything that can run, or one step (for one shot or effect), again with redo. */
+export type RunRequest = { action: "run_all" } | { action: "run" | "redo"; step: string; shot?: string; effect?: string };
+
+/** A shot's sound effect: when it starts in the shot and how long it lasts, or an effect track of the project's. */
+export type SoundEffect = {
+  id?: string | null;
+  description: string;
+  start_seconds: number;
+  duration_seconds: number;
+  track?: string | null;
+};
+
+/**
+ * One shot of a script. images: which images of each entry in it to show, by entry ID ("main" for the main one).
+ * speaker: a character's ID, or null for the narrator.
+ */
+export type Shot = {
+  id?: string | null;
+  visual: string;
+  camera: string;
+  location: string | null;
+  characters: string[];
+  props: string[];
+  images: Record<string, string[]>;
+  line: string;
+  speaker: string | null;
+  line_kind: "narration" | "dialogue";
+  sounds: SoundEffect[];
+};
+
+/**
+ * A scene's script: its music (new, a track as it is, or a variation on one), its ambience and its shots. The new_*
+ * lists are what the script added to the bible, which the client passes on as they are.
+ */
+export type Script = {
+  summary: string;
+  music: { needed: boolean; description: string; track?: string | null; variation_of?: string | null };
+  ambience: { needed: boolean; description: string; track?: string | null };
+  shots: Shot[];
+  new_characters: unknown[];
+  new_locations: unknown[];
+  new_props: unknown[];
+};
 
 export type Track = {
   id: string;
@@ -125,6 +270,19 @@ export type TrackKindRule = {
   example_description: string;
 };
 
+/**
+ * A step of a scene's production. scope: whether it makes one output per scene, shot, sound effect or reference image
+ * (asset). media: how its output is shown. uploadable: whether a file can be uploaded as a take.
+ */
+export type StepInfo = {
+  name: string;
+  label: string;
+  scope: "scene" | "shot" | "effect" | "asset";
+  model_type: ModelType | null;
+  media: "script" | "image" | "audio" | "video" | "captions";
+  uploadable: boolean;
+};
+
 /** What a project can hold, for the form to check before sending it; the API checks everything again. */
 export type ProjectRules = {
   max_seed: number;
@@ -139,6 +297,8 @@ export type ProjectRules = {
   // The type of model each step that uses one takes, by step; a project's models are changed per step.
   model_steps: Record<string, ModelType>;
   track_kinds: TrackKindRule[];
+  // Every step, in the order a scene runs them.
+  steps: StepInfo[];
 };
 
 /** A voice cloned from a recording, now the speaker's voice on platform. */
@@ -309,10 +469,62 @@ export async function getAssetSlot(
   kind: EntryKind,
   assetId: string,
   image?: string,
-): Promise<AssetSlot> {
-  const path = assetPath(projectId, kind, assetId);
-  const asset = await request<{ slot: AssetSlot }>(image ? `${path}?image=${encodeURIComponent(image)}` : path, { token });
+): Promise<Slot> {
+  const asset = await request<{ slot: Slot }>(assetPath(projectId, kind, assetId) + query({ image }), { token });
   return asset.slot;
+}
+
+/** Makes take the one in use of an entry's reference image (its main one, or with image, an extra one). */
+export function selectReferenceTake(
+  token: string,
+  projectId: string,
+  kind: EntryKind,
+  assetId: string,
+  image: string | null,
+  take: number,
+): Promise<void> {
+  const path = `${assetPath(projectId, kind, assetId)}/selected${query({ image })}`;
+  return request(path, { method: "PUT", token, body: { take } });
+}
+
+/** Keeps the reference image in use although what it was made from changed. */
+export function acceptReference(
+  token: string,
+  projectId: string,
+  kind: EntryKind,
+  assetId: string,
+  image: string | null,
+): Promise<void> {
+  return request(`${assetPath(projectId, kind, assetId)}/accept${query({ image })}`, { method: "POST", token });
+}
+
+/** Pins the seed every take of the reference image is made with, or with null, lets each pick a new one. */
+export function setReferenceSeed(
+  token: string,
+  projectId: string,
+  kind: EntryKind,
+  assetId: string,
+  image: string | null,
+  seed: number | null,
+): Promise<void> {
+  const path = `${assetPath(projectId, kind, assetId)}/seed${query({ image })}`;
+  return request(path, { method: "PUT", token, body: { seed } });
+}
+
+/** Where every reference image of the bible stands: each character's, location's and prop's, main image first. */
+export function listReferences(token: string, projectId: string): Promise<SlotStatus[]> {
+  return request(`/projects/${encodeURIComponent(projectId)}/assets`, { token });
+}
+
+/** Queues a new take of an entry's reference image (its main one, or with image, an extra one). */
+export function queueReference(
+  token: string,
+  projectId: string,
+  kind: EntryKind,
+  assetId: string,
+  image?: string | null,
+): Promise<Job> {
+  return request(`${assetPath(projectId, kind, assetId)}/jobs${query({ image })}`, { method: "POST", token });
 }
 
 /** Relabels one of an entry's extra images; its ID stays. */
@@ -389,6 +601,104 @@ export function updateDocument(
 export function deleteDocument(token: string, projectId: string, documentId: string): Promise<void> {
   const path = `/projects/${encodeURIComponent(projectId)}/documents/${encodeURIComponent(documentId)}`;
   return request(path, { method: "DELETE", token });
+}
+
+const scenesPath = (projectId: string) => `/projects/${encodeURIComponent(projectId)}/scenes`;
+
+export function listScenes(token: string, projectId: string): Promise<SceneSummary[]> {
+  return request(scenesPath(projectId), { token });
+}
+
+/** Adds a scene after the last one; direction says what happens in it, or with null, the story goes on. */
+export async function createScene(token: string, projectId: string, direction: string | null): Promise<number> {
+  const created = await request<{ number: number }>(scenesPath(projectId), {
+    method: "POST",
+    token,
+    body: { direction },
+  });
+  return created.number;
+}
+
+export function getScene(token: string, projectId: string, scene: number): Promise<Scene> {
+  return request(`${scenesPath(projectId)}/${scene}`, { token });
+}
+
+/** Deletes a scene with its takes, files and queued jobs; the other scenes keep their numbers. */
+export function deleteScene(token: string, projectId: string, scene: number): Promise<void> {
+  return request(`${scenesPath(projectId)}/${scene}`, { method: "DELETE", token });
+}
+
+/** Sets what happens in the scene, which the script is written from; null lets the story go on. */
+export function setSceneDirection(token: string, projectId: string, scene: number, direction: string | null): Promise<void> {
+  return request(`${scenesPath(projectId)}/${scene}/direction`, { method: "PUT", token, body: { direction } });
+}
+
+/** Where every output of the scene stands, in the order the steps run. */
+export function getSceneStatus(token: string, projectId: string, scene: number): Promise<SlotStatus[]> {
+  return request(`${scenesPath(projectId)}/${scene}/status`, { token });
+}
+
+/** The scene's selected script; 409 while it has none. */
+export function getScript(token: string, projectId: string, scene: number): Promise<Script> {
+  return request(`${scenesPath(projectId)}/${scene}/script`, { token });
+}
+
+/** Saves an edited script as a new take; shots keep their IDs, and new ones get one. */
+export function saveScript(token: string, projectId: string, scene: number, script: Script): Promise<void> {
+  return request(`${scenesPath(projectId)}/${scene}/script`, { method: "PUT", token, body: script });
+}
+
+/** Which of a scene's outputs: a step's for the scene, or for a shot (and a sound effect in it). */
+export type SlotRef = { scene: number; step: string; shot?: string | null; effect?: string | null };
+
+const slotPath = (projectId: string, { scene, step }: SlotRef) =>
+  `${scenesPath(projectId)}/${scene}/slots/${encodeURIComponent(step)}`;
+const slotQuery = ({ shot, effect }: SlotRef) => query({ shot, effect });
+
+export function getSlot(token: string, projectId: string, slot: SlotRef): Promise<Slot> {
+  return request(slotPath(projectId, slot) + slotQuery(slot), { token });
+}
+
+/** Makes take the one in use. */
+export function selectTake(token: string, projectId: string, slot: SlotRef, take: number): Promise<void> {
+  return request(`${slotPath(projectId, slot)}/selected${slotQuery(slot)}`, { method: "PUT", token, body: { take } });
+}
+
+/** Keeps the take in use although what it was made from changed, so it's no longer stale. */
+export function acceptTake(token: string, projectId: string, slot: SlotRef): Promise<void> {
+  return request(`${slotPath(projectId, slot)}/accept${slotQuery(slot)}`, { method: "POST", token });
+}
+
+/** Pins the seed every run of the output uses, or with null, lets each run pick a new one. */
+export function setSlotSeed(token: string, projectId: string, slot: SlotRef, seed: number | null): Promise<void> {
+  return request(`${slotPath(projectId, slot)}/seed${slotQuery(slot)}`, { method: "PUT", token, body: { seed } });
+}
+
+/** Adds a file made elsewhere as a new take, in use from then on; a voice's length is read from it. */
+export function uploadTake(token: string, projectId: string, slot: SlotRef, file: Blob, fileName: string): Promise<Slot> {
+  const body = new FormData();
+  body.set("file", file, fileName);
+  return request(`${slotPath(projectId, slot)}/takes${slotQuery(slot)}`, { method: "POST", token, body });
+}
+
+/** Queues a run of the scene; poll the job, or the project's jobs, to follow it. */
+export function queueSceneJob(token: string, projectId: string, scene: number, run: RunRequest): Promise<Job> {
+  return request(`${scenesPath(projectId)}/${scene}/jobs`, { method: "POST", token, body: run });
+}
+
+/** The project's jobs, oldest first: those in one of statuses, or every one. */
+export function listJobs(token: string, projectId: string, statuses: JobStatus[] = []): Promise<Job[]> {
+  const filter = statuses.length ? `?${new URLSearchParams(statuses.map((status) => ["status", status]))}` : "";
+  return request(`/projects/${encodeURIComponent(projectId)}/jobs${filter}`, { token });
+}
+
+export function getJob(token: string, jobId: number): Promise<Job> {
+  return request(`/jobs/${jobId}`, { token });
+}
+
+/** Cancels a queued job, or stops a running one after its current target. */
+export function cancelJob(token: string, jobId: number): Promise<Job> {
+  return request(`/jobs/${jobId}/cancel`, { method: "POST", token });
 }
 
 /**

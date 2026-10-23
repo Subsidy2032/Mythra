@@ -9,10 +9,14 @@ import { AppIcon } from "./app-icon";
 import styles from "./app-bar.module.css";
 import { ThemeSwitch } from "./theme-switch";
 
-// Each page's name, shown after the app's, by its path; a page without one shows the app's name alone.
+// Each page's name, shown after the app's, by its path (a scene's has its number); a page without one shows the
+// app's name alone.
 const TITLES: [RegExp, string][] = [
   [/^\/projects\/new$/, "New project"],
+  [/^\/projects\/[^/]+$/, "Project"],
   [/^\/projects\/[^/]+\/edit$/, "Edit project"],
+  [/^\/projects\/[^/]+\/scenes\/(\d+)$/, "Scene $1"],
+  [/^\/projects\/[^/]+\/scenes\/(\d+)\/script$/, "Scene $1 script"],
 ];
 
 /**
@@ -21,7 +25,8 @@ const TITLES: [RegExp, string][] = [
  */
 export function AppBar({ theme }: { theme: Theme | null }) {
   const pathname = usePathname();
-  const title = TITLES.find(([path]) => path.test(pathname))?.[1];
+  const [path, name] = TITLES.find(([path]) => path.test(pathname)) ?? [];
+  const title = path && name && pathname.replace(path, name);
   return (
     <header className={styles.appBar}>
       <Link href="/" className={styles.brand}>

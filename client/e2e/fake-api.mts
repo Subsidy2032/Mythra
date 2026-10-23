@@ -7,6 +7,11 @@
 // /__script-uses/<project> (a list as GET /projects/<project>/script-uses returns it), and read what the client
 // created (and the suggestions it asked for) with GET /__state. Projects can also be listed, read and edited, as the
 // home and edit pages do.
+//
+// Scenes run a pretend pipeline: the steps of PROJECT_RULES, with a fixed script, each output made as one take. Jobs
+// wait until a test moves them on: POST /__jobs/start starts the first queued one, /__jobs/finish finishes the running
+// one (starting it first if none runs), making everything it covers, and /__jobs/fail {"error"} fails it. Nothing
+// happens by time, so the tests are the same every run.
 // Run with: PORT=4010 node e2e/fake-api.mts
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
@@ -80,6 +85,10 @@ let suggestions: Suggestion[] = [];
 let voiceLists: string[] = [];
 // The voices whose sample lines were spoken, as "<platform>/<id>/<voice>", in order.
 let spokenSamples: string[] = [];
+// Each project's scenes, by number.
+let scenes = new Map<string, Map<number, FakeScene>>();
+// Every job, in the order it was queued.
+let jobs: FakeJob[] = [];
 
 // The models that can run. Those that aren't the default of their type are there to be chosen instead.
 const MODELS = [
@@ -145,6 +154,18 @@ const PROJECT_RULES = {
       example_name: "Lighthouse surf",
       example_description: "Waves breaking on rocks, gulls, a distant foghorn",
     },
+  ],
+  steps: [
+    { name: "script", label: "Script", scope: "scene", model_type: "text", media: "script", uploadable: false },
+    { name: "reference_image", label: "Reference images", scope: "asset", model_type: "image", media: "image", uploadable: true },
+    { name: "voice", label: "Voice", scope: "shot", model_type: "speech", media: "audio", uploadable: true },
+    { name: "keyframe", label: "Keyframe", scope: "shot", model_type: "image", media: "image", uploadable: true },
+    { name: "video", label: "Video", scope: "shot", model_type: "video", media: "video", uploadable: true },
+    { name: "lipsync", label: "Lip sync", scope: "shot", model_type: "lipsync", media: "video", uploadable: true },
+    { name: "sound_effect", label: "Sound effects", scope: "effect", model_type: "sound", media: "audio", uploadable: true },
+    { name: "ambience", label: "Ambience", scope: "scene", model_type: "sound", media: "audio", uploadable: true },
+    { name: "music", label: "Music", scope: "scene", model_type: "music", media: "audio", uploadable: true },
+    { name: "subtitles", label: "Subtitles", scope: "scene", model_type: null, media: "captions", uploadable: true },
   ],
 };
 // What fake-speech offers; "plain" is the platform's default voice.
@@ -280,6 +301,270 @@ function projectOf(id: string): Project {
   return project;
 }
 
+// Scenes: a pretend pipeline over PROJECT_RULES.steps, enough for the scene pages.
+
+type FakeTake = {
+  number: number;
+  content: Record<string, unknown> | null;
+  prompt: string;
+  source: string;
+  duration_seconds: number | null;
+  seed: number | null;
+  created_at: string;
+};
+type FakeSlot = { takes: FakeTake[]; selected: number | null; error: string | null; seed: number | null; stale: boolean };
+type FakeScene = { number: number; direction: string | null; slots: Record<string, FakeSlot>; nextShot: number; nextEffect: number };
+type FakeTarget = {
+  scene: number | null;
+  shot: string | null;
+  effect: string | null;
+  asset_kind: string | null;
+  asset_id: string | null;
+  image: string | null;
+};
+type FakeStatus = {
+  step: string;
+  target: FakeTarget;
+  state: string;
+  ready: boolean;
+  takes: number;
+  selected: number | null;
+  message: string | null;
+};
+type FakeShot = {
+  id?: string;
+  visual: string;
+  camera: string;
+  line: string;
+  speaker: string | null;
+  line_kind: string;
+  characters: string[];
+  location: string | null;
+  props: string[];
+  sounds: { id?: string; description: string; start_seconds: number; duration_seconds: number }[];
+};
+type FakeScript = { summary: string; music: { needed: boolean }; ambience: { needed: boolean }; shots: FakeShot[] };
+type FakeJob = {
+  id: number;
+  project_id: string;
+  scene: number | null;
+  kind: string;
+  step: string | null;
+  shot: string | null;
+  effect: string | null;
+  asset_kind: string | null;
+  asset_id: string | null;
+  asset_image: string | null;
+  status: string;
+  cancel_requested: boolean;
+  progress: Record<string, unknown>[];
+  current: Record<string, unknown> | null;
+  error: string | null;
+};
+
+const SATISFIED = ["done", "skipped"];
+const NEEDS_WORK = ["pending", "failed", "stale"];
+// A take's file, by how its step's output is shown.
+const MEDIA_FILES: Record<string, { data: Buffer; type: string }> = {
+  image: { data: Buffer.from(SUGGESTED_IMAGE, "base64"), type: "image/png" },
+  audio: { data: Buffer.from(SILENT_MP3, "base64"), type: "audio/mpeg" },
+  video: { data: Buffer.from("not really a video"), type: "video/mp4" },
+  captions: { data: Buffer.from("WEBVTT\n\n00:00.000 --> 00:02.500\nNobody had lit the lamp in years.\n"), type: "text/vtt" },
+};
+
+const target = (fields: Partial<FakeTarget>): FakeTarget => ({
+  ...{ scene: null, shot: null, effect: null, asset_kind: null, asset_id: null, image: null },
+  ...fields,
+});
+const slotKey = (step: string, { shot, effect }: FakeTarget) => [step, shot, effect].filter(Boolean).join("/");
+const stepOf = (name: string) => PROJECT_RULES.steps.find((step) => step.name === name);
+
+function sceneOf(projectId: string, number: number): FakeScene {
+  projectOf(projectId);
+  const scene = scenes.get(projectId)?.get(number);
+  if (!scene) throw new HttpError(404, `No scene ${number} in project '${projectId}'`);
+  return scene;
+}
+
+/** The scenes as GET /__state shows them: by project, then number. */
+function sceneState() {
+  return Object.fromEntries([...scenes].map(([id, byNumber]) => [id, Object.fromEntries(byNumber)]));
+}
+
+function slotOf(scene: FakeScene, key: string): FakeSlot {
+  return (scene.slots[key] ??= { takes: [], selected: null, error: null, seed: null, stale: false });
+}
+
+function addTake(slot: FakeSlot, source: string, content: Record<string, unknown> | null = null): void {
+  const number = slot.takes.length + 1;
+  const created_at = new Date(Date.UTC(2026, 9, 2) + number * 1000).toISOString();
+  slot.takes.push({ number, content, prompt: content ? "" : "What the model was asked", source, duration_seconds: null, seed: null, created_at });
+  Object.assign(slot, { selected: number, error: null, stale: false });
+}
+
+function scriptOf(scene: FakeScene): FakeScript | null {
+  const slot = scene.slots.script;
+  return slot?.selected ? (slot.takes[slot.selected - 1].content as FakeScript) : null;
+}
+
+/** Gives shots and sound effects without an ID the next one, as prepare_script does. */
+function prepareScript(scene: FakeScene, script: FakeScript): FakeScript {
+  for (const shot of script.shots) {
+    shot.id ??= `shot_${String(scene.nextShot++).padStart(2, "0")}`;
+    for (const sound of shot.sounds) sound.id ??= `sfx_${String(scene.nextEffect++).padStart(2, "0")}`;
+  }
+  return script;
+}
+
+/** The script the text model "writes": the lighthouse at dusk, then the project's first character speaking. */
+function writtenScript(project: Project, scene: FakeScene): FakeScript {
+  const hero = project.characters[0];
+  const location = project.locations[0]?.id ?? null;
+  const shot = (fields: Partial<FakeShot>) => ({
+    ...{ visual: "", camera: "", location, characters: [], props: [], images: {}, line: "", speaker: null },
+    ...{ line_kind: "narration", sounds: [] },
+    ...fields,
+  });
+  return prepareScript(scene, {
+    summary: scene.direction ? `${scene.direction}.` : "The story goes on.",
+    music: { needed: true, description: "Low strings" },
+    ambience: { needed: false, description: "" },
+    shots: [
+      shot({ visual: "The lighthouse at dusk", camera: "Wide", line: "Nobody had lit the lamp in years.",
+             sounds: [{ description: "A gull cries", start_seconds: 0.5, duration_seconds: 1.5 }] }),
+      shot({ visual: `${hero?.name ?? "The keeper"} looks up`, camera: "Close-up", characters: hero ? [hero.id] : [],
+             line: "Who's there?", speaker: hero?.id ?? null, line_kind: hero ? "dialogue" : "narration" }),
+    ],
+    new_characters: [],
+    new_locations: [],
+    new_props: [],
+  } as FakeScript);
+}
+
+/** Where every output of the scene stands, in the order of the steps, as GET .../status returns it. */
+function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
+  const rows: FakeStatus[] = [];
+  const stateOf = (step: string, at: FakeTarget) => rows.find((row) => row.step === step && slotKey(step, row.target) === slotKey(step, at))?.state;
+  const satisfied = (step: string, at: FakeTarget) => SATISFIED.includes(stateOf(step, at) ?? "");
+  // skip: why the output isn't needed, as the real steps say; it's skipped from the start.
+  const add = (step: string, at: FakeTarget, skip: string | false, ready: boolean) => {
+    const slot = scene.slots[slotKey(step, at)];
+    const state = skip ? "skipped" : slot?.error ? "failed" : slot?.stale ? "stale" : slot?.selected ? "done" : "pending";
+    const message = skip || slot?.error || (slot?.stale ? "What it was made from changed" : null);
+    rows.push({ step, target: at, state, ready, takes: slot?.takes.length ?? 0, selected: slot?.selected ?? null, message });
+  };
+  const sceneTarget = target({ scene: scene.number });
+  add("script", sceneTarget, false, true);
+  const script = scriptOf(scene);
+  const shots = script?.shots ?? [];
+  const scripted = satisfied("script", sceneTarget);
+  const used = new Set(shots.flatMap((shot) => [
+    ...shot.characters.map((id) => `character/${id}`),
+    ...(shot.location ? [`location/${shot.location}`] : []),
+    ...shot.props.map((id) => `prop/${id}`),
+  ]));
+  for (const key of used) {
+    const [kind, id] = key.split("/");
+    const made = project.images[key];
+    rows.push({ step: "reference_image", target: target({ asset_kind: kind, asset_id: id }), state: made ? "done" : "pending",
+                ready: true, takes: made ? 1 : 0, selected: made ? 1 : null, message: null });
+  }
+  for (const shot of shots) {
+    const at = target({ scene: scene.number, shot: shot.id });
+    add("voice", at, !shot.line && "The shot has no spoken line", scripted);
+    add("keyframe", at, false, scripted);
+    add("video", at, false, satisfied("voice", at) && satisfied("keyframe", at));
+    const lipsync = (shot.line_kind !== "dialogue" || !shot.line) && "Only dialogue shots need lip sync";
+    add("lipsync", at, lipsync, satisfied("video", at) && satisfied("voice", at));
+  }
+  for (const shot of shots) {
+    for (const sound of shot.sounds) {
+      const shotTarget = target({ scene: scene.number, shot: shot.id });
+      add("sound_effect", target({ scene: scene.number, shot: shot.id, effect: sound.id }), false, satisfied("voice", shotTarget));
+    }
+  }
+  const voiced = scripted && shots.every((shot) => satisfied("voice", target({ scene: scene.number, shot: shot.id })));
+  add("ambience", sceneTarget, !!script && !script.ambience.needed && "The script says this scene has no background ambience", voiced);
+  add("music", sceneTarget, !!script && !script.music.needed && "The script says this scene doesn't need music", voiced);
+  add("subtitles", sceneTarget, false, voiced);
+  // In step order, as the API lists them.
+  const order = PROJECT_RULES.steps.map((step) => step.name);
+  return rows.sort((a, b) => order.indexOf(a.step) - order.indexOf(b.step));
+}
+
+/** Makes one output: a new take, selected; a reference image is the project's. */
+function make(project: Project, scene: FakeScene | null, step: string, at: FakeTarget): void {
+  if (step === "reference_image") {
+    const key = [at.asset_kind, at.asset_id, at.image].filter(Boolean).join("/");
+    project.images[key] = { bytes: MEDIA_FILES.image.data.length, png: true };
+    kept.get(project.id)!.files[key] = MEDIA_FILES.image;
+    return;
+  }
+  const content = step === "script" ? (writtenScript(project, scene!) as unknown as Record<string, unknown>) : null;
+  addTake(slotOf(scene!, slotKey(step, at)), "generated", content);
+}
+
+const fields = (step: string, at: FakeTarget) => ({
+  step,
+  ...Object.fromEntries(Object.entries(at).filter(([, value]) => value !== null)),
+});
+
+/** The outputs a job makes, in order, given how the scene stands; run_all goes on until nothing is left. */
+function nextTarget(job: FakeJob, project: Project): FakeStatus | undefined {
+  if (job.kind === "generate_asset") {
+    const at = target({ asset_kind: job.asset_kind, asset_id: job.asset_id, image: job.asset_image });
+    return job.progress.length ? undefined : { step: "reference_image", target: at } as FakeStatus;
+  }
+  const scene = sceneOf(project.id, job.scene!);
+  const done = (row: FakeStatus) => job.progress.some((each) => JSON.stringify(each) === JSON.stringify(fields(row.step, row.target)));
+  return sceneStatus(project, scene).find((row) => {
+    if (done(row)) return false;
+    if (job.kind === "run_all") return NEEDS_WORK.includes(row.state) && row.ready;
+    return (
+      row.step === job.step &&
+      (job.shot === null || row.target.shot === job.shot) &&
+      (job.effect === null || row.target.effect === job.effect) &&
+      (job.kind === "redo" || NEEDS_WORK.includes(row.state))
+    );
+  });
+}
+
+function startJob(): FakeJob {
+  const running = jobs.find((job) => job.status === "running");
+  if (running) return running;
+  const job = jobs.find((each) => each.status === "queued");
+  if (!job) throw new HttpError(409, "No job is queued");
+  job.status = "running";
+  const next = nextTarget(job, projectOf(job.project_id));
+  job.current = next ? fields(next.step, next.target) : null;
+  return job;
+}
+
+function enqueue(projectId: string, fieldsGiven: Partial<FakeJob>): FakeJob {
+  const job: FakeJob = {
+    ...{ id: jobs.length + 1, project_id: projectId, scene: null, kind: "run", step: null, shot: null, effect: null },
+    ...{ asset_kind: null, asset_id: null, asset_image: null, status: "queued", cancel_requested: false, progress: [] },
+    ...{ current: null, error: null },
+    ...fieldsGiven,
+  };
+  jobs.push(job);
+  return job;
+}
+
+/** Edits wait while one of the project's jobs runs, as on the real API. */
+function ensureIdle(projectId: string): void {
+  const running = jobs.find((job) => job.project_id === projectId && job.status === "running");
+  if (running) {
+    throw new HttpError(409, `Project '${projectId}' is busy running job ${running.id}; wait for it to finish or cancel it`);
+  }
+}
+
+/** The scene and target of a slot route: ?shot= and ?effect= pick a shot's or a sound effect's. */
+function slotTarget(sceneNumber: string, query: string | undefined): FakeTarget {
+  const params = new URLSearchParams(query ?? "");
+  return target({ scene: Number(sceneNumber), shot: params.get("shot"), effect: params.get("effect") });
+}
+
 type Handler = (request: IncomingMessage, params: string[]) => Promise<[number, unknown?]>;
 
 // Routes after the first that needs no user require one who chose their own password, as in create_app.
@@ -288,7 +573,10 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   [
     "GET",
     /^\/__state$/,
-    async () => [200, { projects: [...projects.values()], deletedProjects, suggestions, voiceLists, spokenSamples }],
+    async () => [
+      200,
+      { projects: [...projects.values()], deletedProjects, suggestions, voiceLists, spokenSamples, jobs, scenes: sceneState() },
+    ],
     "public",
   ],
   [
@@ -306,6 +594,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       suggestions = [];
       voiceLists = [];
       spokenSamples = [];
+      scenes = new Map();
+      jobs = [];
       failUploads = Boolean(body.failUploads);
       return [204];
     },
@@ -676,9 +966,10 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async (_request, [projectId, kind, id, image]) => {
       const project = projectOf(projectId);
       entryOf(project, kind, id);
-      // One take at most: the image uploaded last.
+      // One take at most: the image uploaded or made last.
       const uploaded = project.images[image ? `${kind}/${id}/${image}` : `${kind}/${id}`];
-      return [200, { status: {}, slot: { takes: uploaded ? [{ number: 1 }] : [], selected: uploaded ? 1 : null } }];
+      const take = { number: 1, content: null, prompt: "", source: "uploaded", duration_seconds: null, seed: null, created_at: null };
+      return [200, { status: {}, slot: { takes: uploaded ? [take] : [], selected: uploaded ? 1 : null, error: null, seed: null } }];
     },
     "active",
   ],
@@ -733,6 +1024,306 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     "GET",
     /^\/projects\/([\w-]+)\/(?:characters\/(\w+)|narrator)\/voice-sample\/file$/,
     async (_request, [id, character]) => fileOf(id, `voice/${character ? `character/${character}` : "narrator"}`),
+    "active",
+  ],
+  [
+    "POST",
+    /^\/__jobs\/start$/,
+    async () => [200, startJob()],
+    "public",
+  ],
+  [
+    "POST",
+    /^\/__jobs\/finish$/,
+    async () => {
+      const job = startJob();
+      const project = projectOf(job.project_id);
+      for (let next = nextTarget(job, project); next; next = nextTarget(job, project)) {
+        make(project, job.scene === null ? null : sceneOf(project.id, job.scene), next.step, next.target);
+        job.progress.push(fields(next.step, next.target));
+      }
+      Object.assign(job, { status: "succeeded", current: null });
+      return [200, job];
+    },
+    "public",
+  ],
+  [
+    "POST",
+    /^\/__jobs\/fail$/,
+    async (request) => {
+      const job = startJob();
+      const { error } = (await readJson(request)) as { error: string };
+      const { step, ...at } = job.current ?? {};
+      if (job.scene !== null && step) slotOf(sceneOf(job.project_id, job.scene), slotKey(String(step), target(at))).error = error;
+      Object.assign(job, { status: "failed", current: null, error });
+      return [200, job];
+    },
+    "public",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/scenes$/,
+    async (_request, [projectId]) => {
+      const project = projectOf(projectId);
+      const summaries = [...(scenes.get(projectId)?.values() ?? [])].map((scene) => {
+        const rows = sceneStatus(project, scene);
+        const states: Record<string, number> = {};
+        for (const row of rows) states[row.state] = (states[row.state] ?? 0) + 1;
+        const script = scriptOf(scene);
+        const cover = script?.shots.find((shot) => scene.slots[`keyframe/${shot.id}`]?.selected)?.id ?? null;
+        const { number, direction } = scene;
+        return { number, direction, summary: script?.summary ?? null, shots: script?.shots.length ?? 0, cover_shot: cover, states };
+      });
+      return [200, summaries.sort((a, b) => a.number - b.number)];
+    },
+    "active",
+  ],
+  [
+    "POST",
+    /^\/projects\/([\w-]+)\/scenes$/,
+    async (request, [projectId]) => {
+      projectOf(projectId);
+      ensureIdle(projectId);
+      const { direction = null } = (await readJson(request)) as { direction?: string | null };
+      const byNumber = scenes.get(projectId) ?? new Map<number, FakeScene>();
+      scenes.set(projectId, byNumber);
+      const number = Math.max(0, ...byNumber.keys()) + 1;
+      byNumber.set(number, { number, direction, slots: {}, nextShot: 1, nextEffect: 1 });
+      return [201, { number }];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)$/,
+    async (_request, [projectId, number]) => {
+      const { direction, slots } = sceneOf(projectId, Number(number));
+      return [200, { number: Number(number), direction, slots }];
+    },
+    "active",
+  ],
+  [
+    "DELETE",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)$/,
+    async (_request, [projectId, number]) => {
+      sceneOf(projectId, Number(number));
+      ensureIdle(projectId);
+      scenes.get(projectId)!.delete(Number(number));
+      jobs = jobs.filter((job) => !(job.project_id === projectId && job.scene === Number(number)));
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/direction$/,
+    async (request, [projectId, number]) => {
+      const scene = sceneOf(projectId, Number(number));
+      ensureIdle(projectId);
+      scene.direction = ((await readJson(request)) as { direction: string | null }).direction;
+      // The script was written from it.
+      if (scene.slots.script?.selected) scene.slots.script.stale = true;
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/status$/,
+    async (_request, [projectId, number]) => [200, sceneStatus(projectOf(projectId), sceneOf(projectId, Number(number)))],
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/script$/,
+    async (_request, [projectId, number]) => {
+      const script = scriptOf(sceneOf(projectId, Number(number)));
+      if (!script) throw new HttpError(409, `Scene ${number} has no script yet`);
+      return [200, script];
+    },
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/script$/,
+    async (request, [projectId, number]) => {
+      const scene = sceneOf(projectId, Number(number));
+      ensureIdle(projectId);
+      const before = scriptOf(scene);
+      const script = prepareScript(scene, (await readJson(request)) as FakeScript);
+      if (!Array.isArray(script.shots)) return [422, { detail: [{ msg: "Field required" }] }];
+      const missing = script.shots.find((shot) => shot.line_kind === "dialogue" && !shot.speaker);
+      if (missing) throw new HttpError(400, `${missing.id} is dialogue, so it needs a speaker`);
+      addTake(slotOf(scene, "script"), "edited", script as unknown as Record<string, unknown>);
+      // What a changed shot made goes out of date.
+      for (const shot of script.shots) {
+        const old = before?.shots.find((each) => each.id === shot.id);
+        if (!old || (old.visual === shot.visual && old.line === shot.line)) continue;
+        for (const step of ["voice", "keyframe", "video", "lipsync"]) {
+          const slot = scene.slots[`${step}/${shot.id}`];
+          if (slot?.selected) slot.stale = true;
+        }
+      }
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)(?:\?(.*))?$/,
+    async (_request, [projectId, number, step, query]) => {
+      const slot = slotOf(sceneOf(projectId, Number(number)), slotKey(step, slotTarget(number, query)));
+      const { takes, selected, error, seed } = slot;
+      return [200, { takes, selected, error, seed, skipped_hash: null }];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)\/file(?:\?(.*))?$/,
+    async (_request, [projectId, number, step, query]) => {
+      const slot = sceneOf(projectId, Number(number)).slots[slotKey(step, slotTarget(number, query))];
+      const take = Number(new URLSearchParams(query ?? "").get("take")) || slot?.selected;
+      if (!take || !slot?.takes[take - 1]) throw new HttpError(404, `No take ${take ?? ""}`.trim());
+      return [200, { file: MEDIA_FILES[stepOf(step)!.media].data, type: MEDIA_FILES[stepOf(step)!.media].type }];
+    },
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)\/selected(?:\?(.*))?$/,
+    async (request, [projectId, number, step, query]) => {
+      const scene = sceneOf(projectId, Number(number));
+      ensureIdle(projectId);
+      const slot = slotOf(scene, slotKey(step, slotTarget(number, query)));
+      const { take } = (await readJson(request)) as { take: number };
+      if (!slot.takes[take - 1]) throw new HttpError(404, `No take ${take}`);
+      Object.assign(slot, { selected: take, error: null });
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "POST",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)\/accept(?:\?(.*))?$/,
+    async (_request, [projectId, number, step, query]) => {
+      const scene = sceneOf(projectId, Number(number));
+      ensureIdle(projectId);
+      Object.assign(slotOf(scene, slotKey(step, slotTarget(number, query))), { stale: false, error: null });
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)\/seed(?:\?(.*))?$/,
+    async (request, [projectId, number, step, query]) => {
+      const scene = sceneOf(projectId, Number(number));
+      ensureIdle(projectId);
+      const { seed } = (await readJson(request)) as { seed: number | null };
+      const slot = slotOf(scene, slotKey(step, slotTarget(number, query)));
+      slot.seed = seed;
+      if (slot.selected) slot.stale = true;
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "POST",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)\/takes(?:\?(.*))?$/,
+    async (_request, [projectId, number, step, query]) => {
+      const scene = sceneOf(projectId, Number(number));
+      ensureIdle(projectId);
+      if (step === "script") throw new HttpError(400, "Use edit_script for scripts");
+      const slot = slotOf(scene, slotKey(step, slotTarget(number, query)));
+      addTake(slot, "uploaded");
+      const { takes, selected, error, seed } = slot;
+      return [201, { takes, selected, error, seed, skipped_hash: null }];
+    },
+    "active",
+  ],
+  [
+    "POST",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/jobs$/,
+    async (request, [projectId, number]) => {
+      sceneOf(projectId, Number(number));
+      const { action = "run", step = null, shot = null, effect = null } = (await readJson(request)) as Record<string, string>;
+      if (action !== "run_all" && !stepOf(step ?? "")) throw new HttpError(400, `Unknown step '${step}'`);
+      return [202, enqueue(projectId, { scene: Number(number), kind: action, step, shot, effect })];
+    },
+    "active",
+  ],
+  [
+    "POST",
+    /^\/projects\/([\w-]+)\/assets\/(character|location|prop)\/([\w-]+)\/jobs(?:\?image=([\w-]+))?$/,
+    async (_request, [projectId, kind, id, image]) => {
+      const entry = entryOf(projectOf(projectId), kind, id);
+      if (entry.must_match) throw new HttpError(400, `Upload a reference image of ${entry.name}: it must match the real object exactly`);
+      const fieldsGiven = { kind: "generate_asset", step: "reference_image", asset_kind: kind, asset_id: id, asset_image: image ?? null };
+      return [202, enqueue(projectId, fieldsGiven)];
+    },
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/projects\/([\w-]+)\/assets\/(character|location|prop)\/([\w-]+)\/(selected|seed)(?:\?image=([\w-]+))?$/,
+    async (_request, [projectId, kind, id]) => {
+      entryOf(projectOf(projectId), kind, id);
+      ensureIdle(projectId);
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/assets$/,
+    async (_request, [projectId]) => {
+      const project = projectOf(projectId);
+      const rows = (["character", "location", "prop"] as const).flatMap((kind) =>
+        entriesOf(project, kind).flatMap((entry) =>
+          [null, ...(project.extraImages[`${kind}/${entry.id}`] ?? []).map(({ id }) => id)].map((image) => {
+            const made = project.images[[kind, entry.id, image].filter(Boolean).join("/")];
+            const at = target({ asset_kind: kind, asset_id: entry.id, image });
+            return { step: "reference_image", target: at, state: made ? "done" : "pending", ready: true,
+                     takes: made ? 1 : 0, selected: made ? 1 : null, message: null };
+          }),
+        ),
+      );
+      return [200, rows];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/jobs(?:\?(.*))?$/,
+    async (_request, [projectId, query]) => {
+      projectOf(projectId);
+      const statuses = new URLSearchParams(query ?? "").getAll("status");
+      return [200, jobs.filter((job) => job.project_id === projectId && (!statuses.length || statuses.includes(job.status)))];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/jobs\/(\d+)$/,
+    async (_request, [id]) => {
+      const job = jobs.find((each) => each.id === Number(id));
+      if (!job) throw new HttpError(404, `No job ${id}`);
+      return [200, job];
+    },
+    "active",
+  ],
+  [
+    "POST",
+    /^\/jobs\/(\d+)\/cancel$/,
+    async (_request, [id]) => {
+      const job = jobs.find((each) => each.id === Number(id));
+      if (!job) throw new HttpError(404, `No job ${id}`);
+      if (!["queued", "running"].includes(job.status)) throw new HttpError(409, `Job ${id} already finished (${job.status})`);
+      if (job.status === "queued") job.status = "cancelled";
+      else job.cancel_requested = true;
+      return [200, job];
+    },
     "active",
   ],
   [

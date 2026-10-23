@@ -8,6 +8,7 @@ from server.production.target import Target
 
 class LipSyncStep(Step):
     NAME = "lipsync"
+    LABEL = "Lip sync"
     MODEL_TYPE = ModelType.LIPSYNC
     SCOPE = "shot"
     EXTENSION = ".mp4"

@@ -1,7 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import sharp from "sharp";
 
-import { ALICE_PASSWORD, apiState, formError, logIn, resetApi } from "./helpers";
+import { ALICE_PASSWORD, apiState, asAlice, formError, logIn, resetApi } from "./helpers";
 import { API_URL } from "./servers";
 
 test.beforeEach(async ({ request }) => {
@@ -13,19 +13,6 @@ const png = () =>
   sharp({ create: { width: 8, height: 8, channels: 3, background: "#3050c0" } })
     .png()
     .toBuffer();
-
-type Body = Pick<NonNullable<Parameters<APIRequestContext["fetch"]>[1]>, "data" | "multipart">;
-
-/** Calls the fake API as alice, to set up a project as if it had been made earlier. */
-async function asAlice(request: APIRequestContext) {
-  const login = await request.post(`${API_URL}/auth/login`, { data: { username: "alice", password: ALICE_PASSWORD } });
-  const headers = { Authorization: `Bearer ${(await login.json()).token}` };
-  return async (method: "POST" | "PUT", path: string, body: Body) => {
-    const response = await request.fetch(`${API_URL}${path}`, { method, headers, ...body });
-    expect(response.ok(), `${method} ${path}`).toBe(true);
-    return response.status() === 204 ? null : response.json();
-  };
-}
 
 /**
  * Night Signal as saved: Mara with an image, a side view and a voice; the lighthouse; a theme of Mara's; a brief and
@@ -53,6 +40,8 @@ async function openEditor(page: Page) {
   await logIn(page, "alice", ALICE_PASSWORD);
   await expect(page).toHaveURL("/");
   await page.getByRole("link", { name: /Night Signal/ }).click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  await page.getByRole("link", { name: "Edit project" }).click();
   await expect(page).toHaveURL("/projects/night-signal/edit");
 }
 
@@ -63,7 +52,7 @@ test("an empty home page offers to start a project", async ({ page }) => {
   await expect(page).toHaveURL("/projects/new");
 });
 
-test("lists the projects newest first, each leading to its edit page", async ({ page, request }) => {
+test("lists the projects newest first, each leading to its page", async ({ page, request }) => {
   const call = await asAlice(request);
   await call("POST", "/projects", { data: { title: "Night Signal", premise: "A sunken ship.", aspect_ratio: "16:9" } });
   await call("POST", "/projects", { data: { title: "The Hollow", premise: "A crypt.", aspect_ratio: "9:16" } });
@@ -76,7 +65,7 @@ test("lists the projects newest first, each leading to its edit page", async ({ 
   await expect(posters.last()).toContainText("Night Signal");
 
   await posters.last().click();
-  await expect(page).toHaveURL("/projects/night-signal/edit");
+  await expect(page).toHaveURL("/projects/night-signal");
   await expect(page.getByRole("heading", { name: "Night Signal", level: 1 })).toBeVisible();
 });
 
@@ -153,7 +142,7 @@ test("asks before removing what scripts use, since their scripts go out of date"
   await page.getByRole("dialog", { name: "Remove Mara?" }).getByRole("button", { name: "Remove" }).click();
   await expect(page.getByRole("group", { name: "Character 1" })).toHaveCount(0);
   await page.getByRole("button", { name: "Save changes" }).click();
-  await expect(page).toHaveURL("/");
+  await expect(page).toHaveURL("/projects/night-signal");
   const [project] = (await apiState(request)).projects;
   expect(project.characters).toEqual([]);
   expect(project.locations).toEqual([]);
@@ -178,7 +167,7 @@ test("deletes what was removed, and gives a track another kind and new audio", a
   await page.getByRole("dialog", { name: 'Remove the image "Side"?' }).getByRole("button", { name: "Remove" }).click();
   await page.getByRole("group", { name: "Location 1" }).getByRole("button", { name: "Remove location" }).click();
   await page.getByRole("button", { name: "Save changes" }).click();
-  await expect(page).toHaveURL("/");
+  await expect(page).toHaveURL("/projects/night-signal");
 
   const [project] = (await apiState(request)).projects;
   expect(project.locations).toEqual([]);
@@ -192,12 +181,12 @@ test("deletes what was removed, and gives a track another kind and new audio", a
   ]);
 
   // Removing Mara makes her theme the whole project's.
-  await page.getByRole("link", { name: /Night Signal/ }).click();
+  await page.getByRole("link", { name: "Edit project" }).click();
   await page.getByRole("group", { name: "Character 1" }).getByRole("button", { name: "Remove character" }).click();
   await page.getByRole("dialog", { name: "Remove Mara?" }).getByRole("button", { name: "Remove" }).click();
   await expect(page.getByRole("group", { name: "Track 1" }).getByLabel("Belongs to")).toHaveValue("");
   await page.getByRole("button", { name: "Save changes" }).click();
-  await expect(page).toHaveURL("/");
+  await expect(page).toHaveURL("/projects/night-signal");
   const [after] = (await apiState(request)).projects;
   expect(after.characters).toEqual([]);
   expect(after.images).toEqual({});
@@ -215,8 +204,8 @@ test("saves the changes and goes home", async ({ page, request }) => {
   await page.getByRole("group", { name: "Track 1" }).getByLabel("Belongs to").selectOption("");
   await page.getByRole("group", { name: "Document 2" }).getByRole("button", { name: "Remove document" }).click();
   await page.getByRole("button", { name: "Save changes" }).click();
-  await expect(page).toHaveURL("/");
-  await expect(page.getByRole("link", { name: /Night Signals/ })).toBeVisible();
+  await expect(page).toHaveURL("/projects/night-signal");
+  await expect(page.getByRole("heading", { name: "Night Signals", level: 1 })).toBeVisible();
 
   const [project] = (await apiState(request)).projects;
   expect(project.title).toBe("Night Signals");
@@ -250,8 +239,10 @@ test("says what was saved before a change failed", async ({ page, request }) => 
 test("a project that isn't there isn't found", async ({ page }) => {
   await logIn(page, "alice", ALICE_PASSWORD);
   await expect(page).toHaveURL("/");
-  await page.goto("/projects/nowhere/edit");
-  await expect(page.getByText("This page could not be found.")).toBeVisible();
+  for (const path of ["/projects/nowhere/edit", "/projects/nowhere", "/projects/nowhere/scenes/1"]) {
+    await page.goto(path);
+    await expect(page.getByText("This page could not be found.")).toBeVisible();
+  }
 });
 
 /** Makes the fake API refuse reference image uploads from now on, keeping its projects. */

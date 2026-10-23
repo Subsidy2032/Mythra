@@ -1,0 +1,255 @@
+import Link from "next/link";
+
+import { Icon, type IconName } from "@/components/icon";
+import { StateBadge } from "@/components/state-badge";
+import type { Project, Shot, StepInfo } from "@/lib/api";
+import { referenceUrl, takeUrl } from "@/lib/files";
+import { idLabel, slotOf, STATE_LABELS, type Board, type Cell, type ShotRow } from "@/lib/scene-board";
+
+import styles from "./scene.module.css";
+
+const MEDIA_ICONS: Record<StepInfo["media"], IconName> = {
+  script: "document",
+  image: "image",
+  audio: "sound",
+  video: "video",
+  captions: "document",
+};
+
+/** The URL of the take in use of an output, or null without one. */
+function selectedUrl(project: Project, cell: Cell): string | null {
+  const { step, target, selected } = cell.status;
+  if (selected === null) return null;
+  if (target.asset_kind) return referenceUrl(project.id, target.asset_kind, target.asset_id!, selected, target.image);
+  return takeUrl(project.id, slotOf(step, target), selected);
+}
+
+/** A character's, location's or prop's name, and the label of one of its extra images. */
+function entryName(project: Project, cell: Cell): string {
+  const { asset_kind, asset_id, image } = cell.status.target;
+  const entries = { character: project.characters, location: project.locations, prop: project.props };
+  const entry = asset_kind && entries[asset_kind].find((each) => each.id === asset_id);
+  if (!entry) return asset_id ?? "";
+  const extra = image && entry.extra_images.find((each) => each.id === image);
+  return extra ? `${entry.name}: ${extra.label}` : entry.name;
+}
+
+/**
+ * One output on the board, which opens its takes: the take in use (an image, or for a video the shot's keyframe; audio
+ * and captions as an icon), or where it stands without one. poster: the keyframe a video is shown by. One that isn't
+ * needed (such as lip sync for narration) is grayed out with the reason, and opens nothing: there's nothing to do.
+ */
+function CellView({ project, cell, step, poster }: { project: Project; cell: Cell; step: StepInfo; poster?: string | null }) {
+  if (cell.state === "skipped") {
+    return (
+      <div className={`${styles.cell} ${styles.notNeeded}`} data-media={step.media} aria-label={`${step.label}: Not needed`}>
+        <span className={styles.preview}>
+          <span className={styles.reason}>{cell.status.message ?? "Not needed"}</span>
+        </span>
+        <span className={styles.cellFooter}>
+          <StateBadge state="skipped" />
+        </span>
+      </div>
+    );
+  }
+  const url = selectedUrl(project, cell);
+  const { takes, selected } = cell.status;
+  const image = step.media === "image" ? url : step.media === "video" && url ? poster : null;
+  return (
+    <Link
+      href={`?output=${cell.key}`}
+      scroll={false}
+      className={styles.cell}
+      data-state={cell.state}
+      data-media={step.media}
+      aria-label={`${step.label}: ${STATE_LABELS[cell.state]}${selected ? `, take ${selected}` : ""}`}
+    >
+      <span className={styles.preview}>
+        {image ? (
+          // eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it
+          <img src={image} alt="" />
+        ) : (
+          <Icon name={MEDIA_ICONS[step.media]} size={20} />
+        )}
+        {step.media === "video" && url && (
+          <span className={styles.play}>
+            <Icon name="play" size={14} />
+          </span>
+        )}
+      </span>
+      <span className={styles.cellFooter}>
+        <StateBadge state={cell.state} />
+        {takes > 0 && (
+          <span className={styles.takeCount}>
+            {selected ?? "–"}/{takes}
+          </span>
+        )}
+      </span>
+    </Link>
+  );
+}
+
+/** A shot's sound effects, each opening its takes: where it starts, and what it is. */
+function EffectList({ cells, shot }: { cells: Cell[]; shot: Shot | null }) {
+  if (!cells.length) return <span className={styles.none}>None</span>;
+  return (
+    <ul className={styles.effects}>
+      {cells.map((cell) => {
+        const effect = shot?.sounds.find((each) => each.id === cell.status.target.effect);
+        return (
+          <li key={cell.key}>
+            <Link href={`?output=${cell.key}`} scroll={false} className={styles.effect} data-state={cell.state}>
+              <StateBadge state={cell.state} compact />
+              <span className={styles.effectText}>
+                <span className={styles.effectWhen}>
+                  {idLabel(cell.status.target.effect!)}
+                  {effect && ` · ${effect.start_seconds} s`}
+                </span>
+                {effect && <span className={styles.effectWhat}>{effect.description}</span>}
+              </span>
+            </Link>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** What the shot shows and says, from the script. */
+function ShotInfo({ project, row }: { project: Project; row: ShotRow }) {
+  const { shot } = row;
+  const speaker = (id: string | null) =>
+    id === null ? "Narrator" : (project.characters.find((each) => each.id === id)?.name ?? id);
+  const location = shot?.location && project.locations.find((each) => each.id === shot.location)?.name;
+  return (
+    <div className={styles.shotInfo}>
+      <p className={styles.shotNumber}>{idLabel(row.id)}</p>
+      {shot ? (
+        <>
+          <p className={styles.visual}>{shot.visual}</p>
+          {(shot.camera || location) && (
+            <p className={styles.camera}>{[location, shot.camera].filter(Boolean).join(" · ")}</p>
+          )}
+          {shot.line && (
+            <p className={styles.line}>
+              <span>{speaker(shot.speaker)}</span> “{shot.line}”
+            </p>
+          )}
+        </>
+      ) : (
+        <p className={styles.camera}>No longer in the script</p>
+      )}
+    </div>
+  );
+}
+
+/** A row per shot, with a cell per step (its sound effects together), in the order the steps run. */
+export function Storyboard({ project, board }: { project: Project; board: Board; steps: StepInfo[] }) {
+  // The shot's own image, to show its video by before the video plays.
+  const posterStep = board.shotSteps.find((step) => step.scope === "shot" && step.media === "image");
+  return (
+    <section className={styles.board} aria-labelledby="shots">
+      <h2 id="shots" className={styles.boardTitle}>
+        Shots
+      </h2>
+      {board.shots.length === 0 ? (
+        <p className={styles.empty}>The shots come from the script: once it&apos;s written, each one gets a row here.</p>
+      ) : (
+        <div className={styles.tableScroll}>
+          <table className={styles.table}>
+            <thead>
+              <tr>
+                <th scope="col">Shot</th>
+                {board.shotSteps.map((step) => (
+                  <th key={step.name} scope="col">
+                    {step.label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {board.shots.map((row) => {
+                const posterCell = posterStep && row.cells[posterStep.name]?.[0];
+                const poster = posterCell ? selectedUrl(project, posterCell) : null;
+                return (
+                  <tr key={row.id}>
+                    <th scope="row">
+                      <ShotInfo project={project} row={row} />
+                    </th>
+                    {board.shotSteps.map((step) => (
+                      <td key={step.name} data-label={step.label}>
+                        {step.scope === "effect" ? (
+                          <EffectList cells={row.cells[step.name] ?? []} shot={row.shot} />
+                        ) : (
+                          row.cells[step.name]?.map((cell) => (
+                            <CellView key={cell.key} project={project} cell={cell} step={step} poster={poster} />
+                          ))
+                        )}
+                      </td>
+                    ))}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** The scene's own outputs after its shots: its ambience, music and captions. */
+export function SceneSound({ project, cells, steps }: { project: Project; cells: Cell[]; steps: StepInfo[] }) {
+  if (!cells.length) return null;
+  return (
+    <section className={styles.board} aria-labelledby="scene-sound">
+      <h2 id="scene-sound" className={styles.boardTitle}>
+        Under the whole scene
+      </h2>
+      <ul className={styles.sceneCells}>
+        {cells.map((cell) => {
+          const step = steps.find((each) => each.name === cell.status.step)!;
+          return (
+            <li key={cell.key}>
+              <p className={styles.cellTitle}>{step.label}</p>
+              <CellView project={project} cell={cell} step={step} />
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+/** The reference images the scene's shots use, each opening its takes. */
+export function ReferenceStrip({ project, cells }: { project: Project; cells: Cell[] }) {
+  if (!cells.length) return null;
+  return (
+    <section className={styles.references} aria-labelledby="scene-references">
+      <h2 id="scene-references" className={styles.boardTitle}>
+        Who and what is in it
+      </h2>
+      <ul>
+        {cells.map((cell) => {
+          const url = selectedUrl(project, cell);
+          return (
+            <li key={cell.key}>
+              <Link href={`?output=${cell.key}`} scroll={false} className={styles.reference} data-state={cell.state}>
+                {url ? (
+                  // eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it
+                  <img src={url} alt="" />
+                ) : (
+                  <span className={styles.noImage}>
+                    <Icon name="image" size={18} />
+                  </span>
+                )}
+                <span className={styles.referenceName}>{entryName(project, cell)}</span>
+                <StateBadge state={cell.state} compact />
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}

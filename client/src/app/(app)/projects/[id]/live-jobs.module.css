@@ -1,0 +1,78 @@
+/* The jobs bar, kept at the bottom of the window while jobs run, like the project form's action bar. */
+
+.bar {
+  position: sticky;
+  bottom: 16px;
+  z-index: 5;
+  display: grid;
+  gap: 8px;
+  margin-top: 24px;
+  padding: 10px 10px 10px 16px;
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  backdrop-filter: blur(16px);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 20px 48px -16px rgb(0 0 0 / 0.45);
+}
+
+.row,
+.failure {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.what,
+.failure p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 0.88rem;
+}
+
+.what span {
+  color: var(--muted);
+}
+
+.stop,
+.dismiss {
+  flex: none;
+  padding: 6px 14px;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.stop:hover:not(:disabled),
+.dismiss:hover {
+  border-color: var(--border-strong);
+}
+
+.stop:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.failure {
+  color: var(--error);
+}
+
+.bar > * + .failure {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+@media (max-width: 560px) {
+  .bar {
+    bottom: 8px;
+  }
+
+  .more {
+    display: none;
+  }
+}

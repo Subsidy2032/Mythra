@@ -1,0 +1,104 @@
+"use server";
+
+import { redirect } from "next/navigation";
+
+import { errorState, readablePng, type SaveState } from "@/lib/action-errors";
+import {
+  acceptReference,
+  acceptTake,
+  queueReference,
+  queueSceneJob,
+  selectReferenceTake,
+  selectTake,
+  setReferenceSeed,
+  setSlotSeed,
+  uploadReferenceImage,
+  uploadTake,
+  type Target,
+} from "@/lib/api";
+import { slotOf } from "@/lib/scene-board";
+import { getSessionToken } from "@/lib/session";
+
+// What the take panel does to one output: a scene's, a shot's or a sound effect's (by its scene slot), or an entry's
+// reference image (by its asset). Each returns why it failed, if it did; the panel refreshes the page after.
+
+/** One output: a step's for a target. */
+export type Output = { step: string; target: Target };
+
+/** Runs the call with the session's token, as an action's result. */
+async function act(call: (token: string) => Promise<unknown>): Promise<SaveState> {
+  const token = await getSessionToken();
+  if (!token) redirect("/login");
+  try {
+    await call(token);
+  } catch (error) {
+    return errorState(error);
+  }
+}
+
+const asset = ({ target }: Output) => [target.asset_kind!, target.asset_id!, target.image] as const;
+
+/** Makes take the one in use. */
+export async function chooseTake(projectId: string, output: Output, take: number): Promise<SaveState> {
+  return act((token) =>
+    output.target.asset_kind
+      ? selectReferenceTake(token, projectId, ...asset(output), take)
+      : selectTake(token, projectId, slotOf(output.step, output.target), take),
+  );
+}
+
+/** Keeps the take in use although what it was made from changed. */
+export async function keepTake(projectId: string, output: Output): Promise<SaveState> {
+  return act((token) =>
+    output.target.asset_kind
+      ? acceptReference(token, projectId, ...asset(output))
+      : acceptTake(token, projectId, slotOf(output.step, output.target)),
+  );
+}
+
+/** Pins the seed every run of the output uses, or with null, lets each run pick a new one. */
+export async function pinSeed(projectId: string, output: Output, seed: number | null): Promise<SaveState> {
+  return act((token) =>
+    output.target.asset_kind
+      ? setReferenceSeed(token, projectId, ...asset(output), seed)
+      : setSlotSeed(token, projectId, slotOf(output.step, output.target), seed),
+  );
+}
+
+/** Queues a run that makes the output (again, with redo: a new take even if it's done). */
+export async function makeTake(projectId: string, output: Output, redo: boolean): Promise<SaveState> {
+  const { step, target } = output;
+  return act((token) =>
+    target.asset_kind
+      ? queueReference(token, projectId, ...asset(output))
+      : queueSceneJob(token, projectId, target.scene!, {
+          action: redo ? "redo" : "run",
+          step,
+          shot: target.shot ?? undefined,
+          effect: target.effect ?? undefined,
+        }),
+  );
+}
+
+/**
+ * Adds the file in formData ("file") as a new take, in use from then on. Images (media "image") are made PNG first,
+ * since the API keeps every image as one.
+ */
+export async function uploadOutputTake(
+  projectId: string,
+  output: Output,
+  media: string,
+  formData: FormData,
+): Promise<SaveState> {
+  const file = formData.get("file");
+  if (!(file instanceof File) || !file.size) return { error: "Choose a file to upload" };
+  const png = media === "image" ? await readablePng(file) : null;
+  if (png === undefined) return { error: `${file.name} can't be read as an image` };
+  if (output.target.asset_kind) {
+    const [kind, id, image] = asset(output);
+    return act((token) => uploadReferenceImage(token, projectId, kind, id, png!, image ?? undefined));
+  }
+  const upload = png ? new Blob([png as Uint8Array<ArrayBuffer>], { type: "image/png" }) : file;
+  const name = png ? file.name.replace(/\.\w+$/, "") + ".png" : file.name;
+  return act((token) => uploadTake(token, projectId, slotOf(output.step, output.target), upload, name));
+}

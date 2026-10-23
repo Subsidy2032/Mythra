@@ -1,0 +1,172 @@
+import type { CSSProperties } from "react";
+import type { Metadata } from "next";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+
+import controls from "@/components/controls.module.css";
+import { Icon } from "@/components/icon";
+import {
+  ApiError,
+  getProject,
+  getProjectRules,
+  listJobs,
+  listReferences,
+  listScenes,
+  type Project,
+  type SceneSummary,
+} from "@/lib/api";
+import { takeUrl } from "@/lib/files";
+import { hueOf } from "@/lib/hue";
+import { progressOf } from "@/lib/scene-board";
+import { getSessionToken, requireUser } from "@/lib/session";
+
+import { LiveJobs } from "./live-jobs";
+import { NewScene } from "./new-scene";
+import { OutputDrawer } from "./output-drawer";
+import styles from "./project.module.css";
+import { References } from "./references";
+
+export const metadata: Metadata = {
+  title: "Project · Mythra",
+};
+
+/** The project's page: its scenes, each opening its storyboard, a way to add the next, and its reference images. */
+export default async function ProjectPage({ params, searchParams }: PageProps<"/projects/[id]">) {
+  await requireUser();
+  const { id } = await params;
+  const { output } = await searchParams;
+  const token = (await getSessionToken())!;
+  const [project, scenes, references, jobs, rules] = await Promise.all([
+    getProject(token, id),
+    listScenes(token, id),
+    listReferences(token, id),
+    listJobs(token, id, ["queued", "running"]),
+    getProjectRules(token),
+  ]).catch((error) => {
+    if (error instanceof ApiError && error.status === 404) notFound();
+    throw error;
+  });
+  const next = Math.max(0, ...scenes.map((scene) => scene.number)) + 1;
+  return (
+    <main className={styles.page}>
+      <Hero project={project} />
+
+      <section className={styles.part} aria-labelledby="scenes">
+        <header className={styles.partHeader}>
+          <h2 id="scenes">Scenes</h2>
+          <p className={controls.hint}>
+            Each scene is written, voiced, drawn and filmed step by step. Open one to run it and choose its takes.
+          </p>
+        </header>
+        <ol className={styles.scenes}>
+          {scenes.map((scene) => (
+            <li key={scene.number}>
+              <SceneCard project={project} scene={scene} />
+            </li>
+          ))}
+          <li>
+            <NewScene projectId={project.id} number={next} />
+          </li>
+        </ol>
+      </section>
+
+      <section className={styles.part} aria-labelledby="references">
+        <header className={styles.partHeader}>
+          <h2 id="references">References</h2>
+          <p className={controls.hint}>
+            How each character, place and object looks. Every scene&apos;s keyframes and videos are drawn from these.
+          </p>
+        </header>
+        <References project={project} references={references} jobs={jobs} />
+      </section>
+
+      <LiveJobs projectId={project.id} jobs={jobs} steps={rules.steps} />
+      <OutputDrawer
+        token={token}
+        project={project}
+        rules={rules}
+        statuses={references}
+        jobs={jobs}
+        output={typeof output === "string" ? output : undefined}
+        scene={null}
+        closeHref={`/projects/${encodeURIComponent(project.id)}`}
+      />
+    </main>
+  );
+}
+
+/** The project's title over its poster color, with its premise, look and a way to edit it. */
+function Hero({ project }: { project: Project }) {
+  const counts = [
+    [project.characters.length, "character"],
+    [project.locations.length, "location"],
+    [project.props.length, "prop"],
+  ] as const;
+  return (
+    <header className={styles.hero} style={{ "--hue": hueOf(project.id) } as CSSProperties}>
+      <div className={styles.heroText}>
+        <p className={styles.heroEyebrow}>Production</p>
+        <h1>{project.title}</h1>
+        <p className={styles.premise}>{project.premise}</p>
+        <p className={styles.meta}>
+          <span>{project.aspect_ratio}</span>
+          {counts.map(([count, one]) => (
+            <span key={one}>
+              {count} {one}
+              {count === 1 ? "" : "s"}
+            </span>
+          ))}
+          {project.style && <span>{project.style}</span>}
+        </p>
+      </div>
+      <Link href={`/projects/${encodeURIComponent(project.id)}/edit`} className={styles.heroAction}>
+        <Icon name="story" size={16} />
+        Edit project
+      </Link>
+    </header>
+  );
+}
+
+/** A scene as a card: its cover (the first keyframe), what happens in it, its shots and how far along it is. */
+function SceneCard({ project, scene }: { project: Project; scene: SceneSummary }) {
+  const progress = progressOf(scene.states);
+  const percent = (count: number) => `${(100 * count) / Math.max(progress.total, 1)}%`;
+  const what = scene.summary ?? scene.direction;
+  const cover =
+    scene.cover_shot &&
+    takeUrl(project.id, { scene: scene.number, step: "keyframe", shot: scene.cover_shot }, null);
+  return (
+    <Link
+      href={`/projects/${encodeURIComponent(project.id)}/scenes/${scene.number}`}
+      className={styles.scene}
+      style={{ "--ratio": project.aspect_ratio.replace(":", " / ") } as CSSProperties}
+    >
+      <div className={styles.cover}>
+        {/* eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it */}
+        {cover ? <img src={cover} alt="" /> : <span aria-hidden>{scene.number}</span>}
+      </div>
+      <div className={styles.sceneBody}>
+        <p className={styles.sceneNumber}>Scene {String(scene.number).padStart(2, "0")}</p>
+        <p className={what ? styles.sceneText : `${styles.sceneText} ${styles.muted}`}>
+          {what ?? "The story goes on from the scenes before."}
+        </p>
+        <div
+          className={styles.progress}
+          role="img"
+          aria-label={`${progress.finished} of ${progress.total} outputs done`}
+        >
+          <span className={styles.finished} style={{ width: percent(progress.finished) }} />
+          <span className={styles.stale} style={{ width: percent(progress.stale) }} />
+          <span className={styles.failed} style={{ width: percent(progress.failed) }} />
+        </div>
+        <p className={styles.sceneMeta}>
+          <span>{scene.shots ? `${scene.shots} shot${scene.shots === 1 ? "" : "s"}` : "No script yet"}</span>
+          <span>
+            {progress.finished} of {progress.total} done
+            {progress.failed > 0 && ` · ${progress.failed} failed`}
+          </span>
+        </p>
+      </div>
+    </Link>
+  );
+}

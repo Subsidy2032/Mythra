@@ -10,6 +10,7 @@ from server.production.target import Target
 
 class KeyframeStep(Step):
     NAME = "keyframe"
+    LABEL = "Keyframe"
     MODEL_TYPE = ModelType.IMAGE
     SCOPE = "shot"
     EXTENSION = ".png"

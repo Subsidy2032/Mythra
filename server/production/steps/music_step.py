@@ -16,6 +16,7 @@ from server.production.target import Target
 
 class MusicStep(Step):
     NAME = "music"
+    LABEL = "Music"
     MODEL_TYPE = ModelType.MUSIC
     SCOPE = "scene"
     EXTENSION = ".mp3"

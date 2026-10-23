@@ -306,6 +306,8 @@ class JobRow(Base):
     cancel_requested: Mapped[bool] = mapped_column(Boolean, server_default=false())
     # Targets finished so far, as Target fields.
     progress: Mapped[list] = mapped_column(JSONB, server_default="[]")
+    # The target a running job is working on, the same way; NULL between targets.
+    current: Mapped[dict | None] = mapped_column(JSONB)
     error: Mapped[str | None] = mapped_column(Text)
     worker: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

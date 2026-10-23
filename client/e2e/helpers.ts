@@ -1,4 +1,4 @@
-import type { APIRequestContext, Page } from "@playwright/test";
+import { expect, type APIRequestContext, type Page } from "@playwright/test";
 
 import { API_URL } from "./servers";
 
@@ -31,4 +31,23 @@ export async function logIn(page: Page, username: string, password: string) {
   await page.getByLabel("Username").fill(username);
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Log in" }).click();
+}
+
+type Body = Pick<NonNullable<Parameters<APIRequestContext["fetch"]>[1]>, "data" | "multipart">;
+
+/** Calls the fake API as alice, to set up a project as if it had been made earlier. */
+export async function asAlice(request: APIRequestContext) {
+  const login = await request.post(`${API_URL}/auth/login`, { data: { username: "alice", password: ALICE_PASSWORD } });
+  const headers = { Authorization: `Bearer ${(await login.json()).token}` };
+  return async (method: "POST" | "PUT" | "DELETE", path: string, body: Body = {}) => {
+    const response = await request.fetch(`${API_URL}${path}`, { method, headers, ...body });
+    expect(response.ok(), `${method} ${path}`).toBe(true);
+    return response.status() === 204 ? null : response.json();
+  };
+}
+
+/** Moves the fake API's jobs on: starts the first queued one, finishes the running one, or fails it. */
+export async function moveJobs(request: APIRequestContext, how: "start" | "finish" | "fail", error?: string) {
+  const response = await request.post(`${API_URL}/__jobs/${how}`, error ? { data: { error } } : {});
+  expect(response.ok(), `${how} a job`).toBe(true);
 }

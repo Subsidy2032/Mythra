@@ -1,0 +1,223 @@
+/*
+ * Controls every logged-in page shares: buttons, fields, dialogs and the text around them. Rules for elements inside
+ * .fields are wrapped in :where() so a page's own classes override them without raising their specificity.
+ */
+
+.eyebrow {
+  margin: 0 0 8px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.hint {
+  margin: 0;
+  color: var(--muted);
+}
+
+.error {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--error);
+}
+
+.optional {
+  align-self: center;
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.fieldLabel {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+/* Fields: a label over its input, select or text box. */
+
+:where(.fields) label {
+  display: grid;
+  gap: 8px;
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+/* "optional" on the label's line, after its name; the field under both. */
+:where(.fields) label:has(> .optional) {
+  grid-template-columns: auto 1fr;
+  column-gap: 8px;
+}
+
+:where(.fields) label:has(> .optional) > :is(input, textarea, select) {
+  grid-column: 1 / -1;
+}
+
+:where(.fields) :is(input, textarea, select) {
+  padding: 10px 14px;
+  font: inherit;
+  font-size: 0.95rem;
+  font-weight: 400;
+  color: var(--text);
+  background: var(--field);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+
+:where(.fields) :is(input, textarea)::placeholder {
+  color: var(--muted);
+  opacity: 0.6;
+}
+
+:where(.fields) :is(input, textarea, select):hover {
+  border-color: var(--border-strong);
+}
+
+:where(.fields) :is(input, textarea, select):focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+:where(.fields) select {
+  appearance: none;
+  padding-right: 36px;
+  background: var(--field)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238a8893' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")
+    right 12px center / 16px no-repeat;
+}
+
+:where(.fields) textarea {
+  resize: vertical;
+  line-height: 1.55;
+}
+
+:where(.fields) button {
+  font: inherit;
+  cursor: pointer;
+}
+
+:where(.fields) button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+/* Buttons: the page's main action, and the ones beside it. */
+
+.primary,
+.secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 18px;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  border-radius: 10px;
+  cursor: pointer;
+  transition:
+    filter 0.15s,
+    background 0.15s,
+    border-color 0.15s;
+}
+
+.primary {
+  color: var(--accent-text);
+  background: linear-gradient(180deg, var(--accent), var(--accent-strong));
+  border: none;
+  box-shadow: 0 8px 24px -10px var(--accent);
+}
+
+.primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.secondary {
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--border);
+}
+
+.secondary:hover:not(:disabled) {
+  background: var(--surface-raised);
+  border-color: var(--border-strong);
+}
+
+/* Under :where() so a form's pending buttons keep the wait cursor (see .fields). */
+:where(.primary, .secondary):disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* A question over the dimmed page, such as whether to remove something; its buttons at the bottom. */
+
+.dialog {
+  width: min(440px, calc(100vw - 32px));
+  padding: 24px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 24px 64px -24px rgb(0 0 0 / 0.6);
+}
+
+.dialog::backdrop {
+  background: rgb(0 0 0 / 0.55);
+  backdrop-filter: blur(3px);
+}
+
+.dialog h3 {
+  margin: 0 0 8px;
+  font-size: 1.1rem;
+}
+
+.dialogBody {
+  display: grid;
+  gap: 10px;
+  color: var(--muted);
+}
+
+.dialogBody :is(p, ul) {
+  margin: 0;
+}
+
+.dialogActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.dialogActions button {
+  padding: 8px 18px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.dialogActions button:hover {
+  border-color: var(--border-strong);
+}
+
+/* Dark text in the dark theme, where the error color is light. */
+.dialogActions .danger {
+  color: light-dark(#fff, #1a0606);
+  background: var(--error);
+  border-color: var(--error);
+}
+
+.dialogActions .accept {
+  color: var(--accent-text);
+  background: var(--accent);
+  border-color: var(--accent);
+}

@@ -2,6 +2,7 @@
 
 import { redirect } from "next/navigation";
 
+import { errorState, readablePng, type ExtraPng, type SaveState } from "@/lib/action-errors";
 import {
   addBibleEntry,
   addDocument,
@@ -18,12 +19,10 @@ import {
 import { apiModels, ENTRY_LABELS, fromFormData, validateProject, type EntryInput, type EntryKind } from "@/lib/project-form";
 import { getSessionToken } from "@/lib/session";
 
-import { errorState, readablePng, type ExtraPng, type SaveState } from "../_form/action-errors";
-
 /**
  * Creates the project, then its characters (with their voices, chosen or cloned from a recording), locations and props
  * with their reference images (the main one and extra ones), the narrator's voice, its tracks (music, sound effects and
- * ambience, with what they belong to) and its documents, then goes home.
+ * ambience, with what they belong to) and its documents, then opens the project.
  */
 export async function createNewProject(_state: SaveState, formData: FormData): Promise<SaveState> {
   const token = await getSessionToken();
@@ -115,5 +114,5 @@ export async function createNewProject(_state: SaveState, formData: FormData): P
     if (removed) return state;
     return { error: `${state.error}. The project "${projectId}" was created but couldn't be removed.` };
   }
-  redirect("/");
+  redirect(`/projects/${encodeURIComponent(projectId)}`);
 }

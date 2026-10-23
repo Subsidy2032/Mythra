@@ -10,6 +10,7 @@ from server.production.target import Target
 
 class VideoStep(Step):
     NAME = "video"
+    LABEL = "Video"
     MODEL_TYPE = ModelType.VIDEO
     SCOPE = "shot"
     EXTENSION = ".mp4"

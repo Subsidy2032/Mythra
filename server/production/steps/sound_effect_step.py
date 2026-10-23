@@ -15,6 +15,7 @@ from server.production.target import Target
 
 class SoundEffectStep(Step):
     NAME = "sound_effect"
+    LABEL = "Sound effects"
     MODEL_TYPE = ModelType.SOUND
     SCOPE = "effect"
     EXTENSION = ".mp3"

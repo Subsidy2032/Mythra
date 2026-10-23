@@ -62,7 +62,6 @@ function NewProjectLink() {
 
 /** A project as a poster, which leads to editing it: its title over its color, its premise, ratio and date. */
 function Poster({ project }: { project: ProjectSummary }) {
-  const [width, height] = project.aspect_ratio.split(":").map(Number);
   return (
     <Link
       href={`/projects/${encodeURIComponent(project.id)}/edit`}
@@ -70,7 +69,6 @@ function Poster({ project }: { project: ProjectSummary }) {
       style={{ "--hue": hueOf(project.id) } as CSSProperties}
     >
       <div className={styles.art}>
-        <span className={styles.frame} style={{ aspectRatio: `${width} / ${height}` }} aria-hidden />
         <h2>{project.title}</h2>
       </div>
       <div className={styles.details}>
@@ -78,7 +76,6 @@ function Poster({ project }: { project: ProjectSummary }) {
         <p className={styles.meta}>
           <span>{project.aspect_ratio}</span>
           <span>{DATE.format(new Date(project.created_at))}</span>
-          <span className={styles.edit}>Edit</span>
         </p>
       </div>
     </Link>

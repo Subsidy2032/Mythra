@@ -9,6 +9,7 @@ from server.clients.mock_client.mock_image_client import MockImageClient
 from server.clients.mock_client.mock_speech_client import MockSpeechClient
 from server.clients.mock_client.mock_text_client import SUGGESTION_PROMPT_OPENING, MockTextClient
 from server.clients.mock_client.mock_text_client import VOICES_HEADING as MOCK_VOICES_HEADING
+from server.clients.payloads import TextInput
 from server.constants.ai_platforms import Model, ModelType
 from server.production.steps.base_step import StepError
 from server.production.suggestions import (
@@ -252,6 +253,15 @@ def test_draft_models_must_suit_their_type(pipeline, kit, kit_catalog):
         SuggestionRequest.model_validate({"field": "title", "draft": DRAFT, "models": models, "project_id": "x"})
 
 
+def test_only_scripts_ask_the_model_to_reason(pipeline, project_id, kit):
+    # A suggestion is a few lines; reasoning first made one take 5,000 tokens instead of 50.
+    pipeline.suggest(SuggestionRequest(field="premise", draft=request("premise").draft, project_id=project_id))
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+
+    assert kit.reasoning == [False, True]
+
+
 def test_existing_project_uses_its_chosen_models(pipeline, project_id, kit):
     # The catalog's defaults are still the mock platform's; the project chose the kit platform's models.
     kit.handlers[ModelType.TEXT] = lambda prompt: "Suggested premise"
@@ -279,8 +289,8 @@ def test_mock_text_client_replies_to_suggestions_with_text(store, monkeypatch):
     mock = MockTextClient(model)
     monkeypatch.setattr(random, "choice", lambda options: options[-1])
 
-    assert mock.generate(text_prompt(request("title"))) == mock.SUGGESTIONS[-1]
-    assert mock.generate("Write the next scene") == mock.OUTPUTS[-1]
+    assert mock.generate(TextInput(text_prompt(request("title")))) == mock.SUGGESTIONS[-1]
+    assert mock.generate(TextInput("Write the next scene")) == mock.OUTPUTS[-1]
 
 
 def test_mock_text_client_replies_to_voice_suggestions_with_a_listed_voice(store, monkeypatch):
@@ -288,7 +298,7 @@ def test_mock_text_client_replies_to_voice_suggestions_with_a_listed_voice(store
     mock = MockTextClient(model)
     monkeypatch.setattr(random, "choice", lambda options: options[-1])
 
-    assert mock.generate(text_prompt(request("voice"), KIT_VOICES)) == "kit-bright"
+    assert mock.generate(TextInput(text_prompt(request("voice"), KIT_VOICES))) == "kit-bright"
 
 
 def test_mock_suggests_mock_voices_by_seed(pipeline):

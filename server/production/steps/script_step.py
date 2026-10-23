@@ -6,6 +6,7 @@ from typing import Literal
 
 import pydantic
 
+from server.clients.payloads import TextInput
 from server.constants.ai_platforms import ModelType
 from server.production.models import MAIN_IMAGE, AssetKind, Project, SceneState, Script, Shot, Take, Track, TrackKind
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
@@ -79,7 +80,8 @@ class ScriptStep(Step):
         )
 
     def produce(self, ctx, target, plan):
-        reply = ctx.client(self, plan).generate(plan.prompt)
+        # A script has many rules to keep (declared IDs, the bible's images, track kinds); reasoning keeps them.
+        reply = ctx.client(self, plan).generate(TextInput(plan.prompt, reasoning=True))
         script = parse_script(reply)
         script = prepare_script(ctx.project, ctx.current_scene, script, keep_ids=False)
         return StepOutput(content=script.model_dump(mode="json"))

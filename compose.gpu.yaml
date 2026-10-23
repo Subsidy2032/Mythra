@@ -6,9 +6,14 @@
 #
 # or with COMPOSE_FILE=compose.yaml:compose.gpu.yaml in .env. Each process loads its own copy of a model, so
 # don't scale the workers up with it.
+#
+# The GPU is given as a CDI device (nvidia.com/gpu=all, from the spec the toolkit writes to /var/run/cdi), not with
+# `gpus: all`: with Docker's systemd cgroup driver, a `systemctl daemon-reload` (which package upgrades run) took the
+# GPU from running containers that got it through `gpus`, and models fell back to the CPU (see docs/local-models.md).
 
 x-gpu: &gpu
-  gpus: all
+  devices:
+    - nvidia.com/gpu=all
   environment:
     # Downloaded weights, kept across rebuilds and shared by the API and workers.
     HF_HOME: /data/huggingface
@@ -34,7 +39,8 @@ services:
   # Runs local text models for the API and workers; it isn't published outside compose.
   ollama:
     image: ollama/ollama:0.40.6
-    gpus: all
+    devices:
+      - nvidia.com/gpu=all
     volumes:
       - ollama:/root/.ollama
     restart: unless-stopped

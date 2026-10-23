@@ -1,7 +1,6 @@
-"""Inputs and outputs passed to and from clients whose data is more than a single string.
+"""Inputs and outputs passed to and from clients.
 
-Text clients take and return a str; the other model types use these:
-
+    TEXT     TextInput    -> str
     IMAGE    ImageInput   -> bytes
     VIDEO    VideoInput   -> bytes
     SPEECH   SpeechInput  -> AudioOutput   (speech clients also list their voices: Voice)
@@ -11,6 +10,14 @@ Text clients take and return a str; the other model types use these:
 """
 
 from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class TextInput:
+    prompt: str
+    # Whether a model that can reason first should: slower, but better at following long rules, such as a script's.
+    # A short suggestion doesn't need it.
+    reasoning: bool = False
 
 
 @dataclass(frozen=True)

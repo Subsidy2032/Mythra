@@ -9,6 +9,7 @@ import pytest
 from server.clients.base_client import BaseClient
 from server.clients.local_client import ollama_text
 from server.clients.local_client.local_text_client import LocalTextClient
+from server.clients.payloads import TextInput
 from server.config import get_settings
 from server.constants.ai_platforms import ModelType
 
@@ -48,7 +49,7 @@ def test_seeded_model_takes_a_seed(model):
 
 
 def test_asks_ollama_for_the_models_tag(model, requests):
-    assert LocalTextClient(model).generate("Write a scene", seed=7) == "a reply"
+    assert LocalTextClient(model).generate(TextInput("Write a scene", reasoning=True), seed=7) == "a reply"
 
     url, body, timeout = requests[0]
     assert url == f"{get_settings().mythra_ollama_url}/api/chat"
@@ -64,9 +65,15 @@ def test_asks_ollama_for_the_models_tag(model, requests):
 
 
 def test_without_a_seed_sends_none(model, requests):
-    LocalTextClient(model).generate("Write a scene")
+    LocalTextClient(model).generate(TextInput("Write a scene"))
 
     assert requests[0][1]["options"] == {"num_ctx": ollama_text.CONTEXT_TOKENS}
+
+
+def test_thinks_only_when_asked_to_reason(model, requests):
+    LocalTextClient(model).generate(TextInput("Suggest a title"))
+
+    assert requests[0][1]["think"] is False
 
 
 def test_a_model_not_pulled_says_how_to_pull_it(model, monkeypatch):
@@ -77,7 +84,7 @@ def test_a_model_not_pulled_says_how_to_pull_it(model, monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", refuse)
 
     with pytest.raises(ollama_text.OllamaError, match=r"not found; pull it with: .*ollama pull qwen3\.5:9b"):
-        LocalTextClient(model).generate("Write a scene")
+        LocalTextClient(model).generate(TextInput("Write a scene"))
 
 
 def test_says_when_ollama_isnt_reachable(model, monkeypatch):
@@ -87,4 +94,4 @@ def test_says_when_ollama_isnt_reachable(model, monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", unreachable)
 
     with pytest.raises(ollama_text.OllamaError, match=r"isn't reachable .*Connection refused"):
-        LocalTextClient(model).generate("Write a scene")
+        LocalTextClient(model).generate(TextInput("Write a scene"))

@@ -21,7 +21,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from server.clients.payloads import MusicInput, SoundInput, Voice
+from server.clients.payloads import MusicInput, SoundInput, TextInput, Voice
 from server.constants.ai_platforms import Model, ModelType
 from server.production.audio import InvalidAudioError, read_audio
 from server.production.context import client_for
@@ -211,7 +211,7 @@ def suggest(request: SuggestionRequest, model: Model, voices: list[Voice] | None
     if request.field == "voice":
         if not voices:
             raise ValueError("The speech model offers no voices to choose from")
-        reply = parse_text(client.generate(text_prompt(request, voices)))
+        reply = parse_text(client.generate(TextInput(text_prompt(request, voices))))
         voice = offered_voice(reply, voices)
         return Suggestion(request.field, text=voice.id, voice=voice, seed=seed)
     if request.field == "image":
@@ -233,7 +233,8 @@ def suggest(request: SuggestionRequest, model: Model, voices: list[Voice] | None
         except InvalidAudioError as error:
             raise StepError(f"The model's audio can't be used: {error}") from error
         return Suggestion(request.field, audio=audio, audio_extension=extension, audio_seconds=seconds, seed=seed)
-    return Suggestion(request.field, text=parse_text(client.generate(text_prompt(request))), seed=seed)
+    # A suggestion is a few lines: reasoning first only makes it much slower.
+    return Suggestion(request.field, text=parse_text(client.generate(TextInput(text_prompt(request)))), seed=seed)
 
 
 def track_request(

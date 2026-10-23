@@ -18,7 +18,7 @@ from sqlalchemy.orm import sessionmaker
 from server.api.app import create_app
 from server.auth.users import UserStore
 from server.clients.base_client import BaseClient
-from server.clients.payloads import AudioOutput, Voice
+from server.clients.payloads import AudioOutput, TextInput, Voice
 from server.clients.speech_client import SpeechVoices, VoiceCloning
 from server.config import get_settings
 from server.constants.ai_platforms import Model, ModelType, Platform
@@ -164,6 +164,8 @@ class Kit:
         self.handlers: dict[ModelType, Callable[[Any], Any]] = {}
         # The name and recording of every voice cloned.
         self.clones: list[tuple[str, bytes]] = []
+        # Whether each text call asked the model to reason first.
+        self.reasoning: list[bool] = []
         # The seed of every call, by model type: None when the model was given none.
         self.seeds: list[tuple[ModelType, int | None]] = []
 
@@ -175,6 +177,7 @@ class Kit:
         self.handlers.clear()
         self.clones.clear()
         self.seeds.clear()
+        self.reasoning.clear()
 
 
 KIT = Kit()
@@ -208,7 +211,11 @@ class QuietSpeechClient(
 
 
 class KitTextClient(KitClient, model_type=ModelType.TEXT):
-    pass
+    """Records and hands handlers the prompt, as the tests write them; whether it asked for reasoning goes apart."""
+
+    def generate(self, input_data: TextInput, seed: int | None = None) -> str:
+        KIT.reasoning.append(input_data.reasoning)
+        return super().generate(input_data.prompt, seed)
 
 
 class KitImageClient(KitClient, model_type=ModelType.IMAGE):

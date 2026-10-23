@@ -19,9 +19,9 @@ class OllamaError(RuntimeError):
     """Ollama couldn't be reached, or refused the request."""
 
 
-def chat(model: str, prompt: str, seed: int | None) -> str:
-    """The model's answer to the prompt, after thinking (which isn't returned); the same seed and prompt give the
-    same answer."""
+def chat(model: str, prompt: str, seed: int | None, *, think: bool) -> str:
+    """The model's answer to the prompt, after thinking if asked to (the thinking isn't returned); the same seed and
+    prompt give the same answer."""
     url = get_settings().mythra_ollama_url.rstrip("/")
     options: dict[str, int] = {"num_ctx": CONTEXT_TOKENS}
     if seed is not None:
@@ -30,8 +30,9 @@ def chat(model: str, prompt: str, seed: int | None) -> str:
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "stream": False,
-        # Slower, but without it Qwen3.5-9B missed the script's rules: its scripts used props it never declared.
-        "think": True,
+        # Without it, Qwen3.5-9B missed the script's rules: its scripts used props it never declared. With it, a
+        # one-line suggestion took 5,000 tokens (45 s on an RTX 5080), against 50 without.
+        "think": think,
         "keep_alive": 0,
         "options": options,
     }

@@ -36,14 +36,14 @@ Reference images read at the output's size instead cost about 2.5 GB each: two p
 
 Ollama runs it, as a separate service that the API and workers call over HTTP (`ollama_text.py`, at `MYTHRA_OLLAMA_URL`). Each request gives it 32K tokens of context (enough for a project's documents), passes the seed when there is one, and unloads the model as soon as it answers (`keep_alive` 0), so it doesn't hold VRAM that images need.
 
-Thinking is on. Without it, the model wrote well-formed scripts that broke the script's rules: all three test scripts showed a prop in shots without declaring it in `new_props`, so the step rejected them. With it, all three were valid. Measured on an RTX 5080, including loading the model each time:
+Thinking is on for scripts and off for suggestions: callers ask for it with `TextInput.reasoning` (`server/clients/payloads.py`), which the script step sets. Without it, the model wrote well-formed scripts that broke the script's rules: all three test scripts showed a prop in shots without declaring it in `new_props`, so the step rejected them. With it, all three were valid. A suggestion doesn't need it: with thinking, one premise took 5,000 tokens (45 s), against 50 tokens without, for a premise as good. Measured on an RTX 5080, including loading the model each time:
 
-| | Time | Valid |
-|---|---|---|
-| A scene's script (3,700-character prompt) | 65–78 s | 3 of 3 |
-| A suggestion (title, style, voice) | 19–40 s | all |
+| | Thinking | Time | Valid |
+|---|---|---|---|
+| A scene's script (3,700-character prompt) | on | 65–78 s | 3 of 3 |
+| A suggestion (title, premise, style, voice) | off | 3–4 s | all |
 
-It peaked at 7.9 GB of VRAM. Without thinking, suggestions took about 3 s, but scripts failed. Ollama offers this model only thinking on or off.
+It peaked at 7.9 GB of VRAM. Ollama offers this model only thinking on or off. The first request after the Ollama container starts takes about half a minute longer, while the GPU warms up.
 
 Text clients only get a prompt, not a JSON schema, so the model isn't held to the script's format: it's asked for "only a JSON object", like any text model. A script it gets wrong fails the step, which can be run again with another seed.
 
@@ -129,6 +129,7 @@ The tests don't need the extra: they replace the model.
 
 ## Things to know
 
+- **The GPU is a CDI device.** `compose.gpu.yaml` gives the API, the workers and Ollama `nvidia.com/gpu=all` from the toolkit's CDI spec (`/var/run/cdi/nvidia.yaml`, which its `nvidia-cdi-refresh` service keeps up to date), not `gpus: all`. With Docker's systemd cgroup driver, a `systemctl daemon-reload`, which package upgrades run, took the GPU from containers that got it through `gpus`: `nvidia-smi` in them said `Failed to initialize NVML: Unknown Error`, Ollama logged `no CUDA-capable device is detected` and ran the text model on the CPU (`ollama ps` showed `100% CPU`, at about 7 tokens a second), and the other local models couldn't load. `nvidia-ctk cdi list` shows the devices the spec has. If a container loses the GPU anyway, `docker compose restart ollama api worker` gives it back.
 - **Each process loads its own copy.** The API (which runs suggestions) and every worker load the image, speech, music and sound models on their first use and keep them. With all of them loaded, a process holds about 33 GB of RAM, so the API and one worker together can take more than 62 GB; on a machine with 64 GB, avoid using every local model in both at once. Don't scale the workers up with local models: each one takes that much again, and they share one GPU. Ollama is shared, so the text model is loaded once at a time.
 - **Text, images and music share the GPU.** A text request loads about 8 GB while it runs, an image up to 9.8 GB, music up to 5.3 GB and sound up to 9.1 GB. If two are made at the same time (a suggestion in the API during a job in the worker, say), they can run out of VRAM together.
 - **The first generation in a process is slower**, since it loads and quantizes the weights. Later ones take only the 8 steps.

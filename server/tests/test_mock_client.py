@@ -4,7 +4,7 @@ import pytest
 
 from server.clients.base_client import BaseClient
 from server.clients.mock_client.mock_speech_client import MockSpeechClient
-from server.clients.payloads import MusicInput, SoundInput
+from server.clients.payloads import MusicInput, SoundInput, TextInput
 from server.constants import ai_platforms
 from server.production.audio import read_audio
 
@@ -32,13 +32,18 @@ class TestMockClientForEveryType:
         model = mock_models[model_type]
         return BaseClient.get_client_class(model.platform, model_type)(model)
 
+    @pytest.fixture
+    def any_input(self, model_type):
+        """An input the client takes; those that pick an output ignore what's in it."""
+        return TextInput("any prompt") if model_type is ai_platforms.ModelType.TEXT else "any prompt"
+
     def test_has_outputs(self, client):
         assert client.OUTPUTS
 
-    def test_output_is_one_of_its_outputs(self, client):
-        assert client.generate("any prompt") in client.OUTPUTS
+    def test_output_is_one_of_its_outputs(self, client, any_input):
+        assert client.generate(any_input) in client.OUTPUTS
 
-    def test_picks_randomly_from_all_its_outputs(self, client, monkeypatch):
+    def test_picks_randomly_from_all_its_outputs(self, client, any_input, monkeypatch):
         choices = []
 
         def fake_choice(options):
@@ -47,7 +52,7 @@ class TestMockClientForEveryType:
 
         monkeypatch.setattr(random, "choice", fake_choice)
 
-        assert client.generate("any prompt") == client.OUTPUTS[-1]
+        assert client.generate(any_input) == client.OUTPUTS[-1]
         assert choices == [client.OUTPUTS]
 
 

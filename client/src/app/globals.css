@@ -1,45 +1,37 @@
+/*
+ * Each color is light-dark(light, dark): the system's theme picks one, unless the user chose a theme with the app bar's
+ * switch, which the root layout sets as data-theme. Light is warm paper, dark a screening room, both lit by amber.
+ */
 :root {
   color-scheme: light dark;
   --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   --app-bar-height: 56px;
-  /* Light: warm paper, with a tungsten amber for actions. */
-  --background: #f4f2ee;
-  --surface: #ffffff;
-  --surface-raised: #faf9f6;
-  --field: #ffffff;
-  --text: #18171c;
-  --muted: #67656e;
-  --border: #e3e0d9;
-  --border-strong: #cbc7be;
-  --accent: #b45309;
-  --accent-strong: #92400e;
-  --accent-soft: rgb(180 83 9 / 0.08);
-  --accent-text: #ffffff;
-  --spotlight: rgb(217 119 6 / 0.08);
-  --shadow: 0 1px 2px rgb(24 23 28 / 0.04), 0 8px 24px -12px rgb(24 23 28 / 0.12);
-  --error: #c92a2a;
+  --background: light-dark(#f4f2ee, #0a0a0d);
+  --surface: light-dark(#ffffff, #131317);
+  --surface-raised: light-dark(#faf9f6, #18181d);
+  --field: light-dark(#ffffff, #0e0e12);
+  --text: light-dark(#18171c, #f1efe9);
+  --muted: light-dark(#67656e, #9a98a2);
+  --border: light-dark(#e3e0d9, #26262d);
+  --border-strong: light-dark(#cbc7be, #3a3a43);
+  --accent: light-dark(#b45309, #f5b544);
+  --accent-strong: light-dark(#92400e, #e0962a);
+  --accent-soft: light-dark(rgb(180 83 9 / 0.08), rgb(245 181 68 / 0.1));
+  --accent-text: light-dark(#ffffff, #1a1206);
+  --spotlight: light-dark(rgb(217 119 6 / 0.08), rgb(245 181 68 / 0.09));
+  --shadow:
+    0 1px 0 light-dark(transparent, rgb(255 255 255 / 0.03)) inset,
+    0 10px 28px -14px light-dark(rgb(24 23 28 / 0.16), rgb(0 0 0 / 0.6));
+  --error: light-dark(#c92a2a, #ff8787);
 }
 
-/* Dark: a screening room, lit by the same amber. */
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0d;
-    --surface: #131317;
-    --surface-raised: #18181d;
-    --field: #0e0e12;
-    --text: #f1efe9;
-    --muted: #9a98a2;
-    --border: #26262d;
-    --border-strong: #3a3a43;
-    --accent: #f5b544;
-    --accent-strong: #e0962a;
-    --accent-soft: rgb(245 181 68 / 0.1);
-    --accent-text: #1a1206;
-    --spotlight: rgb(245 181 68 / 0.09);
-    --shadow: 0 1px 0 rgb(255 255 255 / 0.03) inset, 0 12px 32px -16px rgb(0 0 0 / 0.6);
-    --error: #ff8787;
-  }
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
 }
 
 * {

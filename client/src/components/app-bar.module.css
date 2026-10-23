@@ -33,6 +33,46 @@
   color: var(--border-strong);
 }
 
+/* Light, dark or the system's: a segmented control, the choice lit. */
+.themeSwitch {
+  display: flex;
+  gap: 2px;
+  margin-left: auto;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.themeSwitch button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  color: var(--muted);
+  background: transparent;
+  border: none;
+  border-radius: 7px;
+  cursor: pointer;
+  transition:
+    color 0.15s,
+    background 0.15s;
+}
+
+.themeSwitch button:hover {
+  color: var(--text);
+}
+
+.themeSwitch button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.themeSwitch button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 @media (max-width: 560px) {
   .appBar {
     padding: 0 16px;

@@ -31,6 +31,7 @@ from server.production.pipeline import (
     Action,
     ClonedVoice,
     SceneSummary,
+    ShotReferences,
     SlotState,
     SlotStatus,
 )
@@ -165,6 +166,19 @@ class RunRequest(Body):
 Password = Annotated[str, Field(max_length=1024)]
 
 
+class ShotEntries(Body):
+    """What a shot shows, as a script's shot has it: its location, characters and props, and the images it chose."""
+
+    location: Id | None = None
+    characters: list[Id] = []
+    props: list[Id] = []
+    images: dict[Id, list[Id]] = {}
+
+
+class ShotReferencesRequest(Body):
+    shots: list[ShotEntries]
+
+
 class LoginRequest(Body):
     username: str = Field(max_length=64)
     password: Password
@@ -240,6 +254,46 @@ class ScriptUseOut(BaseModel):
     image: str | None
     as_kind: TrackKind | None
     scenes: list[int]
+
+
+class ReferenceLimitOut(BaseModel):
+    """A step that sends a shot's reference images to its model, and how many its model takes."""
+
+    step: str
+    label: str
+    max_reference_images: int
+
+
+class ShotReferenceOut(BaseModel):
+    """A reference image of something a shot shows (with image, one of its extra images), and the steps whose models
+    take it: none when there are more than they take."""
+
+    kind: AssetKind
+    id: str
+    image: str | None
+    steps: list[str]
+
+
+class ShotReferencesOut(BaseModel):
+    limits: list[ReferenceLimitOut]
+    # For each shot asked about, in order, its reference images, most important first.
+    shots: list[list[ShotReferenceOut]]
+
+    @classmethod
+    def of(cls, references: ShotReferences) -> "ShotReferencesOut":
+        return cls(
+            limits=[
+                ReferenceLimitOut(step=step.NAME, label=step.LABEL, max_reference_images=limit)
+                for step, limit in references.limits
+            ],
+            shots=[
+                [
+                    ShotReferenceOut(kind=target.asset_ref[0], id=target.asset_ref[1], image=target.image, steps=steps)
+                    for target, steps in shot
+                ]
+                for shot in references.shots
+            ],
+        )
 
 
 class SceneCreated(BaseModel):

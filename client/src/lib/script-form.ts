@@ -1,4 +1,4 @@
-import type { Script, Shot } from "@/lib/api";
+import type { ReferenceLimit, Script, Shot, ShotEntries, ShotReference } from "@/lib/api";
 import { newKey } from "@/lib/keys";
 
 // A scene's script as the script editor holds it, and back. Fields are kept as typed (numbers as text) until the
@@ -116,32 +116,67 @@ export function fromScriptInput(input: ScriptInput): Script {
     music: cue(input.music),
     // Ambience can't be a variation.
     ambience: { needed, description, track },
-    shots: input.shots.map((shot) => {
-      // Only the images of entries the shot still shows.
-      const shown = new Set([...shot.characters, shot.location, ...shot.props]);
-      return {
-        id: shot.id,
-        visual: shot.visual.trim(),
-        camera: shot.camera.trim(),
-        location: shot.location || null,
-        characters: shot.characters,
-        props: shot.props,
-        images: Object.fromEntries(Object.entries(shot.images).filter(([entry, ids]) => shown.has(entry) && ids.length)),
-        line: shot.line.trim(),
-        // The narrator speaks narration, whoever was chosen before.
-        speaker: shot.lineKind === "dialogue" ? shot.speaker || null : null,
-        line_kind: shot.lineKind,
-        sounds: shot.sounds.map((sound) => ({
-          id: sound.id,
-          description: sound.description.trim(),
-          start_seconds: Number(sound.start),
-          // A track lasts as long as it does; the API sets it.
-          duration_seconds: sound.track ? 1 : Number(sound.duration),
-          track: sound.track || null,
-        })),
-      };
-    }),
+    shots: input.shots.map((shot) => ({
+      id: shot.id,
+      visual: shot.visual.trim(),
+      camera: shot.camera.trim(),
+      ...shotEntries(shot),
+      line: shot.line.trim(),
+      // The narrator speaks narration, whoever was chosen before.
+      speaker: shot.lineKind === "dialogue" ? shot.speaker || null : null,
+      line_kind: shot.lineKind,
+      sounds: shot.sounds.map((sound) => ({
+        id: sound.id,
+        description: sound.description.trim(),
+        start_seconds: Number(sound.start),
+        // A track lasts as long as it does; the API sets it.
+        duration_seconds: sound.track ? 1 : Number(sound.duration),
+        track: sound.track || null,
+      })),
+    })),
     ...input.added,
+  };
+}
+
+/** What the shot shows, as it's sent. */
+export function shotEntries(shot: ShotInput): ShotEntries {
+  // Only the images of entries the shot still shows.
+  const shown = new Set([...shot.characters, shot.location, ...shot.props]);
+  return {
+    location: shot.location || null,
+    characters: shot.characters,
+    props: shot.props,
+    images: Object.fromEntries(Object.entries(shot.images).filter(([entry, ids]) => shown.has(entry) && ids.length)),
+  };
+}
+
+/** A list in words: "a", "a and b", "a, b and c". */
+const inWords = (items: string[]) => (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
+
+/**
+ * What the editor says about a shot's reference images (see getShotReferences): how many there are and how many each
+ * step's model takes, and for each step that takes some but not all, what it leaves out. nameOf: an entry's name, with
+ * an extra image's label. Null when the shot shows nothing.
+ */
+export function referenceNote(
+  references: ShotReference[],
+  limits: ReferenceLimit[],
+  nameOf: (reference: ShotReference) => string,
+): { summary: string; leftOut: string[] } | null {
+  if (!references.length) return null;
+  // An entry's main image is told from its others in the same shot.
+  const several = ({ kind, id }: ShotReference) => references.filter((other) => other.kind === kind && other.id === id).length > 1;
+  const name = (reference: ShotReference) => nameOf(reference) + (reference.image === null && several(reference) ? " (main)" : "");
+  const takes = limits.map(({ label, max_reference_images: most }) =>
+    most ? `the ${label.toLowerCase()} takes up to ${most}` : `the ${label.toLowerCase()} takes none`,
+  );
+  const count = `${references.length} reference image${references.length === 1 ? "" : "s"}`;
+  return {
+    summary: `${count} for this shot: ${inWords(takes)}.`,
+    leftOut: limits.flatMap(({ step, label, max_reference_images: most }) => {
+      const left = references.filter((reference) => !reference.steps.includes(step)).map(name);
+      return most && left.length ? [`The ${label.toLowerCase()} takes only ${most}, so it leaves out ${inWords(left)}.`] : [];
+    }),
   };
 }
 

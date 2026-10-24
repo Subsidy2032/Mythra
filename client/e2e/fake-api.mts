@@ -313,6 +313,8 @@ type FakeTake = {
   source: string;
   duration_seconds: number | null;
   seed: number | null;
+  inputs: { output: string; take: number }[] | null;
+  left_out: { output: string; reason: string }[];
   created_at: string;
 };
 type FakeSlot = { takes: FakeTake[]; selected: number | null; error: string | null; seed: number | null; stale: boolean };
@@ -346,6 +348,7 @@ type FakeShot = {
   characters: string[];
   location: string | null;
   props: string[];
+  images: Record<string, string[]>;
   sounds: { id?: string; description: string; start_seconds: number; duration_seconds: number }[];
 };
 type FakeScript = { summary: string; music: { needed: boolean }; ambience: { needed: boolean }; shots: FakeShot[] };
@@ -400,11 +403,32 @@ function slotOf(scene: FakeScene, key: string): FakeSlot {
   return (scene.slots[key] ??= { takes: [], selected: null, error: null, seed: null, stale: false });
 }
 
-function addTake(slot: FakeSlot, source: string, content: Record<string, unknown> | null = null): void {
+function addTake(
+  slot: FakeSlot,
+  source: string,
+  content: Record<string, unknown> | null = null,
+  { inputs, left_out }: Pick<FakeTake, "inputs" | "left_out"> = { inputs: null, left_out: [] },
+): void {
   const number = slot.takes.length + 1;
   const created_at = new Date(Date.UTC(2026, 9, 2) + number * 1000).toISOString();
-  slot.takes.push({ number, content, prompt: content ? "" : "What the model was asked", source, duration_seconds: null, seed: null, created_at });
+  const prompt = content ? "" : "What the model was asked";
+  slot.takes.push({ number, content, prompt, source, duration_seconds: null, seed: null, inputs, left_out, created_at });
   Object.assign(slot, { selected: number, error: null, stale: false });
+}
+
+/** What the pretend models are given: a video, its shot's keyframe as the first frame; no reference images. */
+function madeFrom(scene: FakeScene, step: string, at: FakeTarget): Pick<FakeTake, "inputs" | "left_out"> {
+  if (step !== "video") return { inputs: [], left_out: [] };
+  const keyframe = scene.slots[slotKey("keyframe", at)];
+  const shot = scriptOf(scene)?.shots.find((each) => each.id === at.shot);
+  const references = [
+    ...(shot?.characters ?? []).map((id) => `reference_image/character/${id}`),
+    ...(shot?.location ? [`reference_image/location/${shot.location}`] : []),
+  ];
+  return {
+    inputs: keyframe?.selected ? [{ output: slotKey("keyframe", at), take: keyframe.selected }] : [],
+    left_out: references.map((output) => ({ output, reason: "The model takes no reference images" })),
+  };
 }
 
 function scriptOf(scene: FakeScene): FakeScript | null {
@@ -524,7 +548,7 @@ function make(project: Project, scene: FakeScene | null, step: string, at: FakeT
     return;
   }
   const content = step === "script" ? (writtenScript(project, scene!) as unknown as Record<string, unknown>) : null;
-  addTake(slotOf(scene!, slotKey(step, at)), "generated", content);
+  addTake(slotOf(scene!, slotKey(step, at)), "generated", content, madeFrom(scene!, step, at));
 }
 
 const fields = (step: string, at: FakeTarget) => ({
@@ -903,6 +927,32 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     "active",
   ],
   [
+    "POST",
+    /^\/projects\/([\w-]+)\/shot-references$/,
+    async (request, [id]) => {
+      projectOf(id);
+      const { shots } = (await readJson(request)) as { shots: Pick<FakeShot, "characters" | "location" | "props" | "images">[] };
+      // A pretend rule: the keyframe takes every image, the video only the first.
+      const limits = [
+        { step: "keyframe", label: "Keyframe", max_reference_images: 4 },
+        { step: "video", label: "Video", max_reference_images: 1 },
+      ];
+      const references = ({ characters, location, props, images }: (typeof shots)[number]) => {
+        const shown = [
+          ...characters.map((entry) => ["character", entry]),
+          ...(location ? [["location", location]] : []),
+          ...props.map((entry) => ["prop", entry]),
+        ];
+        const chosen = shown.flatMap(([kind, entry]) =>
+          (images[entry]?.length ? images[entry] : ["main"]).map((image) => ({ kind, id: entry, image: image === "main" ? null : image })),
+        );
+        return chosen.map((reference, index) => ({ ...reference, steps: index ? ["keyframe"] : ["keyframe", "video"] }));
+      };
+      return [200, { limits, shots: shots.map(references) }];
+    },
+    "active",
+  ],
+  [
     "PATCH",
     /^\/projects\/([\w-]+)$/,
     async (request, [id]) => {
@@ -1020,7 +1070,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       entryOf(project, kind, id);
       // One take at most: the image uploaded or made last.
       const uploaded = project.images[image ? `${kind}/${id}/${image}` : `${kind}/${id}`];
-      const take = { number: 1, content: null, prompt: "", source: "uploaded", duration_seconds: null, seed: null, created_at: null };
+      const take = { number: 1, content: null, prompt: "", source: "uploaded", duration_seconds: null, seed: null, inputs: null, left_out: [], created_at: null };
       return [200, { status: {}, slot: { takes: uploaded ? [take] : [], selected: uploaded ? 1 : null, error: null, seed: null } }];
     },
     "active",
@@ -1436,8 +1486,9 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     }
     if (access === "user") userFor(request);
     const [status, body] = await handler(request, match.slice(1));
-    // Every change to a project saves it, which counts its versions, as the real API does.
-    const changed = request.url!.match(/^\/projects\/([\w-]+)(?:\/|$)/)?.[1];
+    // Every change to a project saves it, which counts its versions, as the real API does; asking which reference
+    // images shots send changes nothing.
+    const changed = request.url!.match(/^\/projects\/([\w-]+)(?:\/(?!shot-references$)|$)/)?.[1];
     if (method !== "GET" && changed && kept.has(changed)) kept.get(changed)!.version += 1;
     if (body && typeof body === "object" && "file" in body && Buffer.isBuffer(body.file)) {
       const { file, type } = body as { file: Buffer; type: string };

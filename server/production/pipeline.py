@@ -40,6 +40,7 @@ from server.production.models import (
     Character,
     Document,
     ExtraImage,
+    LeftOutInput,
     Location,
     ModelChoice,
     Owner,
@@ -47,8 +48,10 @@ from server.production.models import (
     Prop,
     SceneState,
     Script,
+    Shot,
     Slot,
     Take,
+    TakeInput,
     Track,
     TrackKind,
     VoiceSample,
@@ -56,7 +59,12 @@ from server.production.models import (
 )
 from server.production.steps.base_step import Step, StepError
 from server.production.steps.order import order_steps, step_classes
-from server.production.steps.reference_image_step import must_match, must_match_message
+from server.production.steps.reference_image_step import (
+    PICTURE_STEPS,
+    must_match,
+    must_match_message,
+    shot_references,
+)
 from server.production.steps.script_step import ScriptUse, prepare_script, script_uses
 from server.production.steps.tracks import track_steps
 from server.production.store import ProjectStore
@@ -133,6 +141,16 @@ class SceneSummary:
 class Action:
     step: str
     target: Target
+
+
+@dataclass(frozen=True)
+class ShotReferences:
+    """Which reference images shots send their pictures' models (see Pipeline.shot_references)."""
+
+    # Each step that sends reference images, with how many its model takes.
+    limits: list[tuple[Step, int]]
+    # For each shot, every reference image of what it shows, most important first, with the steps that send it.
+    shots: list[list[tuple[Target, list[str]]]]
 
 
 @dataclass(frozen=True)
@@ -783,6 +801,16 @@ class Pipeline:
         _info("scene deleted", files=files)
 
     @_logged
+    def shot_references(self, project_id: str, shots: list[Shot]) -> ShotReferences:
+        """Which reference images shots would send, such as those of a script being edited before it's saved, so a
+        client can say which are left out when a model takes fewer."""
+        ctx = self._context(project_id)
+        return ShotReferences(
+            limits=[(step, ctx.model(step).max_reference_images) for step in PICTURE_STEPS],
+            shots=[shot_references(ctx, shot) for shot in shots],
+        )
+
+    @_logged
     def script_uses(self, project_id: str) -> list[tuple[ScriptUse, list[int]]]:
         """What the scenes' selected scripts use of the project (see script_uses), each with the scenes whose script
         uses it, so a client can say which scripts deleting or changing it puts out of date."""
@@ -1252,6 +1280,14 @@ class Pipeline:
                     duration_seconds=output.duration_seconds,
                     # A take the model didn't make (such as a project track used as music) had no seed.
                     seed=plan.seed if output.source == "generated" else None,
+                    inputs=[
+                        TakeInput(output=file.target.slot_key(file.step), take=file.take.number)
+                        for file in plan.files.values()
+                    ],
+                    left_out=[
+                        LeftOutInput(output=left.target.slot_key(left.step), reason=left.reason)
+                        for left in plan.left_out
+                    ],
                 )
         except Exception as error:
             # Provider errors are recorded too, so a failed shot shows up in status and can be retried.

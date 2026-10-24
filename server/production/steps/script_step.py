@@ -2,14 +2,26 @@
 
 import json
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, get_args
 
 import pydantic
 
 from server.clients.payloads import TextInput
 from server.constants.ai_platforms import ModelType
-from server.production.models import MAIN_IMAGE, AssetKind, Project, SceneState, Script, Shot, Take, Track, TrackKind
+from server.production.models import (
+    MAIN_IMAGE,
+    AssetKind,
+    LineKind,
+    Project,
+    SceneState,
+    Script,
+    Shot,
+    Take,
+    Track,
+    TrackKind,
+)
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
+from server.production.steps.reference_image_step import PICTURE_STEPS
 from server.production.steps.tracks import track_kind, track_steps
 from server.production.target import Target
 
@@ -39,7 +51,7 @@ _EXAMPLE = {
             "images": {"an id from characters, location or props": ["main", "or one of its other image ids"]},
             "line": "One spoken line, or empty",
             "speaker": "a character id, or null for the narrator",
-            "line_kind": "dialogue if spoken on screen, otherwise narration",
+            "line_kind": "dialogue if spoken on screen, otherwise narration (also when there's no line)",
             "sounds": [
                 {
                     "description": "One distinct sound event, e.g. a metal door slams",
@@ -70,7 +82,7 @@ class ScriptStep(Step):
         project = ctx.project
         direction = ctx.current_scene.direction
         return Plan(
-            prompt=_prompt(project, ctx.previous_summaries(), direction),
+            prompt=_prompt(project, ctx.previous_summaries(), direction, _reference_limit(ctx)),
             # The bible and earlier scenes are context; only these make a script outdated. Documents are
             # instructions, like the premise.
             hash_basis={
@@ -166,13 +178,22 @@ def _shown(shot: Shot) -> list[tuple[AssetKind, str]]:
 
 
 def parse_script(reply: str) -> Script:
-    """Parse a model's reply into a Script, tolerating a surrounding Markdown code fence."""
+    """Parse a model's reply into a Script, tolerating a surrounding Markdown code fence, and any line_kind for a shot
+    without a line (models write "" or "none" there), which is narration since nothing is said."""
     text = reply.strip()
     if text.startswith("```"):
         text = text.split("\n", 1)[1] if "\n" in text else ""
         text = text.rsplit("```", 1)[0]
     try:
-        return Script.model_validate_json(text)
+        data = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise StepError(f"The model's script isn't JSON: {error}") from error
+    shots = data.get("shots") if isinstance(data, dict) else None
+    for shot in shots if isinstance(shots, list) else []:
+        if isinstance(shot, dict) and not shot.get("line") and shot.get("line_kind") not in get_args(LineKind):
+            shot["line_kind"] = "narration"
+    try:
+        return Script.model_validate(data)
     except pydantic.ValidationError as error:
         raise StepError(f"The model's script isn't valid: {error}") from error
 
@@ -291,6 +312,22 @@ def _assign_ids(items: list, used: set[str], prefix: str, next_number: int, keep
     return next_number
 
 
+def _reference_limit(ctx) -> int:
+    """How many reference images are sure to reach both a shot's keyframe and its video: the fewest that a model
+    taking any takes, or 0 when neither takes any."""
+    return min((limit for step in PICTURE_STEPS if (limit := ctx.model(step).max_reference_images)), default=0)
+
+
+def _images_rule(reference_limit: int) -> str:
+    """What the prompt says about how many images a shot can choose."""
+    if not reference_limit:
+        return "The image and video models take no reference images, so leave images empty."
+    images = "1 reference image" if reference_limit == 1 else f"{reference_limit} reference images"
+    return f"""Only {images} are sure to reach a shot's pictures, every entry's first image before any
+entry's second, so give an entry more than one image only when it matters and the shot shows few
+entries."""
+
+
 def _images(entry) -> str:
     """An entry's other images, for the prompt's list of the bible."""
     if not entry.extra_images:
@@ -309,7 +346,7 @@ def _track(project: Project, track: Track) -> str:
     return line
 
 
-def _prompt(project: Project, summaries: list[tuple[int, str]], direction: str | None) -> str:
+def _prompt(project: Project, summaries: list[tuple[int, str]], direction: str | None, reference_limit: int) -> str:
     characters = "\n".join(f"- {c.id}: {c.name}, {c.description}{_images(c)}" for c in project.characters)
     locations = "\n".join(f"- {loc.id}: {loc.name}, {loc.description}{_images(loc)}" for loc in project.locations)
     props = "\n".join(
@@ -354,8 +391,7 @@ Break the scene into short shots of a few seconds each, with at most one spoken 
 Refer to characters, locations and props by their ids, and list the props visible in each shot.
 Some have other images besides their main one (listed with them, by id). In a shot's images, give
 the ids of the images of an entry that fit what the camera sees, such as a side view for a profile
-shot; an entry left out shows its main image. Pick only the images that matter, since video models
-take only a few.
+shot; an entry left out shows its main image. {_images_rule(reference_limit)}
 Add any character, location or prop not listed above to new_characters, new_locations or new_props
 with a new lowercase id. Props marked "must match exactly" are real objects, such as the product
 being advertised: show them as they are, never redesign, relabel or invent variants of them.
@@ -366,7 +402,8 @@ both null and describe the music to make. Describe the background sound of the p
 to use one of the project's ambience tracks, set ambience.track to its id. Give each shot the
 distinct sound events the audience should hear (none is fine), timed in seconds from the start of
 the shot; keep them within the shot's few seconds. To play one of the project's sound effect
-tracks, set the sound's track to its id; it lasts as long as the track. Reuse the project's audio
+tracks, set the sound's track to its id; it lasts as long as the track. Use a track only as its
+kind: music tracks for music, ambience tracks for ambience, sound effect tracks for sounds. Reuse the project's audio
 rather than describing new sounds like it, and prefer the audio that belongs to a character,
 location or prop when it's in the scene or shot.
 

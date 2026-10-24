@@ -42,6 +42,7 @@ from server.production.media import MediaStore, content_hash
 from server.production.models import (
     Character,
     Document,
+    LeftOutInput,
     Location,
     ModelChoice,
     Project,
@@ -50,6 +51,7 @@ from server.production.models import (
     SceneState,
     Slot,
     Take,
+    TakeInput,
     TakeSource,
     Track,
     VoiceSample,
@@ -390,6 +392,8 @@ class ProjectStore:
         source: TakeSource = "generated",
         duration_seconds: float | None = None,
         seed: int | None = None,
+        inputs: list[TakeInput] | None = None,
+        left_out: list[LeftOutInput] | None = None,
     ) -> Take:
         """Add a take holding either a media file (written now) or JSON content, and select it.
 
@@ -414,6 +418,8 @@ class ProjectStore:
             source=source,
             duration_seconds=duration_seconds,
             seed=seed,
+            inputs=inputs,
+            left_out=left_out or [],
         )
         slot.takes.append(take)
         slot.selected = number
@@ -579,6 +585,8 @@ def _load_slots(session: Session, project_id: str, scene_number: int | None) -> 
                 source=take.source,
                 duration_seconds=take.duration_seconds,
                 seed=take.seed,
+                inputs=take.inputs,
+                left_out=take.left_out,
                 created_at=take.created_at,
             ))
         )
@@ -653,6 +661,8 @@ def _save_slots(
                 source=take.source,
                 duration_seconds=take.duration_seconds,
                 seed=take.seed,
+                inputs=None if take.inputs is None else [each.model_dump() for each in take.inputs],
+                left_out=[each.model_dump() for each in take.left_out],
             )
             session.add(take_row)
             added.append((take, take_row))

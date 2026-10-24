@@ -94,6 +94,10 @@ export type Take = {
   duration_seconds: number | null;
   // The seed the model was given, if it takes one.
   seed: number | null;
+  // The takes of other outputs the model was given, in order (output: their key, see outputKey), and what it could
+  // have been given but wasn't, and why; inputs is null for takes made before it was recorded, uploaded or edited.
+  inputs: { output: string; take: number }[] | null;
+  left_out: { output: string; reason: string }[];
   // ISO 8601; null for takes made before it was recorded.
   created_at: string | null;
 };
@@ -682,6 +686,26 @@ export function getScript(token: string, projectId: string, scene: number): Prom
 /** Saves an edited script as a new take; shots keep their IDs, and new ones get one. */
 export function saveScript(token: string, projectId: string, scene: number, script: Script): Promise<void> {
   return request(`${scenesPath(projectId)}/${scene}/script`, { method: "PUT", token, body: script });
+}
+
+/** What a shot shows, which its reference images come from. */
+export type ShotEntries = Pick<Shot, "location" | "characters" | "props" | "images">;
+
+/** A step that sends a shot's reference images to its model, and how many its model takes. */
+export type ReferenceLimit = { step: string; label: string; max_reference_images: number };
+
+/** A reference image of something a shot shows (image: an extra one), with the steps whose models take it. */
+export type ShotReference = { kind: EntryKind; id: string; image: string | null; steps: string[] };
+
+export type ShotReferences = {
+  limits: ReferenceLimit[];
+  // For each shot asked about, in order: its reference images, most important first.
+  shots: ShotReference[][];
+};
+
+/** Which reference images shots would send their keyframe and video, such as a script's being edited; saves nothing. */
+export function getShotReferences(token: string, projectId: string, shots: ShotEntries[]): Promise<ShotReferences> {
+  return request(`/projects/${encodeURIComponent(projectId)}/shot-references`, { method: "POST", token, body: { shots } });
 }
 
 /** Which of a scene's outputs: a step's for the scene, or for a shot (and a sound effect in it). */

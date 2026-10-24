@@ -4,7 +4,12 @@ from server.clients.payloads import ImageInput
 from server.constants.ai_platforms import ModelType
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.formats import aspect_ratio_for
-from server.production.steps.shot_prompt import describe_shot, reference_file_name, reference_targets
+from server.production.steps.shot_prompt import (
+    describe_shot,
+    left_out_references,
+    reference_file_name,
+    sent_references,
+)
 from server.production.target import Target
 
 
@@ -26,25 +31,26 @@ class KeyframeStep(Step):
             shot = ctx.shot(target)
         except StepError:
             return dependencies
-        references = reference_targets(ctx.project, shot)
-        return dependencies + [("reference_image", reference) for reference in references]
+        return dependencies + [("reference_image", reference) for reference in sent_references(ctx, self, shot)]
 
     def plan(self, ctx, target):
         shot = ctx.shot(target)
+        references = sent_references(ctx, self, shot)
         files = {
             reference_file_name(reference): ctx.selected_media("reference_image", reference)
-            for reference in reference_targets(ctx.project, shot)
+            for reference in references
         }
         return Plan(
-            prompt=describe_shot(ctx.project, shot),
+            prompt=describe_shot(ctx.project, shot, references),
             params={"aspect_ratio": aspect_ratio_for(ctx.model(self), ctx.project.aspect_ratio)},
             files=files,
+            left_out=left_out_references(ctx, self, shot),
         )
 
     def produce(self, ctx, target, plan):
         request = ImageInput(
             prompt=plan.prompt,
-            reference_images=tuple(ctx.read_media(take) for take in plan.files.values()),
+            reference_images=tuple(ctx.read_media(file.take) for file in plan.files.values()),
             aspect_ratio=plan.params["aspect_ratio"],
         )
         return StepOutput(ctx.client(self, plan).generate(request))

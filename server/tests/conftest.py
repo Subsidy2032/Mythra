@@ -90,7 +90,8 @@ KIT_VOICES = [
 # The first model of each type is the one projects in tests use.
 KIT_MODELS = [
     Model(KIT_PLATFORM, "kit-text", ModelType.TEXT),
-    Model(KIT_PLATFORM, "kit-image", ModelType.IMAGE, aspect_ratios=("16:9", "1:1"), supports_seed=True),
+    Model(KIT_PLATFORM, "kit-image", ModelType.IMAGE, max_reference_images=4, aspect_ratios=("16:9", "1:1"),
+          supports_seed=True),
     Model(KIT_PLATFORM, "kit-video", ModelType.VIDEO, max_reference_images=2, supports_first_frame=True,
           clip_seconds=(4, 8), aspect_ratios=("16:9", "1:1")),
     Model(KIT_PLATFORM, "kit-video-basic", ModelType.VIDEO, clip_seconds=(10,), aspect_ratios=("16:9",)),

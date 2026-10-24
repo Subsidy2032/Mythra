@@ -209,6 +209,72 @@
   font-size: 0.85rem;
 }
 
+/* What the model made the take from, and what it left out. */
+.madeFrom {
+  display: grid;
+  gap: 10px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.madeFrom h3 {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.inputs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.input {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  font-size: 0.8rem;
+  color: inherit;
+  text-decoration: none;
+  background: var(--field);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.input:has(img) {
+  padding-left: 4px;
+}
+
+a.input:hover {
+  border-color: var(--accent);
+}
+
+.input img {
+  width: 40px;
+  height: 40px;
+  object-fit: cover;
+  border-radius: 6px;
+}
+
+.inputTake {
+  color: var(--muted);
+}
+
+.leftOut {
+  display: grid;
+  gap: 6px;
+}
+
+.leftOut p {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--warning);
+}
+
 .prompt {
   padding-top: 16px;
   border-top: 1px solid var(--border);

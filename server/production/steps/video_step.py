@@ -2,9 +2,14 @@
 
 from server.clients.payloads import VideoInput
 from server.constants.ai_platforms import Model, ModelType
-from server.production.steps.base_step import Plan, Step, StepError, StepOutput
+from server.production.steps.base_step import LeftOut, Plan, Step, StepError, StepOutput
 from server.production.steps.formats import aspect_ratio_for
-from server.production.steps.shot_prompt import describe_shot, reference_file_name, reference_targets
+from server.production.steps.shot_prompt import (
+    describe_shot,
+    left_out_references,
+    reference_file_name,
+    sent_references,
+)
 from server.production.target import Target
 
 
@@ -21,33 +26,44 @@ class VideoStep(Step):
         return [Target.for_shot(ctx.current_scene.number, shot.assigned_id) for shot in ctx.shots()]
 
     def dependencies(self, ctx, target):
-        return [("voice", target), ("keyframe", target)]
+        dependencies = [("voice", target), ("keyframe", target)]
+        try:
+            shot = ctx.shot(target)
+        except StepError:
+            return dependencies
+        # Its own references, since the keyframe's model may take fewer.
+        return dependencies + [("reference_image", reference) for reference in sent_references(ctx, self, shot)]
 
     def plan(self, ctx, target):
         shot = ctx.shot(target)
         model = ctx.model(self)
         files = {}
+        left_out = []
         # The keyframe is always made, as the approval point, but only sent to models that accept it.
         if model.supports_first_frame:
             files["first_frame"] = ctx.selected_media("keyframe", target)
-        for reference in reference_targets(ctx.project, shot)[: model.max_reference_images]:
+        else:
+            left_out.append(LeftOut("keyframe", target, "The model can't start from a first frame"))
+        references = sent_references(ctx, self, shot)
+        for reference in references:
             files[reference_file_name(reference)] = ctx.selected_media("reference_image", reference)
         return Plan(
-            prompt=describe_shot(ctx.project, shot),
+            prompt=describe_shot(ctx.project, shot, references),
             params={
                 "duration_seconds": clip_seconds(model, voice_seconds(ctx, target)),
                 "aspect_ratio": aspect_ratio_for(model, ctx.project.aspect_ratio),
             },
             files=files,
+            left_out=left_out + left_out_references(ctx, self, shot),
         )
 
     def produce(self, ctx, target, plan):
         first_frame = plan.files.get("first_frame")
-        references = [take for name, take in plan.files.items() if name != "first_frame"]
+        references = [file.take for name, file in plan.files.items() if name != "first_frame"]
         request = VideoInput(
             prompt=plan.prompt,
             duration_seconds=plan.params["duration_seconds"],
-            first_frame=ctx.read_media(first_frame) if first_frame else None,
+            first_frame=ctx.read_media(first_frame.take) if first_frame else None,
             reference_images=tuple(ctx.read_media(take) for take in references),
             aspect_ratio=plan.params["aspect_ratio"],
         )

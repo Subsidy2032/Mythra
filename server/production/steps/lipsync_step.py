@@ -33,5 +33,7 @@ class LipSyncStep(Step):
         )
 
     def produce(self, ctx, target, plan):
-        request = LipSyncInput(video=ctx.read_media(plan.files["video"]), audio=ctx.read_media(plan.files["audio"]))
+        request = LipSyncInput(
+            video=ctx.read_media(plan.files["video"].take), audio=ctx.read_media(plan.files["audio"].take)
+        )
         return StepOutput(ctx.client(self, plan).generate(request))

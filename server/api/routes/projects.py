@@ -19,10 +19,12 @@ from server.api.schemas import (
     PropUpdate,
     ScriptUseOut,
     SeedChoice,
+    ShotReferencesOut,
+    ShotReferencesRequest,
     VoiceChoice,
 )
 from server.constants.ai_platforms import ModelType
-from server.production.models import Character, Location, ModelChoice, Project, Prop
+from server.production.models import Character, Location, ModelChoice, Project, Prop, Shot
 
 router = APIRouter(tags=["projects"])
 PROJECT = "/projects/{project_id}"
@@ -68,6 +70,14 @@ def script_uses(project_id: str, pipeline: PipelineDep) -> list[ScriptUseOut]:
         ScriptUseOut(kind=use.kind, id=use.id, image=use.image, as_kind=use.as_kind, scenes=scenes)
         for use, scenes in pipeline.script_uses(project_id)
     ]
+
+
+@router.post(PROJECT + "/shot-references")
+def shot_references(project_id: str, body: ShotReferencesRequest, pipeline: PipelineDep) -> ShotReferencesOut:
+    """Which reference images shots would send their keyframe and video, such as those of a script being edited:
+    every image of what each shows, most important first, with the steps whose models take it. Nothing is saved."""
+    shots = [Shot(visual="", **shot.model_dump()) for shot in body.shots]
+    return ShotReferencesOut.of(pipeline.shot_references(project_id, shots))
 
 
 @router.patch(PROJECT, dependencies=[Idle])

@@ -150,6 +150,22 @@ class ModelChoice(Record):
     model_id: str
 
 
+class TakeInput(Record):
+    """A take of another output that a model was given: the output by its slot key (see Target.slot_key; a scene's
+    outputs without the scene), and the take's number."""
+
+    output: str
+    take: int
+
+
+class LeftOutInput(Record):
+    """An output a model could have been given but wasn't, by its slot key, and why: such as a reference image past
+    how many the model takes."""
+
+    output: str
+    reason: str
+
+
 class Take(Record):
     """One version of an output: a media file on disk (media_key), or JSON content such as a script."""
 
@@ -164,6 +180,10 @@ class Take(Record):
     duration_seconds: float | None = None
     # The seed the model was given, for a generated take of a model that takes one.
     seed: Seed | None = None
+    # The takes of other outputs the model was given, in the order it got them, and what it left out; None for a take
+    # made before they were recorded, or not made by running the step.
+    inputs: list[TakeInput] | None = None
+    left_out: list[LeftOutInput] = []
     created_at: datetime | None = None
 
 

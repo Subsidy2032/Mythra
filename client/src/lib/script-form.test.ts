@@ -1,7 +1,16 @@
 import { expect, it } from "vitest";
 
-import type { Script } from "@/lib/api";
-import { blankShot, blankSound, fromScriptInput, toScriptInput, validateScript, type ScriptInput } from "@/lib/script-form";
+import type { ReferenceLimit, Script, ShotReference } from "@/lib/api";
+import {
+  blankShot,
+  blankSound,
+  fromScriptInput,
+  referenceNote,
+  shotEntries,
+  toScriptInput,
+  validateScript,
+  type ScriptInput,
+} from "@/lib/script-form";
 
 const SCRIPT: Script = {
   summary: "Mara hears the signal.",
@@ -100,4 +109,48 @@ it("says what's missing or wrong, by shot", () => {
   expect(withSound({ start: "" })).toBe("Shot 1, sound effect 1: start at 0 seconds or later");
   expect(withSound({ duration: "0" })).toBe("Shot 1, sound effect 1: give it a length in seconds");
   expect(withSound({ duration: "", track: "creak" })).toBeNull();
+});
+
+it("sends what a shot shows to find its reference images", () => {
+  const [, second] = toScriptInput(SCRIPT).shots;
+  expect(shotEntries(second)).toEqual({ location: "lighthouse", characters: ["mara"], props: [], images: { mara: ["side"] } });
+  expect(shotEntries({ ...second, location: "", characters: [] })).toEqual({ location: null, characters: [], props: [], images: {} });
+});
+
+it("says how many reference images a shot has, and what a model that takes fewer leaves out", () => {
+  const limits: ReferenceLimit[] = [
+    { step: "keyframe", label: "Keyframe", max_reference_images: 3 },
+    { step: "video", label: "Video", max_reference_images: 2 },
+  ];
+  const both = ["keyframe", "video"];
+  const reference = (id: string, image: string | null, steps: string[]): ShotReference => ({ kind: "character", id, image, steps });
+  const nameOf = ({ id, image }: ShotReference) => (image ? `${id} (${image})` : id);
+
+  expect(referenceNote([reference("Mara", null, both)], limits, nameOf)).toEqual({
+    summary: "1 reference image for this shot: the keyframe takes up to 3 and the video takes up to 2.",
+    leftOut: [],
+  });
+  const crowded = [
+    ...[reference("Mara", null, both), reference("Mara", "side", [])],
+    ...[reference("Kane", null, both), reference("Ada", null, ["keyframe"])],
+  ];
+  expect(referenceNote(crowded, limits, nameOf)).toEqual({
+    summary: "4 reference images for this shot: the keyframe takes up to 3 and the video takes up to 2.",
+    leftOut: [
+      "The keyframe takes only 3, so it leaves out Mara (side).",
+      "The video takes only 2, so it leaves out Mara (side) and Ada.",
+    ],
+  });
+  // An entry's main image is told from its others.
+  expect(referenceNote([reference("Mara", null, []), reference("Mara", "side", ["keyframe"])], limits.slice(0, 1), nameOf)).toEqual({
+    summary: "2 reference images for this shot: the keyframe takes up to 3.",
+    leftOut: ["The keyframe takes only 3, so it leaves out Mara (main)."],
+  });
+  // A model that takes none leaves nothing out: it never took any.
+  const none = [{ ...limits[0], max_reference_images: 0 }];
+  expect(referenceNote([reference("Mara", null, [])], none, nameOf)).toEqual({
+    summary: "1 reference image for this shot: the keyframe takes none.",
+    leftOut: [],
+  });
+  expect(referenceNote([], limits, nameOf)).toBeNull();
 });

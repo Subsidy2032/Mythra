@@ -4,14 +4,23 @@ its main image, or an extra one showing what the extra image's label says (a sid
 Must-match props (a real product) are never generated: their reference images have to be uploaded.
 """
 
-from typing import TypeGuard
+from typing import TYPE_CHECKING, TypeGuard
 
 from server.clients.payloads import ImageInput
 from server.constants.ai_platforms import Model, ModelType
-from server.production.models import AssetKind, Prop
+from server.production.models import AssetKind, Prop, Shot
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.formats import aspect_ratio_for
-from server.production.steps.shot_prompt import reference_targets
+from server.production.steps.keyframe_step import KeyframeStep
+from server.production.steps.shot_prompt import reference_targets, sent_references
+from server.production.steps.video_step import VideoStep
+from server.production.target import Target
+
+if TYPE_CHECKING:
+    from server.production.context import StepContext
+
+# The steps that send a shot's reference images to their models.
+PICTURE_STEPS = (KeyframeStep(), VideoStep())
 
 
 class ReferenceImageStep(Step):
@@ -24,11 +33,12 @@ class ReferenceImageStep(Step):
     BEFORE = None
 
     def targets(self, ctx):
-        """The reference images the scene's shots use, each listed once."""
+        """The reference images the scene's keyframes and videos send, each listed once: one that no model takes
+        isn't made."""
         targets = []
         for shot in ctx.shots():
-            for target in reference_targets(ctx.project, shot):
-                if target not in targets:
+            for target, steps in shot_references(ctx, shot):
+                if steps and target not in targets:
                     targets.append(target)
         return targets
 
@@ -58,6 +68,16 @@ class ReferenceImageStep(Step):
             raise StepError(must_match_message(entry.name))
         request = ImageInput(prompt=plan.prompt, aspect_ratio=plan.params["aspect_ratio"])
         return StepOutput(ctx.client(self, plan).generate(request))
+
+
+def shot_references(ctx: "StepContext", shot: Shot) -> list[tuple[Target, list[str]]]:
+    """Every reference image of what the shot shows, most important first, with the names of the steps whose models
+    take it (none when there are more than they take)."""
+    sent = {step.NAME: sent_references(ctx, step, shot) for step in PICTURE_STEPS}
+    return [
+        (target, [name for name, references in sent.items() if target in references])
+        for target in reference_targets(ctx.project, shot)
+    ]
 
 
 def reference_request(

@@ -271,6 +271,10 @@ class TakeRow(Base):
     source: Mapped[str] = mapped_column(String(16))
     duration_seconds: Mapped[float | None] = mapped_column(Float)
     seed: Mapped[int | None] = mapped_column(Integer)
+    # The takes of other outputs the model was given ([{"output", "take"}]), and what it left out ([{"output",
+    # "reason"}]); inputs is NULL for takes made before they were recorded, or not by running the step.
+    inputs: Mapped[list | None] = mapped_column(JSONB(none_as_null=True))
+    left_out: Mapped[list] = mapped_column(JSONB, server_default="[]")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

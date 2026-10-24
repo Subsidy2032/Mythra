@@ -8,6 +8,7 @@ from conftest import DEFAULT_OUTPUTS, script_dict, shot, states
 from server.clients.mock_client.mock_mp4 import mp4_shape
 from server.clients.payloads import AudioOutput
 from server.constants.ai_platforms import Model, ModelType
+from server.production.models import LeftOutInput, TakeInput
 from server.production.pipeline import StepFailedError, StepNotReadyError
 
 # Shot 1: no line, hero + sidekick at the town. Shot 2: hero's dialogue at the town. Shot 3: narration, nobody.
@@ -175,6 +176,40 @@ def test_keyframe_sends_the_shot_description_and_its_references(pipeline, projec
     assert request.aspect_ratio == "16:9"
 
 
+@pytest.fixture
+def one_reference_keyframes(pipeline, project_id, store):
+    """Keyframes made by an image model that takes one reference image, fewer than the kit video model's two."""
+    store.add_model(Model("kit", "kit-image-one", ModelType.IMAGE, max_reference_images=1, aspect_ratios=("16:9",)))
+    pipeline.set_model(project_id, "keyframe", "kit", "kit-image-one")
+
+
+def test_keyframe_sends_only_as_many_references_as_its_model_takes(pipeline, project_id, scene, kit,
+                                                                   one_reference_keyframes):
+    pipeline.upload_asset(project_id, "character", "hero", b"hero ref")
+    pipeline.upload_asset(project_id, "character", "sidekick", b"sidekick ref")
+
+    pipeline.run(project_id, scene, "keyframe", shot="shot_01")
+
+    [request] = kit.calls_of(ModelType.IMAGE)
+    assert request.reference_images == (b"hero ref",)
+    assert request.prompt.endswith("\nReference images, in order:\n1. Hero")
+
+
+def test_references_no_model_takes_are_not_made(pipeline, project_id, scene, one_reference_keyframes):
+    pipeline.set_model(project_id, "video", "kit", "kit-video-basic")
+
+    # Keyframes take only the hero, first in shots 1 and 2, and videos take none.
+    assert states(pipeline, project_id, scene, "reference_image") == {("reference_image", "hero"): "pending"}
+
+
+def test_video_waits_for_references_its_keyframe_didnt_take(pipeline, project_id, scene, one_reference_keyframes):
+    pipeline.upload_asset(project_id, "character", "hero", b"hero ref")
+    run_through(pipeline, project_id, scene, "voice", "keyframe")
+
+    with pytest.raises(StepNotReadyError, match="reference_image for character sidekick"):
+        pipeline.run(project_id, scene, "video", shot="shot_01")
+
+
 def test_new_reference_take_makes_only_its_shots_keyframes_stale(pipeline, project_id, scene, kit):
     make_references(pipeline, project_id, scene)
     pipeline.run(project_id, scene, "keyframe")
@@ -247,6 +282,43 @@ def test_video_model_without_first_frame_or_references_gets_neither(pipeline, pr
 
     [request] = kit.calls_of(ModelType.VIDEO)
     assert (request.first_frame, request.reference_images, request.duration_seconds) == (None, (), 10)
+    [take] = pipeline.slot(project_id, scene, "video", shot="shot_01").takes
+    assert take.inputs == []
+    assert take.left_out == [
+        LeftOutInput(output="keyframe/shot_01", reason="The model can't start from a first frame"),
+        *[
+            LeftOutInput(output=f"reference_image/{entry}", reason="The model takes no reference images")
+            for entry in ("character/hero", "character/sidekick", "location/town")
+        ],
+    ]
+
+
+def test_takes_record_what_the_model_was_given_and_left_out(pipeline, project_id, scene, kit):
+    make_references(pipeline, project_id, scene)
+    pipeline.upload_asset(project_id, "location", "town", b"town ref")
+    run_through(pipeline, project_id, scene, "voice", "keyframe", "video")
+
+    # Loaded again, as saved.
+    [keyframe] = pipeline.slot(project_id, scene, "keyframe", shot="shot_01").takes
+    assert keyframe.inputs == [
+        TakeInput(output="reference_image/character/hero", take=1),
+        TakeInput(output="reference_image/character/sidekick", take=1),
+        TakeInput(output="reference_image/location/town", take=2),
+    ]
+    assert keyframe.left_out == []
+    # The kit video model takes two reference images.
+    [video] = pipeline.slot(project_id, scene, "video", shot="shot_01").takes
+    assert video.inputs == [
+        TakeInput(output="keyframe/shot_01", take=1),
+        TakeInput(output="reference_image/character/hero", take=1),
+        TakeInput(output="reference_image/character/sidekick", take=1),
+    ]
+    assert video.left_out == [
+        LeftOutInput(output="reference_image/location/town", reason="The model takes only 2 reference images"),
+    ]
+    # What wasn't made by running the step records nothing.
+    pipeline.upload(project_id, scene, "video", b"my cut", shot="shot_01")
+    assert pipeline.slot(project_id, scene, "video", shot="shot_01").takes[-1].inputs is None
 
 
 def test_video_model_without_clip_lengths_explains_why_it_cant_run(pipeline, project_id, scene, kit):

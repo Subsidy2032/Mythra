@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { startTransition, useActionState, useState, type FormEvent } from "react";
+import { startTransition, useActionState, useEffect, useState, type FormEvent } from "react";
 
 import { ActionBar } from "@/components/action-bar";
 import controls from "@/components/controls.module.css";
@@ -9,12 +9,14 @@ import { Icon } from "@/components/icon";
 import { RailLayout, type RailItem } from "@/components/rail";
 import { Section } from "@/components/section";
 import type { SaveState } from "@/lib/action-errors";
-import type { ExtraImage, Script, Track } from "@/lib/api";
+import type { ExtraImage, ReferenceLimit, Script, ShotReference, Track } from "@/lib/api";
 import { idLabel } from "@/lib/scene-board";
 import {
   blankShot,
   blankSound,
   fromScriptInput,
+  referenceNote,
+  shotEntries,
   toScriptInput,
   validateScript,
   type CueInput,
@@ -22,6 +24,7 @@ import {
   type SoundInput,
 } from "@/lib/script-form";
 
+import { shotReferences } from "./actions";
 import styles from "./script-form.module.css";
 
 /** A character, location or prop a shot can show, with its extra images. */
@@ -39,6 +42,12 @@ const changed = <T extends { key: number }>(items: T[], key: number, change: Par
 
 /** The list with id in it or not. */
 const toggled = (ids: string[], id: string, on: boolean) => (on ? [...ids, id] : ids.filter((each) => each !== id));
+
+/** What a shot shows, as a key: shots that show the same send the same reference images. */
+const entriesKey = (shot: ShotInput) => JSON.stringify(shotEntries(shot));
+
+/** Each shot's reference images, by entriesKey, with how many each step's model takes. */
+type KnownReferences = { limits: ReferenceLimit[]; byEntries: Record<string, ShotReference[]> };
 
 /**
  * The scene's script as a form: its summary, its music and ambience, and a card per shot (what it shows, who and what
@@ -67,6 +76,20 @@ export function ScriptForm({
   const [input, setInput] = useState(() => toScriptInput(script));
   const [invalid, setInvalid] = useState<string | null>(null);
   const back = `/projects/${encodeURIComponent(projectId)}/scenes/${scene}`;
+
+  // The API says which reference images what a shot shows sends; only shots showing something new are asked about,
+  // so typing a line asks for nothing.
+  const [references, setReferences] = useState<KnownReferences>({ limits: [], byEntries: {} });
+  const unknown = JSON.stringify([...new Set(input.shots.map(entriesKey))].filter((key) => !(key in references.byEntries)));
+  useEffect(() => {
+    const keys: string[] = JSON.parse(unknown);
+    if (!keys.length) return;
+    void shotReferences(projectId, keys.map((key) => JSON.parse(key))).then((result) => {
+      if (!result) return;
+      const found = Object.fromEntries(keys.map((key, index) => [key, result.shots[index]]));
+      setReferences((known) => ({ limits: result.limits, byEntries: { ...known.byEntries, ...found } }));
+    });
+  }, [projectId, unknown]);
 
   const setShots = (shots: ShotInput[]) => setInput({ ...input, shots });
   function move(index: number, by: number) {
@@ -140,6 +163,8 @@ export function ScriptForm({
               index={index}
               count={input.shots.length}
               bible={bible}
+              references={references.byEntries[entriesKey(shot)]}
+              limits={references.limits}
               onChange={(change) => setShots(changed(input.shots, shot.key, change))}
               onMove={(by) => move(index, by)}
               onRemove={() => setShots(input.shots.filter((each) => each.key !== shot.key))}
@@ -222,12 +247,17 @@ function CueField({
   );
 }
 
-/** One shot: what it shows, its camera and place, who and what is in it, its line, and its sound effects. */
+/**
+ * One shot: what it shows, its camera and place, who and what is in it, its line, and its sound effects. references:
+ * its reference images, once the API said, with what each step's model takes (limits).
+ */
 function ShotCard({
   shot,
   index,
   count,
   bible,
+  references,
+  limits,
   onChange,
   onMove,
   onRemove,
@@ -236,6 +266,8 @@ function ShotCard({
   index: number;
   count: number;
   bible: Bible;
+  references: ShotReference[] | undefined;
+  limits: ReferenceLimit[];
   onChange: (change: Partial<ShotInput>) => void;
   onMove: (by: number) => void;
   onRemove: () => void;
@@ -247,6 +279,13 @@ function ShotCard({
     ...bible.locations.filter((each) => each.id === shot.location),
     ...bible.props.filter((each) => shot.props.includes(each.id)),
   ].filter((entry) => entry.images.length);
+  const entriesOf = { character: bible.characters, location: bible.locations, prop: bible.props };
+  const nameOf = ({ kind, id, image }: ShotReference) => {
+    const entry = entriesOf[kind].find((each) => each.id === id);
+    const label = entry?.images.find((each) => each.id === image)?.label;
+    return `${entry?.name ?? id}${label ? ` (${label})` : ""}`;
+  };
+  const note = references && referenceNote(references, limits, nameOf);
   const effectTracks = bible.tracks.filter((track) => track.kind === "effect");
   return (
     <fieldset className={styles.shot} aria-label={name}>
@@ -310,6 +349,16 @@ function ShotCard({
           onChange={(ids) => onChange({ images: { ...shot.images, [entry.id]: ids } })}
         />
       ))}
+      {note && (
+        <div className={`${styles.wide} ${styles.references}`} aria-live="polite">
+          <p className={controls.hint}>{note.summary}</p>
+          {note.leftOut.map((text) => (
+            <p key={text} className={styles.leftOut}>
+              {text}
+            </p>
+          ))}
+        </div>
+      )}
 
       <div className={styles.lineRow}>
         <label>

@@ -14,7 +14,7 @@ from server.clients.base_client import BaseClient
 from server.clients.logged_client import LoggedClient
 from server.constants.ai_platforms import Model
 from server.production.models import Project, SceneState, Script, Shot, Slot, Take
-from server.production.steps.base_step import Plan, Step, StepError
+from server.production.steps.base_step import InputFile, Plan, Step, StepError
 from server.production.store import ProjectStore
 from server.production.target import Target
 
@@ -100,7 +100,7 @@ class StepContext:
             "prompt": plan.prompt if plan.hash_basis is None else plan.hash_basis,
             "params": plan.params,
             "skip": plan.skip_reason is not None,
-            "files": {name: take.content_hash for name, take in plan.files.items()},
+            "files": {name: file.take.content_hash for name, file in plan.files.items()},
         }
         # Only a set seed (see seed) is an input; leaving it out otherwise keeps the hashes of takes made before seeds.
         if plan.seed is not None:
@@ -116,12 +116,12 @@ class StepContext:
     def selected_take(self, step_name: str, target: Target) -> Take | None:
         return self.slot(step_name, target).selected_take()
 
-    def selected_media(self, step_name: str, target: Target) -> Take:
-        """The selected take of a media output, raising StepError if there's none."""
+    def selected_media(self, step_name: str, target: Target) -> InputFile:
+        """The selected take of a media output, to send a model, raising StepError if there's none."""
         take = self.selected_take(step_name, target)
         if take is None or take.media_key is None:
             raise StepError(f"No {step_name} selected for {target.describe()}")
-        return take
+        return InputFile(step_name, target, take)
 
     def read_media(self, take: Take) -> bytes:
         return self.store.read_media(take)

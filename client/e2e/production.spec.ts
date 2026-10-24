@@ -190,6 +190,27 @@ test("a shot's output opens its takes, to make another and choose between them",
   await expect(shots(page).nth(1).getByRole("link", { name: "Voice: Done, take 1" })).toBeVisible();
 });
 
+test("a take says what the model used and what it left out, each opening its takes", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  const call = await asAlice(request);
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await moveJobs(request, "finish");
+  await openScene(page);
+
+  await shots(page).nth(1).getByRole("link", { name: "Video: Done, take 1" }).click();
+  const used = drawer(page).getByRole("region", { name: "What the model used" });
+  // The fake API's video model starts from the keyframe and takes no reference images.
+  await expect(used.getByRole("link", { name: "Keyframe take 1" })).toBeVisible();
+  await expect(used).toContainText("The model takes no reference images, so it left out:");
+  await expect(used.getByRole("link", { name: "Lighthouse · Main image" })).toBeVisible();
+
+  await used.getByRole("link", { name: "Keyframe take 1" }).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1?output=keyframe/shot_01");
+  await expect(drawer(page).getByText("Keyframe", { exact: true })).toBeVisible();
+  // A keyframe's model took nothing else, here.
+  await expect(drawer(page).getByRole("region", { name: "What the model used" })).toHaveCount(0);
+});
+
 test("an out-of-date script can be kept as it is", async ({ page, request }) => {
   await project(request, { scripted: true });
   await openScene(page);
@@ -241,6 +262,7 @@ test("a reference image is made from the project's page", async ({ page, request
   await expect(drawer(page).getByRole("heading", { name: "Lighthouse · Main image" })).toBeVisible();
 
   await drawer(page).getByRole("button", { name: "Make it" }).click();
+  await expect(drawer(page).getByRole("button", { name: "Queued…" })).toBeDisabled();
   await moveJobs(request, "finish");
   await expect(drawer(page).getByRole("img", { name: "Take 1" })).toBeVisible();
   const [job] = (await apiState(request)).jobs;
@@ -287,6 +309,24 @@ test("the script is edited shot by shot, and what changed goes out of date", asy
   expect(script.shots.map((shot: { id: string }) => shot.id)).toEqual(["shot_01", "shot_03", "shot_02"]);
   expect(script.shots[0].sounds.map((sound: { description: string }) => sound.description)).toEqual(["A gull cries", "Thunder"]);
   expect(script.shots[1]).toMatchObject({ line_kind: "dialogue", speaker: "mara", line: "It's them." });
+});
+
+test("the script editor says how many reference images each shot has, and what a model leaves out", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/assets/character/mara/images", { data: { label: "Side" } });
+  await openScene(page);
+  await page.getByRole("link", { name: "Edit script" }).click();
+
+  // The fake API's video model takes one reference image, its keyframe model four.
+  const first = page.getByRole("group", { name: "Shot 1", exact: true });
+  await expect(first).toContainText("1 reference image for this shot: the keyframe takes up to 4 and the video takes up to 1.");
+  await expect(first).not.toContainText("leaves out");
+  const second = page.getByRole("group", { name: "Shot 2", exact: true });
+  await expect(second).toContainText("The video takes only 1, so it leaves out Lighthouse.");
+  await second.getByRole("checkbox", { name: "Main" }).check();
+  await second.getByRole("checkbox", { name: "Side" }).check();
+  await expect(second).toContainText("3 reference images for this shot");
+  await expect(second).toContainText("The video takes only 1, so it leaves out Mara (Side) and Lighthouse.");
 });
 
 test("a scene's first script can be written by hand", async ({ page, request }) => {

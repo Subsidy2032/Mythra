@@ -8,12 +8,13 @@ import {
   type Project,
   type ProjectRules,
   type SlotStatus,
+  type Take,
   type Target,
 } from "@/lib/api";
 import { referenceUrl, takeUrl } from "@/lib/files";
 import { cellState, idLabel, needsWork, outputKey, parseOutputKey, slotOf } from "@/lib/scene-board";
 
-import { TakeDrawer, type SeedInUse } from "./take-drawer";
+import { TakeDrawer, type MadeFrom, type SeedInUse } from "./take-drawer";
 
 /** The character, location or prop a reference image is of. */
 function entryOf(project: Project, { asset_kind, asset_id }: Target) {
@@ -23,15 +24,42 @@ function entryOf(project: Project, { asset_kind, asset_id }: Target) {
 }
 
 /** What the drawer calls an output: a reference image by its entry (and image), a shot's by the shot, or the scene. */
-function titleOf(project: Project, status: SlotStatus): string {
-  const { scene, shot, effect, asset_kind, asset_id, image } = status.target;
+function titleOf(project: Project, target: Target): string {
+  const { scene, shot, effect, asset_kind, asset_id, image } = target;
   if (asset_kind) {
-    const entry = entryOf(project, status.target);
+    const entry = entryOf(project, target);
     const extra = image && entry?.extra_images.find((each) => each.id === image);
     return [entry?.name ?? asset_id, extra ? extra.label : image ? image : "Main image"].join(" · ");
   }
   if (shot) return [idLabel(shot), effect && idLabel(effect)].filter(Boolean).join(" · ");
   return `Scene ${scene}`;
+}
+
+/**
+ * What the model made a take from (see Take.inputs), for the drawer: each output's name (a reference image's, or the
+ * step's for another of the shot's outputs), a take's image if it's one, and a link that opens its takes when the page
+ * shows them. Null for a take that didn't record it.
+ */
+function madeFromOf(project: Project, rules: ProjectRules, statuses: SlotStatus[], scene: number | null, take: Take): MadeFrom | null {
+  if (take.inputs === null) return null;
+  const shown = new Set(statuses.map(outputKey));
+  const named = (key: string) => {
+    const parsed = parseOutputKey(key, rules.steps, scene);
+    const name = !parsed ? key : parsed.target.asset_kind ? titleOf(project, parsed.target) : parsed.step.label;
+    return { key, name, href: shown.has(key) ? `?output=${key}` : null };
+  };
+  const imageOf = (key: string, number: number) => {
+    const parsed = parseOutputKey(key, rules.steps, scene);
+    if (parsed?.step.media !== "image") return null;
+    const { step, target } = parsed;
+    return target.asset_kind
+      ? referenceUrl(project.id, target.asset_kind, target.asset_id!, number, target.image)
+      : takeUrl(project.id, slotOf(step.name, target), number);
+  };
+  return {
+    used: take.inputs.map(({ output, take: number }) => ({ ...named(output), take: number, image: imageOf(output, number) })),
+    leftOut: take.left_out.map(({ output, reason }) => ({ ...named(output), reason })),
+  };
 }
 
 /** The seed the output's next run uses, saying where it's inherited from: its entry or the project. */
@@ -103,12 +131,13 @@ export async function OutputDrawer({
       projectId={project.id}
       output={{ step: step.name, target }}
       step={step}
-      title={titleOf(project, status)}
+      title={titleOf(project, status.target)}
       state={cellState(status, jobs)}
       message={status.message}
       needed={needsWork(status.state)}
       ready={status.ready}
       slot={slot}
+      madeFrom={Object.fromEntries(slot.takes.map((take) => [take.number, madeFromOf(project, rules, statuses, scene, take)]))}
       urls={urls}
       poster={poster ? takeUrl(project.id, slotOf(poster.step, poster.target), poster.selected) : null}
       closeHref={closeHref}

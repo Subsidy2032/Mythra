@@ -166,6 +166,14 @@ def test_script_in_a_code_fence_is_accepted(pipeline, project_id, kit):
     assert len(pipeline.script(project_id, scene).shots) == 2
 
 
+@pytest.mark.parametrize("line_kind", ["", "none", None])
+def test_a_shot_without_a_line_is_narration_whatever_its_line_kind(pipeline, project_id, kit, line_kind):
+    script = script_dict(shots=[shot("A quiet street", line_kind=line_kind), shot(line="Hi", line_kind="narration")])
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script)
+    scene = run_script(pipeline, project_id)
+    assert [each.line_kind for each in pipeline.script(project_id, scene).shots] == ["narration", "narration"]
+
+
 @pytest.mark.parametrize(
     "reply",
     [
@@ -173,8 +181,14 @@ def test_script_in_a_code_fence_is_accepted(pipeline, project_id, kit):
         json.dumps(script_dict(shots=[shot(characters=["stranger"])])),
         json.dumps(script_dict(shots=[shot(location="nowhere")])),
         json.dumps(script_dict(shots=[shot(line="Hi", line_kind="dialogue")])),
+        # Spoken or not can't be told, so only a shot without a line gets narration.
+        json.dumps(script_dict(shots=[shot(line="Hi", line_kind="none")])),
+        "[]",
     ],
-    ids=["not-json", "unknown-character", "unknown-location", "dialogue-without-speaker"],
+    ids=[
+        "not-json", "unknown-character", "unknown-location", "dialogue-without-speaker", "line-of-no-kind",
+        "not-a-script",
+    ],
 )
 def test_bad_script_fails_and_can_be_retried(pipeline, project_id, kit, reply):
     scene = pipeline.new_scene(project_id)

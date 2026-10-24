@@ -1,7 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, useTransition, type FormEvent } from "react";
+import { useEffect, useRef, useState, useTransition, type FormEvent, type ReactNode } from "react";
 
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
@@ -32,7 +33,8 @@ const ACCEPT: Record<StepInfo["media"], string> = {
 /**
  * The takes of one output, beside the page (which the URL's ?output= opens): the take looked at, every take with how
  * it was made, and what can be done: use another take, make one (or another), upload one, keep an out-of-date one as
- * it is, and pin the seed. Closing it goes to closeHref, the page without it. urls: each take's file; poster: the
+ * it is, and pin the seed. Closing it goes to closeHref, the page without it. madeFrom: by take, what the model made it
+ * from, for the takes that recorded it. urls: each take's file; poster: the
  * image a video is shown by. needed: it isn't made, failed or is out of date; ready: what it's made from is done.
  * generates: whether the model can make it (a must-match prop's image can only be
  * uploaded). seedable: whether the step's model takes a seed; seed: the one the next run uses, if any, with where it
@@ -48,6 +50,7 @@ export function TakeDrawer({
   needed,
   ready,
   slot,
+  madeFrom,
   urls,
   poster,
   closeHref,
@@ -66,6 +69,7 @@ export function TakeDrawer({
   needed: boolean;
   ready: boolean;
   slot: Slot;
+  madeFrom: Record<number, MadeFrom | null>;
   urls: Record<number, string>;
   poster: string | null;
   closeHref: string;
@@ -87,6 +91,7 @@ export function TakeDrawer({
     setLooked(slot.selected);
   }
   const take = slot.takes.find((each) => each.number === looked) ?? null;
+  const made = take && madeFrom[take.number];
   const making = state === "queued" || state === "making";
 
   useEffect(() => {
@@ -236,6 +241,8 @@ export function TakeDrawer({
           />
         )}
 
+        {made && (made.used.length > 0 || made.leftOut.length > 0) && <MadeFromList madeFrom={made} />}
+
         {take?.prompt && (
           <details className={styles.prompt}>
             <summary>What the model was asked</summary>
@@ -244,6 +251,65 @@ export function TakeDrawer({
         )}
       </div>
     </dialog>
+  );
+}
+
+/**
+ * What the model made a take from: the takes of other outputs it was given, in order (image: the take's, if it's one),
+ * and what it could have been given but left out, and why. href: opens that output's takes, when the page shows it.
+ */
+export type MadeFrom = {
+  used: { key: string; name: string; href: string | null; take: number; image: string | null }[];
+  leftOut: { key: string; name: string; href: string | null; reason: string }[];
+};
+
+/** What the model was given for the take, and what it left out, by why. */
+function MadeFromList({ madeFrom }: { madeFrom: MadeFrom }) {
+  const reasons = [...new Set(madeFrom.leftOut.map((each) => each.reason))];
+  return (
+    <section className={styles.madeFrom} aria-labelledby="made-from-title">
+      <h3 id="made-from-title">What the model used</h3>
+      {madeFrom.used.length ? (
+        <ul className={styles.inputs}>
+          {madeFrom.used.map((input) => (
+            <li key={input.key}>
+              <OutputLink href={input.href}>
+                {/* eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it */}
+                {input.image && <img src={input.image} alt="" />}
+                {input.name}
+                <span className={styles.inputTake}>take {input.take}</span>
+              </OutputLink>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className={controls.hint}>Nothing but what it was asked.</p>
+      )}
+      {reasons.map((reason) => (
+        <div key={reason} className={styles.leftOut}>
+          <p>{reason}, so it left out:</p>
+          <ul className={styles.inputs}>
+            {madeFrom.leftOut
+              .filter((each) => each.reason === reason)
+              .map((each) => (
+                <li key={each.key}>
+                  <OutputLink href={each.href}>{each.name}</OutputLink>
+                </li>
+              ))}
+          </ul>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+/** An output the take was made from: a link to its takes, or its name alone where the page doesn't show it. */
+function OutputLink({ href, children }: { href: string | null; children: ReactNode }) {
+  if (!href) return <span className={styles.input}>{children}</span>;
+  return (
+    <Link href={href} scroll={false} className={styles.input}>
+      {children}
+    </Link>
   );
 }
 

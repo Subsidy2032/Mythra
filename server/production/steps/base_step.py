@@ -26,12 +26,33 @@ class StepError(Exception):
 
 
 @dataclass(frozen=True)
+class InputFile:
+    """A take of another output that a plan sends its model."""
+
+    step: str
+    target: Target
+    take: Take
+
+
+@dataclass(frozen=True)
+class LeftOut:
+    """Another output that a plan could send its model but doesn't, and why."""
+
+    step: str
+    target: Target
+    reason: str
+
+
+@dataclass(frozen=True)
 class Plan:
     prompt: str = ""
     # JSON-serializable values sent along with the prompt.
     params: dict[str, Any] = field(default_factory=dict)
     # Input media: selected takes of other outputs, compared by their stored content hashes.
-    files: dict[str, Take] = field(default_factory=dict)
+    files: dict[str, InputFile] = field(default_factory=dict)
+    # What the model can't take, such as reference images past how many it takes; recorded with the take. Not hashed:
+    # it follows from what is.
+    left_out: list[LeftOut] = field(default_factory=list)
     # Set when there's nothing to generate (for example, a shot without a spoken line).
     skip_reason: str | None = None
     # Hashed in place of the prompt when the prompt contains context that shouldn't make the output stale.

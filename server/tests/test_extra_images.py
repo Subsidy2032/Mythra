@@ -4,7 +4,7 @@ from datetime import timedelta
 import pytest
 from conftest import script_dict, shot, states
 
-from server.constants.ai_platforms import ModelType
+from server.constants.ai_platforms import Model, ModelType
 from server.production.pipeline import StepFailedError
 from server.production.suggestions import SuggestionRequest
 from server.production.target import Target
@@ -145,6 +145,26 @@ def test_shots_use_the_images_the_script_chose(pipeline, project_id, kit, hero, 
     assert keyframe_references(kit) == [(b"side",), (b"main", b"side"), (b"main",)]
 
 
+def test_one_entrys_images_dont_crowd_out_another(pipeline, project_id, kit, hero, uploaded):
+    pipeline.add_character(project_id, "Guide", "An old guide")
+    pipeline.upload_asset(project_id, "character", "guide", b"guide")
+    scene = scene_with(
+        pipeline, project_id, kit,
+        shot("Hero turns to the guide", characters=[hero, "guide"], images={hero: ["main", "side_view"]}),
+    )
+
+    for step in ("voice", "keyframe", "video"):
+        pipeline.run(project_id, scene, step)
+
+    [keyframe] = kit.calls_of(ModelType.IMAGE)
+    assert keyframe.reference_images == (b"main", b"side", b"guide")
+    assert keyframe.prompt.endswith("\nReference images, in order:\n1. Hero\n2. Hero, Side view\n3. Guide")
+    # The kit video model takes two: the guide's only image goes in before the hero's second.
+    [video] = kit.calls_of(ModelType.VIDEO)
+    assert video.reference_images == (b"main", b"guide")
+    assert video.prompt.endswith("\nReference images, in order:\n1. Hero\n2. Guide")
+
+
 def test_scripts_whose_shots_chose_a_deleted_image_go_stale(pipeline, project_id, kit, hero, uploaded):
     profile = shot("Hero in profile", characters=[hero], images={hero: ["side_view"]})
     scene = scene_with(pipeline, project_id, kit, profile)
@@ -214,6 +234,25 @@ def test_the_script_is_told_about_the_other_images(pipeline, project_id, kit, he
     assert '"images": {' in prompt
 
 
+@pytest.mark.parametrize(("keyframe_model", "video_model", "rule"), [
+    # The kit image model takes four, the kit video model two.
+    ("kit-image", "kit-video", "Only 2 reference images are sure to reach a shot's pictures"),
+    # A model that takes none doesn't count.
+    ("kit-image", "kit-video-basic", "Only 4 reference images are sure to reach a shot's pictures"),
+    ("kit-image-none", "kit-video-basic", "The image and video models take no reference images"),
+])
+def test_the_script_is_told_how_many_images_reach_a_shot(pipeline, project_id, kit, store, hero, keyframe_model,
+                                                         video_model, rule):
+    store.add_model(Model("kit", "kit-image-none", ModelType.IMAGE, aspect_ratios=("16:9",)))
+    pipeline.set_model(project_id, "keyframe", "kit", keyframe_model)
+    pipeline.set_model(project_id, "video", "kit", video_model)
+
+    scene_with(pipeline, project_id, kit, shot("Hero waits", characters=[hero]))
+
+    [prompt] = kit.calls_of(ModelType.TEXT)
+    assert rule in prompt
+
+
 # Suggestions
 
 
@@ -262,3 +301,34 @@ def test_api_extra_images(client, project_id, kit, worker, hero):
     assert client.delete(asset + "/images/back").status_code == 204
     assert client.get(asset, params={"image": "back"}).status_code == 404
     assert client.delete(asset + "/images/back").status_code == 404
+
+
+def test_api_shot_references(client, project_id, hero):
+    client.post(f"/projects/{project_id}/characters", json={"name": "Guide", "description": "An old guide"})
+    shots = [
+        {"characters": [hero, "guide"], "images": {hero: ["main", "side_view"]}},
+        {"location": "nowhere"},
+        {},
+    ]
+
+    response = client.post(f"/projects/{project_id}/shot-references", json={"shots": shots})
+
+    # The kit image model takes four, the kit video model two: the guide's only image before the hero's second.
+    assert response.json() == {
+        "limits": [
+            {"step": "keyframe", "label": "Keyframe", "max_reference_images": 4},
+            {"step": "video", "label": "Video", "max_reference_images": 2},
+        ],
+        "shots": [
+            [
+                {"kind": "character", "id": "hero", "image": None, "steps": ["keyframe", "video"]},
+                {"kind": "character", "id": "hero", "image": "side_view", "steps": ["keyframe"]},
+                {"kind": "character", "id": "guide", "image": None, "steps": ["keyframe", "video"]},
+            ],
+            # Not in the bible (yet): a location the script would add.
+            [{"kind": "location", "id": "nowhere", "image": None, "steps": ["keyframe", "video"]}],
+            [],
+        ],
+    }
+    assert client.post(f"/projects/{project_id}/shot-references", json={"shots": [{"visual": "x"}]}).status_code == 422
+    assert client.post("/projects/nope/shot-references", json={"shots": []}).status_code == 404

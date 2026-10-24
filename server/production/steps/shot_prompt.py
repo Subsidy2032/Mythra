@@ -1,12 +1,20 @@
 """Helpers shared by the steps that picture a shot: its description and its reference images."""
 
+from collections import Counter
+from typing import TYPE_CHECKING
+
 from server.production.models import MAIN_IMAGE, AssetKind, Project, Shot
+from server.production.steps.base_step import LeftOut, Step
 from server.production.target import Target
+
+if TYPE_CHECKING:
+    from server.production.context import StepContext
 
 MUST_MATCH = "must look exactly as in its reference image: same shape, colours, label and logo"
 
 
-def describe_shot(project: Project, shot: Shot) -> str:
+def describe_shot(project: Project, shot: Shot, references: list[Target]) -> str:
+    """The prompt for a picture of the shot, ending with what each of the reference images sent with it shows."""
     lines = [shot.visual]
     if shot.camera:
         lines.append(f"Camera: {shot.camera}")
@@ -24,13 +32,25 @@ def describe_shot(project: Project, shot: Shot) -> str:
         lines.append(f"Location: {location.name}, {location.description}")
     if project.style:
         lines.append(f"Style: {project.style}")
+    if references:
+        lines.append("Reference images, in order:")
+        lines += [f"{number}. {_shows(project, reference)}" for number, reference in enumerate(references, 1)]
     return "\n".join(lines)
 
 
+def _shows(project: Project, reference: Target) -> str:
+    """What a reference image shows: its entry's name, and an extra image's label."""
+    entry = project.asset(*reference.asset_ref)
+    if entry is None:
+        return reference.asset_ref[1]
+    image = entry.extra_image(reference.image) if reference.image is not None else None
+    return f"{entry.name}, {image.label}" if image is not None else entry.name
+
+
 def reference_targets(project: Project, shot: Shot) -> list[Target]:
-    """Reference images of the bible assets shown in a shot, most important first, since models that take fewer
-    drop the rest: must-match props (a product must look right), characters, the location, then other props. Each
-    asset gives the images the shot chose for it, or its main image."""
+    """Reference images of the bible assets shown in a shot, most important first, since pick_references keeps the
+    first when a model takes fewer: must-match props (a product must look right), characters, the location, then
+    other props. Each asset gives the images the shot chose for it, or its main image."""
     def images(kind: AssetKind, asset_id: str) -> list[Target]:
         entry = project.asset(kind, asset_id)
         chosen = shot.images.get(asset_id) or [MAIN_IMAGE]
@@ -53,6 +73,38 @@ def reference_targets(project: Project, shot: Shot) -> list[Target]:
     if shot.location:
         targets += images("location", shot.location)
     return targets + props(False)
+
+
+def pick_references(targets: list[Target], limit: int) -> list[Target]:
+    """The references a model that takes at most limit gets, in the order of targets: every entry's first image
+    before any entry's second, so one entry's extra images can't crowd another entry out."""
+    images_so_far: Counter[tuple[AssetKind, str]] = Counter()
+    ranks = []
+    for index, target in enumerate(targets):
+        ranks.append((images_so_far[target.asset_ref], index))
+        images_so_far[target.asset_ref] += 1
+    kept = {index for _, index in sorted(ranks)[:limit]}
+    return [target for index, target in enumerate(targets) if index in kept]
+
+
+def sent_references(ctx: "StepContext", step: Step, shot: Shot) -> list[Target]:
+    """The reference images a step that pictures the shot sends its model: as many as the model takes."""
+    return pick_references(reference_targets(ctx.project, shot), ctx.model(step).max_reference_images)
+
+
+def left_out_references(ctx: "StepContext", step: Step, shot: Shot) -> list[LeftOut]:
+    """The shot's reference images that a step that pictures it doesn't send, since its model takes fewer."""
+    limit = ctx.model(step).max_reference_images
+    if not limit:
+        reason = "The model takes no reference images"
+    else:
+        reason = f"The model takes only {limit} reference image{'' if limit == 1 else 's'}"
+    sent = sent_references(ctx, step, shot)
+    return [
+        LeftOut("reference_image", target, reason)
+        for target in reference_targets(ctx.project, shot)
+        if target not in sent
+    ]
 
 
 def reference_file_name(target: Target) -> str:

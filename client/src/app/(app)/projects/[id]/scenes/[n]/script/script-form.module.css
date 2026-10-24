@@ -256,3 +256,18 @@
     justify-content: start;
   }
 }
+
+/* How many reference images a shot has and its models take, and what they leave out. */
+.references {
+  display: grid;
+  gap: 6px;
+  font-size: 0.85rem;
+}
+
+.leftOut {
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+  border-radius: 8px;
+}

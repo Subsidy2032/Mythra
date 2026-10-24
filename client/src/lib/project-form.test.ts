@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Model } from "@/lib/api";
 import {
+  changedSeeds,
   changedStepModels,
   chosenModel,
   commonAspectRatios,
@@ -9,6 +10,8 @@ import {
   fromFormData,
   idFromName,
   initialModels,
+  initialSeeds,
+  isSeed,
   MAX_IMAGE_BYTES,
   modelKey,
   modelRef,
@@ -48,6 +51,7 @@ const PROJECT: ProjectInput = {
   narratorVoiceSample: null,
   narratorVoiceConsent: false,
   models: {},
+  seeds: {},
 };
 
 const file = (name: string, type: string, size = 10) => new File([new Uint8Array(size)], name, { type });
@@ -63,6 +67,19 @@ describe("form data", () => {
     const result = fromFormData(toFormData(input));
     expect(result).toEqual({ ...input, characters: [entry("Mara Voss", expect.any(File)), entry("The Captain")] });
     expect(result.characters[0].image?.name).toBe("mara.png");
+  });
+
+  it("round-trips the models' seeds and entries' own, but not a must-match prop's", () => {
+    const input = {
+      ...PROJECT,
+      seeds: { image: 7, text: 0 },
+      characters: [{ ...entry("Mara Voss"), seed: 8 }, entry("The Captain")],
+      props: [{ ...entry("Fizz can"), mustMatch: true, seed: 9 }],
+    };
+    const result = fromFormData(toFormData(input));
+    expect(result.seeds).toEqual({ image: 7, text: 0 });
+    expect(result.characters.map((character) => character.seed)).toEqual([8, undefined]);
+    expect(result.props[0].seed).toBeUndefined();
   });
 
   it("round-trips props, tracks and documents", () => {
@@ -507,6 +524,24 @@ describe("models", () => {
     expect(randomSeed(RULES.max_seed, () => 0)).toBe(0);
     expect(randomSeed(RULES.max_seed, () => 0.5)).toBe(2 ** 30);
     expect(randomSeed(RULES.max_seed, () => 0.9999999999)).toBe(RULES.max_seed);
+  });
+
+  it("gives a new project a seed for every model type", () => {
+    const seeds = initialSeeds(["text", "image"], RULES.max_seed, () => 0.5);
+    expect(seeds).toEqual({ text: 2 ** 30, image: 2 ** 30 });
+  });
+
+  it("finds the seeds that changed, unsetting the ones taken out", () => {
+    expect(changedSeeds({ image: 7, text: 3 }, { image: 7, video: 5 })).toEqual([
+      ["text", null],
+      ["video", 5],
+    ]);
+    expect(changedSeeds({ image: 7 }, { image: 7 })).toEqual([]);
+  });
+
+  it("knows a seed: a whole number in range", () => {
+    expect([0, RULES.max_seed].every((seed) => isSeed(seed, RULES.max_seed))).toBe(true);
+    expect([-1, RULES.max_seed + 1, 1.5, Number.NaN, "3"].some((seed) => isSeed(seed, RULES.max_seed))).toBe(false);
   });
 
   it("keys models by platform and ID, splitting at the platform's end", () => {

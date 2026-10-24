@@ -32,7 +32,7 @@ from server.clients.speech_client import SpeechVoices, VoiceCloning
 from server.constants.ai_platforms import Model, ModelType
 from server.logs import log_context, log_event
 from server.production.audio import read_audio
-from server.production.context import StepContext, client_for
+from server.production.context import SeedSource, StepContext, client_for
 from server.production.models import (
     MAIN_IMAGE,
     MAX_SEED,
@@ -111,6 +111,9 @@ class SlotStatus:
     selected: int | None
     # Why the slot failed, or why its inputs can't be built yet.
     message: str | None = None
+    # The seed the next run uses and where it comes from (StepContext.seed); None for a new one each run.
+    seed: int | None = None
+    seed_from: SeedSource | None = None
 
 
 @dataclass(frozen=True)
@@ -178,12 +181,21 @@ class Pipeline:
         aspect_ratio: str = "16:9",
         project_id: str | None = None,
         models: dict[ModelType, ModelChoice] | None = None,
+        seeds: dict[ModelType, int] | None = None,
     ) -> Project:
         """Create a project. Every step of a type in models uses the model chosen for it; the others, the catalog's
-        default model of their type. A chosen model must be runnable (see set_model)."""
+        default model of their type. A chosen model must be runnable (see set_model).
+
+        Every output made by a model of a type in seeds uses its seed (see set_project_seed); without seeds, each type
+        gets one at random, so a project's outputs are repeatable from the start.
+        """
         project_id = project_id or _slug(title)
         if self.store.project_exists(project_id):
             raise ValueError(f"Project {project_id!r} already exists")
+        if seeds is None:
+            seeds = {model_type: _new_seed() for model_type in ModelType}
+        for seed in seeds.values():
+            _check_seed(seed)
         catalog = self.store.load_catalog()
         chosen = {model_type: _chosen(catalog, model_type, choice) for model_type, choice in (models or {}).items()}
         defaults = {
@@ -201,6 +213,7 @@ class Pipeline:
                 step_name: ModelChoice(platform=model.platform, model_id=model.id)
                 for step_name, model in defaults.items()
             },
+            seeds=seeds,
         )
         self.store.save_project(project)
         _info("project created", project=project.id)
@@ -324,6 +337,20 @@ class Pipeline:
         self.store.save_project(project)
         _info("prop updated", prop=prop.id)
         return prop
+
+    @_logged
+    def set_entry_seed(self, project_id: str, kind: AssetKind, entry_id: str, seed: int | None) -> None:
+        """Set the seed of every reference image of a character, location or prop, over the project's image seed (an
+        image's own pinned seed still wins), or with None, go back to the project's. Generated images go stale."""
+        project = self.store.load_project(project_id)
+        entry = _require(project.asset(kind, entry_id), f"No {kind} {entry_id!r}")
+        if seed is not None:
+            if must_match(entry):
+                raise ValueError(must_match_message(entry.name))
+            _check_seed(seed)
+        entry.seed = seed
+        self.store.save_project(project)
+        _info("entry seed set" if seed is not None else "entry seed unset", kind=kind, entry=entry_id, seed=seed)
 
     @_logged
     def add_extra_image(
@@ -608,6 +635,22 @@ class Pipeline:
         project.model_choices[step_name] = ModelChoice(platform=platform_name, model_id=model_id)
         self.store.save_project(project)
         _info("model chosen", step=step_name, model=str(model))
+
+    @_logged
+    def set_project_seed(self, project_id: str, model_type: ModelType, seed: int | None) -> None:
+        """Set the seed every output made by a model of the type uses, unless its entry or the output itself has one,
+        or with None, let each run pick a new one. It's kept while the type's model takes no seed, for when one that
+        does is chosen. Outputs that use it go stale."""
+        if seed is not None:
+            _check_seed(seed)
+        project = self.store.load_project(project_id)
+        if seed is None:
+            project.seeds.pop(model_type, None)
+        else:
+            project.seeds[model_type] = seed
+        self.store.save_project(project)
+        _info("project seed set" if seed is not None else "project seed unset", model_type=model_type.value,
+              seed=seed)
 
     def suggest(self, request: SuggestionRequest) -> Suggestion:
         """Suggest a value for one field of a project being created or edited (see suggestions.py); saves nothing.
@@ -912,9 +955,12 @@ class Pipeline:
         shot: str | None = None,
         effect: str | None = None,
     ) -> None:
-        """Pin the seed every run of an output uses, or with None, let each run pick a new one.
+        """Pin the seed every run of an output uses, over its entry's and the project's, or with None, go back to
+        those (or a new one each run, without them).
 
-        The step's model must take a seed. A pinned seed is an input, so changing it makes the output stale.
+        The step's model must take a seed. A seed is an input, so changing it makes the output stale, except that the
+        selected take stays done when it was made with the seed now used (pinning a take's own seed). A run whose
+        seed already made a take of the same inputs gets a new seed instead, since it would make the same take.
         """
         ctx = self._context(project_id, scene)
         self._set_seed(ctx, _step(step_name), self._target(ctx, step_name, scene, shot, effect), seed)
@@ -993,7 +1039,7 @@ class Pipeline:
     def set_asset_seed(
         self, project_id: str, kind: AssetKind, asset_id: str, seed: int | None, *, image: str | None = None
     ) -> None:
-        """Pin the seed of a reference image (see set_seed)."""
+        """Pin the seed of a reference image, over its entry's (see set_seed and set_entry_seed)."""
         ctx = self._context(project_id)
         self._set_seed(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id, image), seed)
 
@@ -1117,6 +1163,7 @@ class Pipeline:
     def _status(self, ctx: StepContext, step: Step, target: Target) -> SlotStatus:
         state, message = self._state(ctx, step, target)
         slot = ctx.slot(step.NAME, target)
+        seed, seed_from = ctx.seed(step, target)
         return SlotStatus(
             step=step.NAME,
             target=target,
@@ -1125,6 +1172,8 @@ class Pipeline:
             takes=len(slot.takes),
             selected=slot.selected,
             message=message,
+            seed=seed,
+            seed_from=seed_from,
         )
 
     def _run(
@@ -1182,8 +1231,11 @@ class Pipeline:
             if plan.skip_reason is not None:
                 slot.skipped_hash, slot.selected, slot.error = input_hash, None, None
             else:
-                # Without a pinned seed, a model that takes one gets a new one, recorded so the take can be redone.
-                if plan.seed is None and step.MODEL_TYPE is not None and ctx.model(step).supports_seed:
+                # A model that takes a seed gets a new one, recorded so the take can be redone, when none is set or
+                # the set one already made a take of these inputs (it would only make the same take again). The
+                # take still counts as made from the current inputs, like one made with a random seed.
+                seedable = step.MODEL_TYPE is not None and ctx.model(step).supports_seed
+                if seedable and (plan.seed is None or _made_with(slot, input_hash, plan.seed)):
                     plan = replace(plan, seed=_new_seed())
                 output = step.produce(ctx, target, plan)
                 take = self.store.add_take(
@@ -1265,9 +1317,14 @@ class Pipeline:
                 raise ValueError(f"{step.NAME} doesn't use a model, so it takes no seed")
             if not ctx.model(step).supports_seed:
                 raise ValueError(f"{ctx.model(step)} doesn't take a seed")
-            if not 0 <= seed <= MAX_SEED:
-                raise ValueError(f"A seed is a whole number from 0 to {MAX_SEED}")
-        ctx.slot(step.NAME, target).seed = seed
+            _check_seed(seed)
+        was_done = self._state(ctx, step, target)[0] == "done"
+        slot = ctx.slot(step.NAME, target)
+        slot.seed = seed
+        # The selected take stays done when it was made with the seed now used, such as when pinning its own seed.
+        take = slot.selected_take()
+        if was_done and take is not None and take.source == "generated" and take.seed == ctx.seed(step, target)[0]:
+            take.input_hash = ctx.plan_hash(step, ctx.plan(step, target))
         ctx.save()
         _info("seed pinned" if seed is not None else "seed unpinned", step=step.NAME, target=target.describe(),
               seed=seed)
@@ -1280,6 +1337,18 @@ class Pipeline:
 
 def _new_seed() -> int:
     return random.randint(0, MAX_SEED)
+
+
+def _check_seed(seed: int) -> None:
+    if not 0 <= seed <= MAX_SEED:
+        raise ValueError(f"A seed is a whole number from 0 to {MAX_SEED}")
+
+
+def _made_with(slot: Slot, input_hash: str, seed: int) -> bool:
+    """Whether a generated take of the slot was made from these inputs with this seed."""
+    return any(
+        take.source == "generated" and take.input_hash == input_hash and take.seed == seed for take in slot.takes
+    )
 
 
 def _since(started: float) -> float:

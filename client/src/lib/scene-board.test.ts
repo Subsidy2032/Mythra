@@ -26,6 +26,8 @@ function status(step: string, target: Partial<Target> = {}, fields: Partial<Slot
     takes: 1,
     selected: 1,
     message: null,
+    seed: null,
+    seed_from: null,
     ...fields,
   };
 }

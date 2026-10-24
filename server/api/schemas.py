@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from server.clients.payloads import AudioOutput, Voice
 from server.constants.ai_platforms import Model, ModelType
 from server.production.audio import EXTENSIONS as AUDIO_EXTENSIONS
+from server.production.context import SeedSource
 from server.production.models import (
     MAX_DOCUMENT_CHARS,
     MAX_SEED,
@@ -62,6 +63,9 @@ class ProjectCreate(Body):
     id: Id | None = None
     # The model every step of a type uses, by type; the others use the catalog's default model of their type.
     models: dict[ModelType, ModelChoiceIn] = {}
+    # The seed of every output made by a model of a type, by type (a type left out has none, for a new one each run).
+    # Left out: a random one for every type.
+    seeds: dict[ModelType, Seed] | None = None
 
 
 class ProjectUpdate(Body):
@@ -140,7 +144,7 @@ class TakeChoice(Body):
 
 
 class SeedChoice(Body):
-    """A seed every run uses, or null for a new one each run."""
+    """A seed every run uses, or null for the one it would use without it (or a new one each run)."""
 
     seed: Seed | None
 
@@ -195,6 +199,10 @@ class SlotStatusOut(BaseModel):
     takes: int
     selected: int | None
     message: str | None
+    # The seed the next run uses, and whether it's the output's own, its entry's or the project's; null for a new one
+    # each run. A run of inputs this seed already made a take of gets a new one.
+    seed: int | None
+    seed_from: SeedSource | None
 
     @classmethod
     def of(cls, status: SlotStatus) -> "SlotStatusOut":

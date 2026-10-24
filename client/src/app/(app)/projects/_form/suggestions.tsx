@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from "react";
 
-import { randomSeed, type SuggestionRequest } from "@/lib/project-form";
+import { isSeed, randomSeed, type SuggestionRequest } from "@/lib/project-form";
 
 import { suggestField, type SuggestState } from "./actions";
 import styles from "./project-form.module.css";
@@ -14,15 +14,22 @@ export type HeldSeed = { seed: number | null; onSeed: (seed: number | null) => v
 
 /**
  * Asks for a suggestion of the form as it is when asked (request is called then), and keeps the answer. seedable:
- * the model that makes it takes a seed, so the field can give it one; held: the seed, when the form keeps it.
+ * the model that makes it takes a seed, so the field can give it one; held: the seed, when the form keeps it;
+ * fallback: the seed it gets without one of its own (see useSeed).
  */
-export function useSuggestion(request: () => SuggestionRequest, seedable = false, held?: HeldSeed) {
+export function useSuggestion(
+  request: () => SuggestionRequest,
+  seedable = false,
+  held?: HeldSeed,
+  fallback: number | null = null,
+) {
   const [result, setResult] = useState<SuggestState | null>(null);
   const [pending, startTransition] = useTransition();
-  const seed = useSeed(seedable, held);
+  const seed = useSeed(seedable, held, fallback);
   const ask = () =>
     startTransition(async () => {
-      const next = await suggestField({ ...request(), ...(seed.sent !== null && { seed: seed.sent }) });
+      const sent = seed.sent(result !== null && !("error" in result));
+      const next = await suggestField({ ...request(), ...(sent !== null && { seed: sent }) });
       startTransition(() => setResult(next));
     });
   return { result, pending, ask, clear: () => setResult(null), seed };
@@ -30,14 +37,19 @@ export function useSuggestion(request: () => SuggestionRequest, seedable = false
 
 export type SeedState = ReturnType<typeof useSeed>;
 
-/** A field's seed: null for a new one with every suggestion, or one to give the model each time. */
-function useSeed(seedable: boolean, held?: HeldSeed) {
+/**
+ * A field's seed: one to give the model each time, or null for its fallback (the project's seed for the model, or an
+ * entry's for its images). Without either, every suggestion gets a new one.
+ */
+function useSeed(seedable: boolean, held: HeldSeed | undefined, fallback: number | null) {
   const [own, setOwn] = useState<number | null>(null);
   const [open, setOpen] = useState(false);
   const seed = held ? held.seed : own;
   const setSeed = held ? held.onSeed : setOwn;
-  // A seed is only sent while the field's model takes one; it's kept for when such a model is chosen again.
-  return { seedable, seed, setSeed, open, setOpen, sent: seedable ? seed : null };
+  // A seed is only sent while the field's model takes one; it's kept for when such a model is chosen again. Another
+  // suggestion (again) of a field without its own seed gets a new one, since the fallback would suggest the same.
+  const sent = (again: boolean) => (!seedable ? null : (seed ?? (again ? null : fallback)));
+  return { seedable, seed, setSeed, fallback, open, setOpen, sent };
 }
 
 /** The button that shows or hides a field's seed, for the bar beside its "Suggest" button. */
@@ -56,31 +68,62 @@ export function SeedToggle({ label, seed }: { label: string; seed: SeedState }) 
   );
 }
 
-/** The seed to suggest a field with, once shown: typed, made at random here, or empty for a new one each time. */
-export function SeedInput({ label, seed }: { label: string; seed: SeedState }) {
-  const maxSeed = useRules().max_seed;
+/**
+ * The seed to suggest a field with, once shown: typed, made at random here, or empty for its fallback (or a new one
+ * each time). hint: what else the seed is for, such as an entry's, which its saved images use too.
+ */
+export function SeedInput({ label, seed, hint }: { label: string; seed: SeedState; hint?: string }) {
   if (!seed.seedable || !seed.open) return null;
+  return (
+    <>
+      <SeedField
+        label={label}
+        seed={seed.seed}
+        onSeed={seed.setSeed}
+        placeholder={seed.fallback === null ? "Random" : `Default ${seed.fallback}`}
+      />
+      {hint && <p className={styles.hint}>{hint}</p>}
+    </>
+  );
+}
+
+/**
+ * A seed typed, made at random, or empty (null) for what placeholder says happens without one. The form's one seed
+ * input: its fields' suggestions and the models' seeds use it.
+ */
+export function SeedField({
+  label,
+  seed,
+  onSeed,
+  placeholder,
+}: {
+  label: string;
+  seed: number | null;
+  onSeed: (seed: number | null) => void;
+  placeholder: string;
+}) {
+  const maxSeed = useRules().max_seed;
   return (
     <div className={styles.seedField}>
       <label>
         Seed
         <input
-        type="number"
-        min={0}
-        max={maxSeed}
-        step={1}
-        value={seed.seed ?? ""}
-        placeholder="Random"
-        aria-label={`Seed for ${label}`}
-        onChange={(event) => {
-          const value = event.target.value;
-          if (value === "") return seed.setSeed(null);
-          const number = Number(value);
-          if (Number.isInteger(number) && number >= 0 && number <= maxSeed) seed.setSeed(number);
+          type="number"
+          min={0}
+          max={maxSeed}
+          step={1}
+          value={seed ?? ""}
+          placeholder={placeholder}
+          aria-label={`Seed for ${label}`}
+          onChange={(event) => {
+            const value = event.target.value;
+            if (value === "") return onSeed(null);
+            const number = Number(value);
+            if (isSeed(number, maxSeed)) onSeed(number);
           }}
         />
       </label>
-      <button type="button" onClick={() => seed.setSeed(randomSeed(maxSeed))} aria-label={`Random seed for ${label}`}>
+      <button type="button" onClick={() => onSeed(randomSeed(maxSeed))} aria-label={`Random seed for ${label}`}>
         Random
       </button>
     </div>
@@ -93,7 +136,7 @@ export function SeedUsed({ used, seed }: { used: number | undefined; seed: SeedS
   return (
     <p className={styles.seedUsed}>
       Seed {used}
-      {seed.seed !== used && (
+      {(seed.seed ?? seed.fallback) !== used && (
         <button type="button" onClick={() => seed.setSeed(used)}>
           Keep this seed
         </button>
@@ -102,19 +145,24 @@ export function SeedUsed({ used, seed }: { used: number | undefined; seed: SeedS
   );
 }
 
-/** A "Suggest" button for a text field, and the suggestion to use or dismiss. `label` names the field. */
+/**
+ * A "Suggest" button for a text field, and the suggestion to use or dismiss. `label` names the field. fallbackSeed:
+ * the seed it gets without one of its own (the text model's).
+ */
 export function SuggestText({
   label,
   request,
   onUse,
   seedable = false,
+  fallbackSeed = null,
 }: {
   label: string;
   request: () => SuggestionRequest;
   onUse: (text: string) => void;
   seedable?: boolean;
+  fallbackSeed?: number | null;
 }) {
-  const { result, pending, ask, clear, seed } = useSuggestion(request, seedable);
+  const { result, pending, ask, clear, seed } = useSuggestion(request, seedable, undefined, fallbackSeed);
   const text = result && "text" in result ? result.text : null;
   return (
     <>
@@ -160,19 +208,27 @@ export function SuggestText({
   );
 }
 
-/** A "Suggest image" button for a reference image, drawn from the entry's name and description and the style. */
+/**
+ * A "Suggest image" button for a reference image, drawn from the entry's name and description and the style.
+ * fallbackSeed: the seed it gets without one of its own (the entry's, or the image model's); seedHint: what else its
+ * seed is for.
+ */
 export function SuggestImage({
   request,
   onUse,
   seedable = false,
   seed: held,
+  fallbackSeed = null,
+  seedHint,
 }: {
   request: () => SuggestionRequest;
   onUse: (image: File) => void;
   seedable?: boolean;
   seed?: HeldSeed;
+  fallbackSeed?: number | null;
+  seedHint?: string;
 }) {
-  const { result, pending, ask, clear, seed } = useSuggestion(request, seedable, held);
+  const { result, pending, ask, clear, seed } = useSuggestion(request, seedable, held, fallbackSeed);
   const image = result && "image" in result ? result : null;
   return (
     <>
@@ -180,7 +236,7 @@ export function SuggestImage({
         {pending ? "Suggesting…" : image === null ? "Suggest image" : "Suggest another"}
       </button>
       <SeedToggle label="image" seed={seed} />
-      <SeedInput label="image" seed={seed} />
+      <SeedInput label="image" seed={seed} hint={seedHint} />
       {image !== null && (
         <div className={styles.suggestion} role="group" aria-label="Suggested image">
           <ZoomableImage src={`data:image/png;base64,${image.image}`} alt="Suggested image" />
@@ -221,17 +277,22 @@ const AUDIO_TYPES: Record<string, string> = {
   ".flac": "audio/flac",
 };
 
-/** A "Generate audio" button for a track, made by the music or sound model from its name, description and length. */
+/**
+ * A "Generate audio" button for a track, made by the music or sound model from its name, description and length.
+ * fallbackSeed: the seed it gets without one of its own (its model's).
+ */
 export function SuggestAudio({
   request,
   onUse,
   seedable = false,
+  fallbackSeed = null,
 }: {
   request: () => SuggestionRequest;
   onUse: (audio: File) => void;
   seedable?: boolean;
+  fallbackSeed?: number | null;
 }) {
-  const { result, pending, ask, clear, seed } = useSuggestion(request, seedable);
+  const { result, pending, ask, clear, seed } = useSuggestion(request, seedable, undefined, fallbackSeed);
   const audio = result && "audio" in result ? result : null;
   const type = audio ? (AUDIO_TYPES[audio.extension] ?? "audio/mpeg") : "";
   return (

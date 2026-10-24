@@ -27,6 +27,8 @@ export type TrackKind = string;
 /** A model in the catalog, by its platform and ID. */
 export type ModelRef = { platform: string; modelId: string };
 export type ModelChoices = Partial<Record<ModelType, ModelRef>>;
+/** The seed of every output made by a model of a type, by type; a type left out gets a new one each run. */
+export type Seeds = Partial<Record<ModelType, number>>;
 
 /** A reference image besides an entry's main one, such as a side view: what it shows, and its file if chosen. */
 export type ExtraImageInput = {
@@ -46,6 +48,8 @@ export type EntryInput = {
   id?: string;
   hasImage?: boolean;
   extraImages?: ExtraImageInput[];
+  // The seed of its reference images, over the image model's; none (or null) for that. Not for must-match props.
+  seed?: number | null;
   // Props only: a real object (a product, logo or packaging) whose image is uploaded, never generated.
   mustMatch?: boolean;
   // Characters only: the ID of the voice they speak in, on the project's speech platform. None uses its default voice.
@@ -96,6 +100,7 @@ export type ProjectInput = {
   narratorVoiceConsent: boolean;
   // Types left out use the default model of their type. Voice IDs belong to the speech model's platform.
   models: ModelChoices;
+  seeds: Seeds;
 };
 
 export type SuggestionField = "title" | "premise" | "style" | "name" | "description" | "image" | "voice" | "audio";
@@ -269,6 +274,8 @@ export function validateProject(
   if (!idFromName(input.title, "-")) return "The title needs at least one Latin letter or digit, to make the project's ID";
   if (!input.premise.trim()) return "Describe the premise";
   if (!/^[1-9][0-9]*:[1-9][0-9]*$/.test(input.aspectRatio)) return "Choose an aspect ratio";
+  const seedProblem = `A seed is a whole number from 0 to ${rules.max_seed}`;
+  if (Object.values(input.seeds).some((seed) => !isSeed(seed, rules.max_seed))) return seedProblem;
 
   let totalBytes = 0;
   for (const kind of KINDS) {
@@ -279,6 +286,7 @@ export function validateProject(
       if (entry.mustMatch && !entry.image && !entry.hasImage) {
         return `"${entry.name.trim()}" must match exactly, so it needs an image of the real thing`;
       }
+      if (typeof entry.seed === "number" && !isSeed(entry.seed, rules.max_seed)) return seedProblem;
       const problem = extraImagesProblem(entry);
       if (problem) return problem;
       for (const image of [entry.image, ...(entry.extraImages ?? []).map((extra) => extra.image)]) {
@@ -333,8 +341,9 @@ export function validateProject(
 
 /**
  * Fields: title, premise, style, aspect_ratio, narrator_voice, narrator_voice_sample, narrator_voice_consent,
- * model.<type> ("<platform>/<model ID>"); character.<n>.name / .description / .image / .extra.<m>.label /
- * .extra.<m>.image / .voice / .voice_sample / .voice_consent (and location, and prop with .must_match);
+ * model.<type> ("<platform>/<model ID>"), seed.<type>; character.<n>.name / .description / .image / .seed /
+ * .extra.<m>.label / .extra.<m>.image / .voice / .voice_sample / .voice_consent (and location, and prop with
+ * .must_match, without .seed when it's set);
  * track.<n>.name / .description / .kind / .owner ("<kind>.<n>") / .seconds / .file; document.<n>.name / .text.
  * Saved items also have .id, and saved images .has_image.
  */
@@ -348,6 +357,7 @@ export function toFormData(input: ProjectInput): FormData {
   if (input.narratorVoiceSample) data.set("narrator_voice_sample", input.narratorVoiceSample);
   if (input.narratorVoiceConsent) data.set("narrator_voice_consent", "on");
   for (const [type, model] of Object.entries(input.models)) if (model) data.set(`model.${type}`, modelKey(model));
+  for (const [type, seed] of Object.entries(input.seeds)) if (seed !== undefined) data.set(`seed.${type}`, String(seed));
   for (const kind of KINDS) {
     for (const [index, entry] of entriesOf(input, kind).entries()) {
       data.set(`${kind}.${index}.name`, entry.name);
@@ -355,6 +365,8 @@ export function toFormData(input: ProjectInput): FormData {
       if (entry.id) data.set(`${kind}.${index}.id`, entry.id);
       if (entry.hasImage) data.set(`${kind}.${index}.has_image`, "on");
       if (entry.image) data.set(`${kind}.${index}.image`, entry.image);
+      // A must-match prop's images are never generated, so it has no seed.
+      if (typeof entry.seed === "number" && !entry.mustMatch) data.set(`${kind}.${index}.seed`, String(entry.seed));
       if (entry.mustMatch) data.set(`${kind}.${index}.must_match`, "on");
       if (entry.voice) data.set(`${kind}.${index}.voice`, entry.voice);
       if (entry.voiceSample) data.set(`${kind}.${index}.voice_sample`, entry.voiceSample);
@@ -396,6 +408,8 @@ export function fromFormData(data: FormData): ProjectInput {
     const value = data.get(name);
     return value instanceof File && value.size > 0 ? value : null;
   };
+  // A number, or undefined when it isn't sent (validateProject checks it's a seed).
+  const number = (name: string) => (data.has(name) ? Number(text(name)) : undefined);
   // A saved item's ID and whether it has an image, left out for new ones.
   const saved = (prefix: string) => {
     const id = text(`${prefix}.id`);
@@ -416,6 +430,7 @@ export function fromFormData(data: FormData): ProjectInput {
       const voice = text(`${kind}.${index}.voice`);
       const voiceSample = file(`${kind}.${index}.voice_sample`);
       const voiceConsent = data.get(`${kind}.${index}.voice_consent`) === "on";
+      const seed = number(`${kind}.${index}.seed`);
       const extra = `${kind}.${index}.extra`;
       const extraImages = indexes(extra, "label").map((number) => ({
         label: text(`${extra}.${number}.label`),
@@ -427,6 +442,7 @@ export function fromFormData(data: FormData): ProjectInput {
         description: text(`${kind}.${index}.description`),
         image: file(`${kind}.${index}.image`),
         ...saved(`${kind}.${index}`),
+        ...(seed !== undefined && { seed }),
         ...(kind === "prop" && { mustMatch: data.get(`${kind}.${index}.must_match`) === "on" }),
         ...(kind === "character" && voice && { voice }),
         ...(kind === "character" && voiceSample && { voiceSample }),
@@ -464,6 +480,9 @@ export function fromFormData(data: FormData): ProjectInput {
       [...data.keys()]
         .filter((key) => key.startsWith("model.") && text(key))
         .map((key) => [key.slice("model.".length), modelRef(text(key))]),
+    ),
+    seeds: Object.fromEntries(
+      [...data.keys()].filter((key) => key.startsWith("seed.")).map((key) => [key.slice("seed.".length), number(key)]),
     ),
   };
 }
@@ -514,6 +533,22 @@ export function suggestionRequest(
 /** A seed from 0 to maxSeed (ProjectRules.max_seed), drawn with random (a number from 0 up to 1, like Math.random's). */
 export function randomSeed(maxSeed: number, random: () => number = Math.random): number {
   return Math.floor(random() * (maxSeed + 1));
+}
+
+/** Whether value is a seed: a whole number from 0 to maxSeed. */
+export function isSeed(value: unknown, maxSeed: number): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= maxSeed;
+}
+
+/** A new project's seeds: one at random for each model type, so its outputs are repeatable from the start. */
+export function initialSeeds(modelTypes: ModelType[], maxSeed: number, random: () => number = Math.random): Seeds {
+  return Object.fromEntries(modelTypes.map((type) => [type, randomSeed(maxSeed, random)]));
+}
+
+/** The types whose seed has to change from saved to seeds, each with its new seed (null to unset it). */
+export function changedSeeds(saved: Seeds, seeds: Seeds): [ModelType, number | null][] {
+  const types = new Set([...Object.keys(saved), ...Object.keys(seeds)]);
+  return [...types].flatMap((type) => (saved[type] === seeds[type] ? [] : [[type, seeds[type] ?? null]]));
 }
 
 /** "<platform>/<model ID>": platforms have no slashes, but model IDs may. */

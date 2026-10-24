@@ -23,6 +23,10 @@ const DEFAULT_MODELS = {
   music: { platform: "fake", model_id: "fake-music" },
   sound: { platform: "fake", model_id: "fake-sound" },
 };
+// A new project's seeds: one for each model type, picked at random by the page.
+const ANY_SEEDS = Object.fromEntries(
+  ["text", "image", "video", "speech", "music", "lipsync", "sound"].map((type) => [type, expect.any(Number)]),
+);
 
 async function openForm(page: Page) {
   await logIn(page, "alice", ALICE_PASSWORD);
@@ -78,11 +82,12 @@ test("creates the project with its characters, locations and images, then goes h
       style: "Muted film look",
       aspect_ratio: "1:1",
       models: DEFAULT_MODELS,
+      seeds: ANY_SEEDS,
       characters: [
-        { id: "mara_voss", name: "Mara Voss", description: "A weary keeper" },
-        { id: "the_captain", name: "The Captain", description: "" },
+        { id: "mara_voss", name: "Mara Voss", description: "A weary keeper", seed: null },
+        { id: "the_captain", name: "The Captain", description: "", seed: null },
       ],
-      locations: [{ id: "lighthouse", name: "Lighthouse", description: "A white tower on a black rock" }],
+      locations: [{ id: "lighthouse", name: "Lighthouse", description: "A white tower on a black rock", seed: null }],
       props: [],
       tracks: [],
       documents: [],
@@ -467,21 +472,21 @@ test("adds more than one image to an entry, each labelled with what it shows", a
   // Another image comes once the one above has a file.
   await expect(addImage).toHaveCount(0);
   await imageInput(mara).first().setInputFiles(await image("mara.png", "png"));
-  // The main image's seed carries over to the images added after it.
+  // The main image's seed is the character's: the images added after it have none of their own, so they get it.
   await mara.getByRole("button", { name: "Seed for image", exact: true }).click();
   await mara.locator("input[type=number]").fill("77");
 
   await addImage.click();
   await expect(addImage).toHaveCount(0);
   const side = mara.getByRole("group", { name: "Image 2" });
-  await expect(side.getByRole("button", { name: "Seed for image", exact: true })).toHaveText("Seed 77");
+  await expect(side.getByRole("button", { name: "Seed for image", exact: true })).toHaveText("Seed");
   await side.getByLabel("Shows").fill("Side view");
   await imageInput(side).setInputFiles(await image("side.jpg", "jpeg"));
   await expect(side.getByRole("img", { name: "Preview of side.jpg" })).toBeVisible();
   // An image without a file is still added, to be generated later.
   await addImage.click();
   const back = mara.getByRole("group", { name: "Image 3" });
-  await expect(back.getByRole("button", { name: "Seed for image", exact: true })).toHaveText("Seed 77");
+  await expect(back.getByRole("button", { name: "Seed for image", exact: true })).toHaveText("Seed");
 
   await page.getByRole("button", { name: "Create project" }).click();
   await expect(formError(page)).toHaveText('Image 3 of "Mara Voss" needs a label saying what it shows');
@@ -510,6 +515,45 @@ test("adds more than one image to an entry, each labelled with what it shows", a
     "character/mara_voss/side_view": { bytes: expect.any(Number), png: true },
   });
   expect(suggestions[0]).toMatchObject({ field: "image", image_label: "Back", seed: 77 });
+  expect(projects[0].characters[0].seed).toBe(77);
+});
+
+test("saves the models' seeds and an entry's, which suggestions start from", async ({ page, request }) => {
+  await openForm(page);
+  await fillProject(page);
+  const models = page.getByRole("region", { name: "Models" });
+  const imageSeed = models.getByLabel("Seed for the image model", { exact: true });
+  // A new project starts with a seed for each type, picked at random.
+  await expect(imageSeed).not.toHaveValue("");
+  await imageSeed.fill("5");
+  // fake-video takes no seed, but its type's can be set, for when a model that does is chosen.
+  await expect(models.getByText("This model doesn't take a seed.")).toHaveCount(4);
+  await models.getByLabel("Seed for the video model", { exact: true }).fill("");
+  // fake-image-wide takes none either; the type's seed is kept.
+  await models.getByLabel(/^Image/).selectOption("fake/fake-image-wide");
+  await expect(models.getByText("This model doesn't take a seed.")).toHaveCount(5);
+  await models.getByLabel(/^Image/).selectOption("fake/fake-image");
+  await expect(imageSeed).toHaveValue("5");
+
+  // Without a seed of its own, an image's first suggestion gets the image model's seed, and another a new one.
+  const mara = await addEntry(page, "Character", "Mara Voss", "A weary keeper");
+  await mara.getByRole("button", { name: "Suggest image" }).click();
+  const suggested = mara.getByRole("group", { name: "Suggested image" });
+  await expect(suggested).toContainText("Seed 5");
+  await expect(suggested.getByRole("button", { name: "Keep this seed" })).toHaveCount(0);
+  await mara.getByRole("button", { name: "Suggest another" }).click();
+  await expect(suggested).toContainText("Seed 4242");
+  // The main image's seed is saved as the character's.
+  await mara.getByRole("button", { name: "Seed for image", exact: true }).click();
+  await mara.locator("input[type=number]").fill("8");
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
+
+  const { projects, suggestions } = await apiState(request);
+  expect(suggestions.map((suggestion: { seed?: number }) => suggestion.seed)).toEqual([5, undefined]);
+  expect(projects[0].seeds).toMatchObject({ image: 5 });
+  expect(projects[0].seeds).not.toHaveProperty("video");
+  expect(projects[0].characters).toEqual([{ id: "mara_voss", name: "Mara Voss", description: "A weary keeper", seed: 8 }]);
 });
 
 test("says why an image can't be suggested", async ({ page }) => {
@@ -561,7 +605,7 @@ test("creates a commercial with its product, a jingle and a brief", async ({ pag
   await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
   const [project] = (await apiState(request)).projects;
   expect(project.props).toEqual([
-    { id: "fizz_can", name: "Fizz can", description: "A red soda can with a white wave logo", must_match: true },
+    { id: "fizz_can", name: "Fizz can", description: "A red soda can with a white wave logo", must_match: true, seed: null },
   ]);
   expect(project.images).toEqual({ "prop/fizz_can": { bytes: expect.any(Number), png: true } });
   expect(project.tracks).toEqual([

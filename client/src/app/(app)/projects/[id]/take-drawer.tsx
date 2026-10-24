@@ -35,7 +35,8 @@ const ACCEPT: Record<StepInfo["media"], string> = {
  * it is, and pin the seed. Closing it goes to closeHref, the page without it. urls: each take's file; poster: the
  * image a video is shown by. needed: it isn't made, failed or is out of date; ready: what it's made from is done.
  * generates: whether the model can make it (a must-match prop's image can only be
- * uploaded). seedable: whether the step's model takes a seed. busy: a job of the project runs, so edits wait.
+ * uploaded). seedable: whether the step's model takes a seed; seed: the one the next run uses, if any, with where it
+ * comes from (inherited, when it isn't the output's own). busy: a job of the project runs, so edits wait.
  */
 export function TakeDrawer({
   projectId,
@@ -53,6 +54,7 @@ export function TakeDrawer({
   busy,
   generates,
   seedable,
+  seed,
   maxSeed,
 }: {
   projectId: string;
@@ -70,6 +72,7 @@ export function TakeDrawer({
   busy: boolean;
   generates: boolean;
   seedable: boolean;
+  seed: SeedInUse;
   maxSeed: number;
 }) {
   const router = useRouter();
@@ -223,7 +226,14 @@ export function TakeDrawer({
         )}
 
         {seedable && (
-          <SeedPin seed={slot.seed} max={maxSeed} disabled={pending || busy} onPin={(seed) => run(() => pinSeed(projectId, output, seed))} />
+          <SeedPin
+            pinned={slot.seed}
+            inUse={seed}
+            looked={take}
+            max={maxSeed}
+            disabled={pending || busy}
+            onPin={(pin) => run(() => pinSeed(projectId, output, pin))}
+          />
         )}
 
         {take?.prompt && (
@@ -286,23 +296,41 @@ function ScriptPreview({ script }: { script: Script | null }) {
 }
 
 /**
- * The seed every run of the output uses, pinned so a new take comes out the same way (and changing it makes the
- * output out of date), or none, for a new one each run.
+ * The seed the next run of an output uses (SlotStatus.seed), if any; inherited says where it comes from when it isn't
+ * the output's own, such as "the project's image seed".
+ */
+export type SeedInUse = { seed: number | null; inherited: string | null };
+
+/**
+ * The seed every run of the output uses: pinned, so a new take comes out the same way (and changing it makes the
+ * output out of date), or else the one it inherits from its entry or the project, or none, for a new one each run.
+ * looked: the take looked at, whose seed can be pinned to make it again from changed inputs.
  */
 function SeedPin({
-  seed,
+  pinned,
+  inUse,
+  looked,
   max,
   disabled,
   onPin,
 }: {
-  seed: number | null;
+  pinned: number | null;
+  inUse: SeedInUse;
+  looked: Take | null;
   max: number;
   disabled: boolean;
   onPin: (seed: number | null) => void;
 }) {
-  const [value, setValue] = useState(seed === null ? "" : String(seed));
+  const [value, setValue] = useState(pinned === null ? "" : String(pinned));
   const number = Number(value);
   const valid = value.trim() !== "" && Number.isInteger(number) && number >= 0 && number <= max;
+  const used =
+    pinned !== null
+      ? `pinned: ${pinned}`
+      : inUse.seed !== null
+        ? `${inUse.seed}, ${inUse.inherited ?? "inherited"}`
+        : "a new one each run";
+  const lookedSeed = looked?.seed ?? null;
   return (
     <form
       className={`${styles.seed} ${controls.fields}`}
@@ -312,19 +340,32 @@ function SeedPin({
       }}
     >
       <label>
-        Seed <span className={controls.optional}>{seed === null ? "a new one each run" : `pinned: ${seed}`}</span>
-        <input inputMode="numeric" value={value} onChange={(event) => setValue(event.target.value)} placeholder="0 to 2147483647" />
+        Seed <span className={controls.optional}>{used}</span>
+        <input
+          inputMode="numeric"
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+          placeholder={`0 to ${max}`}
+        />
       </label>
       <div className={styles.seedButtons}>
-        <button type="submit" className={controls.secondary} disabled={disabled || !valid || number === seed}>
+        <button type="submit" className={controls.secondary} disabled={disabled || !valid || number === pinned}>
           Pin
         </button>
-        {seed !== null && (
+        {pinned !== null && (
           <button type="button" className={controls.secondary} disabled={disabled} onClick={() => onPin(null)}>
             Unpin
           </button>
         )}
+        {looked && lookedSeed !== null && lookedSeed !== inUse.seed && (
+          <button type="button" className={controls.secondary} disabled={disabled} onClick={() => onPin(lookedSeed)}>
+            Use take {looked.number}&apos;s seed
+          </button>
+        )}
       </div>
+      <p className={controls.hint}>
+        Another take of the same inputs gets a new seed, since the same one would make the same take.
+      </p>
     </form>
   );
 }

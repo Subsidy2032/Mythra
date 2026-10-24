@@ -118,10 +118,16 @@ Besides characters and locations, a project has three more kinds of material, fo
 
 ## Seeds
 
-A model with `supports_seed` (see `GET /models`) is given a seed, so a result can be made again with the same request.
-- **Each run** gives the model a new seed, unless the output has a pinned one. The seed is recorded on the take (`takes[].seed`). Takes the model didn't make (uploaded, edited, or a project track used as it is) have none.
-- **Pinning.** `PUT /projects/{id}/scenes/{n}/slots/{step}/seed` (with `?shot=` and `?effect=` like the other slot routes) and `PUT /projects/{id}/assets/{kind}/{asset_id}/seed`, with `{"seed": <0 to 2147483647>}`, make every run use that seed, and `{"seed": null}` ends that. The slot shows it as `seed`. A pinned seed is an input: pinning, changing or unpinning it makes the output stale, and a seed picked at random never does. A step whose model doesn't take a seed refuses one (400). If the model is changed to one that doesn't, the pin is kept but not used.
-- **Suggestions** take an optional `"seed"` (see Suggestions).
+A model with `supports_seed` (see `GET /models`) is given a seed, so a result can be made again with the same request. Each output's seed is the first of these that's set:
+1. **The output's own.** `PUT /projects/{id}/scenes/{n}/slots/{step}/seed` (with `?shot=` and `?effect=` like the other slot routes) and `PUT /projects/{id}/assets/{kind}/{asset_id}/seed` (with `?image=`) pin it. The slot shows it as `seed`. A step whose model doesn't take a seed refuses one (400).
+2. **Its entry's**, for a reference image: `PUT /projects/{id}/characters/{id}/seed` (and `/locations/…`, `/props/…`) sets it for all of the entry's images, main and extra, but not for the keyframes and videos of shots it's in. The entry shows it as `seed`. A must-match prop refuses one (400), since its images are never generated.
+3. **The project's**, for the model's type: `PUT /projects/{id}/seeds/{model_type}` (`image`, `text`…). The project shows them as `seeds` (`{"image": 42}`). `POST /projects` takes `"seeds"` by type; when it's left out, every type gets one at random, so a new project's outputs are repeatable from the start. Projects made before seeds have none. A type's seed is kept while its model doesn't take one, for when one that does is chosen.
+
+Each route takes `{"seed": <0 to 2147483647>}`, or `{"seed": null}` to fall back to the next one. When none is set, each run gets a new seed. A status row (`GET …/status`, `GET /projects/{id}/assets`) has the seed the output's next run uses, as `seed`, and where it comes from, as `seed_from` (`output`, `entry` or `project`; both are null for a new seed each run).
+- **A seed is an input.** Setting, changing or unsetting the seed an output uses makes it stale, and a seed picked at random never does. One exception: pinning the seed the selected take was made with keeps it done.
+- **Another take of the same inputs** gets a new seed, since its seed would only make the same take again: when a generated take of the slot already has these inputs and this seed, the run picks a new one. It counts as made from the current inputs, like a take made with a seed picked at random. Once the inputs change, runs use the set seed again.
+- **Each take** records the seed it was made with (`takes[].seed`). Takes the model didn't make (uploaded, edited, or a project track used as it is) have none. If the model is changed to one that doesn't take a seed, the seeds set are kept but not used.
+- **Suggestions** take an optional `"seed"` (see Suggestions). The client sends the project's seed for the field's model (or the entry's, for an image) with the first suggestion, and none with "Suggest another".
 
 ## Voices
 

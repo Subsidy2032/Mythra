@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 
 import { getProjectRules, listModels } from "@/lib/api";
+import { initialSeeds } from "@/lib/project-form";
 import { getSessionToken, requireUser } from "@/lib/session";
 
 import ProjectForm from "../_form/project-form";
@@ -15,5 +16,7 @@ export default async function NewProjectPage() {
   // Only models that can run: their platform has a client for their type. Voices are listed by the fields that ask.
   const token = (await getSessionToken())!;
   const [models, rules] = await Promise.all([listModels(token), getProjectRules(token)]);
-  return <ProjectForm models={models} rules={rules} action={createNewProject} />;
+  // Picked here rather than in the form, which would pick others in the browser than it rendered with.
+  const seeds = initialSeeds(rules.model_types, rules.max_seed);
+  return <ProjectForm models={models} rules={rules} action={createNewProject} seeds={seeds} />;
 }

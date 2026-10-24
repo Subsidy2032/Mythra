@@ -111,10 +111,12 @@ Characters, locations and props can have extra reference images besides the main
 - **Character looks** (see Characters that change over the story) are a set of images too: a look could be one entry's images for one costume, so the two should be designed together.
 
 ### Seeds
-Models with `supports_seed` are given a seed: the slot's pinned seed, or a new one each run, recorded on the take. Suggestions in the new project form take one per field, and show the seed each suggestion was made with. What's left:
+Models with `supports_seed` are given a seed: the output's pinned one, else its entry's (for reference images), else the project's for the model's type, recorded on the take; another take of the same inputs gets a new one (`docs/api.md`, Seeds). The project form sets the types' and entries' seeds, and its suggestions start from them. What's left:
 - **Real models' capability.** Every real model still has `supports_seed` off. Fill it in from each provider's documentation (`docs/model-catalog.md`), and have their clients pass the seed on.
-- **A project-wide seed.** A seed for every output of a project, overridden by a slot's own, which the take panel pins.
-- **Redoing a take with its seed.** A take records its seed, but making a take again with it takes two steps: pin the seed, then run. A "redo with this take's seed" action would do both.
+- **Redoing a take with its seed in one step.** The take panel's "Use take N's seed" pins it, and then the output has to be run; one action could do both.
+- **Extra images' seeds in the form** are only for their suggestions; saving them as the image's pinned seed would keep them for later takes, as the entry's seed is.
+- **Seeds for shots of an entry.** An entry's seed is for its reference images only; a shot's keyframe and video use the project's. A shot with several entries would need a rule for whose seed wins.
+- **Suggestions for a saved project** get the project's seeds only because the client sends them; without a seed, the API picks a new one. It could fall back to the project's itself, as runs do.
 - **Limits.** The same seed only reproduces a result on the same model and version with the same request, and some providers don't promise even that. It helps keep a look consistent between redos, not between different shots.
 
 ### PDF documents

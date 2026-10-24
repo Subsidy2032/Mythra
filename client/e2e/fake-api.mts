@@ -16,7 +16,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
 type User = { id: number; username: string; password: string; must_change_password: boolean };
-type Entry = { id: string; name: string; description: string; must_match?: boolean };
+// seed: of its reference images, over the project's image seed.
+type Entry = { id: string; name: string; description: string; must_match?: boolean; seed: number | null };
 type Track = {
   id: string;
   name: string;
@@ -51,6 +52,8 @@ type Project = {
   documents: Document[];
   // Model type -> the model chosen for it.
   models: Record<string, { platform: string; model_id: string }>;
+  // Model type -> the seed of everything its model makes.
+  seeds: Record<string, number>;
   // "character/<id>" or "narrator" -> platform -> voice ID.
   voices: Record<string, Record<string, string>>;
   // "character/<id>" or "narrator" -> the recording its voice was cloned from.
@@ -204,7 +207,7 @@ function publicProject(project: Project) {
   const entries = (kind: string, list: Entry[]) =>
     list.map((entry) => ({ ...entry, extra_images: project.extraImages[`${kind}/${entry.id}`] ?? [] }));
   return {
-    ...{ id, title, premise, style, aspect_ratio, version, model_choices: steps },
+    ...{ id, title, premise, style, aspect_ratio, version, model_choices: steps, seeds: project.seeds },
     characters: entries("character", project.characters).map((character) => ({
       ...character,
       voices: project.voices[`character/${character.id}`] ?? {},
@@ -330,6 +333,8 @@ type FakeStatus = {
   takes: number;
   selected: number | null;
   message: string | null;
+  seed: number | null;
+  seed_from: string | null;
 };
 type FakeShot = {
   id?: string;
@@ -441,6 +446,22 @@ function writtenScript(project: Project, scene: FakeScene): FakeScript {
   } as FakeScript);
 }
 
+/**
+ * The seed a step's output uses and where it comes from, as StepContext.seed says: its own pinned one, its entry's (for
+ * a reference image), or the project's for the model's type; none when the step's model takes no seed.
+ */
+function seedOf(project: Project, step: string, at: FakeTarget, pinned: number | null) {
+  const type = PROJECT_RULES.model_steps[step as keyof typeof PROJECT_RULES.model_steps];
+  const choice = kept.get(project.id)!.steps[step];
+  const model = MODELS.find((each) => each.platform === choice?.platform && each.id === choice?.model_id);
+  if (!type || !model?.supports_seed) return { seed: null, seed_from: null };
+  if (pinned !== null) return { seed: pinned, seed_from: "output" };
+  const entry = at.asset_kind ? entriesOf(project, at.asset_kind).find((each) => each.id === at.asset_id) : undefined;
+  if (typeof entry?.seed === "number") return { seed: entry.seed, seed_from: "entry" };
+  const seed = project.seeds[type];
+  return seed === undefined ? { seed: null, seed_from: null } : { seed, seed_from: "project" };
+}
+
 /** Where every output of the scene stands, in the order of the steps, as GET .../status returns it. */
 function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
   const rows: FakeStatus[] = [];
@@ -451,7 +472,8 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
     const slot = scene.slots[slotKey(step, at)];
     const state = skip ? "skipped" : slot?.error ? "failed" : slot?.stale ? "stale" : slot?.selected ? "done" : "pending";
     const message = skip || slot?.error || (slot?.stale ? "What it was made from changed" : null);
-    rows.push({ step, target: at, state, ready, takes: slot?.takes.length ?? 0, selected: slot?.selected ?? null, message });
+    const seed = seedOf(project, step, at, slot?.seed ?? null);
+    rows.push({ step, target: at, state, ready, takes: slot?.takes.length ?? 0, selected: slot?.selected ?? null, message, ...seed });
   };
   const sceneTarget = target({ scene: scene.number });
   add("script", sceneTarget, false, true);
@@ -466,8 +488,9 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
   for (const key of used) {
     const [kind, id] = key.split("/");
     const made = project.images[key];
-    rows.push({ step: "reference_image", target: target({ asset_kind: kind, asset_id: id }), state: made ? "done" : "pending",
-                ready: true, takes: made ? 1 : 0, selected: made ? 1 : null, message: null });
+    const at = target({ asset_kind: kind, asset_id: id });
+    rows.push({ step: "reference_image", target: at, state: made ? "done" : "pending", ready: true, takes: made ? 1 : 0,
+                selected: made ? 1 : null, message: null, ...seedOf(project, "reference_image", at, null) });
   }
   for (const shot of shots) {
     const at = target({ scene: scene.number, shot: shot.id });
@@ -698,10 +721,12 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const body = await readJson(request);
       const { title, premise, style, aspect_ratio } = body as Record<string, string>;
       const models = (body.models ?? {}) as Project["models"];
+      // Left out, none (the real API picks one at random for every type), so the tests that don't send them have none.
+      const seeds = (body.seeds ?? {}) as Project["seeds"];
       const id = slug(title, "-");
       if (projects.has(id)) throw new HttpError(400, `Project '${id}' already exists`);
       const project = {
-        ...{ id, title, premise, style, aspect_ratio, models },
+        ...{ id, title, premise, style, aspect_ratio, models, seeds },
         ...{ characters: [], locations: [], props: [], tracks: [], documents: [], voices: {}, voiceSamples: {}, extraImages: {}, images: {} },
       };
       projects.set(id, project);
@@ -731,7 +756,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const project = projectOf(projectId);
       const { name, description, must_match } = (await readJson(request)) as Omit<Entry, "id">;
       const entries = { character: project.characters, location: project.locations, prop: project.props }[kind]!;
-      const entry: Entry = { id: slug(name, "_"), name, description };
+      const entry: Entry = { id: slug(name, "_"), name, description, seed: null };
       if (kind === "prop") entry.must_match = Boolean(must_match);
       if (entries.some((other) => other.id === entry.id)) {
         throw new HttpError(400, `${kind[0].toUpperCase()}${kind.slice(1)} '${entry.id}' already exists`);
@@ -894,6 +919,33 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       projectOf(id);
       if (!(step in PROJECT_RULES.model_steps)) throw new HttpError(400, `Unknown step '${step}'`);
       kept.get(id)!.steps[step] = (await readJson(request)) as { platform: string; model_id: string };
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/projects\/([\w-]+)\/seeds\/(\w+)$/,
+    async (request, [id, type]) => {
+      const project = projectOf(id);
+      if (!PROJECT_RULES.model_types.includes(type)) throw new HttpError(422, `Unknown model type '${type}'`);
+      const { seed } = (await readJson(request)) as { seed: number | null };
+      if (seed === null) delete project.seeds[type];
+      else project.seeds[type] = seed;
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/projects\/([\w-]+)\/(character|location|prop)s\/(\w+)\/seed$/,
+    async (request, [projectId, kind, id]) => {
+      const entry = entryOf(projectOf(projectId), kind, id);
+      const { seed } = (await readJson(request)) as { seed: number | null };
+      if (seed !== null && entry.must_match) {
+        throw new HttpError(400, `Upload a reference image of ${entry.name}: it must match the real object exactly`);
+      }
+      entry.seed = seed;
       return [204];
     },
     "active",
@@ -1285,7 +1337,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
             const made = project.images[[kind, entry.id, image].filter(Boolean).join("/")];
             const at = target({ asset_kind: kind, asset_id: entry.id, image });
             return { step: "reference_image", target: at, state: made ? "done" : "pending", ready: true,
-                     takes: made ? 1 : 0, selected: made ? 1 : null, message: null };
+                     takes: made ? 1 : 0, selected: made ? 1 : null, message: null,
+                     ...seedOf(project, "reference_image", at, null) };
           }),
         ),
       );

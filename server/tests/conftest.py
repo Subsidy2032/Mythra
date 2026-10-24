@@ -295,8 +295,11 @@ def kit_catalog(store):
 
 
 def kit_project(pipeline, title, premise="A traveller returns home.", **options) -> str:
-    """Create a project whose every step uses the kit platform (needs the kit_catalog fixture); returns its ID."""
-    project = pipeline.create_project(title, premise, **options)
+    """Create a project whose every step uses the kit platform (needs the kit_catalog fixture); returns its ID.
+
+    It has no seeds unless given some, so each run picks a new one: tests about seeds set them.
+    """
+    project = pipeline.create_project(title, premise, **{"seeds": {}, **options})
     for step in (step for step in STEPS if step.MODEL_TYPE):
         model = next(model for model in KIT_MODELS if model.type is step.MODEL_TYPE)
         pipeline.set_model(project.id, step.NAME, model.platform, model.id)

@@ -189,6 +189,11 @@
   gap: 10px;
 }
 
+.seed > p {
+  grid-column: 1 / -1;
+  font-size: 0.8rem;
+}
+
 .upload,
 .seed {
   display: grid;

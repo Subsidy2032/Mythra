@@ -12,6 +12,7 @@ import {
   deleteProject,
   getProjectRules,
   setCharacterVoice,
+  setEntrySeed,
   setNarratorVoice,
   uploadReferenceImage,
   uploadTrack,
@@ -20,9 +21,10 @@ import { apiModels, ENTRY_LABELS, fromFormData, validateProject, type EntryInput
 import { getSessionToken } from "@/lib/session";
 
 /**
- * Creates the project, then its characters (with their voices, chosen or cloned from a recording), locations and props
- * with their reference images (the main one and extra ones), the narrator's voice, its tracks (music, sound effects and
- * ambience, with what they belong to) and its documents, then opens the project.
+ * Creates the project with its models and seeds, then its characters (with their voices, chosen or cloned from a
+ * recording), locations and props with their seeds and reference images (the main one and extra ones), the narrator's
+ * voice, its tracks (music, sound effects and ambience, with what they belong to) and its documents, then opens the
+ * project.
  */
 export async function createNewProject(_state: SaveState, formData: FormData): Promise<SaveState> {
   const token = await getSessionToken();
@@ -64,6 +66,7 @@ export async function createNewProject(_state: SaveState, formData: FormData): P
       style: input.style.trim(),
       aspect_ratio: input.aspectRatio,
       models: apiModels(input.models),
+      seeds: input.seeds,
     });
     projectId = project.id;
   } catch (error) {
@@ -80,6 +83,8 @@ export async function createNewProject(_state: SaveState, formData: FormData): P
         ...(kind === "prop" && { must_match: !!entry.mustMatch }),
       });
       ids[kind].push(added.id);
+      // Left out by the form for a must-match prop.
+      if (typeof entry.seed === "number") await setEntrySeed(token, projectId, kind, added.id, entry.seed);
       if (png) await uploadReferenceImage(token, projectId, kind, added.id, png);
       // An extra image without a file is still added, to be generated later.
       for (const extra of extras) {

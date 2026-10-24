@@ -5,7 +5,7 @@ import hashlib
 import json
 from functools import cached_property
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pydantic
 
@@ -17,6 +17,9 @@ from server.production.models import Project, SceneState, Script, Shot, Slot, Ta
 from server.production.steps.base_step import Plan, Step, StepError
 from server.production.store import ProjectStore
 from server.production.target import Target
+
+# Where a target's seed comes from: its own pinned one, its bible entry's, or the project's for the model's type.
+SeedSource = Literal["output", "entry", "project"]
 
 
 class StepContext:
@@ -70,12 +73,26 @@ class StepContext:
         return client_for(self.model(step), plan.seed)
 
     def plan(self, step: Step, target: Target) -> Plan:
-        """The step's plan for a target, with the slot's pinned seed when the step's model takes one."""
+        """The step's plan for a target, with its seed (see seed) when there is one."""
         plan = step.plan(self, target)
-        seed = self.slot(step.NAME, target).seed
-        if seed is None or step.MODEL_TYPE is None or not self.model(step).supports_seed:
-            return plan
-        return dataclasses.replace(plan, seed=seed)
+        seed, _ = self.seed(step, target)
+        return plan if seed is None else dataclasses.replace(plan, seed=seed)
+
+    def seed(self, step: Step, target: Target) -> tuple[int | None, SeedSource | None]:
+        """The seed runs of a target use, and where it comes from: the output's pinned seed, else its entry's (for a
+        reference image), else the project's for the model's type. None when the model takes no seed or none is set,
+        so each run picks a new one."""
+        if step.MODEL_TYPE is None or not self.model(step).supports_seed:
+            return None, None
+        pinned = self.slot(step.NAME, target).seed
+        if pinned is not None:
+            return pinned, "output"
+        if target.is_asset:
+            entry = self.project.asset(*target.asset_ref)
+            if entry is not None and entry.seed is not None:
+                return entry.seed, "entry"
+        project_seed = self.project.seeds.get(step.MODEL_TYPE)
+        return (None, None) if project_seed is None else (project_seed, "project")
 
     def plan_hash(self, step: Step, plan: Plan) -> str:
         basis = {
@@ -85,7 +102,7 @@ class StepContext:
             "skip": plan.skip_reason is not None,
             "files": {name: take.content_hash for name, take in plan.files.items()},
         }
-        # Only a pinned seed is an input; leaving it out otherwise keeps the hashes of takes made before seeds.
+        # Only a set seed (see seed) is an input; leaving it out otherwise keeps the hashes of takes made before seeds.
         if plan.seed is not None:
             basis["seed"] = plan.seed
         return hashlib.sha256(json.dumps(basis, sort_keys=True).encode()).hexdigest()

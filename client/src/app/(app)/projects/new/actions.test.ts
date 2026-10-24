@@ -10,6 +10,7 @@ import {
   deleteProject,
   getProjectRules,
   setCharacterVoice,
+  setEntrySeed,
   setNarratorVoice,
   uploadReferenceImage,
   uploadTrack,
@@ -38,6 +39,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   setCharacterVoice: vi.fn(),
   cloneVoice: vi.fn(),
   setNarratorVoice: vi.fn(),
+  setEntrySeed: vi.fn(),
 }));
 
 const PROJECT: ProjectInput = {
@@ -54,6 +56,7 @@ const PROJECT: ProjectInput = {
   narratorVoiceSample: null,
   narratorVoiceConsent: false,
   models: { speech: { platform: "mock", modelId: "mock-speech" } },
+  seeds: {},
 };
 
 beforeEach(() => {
@@ -89,7 +92,9 @@ it("creates the project, then its bible in order with PNG images, then goes home
     style: "",
     aspect_ratio: "9:16",
     models: { speech: { platform: "mock", model_id: "mock-speech" } },
+    seeds: {},
   });
+  expect(setEntrySeed).not.toHaveBeenCalled();
   expect(vi.mocked(addBibleEntry).mock.calls).toEqual([
     ["t1", "night-signal", "character", { name: "Mara Voss", description: "A keeper" }],
     ["t1", "night-signal", "character", { name: "The Captain", description: "" }],
@@ -105,6 +110,30 @@ it("creates the project, then its bible in order with PNG images, then goes home
   // No voices were chosen, so the platform's default voice is used.
   expect(setCharacterVoice).not.toHaveBeenCalled();
   expect(setNarratorVoice).not.toHaveBeenCalled();
+});
+
+it("creates the project with its models' seeds, and sets entries' own", async () => {
+  const input: ProjectInput = {
+    ...PROJECT,
+    seeds: { image: 7, text: 0 },
+    characters: [
+      { name: "Mara Voss", description: "", image: null, seed: 8 },
+      { name: "The Captain", description: "", image: null, seed: null },
+    ],
+    // A must-match prop's images are never generated, so its seed isn't sent.
+    props: [{ name: "Fizz", description: "", image: await imageFile("fizz.png", "png"), mustMatch: true, seed: 9 }],
+  };
+  expect(await redirectOf(submit(input))).toBe("/projects/night-signal");
+
+  expect(vi.mocked(createProject).mock.calls[0][1].seeds).toEqual({ image: 7, text: 0 });
+  expect(vi.mocked(setEntrySeed).mock.calls).toEqual([["t1", "night-signal", "character", "mara_voss", 8]]);
+});
+
+it("refuses seeds out of range", async () => {
+  const tooBig = RULES.max_seed + 1;
+  const result = await submit({ ...PROJECT, characters: [{ name: "Mara", description: "", image: null, seed: tooBig }] });
+  expect(result).toEqual({ error: `A seed is a whole number from 0 to ${RULES.max_seed}` });
+  expect(createProject).not.toHaveBeenCalled();
 });
 
 it("sets the chosen voices on the speech platform", async () => {

@@ -209,7 +209,7 @@ test("saves the changes and goes home", async ({ page, request }) => {
 
   const [project] = (await apiState(request)).projects;
   expect(project.title).toBe("Night Signals");
-  expect(project.characters).toEqual([{ id: "mara", name: "Mara", description: "A weary keeper" }]);
+  expect(project.characters).toEqual([{ id: "mara", name: "Mara", description: "A weary keeper", seed: null }]);
   expect(project.locations.map(({ id }: { id: string }) => id)).toEqual(["lighthouse", "harbour"]);
   expect(project.tracks[0].owner).toBeNull();
   expect(project.documents).toEqual([{ id: "brief", name: "Brief", text: "Keep it quiet." }]);

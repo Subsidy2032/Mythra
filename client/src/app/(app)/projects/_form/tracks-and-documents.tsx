@@ -40,8 +40,10 @@ export type Owners = Record<EntryKind, { key: number; name: string }[]>;
 // What generating a track's audio (or suggesting its name or description) needs, by its kind.
 export type TrackMaking = {
   request: (field: SuggestionField, track: number) => SuggestionRequest;
-  // Whether the text model takes a seed, and the music or sound model of each kind.
+  // Whether the text model takes a seed, and the music or sound model of each kind; and the seeds of those models,
+  // which suggestions get without one of their own.
   seedable: { text: boolean; audio: Record<TrackKind, boolean> };
+  fallbackSeeds: { text: number | null; audio: Record<TrackKind, number | null> };
   // The longest audio each kind's model makes, in seconds; 0 when it isn't known.
   maxSeconds: Record<TrackKind, number>;
 };
@@ -196,6 +198,7 @@ export function TrackList({
                 request={() => making.request("name", index)}
                 onUse={(name) => update(track.key, { name })}
                 seedable={making.seedable.text}
+                fallbackSeed={making.fallbackSeeds.text}
               />
             </div>
             <div className={styles.field}>
@@ -213,6 +216,7 @@ export function TrackList({
                 request={() => making.request("description", index)}
                 onUse={(description) => update(track.key, { description })}
                 seedable={making.seedable.text}
+                fallbackSeed={making.fallbackSeeds.text}
               />
             </div>
             {track.audioUrl && !track.file && (
@@ -230,6 +234,7 @@ export function TrackList({
               request={() => making.request("audio", index)}
               onUse={(file) => update(track.key, { file })}
               seedable={making.seedable.audio[track.kind]}
+              fallbackSeed={making.fallbackSeeds.audio[track.kind] ?? null}
             />
             <RemoveButton
               label="Remove track"

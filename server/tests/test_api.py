@@ -56,7 +56,7 @@ def test_bible_editing(client, pipeline, project_id):
     assert (hero.status_code, hero.json()["id"]) == (201, "hero")
     renamed = client.patch(f"/projects/{project_id}/characters/hero", json={"name": "The Hero"})
     assert renamed.json() == {"id": "hero", "name": "The Hero", "description": "Tired", "voices": {},
-                              "voice_sample": None, "extra_images": []}
+                              "voice_sample": None, "extra_images": [], "seed": None}
     hero_voice = client.put(f"/projects/{project_id}/characters/hero/voices/kit", json={"voice_id": "deep"})
     assert hero_voice.status_code == 204
     assert client.put(f"/projects/{project_id}/narrator/voices/kit", json={"voice_id": "calm"}).status_code == 204
@@ -203,6 +203,7 @@ def test_producing_a_scene_through_a_job(client, pipeline, project_id, produced)
     assert {status["state"] for status in statuses} <= {"done", "skipped"}
     voice = next(s for s in statuses if s["step"] == "voice" and s["target"]["shot"] == "shot_02")
     assert voice == {"step": "voice", "state": "done", "ready": True, "takes": 1, "selected": 1, "message": None,
+                     "seed": None, "seed_from": None,
                      "target": {"scene": 1, "shot": "shot_02", "effect": None, "asset_kind": None, "asset_id": None,
                                 "image": None}}
     assert client.get(SCENE_1 + "/next").json() == []

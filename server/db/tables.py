@@ -100,6 +100,8 @@ class ProjectRow(Base):
     narrator_voices: Mapped[dict] = mapped_column(JSONB)
     # A VoiceSample (server/production/models.py), or null.
     narrator_voice_sample: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    # The seed of every output made by a model of a type, by type; a type left out gets a new seed each run.
+    seeds: Mapped[dict] = mapped_column(JSONB, server_default="{}")
     version: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -117,6 +119,8 @@ class CharacterRow(Base):
     voice_sample: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     # ExtraImages (server/production/models.py): reference images besides the main one.
     extra_images: Mapped[list] = mapped_column(JSONB, server_default="[]")
+    # The seed of the entry's reference images, or null for the project's image seed.
+    seed: Mapped[int | None] = mapped_column(Integer)
 
 
 class LocationRow(Base):
@@ -128,6 +132,7 @@ class LocationRow(Base):
     name: Mapped[str] = mapped_column(Text)
     description: Mapped[str] = mapped_column(Text)
     extra_images: Mapped[list] = mapped_column(JSONB, server_default="[]")
+    seed: Mapped[int | None] = mapped_column(Integer)
 
 
 class PropRow(Base):
@@ -140,6 +145,7 @@ class PropRow(Base):
     description: Mapped[str] = mapped_column(Text)
     must_match: Mapped[bool] = mapped_column(Boolean, server_default=false())
     extra_images: Mapped[list] = mapped_column(JSONB, server_default="[]")
+    seed: Mapped[int | None] = mapped_column(Integer)
 
 
 class DocumentRow(Base):

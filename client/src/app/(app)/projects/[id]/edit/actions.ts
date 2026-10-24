@@ -16,7 +16,9 @@ import {
   getProjectRules,
   listModels,
   setCharacterVoice,
+  setEntrySeed,
   setNarratorVoice,
+  setProjectSeed,
   setStepModel,
   updateBibleEntry,
   updateDocument,
@@ -30,6 +32,7 @@ import {
   type Project,
 } from "@/lib/api";
 import {
+  changedSeeds,
   changedStepModels,
   ENTRY_LABELS,
   fromFormData,
@@ -50,9 +53,9 @@ const isEmpty = (fields: object) => Object.keys(fields).length === 0;
 /**
  * Saves the edit form, then goes back to the project. It loads the project as it is now and changes only what differs:
  * it deletes what was removed from the form (characters, locations, props, their extra images, tracks and documents),
- * then changes the project's fields and its steps' models, its characters, locations and props (adding new ones,
- * uploading the images chosen, setting voices), the narrator's voice, and its tracks (with new audio, if chosen) and
- * documents.
+ * then changes the project's fields, its steps' models and its models' seeds, its characters, locations and props
+ * (adding new ones, setting their seeds, uploading the images chosen, setting voices), the narrator's voice, and its
+ * tracks (with new audio, if chosen) and documents.
  *
  * Each change is its own request, so one that fails leaves those before it saved, and the error says so. Sending the
  * form again can't add anything twice: IDs are made from names, and the API refuses one that's taken.
@@ -155,6 +158,9 @@ async function saveChanges(
   for (const [step, model] of changedStepModels(project.model_choices, modelSteps, input.models)) {
     await setStepModel(token, projectId, step, model);
   }
+  for (const [type, seed] of changedSeeds(project.seeds, input.seeds)) {
+    await setProjectSeed(token, projectId, type, seed);
+  }
 
   // Voices belong to the chosen speech model's platform. Choosing its default voice for a speaker who has another
   // sets the default's ID, since a voice can't be unset.
@@ -185,6 +191,9 @@ async function saveChanges(
         current = await addBibleEntry(token, projectId, kind, { name, description, ...mustMatch });
       }
       ids[kind].push(current.id);
+      // A must-match prop's is left out by the form, so a seed it had goes.
+      const seed = entry.seed ?? null;
+      if (seed !== (current.seed ?? null)) await setEntrySeed(token, projectId, kind, current.id, seed);
       if (entry.image) await uploadReferenceImage(token, projectId, kind, current.id, pngs.get(entry.image)!);
       for (const extra of entry.extraImages ?? []) {
         const label = extra.label.trim();

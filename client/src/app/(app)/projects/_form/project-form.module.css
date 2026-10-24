@@ -144,6 +144,8 @@
 }
 
 .form .model {
+  display: grid;
+  align-content: start;
   gap: 6px;
   padding: 14px;
   background: var(--surface-raised);
@@ -157,6 +159,18 @@
 
 .model select {
   margin-top: 6px;
+}
+
+.form .model > label {
+  gap: 6px;
+}
+
+.form .model .seedField {
+  margin-top: 4px;
+}
+
+.form .model .seedField input {
+  width: 130px;
 }
 
 .modelName {

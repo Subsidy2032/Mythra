@@ -14,7 +14,9 @@ import {
   listModels,
   replaceTrackFile,
   setCharacterVoice,
+  setEntrySeed,
   setNarratorVoice,
+  setProjectSeed,
   setStepModel,
   updateBibleEntry,
   updateDocument,
@@ -105,6 +107,7 @@ const UNCHANGED: ProjectInput = {
   narratorVoiceSample: null,
   narratorVoiceConsent: false,
   models: { image: { platform: "fake", modelId: "old-image" }, speech: SPEECH },
+  seeds: {},
 };
 
 beforeEach(() => {
@@ -136,6 +139,7 @@ it("changes nothing when nothing changed, and goes home", async () => {
     expect(write).not.toHaveBeenCalled();
   }
   for (const write of [deleteBibleEntry, deleteExtraImage, replaceTrackFile]) expect(write).not.toHaveBeenCalled();
+  for (const write of [setProjectSeed, setEntrySeed]) expect(write).not.toHaveBeenCalled();
   // Only the document removed from the form.
   expect(deleteDocument).not.toHaveBeenCalledWith("t1", "night-signal", "brief");
 });
@@ -152,6 +156,27 @@ it("sets a type's new model on each of its steps", async () => {
   expect(vi.mocked(setStepModel).mock.calls).toEqual([
     ["t1", "night-signal", "reference_image", model],
     ["t1", "night-signal", "keyframe", model],
+  ]);
+});
+
+it("sets the seeds that changed, of the models and the entries", async () => {
+  const [mara] = SAVED.characters;
+  vi.mocked(getProject).mockResolvedValue({ ...SAVED, seeds: { image: 7, text: 3 }, characters: [{ ...mara, seed: 8 }] });
+  const input: ProjectInput = {
+    ...UNCHANGED,
+    seeds: { image: 7, video: 5 },
+    characters: [{ ...UNCHANGED.characters[0], seed: null }],
+    locations: [{ ...UNCHANGED.locations[0], seed: 9 }],
+  };
+  expect(await redirectOf(save(input))).toBe("/projects/night-signal");
+
+  expect(vi.mocked(setProjectSeed).mock.calls).toEqual([
+    ["t1", "night-signal", "text", null],
+    ["t1", "night-signal", "video", 5],
+  ]);
+  expect(vi.mocked(setEntrySeed).mock.calls).toEqual([
+    ["t1", "night-signal", "character", "mara", null],
+    ["t1", "night-signal", "location", "lighthouse", 9],
   ]);
 });
 

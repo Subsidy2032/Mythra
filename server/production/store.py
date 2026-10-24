@@ -210,16 +210,17 @@ class ProjectStore:
                 narrator_voice_sample=_voice_sample(row.narrator_voice_sample),
                 characters=[
                     Character(id=c.id, name=c.name, description=c.description, voices=c.voices,
-                              voice_sample=_voice_sample(c.voice_sample), extra_images=c.extra_images)
+                              voice_sample=_voice_sample(c.voice_sample), extra_images=c.extra_images, seed=c.seed)
                     for c in characters
                 ],
                 locations=[
-                    Location(id=loc.id, name=loc.name, description=loc.description, extra_images=loc.extra_images)
+                    Location(id=loc.id, name=loc.name, description=loc.description, extra_images=loc.extra_images,
+                             seed=loc.seed)
                     for loc in locations
                 ],
                 props=[
                     Prop(id=p.id, name=p.name, description=p.description, must_match=p.must_match,
-                         extra_images=p.extra_images)
+                         extra_images=p.extra_images, seed=p.seed)
                     for p in props
                 ],
                 documents=[Document(id=d.id, name=d.name, text=d.text) for d in documents],
@@ -233,6 +234,8 @@ class ProjectStore:
                     for t in tracks
                 ],
                 model_choices={c.step: ModelChoice(platform=c.platform, model_id=c.model_id) for c in choices},
+                # Validated, which turns the stored type names into ModelTypes.
+                seeds=row.seeds,
                 asset_slots=_load_slots(session, project_id, None),
                 version=row.version,
             )
@@ -255,6 +258,7 @@ class ProjectStore:
                 row.aspect_ratio = project.aspect_ratio
                 row.narrator_voices = project.narrator_voices
                 row.narrator_voice_sample = _json(project.narrator_voice_sample)
+                row.seeds = {model_type.value: seed for model_type, seed in project.seeds.items()}
                 row.version = project.version + 1
                 _flush(session, f"Project {project.id!r} was created by someone else at the same time")
 
@@ -263,17 +267,17 @@ class ProjectStore:
                 session.add_all(
                     CharacterRow(project_id=project.id, id=c.id, position=i, name=c.name, description=c.description,
                                  voices=c.voices, voice_sample=_json(c.voice_sample),
-                                 extra_images=_json_list(c.extra_images))
+                                 extra_images=_json_list(c.extra_images), seed=c.seed)
                     for i, c in enumerate(project.characters)
                 )
                 session.add_all(
                     LocationRow(project_id=project.id, id=loc.id, position=i, name=loc.name,
-                                description=loc.description, extra_images=_json_list(loc.extra_images))
+                                description=loc.description, extra_images=_json_list(loc.extra_images), seed=loc.seed)
                     for i, loc in enumerate(project.locations)
                 )
                 session.add_all(
                     PropRow(project_id=project.id, id=p.id, position=i, name=p.name, description=p.description,
-                            must_match=p.must_match, extra_images=_json_list(p.extra_images))
+                            must_match=p.must_match, extra_images=_json_list(p.extra_images), seed=p.seed)
                     for i, p in enumerate(project.props)
                 )
                 session.add_all(

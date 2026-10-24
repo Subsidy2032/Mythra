@@ -1,23 +1,48 @@
 import "server-only";
 
-import { getAssetSlot, getSlot, listModels, type Job, type Project, type ProjectRules, type SlotStatus } from "@/lib/api";
+import {
+  getAssetSlot,
+  getSlot,
+  listModels,
+  type Job,
+  type Project,
+  type ProjectRules,
+  type SlotStatus,
+  type Target,
+} from "@/lib/api";
 import { referenceUrl, takeUrl } from "@/lib/files";
 import { cellState, idLabel, needsWork, outputKey, parseOutputKey, slotOf } from "@/lib/scene-board";
 
-import { TakeDrawer } from "./take-drawer";
+import { TakeDrawer, type SeedInUse } from "./take-drawer";
+
+/** The character, location or prop a reference image is of. */
+function entryOf(project: Project, { asset_kind, asset_id }: Target) {
+  if (!asset_kind) return undefined;
+  const entries = { character: project.characters, location: project.locations, prop: project.props }[asset_kind];
+  return entries.find((each) => each.id === asset_id);
+}
 
 /** What the drawer calls an output: a reference image by its entry (and image), a shot's by the shot, or the scene. */
 function titleOf(project: Project, status: SlotStatus): string {
   const { scene, shot, effect, asset_kind, asset_id, image } = status.target;
   if (asset_kind) {
-    const entry = { character: project.characters, location: project.locations, prop: project.props }[asset_kind].find(
-      (each) => each.id === asset_id,
-    );
+    const entry = entryOf(project, status.target);
     const extra = image && entry?.extra_images.find((each) => each.id === image);
     return [entry?.name ?? asset_id, extra ? extra.label : image ? image : "Main image"].join(" · ");
   }
   if (shot) return [idLabel(shot), effect && idLabel(effect)].filter(Boolean).join(" · ");
   return `Scene ${scene}`;
+}
+
+/** The seed the output's next run uses, saying where it's inherited from: its entry or the project. */
+function seedOf(project: Project, status: SlotStatus, modelType: string | null): SeedInUse {
+  const inherited =
+    status.seed_from === "entry"
+      ? `${entryOf(project, status.target)?.name ?? status.target.asset_id}'s seed`
+      : status.seed_from === "project"
+        ? `the project's ${modelType} seed`
+        : null;
+  return { seed: status.seed, inherited };
 }
 
 /**
@@ -90,6 +115,7 @@ export async function OutputDrawer({
       busy={jobs.some((job) => job.status === "running")}
       generates={!mustMatch}
       seedable={!!step.model_type && !!model?.supports_seed}
+      seed={seedOf(project, status, step.model_type)}
       maxSeed={rules.max_seed}
     />
   );

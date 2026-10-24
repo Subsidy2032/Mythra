@@ -10,6 +10,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
+from server.constants.ai_platforms import ModelType
+
 Id = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]*$", max_length=64)]
 AspectRatio = Annotated[str, Field(pattern=r"^[1-9][0-9]*:[1-9][0-9]*$")]
 AssetKind = Literal["character", "location", "prop"]
@@ -74,6 +76,8 @@ class Character(Record):
     voices: dict[str, str] = {}
     voice_sample: VoiceSample | None = None
     extra_images: list[ExtraImage] = []
+    # The seed of every reference image of the entry, over the project's image seed; an image's own pinned seed wins.
+    seed: Seed | None = None
 
     def extra_image(self, image_id: str) -> ExtraImage | None:
         return _extra_image(self, image_id)
@@ -84,6 +88,8 @@ class Location(Record):
     name: str
     description: str
     extra_images: list[ExtraImage] = []
+    # The seed of every reference image of the entry, over the project's image seed; an image's own pinned seed wins.
+    seed: Seed | None = None
 
     def extra_image(self, image_id: str) -> ExtraImage | None:
         return _extra_image(self, image_id)
@@ -98,6 +104,8 @@ class Prop(Record):
     # A real object (such as the product of a commercial) that must look exactly like its uploaded reference images.
     must_match: bool = False
     extra_images: list[ExtraImage] = []
+    # The seed of every reference image of the entry, over the project's image seed; an image's own pinned seed wins.
+    seed: Seed | None = None
 
     def extra_image(self, image_id: str) -> ExtraImage | None:
         return _extra_image(self, image_id)
@@ -193,6 +201,9 @@ class Project(Record):
     documents: list[Document] = []
     tracks: list[Track] = []
     model_choices: dict[str, ModelChoice] = {}
+    # The seed every output made by a model of the type uses, unless its entry or the output itself has one; a type
+    # without one gets a new seed each run.
+    seeds: dict[ModelType, Seed] = {}
     asset_slots: dict[str, Slot] = {}
     # Incremented on every save; a save from an outdated copy is rejected.
     version: int = 0

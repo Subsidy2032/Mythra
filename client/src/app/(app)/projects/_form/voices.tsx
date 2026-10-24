@@ -18,13 +18,15 @@ export type SpeechModel = ModelRef & { defaultVoice: string | null; canClone: bo
 
 /**
  * What every voice field shares: the speech model, and its voices once a field asked for them (onListed shares a
- * list with the other fields). seedable: the text model, which suggests voices, takes a seed.
+ * list with the other fields). seedable: the text model, which suggests voices, takes a seed; fallbackSeed: the
+ * text model's seed, which suggestions get without one of their own.
  */
 export type Voicing = {
   speech: SpeechModel;
   listed: Voice[] | null;
   onListed: (voices: Voice[]) => void;
   seedable: boolean;
+  fallbackSeed: number | null;
 };
 
 /**
@@ -46,6 +48,7 @@ export function VoicePicker({
   listed,
   onListed,
   seedable,
+  fallbackSeed,
   recording = null,
 }: {
   speech: SpeechModel;
@@ -55,6 +58,7 @@ export function VoicePicker({
   listed: Voice[] | null;
   onListed: (voices: Voice[]) => void;
   seedable: boolean;
+  fallbackSeed: number | null;
   recording?: string | null;
 }) {
   const rules = useRules();
@@ -84,6 +88,7 @@ export function VoicePicker({
           voices={listed}
           onListed={onListed}
           seedable={seedable}
+          fallbackSeed={fallbackSeed}
         />
       )}
       {recording && !value.sample && (
@@ -129,6 +134,7 @@ function VoiceChoice({
   voices,
   onListed,
   seedable,
+  fallbackSeed,
 }: {
   speech: SpeechModel;
   voice: string;
@@ -137,6 +143,7 @@ function VoiceChoice({
   voices: Voice[] | null;
   onListed: (voices: Voice[]) => void;
   seedable: boolean;
+  fallbackSeed: number | null;
 }) {
   const [listError, setListError] = useState<string | null>(null);
   const [listing, startListing] = useTransition();
@@ -193,6 +200,7 @@ function VoiceChoice({
       <SuggestVoice
         request={request}
         seedable={seedable}
+        fallbackSeed={fallbackSeed}
         describe={describe}
         onUse={(suggestion) => {
           setSuggested([...suggested, suggestion]);
@@ -292,15 +300,17 @@ function PlayVoice({
 function SuggestVoice({
   request,
   seedable,
+  fallbackSeed,
   describe,
   onUse,
 }: {
   request: () => SuggestionRequest;
   seedable: boolean;
+  fallbackSeed: number | null;
   describe: (id: string) => string;
   onUse: (voice: SuggestedVoice) => void;
 }) {
-  const { result, pending, ask, clear, seed } = useSuggestion(request, seedable);
+  const { result, pending, ask, clear, seed } = useSuggestion(request, seedable, undefined, fallbackSeed);
   const voice = result && "voice" in result ? result.voice : undefined;
   return (
     <>

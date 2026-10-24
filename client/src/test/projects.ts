@@ -16,6 +16,7 @@ export function apiProject(fields: Partial<Project> = {}): Project {
     narrator_voices: {},
     narrator_voice_sample: null,
     model_choices: {},
+    seeds: {},
     version: 1,
     ...fields,
   };
@@ -23,5 +24,5 @@ export function apiProject(fields: Partial<Project> = {}): Project {
 
 /** A character, location or prop as the API returns it. */
 export function apiEntry(fields: Partial<BibleEntry> & Pick<BibleEntry, "id" | "name">): BibleEntry {
-  return { description: "", extra_images: [], ...fields };
+  return { description: "", extra_images: [], seed: null, ...fields };
 }

@@ -10,7 +10,7 @@ import {
   type ScriptUse,
 } from "@/lib/api";
 import { fileUrl, referenceUrl } from "@/lib/files";
-import { modelsByType, type EntryKind, type ModelChoices, type TrackKind } from "@/lib/project-form";
+import { modelsByType, type EntryKind, type ModelChoices, type Seeds, type TrackKind } from "@/lib/project-form";
 
 // A saved project as the edit form starts from it: its fields, and the URLs the browser loads its files from (see
 // src/lib/files.ts). What scenes' scripts use has the scenes, since removing it puts their scripts out of date.
@@ -24,6 +24,8 @@ export type SavedEntry = {
   name: string;
   description: string;
   mustMatch: boolean;
+  // Its reference images' seed, or null for the image model's.
+  seed: number | null;
   image: string | null;
   extraImages: { id: string; label: string; image: string | null; scenes: Scenes }[];
   scenes: Scenes;
@@ -51,6 +53,7 @@ export type SavedProject = {
   aspectRatio: string;
   // By type, as the form chooses them.
   models: ModelChoices;
+  seeds: Seeds;
   narratorVoices: Record<string, string>;
   narratorRecording: string | null;
   characters: SavedEntry[];
@@ -82,6 +85,7 @@ async function savedEntries(token: string, project: Project, uses: ScriptUse[], 
         name: entry.name,
         description: entry.description,
         mustMatch: !!entry.must_match,
+        seed: entry.seed,
         image: await imageUrl(token, project.id, kind, entry.id),
         extraImages: await Promise.all(
           entry.extra_images.map(async ({ id, label }) => ({
@@ -114,6 +118,7 @@ export async function loadSavedProject(token: string, projectId: string, rules: 
     style: project.style,
     aspectRatio: project.aspect_ratio,
     models: modelsByType(project.model_choices, rules.model_steps),
+    seeds: project.seeds,
     narratorVoices: project.narrator_voices,
     narratorRecording: project.narrator_voice_sample ? fileUrl(project.id, "narrator", "voice-sample", "file") : null,
     characters,

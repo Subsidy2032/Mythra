@@ -30,6 +30,7 @@ import {
   type ModelChoices,
   type ModelRef,
   type ModelType,
+  type Seeds,
   type SuggestionField,
   type SuggestionRequest,
   type TrackKind,
@@ -53,22 +54,23 @@ import {
 import { VoicePicker, type SpeechModel, type VoiceValue, type Voicing } from "./voices";
 import { ZoomableImage } from "./zoomable-image";
 
-// imageSeed: the main image's seed, which extra images start with. Saved: imageUrl, its image's URL, which a chosen
-// file replaces; savedVoices, a character's voice by speech platform; recording, the URL of the recording a
-// character's voice was cloned from; scenes, those whose scripts use it.
+// Saved: imageUrl, its image's URL, which a chosen file replaces; savedVoices, a character's voice by speech platform;
+// recording, the URL of the recording a character's voice was cloned from; scenes, those whose scripts use it.
 type Entry = EntryInput & {
   key: number;
-  imageSeed?: number | null;
   imageUrl?: string | null;
   savedVoices?: Record<string, string>;
   recording?: string | null;
   scenes?: number[];
 };
-// Whether the chosen text and image models take a seed, so their suggestions can be given one.
+// Whether the chosen text and image models take a seed, so their suggestions can be given one, and the seeds of those
+// models, which suggestions get without one of their own.
 type Seedable = { text: boolean; image: boolean };
+type FallbackSeeds = { text: number | null; image: number | null };
 // Builds a suggestion request from the form as it is when the suggestion is asked for.
 // imageLabel: for an extra image's suggestion, what it shows.
 type RequestFor = (field: SuggestionField, entry?: EntryRef, imageLabel?: string) => SuggestionRequest;
+// seed: its suggestions' own, kept by the form only; without one, they get the entry's.
 type ExtraImage = ExtraImageInput & { key: number; seed?: number | null; imageUrl?: string | null; scenes?: number[] };
 
 const newEntry = (kind: EntryKind): Entry => ({
@@ -154,6 +156,7 @@ function startingLists(saved: SavedProject | undefined, speech: SpeechModel | nu
     id: from.id,
     name: from.name,
     description: from.description,
+    seed: from.seed,
     image: null,
     hasImage: !!from.image,
     imageUrl: from.image,
@@ -188,24 +191,27 @@ function startingLists(saved: SavedProject | undefined, speech: SpeechModel | nu
 
 /**
  * The project form: a new project's, or with saved, one being edited. action: the Server Action that saves it.
- * models: those that can run, of every type.
+ * models: those that can run, of every type. seeds: a new project's, to start with (a saved one has its own).
  */
 export default function ProjectForm({
   models,
   rules,
   action,
   saved,
+  seeds: newSeeds = {},
 }: {
   models: Model[];
   rules: ProjectRules;
   action: (state: SaveState, data: FormData) => Promise<SaveState>;
   saved?: SavedProject;
+  seeds?: Seeds;
 }) {
   const [state, dispatch, pending] = useActionState(action, undefined);
   const [title, setTitle] = useState(saved?.title ?? "");
   const [premise, setPremise] = useState(saved?.premise ?? "");
   const [style, setStyle] = useState(saved?.style ?? "");
   const [chosenModels, setChosenModels] = useState(() => startingModels(models, rules, saved));
+  const [seeds, setSeeds] = useState<Seeds>(saved?.seeds ?? newSeeds);
   const speech = speechFor(models, chosenModels.speech);
   const [aspectRatio, setAspectRatio] = useState(() => saved?.aspectRatio ?? ratiosFor(models, chosenModels)[0]);
   // A saved project's ratio stays on offer until another model is chosen, even if its models can't make it.
@@ -228,9 +234,11 @@ export default function ProjectForm({
     text: !!chosenModel(models, chosenModels.text)?.supports_seed,
     image: !!chosenModel(models, chosenModels.image)?.supports_seed,
   };
+  const fallbackSeeds: FallbackSeeds = { text: seeds.text ?? null, image: seeds.image ?? null };
   const voicing: Voicing | null = speech && {
     speech,
     seedable: seedable.text,
+    fallbackSeed: fallbackSeeds.text,
     listed: voiceLists[modelKey(speech)] ?? null,
     onListed: (voices) => setVoiceLists((lists) => ({ ...lists, [modelKey(speech)]: voices })),
   };
@@ -254,6 +262,7 @@ export default function ProjectForm({
     narratorVoiceSample: narrator.sample,
     narratorVoiceConsent: narrator.consent,
     models: chosenModels,
+    seeds,
   };
   const requestFor: RequestFor = (field, entry, imageLabel) => suggestionRequest(input, field, { entry, imageLabel });
   // Each kind of track is made by the chosen model of its type.
@@ -265,6 +274,12 @@ export default function ProjectForm({
       audio: Object.fromEntries(
         rules.track_kinds.map(({ kind }) => [kind, !!audioModel(kind)?.supports_seed]),
       ) as Record<TrackKind, boolean>,
+    },
+    fallbackSeeds: {
+      text: fallbackSeeds.text,
+      audio: Object.fromEntries(
+        rules.track_kinds.map(({ kind, model_type }) => [kind, seeds[model_type] ?? null]),
+      ) as Record<TrackKind, number | null>,
     },
     maxSeconds: Object.fromEntries(
       rules.track_kinds.map(({ kind }) => [kind, audioModel(kind)?.max_seconds ?? 0]),
@@ -288,6 +303,16 @@ export default function ProjectForm({
         return { ...character, voice: kept.voice, voiceSample: kept.sample, voiceConsent: kept.consent };
       }),
     );
+  }
+
+  // A type without a seed gets a new one each time.
+  function chooseSeed(type: ModelType, seed: number | null) {
+    setSeeds((current) => {
+      const next = { ...current };
+      if (seed === null) delete next[type];
+      else next[type] = seed;
+      return next;
+    });
   }
 
   // Sent by hand rather than through <form action>, which would clear the fields (and chosen files) on an error.
@@ -369,6 +394,7 @@ export default function ProjectForm({
                 request={() => requestFor("title")}
                 onUse={setTitle}
                 seedable={seedable.text}
+                fallbackSeed={fallbackSeeds.text}
               />
             </div>
             <div className={styles.field}>
@@ -387,6 +413,7 @@ export default function ProjectForm({
                 request={() => requestFor("premise")}
                 onUse={setPremise}
                 seedable={seedable.text}
+                fallbackSeed={fallbackSeeds.text}
               />
             </div>
             <div className={styles.field}>
@@ -404,6 +431,7 @@ export default function ProjectForm({
                 request={() => requestFor("style")}
                 onUse={setStyle}
                 seedable={seedable.text}
+                fallbackSeed={fallbackSeeds.text}
               />
             </div>
             <div className={styles.ratioRow}>
@@ -419,7 +447,13 @@ export default function ProjectForm({
             </div>
           </Section>
 
-          <ModelChooser models={models} chosen={chosenModels} onChoose={chooseModel} />
+          <ModelChooser
+            models={models}
+            chosen={chosenModels}
+            onChoose={chooseModel}
+            seeds={seeds}
+            onSeed={chooseSeed}
+          />
 
           <EntryList
             kind="character"
@@ -427,6 +461,7 @@ export default function ProjectForm({
             onChange={setCharacters}
             requestFor={requestFor}
             seedable={seedable}
+            fallbackSeeds={fallbackSeeds}
             voicing={voicing}
           />
           {voicing && (
@@ -449,8 +484,16 @@ export default function ProjectForm({
             onChange={setLocations}
             requestFor={requestFor}
             seedable={seedable}
+            fallbackSeeds={fallbackSeeds}
           />
-          <EntryList kind="prop" entries={props} onChange={setProps} requestFor={requestFor} seedable={seedable} />
+          <EntryList
+            kind="prop"
+            entries={props}
+            onChange={setProps}
+            requestFor={requestFor}
+            seedable={seedable}
+            fallbackSeeds={fallbackSeeds}
+          />
           <TrackList tracks={tracks} onChange={setTracks} owners={owners} making={trackMaking} />
           <DocumentList documents={documents} onChange={setDocuments} />
 
@@ -518,6 +561,7 @@ function EntryList({
   onChange,
   requestFor,
   seedable,
+  fallbackSeeds,
   voicing,
 }: {
   kind: EntryKind;
@@ -525,6 +569,7 @@ function EntryList({
   onChange: (entries: Entry[]) => void;
   requestFor: RequestFor;
   seedable: Seedable;
+  fallbackSeeds: FallbackSeeds;
   // Characters only: the voices they can speak in.
   voicing?: Voicing | null;
 }) {
@@ -555,6 +600,7 @@ function EntryList({
                 request={() => requestFor("name", { kind, index })}
                 onUse={(name) => update(entry.key, { name })}
                 seedable={seedable.text}
+                fallbackSeed={fallbackSeeds.text}
               />
             </div>
             <div className={styles.field}>
@@ -572,6 +618,7 @@ function EntryList({
                 request={() => requestFor("description", { kind, index })}
                 onUse={(description) => update(entry.key, { description })}
                 seedable={seedable.text}
+                fallbackSeed={fallbackSeeds.text}
               />
             </div>
             {kind === "prop" && (
@@ -609,14 +656,19 @@ function EntryList({
               // A must-match prop's images have to be of the real thing.
               suggest={entry.mustMatch ? null : () => requestFor("image", { kind, index })}
               seedable={seedable.image}
-              seed={{ seed: entry.imageSeed ?? null, onSeed: (imageSeed) => update(entry.key, { imageSeed }) }}
+              // The entry's seed, saved with it: its extra images' suggestions get it too, and so do its images
+              // made later, in the project.
+              seed={{ seed: entry.seed ?? null, onSeed: (seed) => update(entry.key, { seed }) }}
+              fallbackSeed={fallbackSeeds.image}
+              seedHint={`Saved with this ${label.one.toLowerCase()}: all its images are made with it, here and later.`}
             />
             <ExtraImageList
-              main={{ hasImage: !!(entry.image || entry.imageUrl), seed: entry.imageSeed ?? null }}
+              hasMain={!!(entry.image || entry.imageUrl)}
               images={(entry.extraImages ?? []) as ExtraImage[]}
               onChange={(extraImages) => update(entry.key, { extraImages })}
               suggest={entry.mustMatch ? null : (label) => requestFor("image", { kind, index }, label)}
               seedable={seedable.image}
+              fallbackSeed={entry.seed ?? fallbackSeeds.image}
             />
           </div>
           {/* A saved one is deleted with its images when the form is saved. */}
@@ -638,26 +690,28 @@ function EntryList({
 
 /**
  * Reference images besides the main one, such as a side view, each with a label saying what it shows. Another can be
- * added once the last image (main, when there are none) has a file or a saved image, and starts with that image's
- * seed.
+ * added once the last image (main, when there are none) has a file or a saved image. fallbackSeed: the seed their
+ * suggestions get without one of their own (the entry's, or the image model's).
  */
 function ExtraImageList({
-  main,
+  hasMain,
   images,
   onChange,
   suggest,
   seedable,
+  fallbackSeed,
 }: {
-  main: { hasImage: boolean; seed: number | null };
+  hasMain: boolean;
   images: ExtraImage[];
   onChange: (images: ExtraImage[]) => void;
   suggest: ((label: string) => SuggestionRequest) | null;
   seedable: boolean;
+  fallbackSeed: number | null;
 }) {
   const update = (key: number, change: Partial<ExtraImage>) =>
     onChange(images.map((image) => (image.key === key ? { ...image, ...change } : image)));
   const last = images.at(-1);
-  const above = last ? { hasImage: !!(last.image || last.imageUrl), seed: last.seed ?? null } : main;
+  const canAdd = last ? !!(last.image || last.imageUrl) : hasMain;
   return (
     <>
       {images.map((extra, index) => (
@@ -678,6 +732,7 @@ function ExtraImageList({
             suggest={suggest && (() => suggest(extra.label))}
             seedable={seedable}
             seed={{ seed: extra.seed ?? null, onSeed: (seed) => update(extra.key, { seed }) }}
+            fallbackSeed={fallbackSeed}
             clearable={false}
           />
           <RemoveButton
@@ -688,12 +743,12 @@ function ExtraImageList({
           />
         </div>
       ))}
-      {above.hasImage && (
+      {canAdd && (
         <>
           <button
             type="button"
             className={styles.imageButton}
-            onClick={() => onChange([...images, { key: newKey(), label: "", image: null, seed: above.seed }])}
+            onClick={() => onChange([...images, { key: newKey(), label: "", image: null }])}
           >
             Add image
           </button>
@@ -705,8 +760,9 @@ function ExtraImageList({
 }
 
 /**
- * clearable: offers to remove the chosen file; an extra image is removed whole instead. seed: its suggestions'. saved:
- * the URL of the image a saved entry has, shown until a file replaces it.
+ * clearable: offers to remove the chosen file; an extra image is removed whole instead. seed: its suggestions', and
+ * fallbackSeed the one they get without it; seedHint: what else the seed is for. saved: the URL of the image a saved
+ * entry has, shown until a file replaces it.
  */
 function ImagePicker({
   image,
@@ -715,6 +771,8 @@ function ImagePicker({
   suggest,
   seedable,
   seed,
+  fallbackSeed,
+  seedHint,
   clearable = true,
 }: {
   image: File | null;
@@ -723,6 +781,8 @@ function ImagePicker({
   suggest: (() => SuggestionRequest) | null;
   seedable: boolean;
   seed: HeldSeed;
+  fallbackSeed: number | null;
+  seedHint?: string;
   clearable?: boolean;
 }) {
   const [error, setError] = useState<string | null>(null);
@@ -761,7 +821,16 @@ function ImagePicker({
           }}
         />
       </label>
-      {suggest && <SuggestImage request={suggest} onUse={choose} seedable={seedable} seed={seed} />}
+      {suggest && (
+        <SuggestImage
+          request={suggest}
+          onUse={choose}
+          seedable={seedable}
+          seed={seed}
+          fallbackSeed={fallbackSeed}
+          seedHint={seedHint}
+        />
+      )}
       {image && clearable && (
         <button
           type="button"

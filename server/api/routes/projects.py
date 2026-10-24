@@ -1,4 +1,4 @@
-"""Projects and their bible: characters, locations, props, voices and the model each step uses."""
+"""Projects and their bible: characters, locations, props, voices, and the model and seed each step uses."""
 
 from typing import Annotated
 
@@ -18,8 +18,10 @@ from server.api.schemas import (
     PropCreate,
     PropUpdate,
     ScriptUseOut,
+    SeedChoice,
     VoiceChoice,
 )
+from server.constants.ai_platforms import ModelType
 from server.production.models import Character, Location, ModelChoice, Project, Prop
 
 router = APIRouter(tags=["projects"])
@@ -43,7 +45,13 @@ def list_projects(pipeline: PipelineDep) -> list[ProjectSummary]:
 def create_project(body: ProjectCreate, pipeline: PipelineDep) -> Project:
     models = {model_type: ModelChoice(**choice.model_dump()) for model_type, choice in body.models.items()}
     return pipeline.create_project(
-        body.title, body.premise, style=body.style, aspect_ratio=body.aspect_ratio, project_id=body.id, models=models
+        body.title,
+        body.premise,
+        style=body.style,
+        aspect_ratio=body.aspect_ratio,
+        project_id=body.id,
+        models=models,
+        seeds=body.seeds,
     )
 
 
@@ -81,6 +89,12 @@ def add_character(project_id: str, body: BibleEntryCreate, pipeline: PipelineDep
 @router.patch(PROJECT + "/characters/{character_id}", dependencies=[Idle])
 def update_character(project_id: str, character_id: str, body: BibleEntryUpdate, pipeline: PipelineDep) -> Character:
     return pipeline.update_character(project_id, character_id, name=body.name, description=body.description)
+
+
+@router.put(PROJECT + "/characters/{character_id}/seed", status_code=204, dependencies=[Idle])
+def set_character_seed(project_id: str, character_id: str, body: SeedChoice, pipeline: PipelineDep) -> None:
+    """Set the seed of the character's reference images, over the project's image seed, or with null, use that."""
+    pipeline.set_entry_seed(project_id, "character", character_id, body.seed)
 
 
 @router.put(PROJECT + "/characters/{character_id}/voices/{platform}", status_code=204, dependencies=[Idle])
@@ -147,6 +161,12 @@ def update_location(project_id: str, location_id: str, body: BibleEntryUpdate, p
     return pipeline.update_location(project_id, location_id, name=body.name, description=body.description)
 
 
+@router.put(PROJECT + "/locations/{location_id}/seed", status_code=204, dependencies=[Idle])
+def set_location_seed(project_id: str, location_id: str, body: SeedChoice, pipeline: PipelineDep) -> None:
+    """Set the seed of the location's reference images, like a character's."""
+    pipeline.set_entry_seed(project_id, "location", location_id, body.seed)
+
+
 @router.delete(PROJECT + "/locations/{location_id}", status_code=204, dependencies=[Idle])
 def delete_location(project_id: str, location_id: str, pipeline: PipelineDep) -> None:
     """Delete the location with its reference images; see delete_entry."""
@@ -164,6 +184,12 @@ def update_prop(project_id: str, prop_id: str, body: PropUpdate, pipeline: Pipel
     return pipeline.update_prop(project_id, prop_id, **body.model_dump())
 
 
+@router.put(PROJECT + "/props/{prop_id}/seed", status_code=204, dependencies=[Idle])
+def set_prop_seed(project_id: str, prop_id: str, body: SeedChoice, pipeline: PipelineDep) -> None:
+    """Set the seed of the prop's reference images, like a character's; a must-match prop takes none."""
+    pipeline.set_entry_seed(project_id, "prop", prop_id, body.seed)
+
+
 @router.delete(PROJECT + "/props/{prop_id}", status_code=204, dependencies=[Idle])
 def delete_prop(project_id: str, prop_id: str, pipeline: PipelineDep) -> None:
     """Delete the prop with its reference images; see delete_entry."""
@@ -173,3 +199,10 @@ def delete_prop(project_id: str, prop_id: str, pipeline: PipelineDep) -> None:
 @router.put(PROJECT + "/models/{step}", status_code=204, dependencies=[Idle])
 def set_model(project_id: str, step: str, body: ModelChoiceIn, pipeline: PipelineDep) -> None:
     pipeline.set_model(project_id, step, body.platform, body.model_id)
+
+
+@router.put(PROJECT + "/seeds/{model_type}", status_code=204, dependencies=[Idle])
+def set_project_seed(project_id: str, model_type: ModelType, body: SeedChoice, pipeline: PipelineDep) -> None:
+    """Set the seed of every output made by a model of the type, unless its entry or the output has its own, or with
+    null, a new one each run. Outputs that use it go stale."""
+    pipeline.set_project_seed(project_id, model_type, body.seed)

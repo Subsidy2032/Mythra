@@ -205,7 +205,8 @@ test("an out-of-date script can be kept as it is", async ({ page, request }) => 
 });
 
 test("a take can be uploaded, and a seed pinned for models that take one", async ({ page, request }) => {
-  await project(request, { scripted: true });
+  const call = await project(request, { scripted: true });
+  await call("PUT", "/projects/night-signal/seeds/image", { data: { seed: 7 } });
   await openScene(page);
   await shots(page).nth(1).getByRole("link", { name: /^Keyframe/ }).click();
 
@@ -221,11 +222,14 @@ test("a take can be uploaded, and a seed pinned for models that take one", async
   await expect(drawer(page).getByRole("button", { name: /Take 1/ })).toContainText("Uploaded");
   await expect(drawer(page).getByRole("img", { name: "Take 1" })).toBeVisible();
 
-  // fake-image takes a seed; pinning one makes the take out of date.
+  // fake-image takes a seed: the project's, until one is pinned, which makes the take out of date.
+  await expect(drawer(page).getByText("7, the project's image seed")).toBeVisible();
   await drawer(page).getByLabel(/^Seed/).fill("42");
   await drawer(page).getByRole("button", { name: "Pin" }).click();
   await expect(drawer(page).getByText("Out of date")).toBeVisible();
-  await expect(drawer(page).getByRole("button", { name: "Unpin" })).toBeVisible();
+  await expect(drawer(page).getByText("pinned: 42")).toBeVisible();
+  await drawer(page).getByRole("button", { name: "Unpin" }).click();
+  await expect(drawer(page).getByText("7, the project's image seed")).toBeVisible();
 });
 
 test("a reference image is made from the project's page", async ({ page, request }) => {

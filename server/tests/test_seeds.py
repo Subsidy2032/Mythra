@@ -1,3 +1,4 @@
+import itertools
 import random
 
 import pytest
@@ -60,8 +61,7 @@ def test_a_pinned_seed_is_used_by_every_run_and_is_an_input(pipeline, project_id
     assert pipeline.asset_slot(project_id, "character", hero).seed == 42
     assert pipeline.asset_status(project_id, "character", hero).state == "stale"
     pipeline.generate_asset(project_id, "character", hero)
-    pipeline.generate_asset(project_id, "character", hero)
-    assert image_seeds(kit) == [1111, 42, 42]
+    assert image_seeds(kit) == [1111, 42]
     assert pipeline.asset_status(project_id, "character", hero).state == "done"
 
     pipeline.set_asset_seed(project_id, "character", hero, None)
@@ -97,6 +97,126 @@ def test_a_pinned_seed_is_ignored_by_a_model_that_doesnt_take_one(pipeline, proj
     # The pin stays, for when a model that takes seeds is chosen again.
     assert pipeline.asset_slot(project_id, "character", hero).seed == 42
     assert pipeline.asset_status(project_id, "character", hero).state == "done"
+
+
+def test_another_take_of_the_same_inputs_gets_a_new_seed(pipeline, project_id, kit, hero, new_seeds):
+    pipeline.set_project_seed(project_id, ModelType.IMAGE, 7)
+    pipeline.generate_asset(project_id, "character", hero)
+    pipeline.generate_asset(project_id, "character", hero)
+
+    # Seed 7 would only make the first take again.
+    assert image_seeds(kit) == [7, 1111]
+    assert pipeline.asset_status(project_id, "character", hero).state == "done"
+
+    # Once the inputs change, a run uses the set seed again.
+    pipeline.update_character(project_id, hero, description="A rested traveller")
+    assert pipeline.asset_status(project_id, "character", hero).state == "stale"
+    pipeline.generate_asset(project_id, "character", hero)
+    assert image_seeds(kit) == [7, 1111, 7]
+
+
+def test_pinning_the_selected_takes_own_seed_keeps_it_done(pipeline, project_id, hero, new_seeds):
+    pipeline.set_project_seed(project_id, ModelType.IMAGE, 7)
+    pipeline.generate_asset(project_id, "character", hero)
+    pipeline.generate_asset(project_id, "character", hero)
+
+    pipeline.set_asset_seed(project_id, "character", hero, 1111)
+    assert pipeline.asset_status(project_id, "character", hero).state == "done"
+
+    # The first take was made with 7, not the pinned seed, until the pin goes.
+    pipeline.select_asset_take(project_id, "character", hero, 1)
+    assert pipeline.asset_status(project_id, "character", hero).state == "stale"
+    pipeline.set_asset_seed(project_id, "character", hero, None)
+    assert pipeline.asset_status(project_id, "character", hero).state == "done"
+
+
+# Project and entry seeds
+
+
+def test_new_projects_get_a_random_seed_for_every_model_type(pipeline, monkeypatch):
+    seeds = itertools.count(100)
+    monkeypatch.setattr(random, "randint", lambda low, high: next(seeds))
+
+    project = pipeline.create_project("Seeded", "A test")
+
+    assert project.seeds == {model_type: 100 + i for i, model_type in enumerate(ModelType)}
+    assert pipeline.load_project(project.id).seeds == project.seeds
+    assert pipeline.create_project("Chosen", "A test", seeds={ModelType.IMAGE: 5}).seeds == {ModelType.IMAGE: 5}
+    with pytest.raises(ValueError, match=f"from 0 to {MAX_SEED}"):
+        pipeline.create_project("Too big", "A test", seeds={ModelType.IMAGE: MAX_SEED + 1})
+
+
+def test_a_project_seed_is_used_by_every_run_of_its_type_and_is_an_input(pipeline, project_id, kit, hero):
+    pipeline.add_location(project_id, "Crypt", "Damp and dark")
+    pipeline.generate_asset(project_id, "character", hero)
+
+    pipeline.set_project_seed(project_id, ModelType.IMAGE, 7)
+    status = pipeline.asset_status(project_id, "character", hero)
+    assert (status.state, status.seed, status.seed_from) == ("stale", 7, "project")
+
+    pipeline.generate_asset(project_id, "character", hero)
+    pipeline.generate_asset(project_id, "location", "crypt")
+    assert image_seeds(kit)[1:] == [7, 7]
+    assert pipeline.load_project(project_id).seeds == {ModelType.IMAGE: 7}
+
+    pipeline.set_project_seed(project_id, ModelType.IMAGE, None)
+    status = pipeline.asset_status(project_id, "character", hero)
+    assert (status.state, status.seed, status.seed_from) == ("stale", None, None)
+    with pytest.raises(ValueError, match=f"from 0 to {MAX_SEED}"):
+        pipeline.set_project_seed(project_id, ModelType.IMAGE, MAX_SEED + 1)
+
+
+def test_a_project_seed_is_kept_for_a_model_that_doesnt_take_one(pipeline, project_id, kit):
+    pipeline.set_project_seed(project_id, ModelType.TEXT, 3)
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+
+    assert [seed for model_type, seed in kit.seeds if model_type is ModelType.TEXT] == [None]
+    script = next(status for status in pipeline.status(project_id, scene) if status.step == "script")
+    assert (script.seed, script.seed_from) == (None, None)
+    assert pipeline.load_project(project_id).seeds == {ModelType.TEXT: 3}
+
+
+def test_an_entry_seed_overrides_the_project_seed_and_an_images_pin_overrides_both(pipeline, project_id, kit, hero):
+    pipeline.set_project_seed(project_id, ModelType.IMAGE, 7)
+    pipeline.add_extra_image(project_id, "character", hero, "Side view", image_id="side")
+    pipeline.set_entry_seed(project_id, "character", hero, 8)
+    pipeline.set_asset_seed(project_id, "character", hero, 9, image="side")
+
+    pipeline.generate_asset(project_id, "character", hero)
+    pipeline.generate_asset(project_id, "character", hero, image="side")
+    assert image_seeds(kit) == [8, 9]
+    assert pipeline.load_project(project_id).character(hero).seed == 8
+
+    pipeline.set_asset_seed(project_id, "character", hero, None, image="side")
+    status = pipeline.asset_status(project_id, "character", hero, image="side")
+    assert (status.state, status.seed, status.seed_from) == ("stale", 8, "entry")
+    pipeline.set_entry_seed(project_id, "character", hero, None)
+    status = pipeline.asset_status(project_id, "character", hero)
+    assert (status.state, status.seed, status.seed_from) == ("stale", 7, "project")
+
+
+def test_an_entry_seed_is_only_for_its_reference_images(pipeline, project_id, hero):
+    pipeline.set_project_seed(project_id, ModelType.IMAGE, 7)
+    pipeline.set_entry_seed(project_id, "character", hero, 8)
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+
+    keyframes = [status for status in pipeline.status(project_id, scene) if status.step == "keyframe"]
+    assert keyframes
+    assert {(status.seed, status.seed_from) for status in keyframes} == {(7, "project")}
+
+
+def test_entry_seeds_are_checked(pipeline, project_id, hero):
+    pipeline.add_prop(project_id, "Fizz", "A red can", must_match=True)
+    with pytest.raises(ValueError, match="must match the real object"):
+        pipeline.set_entry_seed(project_id, "prop", "fizz", 5)
+    # Unsetting is always allowed.
+    pipeline.set_entry_seed(project_id, "prop", "fizz", None)
+    with pytest.raises(ValueError, match=f"from 0 to {MAX_SEED}"):
+        pipeline.set_entry_seed(project_id, "character", hero, MAX_SEED + 1)
+    with pytest.raises(LookupError, match="No location 'crypt'"):
+        pipeline.set_entry_seed(project_id, "location", "crypt", 5)
 
 
 # Mock
@@ -151,6 +271,35 @@ def test_api_pins_seeds(client, pipeline, project_id, kit, hero):
     scene = pipeline.new_scene(project_id)
     refused = client.put(f"/projects/{project_id}/scenes/{scene}/slots/script/seed", json={"seed": 1})
     assert (refused.status_code, refused.json()["detail"]) == (400, "kit/kit-text doesn't take a seed")
+
+
+def test_api_sets_project_and_entry_seeds(client, pipeline, project_id, hero):
+    project = f"/projects/{project_id}"
+    pipeline.add_location(project_id, "Crypt", "Damp and dark")
+    pipeline.add_prop(project_id, "Lamp", "Brass")
+    assert client.put(project + "/seeds/image", json={"seed": 7}).status_code == 204
+    assert client.put(project + "/characters/hero/seed", json={"seed": 8}).status_code == 204
+    assert client.put(project + "/locations/crypt/seed", json={"seed": 9}).status_code == 204
+    assert client.put(project + "/props/lamp/seed", json={"seed": 10}).status_code == 204
+
+    body = client.get(project).json()
+    assert body["seeds"] == {"image": 7}
+    assert [entry["seed"] for entry in body["characters"] + body["locations"] + body["props"]] == [8, 9, 10]
+    status = client.get(project + "/assets/character/hero").json()["status"]
+    assert (status["seed"], status["seed_from"]) == (8, "entry")
+
+    assert client.put(project + "/seeds/pictures", json={"seed": 7}).status_code == 422
+    assert client.put(project + "/characters/hero/seed", json={"seed": -1}).status_code == 422
+    assert client.put(project + "/seeds/image", json={"seed": None}).status_code == 204
+    assert client.get(project).json()["seeds"] == {}
+
+
+def test_api_creates_projects_with_seeds(client, monkeypatch):
+    monkeypatch.setattr(random, "randint", lambda low, high: 4)
+    chosen = client.post("/projects", json={"title": "Chosen", "premise": "A test", "seeds": {"image": 3}})
+    assert chosen.json()["seeds"] == {"image": 3}
+    picked = client.post("/projects", json={"title": "Picked", "premise": "A test"})
+    assert picked.json()["seeds"] == {model_type.value: 4 for model_type in ModelType}
 
 
 def test_api_returns_the_seed_of_takes_and_suggestions(client, pipeline, project_id, kit, hero, new_seeds):

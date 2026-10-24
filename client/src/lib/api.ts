@@ -33,6 +33,8 @@ export type BibleEntry = {
   name: string;
   description: string;
   extra_images: ExtraImage[];
+  // The seed of its reference images, over the project's image seed; null for that.
+  seed: number | null;
   // Props only.
   must_match?: boolean;
   // Characters only: their voice by speech platform, and the recording one was cloned from, if any.
@@ -60,6 +62,9 @@ export type Project = {
   narrator_voice_sample: object | null;
   // The model each step uses, by step (see ProjectRules.model_steps).
   model_choices: Record<string, ApiModelChoice>;
+  // The seed of every output made by a model of a type, unless its entry or the output has one; a type without one
+  // gets a new seed each run.
+  seeds: Partial<Record<ModelType, number>>;
   // Counts the project's saves.
   version: number;
 };
@@ -95,7 +100,8 @@ export type Take = {
 
 /**
  * One output's takes (a scene's, a shot's, a sound effect's or a reference image's); selected is the take in use, if
- * there's one. error: why its last run failed. seed: the seed pinned for every run, if any.
+ * there's one. error: why its last run failed. seed: the seed pinned for every run, if any (SlotStatus.seed is the one
+ * runs use).
  */
 export type Slot = {
   takes: Take[];
@@ -130,7 +136,14 @@ export type SlotStatus = {
   takes: number;
   selected: number | null;
   message: string | null;
+  // The seed the next run uses, and whether it's the output's own, its entry's or the project's; null for a new one
+  // each run. A run of inputs this seed already made a take of gets a new one.
+  seed: number | null;
+  seed_from: SeedSource | null;
 };
+
+/** Where an output's seed comes from: its own pinned one, its entry's, or the project's for its model's type. */
+export type SeedSource = "output" | "entry" | "project";
 
 /** A scene as GET /projects/{id}/scenes lists it, with how many of its outputs are in each state. */
 export type SceneSummary = {
@@ -402,6 +415,8 @@ export function createProject(
     aspect_ratio: string;
     // The model every step of a type uses, by type; the others use the default model of their type.
     models: Record<string, ApiModelChoice>;
+    // The seed of every output made by a model of a type, by type; a type left out gets a new one each run.
+    seeds: Partial<Record<ModelType, number>>;
   },
 ): Promise<Project> {
   return request("/projects", { method: "POST", token, body: project });
@@ -436,6 +451,27 @@ export function updateProject(
 export function setStepModel(token: string, projectId: string, step: string, model: ApiModelChoice): Promise<void> {
   const path = `/projects/${encodeURIComponent(projectId)}/models/${encodeURIComponent(step)}`;
   return request(path, { method: "PUT", token, body: model });
+}
+
+/**
+ * Sets the seed of every output made by a model of the type, unless its entry or the output has one, or with null,
+ * lets each run pick a new one. Outputs that use it go stale.
+ */
+export function setProjectSeed(token: string, projectId: string, type: ModelType, seed: number | null): Promise<void> {
+  const path = `/projects/${encodeURIComponent(projectId)}/seeds/${encodeURIComponent(type)}`;
+  return request(path, { method: "PUT", token, body: { seed } });
+}
+
+/** Sets the seed of a character's, location's or prop's reference images, or with null, uses the project's. */
+export function setEntrySeed(
+  token: string,
+  projectId: string,
+  kind: EntryKind,
+  entryId: string,
+  seed: number | null,
+): Promise<void> {
+  const path = `/projects/${encodeURIComponent(projectId)}/${kind}s/${encodeURIComponent(entryId)}/seed`;
+  return request(path, { method: "PUT", token, body: { seed } });
 }
 
 /** Changes the fields given of a character, location or prop; must_match is for props only. */

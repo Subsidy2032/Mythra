@@ -20,6 +20,9 @@ Different video models produce different resolutions and frame rates, and assemb
 ### Local models' memory
 Each process keeps at most one local GPU model loaded and unloads it after 10 minutes unused (`server/clients/local_client/local_models.py`), so a process holds about 19 GB at most. Still, the API and every worker load their own copies: the API making a suggestion while a worker runs a step holds two models, and two generations at once in different processes can run out of VRAM. Running the local models in one shared process that the API and workers call, as Ollama already does for text, would load each model once and run one generation at a time.
 
+### Longer local video clips
+LTX-2.5 makes clips of at most 4 s on a 16 GB GPU (`docs/local-models.md`): 5 s ran out of memory in the transformer, whose 4-bit weights stay on the GPU while it runs. Streaming its blocks to the GPU as they're used (diffusers' group offloading), a lower resolution for longer clips, or LTX's own NVFP4 weights for Blackwell GPUs (which diffusers 0.41.0 doesn't load) could allow longer ones, at some cost in speed or quality.
+
 ### Lighter and longer local sound
 Stable Audio 3 Medium runs sound effects and ambience. Its small sound effect checkpoint (433M, runs on the CPU) would leave the GPU free, but diffusers 0.41.0's `AutoencoderSAME` can't load its autoencoder yet. And without tiled decoding, the model is capped at 120 s (`max_seconds`) to fit 16 GB, although it can make 380 s. Revisit both with a later diffusers.
 

@@ -8,6 +8,7 @@ The **Local** platform runs open-weight models on this machine instead of callin
 | `qwen3.5-9b` | text | the `ollama` service, on the GPU | [qwen3.5:9b](https://ollama.com/library/qwen3.5) | Apache 2.0 |
 | `kokoro-82m` | speech | the API and workers, on the CPU | [hexgrad/Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) | Apache 2.0 |
 | `acestep-v1.5-xl-turbo` | music | the API and workers, on the GPU | [ACE-Step/acestep-v15-xl-turbo-diffusers](https://huggingface.co/ACE-Step/acestep-v15-xl-turbo-diffusers) | MIT |
+| `ltx-2.5-distilled` | video | the workers, on the GPU | [Lightricks/LTX-2.5-Diffusers](https://huggingface.co/Lightricks/LTX-2.5-Diffusers) (gated) | LTX-2.x Community License: free under US$10M annual revenue |
 | `stable-audio-3-medium` | sound (effects and ambience) | the API and workers, on the GPU | [stabilityai/stable-audio-3-medium](https://huggingface.co/stabilityai/stable-audio-3-medium) (gated) | Stability AI Community License: free under US$1M annual revenue; **commercial use needs registering** with Stability |
 
 They're for trying Mythra out without paying a provider, not for the best results.
@@ -99,6 +100,26 @@ Measured on an RTX 5080:
 
 It takes about 8.8 GB of RAM while loaded, and peaked at 11.8 GB while loading.
 
+## LTX-2.5 (distilled)
+
+LTX-2.5 animates a shot from its keyframe (`ltx_video.py`), as the image-to-video model of diffusers 0.41.0 (`LTX2ImageToVideoPipeline`), on its distilled checkpoint: 8 steps without guidance. On the Artificial Analysis image-to-video leaderboard in October 2026, LTX-2.5 Fast ranked 19th, against Gemini Omni Flash's 4th, so it's for drafts and trying things out, without a provider's cost or its daily limit. The repo revision is pinned in `local_video_client.py`, and the repo is gated: the Hugging Face account of `HF_TOKEN` has to have accepted its license.
+
+- **Only what it needs is downloaded:** about 66 GB of the repo's 174 GB (`FILES` in `ltx_video.py`), leaving out the prompt enhancer, the full transformer and the weights' second copies.
+- **4-bit:** the 19B transformer and the Gemma 4 text encoder are stored as nf4 (bitsandbytes), and model CPU offload keeps only the component in use on the GPU. Both are quantized on the GPU as they load, so each is moved off it before the next loads: together they don't fit.
+- **Clips of 3 or 4 s,** at 960×544 (16:9), 544×960 or 736×736, 24 fps. A 5 s clip ran out of GPU memory in the transformer, even with its feed-forward run in slices, so a line longer than 4 s needs its shot split. The model makes 8k + 1 frames, so a clip is made a little longer and cut.
+- **Silent:** the model makes a soundtrack with each clip, which is dropped; only the frames are encoded (H.264, `video_files.mp4_from_frames`).
+- **Starts from the keyframe** and takes no reference images, so it only animates what the keyframe shows.
+- **Seeds repeat:** the same seed gave byte-identical clips.
+
+Measured on an RTX 5080 (16 GB), for a 4 s clip:
+
+| | Peak VRAM | Time |
+|---|---|---|
+| First clip in a process (loads the model) | 13.7 GB | 104 s |
+| Each later clip | 13.7 GB | 76 s |
+
+It takes about 31–36 GB of RAM while loaded (peaking at 38 GB), more than any other local model, so the worker unloads the others first (One model at a time, below). The API doesn't load it: nothing in the API makes videos.
+
 ## Running it
 
 The libraries are the server's optional `local` extra. With Docker Compose, which needs the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html):
@@ -109,10 +130,11 @@ docker compose -f compose.yaml -f compose.gpu.yaml run --rm worker hf download Q
 docker compose -f compose.yaml -f compose.gpu.yaml run --rm worker hf download hexgrad/Kokoro-82M
 docker compose -f compose.yaml -f compose.gpu.yaml run --rm worker hf download ACE-Step/acestep-v15-xl-turbo-diffusers --revision 200ba991ae448051e14b0183157e35c2d27c9fb0 --exclude silence_latent.pt
 docker compose -f compose.yaml -f compose.gpu.yaml run --rm worker python -m server.clients.local_client.stable_audio_sound
+docker compose -f compose.yaml -f compose.gpu.yaml run --rm worker python -m server.clients.local_client.ltx_video
 docker compose -f compose.yaml -f compose.gpu.yaml exec ollama ollama pull qwen3.5:9b
 ```
 
-`COMPOSE_FILE=compose.yaml:compose.gpu.yaml` in `.env` saves passing `-f` every time. The Hugging Face downloads (about 33 GB, 0.3 GB, 11 GB, and 10 GB plus its 9.7 GB conversion) go in the `huggingface` volume and are shared by the API and the workers; Ollama keeps its models (about 7 GB) in the `ollama` volume. Without them, the first generation downloads the weights itself, which can take long enough for the job to fail.
+`COMPOSE_FILE=compose.yaml:compose.gpu.yaml` in `.env` saves passing `-f` every time. The Hugging Face downloads (about 33 GB, 0.3 GB, 11 GB, 10 GB plus its 9.7 GB conversion, and 66 GB) go in the `huggingface` volume and are shared by the API and the workers; Ollama keeps its models (about 7 GB) in the `ollama` volume. Without them, the first generation downloads the weights itself, which can take long enough for the job to fail.
 
 From the venv, with [Ollama](https://ollama.com/download) installed on the host (it listens on `MYTHRA_OLLAMA_URL`'s default):
 
@@ -122,6 +144,7 @@ From the venv, with [Ollama](https://ollama.com/download) installed on the host 
 .venv/bin/hf download hexgrad/Kokoro-82M
 .venv/bin/hf download ACE-Step/acestep-v15-xl-turbo-diffusers --revision 200ba991ae448051e14b0183157e35c2d27c9fb0 --exclude silence_latent.pt
 .venv/bin/python -m server.clients.local_client.stable_audio_sound
+.venv/bin/python -m server.clients.local_client.ltx_video
 ollama pull qwen3.5:9b
 ```
 
@@ -132,7 +155,7 @@ The tests don't need the extra: they replace the model.
 - **The GPU is a CDI device.** `compose.gpu.yaml` gives the API, the workers and Ollama `nvidia.com/gpu=all` from the toolkit's CDI spec (`/var/run/cdi/nvidia.yaml`, which its `nvidia-cdi-refresh` service keeps up to date), not `gpus: all`. With Docker's systemd cgroup driver, a `systemctl daemon-reload`, which package upgrades run, took the GPU from containers that got it through `gpus`: `nvidia-smi` in them said `Failed to initialize NVML: Unknown Error`, Ollama logged `no CUDA-capable device is detected` and ran the text model on the CPU (`ollama ps` showed `100% CPU`, at about 7 tokens a second), and the other local models couldn't load. `nvidia-ctk cdi list` shows the devices the spec has. If a container loses the GPU anyway, `docker compose restart ollama api worker` gives it back.
 - **One model at a time.** A process keeps at most one of the image, music and sound models loaded (`local_models.py`): using another unloads it first, and one unused for 10 minutes is unloaded too. A scene's run uses each model for a stretch (every keyframe, then every sound effect), so it rarely loads one twice. Measured in one process: 15.9–18.9 GB with the image model loaded, 11.2 GB after switching to music, 9.7 GB with sound, and 2.7 GB once nothing is loaded. Unloading also has glibc give the freed memory back (`malloc_trim`): without it, the process kept about 8 GB it no longer used. Kokoro (speech) is small and stays loaded.
 - **Each process loads its own copy.** The API (which runs suggestions) and every worker each load the models they use, so the API and a worker can hold one model each at the same time, about 19 GB apiece at most. Don't scale the workers up with local models: each one takes that much again, and they share one GPU. Ollama is shared, so the text model is loaded once at a time.
-- **Text, images and music share the GPU.** A text request loads about 8 GB while it runs, an image up to 9.8 GB, music up to 5.3 GB and sound up to 9.1 GB. If two are made at the same time (a suggestion in the API during a job in the worker, say), they can run out of VRAM together.
+- **Text, images, video and audio share the GPU.** A text request loads about 8 GB while it runs, an image up to 9.8 GB, a video clip 13.7 GB, music up to 5.3 GB and sound up to 9.1 GB. If two are made at the same time (a suggestion in the API during a job in the worker, say), they can run out of VRAM together; a video clip leaves room for almost nothing else.
 - **The first generation in a process is slower**, since it loads and quantizes the weights. Later ones take only the 8 steps.
 - **The `.venv` needs space.** The extra adds about 6 GB of libraries; if `/tmp` is small, point pip's temporary files elsewhere with `TMPDIR`.
 - **One generation at a time per process.** Generations wait for each other rather than share the GPU.

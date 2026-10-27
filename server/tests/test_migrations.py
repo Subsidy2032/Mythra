@@ -4,10 +4,18 @@ from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 from conftest import alembic_config
-from sqlalchemy import inspect, select, text
+from sqlalchemy import delete, inspect, select, text
 
 from server.constants.ai_platforms import ModelType
-from server.db.tables import Base, ModelRow
+from server.db.tables import Base, ModelRow, PlatformRow
+
+
+def clear_catalog(connection):
+    """Empty the catalog before downgrading. The test database's catalog was synced from the clients, which add models
+    no migration knows, such as local/ltx-2.5-distilled: a migration's downgrade removes only its own rows, so deleting
+    a platform it added fails while such a model still names it. Upgrading seeds the catalog again."""
+    connection.execute(delete(ModelRow))
+    connection.execute(delete(PlatformRow))
 
 
 def test_migrations_match_the_table_definitions(db_engine):
@@ -20,6 +28,7 @@ def test_migrations_downgrade_and_upgrade_cleanly(db_engine):
     # One transaction, so a failure leaves the test database as it was.
     with db_engine.connect() as connection, connection.begin() as transaction:
         config = alembic_config(connection)
+        clear_catalog(connection)
         command.downgrade(config, "base")
         assert set(inspect(connection).get_table_names()) == {"alembic_version"}
 
@@ -51,6 +60,7 @@ def test_downgrading_props_takes_them_out_of_saved_scripts(db_engine):
             {"slot": slot, "content": json.dumps(script)},
         )
 
+        clear_catalog(connection)
         command.downgrade(alembic_config(connection), "938628785b93")
 
         content = connection.scalar(text("SELECT content FROM takes WHERE slot_id = :slot"), {"slot": slot})

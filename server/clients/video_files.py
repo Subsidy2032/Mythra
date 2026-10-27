@@ -1,18 +1,24 @@
-"""Changes to video files made by models, which copy the frames as they are instead of encoding them again."""
+"""Video files made by models: copying one without its soundtrack, without encoding its frames again, and encoding
+frames a local model made. Both write the index before the movie data, so a browser can play the file before it's
+loaded."""
 
 import io
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import av
 
+# x264's quality setting for encoded frames: 18 is visually lossless for most footage.
+CRF = 18
+
 
 def without_audio(mp4: bytes) -> bytes:
-    """The MP4 with only its video track. Its index comes before the movie data, so a browser can play it before
-    it's loaded."""
-    # Moving the index to the front reopens the output by its name, so it's written to a file, not to memory.
-    with tempfile.TemporaryDirectory() as folder:
-        path = Path(folder) / "video.mp4"
+    """The MP4 with only its video track."""
+    with _mp4_file() as path:
         with (
             av.open(io.BytesIO(mp4), "r") as source,
             av.open(str(path), "w", format="mp4", options={"movflags": "faststart"}) as target,
@@ -26,3 +32,25 @@ def without_audio(mp4: bytes) -> bytes:
                 packet.stream = stream
                 target.mux(packet)
         return path.read_bytes()
+
+
+def mp4_from_frames(frames: Any, fps: int) -> bytes:
+    """An H.264 MP4, without sound, of frames: an array of shape (frames, height, width, 3) of 8-bit RGB."""
+    with _mp4_file() as path:
+        with av.open(str(path), "w", format="mp4", options={"movflags": "faststart"}) as target:
+            stream = target.add_stream("libx264", rate=Fraction(fps))
+            stream.height, stream.width = frames.shape[1], frames.shape[2]
+            # yuv420p is what every browser plays.
+            stream.pix_fmt = "yuv420p"
+            stream.options = {"crf": str(CRF)}
+            for frame in frames:
+                target.mux(stream.encode(av.VideoFrame.from_ndarray(frame, format="rgb24")))
+            target.mux(stream.encode())
+        return path.read_bytes()
+
+
+@contextmanager
+def _mp4_file() -> Iterator[Path]:
+    """A path to write an MP4 at. Moving its index to the front reopens it by its name, so it's a file, not memory."""
+    with tempfile.TemporaryDirectory() as folder:
+        yield Path(folder) / "video.mp4"

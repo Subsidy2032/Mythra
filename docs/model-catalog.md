@@ -36,7 +36,7 @@ class GoogleVideoClient(GoogleClient[VideoInput, bytes], model_type=ModelType.VI
         ...  # self.api_key() is the key from GEMINI_API_KEY
 ```
 
-- **Platform details** are keywords next to `platform=`: `api_key_env`, the environment variable holding the platform's API key, and `default_voice`, the voice for speakers without one (see below). `self.api_key()` reads the key from the environment or `.env` when it's called, and fails with "Set GEMINI_API_KEY in .env to use google models" without it.
+- **Platform details** are keywords next to `platform=`: `api_key_env`, the environment variable holding the platform's API key, and `default_voice`, the voice for speakers without one (see below). `self.api_key()` reads the key from the environment or `.env` when it's called, and fails with "Set GEMINI_API_KEY in .env to use google models" without it. In Docker Compose, `.env` reaches the containers as environment variables when they're created, so after adding a key run `docker compose up -d`, not a restart.
 - **`MODELS`** lists each model the client runs, with the capabilities in the table below. A model's platform and type must be the client's, and its ID unique on the platform. Leave `retired` and `is_default` unset: the database decides those.
 - **Libraries** go in a `requirements.txt` in the package. The Docker image installs every client's, so add `--build` when you add or change one (`docker compose up -d --build`). In the venv, install them with:
 

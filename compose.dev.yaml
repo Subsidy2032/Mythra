@@ -14,6 +14,11 @@
 #   docker compose restart api worker
 #   docker compose run --rm migrate && docker compose restart api worker
 #
+# Settings and API keys in .env reach the containers when they're created, so after changing .env, recreate them
+# (up -d recreates only the services whose settings changed):
+#
+#   docker compose up -d
+#
 # The server's dependencies (server/pyproject.toml, and each client's requirements.txt) are in the image, so
 # changing them still needs a rebuild:
 #

@@ -1,0 +1,42 @@
+"""Speaks lines with ElevenLabs' Eleven v4, in the voices of the account (its own and ElevenLabs' default ones)."""
+
+from server.clients.elevenlabs_client import elevenlabs_api
+from server.clients.elevenlabs_client.elevenlabs_client import ElevenLabsClient
+from server.clients.payloads import AudioOutput, SpeechInput, Voice
+from server.clients.speech_client import SpeechVoices
+from server.constants.ai_platforms import Model, ModelType
+from server.production.audio import read_audio
+
+# The longest text one request takes.
+MAX_CHARACTERS = 10_000
+
+
+class ElevenLabsSpeechClient(ElevenLabsClient[SpeechInput, AudioOutput], SpeechVoices, model_type=ModelType.SPEECH):
+    MODELS = (
+        Model(
+            "elevenlabs", "eleven_v4", ModelType.SPEECH,
+            notes="Verified against https://elevenlabs.io/docs/models and "
+            "https://elevenlabs.io/docs/api-reference/text-to-speech/convert, and calls to the API, on 2026-10-27. Up "
+            "to 10,000 characters a request, 90+ languages. The API takes a seed, but only as best-effort: two takes "
+            "of a line with seed 42 differed throughout (correlation 0.41), so supports_seed isn't set. Voice cloning "
+            "isn't set up.",
+        ),
+    )
+
+    def generate(self, input_data: SpeechInput, seed: int | None = None) -> AudioOutput:
+        if len(input_data.text) > MAX_CHARACTERS:
+            raise ValueError(f"{self.model.id} speaks at most {MAX_CHARACTERS} characters at a time")
+        body = {"text": input_data.text, "model_id": self.model.id}
+        data = elevenlabs_api.text_to_speech(self.api_key(), input_data.voice, body)
+        _, seconds = read_audio(data)
+        return AudioOutput(data, seconds)
+
+    def voices(self) -> list[Voice]:
+        return [_voice(voice) for voice in elevenlabs_api.voices(self.api_key())]
+
+
+def _voice(voice: dict) -> Voice:
+    """A voice from the API's list, described by its description, else its labels (accent, age, gender, use)."""
+    labels = voice.get("labels") or {}
+    description = voice.get("description") or ", ".join(str(value) for value in labels.values() if value)
+    return Voice(voice["voice_id"], voice.get("name") or voice["voice_id"], description, voice.get("preview_url"))

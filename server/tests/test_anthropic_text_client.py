@@ -1,0 +1,173 @@
+from types import SimpleNamespace
+
+import anthropic
+import httpx2
+import pytest
+from anthropic.types.beta import BetaMessage
+
+from server import config
+from server.clients.anthropic_client import anthropic_text_client
+from server.clients.anthropic_client.anthropic_text_client import (
+    FALLBACK_BETA,
+    MAX_TOKENS,
+    AnthropicTextClient,
+    ClaudeApiError,
+    ClaudeRefusalError,
+)
+from server.clients.base_client import BaseClient, MissingApiKeyError
+from server.clients.payloads import TextInput
+from server.constants.ai_platforms import ModelType
+
+OPUS, HAIKU = AnthropicTextClient.MODELS
+REQUEST = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+
+
+def message(*content, stop_reason="end_turn", stop_details=None, model="claude-opus-5-5"):
+    return BetaMessage.model_validate({
+        "id": "msg_1", "type": "message", "role": "assistant", "model": model, "content": list(content),
+        "stop_reason": stop_reason, "stop_sequence": None, "stop_details": stop_details,
+        "usage": {"input_tokens": 10, "output_tokens": 5},
+    })
+
+
+THINKING = {"type": "thinking", "thinking": "", "signature": "sig"}
+
+
+def text(value):
+    return {"type": "text", "text": value}
+
+
+@pytest.fixture(autouse=True)
+def api_key(monkeypatch, tmp_path):
+    """ANTHROPIC_API_KEY set to "test-key", and an empty .env instead of the repo's."""
+    monkeypatch.setattr(config, "ENV_FILE", tmp_path / ".env")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+
+
+@pytest.fixture
+def claude(monkeypatch):
+    """Replaces the SDK's client with one that records each request and answers with answer (a message, or an error
+    to raise)."""
+
+    class FakeClaude:
+        requests: list[dict] = []
+        keys: list[str] = []
+        answer: object = message(THINKING, text("A reply"))
+
+        def __init__(self, api_key):
+            FakeClaude.keys.append(api_key)
+            self.beta = SimpleNamespace(messages=SimpleNamespace(stream=self.stream))
+
+        def stream(self, **params):
+            FakeClaude.requests.append(params)
+            if isinstance(FakeClaude.answer, Exception):
+                raise FakeClaude.answer
+            return Stream(FakeClaude.answer)
+
+    class Stream:
+        def __init__(self, answer):
+            self.answer = answer
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+        def get_final_message(self):
+            return self.answer
+
+    monkeypatch.setattr(anthropic_text_client.anthropic, "Anthropic", FakeClaude)
+    return FakeClaude
+
+
+def test_registered_for_anthropic_text_with_both_models():
+    assert BaseClient.get_client_class("anthropic", ModelType.TEXT) is AnthropicTextClient
+    assert [model.id for model in AnthropicTextClient.MODELS] == ["claude-opus-5-5", "claude-haiku-5-5"]
+    assert not any(model.supports_seed for model in AnthropicTextClient.MODELS)
+
+
+def test_opus_reasons_at_high_effort_with_fallbacks(claude):
+    reply = AnthropicTextClient(OPUS).generate(TextInput("Write a scene", reasoning=True))
+
+    assert reply == "A reply"
+    assert claude.keys == ["test-key"]
+    assert claude.requests == [{
+        "model": "claude-opus-5-5",
+        "max_tokens": MAX_TOKENS,
+        "output_config": {"effort": "high"},
+        "messages": [{"role": "user", "content": "Write a scene"}],
+        "betas": [FALLBACK_BETA],
+        "fallbacks": "default",
+    }]
+
+
+def test_haiku_has_no_fallbacks_and_short_requests_use_low_effort(claude):
+    claude.answer = message(text("A title"), model="claude-haiku-5-5")
+
+    assert AnthropicTextClient(HAIKU).generate(TextInput("Suggest a title")) == "A title"
+
+    params = claude.requests[0]
+    assert params["model"] == "claude-haiku-5-5"
+    assert params["output_config"] == {"effort": "low"}
+    assert "fallbacks" not in params and "betas" not in params
+
+
+def test_the_reply_is_its_text_blocks_without_thinking(claude):
+    claude.answer = message(THINKING, text("First part, "), THINKING, text("second part."))
+
+    assert AnthropicTextClient(OPUS).generate(TextInput("Write")) == "First part, second part."
+
+
+def test_a_refusal_says_why(claude):
+    claude.answer = message(stop_reason="refusal", stop_details={
+        "type": "refusal", "category": "bio", "explanation": "Dual-use biology",
+    })
+
+    with pytest.raises(ClaudeRefusalError, match=r"claude-opus-5-5 declined the request \(bio: Dual-use biology\)"):
+        AnthropicTextClient(OPUS).generate(TextInput("Write"))
+
+
+def test_a_refusal_without_details_still_fails(claude):
+    claude.answer = message(stop_reason="refusal")
+
+    with pytest.raises(ClaudeRefusalError, match=r"declined the request$"):
+        AnthropicTextClient(OPUS).generate(TextInput("Write"))
+
+
+@pytest.mark.parametrize("stop_reason", ["max_tokens", "model_context_window_exceeded"])
+def test_a_cut_off_reply_fails_instead_of_returning_half(claude, stop_reason):
+    claude.answer = message(text('{"shots": ['), stop_reason=stop_reason)
+
+    with pytest.raises(ClaudeRefusalError, match=f"cut off \\({stop_reason}\\)"):
+        AnthropicTextClient(OPUS).generate(TextInput("Write"))
+
+
+def test_a_reply_without_text_fails(claude):
+    claude.answer = message(THINKING)
+
+    with pytest.raises(ClaudeRefusalError, match="gave no text"):
+        AnthropicTextClient(OPUS).generate(TextInput("Write"))
+
+
+def test_a_refused_request_gives_the_apis_message(claude):
+    response = httpx2.Response(400, request=REQUEST)
+    claude.answer = anthropic.BadRequestError("max_tokens: too large", response=response, body=None)
+
+    with pytest.raises(ClaudeApiError, match=r"refused claude-opus-5-5 \(HTTP 400\): max_tokens: too large"):
+        AnthropicTextClient(OPUS).generate(TextInput("Write"))
+
+
+def test_says_when_the_api_isnt_reachable(claude):
+    claude.answer = anthropic.APIConnectionError(request=REQUEST)
+
+    with pytest.raises(ClaudeApiError, match="isn't reachable"):
+        AnthropicTextClient(OPUS).generate(TextInput("Write"))
+
+
+def test_without_a_key_says_where_to_set_it(claude, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+
+    with pytest.raises(MissingApiKeyError, match=r"Set ANTHROPIC_API_KEY in \.env to use anthropic models"):
+        AnthropicTextClient(OPUS).generate(TextInput("Write"))
+    assert not claude.requests

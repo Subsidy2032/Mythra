@@ -8,6 +8,8 @@ version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
     "alembic==1.20.0",
+    # Reads and rewrites the videos models make (server/clients/video_files.py); its wheels include FFmpeg.
+    "av==19.0.2",
     "fastapi==0.143.2",
     "mutagen==1.48.1",
     "psycopg[binary]==3.3.6",

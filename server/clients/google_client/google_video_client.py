@@ -1,0 +1,94 @@
+"""Makes videos with Gemini Omni Flash, through the Interactions API.
+
+The model always makes a soundtrack, and the API has no setting to leave it out. Mythra makes the voice, music and
+sound itself, so the prompt asks for silence (which gives a silent track) and the audio track is dropped from the file.
+"""
+
+import base64
+from typing import Any
+
+from server.clients.google_client import gemini_api
+from server.clients.google_client.google_client import GoogleClient
+from server.clients.payloads import VideoInput
+from server.clients.video_files import without_audio
+from server.constants.ai_platforms import ModelType
+
+SILENCE = "Complete silence: no sound at all, no music, no ambience, no sound effects."
+
+
+class GoogleVideoClient(GoogleClient[VideoInput, bytes], model_type=ModelType.VIDEO):
+    def generate(self, input_data: VideoInput, seed: int | None = None) -> bytes:
+        interaction = gemini_api.create_interaction(request_body(self.model.id, input_data, seed))
+        return without_audio(output_video(interaction))
+
+
+def request_body(model_id: str, input_data: VideoInput, seed: int | None) -> dict[str, Any]:
+    images = ([input_data.first_frame] if input_data.first_frame else []) + list(input_data.reference_images)
+    response_format = {"type": "video", "duration": f"{input_data.duration_seconds}s"}
+    if input_data.aspect_ratio:
+        response_format["aspect_ratio"] = input_data.aspect_ratio
+    body: dict[str, Any] = {
+        "model": model_id,
+        "input": [
+            *({"type": "image", "data": base64.b64encode(image).decode(), "mime_type": image_type(image)}
+              for image in images),
+            {"type": "text", "text": prompt(input_data)},
+        ],
+        "response_format": response_format,
+        # The video comes back in the response (a 10 s clip at the default 720p is about 3 MB), and nothing is kept
+        # on Google's servers. Above 4 MB, as at 1080p, the API asks for a URI instead, which needs store.
+        "store": False,
+        "background": False,
+        "stream": False,
+    }
+    if seed is not None:
+        body["generation_config"] = {"seed": seed}
+    return body
+
+
+def prompt(input_data: VideoInput) -> str:
+    """The shot's prompt, after a header that says what each image is for: Omni Flash names the images by their order
+    (Image1 first), the first frame as <FIRST_FRAME> and reference images as <IMAGE_REF_0> on."""
+    header = []
+    first_image = 1
+    if input_data.first_frame:
+        header.append("[# Sources <FIRST_FRAME>@Image1]")
+        first_image = 2
+    references = range(len(input_data.reference_images))
+    if references:
+        tags = " ".join(f"<IMAGE_REF_{index}>@Image{first_image + index}" for index in references)
+        header.append(f"[# References {tags}]")
+    lines = [" ".join(header)] if header else []
+    lines.append(input_data.prompt)
+    # The shot's prompt lists what the reference images show, numbered from 1 in the order they're sent.
+    if references:
+        lines.append(" ".join(f"Reference image {index + 1} is <IMAGE_REF_{index}>." for index in references))
+    lines.append(SILENCE)
+    return "\n".join(lines)
+
+
+def image_type(image: bytes) -> str:
+    """An image's media type, from how its file starts."""
+    if image.startswith(b"\x89PNG"):
+        return "image/png"
+    if image.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if image[:4] == b"RIFF" and image[8:12] == b"WEBP":
+        return "image/webp"
+    raise ValueError("Omni Flash takes PNG, JPEG and WebP images; one of the images is none of them")
+
+
+def output_video(interaction: dict[str, Any]) -> bytes:
+    """The video in a finished interaction, or an error saying what came back instead (such as the model's reason
+    for refusing)."""
+    texts = []
+    for step in interaction.get("steps", []):
+        for content in step.get("content", []):
+            if content.get("type") == "video" and "data" in content:
+                return base64.b64decode(content["data"])
+            if content.get("type") == "text":
+                texts.append(content.get("text", ""))
+    said = f": {' '.join(texts)}" if texts else ""
+    raise gemini_api.GeminiApiError(
+        f"{interaction.get('model')} returned no video (status {interaction.get('status')}){said}"
+    )

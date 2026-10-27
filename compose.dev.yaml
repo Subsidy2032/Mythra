@@ -1,14 +1,38 @@
 # Development: the client runs next dev on the mounted source, so edits show up in the browser at once,
-# still behind Caddy on https://localhost:${MYTHRA_CLIENT_PORT}. Used on top of compose.yaml:
+# still behind Caddy on https://localhost:${MYTHRA_CLIENT_PORT}. The server's services run the mounted server/
+# folder instead of the copy in their image, so a server change needs a restart, not a rebuild. Used on top of
+# compose.yaml:
 #
 #   docker compose -f compose.yaml -f compose.dev.yaml up -d --build
 #
 # or with COMPOSE_FILE=compose.yaml:compose.dev.yaml in .env, so every docker compose command uses it.
+#
+# After changing the server's code, restart it (the worker first finishes the job it's running); after adding a
+# migration, run it before restarting:
+#
+#   docker compose restart api worker
+#   docker compose up -d migrate && docker compose restart api worker
+#
+# The server's dependencies (server/pyproject.toml) are in the image, so changing them still needs a rebuild:
+#
+#   docker compose up -d --build
+#
 # After changing the client's dependencies, rebuild and replace the node_modules volume:
 #
 #   docker compose up -d --build --renew-anon-volumes client
 
+# Read-only: the server writes its media and model weights to volumes, never to its code.
+x-server-code: &server-code
+  volumes:
+    - ./server:/app/server:ro
+
 services:
+  migrate: *server-code
+
+  api: *server-code
+
+  worker: *server-code
+
   client:
     build:
       context: client

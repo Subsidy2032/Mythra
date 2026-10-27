@@ -6,7 +6,8 @@
 #   docker compose up -d postgres           # only the database, to run the server and tests from the venv
 #   docker compose up -d --scale worker=3   # more workers, to run jobs of several projects at once
 #
-# compose.dev.yaml runs the client with next dev and hot reload instead; see the top of that file.
+# compose.dev.yaml runs the client with next dev and hot reload instead, and the server from the mounted server/
+# folder, so its changes need only a restart; see the top of that file.
 
 # Settings shared by the services that run the server image. Only migrate builds it; the others use it.
 x-server: &server

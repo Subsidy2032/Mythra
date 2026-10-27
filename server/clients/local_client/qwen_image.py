@@ -2,30 +2,26 @@
 
 The transformer is stored as int8 (torchao) and the text encoder as 4-bit nf4 (bitsandbytes), and model CPU
 offload keeps only the component in use on the GPU. Reference images are read at REFERENCE_RESOLUTION. On an
-RTX 5080, a 1 MP image peaked at 7.3 GB of VRAM, and 9.8 GB with 3 reference images. The weights stay in RAM,
-about 13 GB, for as long as the process runs.
+RTX 5080, a 1 MP image peaked at 7.3 GB of VRAM, and 9.8 GB with 3 reference images. The weights take about
+13 GB of RAM while the model is loaded (local_models.py unloads it when another model is needed, or after idling).
 
 torch, diffusers and the rest are imported inside the functions: they're the optional "local" extra, and the
 rest of the server must import without them.
 """
 
 import io
-import threading
-from functools import cache
 from typing import Any
+
+from server.clients.local_client.local_models import LOCAL_MODELS
 
 # Side of the square whose area reference images are scaled to. The model reads them at the output's size by
 # default, which costs about 2.5 GB of VRAM per 1 MP reference; at 512 it's about 0.6 GB, with no visible loss of
 # likeness.
 REFERENCE_RESOLUTION = 512
 
-# One generation at a time per process: the API runs suggestions in a thread pool, and the GPU has room for one.
-_lock = threading.Lock()
 
-
-@cache
-def _pipeline(repo: str) -> Any:
-    """The pipeline for a Hugging Face repo, downloaded on first use and loaded once per process."""
+def _load(repo: str) -> Any:
+    """The pipeline for a Hugging Face repo, downloaded on first use."""
     import torch
 
     # diffusers exports these lazily, which Pyright takes for private imports.
@@ -61,8 +57,8 @@ def generate(
     images = [Image.open(io.BytesIO(data)).convert("RGBA") for data in reference_images]
     # A CPU generator, as in the model card: the same seed gives the same noise whichever device runs it.
     generator = None if seed is None else torch.Generator("cpu").manual_seed(seed)
-    with _lock:
-        result = _pipeline(repo)(
+    with LOCAL_MODELS.use(("qwen-image", repo), lambda: _load(repo)) as pipeline:
+        result = pipeline(
             prompt=prompt,
             image=images or None,
             width=width,

@@ -8,23 +8,18 @@ torch, diffusers and the rest are imported inside the functions: they're the opt
 rest of the server must import without them.
 """
 
-import threading
-from functools import cache
 from typing import Any
 
 from server.clients.local_client.local_audio import read_samples, to_mp3
+from server.clients.local_client.local_models import LOCAL_MODELS
 
 SAMPLE_RATE = 48000
 # Scores sit under dialogue, so the model is asked for music without vocals (ACE-Step's tag for it).
 INSTRUMENTAL = "[Instrumental]"
 
-# One generation at a time per process: the API runs suggestions in a thread pool, and the GPU has room for one.
-_lock = threading.Lock()
 
-
-@cache
-def _pipeline(repo: str, revision: str) -> Any:
-    """The pipeline for a Hugging Face repo, downloaded on first use and loaded once per process."""
+def _load(repo: str, revision: str) -> Any:
+    """The pipeline for a Hugging Face repo at a revision, downloaded on first use."""
     import torch
 
     # diffusers exports these lazily, which Pyright takes for private imports.
@@ -51,8 +46,8 @@ def generate(
     reference_audio = None if reference is None else torch.from_numpy(read_samples(reference, SAMPLE_RATE))
     # A CPU generator, as in the other local models: the same seed gives the same noise whichever device runs it.
     generator = None if seed is None else torch.Generator("cpu").manual_seed(seed)
-    with _lock:
-        audio = _pipeline(repo, revision)(
+    with LOCAL_MODELS.use(("ace-step", repo, revision), lambda: _load(repo, revision)) as pipeline:
+        audio = pipeline(
             prompt=prompt,
             lyrics=INSTRUMENTAL,
             audio_duration=seconds,

@@ -20,13 +20,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 import urllib.request
-from functools import cache
 from pathlib import Path
 from typing import Any
 
 from server.clients.local_client.local_audio import make_loop, to_mp3
+from server.clients.local_client.local_models import LOCAL_MODELS
 
 REPO = "stabilityai/stable-audio-3-medium"
 REVISION = "d4d3579395a8ac0df4ab13b5b1d7138ce7290f81"
@@ -42,9 +41,6 @@ CONVERSION_SCRIPT_SHA256 = "ee782fa2dfacc637251d00add7cee93f6c3aafcbed6abf111ff2
 LOOP_CROSSFADE_SECONDS = 1.0
 LOOP_HEAD_SECONDS = 2.0
 LOOP_TAIL_SECONDS = 1.0
-
-# One generation (or conversion) at a time per process: the API runs suggestions in a thread pool.
-_lock = threading.Lock()
 
 
 def converted_dir() -> Path:
@@ -97,9 +93,8 @@ def prepare() -> Path:
     return target
 
 
-@cache
-def _pipeline() -> Any:
-    """The pipeline, converted on first use if needed and loaded once per process."""
+def _load() -> Any:
+    """The pipeline, converted on first use if needed."""
     import torch
 
     # diffusers exports its pipelines lazily, which Pyright takes for a private import.
@@ -118,10 +113,9 @@ def generate(prompt: str, seconds: float, loop: bool, seed: int | None) -> bytes
     # A CPU generator, as in the other local models: the same seed gives the same noise whichever device runs it.
     generator = None if seed is None else torch.Generator("cpu").manual_seed(seed)
     extra = LOOP_HEAD_SECONDS + LOOP_CROSSFADE_SECONDS + LOOP_TAIL_SECONDS if loop else 0
-    with _lock:
-        pipeline = _pipeline()
+    with LOCAL_MODELS.use("stable-audio", _load) as pipeline:
         audio = pipeline(prompt=prompt, duration=seconds + extra, generator=generator).audios[0]
-    sample_rate = pipeline.vae.config.sampling_rate
+        sample_rate = pipeline.vae.config.sampling_rate
     samples = audio.cpu().float().numpy()
     if loop:
         head, tail = int(LOOP_HEAD_SECONDS * sample_rate), int(LOOP_TAIL_SECONDS * sample_rate)

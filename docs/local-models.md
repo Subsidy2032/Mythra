@@ -22,7 +22,7 @@ Unquantized, its weights take about 32 GB. To leave a good part of a 16 GB GPU f
 - keeps only the component in use on the GPU (model CPU offload)
 - reads reference images at about 512×512 (`REFERENCE_RESOLUTION`)
 
-The weights stay in RAM, about 13 GB, as long as the process runs. Measured on an RTX 5080 (16 GB) at about 1 MP:
+The weights take about 13 GB of RAM while the model is loaded (see One model at a time, below). Measured on an RTX 5080 (16 GB) at about 1 MP:
 
 | | Peak VRAM | Time |
 |---|---|---|
@@ -73,7 +73,7 @@ To leave room on a 16 GB GPU, the transformer is stored as int8 (torchao) and mo
 | 5 min | 4.9 GB | 13 s |
 | 10 min | 5.3 GB | 48 s |
 
-It keeps about 10.6 GB in RAM once loaded, and peaked at 16.7 GB while loading. The download is about 11 GB; `silence_latent.pt` in the repo is a pickled file only kept for debugging, so it's excluded.
+It takes about 10.6 GB of RAM while loaded, and peaked at 16.7 GB while loading. The download is about 11 GB; `silence_latent.pt` in the repo is a pickled file only kept for debugging, so it's excluded.
 
 ## Stable Audio 3 Medium
 
@@ -97,7 +97,7 @@ Measured on an RTX 5080:
 | 20 s of looping ambience | 3.0 GB | 1.7 s |
 | 120 s of looping ambience | 9.1 GB | 5.6 s |
 
-It keeps about 8.8 GB in RAM once loaded, and peaked at 11.8 GB while loading.
+It takes about 8.8 GB of RAM while loaded, and peaked at 11.8 GB while loading.
 
 ## Running it
 
@@ -130,7 +130,8 @@ The tests don't need the extra: they replace the model.
 ## Things to know
 
 - **The GPU is a CDI device.** `compose.gpu.yaml` gives the API, the workers and Ollama `nvidia.com/gpu=all` from the toolkit's CDI spec (`/var/run/cdi/nvidia.yaml`, which its `nvidia-cdi-refresh` service keeps up to date), not `gpus: all`. With Docker's systemd cgroup driver, a `systemctl daemon-reload`, which package upgrades run, took the GPU from containers that got it through `gpus`: `nvidia-smi` in them said `Failed to initialize NVML: Unknown Error`, Ollama logged `no CUDA-capable device is detected` and ran the text model on the CPU (`ollama ps` showed `100% CPU`, at about 7 tokens a second), and the other local models couldn't load. `nvidia-ctk cdi list` shows the devices the spec has. If a container loses the GPU anyway, `docker compose restart ollama api worker` gives it back.
-- **Each process loads its own copy.** The API (which runs suggestions) and every worker load the image, speech, music and sound models on their first use and keep them. With all of them loaded, a process holds about 33 GB of RAM, so the API and one worker together can take more than 62 GB; on a machine with 64 GB, avoid using every local model in both at once. Don't scale the workers up with local models: each one takes that much again, and they share one GPU. Ollama is shared, so the text model is loaded once at a time.
+- **One model at a time.** A process keeps at most one of the image, music and sound models loaded (`local_models.py`): using another unloads it first, and one unused for 10 minutes is unloaded too. A scene's run uses each model for a stretch (every keyframe, then every sound effect), so it rarely loads one twice. Measured in one process: 15.9–18.9 GB with the image model loaded, 11.2 GB after switching to music, 9.7 GB with sound, and 2.7 GB once nothing is loaded. Unloading also has glibc give the freed memory back (`malloc_trim`): without it, the process kept about 8 GB it no longer used. Kokoro (speech) is small and stays loaded.
+- **Each process loads its own copy.** The API (which runs suggestions) and every worker each load the models they use, so the API and a worker can hold one model each at the same time, about 19 GB apiece at most. Don't scale the workers up with local models: each one takes that much again, and they share one GPU. Ollama is shared, so the text model is loaded once at a time.
 - **Text, images and music share the GPU.** A text request loads about 8 GB while it runs, an image up to 9.8 GB, music up to 5.3 GB and sound up to 9.1 GB. If two are made at the same time (a suggestion in the API during a job in the worker, say), they can run out of VRAM together.
 - **The first generation in a process is slower**, since it loads and quantizes the weights. Later ones take only the 8 steps.
 - **The `.venv` needs space.** The extra adds about 6 GB of libraries; if `/tmp` is small, point pip's temporary files elsewhere with `TMPDIR`.

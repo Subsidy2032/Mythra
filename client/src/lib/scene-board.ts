@@ -53,8 +53,11 @@ export type Board = {
   // The steps with a cell per shot (or per sound effect in it), in order: the storyboard's columns.
   shotSteps: StepInfo[];
   shots: ShotRow[];
-  // The scene's own outputs after the script, such as its ambience, music and subtitles.
+  // The scene's own outputs after the script, such as its ambience, music and subtitles, but not its video.
   sceneCells: Cell[];
+  // The scene put together as one video, which the page plays, and the captions it plays with.
+  sceneVideo: Cell | null;
+  captions: Cell | null;
   progress: StepProgress[];
 };
 
@@ -155,7 +158,16 @@ export function mostPressing(states: CellState[]): CellState | null {
 export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Script | null, jobs: Job[]): Board {
   const byName = new Map(steps.map((step) => [step.name, step]));
   const cell = (status: SlotStatus): Cell => ({ status, state: cellState(status, jobs), key: outputKey(status) });
-  const board: Board = { script: null, references: [], shotSteps: [], shots: [], sceneCells: [], progress: [] };
+  const board: Board = {
+    script: null,
+    references: [],
+    shotSteps: [],
+    shots: [],
+    sceneCells: [],
+    sceneVideo: null,
+    captions: null,
+    progress: [],
+  };
 
   // Shots in the script's order; one the status has but the script doesn't comes after them.
   const rows = new Map<string, ShotRow>();
@@ -170,7 +182,11 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
     cellsOf.set(step.name, [...(cellsOf.get(step.name) ?? []), made]);
     if (step.scope === "asset") board.references.push(made);
     else if (step.media === "script") board.script = made;
-    else if (step.scope === "scene") board.sceneCells.push(made);
+    else if (step.scope === "scene" && step.media === "video") board.sceneVideo = made;
+    else if (step.scope === "scene") {
+      board.sceneCells.push(made);
+      if (step.media === "captions") board.captions = made;
+    }
     else {
       const id = status.target.shot!;
       const row = rows.get(id) ?? { id, shot: null, cells: {} };
@@ -202,7 +218,7 @@ export function runSummary(board: Board): { step: StepInfo; count: number }[] {
     .map(({ step }) => {
       const ofStep = (each: Cell) => each.status.step === step.name;
       const cells = [
-        ...(board.script && ofStep(board.script) ? [board.script] : []),
+        ...[board.script, board.sceneVideo].filter((each): each is Cell => each !== null && ofStep(each)),
         ...board.references.filter(ofStep),
         ...board.shots.flatMap((row) => row.cells[step.name] ?? []),
         ...board.sceneCells.filter(ofStep),

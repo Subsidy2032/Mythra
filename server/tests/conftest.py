@@ -19,7 +19,9 @@ from server.api.app import create_app
 from server.auth.users import UserStore
 from server.catalog_sync import sync_catalog
 from server.clients.base_client import BaseClient
-from server.clients.payloads import AudioOutput, TextInput, Voice
+from server.clients.mock_client.mock_client import silent_mp3
+from server.clients.mock_client.mock_mp4 import frame_size, mp3_seconds, mp4, mp4_shape, panning, talking
+from server.clients.payloads import AudioOutput, LipSyncInput, TextInput, VideoInput, Voice
 from server.clients.speech_client import SpeechVoices, VoiceCloning
 from server.config import get_settings
 from server.constants.ai_platforms import Model, ModelType, Platform
@@ -148,14 +150,47 @@ def wav(seconds: float = 2.0) -> bytes:
     return buffer.getvalue()
 
 
+def kit_mp3(label: str, seconds: float) -> bytes:
+    """A silent MP3 that starts with an ID3 tag holding label as its title, so each request makes its own file and
+    a test can tell which one it got, while it still plays and mixes like a model's."""
+
+    def syncsafe(size: int) -> bytes:
+        return bytes(size >> shift & 0x7F for shift in (21, 14, 7, 0))
+
+    # ID3v2.4, whose text encoding 3 is UTF-8.
+    text = b"\x03" + label.encode()
+    frame = b"TIT2" + syncsafe(len(text)) + b"\0\0" + text
+    return b"ID3\x04\0\0" + syncsafe(len(frame)) + frame + silent_mp3(seconds).data
+
+
+def kit_video(request: VideoInput) -> bytes:
+    """A real MP4 as long as asked for, so a scene made on the kit platform can be assembled."""
+    width, height = frame_size(request.aspect_ratio)
+    return mp4(width, height, KIT_VIDEO_COLOR, panning(width, height, request.duration_seconds))
+
+
+def kit_lipsync(request: LipSyncInput) -> bytes:
+    """A real MP4 the length and size of the video (a stand-in's when it isn't one), with the voice as its sound."""
+    seconds, width, height = mp4_shape(request.video) or (4.0, *frame_size(None))
+    voice = mp3_seconds(request.audio)
+    squares = talking(width, height, seconds, voice if voice is not None else seconds)
+    return mp4(width, height, KIT_LIPSYNC_COLOR, squares, request.audio)
+
+
+KIT_VIDEO_COLOR = (40, 90, 200)
+KIT_LIPSYNC_COLOR = (200, 120, 40)
+
 DEFAULT_OUTPUTS: dict[ModelType, Callable[[Any], Any]] = {
     ModelType.TEXT: lambda prompt: json.dumps(script_dict()),
     ModelType.IMAGE: lambda request: f"image: {request.prompt[:20]}".encode(),
-    ModelType.VIDEO: lambda request: f"video: {request.duration_seconds}s".encode(),
-    ModelType.SPEECH: lambda request: AudioOutput(f"speech: {request.text}".encode(), 3.0),
-    ModelType.MUSIC: lambda request: f"music: {request.duration_seconds}s".encode(),
-    ModelType.LIPSYNC: lambda request: b"lipsync: " + request.video,
-    ModelType.SOUND: lambda request: f"sound: {request.prompt[:20]} {request.duration_seconds}s".encode(),
+    ModelType.VIDEO: kit_video,
+    # 3 s exactly, for timings that are easy to check; the file is a few milliseconds longer.
+    ModelType.SPEECH: lambda request: AudioOutput(kit_mp3(f"speech: {request.text}", 3.0), 3.0),
+    ModelType.MUSIC: lambda request: kit_mp3(f"music: {request.duration_seconds}s", request.duration_seconds),
+    ModelType.LIPSYNC: kit_lipsync,
+    ModelType.SOUND: lambda request: kit_mp3(
+        f"sound: {request.prompt[:20]} {request.duration_seconds}s", request.duration_seconds
+    ),
 }
 
 

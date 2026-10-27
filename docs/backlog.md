@@ -8,14 +8,21 @@ Nothing is queued; pick the next items from Later.
 
 ## Later
 
-### Scene assembly
-Join a scene's shots into one playable file: each shot's lip-synced clip (or its video, when the shot has no dialogue), its voice line, its sound effects at their start times, and the scene's ambience (looped as needed) and music underneath, with the scene's WebVTT captions as a subtitle track. Likely done with ffmpeg. The Mock platform already makes real (tiny) files to assemble: PNG keyframes, MP3 audio, and H.264 MP4 videos and lip-synced clips (`server/clients/mock_client/mock_mp4.py`), the clips with the voice as their sound.
+### More from assembly
+The assembly step (`server/production/steps/assembly_step.py`, `server/production/assembly.py`) puts a scene together as one MP4 that the scene page plays with its captions. What's left:
+- **Captions in the file.** The captions are a separate WebVTT file the player loads, since browsers don't show subtitle tracks inside an MP4. A downloaded or exported scene would need them muxed in (`mov_text`) or burned into the picture, for platforms that autoplay without sound.
+- **Downloading** the assembled scene (and its captions) from the client.
+- **Mix levels per scene.** Voice, effects, music and ambience have fixed levels, and music always drops 10 dB under lines (constants in `assembly_step.py`, `DUCK_DB` in `assembly.py`). A scene with no dialogue might want its music up front, or an effect louder; the script or the scene page could set levels per scene or per sound.
+- **Loudness.** The mix is only kept from clipping. Normalising it to a loudness target (such as −14 LUFS for the web, or −23 LUFS for broadcast) would make scenes play at the same level as each other and as other videos.
+- **Transitions.** Shots cut straight to each other. Fades, dissolves and fades to black at the start and end of a scene would need the script to say where.
+- **A whole film.** Joining a project's scenes in order into one video, with a fade between scenes.
+- **Video models' own sound.** Assembly uses only the clips' pictures; once "Native video audio" exists, it should mix in a clip's own sound when the project chooses it.
 
 ### Clip lengths as a range
 `clip_seconds` lists whole seconds, made for models with fixed lengths (Veo's 4, 6 and 8). Gemini Omni Flash makes any length from 3 to 10 seconds, fractions included, so its catalog entry lists 3 to 10, and a shot planned at 4.5 s, or a 4.2 s voice line, gets a 5 s clip. A `min_seconds`/`max_seconds` range on `Model`, for models that take any length, would let each clip match its plan and its line exactly (`clip_seconds` in `server/production/steps/video_step.py`), and the script prompt could say so.
 
 ### Matching clip formats
-Different video models produce different resolutions and frame rates, and assembly needs clips that match. Record resolution and frame rate in the model catalog, and give projects a target format that the video step checks, as it already does for aspect ratios.
+Different video models produce different resolutions and frame rates. Assembly copes (it scales every clip to fit the largest and letterboxes it, at the fastest clip's frame rate), but a small clip scaled up looks soft and a slow one plays in steps next to a smooth one. Record resolution and frame rate in the model catalog, and give projects a target format that the video step checks, as it already does for aspect ratios.
 
 ### Local models' memory
 Each process keeps at most one local GPU model loaded and unloads it after 10 minutes unused (`server/clients/local_client/local_models.py`), so a process holds about 19 GB at most. Still, the API and every worker load their own copies: the API making a suggestion while a worker runs a step holds two models, and two generations at once in different processes can run out of VRAM. Running the local models in one shared process that the API and workers call, as Ollama already does for text, would load each model once and run one generation at a time.
@@ -99,7 +106,7 @@ Characters and locations only exist inside a project (their rows and reference i
 - **Ownership.** With several users (see More users): whose library it is, and whether entries can be shared.
 
 ### End cards and logos
-Commercials usually end on a card with the logo, the product and a tagline, and often show legal text. Image and video models garble logos and lettering, even with a must-match reference. Composite them over the finished video at assembly instead (see Scene assembly): an end card per project or scene, made from uploaded images and typed text.
+Commercials usually end on a card with the logo, the product and a tagline, and often show legal text. Image and video models garble logos and lettering, even with a must-match reference. Composite them over the finished video in the assembly step instead (see More from assembly): an end card per project or scene, made from uploaded images and typed text.
 
 ### More from a project's own audio
 A project's tracks are music, sound effects or ambience, uploaded or generated in the new project form, and can belong to a character, location or prop. Scripts reuse them as a scene's music or ambience or as a shot's effect, and can ask for music that's a variation on a track. Next steps:
@@ -109,7 +116,7 @@ A project's tracks are music, sound effects or ambience, uploaded or generated i
 - **Recurring sounds chosen automatically.** The script is told to prefer the tracks of the entries in a scene, but nothing makes it: a scene at the crypt may still describe new ambience. The ambience step could default to the location's own ambience track when the script asks for none.
 - **Voice effects.** A character's lines can't be processed the same way in every scene (reverb, pitch, distortion), so an eerie voice has to come from the voice itself. Effects per character, applied after the voice step or at assembly, would keep it consistent.
 - **Recorded voice-over.** A narration recording replaces generated speech: it needs a transcript to become the scene's narration lines, and the audio split into those lines.
-- **Fitting tracks to the scene.** A chosen track keeps its own length. Assembly should trim it with a fade, or loop it, to the scene's length, and the script could be told to pace the scene to the track.
+- **Fitting tracks to the scene.** Assembly loops ambience and fades out music that runs past the scene's end, but music shorter than the scene stops early. The script could be told to pace the scene to the track, or music could end on a cadence rather than a fade.
 
 ### Several reference images per entry
 Characters, locations and props can have extra reference images besides the main one, each labelled with what it shows ("side view", "open lid"), uploaded or generated from the label. The script chooses which images each shot uses (`shots[].images`), and only those reach its keyframe and video. What's left:
@@ -139,7 +146,7 @@ Replace a step's single model call with a tool-using agent where it helps, for e
 
 ### More for the production pages
 The project page, the scene's storyboard, the take panel and the script editor (`docs/client.md`) cover running a scene and choosing its takes. Next:
-- **Animatic.** Play each shot's keyframe for as long as its voice lasts, with the voice and music under it, to check the timing before paying for videos. It's a cheap stand-in in the browser until scene assembly exists.
+- **Animatic.** Play each shot's keyframe for as long as its voice lasts, with the voice and music under it, to check the timing before paying for videos. Assembly only runs once every video is made, so this is still the cheap way to check a scene first.
 - **Suggestions in the script editor**, as in the project form: "Suggest" for a shot's visual or line, or a whole new shot, from the scene so far.
 - **Comparing takes** side by side, rather than one at a time in the take panel.
 - **The edit page while a job runs.** Saving the project form while one of its jobs runs gets 409 ("project is busy"); the jobs bar that says so is only on the project and scene pages. The edit page could show it too, through a layout for every `/projects/{id}` page.

@@ -1,7 +1,10 @@
 """Animates each shot, starting from its keyframe, with a clip long enough for its spoken line."""
 
+from dataclasses import dataclass
+
 from server.clients.payloads import VideoInput
 from server.constants.ai_platforms import Model, ModelType
+from server.production.models import Shot, SoundEffect
 from server.production.steps.base_step import LeftOut, Plan, Step, StepError, StepOutput
 from server.production.steps.formats import aspect_ratio_for
 from server.production.steps.shot_prompt import (
@@ -83,6 +86,34 @@ def shot_seconds(ctx, scene: int, shot_id: str) -> int:
 def scene_seconds(ctx, scene: int) -> int:
     """Length of a scene: its shots' clips back to back."""
     return sum(shot_seconds(ctx, scene, shot.id) for shot in ctx.script().shots)
+
+
+@dataclass(frozen=True)
+class ShotTime:
+    shot: Shot
+    # When the shot's clip starts in the scene, and how long it lasts.
+    start: float
+    seconds: int
+
+
+def shot_timeline(ctx, scene: int) -> list[ShotTime]:
+    """Each shot of the scene with its clip's place in it: each starts where the previous shot's clip ends."""
+    timeline = []
+    start = 0.0
+    for shot in ctx.script().shots:
+        seconds = shot_seconds(ctx, scene, shot.assigned_id)
+        timeline.append(ShotTime(shot, start, seconds))
+        start += seconds
+    return timeline
+
+
+def check_effect_fits(effect: SoundEffect, shot: Shot, clip: int) -> None:
+    """Raise StepError when the effect starts after the shot's clip has ended."""
+    if effect.start_seconds >= clip:
+        raise StepError(
+            f"{effect.id} starts at {effect.start_seconds:g}s but {shot.id}'s clip is {clip}s; "
+            "move it or shorten the shot"
+        )
 
 
 def voice_seconds(ctx, target: Target) -> float | None:

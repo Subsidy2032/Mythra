@@ -9,7 +9,7 @@ from server.constants.ai_platforms import ModelType
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.formats import max_seconds
 from server.production.steps.tracks import TrackKindInfo, copy_track, track_plan
-from server.production.steps.video_step import shot_seconds
+from server.production.steps.video_step import check_effect_fits, shot_seconds
 from server.production.target import Target
 
 
@@ -58,12 +58,7 @@ class SoundEffectStep(Step):
         effect = next((effect for effect in shot.sounds if effect.id == target.effect), None)
         if effect is None:
             raise StepError(f"{shot.id} has no sound effect {target.effect}")
-        clip = shot_seconds(ctx, target.scene_number, shot.assigned_id)
-        if effect.start_seconds >= clip:
-            raise StepError(
-                f"{effect.id} starts at {effect.start_seconds:g}s but {shot.id}'s clip is {clip}s; "
-                "move it or shorten the shot"
-            )
+        check_effect_fits(effect, shot, shot_seconds(ctx, target.scene_number, shot.assigned_id))
         if effect.track is not None:
             return track_plan(ctx, effect.track, "effect")
         model = ctx.model(self)

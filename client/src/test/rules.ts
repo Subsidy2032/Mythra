@@ -60,5 +60,6 @@ export const RULES: ProjectRules = {
     { name: "ambience", label: "Ambience", scope: "scene", model_type: "sound", media: "audio", uploadable: true },
     { name: "music", label: "Music", scope: "scene", model_type: "music", media: "audio", uploadable: true },
     { name: "subtitles", label: "Subtitles", scope: "scene", model_type: null, media: "captions", uploadable: true },
+    { name: "assembly", label: "Scene", scope: "scene", model_type: null, media: "video", uploadable: false },
   ],
 };

@@ -26,6 +26,7 @@ def test_pipeline_finds_every_step_in_order():
         "ambience",
         "music",
         "subtitles",
+        "assembly",
     ]
 
 

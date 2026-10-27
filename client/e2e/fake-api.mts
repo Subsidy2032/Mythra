@@ -169,6 +169,7 @@ const PROJECT_RULES = {
     { name: "ambience", label: "Ambience", scope: "scene", model_type: "sound", media: "audio", uploadable: true },
     { name: "music", label: "Music", scope: "scene", model_type: "music", media: "audio", uploadable: true },
     { name: "subtitles", label: "Subtitles", scope: "scene", model_type: null, media: "captions", uploadable: true },
+    { name: "assembly", label: "Scene", scope: "scene", model_type: null, media: "video", uploadable: false },
   ],
 };
 // What fake-speech offers; "plain" is the platform's default voice.
@@ -549,6 +550,13 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
   add("ambience", sceneTarget, !!script && !script.ambience.needed && "The script says this scene has no background ambience", voiced);
   add("music", sceneTarget, !!script && !script.music.needed && "The script says this scene doesn't need music", voiced);
   add("subtitles", sceneTarget, false, voiced);
+  // The whole scene is put together from every shot's picture and sound, and the scene's ambience and music.
+  const shotsMade = shots.every((shot) => {
+    const at = target({ scene: scene.number, shot: shot.id });
+    const effects = shot.sounds.map((sound) => target({ scene: scene.number, shot: shot.id, effect: sound.id }));
+    return ["voice", "video", "lipsync"].every((step) => satisfied(step, at)) && effects.every((each) => satisfied("sound_effect", each));
+  });
+  add("assembly", sceneTarget, false, voiced && shotsMade && satisfied("ambience", sceneTarget) && satisfied("music", sceneTarget));
   // In step order, as the API lists them.
   const order = PROJECT_RULES.steps.map((step) => step.name);
   return rows.sort((a, b) => order.indexOf(a.step) - order.indexOf(b.step));
@@ -564,6 +572,9 @@ function make(project: Project, scene: FakeScene | null, step: string, at: FakeT
   }
   const content = step === "script" ? (writtenScript(project, scene!) as unknown as Record<string, unknown>) : null;
   addTake(slotOf(scene!, slotKey(step, at)), "generated", content, madeFrom(scene!, step, at));
+  // Anything new in the scene puts the scene put together from it out of date.
+  const assembled = scene!.slots.assembly;
+  if (step !== "assembly" && assembled?.selected) assembled.stale = true;
 }
 
 const fields = (step: string, at: FakeTarget) => ({

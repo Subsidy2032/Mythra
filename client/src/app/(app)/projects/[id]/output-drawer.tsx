@@ -113,10 +113,10 @@ export async function OutputDrawer({
       ? referenceUrl(project.id, target.asset_kind, target.asset_id!, take, target.image)
       : takeUrl(project.id, slotOf(step.name, target), take);
   const urls = step.media === "script" ? {} : Object.fromEntries(slot.takes.map(({ number }) => [number, urlOf(number)]));
-  // A video is shown by its shot's image (the keyframe) until it plays.
+  // A video is shown by its shot's image (the keyframe) until it plays; the whole scene's by its first shot's.
   const posterStep = rules.steps.find((each) => each.scope === "shot" && each.media === "image");
   const poster = statuses.find(
-    (each) => each.step === posterStep?.name && target.shot && each.target.shot === target.shot && each.selected,
+    (each) => each.step === posterStep?.name && (!target.shot || each.target.shot === target.shot) && each.selected,
   );
   // The step's model, or its type's default when the project chose none.
   const choice = project.model_choices[step.name];

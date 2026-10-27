@@ -426,6 +426,9 @@ def test_whole_scenes_run_on_the_mock_platform(pipeline, monkeypatch, pick):
                 video = mp4_shape(pipeline.read_take(project.id, scene, "video", shot=shot))
                 assert video and video[1:] == (160, 90)
                 assert mp4_shape(pipeline.read_take(project.id, scene, "lipsync", shot=shot)) == video
+        # The assembled scene is as long as its shots' clips, in the project's shape.
+        seconds = pipeline.scene_length(project.id, scene).seconds
+        assert mp4_shape(pipeline.read_take(project.id, scene, "assembly")) == (seconds, 160, 90)
 
 
 def test_default_outputs_cover_every_model_type():

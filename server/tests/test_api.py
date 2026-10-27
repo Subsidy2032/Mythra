@@ -3,7 +3,7 @@ import os
 import time
 
 import pytest
-from conftest import script_dict, wav
+from conftest import kit_mp3, script_dict, wav
 
 from server.clients.payloads import SpeechInput
 from server.constants.ai_platforms import ModelType
@@ -178,7 +178,7 @@ def test_speech_model_voices(client, kit_catalog):
 def test_voice_sample(client, kit_catalog, kit):
     sample = client.post("/models/kit/kit-speech/voices/kit-deep/sample").json()
 
-    assert base64.b64decode(sample["audio_base64"]) == f"speech: {VOICE_SAMPLE_LINE}".encode()
+    assert base64.b64decode(sample["audio_base64"]) == kit_mp3(f"speech: {VOICE_SAMPLE_LINE}", 3.0)
     assert sample["duration_seconds"] == 3.0
     assert kit.calls_of(ModelType.SPEECH) == [SpeechInput(VOICE_SAMPLE_LINE, "kit-deep")]
 

@@ -17,7 +17,7 @@ const MEDIA_ICONS: Record<StepInfo["media"], IconName> = {
 };
 
 /** The URL of the take in use of an output, or null without one. */
-function selectedUrl(project: Project, cell: Cell): string | null {
+export function selectedUrl(project: Project, cell: Cell): string | null {
   const { step, target, selected } = cell.status;
   if (selected === null) return null;
   if (target.asset_kind) return referenceUrl(project.id, target.asset_kind, target.asset_id!, selected, target.image);

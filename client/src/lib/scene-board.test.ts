@@ -111,6 +111,20 @@ it("lays a scene out as its script, references, a row per shot and the scene's o
   expect(board.sceneCells.map((cell) => cell.key)).toEqual(["music"]);
 });
 
+it("sets the scene's video apart from its other outputs, with the captions it plays with", () => {
+  const statuses = [
+    ...STATUS,
+    status("subtitles"),
+    status("assembly", {}, { state: "stale", message: null }),
+  ];
+  const board = buildBoard(STEPS, statuses, SCRIPT, []);
+
+  expect(board.sceneVideo?.key).toBe("assembly");
+  expect(board.captions?.key).toBe("subtitles");
+  expect(board.sceneCells.map((cell) => cell.key)).toEqual(["music", "subtitles"]);
+  expect(runSummary(board).map(({ step }) => step.name)).toContain("assembly");
+});
+
 it("keeps a shot the script no longer has, after the script's", () => {
   const board = buildBoard(STEPS, [...STATUS, status("voice", { shot: "shot_09" })], SCRIPT, []);
   expect(board.shots.map((row) => [row.id, row.shot])).toEqual([

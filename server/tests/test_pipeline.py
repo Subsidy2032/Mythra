@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from conftest import DEFAULT_OUTPUTS, script_dict, shot, states
+from conftest import DEFAULT_OUTPUTS, kit_mp3, script_dict, shot, states
 
 from server.catalog import ModelNotFoundError, PlatformNotFoundError
 from server.clients.base_client import ClientNotFoundError
@@ -135,6 +135,7 @@ def test_new_scene_offers_only_the_script(pipeline, project_id):
         ("ambience", None): "pending",
         ("music", None): "pending",
         ("subtitles", None): "pending",
+        ("assembly", None): "pending",
     }
     assert [action.step for action in pipeline.next_actions(project_id, scene)] == ["script"]
 
@@ -230,7 +231,9 @@ def test_voice_per_shot_uses_character_and_narrator_voices(pipeline, project_id,
     requests = {request.text: request.voice for request in kit.calls_of(ModelType.SPEECH)}
     assert requests == {"Nobody expected him back.": "narrator-voice", "I'm home.": "hero-voice"}
     assert pipeline.slot(project_id, scene, "voice", shot="shot_02").selected_take().duration_seconds == 3.0
-    assert pipeline.take_path(project_id, scene, "voice", shot="shot_02").read_bytes() == b"speech: I'm home."
+    assert pipeline.take_path(project_id, scene, "voice", shot="shot_02").read_bytes() == kit_mp3(
+        "speech: I'm home.", 3.0
+    )
 
 
 def test_platform_default_voice_is_used_when_none_is_set(pipeline, project_id, kit):

@@ -1,0 +1,299 @@
+import io
+import json
+import wave
+from fractions import Fraction
+
+import av
+import numpy as np
+import pytest
+from conftest import KIT_LIPSYNC_COLOR, KIT_VIDEO_COLOR, kit_mp3, script_dict, shot, states
+
+from server.clients.mock_client.mock_mp4 import mp4, mp4_shape, panning
+from server.clients.video_files import mp4_from_frames
+from server.constants.ai_platforms import ModelType
+from server.production.assembly import (
+    CEILING,
+    DUCK_DB,
+    SAMPLE_RATE,
+    AssemblyError,
+    Bed,
+    Clip,
+    Sound,
+    _mix,
+    assemble,
+)
+from server.production.models import Script
+from server.production.pipeline import StepNotReadyError
+
+RED, GREEN = (200, 40, 40), (40, 200, 40)
+
+
+def tone(seconds: float, amplitude: float = 0.5, frequency: float = 440) -> bytes:
+    """A mono WAV of a sine tone."""
+    samples = np.arange(round(seconds * SAMPLE_RATE)) / SAMPLE_RATE
+    wave_data = (amplitude * 32767 * np.sin(2 * np.pi * frequency * samples)).astype(np.int16)
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as file:
+        file.setnchannels(1)
+        file.setsampwidth(2)
+        file.setframerate(SAMPLE_RATE)
+        file.writeframes(wave_data.tobytes())
+    return buffer.getvalue()
+
+
+@pytest.fixture
+def files(tmp_path):
+    """Writes test files and returns their paths."""
+
+    def write(name, data):
+        path = tmp_path / name
+        path.write_bytes(data)
+        return path
+
+    return write
+
+
+def level(mix: np.ndarray, start: float, end: float) -> float:
+    """The mix's RMS level between two times."""
+    part = mix[:, round(start * SAMPLE_RATE) : round(end * SAMPLE_RATE)]
+    return float(np.sqrt(np.mean(part**2)))
+
+
+def frames(data: bytes) -> tuple[Fraction, list[np.ndarray]]:
+    """The MP4's frame rate and its frames as RGB arrays."""
+    with av.open(io.BytesIO(data), "r") as source:
+        stream = source.streams.video[0]
+        rate = Fraction(stream.average_rate.numerator, stream.average_rate.denominator)
+        return rate, [frame.to_ndarray(format="rgb24") for frame in source.decode(stream)]
+
+
+def color_at(data: bytes, seconds: float, x: int, y: int) -> tuple[int, ...]:
+    fps, pictures = frames(data)
+    return tuple(int(value) for value in pictures[int(seconds * fps)][y, x])
+
+
+def near(color, expected, tolerance=24) -> bool:
+    return all(abs(a - b) <= tolerance for a, b in zip(color, expected, strict=True))
+
+
+def mock_clip(files, name, color, seconds, width=160, height=90):
+    return files(name, mp4(width, height, color, panning(width, height, seconds)))
+
+
+# Picture
+
+
+def test_shots_play_back_to_back_for_their_planned_lengths(files):
+    # The red clip is a second short of its shot, so its last frame holds; the green one is a second long, so it's cut.
+    red, green = mock_clip(files, "red.mp4", RED, 3), mock_clip(files, "green.mp4", GREEN, 5)
+    scene = assemble([Clip(red, 4), Clip(green, 4)], [], [], [])
+
+    assert mp4_shape(scene) == (8.0, 160, 90)
+    fps, pictures = frames(scene)
+    assert (fps, len(pictures)) == (8, 64)
+    # A corner the mock's moving square never reaches shows each clip's background.
+    for seconds, color in [(0.5, RED), (3.5, RED), (4.5, GREEN), (7.9, GREEN)]:
+        assert near(color_at(scene, seconds, 4, 4), color), seconds
+
+
+def test_a_clip_of_another_shape_is_letterboxed(files):
+    wide, tall = mock_clip(files, "wide.mp4", RED, 2), mock_clip(files, "tall.mp4", GREEN, 2, width=90, height=160)
+    scene = assemble([Clip(wide, 2), Clip(tall, 2)], [], [], [])
+
+    assert mp4_shape(scene) == (4.0, 160, 90)
+    # The tall clip is scaled to the scene's height and centred, with black either side.
+    assert near(color_at(scene, 3, 80, 4), GREEN)
+    assert near(color_at(scene, 3, 4, 45), (0, 0, 0))
+    assert near(color_at(scene, 3, 155, 45), (0, 0, 0))
+
+
+def test_the_frame_rate_is_the_fastest_clips_up_to_30(files):
+    slow = mock_clip(files, "slow.mp4", RED, 1)
+    fast = files("fast.mp4", mp4_from_frames(np.zeros((60, 90, 160, 3), dtype=np.uint8), 60))
+    scene = assemble([Clip(slow, 1), Clip(fast, 1)], [], [], [])
+
+    fps, pictures = frames(scene)
+    assert (fps, len(pictures)) == (30, 60)
+
+
+def test_a_file_without_a_picture_fails(files):
+    with pytest.raises(AssemblyError, match=r"voice\.wav has no video"):
+        assemble([Clip(files("voice.wav", tone(1)), 1)], [], [], [])
+    with pytest.raises(AssemblyError, match=r"junk\.mp4 can't be read"):
+        assemble([Clip(files("junk.mp4", b"not a video"), 1)], [], [], [])
+
+
+# Sound
+
+
+def test_sounds_start_at_their_times(files):
+    mix = _mix(4 * SAMPLE_RATE, [Sound(files("line.wav", tone(1)), 2.0, 0)], [], [])
+
+    assert level(mix, 0, 1.9) == 0
+    # A mono sound is centred: each channel gets it 3 dB down.
+    assert level(mix, 2.1, 2.9) == pytest.approx(0.5 / np.sqrt(2) * 10 ** (-3 / 20), rel=0.01)
+    assert level(mix, 3.1, 4) == 0
+
+
+def test_a_sound_is_cut_at_the_scenes_end(files):
+    mix = _mix(2 * SAMPLE_RATE, [Sound(files("long.wav", tone(3)), 1.5, 0)], [], [])
+    assert mix.shape == (2, 2 * SAMPLE_RATE)
+    # Faded out as it's cut, so it doesn't click.
+    assert abs(mix[:, -1]).max() == 0
+
+
+def test_gains_set_levels(files):
+    path = files("line.wav", tone(1))
+    loud = _mix(SAMPLE_RATE, [Sound(path, 0, 0)], [], [])
+    quiet = _mix(SAMPLE_RATE, [Sound(path, 0, -20)], [], [])
+    assert level(quiet, 0.1, 0.9) == pytest.approx(level(loud, 0.1, 0.9) / 10, rel=0.01)
+
+
+def test_a_looped_bed_lasts_the_whole_scene(files):
+    path = files("rain.wav", tone(1.5))
+    looped = _mix(5 * SAMPLE_RATE, [], [Bed(path, 0, loop=True, ducked=False)], [])
+    once = _mix(5 * SAMPLE_RATE, [], [Bed(path, 0, loop=False, ducked=False)], [])
+
+    assert level(looped, 3, 3.9) == pytest.approx(level(looped, 0.1, 1), rel=0.01)
+    assert level(once, 1.6, 5) == 0
+
+
+def test_beds_fade_out_at_the_end(files):
+    mix = _mix(4 * SAMPLE_RATE, [], [Bed(files("music.wav", tone(4)), 0, loop=False, ducked=False)], [])
+    assert level(mix, 3.9, 4) < level(mix, 2, 3) / 5
+
+
+def test_ducked_beds_drop_under_spoken_lines(files):
+    bed = Bed(files("music.wav", tone(4)), 0, loop=False, ducked=True)
+    mix = _mix(4 * SAMPLE_RATE, [], [bed], [(1.0, 2.0)])
+
+    assert level(mix, 1.1, 1.9) == pytest.approx(level(mix, 2.5, 2.9) * 10 ** (DUCK_DB / 20), rel=0.01)
+    # It ramps down before the line and back up after it.
+    assert level(mix, 2.5, 2.9) > level(mix, 2.1, 2.2) > level(mix, 1.1, 1.9)
+
+
+def test_the_mix_never_clips(files):
+    loud = files("loud.wav", tone(1, amplitude=0.9))
+    mix = _mix(SAMPLE_RATE, [Sound(loud, 0, 0), Sound(loud, 0, 0), Sound(loud, 0, 0)], [], [])
+    assert np.abs(mix).max() == pytest.approx(CEILING)
+
+
+def test_the_scene_has_its_mix_as_sound(files):
+    clip = mock_clip(files, "red.mp4", RED, 2)
+    scene = assemble([Clip(clip, 2)], [Sound(files("line.wav", tone(1)), 0.5, 0)], [], [])
+
+    with av.open(io.BytesIO(scene), "r") as source:
+        audio = source.streams.audio[0]
+        assert (audio.codec_context.name, audio.sample_rate, audio.channels) == ("aac", SAMPLE_RATE, 2)
+        assert audio.duration is not None
+        assert float(audio.duration * audio.time_base) == pytest.approx(2.0, abs=0.03)
+
+
+# The step
+
+# Kit voices last 3 s, so each shot's clip is 4 s: the narrated shot_01 runs 0-4 s and the dialogue in shot_02 4-8 s.
+SCENE = script_dict(
+    shots=[
+        shot("Rain hits the square", location="town", line="Nobody expected him back.",
+             sounds=[{"description": "Thunder", "start_seconds": 0.5, "duration_seconds": 2.0}]),
+        shot("The hero looks up", characters=["hero"], location="town", line="I'm home.", speaker="hero",
+             line_kind="dialogue"),
+    ],
+    ambience="Heavy rain",
+    music_needed=True,
+)
+
+
+def made_scene(pipeline, project_id, kit, script=SCENE):
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script)
+    scene = pipeline.new_scene(project_id)
+    pipeline.run_all(project_id, scene)
+    return scene
+
+
+def assembly_inputs(pipeline, project_id, scene):
+    take = pipeline.slot(project_id, scene, "assembly").selected_take()
+    return [made_from.output for made_from in take.inputs]
+
+
+def test_the_scene_is_assembled_last_without_a_model(pipeline, project_id, kit):
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(SCENE)
+    scene = pipeline.new_scene(project_id)
+    for step in ("script", "reference_image", "voice", "keyframe", "video", "lipsync", "sound_effect", "ambience",
+                 "music", "subtitles"):
+        pipeline.run(project_id, scene, step)
+    calls_before = len(kit.calls)
+    pipeline.run(project_id, scene, "assembly")
+
+    assert len(kit.calls) == calls_before
+    assert states(pipeline, project_id, scene, "assembly") == {("assembly", None): "done"}
+    take = pipeline.slot(project_id, scene, "assembly").selected_take()
+    assert take.duration_seconds == 8
+    assert mp4_shape(pipeline.read_take(project_id, scene, "assembly")) == (8.0, 160, 90)
+
+
+def test_shots_show_their_lip_synced_clip_or_their_video(pipeline, project_id, kit):
+    scene = made_scene(pipeline, project_id, kit)
+
+    assert assembly_inputs(pipeline, project_id, scene) == [
+        "video/shot_01",
+        "voice/shot_01",
+        "sound_effect/shot_01/sfx_01",
+        "lipsync/shot_02",
+        "voice/shot_02",
+        "ambience",
+        "music",
+    ]
+    data = pipeline.read_take(project_id, scene, "assembly")
+    assert near(color_at(data, 1, 4, 4), KIT_VIDEO_COLOR)
+    assert near(color_at(data, 5, 4, 4), KIT_LIPSYNC_COLOR)
+
+
+def test_unneeded_ambience_and_music_are_left_out(pipeline, project_id, kit):
+    scene = made_scene(pipeline, project_id, kit, script_dict(shots=[shot("A silent shot")]))
+    assert assembly_inputs(pipeline, project_id, scene) == ["video/shot_01"]
+
+
+def test_the_scene_waits_for_every_shot(pipeline, project_id, kit):
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(SCENE)
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+
+    [status] = [s for s in pipeline.status(project_id, scene) if s.step == "assembly"]
+    assert (status.state, status.ready) == ("pending", False)
+    with pytest.raises(StepNotReadyError):
+        pipeline.run(project_id, scene, "assembly")
+
+
+def test_a_new_take_of_a_shot_makes_the_scene_stale(pipeline, project_id, kit):
+    scene = made_scene(pipeline, project_id, kit)
+    kit.handlers[ModelType.VIDEO] = lambda request: mp4(160, 90, RED, panning(160, 90, request.duration_seconds))
+    pipeline.redo(project_id, scene, "video", shot="shot_01")
+    assert states(pipeline, project_id, scene, "assembly") == {("assembly", None): "stale"}
+
+
+def test_choosing_an_earlier_take_makes_the_scene_stale(pipeline, project_id, kit):
+    scene = made_scene(pipeline, project_id, kit)
+    pipeline.upload(project_id, scene, "music", kit_mp3("Other music", 8.0))
+    pipeline.run(project_id, scene, "assembly")
+
+    pipeline.select_take(project_id, scene, "music", 1)
+    assert states(pipeline, project_id, scene, "assembly") == {("assembly", None): "stale"}
+
+
+def test_moving_an_effect_makes_the_scene_stale(pipeline, project_id, kit):
+    scene = made_scene(pipeline, project_id, kit)
+    script = pipeline.script(project_id, scene)
+    data = script.model_dump()
+    data["shots"][0]["sounds"][0]["start_seconds"] = 1.5
+    pipeline.edit_script(project_id, scene, Script.model_validate(data))
+
+    # The effect itself is the same take; only its place in the scene moved.
+    assert states(pipeline, project_id, scene, "sound_effect") == {("sound_effect", "sfx_01"): "done"}
+    assert states(pipeline, project_id, scene, "assembly") == {("assembly", None): "stale"}
+
+
+def test_the_scene_cant_be_uploaded(pipeline, project_id, kit):
+    scene = made_scene(pipeline, project_id, kit)
+    with pytest.raises(ValueError):
+        pipeline.upload(project_id, scene, "assembly", b"an edit made elsewhere")

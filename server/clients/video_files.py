@@ -18,7 +18,7 @@ CRF = 18
 
 def without_audio(mp4: bytes) -> bytes:
     """The MP4 with only its video track."""
-    with _mp4_file() as path:
+    with mp4_file() as path:
         with (
             av.open(io.BytesIO(mp4), "r") as source,
             av.open(str(path), "w", format="mp4", options={"movflags": "faststart"}) as target,
@@ -36,7 +36,7 @@ def without_audio(mp4: bytes) -> bytes:
 
 def mp4_from_frames(frames: Any, fps: int) -> bytes:
     """An H.264 MP4, without sound, of frames: an array of shape (frames, height, width, 3) of 8-bit RGB."""
-    with _mp4_file() as path:
+    with mp4_file() as path:
         with av.open(str(path), "w", format="mp4", options={"movflags": "faststart"}) as target:
             stream = target.add_stream("libx264", rate=Fraction(fps))
             stream.height, stream.width = frames.shape[1], frames.shape[2]
@@ -50,7 +50,7 @@ def mp4_from_frames(frames: Any, fps: int) -> bytes:
 
 
 @contextmanager
-def _mp4_file() -> Iterator[Path]:
+def mp4_file() -> Iterator[Path]:
     """A path to write an MP4 at. Moving its index to the front reopens it by its name, so it's a file, not memory."""
     with tempfile.TemporaryDirectory() as folder:
         yield Path(folder) / "video.mp4"

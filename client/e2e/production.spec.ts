@@ -124,6 +124,7 @@ test("running the scene says what it will make, then makes it", async ({ page, r
     "Sound effects1",
     "Music1",
     "Subtitles1",
+    "Scene1",
   ]);
   await dialog.getByRole("button", { name: "Run" }).click();
   await expect(jobsBar(page)).toContainText("Everything in Scene 1");
@@ -135,6 +136,41 @@ test("running the scene says what it will make, then makes it", async ({ page, r
   await expect(shots(page).nth(2).getByRole("link", { name: "Video: Done, take 1" })).toBeVisible();
   const [job] = (await apiState(request)).jobs.slice(-1);
   expect(job.kind).toBe("run_all");
+});
+
+test("the whole scene plays with its captions once its shots are made, and is put together again after a change", async ({
+  page,
+  request,
+}) => {
+  await project(request, { scripted: true });
+  const call = await asAlice(request);
+  await openScene(page);
+  const player = page.getByRole("region", { name: "The whole scene", exact: true });
+  await expect(player).toContainText("Once every shot's video and sound is made");
+  await expect(player.getByRole("button")).toHaveCount(0);
+
+  // Queued behind the page's back, so it's reloaded to show what's made.
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await moveJobs(request, "finish");
+  await page.reload();
+  const video = player.getByLabel("The whole scene");
+  await expect(video).toHaveAttribute("src", /\/files\/night-signal\/scenes\/1\/slots\/assembly\/file\b/);
+  await expect(video).toHaveAttribute("poster", /\/slots\/keyframe\/file\?shot=shot_01/);
+  const track = video.locator("track");
+  await expect(track).toHaveAttribute("kind", "captions");
+  await expect(track).toHaveAttribute("src", /\/slots\/subtitles\/file\b/);
+  await expect(player.getByRole("link", { name: /Done/ })).toHaveAttribute("href", "?output=assembly");
+
+  // A new take of a shot's video puts the scene out of date; it still plays until it's put together again.
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "video", shot: "shot_01" } });
+  await moveJobs(request, "finish");
+  await page.reload();
+  await expect(player).toContainText("Out of date");
+  await expect(video).toBeVisible();
+  await player.getByRole("button", { name: "Put it together again" }).click();
+  await expect(jobsBar(page)).toContainText("Scene · Scene 1");
+  const [job] = (await apiState(request)).jobs.slice(-1);
+  expect([job.kind, job.step]).toEqual(["run", "assembly"]);
 });
 
 test("a step runs on its own from the strip", async ({ page, request }) => {

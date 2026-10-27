@@ -1,0 +1,77 @@
+import Link from "next/link";
+
+import controls from "@/components/controls.module.css";
+import { Icon } from "@/components/icon";
+import { StateBadge } from "@/components/state-badge";
+import type { Project } from "@/lib/api";
+import { needsWork, type Board, type CellState } from "@/lib/scene-board";
+
+import { ActionButton } from "../../action-button";
+import { runScene } from "./actions";
+import styles from "./scene.module.css";
+import { selectedUrl } from "./storyboard";
+
+/** What the player says about the scene's video, by where it stands; done needs nothing said. */
+const NOTES: Record<Exclude<CellState, "done" | "skipped">, string> = {
+  waiting: "Once every shot's video and sound is made, they're put together here so you can watch the whole scene.",
+  pending: "Every shot is ready: put them together to watch the whole scene.",
+  stale: "Out of date: a shot or sound has changed since the scene was put together.",
+  failed: "Putting the scene together failed.",
+  queued: "Queued to be put together.",
+  making: "Putting the scene together…",
+};
+
+/**
+ * The whole scene as one video, with its captions, once its shots are put together; until then, where that stands. An
+ * out-of-date one still plays, with a way to put it together again. Its takes open from the badge.
+ */
+export function ScenePlayer({ projectId, scene, project, board }: { projectId: string; scene: number; project: Project; board: Board }) {
+  const video = board.sceneVideo;
+  // Before the script, there are no shots to put together.
+  if (!video || board.shots.length === 0) return null;
+  const { state, status } = video;
+  const url = selectedUrl(project, video);
+  const captions = board.captions && selectedUrl(project, board.captions);
+  // Shown by its first shot's image until it plays, as a shot's video is.
+  const posterStep = board.shotSteps.find((step) => step.scope === "shot" && step.media === "image");
+  const posterCell = posterStep && board.shots[0].cells[posterStep.name]?.[0];
+  const poster = posterCell ? selectedUrl(project, posterCell) : null;
+  const queued = state === "queued" || state === "making";
+  const note = state === "done" || state === "skipped" ? null : NOTES[state];
+  return (
+    <section className={styles.scriptCard} aria-labelledby="scene-video">
+      <header className={styles.cardHeader}>
+        <h2 id="scene-video">
+          <Icon name="video" size={18} />
+          The whole scene
+        </h2>
+        {status.takes > 0 && (
+          <Link href={`?output=${video.key}`} scroll={false} className={styles.takesLink}>
+            <StateBadge state={state} />
+            <span>{status.takes === 1 ? "1 take" : `${status.takes} takes`}</span>
+          </Link>
+        )}
+      </header>
+      {url && (
+        <video key={url} className={styles.sceneVideo} src={url} poster={poster ?? undefined} controls preload="metadata" aria-label="The whole scene">
+          {captions && <track kind="captions" src={captions} label="Captions" />}
+        </video>
+      )}
+      {note && <p className={state === "stale" || state === "failed" ? styles.message : controls.hint}>{note}</p>}
+      {state === "failed" && status.message && <p className={styles.message}>{status.message}</p>}
+      {needsWork(status.state) && status.ready && (
+        <div className={styles.cardActions}>
+          <ActionButton
+            action={runScene.bind(null, projectId, scene, { action: "run", step: status.step })}
+            className={controls.primary}
+            pendingLabel="Queuing…"
+            disabled={queued}
+          >
+            <Icon name="play" size={16} />
+            {status.state === "stale" ? "Put it together again" : "Put the scene together"}
+          </ActionButton>
+        </div>
+      )}
+    </section>
+  );
+}

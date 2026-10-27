@@ -22,6 +22,7 @@ import { LiveJobs } from "../../live-jobs";
 import { OutputDrawer } from "../../output-drawer";
 import { SceneHeader } from "./scene-header";
 import styles from "./scene.module.css";
+import { ScenePlayer } from "./scene-player";
 import { ScriptCard } from "./script-card";
 import { StepStrip } from "./step-strip";
 import { ReferenceStrip, SceneSound, Storyboard } from "./storyboard";
@@ -30,7 +31,10 @@ export const metadata: Metadata = {
   title: "Scene · Mythra",
 };
 
-/** The scene's storyboard: its script, the steps' progress, a row per shot with each step's output, and its sound. */
+/**
+ * The scene's storyboard: its script, the steps' progress, the whole scene put together, a row per shot with each step's
+ * output, and its sound.
+ */
 export default async function ScenePage({ params, searchParams }: PageProps<"/projects/[id]/scenes/[n]">) {
   await requireUser();
   const { id, n } = await params;
@@ -76,6 +80,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
       />
       <ScriptCard {...context} project={project} script={script} cell={board.script} />
       <StepStrip {...context} progress={board.progress} />
+      <ScenePlayer projectId={project.id} scene={number} project={project} board={board} />
       <ReferenceStrip project={project} cells={board.references} />
       <Storyboard project={project} board={board} steps={rules.steps} />
       <SceneSound project={project} cells={board.sceneCells} steps={rules.steps} />

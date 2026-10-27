@@ -1,4 +1,4 @@
-from server.clients.mock_client.mock_client import MockClient, pick
+from server.clients.mock_client.mock_client import MockClient, mock_model, pick
 from server.clients.mock_client.mock_image_client import COLORS
 from server.clients.mock_client.mock_mp4 import frame_size, mp3_seconds, mp4, mp4_shape, talking
 from server.clients.payloads import LipSyncInput
@@ -11,6 +11,8 @@ FALLBACK_SECONDS = 4.0
 class MockLipSyncClient(MockClient[LipSyncInput, bytes], model_type=ModelType.LIPSYNC):
     """A real MP4 as long as the video and of its size, with a square that opens and closes like a mouth while the
     voice speaks, and the voice as its sound (when it's MP3). Its color is one the seed picks."""
+
+    MODELS = (mock_model("mock-lipsync", ModelType.LIPSYNC),)
 
     def generate(self, input_data: LipSyncInput, seed: int | None = None) -> bytes:
         voice = mp3_seconds(input_data.audio)

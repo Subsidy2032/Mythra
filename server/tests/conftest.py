@@ -17,12 +17,13 @@ from sqlalchemy.orm import sessionmaker
 
 from server.api.app import create_app
 from server.auth.users import UserStore
+from server.catalog_sync import sync_catalog
 from server.clients.base_client import BaseClient
 from server.clients.payloads import AudioOutput, TextInput, Voice
 from server.clients.speech_client import SpeechVoices, VoiceCloning
 from server.config import get_settings
 from server.constants.ai_platforms import Model, ModelType, Platform
-from server.db.engine import make_engine
+from server.db.engine import make_engine, make_session_factory
 from server.logs import ROOT_LOGGER
 from server.paths import ALEMBIC_INI_FILE
 from server.production.jobs import JobQueue
@@ -51,7 +52,7 @@ def alembic_config(connection: Connection) -> Config:
 
 @pytest.fixture(scope="session")
 def db_engine():
-    """The test database, migrated to the latest schema once per test session."""
+    """The test database, migrated to the latest schema and with the clients' catalog, once per test session."""
     url = get_settings().test_database_url()
     engine = make_engine(url)
     try:
@@ -61,6 +62,7 @@ def db_engine():
         location = url.render_as_string(hide_password=True)
         pytest.fail(f"Can't reach the test database at {location}. Start it with `docker compose up -d`.\n{error}",
                     pytrace=False)
+    sync_catalog(make_session_factory(engine))
     yield engine
     engine.dispose()
 

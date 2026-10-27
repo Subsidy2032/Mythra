@@ -1,7 +1,7 @@
 import struct
 import zlib
 
-from server.clients.mock_client.mock_client import MockClient
+from server.clients.mock_client.mock_client import MockClient, mock_model
 from server.clients.payloads import ImageInput
 from server.constants.ai_platforms import ModelType
 
@@ -22,4 +22,5 @@ COLORS = ((90, 70, 160), (70, 80, 95), (200, 170, 110))
 
 
 class MockImageClient(MockClient[ImageInput, bytes], model_type=ModelType.IMAGE):
+    MODELS = (mock_model("mock-image", ModelType.IMAGE, max_reference_images=4, aspect_ratios=("16:9", "9:16", "1:1")),)
     OUTPUTS = tuple(_png(*color) for color in COLORS)

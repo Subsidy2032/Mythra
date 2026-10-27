@@ -1,7 +1,7 @@
 from server.clients.local_client import qwen_image
 from server.clients.local_client.local_client import LocalClient
 from server.clients.payloads import ImageInput
-from server.constants.ai_platforms import ModelType
+from server.constants.ai_platforms import Model, ModelType
 
 # Hugging Face repo of each local image model, by its catalog id.
 REPOS = {
@@ -23,6 +23,17 @@ DEFAULT_ASPECT_RATIO = "1:1"
 
 
 class LocalImageClient(LocalClient[ImageInput, bytes], model_type=ModelType.IMAGE):
+    MODELS = (
+        Model(
+            "local", "qwen-image-2.1-turbo", ModelType.IMAGE, max_reference_images=3,
+            aspect_ratios=("16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3"), supports_seed=True,
+            notes="Verified against https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo and diffusers 0.41.0's "
+            "QwenImage21Pipeline on 2026-10-19. Qwen Research License: non-commercial use only. Takes up to 10 "
+            "reference images; capped at 3 to keep VRAM down. Aspect ratios are the model's presets, made at about "
+            "1 MP.",
+        ),
+    )
+
     def generate(self, input_data: ImageInput, seed: int | None = None) -> bytes:
         width, height = SIZES[input_data.aspect_ratio or DEFAULT_ASPECT_RATIO]
         return qwen_image.generate(

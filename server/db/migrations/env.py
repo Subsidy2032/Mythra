@@ -10,7 +10,8 @@ from server.db.tables import Base
 
 config = context.config
 if config.config_file_name is not None and config.attributes.get("configure_logger", True):
-    fileConfig(config.config_file_name)
+    # Keeps loggers set up before, such as the server's when server.db.upgrade runs the migrations.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 
 def run_migrations(connection) -> None:

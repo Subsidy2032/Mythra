@@ -6,15 +6,24 @@ from typing import Any, ClassVar
 
 from server.clients.base_client import BaseClient, InputT, OutputT
 from server.clients.payloads import AudioOutput
+from server.constants.ai_platforms import Model, ModelType
 
 
-class MockClient(BaseClient[InputT, OutputT], platform="mock"):
+class MockClient(BaseClient[InputT, OutputT], platform="mock", default_voice="default"):
     """Shared base: ignores the input and returns one of OUTPUTS at random, the same one for the same seed."""
 
     OUTPUTS: ClassVar[tuple[Any, ...]]
 
     def generate(self, input_data: InputT, seed: int | None = None) -> OutputT:
         return pick(self.OUTPUTS, seed)
+
+
+def mock_model(model_id: str, model_type: ModelType, **capabilities: Any) -> Model:
+    """A Mock model: every one takes a seed, which picks its output."""
+    return Model(
+        "mock", model_id, model_type, supports_seed=True,
+        notes="Fake model for development and tests; makes no API calls.", **capabilities,
+    )
 
 
 def pick[T](options: Sequence[T], seed: int | None) -> T:

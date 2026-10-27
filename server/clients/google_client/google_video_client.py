@@ -11,14 +11,26 @@ from server.clients.google_client import gemini_api
 from server.clients.google_client.google_client import GoogleClient
 from server.clients.payloads import VideoInput
 from server.clients.video_files import without_audio
-from server.constants.ai_platforms import ModelType
+from server.constants.ai_platforms import Model, ModelType
 
 SILENCE = "Complete silence: no sound at all, no music, no ambience, no sound effects."
 
 
 class GoogleVideoClient(GoogleClient[VideoInput, bytes], model_type=ModelType.VIDEO):
+    MODELS = (
+        Model(
+            "google", "gemini-omni-1.1-flash", ModelType.VIDEO, max_reference_images=6, supports_first_frame=True,
+            clip_seconds=tuple(range(3, 11)), aspect_ratios=("16:9", "9:16"), supports_seed=True,
+            notes="Verified against https://ai.google.dev/gemini-api/docs/omni, "
+            "https://ai.google.dev/api/interactions-api and calls to the API on 2026-10-27. Makes 3 to 10 s at 24 fps, "
+            "any length in between (4.5 s gave 4.50 s), in 16:9 or 9:16. Takes a first frame and reference images: "
+            "Google's guide shows 6, and a first frame with 12 was accepted. The same seed gave nearly the same clip. "
+            "Always makes a soundtrack; the client asks for silence and drops it. About $0.10/s at 720p, no free tier.",
+        ),
+    )
+
     def generate(self, input_data: VideoInput, seed: int | None = None) -> bytes:
-        interaction = gemini_api.create_interaction(request_body(self.model.id, input_data, seed))
+        interaction = gemini_api.create_interaction(request_body(self.model.id, input_data, seed), self.api_key())
         return without_audio(output_video(interaction))
 
 

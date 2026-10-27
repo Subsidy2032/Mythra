@@ -7,16 +7,15 @@ from email.message import Message
 
 import av
 import pytest
-from pydantic import SecretStr
 
-from server.clients.base_client import BaseClient
+from server import config
+from server.clients.base_client import BaseClient, MissingApiKeyError
 from server.clients.google_client import gemini_api
 from server.clients.google_client.google_video_client import SILENCE, GoogleVideoClient
 from server.clients.mock_client.mock_client import silent_mp3
 from server.clients.mock_client.mock_mp4 import mp4, mp4_shape, panning
 from server.clients.payloads import VideoInput
 from server.clients.video_files import without_audio
-from server.config import get_settings
 from server.constants.ai_platforms import Model, ModelType
 
 MODEL = Model("google", "gemini-omni-1.1-flash", ModelType.VIDEO)
@@ -49,10 +48,10 @@ class Response(io.BytesIO):
 
 
 @pytest.fixture(autouse=True)
-def api_key(monkeypatch):
-    settings = get_settings().model_copy(update={"gemini_api_key": SecretStr("test-key")})
-    monkeypatch.setattr(gemini_api, "get_settings", lambda: settings)
-    return settings
+def api_key(monkeypatch, tmp_path):
+    """GEMINI_API_KEY set to "test-key", and an empty .env instead of the repo's."""
+    monkeypatch.setattr(config, "ENV_FILE", tmp_path / ".env")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
 
 
 @pytest.fixture
@@ -176,9 +175,9 @@ def test_says_when_the_api_isnt_reachable(monkeypatch):
         GoogleVideoClient(MODEL).generate(VideoInput("A mug", 3))
 
 
-def test_without_a_key_says_where_to_set_it(monkeypatch, api_key, requests):
-    monkeypatch.setattr(gemini_api, "get_settings", lambda: api_key.model_copy(update={"gemini_api_key": None}))
+def test_without_a_key_says_where_to_set_it(monkeypatch, requests):
+    monkeypatch.delenv("GEMINI_API_KEY")
 
-    with pytest.raises(gemini_api.GeminiApiError, match=r"Set GEMINI_API_KEY in \.env"):
+    with pytest.raises(MissingApiKeyError, match=r"Set GEMINI_API_KEY in \.env to use google models"):
         GoogleVideoClient(MODEL).generate(VideoInput("A mug", 3))
     assert not requests

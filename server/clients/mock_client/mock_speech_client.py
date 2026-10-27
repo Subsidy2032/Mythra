@@ -1,6 +1,6 @@
 import hashlib
 
-from server.clients.mock_client.mock_client import MockClient, silent_mp3
+from server.clients.mock_client.mock_client import MockClient, mock_model, silent_mp3
 from server.clients.payloads import AudioOutput, SpeechInput, Voice
 from server.clients.speech_client import SpeechVoices, VoiceCloning
 from server.constants.ai_platforms import ModelType
@@ -9,6 +9,7 @@ from server.constants.ai_platforms import ModelType
 class MockSpeechClient(
     MockClient[SpeechInput, AudioOutput], SpeechVoices, VoiceCloning, model_type=ModelType.SPEECH
 ):
+    MODELS = (mock_model("mock-speech", ModelType.SPEECH, supports_voice_cloning=True),)
     OUTPUTS = (silent_mp3(2.5), silent_mp3(5.0), silent_mp3(7.5))
     # Every voice sounds the same on Mock; "default" is the platform's default voice.
     VOICES = (

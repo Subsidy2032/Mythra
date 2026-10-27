@@ -15,6 +15,8 @@ dependencies = [
     "psycopg[binary]==3.3.6",
     "pydantic==2.14.1",
     "pydantic-settings==2.16.0",
+    # Reads providers' API keys from .env by name (server/config.py's env_secret).
+    "python-dotenv==1.2.4",
     "python-multipart==0.0.32",
     "sqlalchemy==2.1.4",
     "uvicorn==0.54.0",

@@ -8,12 +8,14 @@
 # or with COMPOSE_FILE=compose.yaml:compose.dev.yaml in .env, so every docker compose command uses it.
 #
 # After changing the server's code, restart it (the worker first finishes the job it's running); after adding a
-# migration, run it before restarting:
+# migration or changing a client's models, run migrate (the migrations, then the catalog sync) before restarting;
+# run waits for it to finish, so the restart only happens once it has succeeded:
 #
 #   docker compose restart api worker
-#   docker compose up -d migrate && docker compose restart api worker
+#   docker compose run --rm migrate && docker compose restart api worker
 #
-# The server's dependencies (server/pyproject.toml) are in the image, so changing them still needs a rebuild:
+# The server's dependencies (server/pyproject.toml, and each client's requirements.txt) are in the image, so
+# changing them still needs a rebuild:
 #
 #   docker compose up -d --build
 #

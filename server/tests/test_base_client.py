@@ -1,5 +1,6 @@
 import pytest
 
+from server import config
 from server.clients import base_client
 from server.clients.base_client import BaseClient, InputT, OutputT
 from server.constants import ai_platforms
@@ -18,8 +19,10 @@ def video_model(platform):
 
 @pytest.fixture(autouse=True)
 def isolated_registry(monkeypatch):
-    """Give each test its own copy of the registry so test clients don't leak between tests."""
+    """Give each test its own copy of the registries so test clients don't leak between tests."""
     monkeypatch.setattr(BaseClient, "_registry", dict(BaseClient._registry))
+    monkeypatch.setattr(BaseClient, "_platforms", dict(BaseClient._platforms))
+    monkeypatch.setattr(BaseClient, "_api_key_envs", dict(BaseClient._api_key_envs))
 
 
 @pytest.fixture
@@ -196,3 +199,115 @@ def test_client_without_generate_cannot_be_instantiated(platform):
 
     with pytest.raises(TypeError, match="generate"):
         NoGenerate(video_model(platform))  # pyright: ignore[reportAbstractUsage]
+
+
+# Declared models and platform details
+
+
+def client_listing(platform, *models, model_type=VIDEO, name="Listing"):
+    return type(name, (BaseClient,), {"MODELS": models, "generate": lambda self, input_data, seed=None: input_data},
+                platform=platform, model_type=model_type)
+
+
+def test_declared_models_and_their_platforms(platform, other_platform):
+    class PlatformBase(BaseClient, platform=platform, default_voice="calm", api_key_env="ALPHA_API_KEY"):
+        pass
+
+    type("AlphaVideo", (PlatformBase,), {"MODELS": (video_model(platform),)}, model_type=VIDEO)
+    type("AlphaText", (PlatformBase,), {"MODELS": (text_model(platform),)}, model_type=TEXT)
+    client_listing(other_platform, video_model(other_platform))
+
+    declared = BaseClient.declared_models()
+    assert {text_model(platform), video_model(platform), video_model(other_platform)} <= set(declared)
+    assert declared == sorted(declared, key=lambda model: (model.platform, model.id))
+    platforms = {p.name: p for p in BaseClient.declared_platforms()}
+    assert platforms[platform] == ai_platforms.Platform(platform, default_voice="calm")
+    assert platforms[other_platform] == ai_platforms.Platform(other_platform)
+
+
+def test_a_platform_without_models_isnt_declared(platform):
+    make_video_client(platform)
+    assert platform not in {p.name for p in BaseClient.declared_platforms()}
+
+
+def test_listing_a_model_of_another_type_or_platform_fails(platform, other_platform):
+    with pytest.raises(base_client.DeclaredModelError, match="lists alpha/alpha-text"):
+        client_listing(platform, text_model(platform))
+    with pytest.raises(base_client.DeclaredModelError, match="lists beta/beta-video"):
+        client_listing(platform, video_model(other_platform))
+    assert not BaseClient.has_client(platform, VIDEO)
+
+
+def test_retired_and_default_are_left_to_the_database(platform):
+    for model in (ai_platforms.Model(platform, "old", VIDEO, retired=True),
+                  ai_platforms.Model(platform, "chosen", VIDEO, is_default=True)):
+        with pytest.raises(base_client.DeclaredModelError, match="the database decides"):
+            client_listing(platform, model)
+
+
+def test_a_model_id_is_listed_once_per_platform(platform):
+    with pytest.raises(base_client.DeclaredModelError, match="already has that ID"):
+        client_listing(platform, video_model(platform), video_model(platform))
+
+    client_listing(platform, ai_platforms.Model(platform, "shared", VIDEO))
+    with pytest.raises(base_client.DeclaredModelError, match="already has that ID"):
+        client_listing(platform, ai_platforms.Model(platform, "shared", TEXT), model_type=TEXT, name="Text")
+
+
+def test_platform_details_need_a_declared_platform(platform):
+    class PlatformBase(BaseClient, platform=platform):
+        pass
+
+    with pytest.raises(base_client.PlatformDetailsError, match="without declaring its platform"):
+        type("Detailed", (PlatformBase,), {}, default_voice="calm")
+
+
+def test_clients_may_repeat_but_not_change_platform_details(platform):
+    type("First", (BaseClient,), {}, platform=platform, api_key_env="ALPHA_API_KEY", default_voice="calm")
+    type("Repeating", (BaseClient,), {}, platform=platform, api_key_env="ALPHA_API_KEY", default_voice="calm")
+
+    with pytest.raises(base_client.PlatformDetailsError, match="ALPHA_KEY"):
+        type("OtherKey", (BaseClient,), {}, platform=platform, api_key_env="ALPHA_KEY")
+    with pytest.raises(base_client.PlatformDetailsError, match="default voice loud"):
+        type("OtherVoice", (BaseClient,), {}, platform=platform, default_voice="loud")
+
+
+@pytest.fixture
+def env_file(monkeypatch, tmp_path):
+    """An empty .env in place of the repo's, and no ALPHA_API_KEY in the environment."""
+    path = tmp_path / ".env"
+    path.write_text("")
+    monkeypatch.setattr(config, "ENV_FILE", path)
+    monkeypatch.delenv("ALPHA_API_KEY", raising=False)
+    return path
+
+
+def keyed_client(platform):
+    class PlatformBase(BaseClient[InputT, OutputT], platform=platform, api_key_env="ALPHA_API_KEY"):
+        pass
+
+    class VideoClient(PlatformBase[str, str], model_type=VIDEO):
+        def generate(self, input_data, seed=None):
+            return input_data
+
+    return VideoClient(video_model(platform))
+
+
+def test_api_key_comes_from_the_environment(platform, env_file, monkeypatch):
+    monkeypatch.setenv("ALPHA_API_KEY", "env-key")
+    assert keyed_client(platform).api_key() == "env-key"
+
+
+def test_api_key_comes_from_the_env_file(platform, env_file):
+    env_file.write_text("ALPHA_API_KEY=file-key\n")
+    assert keyed_client(platform).api_key() == "file-key"
+
+
+def test_a_missing_api_key_says_which_variable_to_set(platform, env_file):
+    with pytest.raises(base_client.MissingApiKeyError, match=r"Set ALPHA_API_KEY in \.env to use alpha models"):
+        keyed_client(platform).api_key()
+
+
+def test_a_platform_without_a_key_variable_says_so(platform, env_file):
+    with pytest.raises(base_client.MissingApiKeyError, match="api_key_env"):
+        make_video_client(platform)(video_model(platform)).api_key()

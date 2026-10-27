@@ -3,5 +3,5 @@
 from server.clients.base_client import BaseClient, InputT, OutputT
 
 
-class GoogleClient(BaseClient[InputT, OutputT], platform="google"):
+class GoogleClient(BaseClient[InputT, OutputT], platform="google", api_key_env="GEMINI_API_KEY"):
     """Shared base for clients of Google's models."""

@@ -12,7 +12,7 @@ docker compose up -d --scale worker=3   # more workers, to run jobs of several p
 docker compose logs -f api worker
 ```
 
-The API is on http://127.0.0.1:8000 (`MYTHRA_API_PORT` changes the port), with interactive docs at `/docs`. The `migrate` service brings the schema up to date and exits, and the API and workers only start once it has succeeded. Generated media lives in the `media` volume, which the workers write and the API serves.
+The API is on http://127.0.0.1:8000 (`MYTHRA_API_PORT` changes the port), with interactive docs at `/docs`. The `migrate` service brings the schema up to date, syncs the model catalog with the clients (`docs/model-catalog.md`) and exits, and the API and workers only start once it has succeeded. Generated media lives in the `media` volume, which the workers write and the API serves.
 
 To run models on this machine's GPU (the Local platform), add `compose.gpu.yaml`; see `docs/local-models.md`.
 
@@ -22,7 +22,7 @@ From the venv instead, for development (the tests also use the venv):
 
 ```sh
 docker compose up -d postgres
-.venv/bin/alembic -c server/alembic.ini upgrade head
+.venv/bin/python -m server.db.upgrade      # the migrations, then the catalog sync
 .venv/bin/uvicorn --factory server.api.app:app_from_settings --port 8000   # --host and --port change where it listens
 .venv/bin/python -m server.production.worker
 ```

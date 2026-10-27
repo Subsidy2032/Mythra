@@ -12,12 +12,23 @@ only a model type:
 
     class GoogleClient(BaseClient[InputT, OutputT], platform="google"): ...
     class VeoClient(GoogleClient[str, bytes], model_type=ModelType.VIDEO): ...
+
+A client package needs nothing outside its own files. Next to platform=, a class
+can name the environment variable holding the platform's API key (api_key_env)
+and the voice for speakers without one (default_voice). Each registered client
+lists the models it runs in MODELS, with their capabilities; the catalog in the
+database is synced from them (server/catalog_sync.py):
+
+    class GoogleClient(BaseClient[InputT, OutputT], platform="google", api_key_env="GEMINI_API_KEY"): ...
+    class VeoClient(GoogleClient[str, bytes], model_type=ModelType.VIDEO):
+        MODELS = (Model("google", "veo-4", ModelType.VIDEO, clip_seconds=(4, 6, 8), notes="Verified ..."),)
 """
 
 from abc import ABC, abstractmethod
 from typing import Any, ClassVar, Generic, TypeVar
 
-from server.constants.ai_platforms import Model, ModelType
+from server.config import env_secret
+from server.constants.ai_platforms import Model, ModelType, Platform
 
 InputT = TypeVar("InputT")
 OutputT = TypeVar("OutputT")
@@ -39,6 +50,18 @@ class DuplicateClientError(ClientRegistrationError):
     """A client registers a platform and model type that another client already registered."""
 
 
+class PlatformDetailsError(ClientRegistrationError):
+    """A client sets a platform's details without declaring the platform, or differently from another client."""
+
+
+class DeclaredModelError(ClientRegistrationError):
+    """A client lists a model of another platform or type, sets what the database decides, or repeats a model."""
+
+
+class MissingApiKeyError(RuntimeError):
+    """The platform's API key isn't set, or its clients don't say which variable holds it."""
+
+
 class ClientNotFoundError(LookupError):
     """No client is registered for the requested platform and model type."""
 
@@ -50,14 +73,22 @@ class ModelMismatchError(ValueError):
 class BaseClient(ABC, Generic[InputT, OutputT]):
     # Keyed by platform name (as in the model catalog) and model type.
     _registry: ClassVar[dict[tuple[str, ModelType], type["BaseClient"]]] = {}
+    # The details clients declare for their platform, by platform name.
+    _platforms: ClassVar[dict[str, Platform]] = {}
+    _api_key_envs: ClassVar[dict[str, str]] = {}
 
     platform: ClassVar[str]
     model_type: ClassVar[ModelType]
+    # The models a registered client runs, with their capabilities. Whether one is retired or the default is up to
+    # the database, so neither is set here.
+    MODELS: ClassVar[tuple[Model, ...]] = ()
 
     def __init_subclass__(
         cls,
         platform: str | None = None,
         model_type: ModelType | None = None,
+        api_key_env: str | None = None,
+        default_voice: str | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init_subclass__(**kwargs)
@@ -68,6 +99,10 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
                     f"{cls.__name__} declares platform {platform} but inherits {inherited_platform}"
                 )
             cls.platform = platform
+        if api_key_env is not None or default_voice is not None:
+            if platform is None:
+                raise PlatformDetailsError(f"{cls.__name__} sets platform details without declaring its platform")
+            _declare_platform_details(cls.__name__, platform, api_key_env, default_voice)
 
         # Without a model type the subclass is a shared base and isn't registered.
         if model_type is None:
@@ -81,14 +116,37 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
             raise DuplicateClientError(
                 f"{cls.__name__} conflicts with {existing}: both register {cls.platform}/{model_type.value}"
             )
+        _check_models(cls, model_type)
 
         cls.model_type = model_type
         BaseClient._registry[key] = cls
+
+    @classmethod
+    def declared_models(cls) -> list[Model]:
+        """Every model the registered clients list, sorted by platform and ID."""
+        models = [model for client in BaseClient._registry.values() for model in client.MODELS]
+        return sorted(models, key=lambda model: (model.platform, model.id))
+
+    @classmethod
+    def declared_platforms(cls) -> list[Platform]:
+        """The platforms of the declared models, with the details their clients give."""
+        names = sorted({model.platform for model in cls.declared_models()})
+        return [BaseClient._platforms.get(name, Platform(name)) for name in names]
 
     def __init__(self, model: Model) -> None:
         if model.platform != self.platform or model.type is not self.model_type:
             raise ModelMismatchError(f"{model} is not a {self.platform} {self.model_type.value} model")
         self.model = model
+
+    def api_key(self) -> str:
+        """The platform's API key, from the environment variable its clients name (api_key_env)."""
+        name = BaseClient._api_key_envs.get(self.platform)
+        if name is None:
+            raise MissingApiKeyError(f"No {self.platform} client names the variable holding its API key (api_key_env)")
+        key = env_secret(name)
+        if key is None:
+            raise MissingApiKeyError(f"Set {name} in .env to use {self.platform} models")
+        return key
 
     @classmethod
     def get_client_class(cls, platform: str, model_type: ModelType) -> type["BaseClient"]:
@@ -109,3 +167,43 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
         Only clients of models whose catalog entry has supports_seed are given a seed; with the same seed and input,
         the model should make the same output.
         """
+
+
+def _declare_platform_details(client: str, platform: str, api_key_env: str | None, default_voice: str | None) -> None:
+    """Record a platform's details; another client may repeat them, but not change them."""
+    declared_key = BaseClient._api_key_envs.get(platform)
+    declared_voice = BaseClient._platforms.get(platform, Platform(platform)).default_voice
+    if api_key_env is not None and declared_key not in (None, api_key_env):
+        raise PlatformDetailsError(f"{client} names {api_key_env} for {platform}'s API key, but it's {declared_key}")
+    if default_voice is not None and declared_voice not in (None, default_voice):
+        raise PlatformDetailsError(
+            f"{client} gives {platform} the default voice {default_voice}, but it's {declared_voice}"
+        )
+    if api_key_env is not None:
+        BaseClient._api_key_envs[platform] = api_key_env
+    if default_voice is not None:
+        BaseClient._platforms[platform] = Platform(platform, default_voice)
+
+
+def _check_models(client: type[BaseClient], model_type: ModelType) -> None:
+    """A client lists only its own platform's models of its type, leaves retired and default to the database, and
+    repeats no model its platform's other clients list (models are keyed by platform and ID)."""
+    taken = {
+        model.id
+        for (platform, _), other in BaseClient._registry.items()
+        if platform == client.platform
+        for model in other.MODELS
+    }
+    for model in client.MODELS:
+        if model.platform != client.platform or model.type is not model_type:
+            raise DeclaredModelError(
+                f"{client.__name__} runs {client.platform} {model_type.value} models but lists {model} "
+                f"({model.type.value})"
+            )
+        if model.retired or model.is_default:
+            raise DeclaredModelError(
+                f"{client.__name__} sets retired or is_default on {model}; the database decides those"
+            )
+        if model.id in taken:
+            raise DeclaredModelError(f"{client.__name__} lists {model}, but {client.platform} already has that ID")
+        taken.add(model.id)

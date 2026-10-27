@@ -2,64 +2,69 @@
 
 The platforms and models that projects can choose live in the database, in the `platforms` and `models` tables. The code reads them as a `Catalog` (`server/catalog.py`).
 
-Catalog changes ship as **Alembic data migrations**. They're versioned in git, reviewed like code, and applied everywhere with `alembic upgrade head`, the same way as schema changes. The first one, `seed_initial_model_catalog`, is a working example.
+**The clients are the source of truth.** Each client in `server/clients/` lists the models it runs, with their capabilities, and `server/catalog_sync.py` brings the tables in line with them. The tables stay in the database because projects refer to their models, and because the database decides what code doesn't: which model of each type new projects use.
 
-A model can only run if a client is registered for its platform and type (`BaseClient` subclasses in `server/clients/`). `Pipeline.models_without_clients()` lists catalog models that can't run yet.
-
-## Making a change
-
-From the `server` folder:
+The sync runs after the migrations, in one command:
 
 ```
-../.venv/bin/alembic revision -m "add veo 4"
+python -m server.db.upgrade      # from the venv: ../.venv/bin/python -m server.db.upgrade in server/
 ```
 
-Then fill in `upgrade()` and `downgrade()` in the new file under `server/db/migrations/versions/`, and apply it with `../.venv/bin/alembic upgrade head`.
+Docker Compose's `migrate` service runs it before the API and workers start. With `compose.dev.yaml` (which runs the mounted `server/` folder), apply a change to a client with the command below; `run` waits for the sync to finish, so the API and workers only restart once it has succeeded:
 
-Write rows as literal values with a table defined inside the migration, as the seed migration does. **Don't import app code** (such as `server.db.tables` or `server.constants`): a migration must keep doing exactly what it did when it was written, even after that code changes.
+```
+docker compose run --rm migrate && docker compose restart api worker
+```
 
-### Add a model
+## Add a client
+A client needs nothing outside its own files. Put a platform's clients in a package of their own, such as `server/clients/google_client/` (every module under `server/clients/` is imported, so its classes register themselves):
+
 ```python
-models = sa.table("models", sa.column("platform"), sa.column("id"), sa.column("type"),
-                  sa.column("max_reference_images"), sa.column("supports_first_frame"),
-                  sa.column("clip_seconds", postgresql.ARRAY(sa.Integer)), sa.column("retired"), sa.column("notes"))
+# google_client.py: the platform's shared base
+class GoogleClient(BaseClient[InputT, OutputT], platform="google", api_key_env="GEMINI_API_KEY"):
+    """Shared base for clients of Google's models."""
 
-def upgrade():
-    op.bulk_insert(models, [{
-        "platform": "google", "id": "veo-4", "type": "video",
-        "max_reference_images": 3, "supports_first_frame": True, "clip_seconds": [4, 6, 8],
-        "retired": False, "notes": "Verified against https://... on 2026-11-01",
-    }])
+# google_video_client.py: one client per model type
+class GoogleVideoClient(GoogleClient[VideoInput, bytes], model_type=ModelType.VIDEO):
+    MODELS = (
+        Model("google", "gemini-omni-1.1-flash", ModelType.VIDEO, max_reference_images=6, supports_first_frame=True,
+              clip_seconds=tuple(range(3, 11)), aspect_ratios=("16:9", "9:16"), supports_seed=True,
+              notes="Verified against https://... on 2026-10-27. ..."),
+    )
 
-def downgrade():
-    op.execute(models.delete().where(models.c.platform == "google", models.c.id == "veo-4"))
+    def generate(self, input_data: VideoInput, seed: int | None = None) -> bytes:
+        ...  # self.api_key() is the key from GEMINI_API_KEY
 ```
-A new platform also needs a row in `platforms`, inserted first.
 
-### Fix a model's capabilities
-```python
-def upgrade():
-    op.execute(models.update()
-               .where(models.c.platform == "google", models.c.id == "veo-3.1-generate-preview")
-               .values(clip_seconds=[4, 6, 8], notes="Verified against https://... on 2026-11-01"))
-```
-In `downgrade()`, set the previous values back.
+- **Platform details** are keywords next to `platform=`: `api_key_env`, the environment variable holding the platform's API key, and `default_voice`, the voice for speakers without one (see below). `self.api_key()` reads the key from the environment or `.env` when it's called, and fails with "Set GEMINI_API_KEY in .env to use google models" without it.
+- **`MODELS`** lists each model the client runs, with the capabilities in the table below. A model's platform and type must be the client's, and its ID unique on the platform. Leave `retired` and `is_default` unset: the database decides those.
+- **Libraries** go in a `requirements.txt` in the package. The Docker image installs every client's, so add `--build` when you add or change one (`docker compose up -d --build`). In the venv, install them with:
 
-### Retire a model
-Set `retired` to true; don't delete the row. Retired models are no longer offered, but projects that already use them keep working until they choose another model. The database refuses to delete a model that a project still uses.
+  ```
+  .venv/bin/pip install -e "server[dev]" $(find server/clients -name requirements.txt -printf '-r %p ')
+  ```
 
-### Change the default model
-New projects use the model marked `is_default` for each type (one per type, never a retired one). To switch, clear the old default and set the new one in the same migration, in that order. On a real deployment, this is how projects stop starting on Mock.
+  A missing one fails `server/tests/test_imports.py`.
 
-### Set a platform's default voice
-`platforms.default_voice` is used for any speaker without a voice set on that platform. Leave it empty (as for every real platform today) to require a voice per character and for the narrator; the voice step then stops with "Set a voice for … on …" before calling the provider.
+## Changing models
+- **Fix a model's capabilities**: change its entry in `MODELS`. The next sync updates the row.
+- **Retire a model**: remove it from `MODELS`. The sync retires the row instead of deleting it: retired models are no longer offered, but projects that already use them keep them until they choose another model, and the database refuses to delete a model that a project still uses. Listing it again brings it back. The default model of its type is kept active, with a warning in the log, until another model is the default.
+- **A model's type** can't change: projects use it as the type it was. Give the new one another ID.
 
-### Add a model type
+## Change the default model
+New projects use the model marked `is_default` for each type (one per type, never a retired one). It's the database's choice, so the sync never changes it. Switch it with a data migration that clears the old default and sets the new one, in that order (or `ProjectStore.set_default_model`). On a real deployment, this is how projects stop starting on Mock.
+
+Write migration rows as literal values with a table defined inside the migration. **Don't import app code** (such as `server.db.tables` or `server.constants`): a migration must keep doing exactly what it did when it was written, even after that code changes. Create one from the `server` folder with `../.venv/bin/alembic revision -m "..."`.
+
+## A platform's default voice
+`default_voice` (in the database, `platforms.default_voice`) is used for any speaker without a voice set on that platform. Leave it unset (as for every real platform today) to require a voice per character and for the narrator; the voice step then stops with "Set a voice for … on …" before calling the provider.
+
+## Add a model type
 A type is more than data: it needs code (a `ModelType` value in `server/constants/ai_platforms.py`, its input and output in `server/clients/payloads.py`, and the steps and clients that use it). Add the code and a migration inserting the type's name into `model_types` in the same change. A test fails if the two don't match, and the database rejects models whose type isn't in `model_types`.
 
 ## Capabilities
 
-| Column | Meaning |
+| Field | Meaning |
 |---|---|
 | `type` | `text`, `image`, `video`, `speech`, `music`, `lipsync` or `sound` (sound effects and ambience) |
 | `max_reference_images` | How many reference images the model accepts (0 if none) |
@@ -70,7 +75,7 @@ A type is more than data: it needs code (a `ModelType` value in `server/constant
 | `supports_audio_reference` | Whether a music model can be given a track to make a variation on (`MusicInput.reference_audio`), for music a script asks for as a variation on a project track; without it, the variation is made from the track's description only |
 | `supports_seed` | Whether the model takes a seed, which makes a result repeatable: runs give it the output's, entry's or project's seed (see Seeds in `docs/api.md`) or a new one, recorded on the take; its client's `generate()` must pass `seed` on |
 | `supports_voice_cloning` | Whether a speech model can make a new voice from a recording of a speaker; its client must also implement `VoiceCloning` (`server/clients/speech_client.py`) |
-| `is_default` | The model new projects use for its type |
+| `is_default` | The model new projects use for its type (set in the database, not in `MODELS`) |
 | `notes` | Where and when the values were verified |
 
 Leave capabilities at their "not supported" defaults until they're checked against the provider's documentation, and record the source in `notes`.

@@ -46,13 +46,14 @@ services:
       retries: 15
     restart: unless-stopped
 
-  # Brings the schema up to date, then exits; the api and worker start once it has succeeded.
+  # Brings the schema up to date and syncs the model catalog with the clients, then exits; the api and worker
+  # start once it has succeeded.
   migrate:
     <<: *server
     build:
       context: .
       dockerfile: server/Dockerfile
-    command: ["alembic", "-c", "server/alembic.ini", "upgrade", "head"]
+    command: ["python", "-m", "server.db.upgrade"]
     volumes: []
     restart: "no"
     depends_on:

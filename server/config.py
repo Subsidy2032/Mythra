@@ -3,10 +3,12 @@
 Real environment variables override values in .env.
 """
 
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
+from dotenv import dotenv_values
 from pydantic import PositiveFloat, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
@@ -37,10 +39,7 @@ class Settings(BaseSettings):
     # Where the Ollama service that runs local text models listens (see docs/local-models.md).
     mythra_ollama_url: str = "http://127.0.0.1:11434"
 
-    anthropic_api_key: SecretStr | None = None
-    openai_api_key: SecretStr | None = None
-    gemini_api_key: SecretStr | None = None
-    elevenlabs_api_key: SecretStr | None = None
+    # Providers' API keys aren't settings: each platform's clients name the variable they read (env_secret).
 
     @classmethod
     def load(cls, env_file: Path | None = ENV_FILE, **values: Any) -> "Settings":
@@ -65,3 +64,14 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings.load()
+
+
+def env_secret(name: str, env_file: Path | None = None) -> str | None:
+    """A secret by its variable's name, such as a provider's API key: from the environment, else from env_file (the
+    repo's .env by default), read each time so a key added there is used without a restart. None when it's unset or
+    empty."""
+    value = os.environ.get(name)
+    env_file = env_file or ENV_FILE
+    if not value and env_file.is_file():
+        value = dotenv_values(env_file).get(name)
+    return value or None

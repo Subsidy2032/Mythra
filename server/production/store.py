@@ -108,7 +108,8 @@ class ProjectStore:
             ]
             return Catalog(models, platforms)
 
-    # Releases ship catalog changes as migrations (docs/model-catalog.md); these are for tests and the future API.
+    # The catalog comes from the clients' MODELS (server/catalog_sync.py, docs/model-catalog.md); these are for tests
+    # and the future API.
 
     def add_platform(self, platform: Platform) -> None:
         with self.sessions.begin() as session:

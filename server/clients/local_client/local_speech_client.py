@@ -2,7 +2,7 @@ from server.clients.local_client import kokoro_speech
 from server.clients.local_client.local_client import LocalClient
 from server.clients.payloads import AudioOutput, SpeechInput, Voice
 from server.clients.speech_client import SpeechVoices
-from server.constants.ai_platforms import ModelType
+from server.constants.ai_platforms import Model, ModelType
 
 _ACCENTS = {"a": "American English", "b": "British English"}
 _GENDERS = {"f": "female", "m": "male"}
@@ -29,6 +29,14 @@ VOICES = tuple(
 
 
 class LocalSpeechClient(LocalClient[SpeechInput, AudioOutput], SpeechVoices, model_type=ModelType.SPEECH):
+    MODELS = (
+        Model(
+            "local", "kokoro-82m", ModelType.SPEECH,
+            notes="Verified against https://huggingface.co/hexgrad/Kokoro-82M and kokoro 0.9.4 on 2026-10-19. "
+            "Apache 2.0. Offers its 28 English voices; no seed and no voice cloning.",
+        ),
+    )
+
     def generate(self, input_data: SpeechInput, seed: int | None = None) -> AudioOutput:
         if input_data.voice not in {voice.id for voice in VOICES}:
             raise ValueError(f"{input_data.voice} isn't one of Kokoro's English voices")

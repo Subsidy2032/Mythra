@@ -1,6 +1,6 @@
 import json
 
-from server.clients.mock_client.mock_client import MockClient, pick
+from server.clients.mock_client.mock_client import MockClient, mock_model, pick
 from server.clients.payloads import TextInput
 from server.constants.ai_platforms import ModelType
 
@@ -140,7 +140,8 @@ VOICES_HEADING = "Voices to choose from (ID: name, description):"
 
 
 class MockTextClient(MockClient[TextInput, str], model_type=ModelType.TEXT):
-    OUTPUTS = tuple(json.dumps(script, indent=2) for script in _SCRIPTS)
+    MODELS = (mock_model("mock-text", ModelType.TEXT),)
+    OUTPUTS =tuple(json.dumps(script, indent=2) for script in _SCRIPTS)
     SUGGESTIONS = _SUGGESTIONS
 
     def generate(self, input_data: TextInput, seed: int | None = None) -> str:

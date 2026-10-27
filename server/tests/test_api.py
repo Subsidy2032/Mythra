@@ -266,6 +266,26 @@ def test_scene_direction_and_deletion(client, pipeline, project_id):
     assert client.delete(SCENE_1).status_code == 404
 
 
+def test_scene_target_length_and_planned_length(client, pipeline, project_id):
+    assert client.post(f"/projects/{project_id}/scenes", json={"target_seconds": 20}).status_code == 201
+    assert client.get(SCENE_1).json()["target_seconds"] == 20
+    assert client.get(SCENE_1 + "/length").status_code == 409
+
+    client.post(SCENE_1 + "/jobs", json={"step": "script"})
+    pipeline.run(project_id, 1, "script")
+    # The kit script's shots plan no seconds, so each gets the kit video model's shortest clip.
+    assert client.get(SCENE_1 + "/length").json() == {
+        "seconds": 8, "target_seconds": 20, "shots": {"shot_01": 4, "shot_02": 4},
+    }
+
+    assert client.put(SCENE_1 + "/target-length", json={"target_seconds": 30}).status_code == 204
+    assert pipeline.load_scene(project_id, 1).target_seconds == 30
+    assert client.put(SCENE_1 + "/target-length", json={"target_seconds": None}).status_code == 204
+    assert pipeline.load_scene(project_id, 1).target_seconds is None
+    assert client.put(SCENE_1 + "/target-length", json={"target_seconds": 0}).status_code == 422
+    assert client.post(f"/projects/{project_id}/scenes", json={"target_seconds": -5}).status_code == 422
+
+
 def test_script_before_it_exists_is_a_conflict(client, project_id):
     client.post(f"/projects/{project_id}/scenes", json={})
     response = client.get(SCENE_1 + "/script")
@@ -407,6 +427,7 @@ def test_a_running_job_blocks_edits_but_not_reads_or_queuing(client, queue, proj
 
     busy = client.put(SCENE_1 + "/direction", json={"direction": "Rain"})
     assert busy.status_code == 409
+    assert client.put(SCENE_1 + "/target-length", json={"target_seconds": 20}).status_code == 409
     assert busy.json()["detail"] == (
         f"Project 'test-movie' is busy running job {job['id']}; wait for it to finish or cancel it"
     )

@@ -14,10 +14,12 @@ from server.api.schemas import (
     Direction,
     SceneCreate,
     SceneCreated,
+    SceneLengthOut,
     SceneSummaryOut,
     SeedChoice,
     SlotStatusOut,
     TakeChoice,
+    TargetLength,
 )
 from server.production.models import SceneState, Script, Slot
 
@@ -35,7 +37,7 @@ def list_scenes(project_id: str, pipeline: PipelineDep) -> list[SceneSummaryOut]
 
 @router.post(SCENES, status_code=201, dependencies=[Idle])
 def new_scene(project_id: str, body: SceneCreate, pipeline: PipelineDep) -> SceneCreated:
-    return SceneCreated(number=pipeline.new_scene(project_id, body.direction))
+    return SceneCreated(number=pipeline.new_scene(project_id, body.direction, body.target_seconds))
 
 
 @router.get(SCENE)
@@ -52,6 +54,17 @@ def delete_scene(project_id: str, scene: int, pipeline: PipelineDep) -> None:
 @router.put(SCENE + "/direction", status_code=204, dependencies=[Idle])
 def set_direction(project_id: str, scene: int, body: Direction, pipeline: PipelineDep) -> None:
     pipeline.set_direction(project_id, scene, body.direction)
+
+
+@router.put(SCENE + "/target-length", status_code=204, dependencies=[Idle])
+def set_target_length(project_id: str, scene: int, body: TargetLength, pipeline: PipelineDep) -> None:
+    pipeline.set_target_seconds(project_id, scene, body.target_seconds)
+
+
+@router.get(SCENE + "/length")
+def scene_length(project_id: str, scene: int, pipeline: PipelineDep) -> SceneLengthOut:
+    """How long the scene's shots run as planned, against its target length."""
+    return SceneLengthOut.of(pipeline.scene_length(project_id, scene))
 
 
 @router.get(SCENE + "/status")

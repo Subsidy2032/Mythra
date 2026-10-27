@@ -8,9 +8,11 @@ import {
   getProject,
   getProjectRules,
   getScene,
+  getSceneLength,
   getSceneStatus,
   getScript,
   listJobs,
+  type SceneLength,
   type Script,
 } from "@/lib/api";
 import { buildBoard, runSummary } from "@/lib/scene-board";
@@ -36,17 +38,20 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
   const number = Number(n);
   if (!Number.isInteger(number) || number < 1) notFound();
   const token = (await getSessionToken())!;
-  const [project, rules, scene, statuses, jobs, script] = await Promise.all([
+  /** null when the API answers 409, which it does while the scene has no script. */
+  const unlessConflict = <T,>(error: unknown): T | null => {
+    if (error instanceof ApiError && error.status === 409) return null;
+    throw error;
+  };
+  const [project, rules, scene, statuses, jobs, script, length] = await Promise.all([
     getProject(token, id),
     getProjectRules(token),
     getScene(token, id, number),
     getSceneStatus(token, id, number),
     listJobs(token, id, ["queued", "running"]),
-    // 409 while the scene has no script.
-    getScript(token, id, number).catch((error): Script | null => {
-      if (error instanceof ApiError && error.status === 409) return null;
-      throw error;
-    }),
+    getScript(token, id, number).catch(unlessConflict<Script>),
+    // Also 409 when a shot's clip length can't be worked out, such as a line too long for any clip.
+    getSceneLength(token, id, number).catch(unlessConflict<SceneLength>),
   ]).catch((error) => {
     if (error instanceof ApiError && error.status === 404) notFound();
     throw error;
@@ -63,6 +68,8 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
       <SceneHeader
         {...context}
         direction={scene.direction}
+        targetSeconds={scene.target_seconds}
+        plannedSeconds={length?.seconds ?? null}
         summary={runSummary(board).map(({ step, count }) => ({ label: step.label, count }))}
         scripted={script !== null}
         running={jobs.some((job) => job.scene === number)}

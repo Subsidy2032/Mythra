@@ -304,6 +304,9 @@ class Shot(Record):
     speaker: str | None = None
     line_kind: LineKind = "narration"
     sounds: list[SoundEffect] = []
+    # How long the script plans the shot to run. Its clip is the shortest the video model makes that fits this and the
+    # voice line; without it, the line alone decides.
+    seconds: float | None = Field(default=None, gt=0)
 
     @property
     def assigned_id(self) -> Id:
@@ -324,6 +327,8 @@ class Script(Record):
 class SceneState(Record):
     number: int
     direction: str | None = None
+    # About how long the scene should run, which the script plans its shots to; None leaves it to the story.
+    target_seconds: int | None = Field(default=None, gt=0)
     next_shot_number: int = 1
     next_effect_number: int = 1
     slots: dict[str, Slot] = {}

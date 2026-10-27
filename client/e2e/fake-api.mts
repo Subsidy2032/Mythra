@@ -318,7 +318,14 @@ type FakeTake = {
   created_at: string;
 };
 type FakeSlot = { takes: FakeTake[]; selected: number | null; error: string | null; seed: number | null; stale: boolean };
-type FakeScene = { number: number; direction: string | null; slots: Record<string, FakeSlot>; nextShot: number; nextEffect: number };
+type FakeScene = {
+  number: number;
+  direction: string | null;
+  target_seconds: number | null;
+  slots: Record<string, FakeSlot>;
+  nextShot: number;
+  nextEffect: number;
+};
 type FakeTarget = {
   scene: number | null;
   shot: string | null;
@@ -350,6 +357,7 @@ type FakeShot = {
   props: string[];
   images: Record<string, string[]>;
   sounds: { id?: string; description: string; start_seconds: number; duration_seconds: number }[];
+  seconds?: number | null;
 };
 type FakeScript = { summary: string; music: { needed: boolean }; ambience: { needed: boolean }; shots: FakeShot[] };
 type FakeJob = {
@@ -434,6 +442,13 @@ function madeFrom(scene: FakeScene, step: string, at: FakeTarget): Pick<FakeTake
 function scriptOf(scene: FakeScene): FakeScript | null {
   const slot = scene.slots.script;
   return slot?.selected ? (slot.takes[slot.selected - 1].content as FakeScript) : null;
+}
+
+// The fake video model's clip lengths: a shot gets the shortest that fits its planned seconds (shot_seconds).
+const CLIP_SECONDS = [4, 6, 8];
+
+function shotSeconds(shot: FakeShot): number {
+  return CLIP_SECONDS.find((seconds) => seconds >= (shot.seconds ?? 0)) ?? CLIP_SECONDS.at(-1)!;
 }
 
 /** Gives shots and sound effects without an ID the next one, as prepare_script does. */
@@ -1186,11 +1201,12 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async (request, [projectId]) => {
       projectOf(projectId);
       ensureIdle(projectId);
-      const { direction = null } = (await readJson(request)) as { direction?: string | null };
+      const body = (await readJson(request)) as { direction?: string | null; target_seconds?: number | null };
+      const { direction = null, target_seconds = null } = body;
       const byNumber = scenes.get(projectId) ?? new Map<number, FakeScene>();
       scenes.set(projectId, byNumber);
       const number = Math.max(0, ...byNumber.keys()) + 1;
-      byNumber.set(number, { number, direction, slots: {}, nextShot: 1, nextEffect: 1 });
+      byNumber.set(number, { number, direction, target_seconds, slots: {}, nextShot: 1, nextEffect: 1 });
       return [201, { number }];
     },
     "active",
@@ -1199,8 +1215,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     "GET",
     /^\/projects\/([\w-]+)\/scenes\/(\d+)$/,
     async (_request, [projectId, number]) => {
-      const { direction, slots } = sceneOf(projectId, Number(number));
-      return [200, { number: Number(number), direction, slots }];
+      const { direction, target_seconds, slots } = sceneOf(projectId, Number(number));
+      return [200, { number: Number(number), direction, target_seconds, slots }];
     },
     "active",
   ],
@@ -1226,6 +1242,36 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       // The script was written from it.
       if (scene.slots.script?.selected) scene.slots.script.stale = true;
       return [204];
+    },
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/target-length$/,
+    async (request, [projectId, number]) => {
+      const scene = sceneOf(projectId, Number(number));
+      ensureIdle(projectId);
+      const seconds = ((await readJson(request)) as { target_seconds: number | null }).target_seconds;
+      if (seconds !== null && !(Number.isInteger(seconds) && seconds > 0)) {
+        return [422, { detail: [{ msg: "Input should be greater than 0" }] }];
+      }
+      // The script was written to it, as to the direction.
+      if (seconds !== scene.target_seconds && scene.slots.script?.selected) scene.slots.script.stale = true;
+      scene.target_seconds = seconds;
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/length$/,
+    async (_request, [projectId, number]) => {
+      const scene = sceneOf(projectId, Number(number));
+      const script = scriptOf(scene);
+      if (!script) throw new HttpError(409, `Scene ${number} has no script yet`);
+      const shots = Object.fromEntries(script.shots.map((shot) => [shot.id!, shotSeconds(shot)]));
+      const seconds = Object.values(shots).reduce((total, each) => total + each, 0);
+      return [200, { seconds, target_seconds: scene.target_seconds, shots }];
     },
     "active",
   ],

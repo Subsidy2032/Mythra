@@ -30,6 +30,7 @@ from server.production.pipeline import (
     STEPS,
     Action,
     ClonedVoice,
+    SceneLength,
     SceneSummary,
     ShotReferences,
     SlotState,
@@ -134,10 +135,17 @@ class VoiceChoice(Body):
 
 class SceneCreate(Body):
     direction: str | None = None
+    target_seconds: int | None = Field(default=None, gt=0)
 
 
 class Direction(Body):
     direction: str | None
+
+
+class TargetLength(Body):
+    """About how long a scene should run, which its script is written to, or null to leave it to the story."""
+
+    target_seconds: int | None = Field(gt=0)
 
 
 class TakeChoice(Body):
@@ -298,6 +306,18 @@ class ShotReferencesOut(BaseModel):
 
 class SceneCreated(BaseModel):
     number: int
+
+
+class SceneLengthOut(BaseModel):
+    """How long the scene runs as planned, in seconds, against its target; shots is each shot's clip length by ID."""
+
+    seconds: int
+    target_seconds: int | None
+    shots: dict[str, int]
+
+    @classmethod
+    def of(cls, length: SceneLength) -> "SceneLengthOut":
+        return cls(**dataclasses.asdict(length))
 
 
 class SceneSummaryOut(BaseModel):

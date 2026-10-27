@@ -3,7 +3,8 @@
 import { redirect } from "next/navigation";
 
 import { errorState, type SaveState } from "@/lib/action-errors";
-import { deleteScene, queueSceneJob, setSceneDirection, type RunRequest } from "@/lib/api";
+import { deleteScene, queueSceneJob, setSceneDirection, setSceneTargetLength, type RunRequest } from "@/lib/api";
+import { parseTargetSeconds, TARGET_SECONDS_ERROR } from "@/lib/scene-length";
 import { getSessionToken } from "@/lib/session";
 
 // The scene page's actions. Each returns why it failed, if it did; the page refreshes itself after one succeeds.
@@ -43,10 +44,17 @@ export async function runTargets(
   }
 }
 
-/** Sets what happens in the scene; empty lets the story go on. The script goes out of date. */
-export async function setDirection(projectId: string, scene: number, direction: string): Promise<SaveState> {
+/**
+ * Sets what happens in the scene and about how long it runs (target, in seconds as typed); empty leaves either to the
+ * story. Changing either puts the script out of date.
+ */
+export async function saveDirection(projectId: string, scene: number, direction: string, target: string): Promise<SaveState> {
+  const seconds = parseTargetSeconds(target);
+  if (seconds === undefined) return { error: TARGET_SECONDS_ERROR };
   try {
-    await setSceneDirection(await token(), projectId, scene, direction.trim() || null);
+    const session = await token();
+    await setSceneDirection(session, projectId, scene, direction.trim() || null);
+    await setSceneTargetLength(session, projectId, scene, seconds);
   } catch (error) {
     return errorState(error);
   }

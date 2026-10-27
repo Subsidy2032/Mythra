@@ -25,6 +25,7 @@ _SCRIPTS = (
                 "line": "Nobody has answered a signal from out here in forty years.",
                 "speaker": None,
                 "line_kind": "narration",
+                "seconds": 6,
                 "sounds": [
                     {"description": "Slow breathing inside a helmet", "start_seconds": 0.0, "duration_seconds": 3.0},
                 ],
@@ -63,6 +64,7 @@ _SCRIPTS = (
                 "line": "",
                 "speaker": None,
                 "line_kind": "narration",
+                "seconds": 6,
                 "sounds": [
                     {"description": "A roll of distant thunder", "start_seconds": 1.0, "duration_seconds": 2.0},
                 ],

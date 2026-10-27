@@ -49,6 +49,34 @@ test("a project's page adds a scene from its direction and opens it", async ({ p
   await expect(card).toContainText("No script yet");
 });
 
+test("a scene's length is set with its direction and shown against its plan", async ({ page, request }) => {
+  await project(request);
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+  await page.goto("/projects/night-signal");
+  await page.getByLabel(/About how long, in seconds/).fill("20");
+  await page.getByRole("button", { name: "New scene" }).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  await expect(page.getByText("Aims for about 20 s")).toBeVisible();
+
+  // The fake script's two shots plan no seconds, so each gets the shortest clip, 4 s: far short of 20.
+  await page.getByRole("button", { name: "Write script" }).click();
+  await moveJobs(request, "finish");
+  await page.reload();
+  await expect(page.getByText(/Runs 8 s as planned, aiming for about 20 s — edit the script's shot lengths/)).toBeVisible();
+
+  await page.getByRole("button", { name: "Give it a direction" }).click();
+  await page.getByLabel(/About how long, in seconds/).fill("9");
+  await page.getByRole("button", { name: "Save direction" }).click();
+  await expect(page.getByText("Runs 8 s as planned, aiming for about 9 s", { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Out of date/ })).toBeVisible();
+
+  await page.getByRole("button", { name: "Give it a direction" }).click();
+  await page.getByLabel(/About how long, in seconds/).fill("soon");
+  await page.getByRole("button", { name: "Save direction" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Give the length as a whole number of seconds" })).toBeVisible();
+});
+
 test("writing the script shows the job, then a row per shot", async ({ page, request }) => {
   await project(request);
   const call = await asAlice(request);

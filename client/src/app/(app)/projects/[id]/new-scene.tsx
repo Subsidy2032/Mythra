@@ -31,6 +31,11 @@ export function NewScene({ projectId, number }: { projectId: string; number: num
         />
       </label>
       <p className={controls.hint}>Leave it empty and the script carries the story on from the scenes before.</p>
+      <label>
+        About how long, in seconds? <span className={controls.optional}>optional</span>
+        <input name="target_seconds" inputMode="numeric" placeholder="20" />
+      </label>
+      <p className={controls.hint}>The script plans its shots to add up to it. Leave it empty and the story decides.</p>
       {state?.error && (
         <p className={controls.error} role="alert">
           {state.error}

@@ -4,16 +4,22 @@ import { redirect } from "next/navigation";
 
 import { errorState, type SaveState } from "@/lib/action-errors";
 import { ApiError, cancelJob, createScene, queueReference, type Target } from "@/lib/api";
+import { parseTargetSeconds, TARGET_SECONDS_ERROR } from "@/lib/scene-length";
 import { getSessionToken } from "@/lib/session";
 
-/** Adds a scene after the last one, then opens it. direction: what happens in it; empty lets the story go on. */
+/**
+ * Adds a scene after the last one, then opens it. direction: what happens in it; empty lets the story go on.
+ * target_seconds: about how long it should run; empty leaves it to the story.
+ */
 export async function newScene(projectId: string, _state: SaveState, formData: FormData): Promise<SaveState> {
   const token = await getSessionToken();
   if (!token) redirect("/login");
   const direction = String(formData.get("direction") ?? "").trim();
+  const target = parseTargetSeconds(String(formData.get("target_seconds") ?? ""));
+  if (target === undefined) return { error: TARGET_SECONDS_ERROR };
   let scene: number;
   try {
-    scene = await createScene(token, projectId, direction || null);
+    scene = await createScene(token, projectId, direction || null, target);
   } catch (error) {
     return errorState(error);
   }

@@ -334,6 +334,7 @@ class ProjectStore:
             return SceneState(
                 number=row.number,
                 direction=row.direction,
+                target_seconds=row.target_seconds,
                 next_shot_number=row.next_shot_number,
                 next_effect_number=row.next_effect_number,
                 slots=_load_slots(session, project_id, number),
@@ -353,6 +354,7 @@ class ProjectStore:
                 elif row.version != scene.version:
                     raise ConcurrentEditError(f"Scene {scene.number} was changed by someone else since it was loaded")
                 row.direction = scene.direction
+                row.target_seconds = scene.target_seconds
                 row.next_shot_number = scene.next_shot_number
                 row.next_effect_number = scene.next_effect_number
                 row.version = scene.version + 1

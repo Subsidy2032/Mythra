@@ -50,7 +50,7 @@ class VideoStep(Step):
         return Plan(
             prompt=describe_shot(ctx.project, shot, references),
             params={
-                "duration_seconds": clip_seconds(model, voice_seconds(ctx, target)),
+                "duration_seconds": clip_seconds(model, voice_seconds(ctx, target), shot.seconds),
                 "aspect_ratio": aspect_ratio_for(model, ctx.project.aspect_ratio),
             },
             files=files,
@@ -74,8 +74,10 @@ _VIDEO_STEP = VideoStep()
 
 
 def shot_seconds(ctx, scene: int, shot_id: str) -> int:
-    """Length of a shot's clip: the shortest the chosen video model offers that fits the shot's spoken line."""
-    return clip_seconds(ctx.model(_VIDEO_STEP), voice_seconds(ctx, Target.for_shot(scene, shot_id)))
+    """Length of a shot's clip: the shortest the chosen video model offers that fits the shot's spoken line and the
+    length its script plans."""
+    target = Target.for_shot(scene, shot_id)
+    return clip_seconds(ctx.model(_VIDEO_STEP), voice_seconds(ctx, target), ctx.shot(target).seconds)
 
 
 def scene_seconds(ctx, scene: int) -> int:
@@ -89,11 +91,13 @@ def voice_seconds(ctx, target: Target) -> float | None:
     return take.duration_seconds if take else None
 
 
-def clip_seconds(model: Model, voice_seconds: float | None) -> int:
-    """The shortest clip length the model offers that fits the spoken line."""
+def clip_seconds(model: Model, voice_seconds: float | None, planned_seconds: float | None = None) -> int:
+    """The shortest clip length the model offers that fits the spoken line and the planned length. A planned length
+    beyond the model's longest clip gets the longest; a line can't be cut short, so one too long for it fails."""
     if not model.clip_seconds:
         raise StepError(f"{model.id} has no clip lengths set (clip_seconds), so a clip length can't be chosen")
-    needed = voice_seconds or 0
+    planned = min(planned_seconds or 0, model.clip_seconds[-1])
+    needed = max(voice_seconds or 0, planned)
     for seconds in model.clip_seconds:
         if seconds >= needed:
             return seconds

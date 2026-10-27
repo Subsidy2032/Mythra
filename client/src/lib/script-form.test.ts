@@ -21,6 +21,7 @@ const SCRIPT: Script = {
       id: "shot_01",
       visual: "The lighthouse at dusk",
       camera: "Wide",
+      seconds: 6,
       location: "lighthouse",
       characters: [],
       props: [],
@@ -34,6 +35,7 @@ const SCRIPT: Script = {
       id: "shot_02",
       visual: "Mara looks up",
       camera: "Close-up",
+      seconds: null,
       location: "lighthouse",
       characters: ["mara"],
       props: [],
@@ -55,6 +57,7 @@ it("goes back to the script it came from, IDs and what the script added included
   expect(input.ambience.mode).toBe("new");
   expect(input.shots.map((shot) => shot.key)).toEqual([-1, -3]);
   expect(input.shots[0].sounds[0]).toMatchObject({ key: -2, id: "sfx_01", start: "0.5", duration: "1.5", track: "" });
+  expect(input.shots.map((shot) => shot.seconds)).toEqual(["6", ""]);
   expect(fromScriptInput(input)).toEqual({ ...SCRIPT, ambience: { needed: true, description: "Surf and wind", track: null } });
 });
 
@@ -100,6 +103,9 @@ it("says what's missing or wrong, by shot", () => {
   expect(check({ ambience: { mode: "new", description: " ", track: "" } })).toBe("Describe the ambience, or choose none");
   expect(check({ shots: [] })).toBe("A script needs at least one shot");
   expect(check({ shots: [first, { ...second, visual: "" }] })).toBe("Shot 2: describe what it shows");
+  expect(check({ shots: [first, { ...second, seconds: "0" }] })).toBe("Shot 2: give its length in seconds, or leave it empty");
+  expect(check({ shots: [first, { ...second, seconds: "soon" }] })).toBe("Shot 2: give its length in seconds, or leave it empty");
+  expect(fromScriptInput({ ...input, shots: [{ ...first, seconds: " 4.5 " }] }).shots[0].seconds).toBe(4.5);
   expect(check({ shots: [first, { ...second, speaker: "" }] })).toBe("Shot 2: choose who speaks the line");
   expect(check({ shots: [first, { ...second, line: " " }] })).toBe("Shot 2: write the line, or make it narration");
   const sound = first.sounds[0];

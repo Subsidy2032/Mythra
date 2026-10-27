@@ -23,10 +23,14 @@ from server.production.models import (
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.reference_image_step import PICTURE_STEPS
 from server.production.steps.tracks import track_kind, track_steps
+from server.production.steps.video_step import VideoStep
 from server.production.target import Target
 
+# How fast a line is spoken, for the prompt's advice on how long a shot with a line has to be.
+WORDS_PER_SECOND = 2.5
+
 _EXAMPLE = {
-    "summary": "One or two sentences describing what happens in this scene.",
+    "summary": "One or two sentences describing what happens in this scene, naming who and what by name",
     "music": {
         "needed": True,
         "description": "Style and mood of the score, or empty if not needed",
@@ -43,7 +47,7 @@ _EXAMPLE = {
     "new_props": [{"id": "lowercase_id", "name": "Name", "description": "What the object looks like"}],
     "shots": [
         {
-            "visual": "What the camera sees",
+            "visual": "What the camera sees, with characters, places and props by name",
             "camera": "Framing and movement, e.g. wide, slow push in",
             "location": "a location id",
             "characters": ["character ids visible in the shot"],
@@ -52,6 +56,7 @@ _EXAMPLE = {
             "line": "One spoken line, or empty",
             "speaker": "a character id, or null for the narrator",
             "line_kind": "dialogue if spoken on screen, otherwise narration (also when there's no line)",
+            "seconds": 4,
             "sounds": [
                 {
                     "description": "One distinct sound event, e.g. a metal door slams",
@@ -81,16 +86,22 @@ class ScriptStep(Step):
     def plan(self, ctx, target):
         project = ctx.project
         direction = ctx.current_scene.direction
+        target_seconds = ctx.current_scene.target_seconds
+        length = _length_rule(target_seconds, ctx.model(VideoStep()).clip_seconds)
+        hash_basis = {
+            "premise": project.premise,
+            "style": project.style,
+            "direction": direction,
+            "documents": [[document.name, document.text] for document in project.documents],
+        }
+        # Left out without a target, so scripts written before scenes had one aren't outdated.
+        if target_seconds is not None:
+            hash_basis["target_seconds"] = target_seconds
         return Plan(
-            prompt=_prompt(project, ctx.previous_summaries(), direction, _reference_limit(ctx)),
-            # The bible and earlier scenes are context; only these make a script outdated. Documents are
-            # instructions, like the premise.
-            hash_basis={
-                "premise": project.premise,
-                "style": project.style,
-                "direction": direction,
-                "documents": [[document.name, document.text] for document in project.documents],
-            },
+            prompt=_prompt(project, ctx.previous_summaries(), direction, _reference_limit(ctx), length),
+            # The bible, earlier scenes and the video model are context; only these make a script outdated.
+            # Documents are instructions, like the premise.
+            hash_basis=hash_basis,
         )
 
     def produce(self, ctx, target, plan):
@@ -328,6 +339,24 @@ entry's second, so give an entry more than one image only when it matters and th
 entries."""
 
 
+def _length_rule(target_seconds: int | None, clip_seconds: tuple[int, ...]) -> str:
+    """What the prompt says about the scene's length and its shots' seconds."""
+    if target_seconds is None:
+        rule = "Make the scene as long as the story needs."
+    else:
+        rule = f"This scene should run about {target_seconds} seconds: its shots' seconds add up to about that."
+    if not clip_seconds:
+        clips = "Keep each shot to a few seconds."
+    elif list(clip_seconds) == list(range(clip_seconds[0], clip_seconds[-1] + 1)):
+        clips = f"The video model makes clips of {clip_seconds[0]} to {clip_seconds[-1]} seconds."
+    else:
+        lengths = ", ".join(str(seconds) for seconds in clip_seconds[:-1]) + f" or {clip_seconds[-1]}"
+        clips = f"The video model makes clips of {lengths} seconds, so give each shot one of those."
+    return f"""{rule} Give each shot its length in seconds. {clips}
+A spoken line takes about {WORDS_PER_SECOND:g} words a second plus a short pause, and its shot has to be
+long enough for it."""
+
+
 def _images(entry) -> str:
     """An entry's other images, for the prompt's list of the bible."""
     if not entry.extra_images:
@@ -346,7 +375,9 @@ def _track(project: Project, track: Track) -> str:
     return line
 
 
-def _prompt(project: Project, summaries: list[tuple[int, str]], direction: str | None, reference_limit: int) -> str:
+def _prompt(
+    project: Project, summaries: list[tuple[int, str]], direction: str | None, reference_limit: int, length: str
+) -> str:
     characters = "\n".join(f"- {c.id}: {c.name}, {c.description}{_images(c)}" for c in project.characters)
     locations = "\n".join(f"- {loc.id}: {loc.name}, {loc.description}{_images(loc)}" for loc in project.locations)
     props = "\n".join(
@@ -387,8 +418,10 @@ Story so far:
 
 Direction for this scene: {direction or "Continue the story naturally."}
 
-Break the scene into short shots of a few seconds each, with at most one spoken line per shot.
-Refer to characters, locations and props by their ids, and list the props visible in each shot.
+Break the scene into shots, with at most one spoken line per shot. {length}
+In the fields that take ids (location, characters, props, images, speaker and the tracks), refer to
+characters, locations and props by their ids, and list the props visible in each shot. In the
+summary, visual, camera and line, call them by their names, as a viewer would.
 Some have other images besides their main one (listed with them, by id). In a shot's images, give
 the ids of the images of an entry that fit what the camera sees, such as a side view for a profile
 shot; an entry left out shows its main image. {_images_rule(reference_limit)}

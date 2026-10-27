@@ -13,6 +13,7 @@ import {
   selectReferenceTake,
   selectTake,
   setSceneDirection,
+  setSceneTargetLength,
   setSlotSeed,
   uploadReferenceImage,
   uploadTake,
@@ -25,7 +26,7 @@ import { imageFile, isPng } from "@/test/images";
 import { formData, jar, redirectOf } from "@/test/next";
 
 import { makeReferences, newScene, stopJobs } from "./actions";
-import { removeScene, runScene, runTargets, setDirection } from "./scenes/[n]/actions";
+import { removeScene, runScene, runTargets, saveDirection } from "./scenes/[n]/actions";
 import { saveSceneScript } from "./scenes/[n]/script/actions";
 import { chooseTake, keepTake, makeTake, pinSeed, uploadOutputTake, type Output } from "./take-actions";
 
@@ -54,7 +55,13 @@ it("adds a scene and opens it; an empty direction lets the story go on", async (
   expect(await redirectOf(newScene("night-signal", undefined, formData({ direction: "  " })))).toBe(
     "/projects/night-signal/scenes/3",
   );
-  expect(createScene).toHaveBeenCalledWith("t1", "night-signal", null);
+  expect(createScene).toHaveBeenCalledWith("t1", "night-signal", null, null);
+  await redirectOf(newScene("night-signal", undefined, formData({ direction: "Rain", target_seconds: " 20 " })));
+  expect(createScene).toHaveBeenLastCalledWith("t1", "night-signal", "Rain", 20);
+  expect(await newScene("night-signal", undefined, formData({ target_seconds: "soon" }))).toEqual({
+    error: "Give the length as a whole number of seconds, or leave it empty",
+  });
+  expect(createScene).toHaveBeenCalledTimes(2);
   vi.mocked(createScene).mockRejectedValue(BUSY);
   expect(await newScene("night-signal", undefined, formData({ direction: "Rain" }))).toEqual({ error: BUSY.message });
 });
@@ -84,9 +91,16 @@ it("queues the scene's runs: everything, a step, or a step for each target that 
   expect(queueReference).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side");
 });
 
-it("sets the direction and deletes the scene, saying why it can't while a job runs", async () => {
-  await setDirection("night-signal", 2, "  ");
+it("sets the direction and length and deletes the scene, saying why it can't while a job runs", async () => {
+  await saveDirection("night-signal", 2, "  ", "");
   expect(setSceneDirection).toHaveBeenCalledWith("t1", "night-signal", 2, null);
+  expect(setSceneTargetLength).toHaveBeenCalledWith("t1", "night-signal", 2, null);
+  await saveDirection("night-signal", 2, "Rain", "30");
+  expect(setSceneTargetLength).toHaveBeenLastCalledWith("t1", "night-signal", 2, 30);
+  expect(await saveDirection("night-signal", 2, "Rain", "0")).toEqual({
+    error: "Give the length as a whole number of seconds, or leave it empty",
+  });
+  expect(setSceneDirection).toHaveBeenCalledTimes(2);
   expect(await redirectOf(removeScene("night-signal", 2))).toBe("/projects/night-signal");
   vi.mocked(deleteScene).mockRejectedValue(BUSY);
   expect(await removeScene("night-signal", 2)).toEqual({ error: BUSY.message });

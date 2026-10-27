@@ -54,6 +54,17 @@
   letter-spacing: -0.015em;
 }
 
+/* How long the scene runs as planned, against its target; off target, in the warning color. */
+.length {
+  margin: 0 0 6px;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.offTarget {
+  color: var(--warning);
+}
+
 .link {
   padding: 0;
   font: inherit;

@@ -7,23 +7,27 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import type { SaveState } from "@/lib/action-errors";
+import { lengthNote } from "@/lib/scene-length";
 
-import { removeScene, runScene, setDirection } from "./actions";
+import { removeScene, runScene, saveDirection } from "./actions";
 import styles from "./scene.module.css";
 
 const BUSY = "Wait for the running job to finish, or stop it";
 
 /**
- * The scene's number and direction (what happens in it, which the script is written from), the button that runs
- * everything that can run, and deleting the scene. summary: what a run would make, by step. scripted: the scene has a
- * script, so the summary counts its shots' outputs. running: one of the scene's jobs hasn't finished. busy: a job of
- * the project runs, so edits wait.
+ * The scene's number and direction (what happens in it, which the script is written from) with about how long it
+ * should run (targetSeconds) against how long its shots run as planned (plannedSeconds, null without a script), the
+ * button that runs everything that can run, and deleting the scene. summary: what a run would make, by step.
+ * scripted: the scene has a script, so the summary counts its shots' outputs. running: one of the scene's jobs hasn't
+ * finished. busy: a job of the project runs, so edits wait.
  */
 export function SceneHeader({
   projectId,
   scene,
   busy,
   direction,
+  targetSeconds,
+  plannedSeconds,
   summary,
   scripted,
   running,
@@ -32,6 +36,8 @@ export function SceneHeader({
   scene: number;
   busy: boolean;
   direction: string | null;
+  targetSeconds: number | null;
+  plannedSeconds: number | null;
   summary: { label: string; count: number }[];
   scripted: boolean;
   running: boolean;
@@ -39,6 +45,8 @@ export function SceneHeader({
   const router = useRouter();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(direction ?? "");
+  const [targetDraft, setTargetDraft] = useState(targetSeconds === null ? "" : String(targetSeconds));
+  const length = lengthNote(plannedSeconds, targetSeconds);
   const [pending, startPending] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
@@ -61,14 +69,18 @@ export function SceneHeader({
             className={`${styles.directionForm} ${controls.fields}`}
             onSubmit={(event) => {
               event.preventDefault();
-              act(() => setDirection(projectId, scene, draft), () => setEditing(false));
+              act(() => saveDirection(projectId, scene, draft, targetDraft), () => setEditing(false));
             }}
           >
             <label>
               What happens in this scene? <span className={controls.optional}>optional</span>
               <textarea value={draft} onChange={(event) => setDraft(event.target.value)} rows={3} autoFocus />
             </label>
-            <p className={controls.hint}>The script is written from it, so changing it puts the script out of date.</p>
+            <label>
+              About how long, in seconds? <span className={controls.optional}>optional</span>
+              <input value={targetDraft} onChange={(event) => setTargetDraft(event.target.value)} inputMode="numeric" />
+            </label>
+            <p className={controls.hint}>The script is written from these, so changing them puts the script out of date.</p>
             <div className={styles.directionActions}>
               <button type="button" className={controls.secondary} onClick={() => setEditing(false)}>
                 Cancel
@@ -81,11 +93,18 @@ export function SceneHeader({
         ) : (
           <>
             <h1 className={direction ? undefined : styles.muted}>{direction ?? "The story goes on from the scenes before."}</h1>
+            {length && (
+              <p className={length.offTarget ? `${styles.length} ${styles.offTarget}` : styles.length}>
+                {length.text}
+                {length.offTarget && " — edit the script's shot lengths, or write it again"}
+              </p>
+            )}
             <button
               type="button"
               className={styles.link}
               onClick={() => {
                 setDraft(direction ?? "");
+                setTargetDraft(targetSeconds === null ? "" : String(targetSeconds));
                 setEditing(true);
               }}
             >

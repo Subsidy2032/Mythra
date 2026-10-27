@@ -207,6 +207,7 @@ class SceneRow(Base):
     project_id: Mapped[str] = mapped_column(Id, ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
     number: Mapped[int] = mapped_column(Integer, primary_key=True)
     direction: Mapped[str | None] = mapped_column(Text)
+    target_seconds: Mapped[int | None] = mapped_column(Integer)
     next_shot_number: Mapped[int] = mapped_column(Integer)
     next_effect_number: Mapped[int] = mapped_column(Integer, server_default="1")
     version: Mapped[int] = mapped_column(Integer)

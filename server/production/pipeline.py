@@ -67,6 +67,7 @@ from server.production.steps.reference_image_step import (
 )
 from server.production.steps.script_step import ScriptUse, prepare_script, script_uses
 from server.production.steps.tracks import track_steps
+from server.production.steps.video_step import shot_seconds
 from server.production.store import ProjectStore
 from server.production.suggestions import (
     IMAGE_STEP,
@@ -141,6 +142,16 @@ class SceneSummary:
 class Action:
     step: str
     target: Target
+
+
+@dataclass(frozen=True)
+class SceneLength:
+    """How long a scene runs as planned (see Pipeline.scene_length), in seconds."""
+
+    seconds: int
+    target_seconds: int | None
+    # Each shot's clip length, by shot ID, in the script's order.
+    shots: dict[str, int]
 
 
 @dataclass(frozen=True)
@@ -784,10 +795,10 @@ class Pipeline:
         return self.store.load_scene(project_id, scene)
 
     @_logged
-    def new_scene(self, project_id: str, direction: str | None = None) -> int:
+    def new_scene(self, project_id: str, direction: str | None = None, target_seconds: int | None = None) -> int:
         self.store.load_project(project_id)
         number = max(self.store.scene_numbers(project_id), default=0) + 1
-        self.store.save_scene(project_id, SceneState(number=number, direction=direction))
+        self.store.save_scene(project_id, SceneState(number=number, direction=direction, target_seconds=target_seconds))
         _info("scene created", scene=number)
         return number
 
@@ -831,6 +842,22 @@ class Pipeline:
         state.direction = direction
         self.store.save_scene(project_id, state)
         _info("direction changed")
+
+    @_logged
+    def set_target_seconds(self, project_id: str, scene: int, seconds: int | None) -> None:
+        """Set about how long the scene should run, which its script is written to; None leaves it to the story."""
+        state = self.store.load_scene(project_id, scene)
+        state.target_seconds = seconds
+        self.store.save_scene(project_id, state)
+        _info("target length changed", target_seconds=seconds)
+
+    @_logged
+    def scene_length(self, project_id: str, scene: int) -> SceneLength:
+        """How long the scene's shots run as planned: each shot's clip length, from its voice take where there is one,
+        else its planned seconds (see shot_seconds)."""
+        ctx = self._context(project_id, scene)
+        shots = {shot.assigned_id: shot_seconds(ctx, scene, shot.assigned_id) for shot in ctx.script().shots}
+        return SceneLength(seconds=sum(shots.values()), target_seconds=ctx.current_scene.target_seconds, shots=shots)
 
     @_logged
     def script(self, project_id: str, scene: int) -> Script:

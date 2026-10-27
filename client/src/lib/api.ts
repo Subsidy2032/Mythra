@@ -165,6 +165,15 @@ export type SceneSummary = {
 export type Scene = {
   number: number;
   direction: string | null;
+  // About how long it should run, which its script is written to; null leaves it to the story.
+  target_seconds: number | null;
+};
+
+/** How long a scene's shots run as planned (GET …/scenes/{n}/length): in all, and each shot's clip, by shot ID. */
+export type SceneLength = {
+  seconds: number;
+  target_seconds: number | null;
+  shots: Record<string, number>;
 };
 
 export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
@@ -210,12 +219,14 @@ export type SoundEffect = {
 
 /**
  * One shot of a script. images: which images of each entry in it to show, by entry ID ("main" for the main one).
- * speaker: a character's ID, or null for the narrator.
+ * speaker: a character's ID, or null for the narrator. seconds: how long it's planned to run; without it, its clip is
+ * just long enough for its line.
  */
 export type Shot = {
   id?: string | null;
   visual: string;
   camera: string;
+  seconds?: number | null;
   location: string | null;
   characters: string[];
   props: string[];
@@ -649,12 +660,20 @@ export function listScenes(token: string, projectId: string): Promise<SceneSumma
   return request(scenesPath(projectId), { token });
 }
 
-/** Adds a scene after the last one; direction says what happens in it, or with null, the story goes on. */
-export async function createScene(token: string, projectId: string, direction: string | null): Promise<number> {
+/**
+ * Adds a scene after the last one; direction says what happens in it, or with null, the story goes on. targetSeconds:
+ * about how long it should run, or null to leave it to the story.
+ */
+export async function createScene(
+  token: string,
+  projectId: string,
+  direction: string | null,
+  targetSeconds: number | null = null,
+): Promise<number> {
   const created = await request<{ number: number }>(scenesPath(projectId), {
     method: "POST",
     token,
-    body: { direction },
+    body: { direction, target_seconds: targetSeconds },
   });
   return created.number;
 }
@@ -671,6 +690,16 @@ export function deleteScene(token: string, projectId: string, scene: number): Pr
 /** Sets what happens in the scene, which the script is written from; null lets the story go on. */
 export function setSceneDirection(token: string, projectId: string, scene: number, direction: string | null): Promise<void> {
   return request(`${scenesPath(projectId)}/${scene}/direction`, { method: "PUT", token, body: { direction } });
+}
+
+/** Sets about how long the scene should run, which the script is written to; null leaves it to the story. */
+export function setSceneTargetLength(token: string, projectId: string, scene: number, seconds: number | null): Promise<void> {
+  return request(`${scenesPath(projectId)}/${scene}/target-length`, { method: "PUT", token, body: { target_seconds: seconds } });
+}
+
+/** How long the scene's shots run as planned; the API answers 409 while the scene has no script. */
+export function getSceneLength(token: string, projectId: string, scene: number): Promise<SceneLength> {
+  return request(`${scenesPath(projectId)}/${scene}/length`, { token });
 }
 
 /** Where every output of the scene stands, in the order the steps run. */

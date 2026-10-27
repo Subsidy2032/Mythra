@@ -8,12 +8,16 @@ import { newKey } from "@/lib/keys";
 /** A shot's sound effect: what it is (or an effect track), when it starts in the shot and how long it lasts. */
 export type SoundInput = { key: number; id: string | null; description: string; start: string; duration: string; track: string };
 
-/** A shot. location and speaker are "" for none (the narrator, for speaker). images: by entry, the images to show. */
+/**
+ * A shot. location and speaker are "" for none (the narrator, for speaker). images: by entry, the images to show.
+ * seconds: how long it's planned to run, "" to leave it to its line.
+ */
 export type ShotInput = {
   key: number;
   id: string | null;
   visual: string;
   camera: string;
+  seconds: string;
   location: string;
   characters: string[];
   props: string[];
@@ -43,7 +47,7 @@ export function blankSound(): SoundInput {
 
 export function blankShot(): ShotInput {
   return {
-    ...{ key: newKey(), id: null, visual: "", camera: "", location: "", characters: [], props: [], images: {} },
+    ...{ key: newKey(), id: null, visual: "", camera: "", seconds: "", location: "", characters: [], props: [], images: {} },
     ...{ lineKind: "narration", speaker: "", line: "", sounds: [] },
   };
 }
@@ -79,6 +83,7 @@ export function toScriptInput(script: Script | null): ScriptInput {
       id: shot.id ?? null,
       visual: shot.visual,
       camera: shot.camera,
+      seconds: shot.seconds == null ? "" : String(shot.seconds),
       location: shot.location ?? "",
       characters: shot.characters,
       props: shot.props,
@@ -120,6 +125,7 @@ export function fromScriptInput(input: ScriptInput): Script {
       id: shot.id,
       visual: shot.visual.trim(),
       camera: shot.camera.trim(),
+      seconds: shot.seconds.trim() ? Number(shot.seconds) : null,
       ...shotEntries(shot),
       line: shot.line.trim(),
       // The narrator speaks narration, whoever was chosen before.
@@ -194,6 +200,10 @@ export function validateScript(input: ScriptInput): string | null {
   for (const [index, shot] of input.shots.entries()) {
     const name = `Shot ${index + 1}`;
     if (!shot.visual.trim()) return `${name}: describe what it shows`;
+    const seconds = Number(shot.seconds);
+    if (shot.seconds.trim() && !(Number.isFinite(seconds) && seconds > 0)) {
+      return `${name}: give its length in seconds, or leave it empty`;
+    }
     if (shot.lineKind === "dialogue" && !shot.speaker) return `${name}: choose who speaks the line`;
     if (shot.lineKind === "dialogue" && !shot.line.trim()) return `${name}: write the line, or make it narration`;
     for (const [number, sound] of shot.sounds.entries()) {

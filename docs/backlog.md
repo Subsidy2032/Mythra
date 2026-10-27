@@ -11,6 +11,9 @@ Nothing is queued; pick the next items from Later.
 ### Scene assembly
 Join a scene's shots into one playable file: each shot's lip-synced clip (or its video, when the shot has no dialogue), its voice line, its sound effects at their start times, and the scene's ambience (looped as needed) and music underneath, with the scene's WebVTT captions as a subtitle track. Likely done with ffmpeg. The Mock platform already makes real (tiny) files to assemble: PNG keyframes, MP3 audio, and H.264 MP4 videos and lip-synced clips (`server/clients/mock_client/mock_mp4.py`), the clips with the voice as their sound.
 
+### Clip lengths as a range
+`clip_seconds` lists whole seconds, made for models with fixed lengths (Veo's 4, 6 and 8). Gemini Omni Flash makes any length from 3 to 10 seconds, fractions included, so its catalog entry lists 3 to 10, and a shot planned at 4.5 s, or a 4.2 s voice line, gets a 5 s clip. A `min_seconds`/`max_seconds` range on `Model`, for models that take any length, would let each clip match its plan and its line exactly (`clip_seconds` in `server/production/steps/video_step.py`), and the script prompt could say so.
+
 ### Matching clip formats
 Different video models produce different resolutions and frame rates, and assembly needs clips that match. Record resolution and frame rate in the model catalog, and give projects a target format that the video step checks, as it already does for aspect ratios.
 

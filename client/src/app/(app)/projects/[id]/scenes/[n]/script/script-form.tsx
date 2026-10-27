@@ -331,6 +331,15 @@ function ShotCard({
           ))}
         </select>
       </label>
+      <label>
+        Length in seconds <span className={controls.optional}>optional</span>
+        <input
+          inputMode="decimal"
+          value={shot.seconds}
+          onChange={(event) => onChange({ seconds: event.target.value })}
+          placeholder="Just long enough for its line"
+        />
+      </label>
 
       <Chips
         label="Characters in it"

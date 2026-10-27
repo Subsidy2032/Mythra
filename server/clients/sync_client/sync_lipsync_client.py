@@ -1,0 +1,56 @@
+"""Matches the speaker's mouth in a shot's video to its voice line with sync.so's lip sync models.
+
+The voice line is never longer than the clip (the clip is chosen to fit it), so the audio is padded with silence to
+the clip's length (sync_mode "silence"): the clip keeps its length, and the mouth rests once the line is said.
+"""
+
+import json
+
+from server.clients.payloads import LipSyncInput
+from server.clients.sync_client import sync_api
+from server.clients.sync_client.sync_client import SyncClient
+from server.constants.ai_platforms import Model, ModelType
+from server.production.audio import read_audio
+
+# The media type of each audio format read_audio accepts, by the extension it gives.
+AUDIO_TYPES = {
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".m4a": "audio/mp4",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".flac": "audio/flac",
+}
+
+_VERIFIED = (
+    "Verified against https://sync.so/docs/api-reference/api/generate-api/create-with-files and "
+    "https://sync.so/docs/product/billing on 2026-10-27."
+)
+
+
+class SyncLipSyncClient(SyncClient[LipSyncInput, bytes], model_type=ModelType.LIPSYNC):
+    MODELS = (
+        Model("sync", "lipsync-2-pro", ModelType.LIPSYNC,
+              notes=f"{_VERIFIED} $0.083/s of output (less on Growth and Scale plans). No seed."),
+        Model("sync", "lipsync-2", ModelType.LIPSYNC,
+              notes=f"{_VERIFIED} $0.05/s of output, for drafts. No seed."),
+    )
+
+    def generate(self, input_data: LipSyncInput, seed: int | None = None) -> bytes:
+        extension, _ = read_audio(input_data.audio)
+        key = self.api_key()
+        generation = sync_api.create_generation(
+            key,
+            {"model": self.model.id, "options": json.dumps({"sync_mode": "silence"})},
+            {
+                "video": ("video.mp4", "video/mp4", input_data.video),
+                "audio": (f"audio{extension}", AUDIO_TYPES[extension], input_data.audio),
+            },
+        )
+        generation = sync_api.wait_for(key, generation)
+        if generation["status"] != "COMPLETED" or not generation.get("outputUrl"):
+            reason = generation.get("error") or "no reason given"
+            code = f" ({generation['errorCode']})" if generation.get("errorCode") else ""
+            outcome = generation["status"].lower()
+            raise sync_api.SyncApiError(f"sync.so job {generation['id']} {outcome}: {reason}{code}")
+        return sync_api.download(generation["outputUrl"])

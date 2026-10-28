@@ -9,6 +9,7 @@ from typing import Any
 
 from server.clients.google_client import gemini_api
 from server.clients.google_client.google_client import GoogleClient
+from server.clients.image_files import image_type
 from server.clients.payloads import VideoInput
 from server.clients.video_files import without_audio
 from server.constants.ai_platforms import Model, ModelType
@@ -77,17 +78,6 @@ def prompt(input_data: VideoInput) -> str:
         lines.append(" ".join(f"Reference image {index + 1} is <IMAGE_REF_{index}>." for index in references))
     lines.append(SILENCE)
     return "\n".join(lines)
-
-
-def image_type(image: bytes) -> str:
-    """An image's media type, from how its file starts."""
-    if image.startswith(b"\x89PNG"):
-        return "image/png"
-    if image.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if image[:4] == b"RIFF" and image[8:12] == b"WEBP":
-        return "image/webp"
-    raise ValueError("Omni Flash takes PNG, JPEG and WebP images; one of the images is none of them")
 
 
 def output_video(interaction: dict[str, Any]) -> bytes:

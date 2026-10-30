@@ -1,0 +1,210 @@
+import base64
+import io
+import json
+import urllib.error
+import urllib.request
+from email.message import Message
+from types import SimpleNamespace
+
+import av
+import pytest
+
+from server import config
+from server.clients.base_client import BaseClient, MissingApiKeyError
+from server.clients.kling_client import kling_api
+from server.clients.kling_client.kling_video_client import SILENCE, KlingVideoClient
+from server.clients.mock_client.mock_client import silent_mp3
+from server.clients.mock_client.mock_mp4 import mp4, mp4_shape, panning
+from server.clients.payloads import VideoInput
+from server.constants.ai_platforms import ModelType
+
+[MODEL] = KlingVideoClient.MODELS
+PNG = b"\x89PNG\r\n\x1a\n first frame"
+JPEG = b"\xff\xd8\xff reference"
+WEBP = b"RIFF\x00\x00\x00\x00WEBP reference"
+# A clip with a soundtrack, as Kling 4.0 makes them.
+CLIP = mp4(64, 36, (200, 40, 40), panning(64, 36, 2), soundtrack=silent_mp3(2).data)
+VIDEO_URL = "https://v1-kling.klingai.com/output/task-1.mp4"
+CREATE_URL = f"{kling_api.API_URL}/omni-video/kling-4.0"
+POLL_URL = f"{kling_api.API_URL}/tasks?task_ids=task-1"
+
+
+def b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
+
+
+def task(status, **fields):
+    return {"id": "task-1", "status": status, "create_time": 0, "update_time": 0, **fields}
+
+
+def answer(data, code=0, message="SUCCEED"):
+    return {"code": code, "message": message, "request_id": "request-1", "data": data}
+
+
+SUCCEEDED = task("succeeded", outputs=[{"type": "video", "id": "video-1", "url": VIDEO_URL, "duration": "2"}])
+
+
+class Response(io.BytesIO):
+    """An HTTP response, as urlopen returns it."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return None
+
+
+def json_response(body) -> Response:
+    return Response(json.dumps(body).encode())
+
+
+@pytest.fixture(autouse=True)
+def api_key(monkeypatch, tmp_path):
+    """KLING_API_KEY set to "test-key", an empty .env instead of the repo's, and polling without waiting."""
+    monkeypatch.setattr(config, "ENV_FILE", tmp_path / ".env")
+    monkeypatch.setenv("KLING_API_KEY", "test-key")
+    monkeypatch.setattr(kling_api.time, "sleep", lambda seconds: None)
+
+
+@pytest.fixture
+def api(monkeypatch):
+    """Replaces Kling: creating a task answers submitted, each status request the next of statuses, and the video's
+    URL CLIP."""
+    fake = SimpleNamespace(requests=[], statuses=[task("processing"), SUCCEEDED])
+
+    def fake_urlopen(request, timeout):
+        fake.requests.append(request)
+        if request.full_url == VIDEO_URL:
+            return Response(CLIP)
+        if request.full_url == CREATE_URL:
+            return json_response(answer(task("submitted")))
+        return json_response(answer([fake.statuses.pop(0)]))
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    return fake
+
+
+def sent_body(api) -> dict:
+    return json.loads(api.requests[0].data)
+
+
+def streams(video: bytes) -> list[str]:
+    with av.open(io.BytesIO(video), "r") as container:
+        return [stream.type for stream in container.streams]
+
+
+def refusing(monkeypatch, status, body):
+    def refuse(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, status, "Refused", Message(), json_response(body))
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+
+
+def test_registered_for_kling_video():
+    assert BaseClient.get_client_class("kling", ModelType.VIDEO) is KlingVideoClient
+    assert MODEL.id == "kling-4.0"
+
+
+def test_sends_the_images_by_role_then_waits_and_downloads_the_video(api):
+    video = KlingVideoClient(MODEL).generate(
+        VideoInput("A mug on a table", 6, first_frame=PNG, reference_images=(JPEG, PNG), aspect_ratio="9:16")
+    )
+
+    create, *polls, fetch = api.requests
+    assert create.full_url == CREATE_URL
+    assert create.get_header("Authorization") == "Bearer test-key"
+    assert sent_body(api) == {
+        "contents": [
+            {
+                "type": "prompt",
+                "text": "A mug on a table\n@start is the first frame.\n"
+                f"Reference image 1 is @image_1. Reference image 2 is @image_2.\n{SILENCE}",
+            },
+            {"type": "first_frame", "url": b64(PNG), "id": "start"},
+            {"type": "refer_image", "url": b64(JPEG), "id": "image_1"},
+            {"type": "refer_image", "url": b64(PNG), "id": "image_2"},
+        ],
+        "settings": {"resolution": "720p", "duration": 6, "aspect_ratio": "9:16"},
+        "options": {"watermark_info": {"enabled": False}},
+    }
+    assert [poll.full_url for poll in polls] == [POLL_URL] * 2
+    assert all(poll.get_header("Authorization") == "Bearer test-key" for poll in polls)
+    assert fetch.full_url == VIDEO_URL
+    assert streams(video) == ["video"]
+
+
+def test_a_prompt_alone_leaves_the_aspect_ratio_to_the_model(api):
+    KlingVideoClient(MODEL).generate(VideoInput("A mug", 3))
+
+    body = sent_body(api)
+    assert body["contents"] == [{"type": "prompt", "text": f"A mug\n{SILENCE}"}]
+    assert body["settings"] == {"resolution": "720p", "duration": 3}
+
+
+def test_returns_the_video_without_its_soundtrack(api):
+    video = KlingVideoClient(MODEL).generate(VideoInput("A mug", 3))
+
+    assert streams(CLIP) == ["video", "audio"]
+    assert streams(video) == ["video"]
+    assert mp4_shape(video) == (2.0, 64, 36)
+
+
+def test_the_model_takes_ten_images_with_the_first_frame():
+    assert MODEL.supports_first_frame
+    assert MODEL.max_reference_images == 9
+    assert MODEL.clip_seconds == tuple(range(3, 31))
+
+
+def test_a_webp_image_is_refused_before_calling(api):
+    with pytest.raises(ValueError, match="JPEG and PNG"):
+        KlingVideoClient(MODEL).generate(VideoInput("A mug", 3, reference_images=(WEBP,)))
+    assert not api.requests
+
+
+def test_a_failed_task_says_why(api):
+    api.statuses = [task("failed", message="Failure to pass the risk control system")]
+
+    with pytest.raises(kling_api.KlingApiError, match="task-1 failed without a video: Failure to pass the risk"):
+        KlingVideoClient(MODEL).generate(VideoInput("A mug", 3))
+    assert VIDEO_URL not in [request.full_url for request in api.requests]
+
+
+def test_a_task_that_runs_too_long_is_given_up_on(api, monkeypatch):
+    clock = iter([0.0, kling_api.TASK_TIMEOUT_SECONDS + 1])
+    monkeypatch.setattr(kling_api.time, "monotonic", lambda: next(clock))
+
+    with pytest.raises(kling_api.KlingApiError, match="didn't finish in 1800 s"):
+        KlingVideoClient(MODEL).generate(VideoInput("A mug", 3))
+
+
+def test_a_refused_request_gives_the_apis_message_and_code(monkeypatch):
+    refusing(monkeypatch, 400, answer(None, code=1201, message="duration value '31' is invalid"))
+
+    with pytest.raises(kling_api.KlingApiError, match=r"\(HTTP 400\): duration value '31' is invalid \(code 1201\)"):
+        KlingVideoClient(MODEL).generate(VideoInput("A mug", 31))
+
+
+def test_a_refusal_in_a_successful_answer_is_an_error(monkeypatch):
+    refused = json_response(answer(None, code=1102, message="Account balance not enough"))
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout: refused)
+
+    with pytest.raises(kling_api.KlingApiError, match=r"refused the request: Account balance not enough \(code 1102\)"):
+        KlingVideoClient(MODEL).generate(VideoInput("A mug", 3))
+
+
+def test_says_when_the_api_isnt_reachable(monkeypatch):
+    def unreachable(request, timeout):
+        raise urllib.error.URLError("Name or service not known")
+
+    monkeypatch.setattr(urllib.request, "urlopen", unreachable)
+
+    with pytest.raises(kling_api.KlingApiError, match="isn't reachable: Name or service not known"):
+        KlingVideoClient(MODEL).generate(VideoInput("A mug", 3))
+
+
+def test_without_a_key_says_where_to_set_it(api, monkeypatch):
+    monkeypatch.delenv("KLING_API_KEY")
+
+    with pytest.raises(MissingApiKeyError, match=r"Set KLING_API_KEY in \.env to use kling models"):
+        KlingVideoClient(MODEL).generate(VideoInput("A mug", 3))
+    assert not api.requests

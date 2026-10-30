@@ -1,8 +1,16 @@
-"""Runs queued jobs (server/production/jobs.py) until stopped. Run several to work on several projects at once.
+"""Runs queued jobs (server/production/jobs.py) until stopped.
 
-    python -m server.production.worker   # Ctrl+C or SIGTERM stops it after the current job
+    python -m server.production.worker   # Ctrl+C or SIGTERM stops it once the jobs it holds finish
 
-How long it waits when no job is queued is the MYTHRA_WORKER_POLL_SECONDS setting.
+A worker runs several jobs at once, and several targets of each, one per thread (MYTHRA_WORKER_THREADS), as far as
+JobQueue.start_generation allows: every model's limit (server/model_limits.toml) counts across workers, so one worker
+or several start no more than the model takes. How long it waits when it can start nothing is the
+MYTHRA_WORKER_POLL_SECONDS setting.
+
+A target waits, rather than starts, while one of its dependencies is being generated, or may still be by a job queued
+before its own: "redo the keyframe", then "make the video", makes the video from the new keyframe. A target whose
+dependencies aren't done, with nothing earlier to make them, fails its job, as running the step directly would. A
+failure or a cancel stops a job from starting more targets; those it started finish, since they're paid for.
 """
 
 import logging
@@ -10,118 +18,356 @@ import os
 import signal
 import socket
 import threading
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass, field
 
 from server.config import get_settings
 from server.logs import configure_logging, log_context, log_event
-from server.production.jobs import HEARTBEAT_SECONDS, Job, JobQueue
+from server.production.jobs import HEARTBEAT_SECONDS, DailyLimitError, Job, JobQueue
+from server.production.limits import Limits, load_limits
 from server.production.models import AssetKind, required
-from server.production.pipeline import Action, Pipeline, StepFailedError, StepNotReadyError
-from server.production.target import Target
+from server.production.pipeline import NEEDS_WORK, Action, Pipeline, StepFailedError, StepNotReadyError
 
 # Named explicitly: run with -m, __name__ is "__main__", which isn't under the server logger.
 logger = logging.getLogger("server.production.worker")
 
+# Most jobs a worker holds at once. It claims a job while it has a free thread, and jobs that wait on others don't
+# take one, so this keeps a worker from claiming every queued job when they all wait.
+MAX_JOBS = 50
+# Times a scene run makes one output before it fails, when making it leaves it still needing work.
+MAX_RUNS_PER_ACTION = 2
 
-class JobCancelled(Exception):
-    """Raised between targets when someone asked for the running job to be cancelled."""
+
+@dataclass
+class _Run:
+    """A job a worker holds: what it has left to start, what it's generating, and how it went so far."""
+
+    job: Job
+    # Whether its targets get a new take even when they're done.
+    redo: bool
+    # What it still has to start; None for a scene run, which looks for what can run each time instead.
+    pending: list[Action] | None
+    running: dict[Action, Future] = field(default_factory=dict)
+    done: list[Action] = field(default_factory=list)
+    errors: list[BaseException] = field(default_factory=list)
+    # What it waits to start and why, as last recorded on the job.
+    waits: list[tuple[Action, str]] = field(default_factory=list)
+    cancelled: bool = False
+    # Whether it has nothing left to start: its list is empty, or a scene run found nothing to do.
+    exhausted: bool = False
+
+    @property
+    def starting(self) -> bool:
+        """Whether it may start more targets."""
+        return not (self.errors or self.cancelled or self.exhausted)
+
+    @property
+    def finished(self) -> bool:
+        return not self.running and not self.starting
 
 
 class Worker:
-    def __init__(self, pipeline: Pipeline, queue: JobQueue, name: str | None = None) -> None:
+    def __init__(
+        self,
+        pipeline: Pipeline,
+        queue: JobQueue,
+        name: str | None = None,
+        *,
+        threads: int | None = None,
+        limits: Limits | None = None,
+    ) -> None:
         self.pipeline = pipeline
         self.queue = queue
         self.name = name or f"{socket.gethostname()}:{os.getpid()}"
-        self._current: int | None = None
+        self.threads = threads or get_settings().mythra_worker_threads
+        self.limits = limits or load_limits()
+        self._runs: dict[int, _Run] = {}
+        # The IDs of the jobs held, replaced whole, so the heartbeat thread reads them without a lock.
+        self._held: frozenset[int] = frozenset()
+        self._pool = ThreadPoolExecutor(max_workers=self.threads, thread_name_prefix="generation")
+        # Set when a generation ends, so the worker looks for what can start next without waiting for a poll.
+        self._wake = threading.Event()
         self._stopping = threading.Event()
 
     def run_once(self) -> Job | None:
-        """Claim one job and run it, returning it as it finished, or None when no job can run now."""
+        """Claim one job and run it to the end, returning it as it finished, or None when no job is queued."""
         job = self.queue.claim(self.name)
         if job is None:
             return None
-        self._current = job.id
-        try:
-            with log_context(job=job.id, project=job.project_id, scene=job.scene):
-                self._run(job)
-        finally:
-            self._current = None
+        self._hold(job)
+        while job.id in self._runs:
+            self.schedule(claim=False)
+            if job.id in self._runs:
+                # While it's generating, the next pass waits for a generation to end, so it never uses the database
+                # alongside one (tests share one connection between them); otherwise it checks again after a poll.
+                generating = self._free_threads() < self.threads
+                self.wait(None if generating else get_settings().mythra_worker_poll_seconds)
         return self.queue.get(job.id)
 
     def run_forever(self, poll_seconds: float = 1.0) -> None:
-        """Run jobs until stop() or SIGTERM/SIGINT; a second signal stops at once."""
+        """Run jobs until stop() or SIGTERM/SIGINT and the held jobs finish; a second signal stops at once."""
         signal.signal(signal.SIGTERM, self._on_signal)
         signal.signal(signal.SIGINT, self._on_signal)
         heartbeat = threading.Thread(target=self._beat, name="heartbeat", daemon=True)
         heartbeat.start()
-        log_event(logger, logging.INFO, "worker started", worker=self.name)
+        log_event(logger, logging.INFO, "worker started", worker=self.name, threads=self.threads)
         try:
-            while not self._stopping.is_set():
-                if self.run_once() is None:
-                    self._stopping.wait(poll_seconds)
+            while not (self._stopping.is_set() and not self._runs):
+                self.schedule(claim=not self._stopping.is_set())
+                self.wait(poll_seconds)
         finally:
             self._stopping.set()
             heartbeat.join()
+            self._pool.shutdown()
         log_event(logger, logging.INFO, "worker stopped", worker=self.name)
 
     def stop(self) -> None:
         self._stopping.set()
+        self._wake.set()
 
-    def _run(self, job: Job) -> None:
-        log_event(logger, logging.INFO, "job started", kind=job.kind, step=job.step)
+    def schedule(self, claim: bool = True) -> None:
+        """One pass: take in finished generations, start what the held jobs can start, claim more jobs while threads
+        are free (with claim), and finish the jobs that are done."""
+        self._collect()
+        self._refresh()
+        for run in list(self._runs.values()):
+            self._start(run)
+        while claim and self._free_threads() > 0 and len(self._runs) < MAX_JOBS:
+            job = self.queue.claim(self.name)
+            if job is None:
+                break
+            self._start(self._hold(job))
+        for run in list(self._runs.values()):
+            if run.finished:
+                self._finish(run)
+
+    # Jobs
+
+    def _hold(self, job: Job) -> _Run:
+        with log_context(job=job.id, project=job.project_id, scene=job.scene):
+            log_event(logger, logging.INFO, "job started", kind=job.kind, step=job.step)
+        run = _Run(job, redo=job.kind in ("redo", "generate_asset"), pending=[])
         try:
-            self._dispatch(job)
-        except JobCancelled:
-            self.queue.finish(job.id, "cancelled")
-            log_event(logger, logging.INFO, "job cancelled")
+            run.pending = self._actions(job)
         except Exception as error:
-            message = str(error) or type(error).__name__
-            self.queue.finish(job.id, "failed", message)
-            # Problems with the project (a step that can't run, a shot that doesn't exist) need no traceback.
-            expected = isinstance(error, (StepFailedError, StepNotReadyError, ValueError, LookupError))
-            log_event(logger, logging.WARNING if expected else logging.ERROR, "job failed", exc_info=not expected,
-                      error=message)
-        else:
-            self.queue.finish(job.id, "succeeded")
-            log_event(logger, logging.INFO, "job finished")
+            run.errors.append(error)
+        self._runs[job.id] = run
+        self._held = frozenset(self._runs)
+        return run
 
-    def _dispatch(self, job: Job) -> None:
-        def on_start(action: Action) -> None:
-            self.queue.start_target(job.id, action)
-
-        def on_done(action: Action) -> None:
-            self.queue.add_progress(job.id, action)
-            if self.queue.get(job.id).cancel_requested:
-                raise JobCancelled
-
+    def _actions(self, job: Job) -> list[Action] | None:
+        """What a job runs, or None for a scene run (it runs whatever can run, until nothing can)."""
         # The fields a job of its kind always has (JobQueue sets them).
         missing = f"{job.kind} job {job.id} has no"
         if job.kind == "run_all":
-            scene = required(job.scene, f"{missing} scene")
-            self.pipeline.run_all(job.project_id, scene, on_start=on_start, on_done=on_done)
-        elif job.kind in ("run", "redo"):
-            run = self.pipeline.run if job.kind == "run" else self.pipeline.redo
+            required(job.scene, f"{missing} scene")
+            return None
+        if job.kind in ("run", "redo"):
             scene, step = required(job.scene, f"{missing} scene"), required(job.step, f"{missing} step")
-            run(job.project_id, scene, step, job.shot, effect=job.effect, on_start=on_start, on_done=on_done)
-        elif job.kind == "generate_asset":
+            targets = self.pipeline.targets(
+                job.project_id, scene, step, job.shot, effect=job.effect, redo=job.kind == "redo"
+            )
+            return [Action(step, target) for target in targets]
+        if job.kind == "generate_asset":
             kind: AssetKind = required(job.asset_kind, f"{missing} asset")
             asset_id = required(job.asset_id, f"{missing} asset")
-            action = Action(required(job.step, f"{missing} step"), Target.for_asset(kind, asset_id, job.asset_image))
-            on_start(action)
-            self.pipeline.generate_asset(job.project_id, kind, asset_id, image=job.asset_image)
-            self.queue.add_progress(job.id, action)
-        else:
-            raise ValueError(f"Unknown job kind {job.kind!r}")
+            return [self.pipeline.asset_action(job.project_id, kind, asset_id, image=job.asset_image)]
+        raise ValueError(f"Unknown job kind {job.kind!r}")
+
+    def _refresh(self) -> None:
+        """Bring the held jobs up to date, to see which were asked to cancel."""
+        for job in self.queue.jobs(list(self._runs)):
+            run = self._runs[job.id]
+            run.job = job
+            # Not running any more: marked failed by another worker when its heartbeat went stale.
+            run.cancelled = job.cancel_requested or job.status != "running"
+
+    def _finish(self, run: _Run) -> None:
+        job = run.job
+        del self._runs[job.id]
+        self._held = frozenset(self._runs)
+        if job.status != "running":
+            return
+        with log_context(job=job.id, project=job.project_id, scene=job.scene):
+            if run.errors:
+                first = run.errors[0]
+                message = str(first) or type(first).__name__
+                if len(run.errors) > 1:
+                    message += f" (and {len(run.errors) - 1} more failed)"
+                self.queue.finish(job.id, "failed", message)
+                # Problems with the project (a step that can't run, a shot that doesn't exist) need no traceback.
+                expected = isinstance(first, (StepFailedError, StepNotReadyError, ValueError, LookupError))
+                log_event(logger, logging.WARNING if expected else logging.ERROR, "job failed",
+                          exc_info=False if expected else first, error=message)
+            elif run.cancelled:
+                self.queue.finish(job.id, "cancelled")
+                log_event(logger, logging.INFO, "job cancelled", done=len(run.done))
+            else:
+                self.queue.finish(job.id, "succeeded")
+                log_event(logger, logging.INFO, "job finished", done=len(run.done))
+
+    # Targets
+
+    def _start(self, run: _Run) -> None:
+        """Start the targets of a job that can start now, as threads are free, and record why the others wait.
+
+        Everything it records happens before the targets start, so a worker with one thread never uses the database
+        alongside its generation (tests share one connection between them).
+        """
+        if not run.starting:
+            self._set_waiting(run, [])
+            return
+        job = run.job
+        waits: list[tuple[Action, str]] = []
+        claimed: list[Action] = []
+        try:
+            candidates = self._candidates(run)
+            if not candidates:
+                # A scene run waits while anything in the project may still make more of its outputs ready.
+                run.exhausted = run.pending is not None or not (run.running or self._project_busy(job))
+            elif self._free_threads() == 0:
+                waits = [(action, self._busy_reason()) for action in candidates]
+            else:
+                waits = self._claim(run, candidates, claimed)
+        except Exception as error:
+            run.errors.append(error)
+        self._set_waiting(run, waits if run.starting else [])
+        for action in claimed:
+            if run.pending is not None:
+                run.pending.remove(action)
+            run.running[action] = self._pool.submit(self._generate, job, action, run.redo)
+        if run.pending is not None and not run.pending:
+            run.exhausted = True
+
+    def _claim(self, run: _Run, candidates: list[Action], claimed: list[Action]) -> list[tuple[Action, str]]:
+        """Start generations of the candidates that can start now (adding them to claimed, for the caller to run),
+        returning those that wait and why. A target that can't run, with nothing to wait for, raises
+        StepNotReadyError, and one whose model's limit for the day is used up fails, which both stop the job."""
+        job = run.job
+        readiness = self.pipeline.readiness(job.project_id, job.scene, candidates)
+        in_flight = {action for _, action in self.queue.generations(job.project_id)}
+        unfinished = self.queue.for_project(job.project_id, ("queued", "running"))
+        earlier = [other for other in unfinished if other.id < job.id]
+
+        def blocker(action: Action) -> str | None:
+            """Why the action waits for a dependency being made, or one that an earlier job may still remake."""
+            for dep, state in readiness[action].dependencies.items():
+                if dep in in_flight:
+                    return f"Waits for the {dep.step} of {dep.target.describe()}, which is being made"
+                other = next((other for other in earlier if other.covers(dep, state in NEEDS_WORK)), None)
+                if other is not None:
+                    return f"Waits for job {other.id}, which may remake the {dep.step} of {dep.target.describe()}"
+            return None
+
+        waits: list[tuple[Action, str]] = []
+        startable = []
+        for action in candidates:
+            state = readiness[action]
+            if not run.redo and state.state not in NEEDS_WORK:
+                # Another job made it meanwhile.
+                if run.pending is not None:
+                    run.pending.remove(action)
+                continue
+            reason = blocker(action)
+            if reason is not None:
+                waits.append((action, reason))
+                continue
+            if state.waiting_on:
+                waiting = ", ".join(f"{dep.step} for {dep.target.describe()} ({state.dependencies[dep]})"
+                                    for dep in state.waiting_on)
+                raise StepNotReadyError(f"{action.step} can't run yet: {action.target.describe()} waits on {waiting}")
+            startable.append(action)
+        free = self._free_threads()
+        for action in startable:
+            if len(claimed) >= free:
+                waits.append((action, self._busy_reason()))
+                continue
+            state = readiness[action]
+            limit = None if state.model is None else self.limits.limit_for(state.model)
+            try:
+                reason = self.queue.start_generation(job, action, limit, state.exclusive)
+            except DailyLimitError as error:
+                run.errors.append(self.pipeline.fail_target(job.project_id, job.scene, action, str(error)))
+                break
+            if reason is None:
+                claimed.append(action)
+            else:
+                waits.append((action, reason))
+        return waits
+
+    def _set_waiting(self, run: _Run, waits: list[tuple[Action, str]]) -> None:
+        if waits != run.waits:
+            self.queue.set_waiting(run.job, waits)
+            run.waits = waits
+
+    def _busy_reason(self) -> str:
+        return f"Waits for this worker, which runs {self.threads} at a time"
+
+    def _project_busy(self, job: Job) -> bool:
+        """Whether the job's project is generating anything, or has a job queued before this one that's unfinished."""
+        if self.queue.generations(job.project_id):
+            return True
+        return any(other.id < job.id for other in self.queue.for_project(job.project_id, ("queued", "running")))
+
+    def _candidates(self, run: _Run) -> list[Action]:
+        """The job's targets that it isn't generating already: what's left of its list, or what can run in its scene."""
+        if run.pending is not None:
+            return [action for action in run.pending if action not in run.running]
+        job = run.job
+        candidates = []
+        for action in self.pipeline.next_actions(job.project_id, required(job.scene, "A scene run has a scene")):
+            if action in run.running:
+                continue
+            if run.done.count(action) >= MAX_RUNS_PER_ACTION:
+                raise RuntimeError(f"{action.step} for {action.target.describe()} still needs work after running")
+            candidates.append(action)
+        return candidates
+
+    def _generate(self, job: Job, action: Action, redo: bool) -> None:
+        """Run one target of a job, in a thread of the pool."""
+        done = False
+        try:
+            with log_context(job=job.id, project=job.project_id, scene=job.scene):
+                self.pipeline.run_target(job.project_id, job.scene, action, redo=redo)
+            done = True
+        finally:
+            try:
+                self.queue.finish_generation(job, action, done)
+            finally:
+                self._wake.set()
+
+    def _collect(self) -> None:
+        """Take in the generations that ended since the last pass."""
+        for run in self._runs.values():
+            for action, future in list(run.running.items()):
+                if not future.done():
+                    continue
+                del run.running[action]
+                error = future.exception()
+                if error is None:
+                    run.done.append(action)
+                else:
+                    run.errors.append(error)
+
+    def _free_threads(self) -> int:
+        return self.threads - sum(len(run.running) for run in self._runs.values())
+
+    # Waiting and stopping
+
+    def wait(self, timeout: float | None) -> None:
+        """Wait until a generation ends, or timeout seconds (None: however long it takes)."""
+        self._wake.wait(timeout)
+        self._wake.clear()
 
     def _beat(self) -> None:
         while not self._stopping.wait(HEARTBEAT_SECONDS):
-            job_id = self._current
-            if job_id is not None:
-                self.queue.heartbeat(job_id)
+            if self._held:
+                self.queue.heartbeat(self._held)
 
     def _on_signal(self, signum: int, frame) -> None:
-        log_event(logger, logging.INFO, "stopping after the current job", signal=signal.Signals(signum).name)
+        log_event(logger, logging.INFO, "stopping once the held jobs finish", signal=signal.Signals(signum).name)
         self.stop()
-        # A second signal stops the worker at once; the job's heartbeat then goes stale.
+        # A second signal stops the worker at once; its jobs' heartbeats then go stale.
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
         signal.signal(signal.SIGINT, signal.default_int_handler)
 
@@ -129,7 +375,10 @@ class Worker:
 def main() -> None:
     configure_logging()
     pipeline = Pipeline()
-    Worker(pipeline, JobQueue(pipeline.store.sessions)).run_forever(get_settings().mythra_worker_poll_seconds)
+    settings = get_settings()
+    worker = Worker(pipeline, JobQueue(pipeline.store.sessions), threads=settings.mythra_worker_threads,
+                    limits=load_limits())
+    worker.run_forever(settings.mythra_worker_poll_seconds)
 
 
 if __name__ == "__main__":

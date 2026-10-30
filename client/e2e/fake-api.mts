@@ -375,7 +375,8 @@ type FakeJob = {
   status: string;
   cancel_requested: boolean;
   progress: Record<string, unknown>[];
-  current: Record<string, unknown> | null;
+  current: Record<string, unknown>[];
+  waiting: Record<string, unknown>[];
   error: string | null;
 };
 
@@ -609,7 +610,7 @@ function startJob(): FakeJob {
   if (!job) throw new HttpError(409, "No job is queued");
   job.status = "running";
   const next = nextTarget(job, projectOf(job.project_id));
-  job.current = next ? fields(next.step, next.target) : null;
+  job.current = next ? [fields(next.step, next.target)] : [];
   return job;
 }
 
@@ -617,7 +618,7 @@ function enqueue(projectId: string, fieldsGiven: Partial<FakeJob>): FakeJob {
   const job: FakeJob = {
     ...{ id: jobs.length + 1, project_id: projectId, scene: null, kind: "run", step: null, shot: null, effect: null },
     ...{ asset_kind: null, asset_id: null, asset_image: null, status: "queued", cancel_requested: false, progress: [] },
-    ...{ current: null, error: null },
+    ...{ current: [], waiting: [], error: null },
     ...fieldsGiven,
   };
   jobs.push(job);
@@ -1170,7 +1171,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         make(project, job.scene === null ? null : sceneOf(project.id, job.scene), next.step, next.target);
         job.progress.push(fields(next.step, next.target));
       }
-      Object.assign(job, { status: "succeeded", current: null });
+      Object.assign(job, { status: "succeeded", current: [] });
       return [200, job];
     },
     "public",
@@ -1181,9 +1182,9 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async (request) => {
       const job = startJob();
       const { error } = (await readJson(request)) as { error: string };
-      const { step, ...at } = job.current ?? {};
+      const { step, ...at } = job.current[0] ?? {};
       if (job.scene !== null && step) slotOf(sceneOf(job.project_id, job.scene), slotKey(String(step), target(at))).error = error;
-      Object.assign(job, { status: "failed", current: null, error });
+      Object.assign(job, { status: "failed", current: [], error });
       return [200, job];
     },
     "public",

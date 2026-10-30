@@ -1,7 +1,8 @@
 """Saves project state in PostgreSQL and media files on disk.
 
 Projects and scenes are saved whole, from the models the pipeline works on. Each carries a version:
-saving a copy when someone else has saved since it was loaded raises ConcurrentEditError.
+saving a copy when someone else has saved since it was loaded raises ConcurrentEditError. A run saves just
+the output it made (save_slot), so runs on different outputs of one scene don't conflict.
 
 Media files are written when a take is added, before the take's row exists. If the save that would
 record them fails, they're deleted again. Takes that aren't saved yet have no created_at.
@@ -15,7 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import and_, delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -26,6 +27,7 @@ from server.db.engine import make_engine, make_session_factory
 from server.db.tables import (
     CharacterRow,
     DocumentRow,
+    GenerationRow,
     LocationRow,
     ModelChoiceRow,
     ModelRow,
@@ -378,7 +380,55 @@ class ProjectStore:
                 raise SceneNotFoundError(f"Project {project_id!r} has no scene {number}")
         return self.media.delete_folder(f"{project_id}/{_scene_folder(number)}")
 
-    # Takes
+    # Slots and takes
+
+    def save_slot(self, project_id: str, step_name: str, target: Target, slot: Slot) -> None:
+        """Save one output's slot with its new takes and leave the rest of the project as it is, so runs on different
+        outputs save side by side.
+
+        It still counts as a change to its scene (to the project, for a bible asset's output), so a whole save of a
+        copy loaded before it raises ConcurrentEditError. It relies on no one else adding takes to the slot meanwhile,
+        which a job's generations ensure (JobQueue.start_generation): a take number that's been saved since raises
+        ConcurrentEditError.
+        """
+        unsaved = _unsaved_takes({step_name: slot})
+        try:
+            with self.sessions.begin() as session:
+                # Bumping the version locks the row, so a whole save of it waits for this one.
+                if target.is_asset:
+                    owner = update(ProjectRow).where(ProjectRow.id == project_id)
+                    bumped = owner.values(version=ProjectRow.version + 1).returning(ProjectRow.id)
+                    if session.execute(bumped).first() is None:
+                        raise ProjectNotFoundError(f"No project {project_id!r}")
+                else:
+                    owner = update(SceneRow).where(SceneRow.project_id == project_id, SceneRow.number == target.scene)
+                    bumped = owner.values(version=SceneRow.version + 1).returning(SceneRow.number)
+                    if session.execute(bumped).first() is None:
+                        raise SceneNotFoundError(f"Project {project_id!r} has no scene {target.scene}")
+                matches = target_matches(SlotRow, project_id, step_name, target)
+                row = session.scalars(select(SlotRow).where(matches)).first()
+                saved_takes = {}
+                if row is not None:
+                    query = select(TakeRow).where(TakeRow.slot_id == row.id)
+                    saved_takes = {(take.slot_id, take.number): take for take in session.scalars(query)}
+                    taken = {number for _, number in saved_takes} & {take.number for take in unsaved}
+                    if taken:
+                        raise ConcurrentEditError(
+                            f"Take {min(taken)} of {step_name} for {target.describe()} was saved by someone else since "
+                            "it was loaded"
+                        )
+                scene_number = None if target.is_asset else target.scene
+                added = _save_slot(
+                    session, project_id, scene_number, target.slot_key(step_name), slot, row, saved_takes
+                )
+                session.flush()
+        except Exception as error:
+            if isinstance(error, ConcurrentEditError):
+                log_event(logger, logging.WARNING, "save conflict", project=project_id, step=step_name,
+                          target=target.describe(), error=str(error))
+            self._discard(unsaved)
+            raise
+        _mark_saved(added)
 
     def add_take(
         self,
@@ -559,6 +609,20 @@ def _slots_query(project_id: str, scene_number: int | None):
     return select(SlotRow).where(SlotRow.project_id == project_id, scene_filter)
 
 
+def target_matches(table: type[SlotRow] | type[GenerationRow], project_id: str, step_name: str, target: Target):
+    """A filter for the rows of a table holding targets (slots, generations) that are a step's for target."""
+    return and_(
+        table.project_id == project_id,
+        table.scene_number.is_not_distinct_from(target.scene),
+        table.step == step_name,
+        table.shot.is_not_distinct_from(target.shot),
+        table.effect.is_not_distinct_from(target.effect),
+        table.asset_kind.is_not_distinct_from(target.asset_kind),
+        table.asset_id.is_not_distinct_from(target.asset_id),
+        table.asset_image.is_not_distinct_from(target.image),
+    )
+
+
 def _slot_key(row: SlotRow) -> str:
     # The row holds the target's fields as save_scene wrote them.
     target = Target(
@@ -627,48 +691,62 @@ def _save_slots(
         # Their takes go with them (ON DELETE CASCADE).
         session.execute(delete(SlotRow).where(SlotRow.id.in_(gone)))
     for key, slot in slots.items():
-        row = rows.get(key)
-        if row is None:
-            if slot == Slot():
-                continue
-            step_name, target = Target.from_slot_key(key, scene_number)
-            row = SlotRow(
-                project_id=project_id,
-                scene_number=scene_number,
-                step=step_name,
-                shot=target.shot,
-                effect=target.effect,
-                asset_kind=target.asset_kind,
-                asset_id=target.asset_id,
-                asset_image=target.image,
-            )
-            session.add(row)
-            session.flush()
-        row.selected = slot.selected
-        row.skipped_hash = slot.skipped_hash
-        row.error = slot.error
-        row.seed = slot.seed
-        for take in slot.takes:
-            saved = saved_takes.get((row.id, take.number))
-            if saved is not None:
-                saved.input_hash = take.input_hash
-                continue
-            take_row = TakeRow(
-                slot_id=row.id,
-                number=take.number,
-                media_key=take.media_key,
-                content=take.content,
-                content_hash=take.content_hash,
-                input_hash=take.input_hash,
-                prompt=take.prompt,
-                source=take.source,
-                duration_seconds=take.duration_seconds,
-                seed=take.seed,
-                inputs=None if take.inputs is None else [each.model_dump() for each in take.inputs],
-                left_out=[each.model_dump() for each in take.left_out],
-            )
-            session.add(take_row)
-            added.append((take, take_row))
+        added += _save_slot(session, project_id, scene_number, key, slot, rows.get(key), saved_takes)
     # Flushing fills in created_at, which marks the takes as saved once the transaction commits.
     session.flush()
     return added, removed
+
+
+def _save_slot(
+    session: Session,
+    project_id: str,
+    scene_number: int | None,
+    key: str,
+    slot: Slot,
+    row: SlotRow | None,
+    saved_takes: dict[tuple[int, int], TakeRow],
+) -> list[tuple[Take, TakeRow]]:
+    """Write a slot to its row (a new one when row is None) with the takes saved_takes doesn't hold, returning those."""
+    if row is None:
+        if slot == Slot():
+            return []
+        step_name, target = Target.from_slot_key(key, scene_number)
+        row = SlotRow(
+            project_id=project_id,
+            scene_number=scene_number,
+            step=step_name,
+            shot=target.shot,
+            effect=target.effect,
+            asset_kind=target.asset_kind,
+            asset_id=target.asset_id,
+            asset_image=target.image,
+        )
+        session.add(row)
+        session.flush()
+    row.selected = slot.selected
+    row.skipped_hash = slot.skipped_hash
+    row.error = slot.error
+    row.seed = slot.seed
+    added = []
+    for take in slot.takes:
+        saved = saved_takes.get((row.id, take.number))
+        if saved is not None:
+            saved.input_hash = take.input_hash
+            continue
+        take_row = TakeRow(
+            slot_id=row.id,
+            number=take.number,
+            media_key=take.media_key,
+            content=take.content,
+            content_hash=take.content_hash,
+            input_hash=take.input_hash,
+            prompt=take.prompt,
+            source=take.source,
+            duration_seconds=take.duration_seconds,
+            seed=take.seed,
+            inputs=None if take.inputs is None else [each.model_dump() for each in take.inputs],
+            left_out=[each.model_dump() for each in take.left_out],
+        )
+        session.add(take_row)
+        added.append((take, take_row))
+    return added

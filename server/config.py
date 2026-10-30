@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from dotenv import dotenv_values
-from pydantic import PositiveFloat, SecretStr
+from pydantic import PositiveFloat, PositiveInt, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
@@ -31,6 +31,12 @@ class Settings(BaseSettings):
 
     # How long a worker waits before checking again when no job is queued.
     mythra_worker_poll_seconds: PositiveFloat = 1.0
+    # How many generations a worker runs at once, across its jobs; models' own limits apply on top.
+    mythra_worker_threads: PositiveInt = 8
+    # Limits of groups of models or of models ("platform/id") over server/model_limits.toml's, for this deployment's
+    # accounts: a number for how many run at once, or any of at_once, per_minute and per_day, such as
+    # {"sync": 3, "openai-images": {"per_minute": 50}}.
+    mythra_model_limits: dict[str, PositiveInt | dict[str, PositiveInt]] = {}
 
     mythra_log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     # "text" for reading in a terminal, "json" (one object per line) for a log collector.

@@ -37,11 +37,18 @@ def log_context(**fields: Any) -> Iterator[None]:
 
 
 def log_event(
-    logger: logging.Logger, level: int, message: str, *, exc_info: bool = False, stacklevel: int = 1, **fields: Any
+    logger: logging.Logger,
+    level: int,
+    message: str,
+    *,
+    exc_info: bool | BaseException = False,
+    stacklevel: int = 1,
+    **fields: Any,
 ) -> None:
     """Log a message with fields, on top of the current context's fields. Fields set to None are left out.
 
-    stacklevel works as in logging: raise it in helpers that wrap this, so records point at their caller.
+    exc_info and stacklevel work as in logging: exc_info adds the traceback of the exception being handled (True) or
+    of one caught earlier; raise stacklevel in helpers that wrap this, so records point at their caller.
     """
     if not logger.isEnabledFor(level):
         return

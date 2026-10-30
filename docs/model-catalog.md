@@ -46,6 +46,34 @@ class GoogleVideoClient(GoogleClient[VideoInput, bytes], model_type=ModelType.VI
 
   A missing one fails `server/tests/test_imports.py`.
 
+## How much a model may be used
+`server/model_limits.toml` limits how much each model is used, across every worker:
+
+- **`at_once`**: how many requests run at the same time (1 when not set).
+- **`per_minute`**: how many start in any minute (a rolling 60 seconds). More wait for the minute to pass.
+- **`per_day`**: how many start in any 24 hours (rolling, not the calendar day). More aren't waited for: the target fails with when the limit frees up ("… takes 10 a day, all used in the last 24 hours; more from 2026-10-31 14:05 UTC"), so a job doesn't run for hours, holding up edits to its project. The output shows up as failed, to run again later.
+
+A model that isn't listed runs one request at a time, with no limit per minute or day. List a model with its limits (a plain number is `at_once`), or put it in a group whose models share one limit, set once for the group:
+
+```toml
+[groups.sync]
+# An account's concurrent generations, across its models: 1 on the Free plan, 3 on Creator (https://...).
+at_once = 1
+models = ["sync/lipsync-2-pro", "sync/lipsync-2"]
+
+[models]
+"elevenlabs/eleven_v4" = 2
+# 1,000 requests a minute on the Start tier (https://...).
+"anthropic/claude-opus-5-5" = { per_minute = 1000 }
+```
+
+- **Limits count across workers**, every generation of the model or group (`JobQueue.start_generation`), so they hold however many workers run. Per minute and per day count when generations started, failed ones too, as providers do; those uses (`limit_uses`) are kept for a day.
+- **Use the provider's documented limits for its entry plan**, and say where they're from in a comment. Providers usually limit an account (all its keys), sometimes across its models, which is what a group is for. Limits on tokens, or on spending, aren't modelled.
+- **The local GPU models are the `local-gpu` group**, with `at_once = 1`: two of them at once run out of VRAM (`docs/local-models.md`).
+- **Each deployment can override any group or model** with `MYTHRA_MODEL_LIMITS`, a JSON object by group or model name, for its accounts' plans. A number sets `at_once`; an object sets what it gives and keeps the file's others: `MYTHRA_MODEL_LIMITS={"sync": 3, "anthropic/claude-opus-5-5": {"per_minute": 5000}}`. A model in a group is set through its group.
+- **Why a job waits** is on the job while it runs (`waiting` in `docs/api.md`), such as "Waits for openai/gpt-image-2.5-flare, which starts 5 a minute", and the client's jobs bar says so.
+- A worker refuses to start with an invalid file or override (a limit below 1, an unknown kind of limit, a model listed twice, an unknown group), and a test checks the file names only models clients declare.
+
 ## Changing models
 - **Fix a model's capabilities**: change its entry in `MODELS`. The next sync updates the row.
 - **Retire a model**: remove it from `MODELS`. The sync retires the row instead of deleting it: retired models are no longer offered, but projects that already use them keep them until they choose another model, and the database refuses to delete a model that a project still uses. Listing it again brings it back. The default model of its type is kept active, with a warning in the log, until another model is the default.

@@ -116,3 +116,14 @@ def test_worker_poll_interval_must_be_positive(env_file, monkeypatch):
     monkeypatch.setenv("MYTHRA_WORKER_POLL_SECONDS", "0")
     with pytest.raises(pydantic.ValidationError, match="mythra_worker_poll_seconds"):
         Settings.load(env_file)
+
+
+def test_model_limits_are_read_as_json(env_file, monkeypatch):
+    monkeypatch.setenv("MYTHRA_MODEL_LIMITS", '{"sync": 3, "openai-images": {"at_once": 5, "per_minute": 50}}')
+    assert Settings.load(env_file).mythra_model_limits == {"sync": 3, "openai-images": {"at_once": 5, "per_minute": 50}}
+
+
+def test_model_limits_must_be_positive(env_file, monkeypatch):
+    monkeypatch.setenv("MYTHRA_MODEL_LIMITS", '{"sync": 0}')
+    with pytest.raises(pydantic.ValidationError, match=r"mythra_model_limits\.sync"):
+        Settings.load(env_file)

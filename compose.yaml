@@ -4,7 +4,7 @@
 #   docker compose up -d --build            # everything; the client is on https://localhost:${MYTHRA_CLIENT_PORT}
 #                                           # and the API on http://127.0.0.1:${MYTHRA_API_PORT}
 #   docker compose up -d postgres           # only the database, to run the server and tests from the venv
-#   docker compose up -d --scale worker=3   # more workers, to run jobs of several projects at once
+#   docker compose up -d --scale worker=3   # more workers (one runs several jobs at once already)
 #
 # compose.dev.yaml runs the client with next dev and hot reload instead, and the server from the mounted server/
 # folder, so its changes need only a restart; see the top of that file.

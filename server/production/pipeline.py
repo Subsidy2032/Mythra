@@ -18,7 +18,7 @@ import random
 import re
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
@@ -142,6 +142,24 @@ class SceneSummary:
 class Action:
     step: str
     target: Target
+
+
+@dataclass(frozen=True)
+class Readiness:
+    """Where an action stands, for a worker deciding whether to start it (Pipeline.readiness)."""
+
+    state: SlotState
+    # Its direct dependencies, each with its state.
+    dependencies: dict[Action, SlotState]
+    # The model it calls, or None for a step that calls none.
+    model: Model | None
+    # Whether its step is EXCLUSIVE.
+    exclusive: bool
+
+    @property
+    def waiting_on(self) -> list[Action]:
+        """The dependencies that aren't done or skipped."""
+        return [action for action, state in self.dependencies.items() if state not in SATISFIED]
 
 
 @dataclass(frozen=True)
@@ -940,6 +958,56 @@ class Pipeline:
         _info("scene run finished", actions=len(done), seconds=_since(started))
         return done
 
+    @_logged
+    def targets(
+        self, project_id: str, scene: int, step_name: str, shot: str | None = None, *, effect: str | None = None,
+        redo: bool = False,
+    ) -> list[Target]:
+        """What run (or redo, with redo) would run, without checking that it's ready."""
+        return self._targets(self._context(project_id, scene), _step(step_name), scene, shot, effect, redo=redo)
+
+    @_logged
+    def readiness(self, project_id: str, scene: int | None, actions: Collection[Action]) -> dict[Action, Readiness]:
+        """What a worker needs to know to start each action (in the scene, or of bible assets with None)."""
+        ctx = self._context(project_id, scene)
+        readiness = {}
+        for action in actions:
+            step = _step(action.step)
+            readiness[action] = Readiness(
+                state=self._state(ctx, step, action.target)[0],
+                dependencies={
+                    Action(name, target): self._state(ctx, _step(name), target)[0]
+                    for name, target in step.dependencies(ctx, action.target)
+                },
+                model=None if step.MODEL_TYPE is None else ctx.model(step),
+                exclusive=step.EXCLUSIVE,
+            )
+        return readiness
+
+    @_logged
+    def run_target(self, project_id: str, scene: int | None, action: Action, *, redo: bool = False) -> None:
+        """Run a step for one target (in the scene, or a bible asset's with None), from the project as it is now, so
+        it sees what other runs saved. Unless it's a redo, an output that no longer needs work (another run made it)
+        is left as it is."""
+        ctx = self._context(project_id, scene)
+        step = _step(action.step)
+        if not redo and self._state(ctx, step, action.target)[0] not in NEEDS_WORK:
+            _info("step not needed", step=step.NAME, target=action.target.describe())
+            return
+        self._run_target(ctx, step, action.target)
+
+    @_logged
+    def fail_target(self, project_id: str, scene: int | None, action: Action, message: str) -> StepFailedError:
+        """Record that a target failed without running (its model's limit for the day is used up, say), as a failed
+        run records its error, so it shows up in status and can be retried; returns the error to raise."""
+        ctx = self._context(project_id, scene)
+        slot = ctx.slot(action.step, action.target)
+        slot.error = message
+        self.store.save_slot(project_id, action.step, action.target, slot)
+        with log_context(step=action.step, target=action.target.describe()):
+            log_event(logger, logging.WARNING, "step failed", error=message)
+        return StepFailedError(f"{action.step} failed for {action.target.describe()}: {message}")
+
     # Editing
 
     @_logged
@@ -1064,12 +1132,17 @@ class Pipeline:
     def generate_asset(self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None) -> None:
         """Generate a new take of a reference image (the main one, or an extra image) of a character, location or
         prop that doesn't have to match."""
+        self.run_target(project_id, None, self.asset_action(project_id, kind, asset_id, image=image), redo=True)
+
+    @_logged
+    def asset_action(self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None) -> Action:
+        """What generating a reference image runs, raising ValueError for one that has to match its upload."""
         ctx = self._context(project_id)
         entry = ctx.project.asset(kind, asset_id)
         if must_match(entry):
             # Refused before running, so a failed run doesn't mark an uploaded image as failed.
             raise ValueError(must_match_message(entry.name))
-        self._run_target(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id, image))
+        return Action("reference_image", self._asset_target(ctx, kind, asset_id, image))
 
     @_logged
     def upload_asset(
@@ -1245,27 +1318,34 @@ class Pipeline:
     ) -> list[Target]:
         ctx = self._context(project_id, scene)
         step = _step(step_name)
+        targets = self._targets(ctx, step, scene, shot, effect, redo=redo)
+        not_ready = {t: waiting for t in targets if (waiting := self._waiting_on(ctx, step, t))}
+        if not_ready:
+            details = "; ".join(f"{t.describe()} waits on {', '.join(w)}" for t, w in not_ready.items())
+            raise StepNotReadyError(f"{step_name} can't run yet: {details}")
+        for target in targets:
+            action = Action(step_name, target)
+            if on_start is not None:
+                on_start(action)
+            self.run_target(project_id, scene, action, redo=redo)
+            if on_done is not None:
+                on_done(action)
+        return targets
+
+    def _targets(
+        self, ctx: StepContext, step: Step, scene: int, shot: str | None, effect: str | None, *, redo: bool
+    ) -> list[Target]:
         if step.SCOPE == "effect" and effect is None:
             # Every effect, or every effect in one shot.
             if shot is not None:
                 self._shot(ctx, scene, shot)
             targets = [target for target in step.targets(ctx) if shot is None or target.shot == shot]
         elif shot is not None or effect is not None or step.SCOPE == "scene":
-            targets = [self._target(ctx, step_name, scene, shot, effect)]
+            targets = [self._target(ctx, step.NAME, scene, shot, effect)]
         else:
             targets = step.targets(ctx)
         if not redo:
             targets = [t for t in targets if self._state(ctx, step, t)[0] in NEEDS_WORK]
-        not_ready = {t: waiting for t in targets if (waiting := self._waiting_on(ctx, step, t))}
-        if not_ready:
-            details = "; ".join(f"{t.describe()} waits on {', '.join(w)}" for t, w in not_ready.items())
-            raise StepNotReadyError(f"{step_name} can't run yet: {details}")
-        for target in targets:
-            if on_start is not None:
-                on_start(Action(step_name, target))
-            self._run_target(ctx, step, target)
-            if on_done is not None:
-                on_done(Action(step_name, target))
         return targets
 
     def _run_target(self, ctx: StepContext, step: Step, target: Target) -> None:
@@ -1319,13 +1399,13 @@ class Pipeline:
         except Exception as error:
             # Provider errors are recorded too, so a failed shot shows up in status and can be retried.
             slot.error = str(error) or type(error).__name__
-            ctx.save()
+            ctx.save_output(step, target)
             # A StepError is an expected problem (such as a missing voice); anything else gets a traceback.
             expected = isinstance(error, StepError)
             log_event(logger, logging.WARNING if expected else logging.ERROR, "step failed",
                       exc_info=not expected, seconds=_since(started), error=slot.error)
             raise StepFailedError(f"{step.NAME} failed for {target.describe()}: {slot.error}") from error
-        ctx.save()
+        ctx.save_output(step, target)
         if take is None:
             _info("step skipped", reason=plan.skip_reason)
         else:

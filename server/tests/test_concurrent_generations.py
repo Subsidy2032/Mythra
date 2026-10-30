@@ -1,0 +1,613 @@
+"""Generations running side by side: saving one output, what the queue lets start, and workers running several.
+
+Tests where a worker runs generations in threads use their own committed sessions (live_*): the usual test sessions
+share one connection, which threads can't. Their handlers wait on events and barriers with timeouts, so a test
+shows that generations overlap, or don't, without depending on timing.
+"""
+
+import threading
+from datetime import UTC, timedelta
+
+import pytest
+from conftest import DEFAULT_OUTPUTS, KIT_MODELS, KIT_PLATFORM, KIT_VOICE, QUIET_PLATFORM, QUIET_SPEECH, kit_project
+from sqlalchemy import delete, func, select, update
+
+from server.constants.ai_platforms import ModelType, Platform
+from server.db.engine import make_session_factory
+from server.db.tables import LimitUseRow, ModelRow, PlatformRow, ProjectRow
+from server.production.context import StepContext
+from server.production.jobs import DailyLimitError, JobFinishedError, JobQueue
+from server.production.limits import Limit, Limits
+from server.production.media import MediaStore
+from server.production.models import Slot
+from server.production.pipeline import STEPS_BY_NAME, Action, Pipeline
+from server.production.store import ConcurrentEditError, ProjectStore
+from server.production.target import Target
+from server.production.worker import Worker
+
+# How long a handler waits for another generation before the test counts it as not overlapping.
+WAIT_SECONDS = 10
+
+SHOT_1, SHOT_2 = Target.for_shot(1, "shot_01"), Target.for_shot(1, "shot_02")
+VOICE_1, VOICE_2 = Action("voice", SHOT_1), Action("voice", SHOT_2)
+SCRIPT = Action("script", Target.for_scene(1))
+
+
+def scripted_scene(pipeline, project_id) -> int:
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    return scene
+
+
+# Saving one output
+
+
+def voice_take(store, project_id, scene_state, target):
+    slot = scene_state.slots.setdefault(target.slot_key("voice"), Slot())
+    store.add_take(project_id, "voice", target, slot, data=b"line", extension=".mp3", input_hash="hash")
+    return slot
+
+
+def test_saving_one_output_leaves_the_others_as_they_are(pipeline, store, project_id):
+    scene = scripted_scene(pipeline, project_id)
+    # Two copies loaded before either saves, as two runs on one scene load it.
+    first, second = store.load_scene(project_id, scene), store.load_scene(project_id, scene)
+
+    store.save_slot(project_id, "voice", SHOT_1, voice_take(store, project_id, first, SHOT_1))
+    store.save_slot(project_id, "voice", SHOT_2, voice_take(store, project_id, second, SHOT_2))
+
+    saved = store.load_scene(project_id, scene)
+    assert [saved.slots[target.slot_key("voice")].selected for target in (SHOT_1, SHOT_2)] == [1, 1]
+    assert saved.slots[SCRIPT.target.slot_key("script")].selected == 1
+    assert saved.version == first.version + 2
+    assert [take.created_at is not None for take in first.slots[SHOT_1.slot_key("voice")].takes] == [True]
+
+
+def test_a_whole_save_of_a_copy_loaded_before_an_output_was_saved_conflicts(pipeline, store, project_id):
+    scene = scripted_scene(pipeline, project_id)
+    stale = store.load_scene(project_id, scene)
+    fresh = store.load_scene(project_id, scene)
+    store.save_slot(project_id, "voice", SHOT_1, voice_take(store, project_id, fresh, SHOT_1))
+
+    stale.direction = "Slower"
+    with pytest.raises(ConcurrentEditError):
+        store.save_scene(project_id, stale)
+
+
+def test_saving_a_reference_image_counts_as_a_change_to_the_project(pipeline, store, project_id):
+    pipeline.add_character(project_id, "Hero", "A tired traveller")
+    stale, fresh = store.load_project(project_id), store.load_project(project_id)
+    target = Target.for_asset("character", "hero")
+    slot = fresh.asset_slots.setdefault(target.slot_key("reference_image"), Slot())
+    store.add_take(project_id, "reference_image", target, slot, data=b"image", extension=".png", input_hash="hash")
+
+    store.save_slot(project_id, "reference_image", target, slot)
+
+    assert store.load_project(project_id).asset_slots[target.slot_key("reference_image")].selected == 1
+    with pytest.raises(ConcurrentEditError):
+        store.save_project(stale)
+
+
+def test_a_take_saved_since_its_slot_was_loaded_conflicts(pipeline, store, project_id):
+    scene = scripted_scene(pipeline, project_id)
+    first, second = store.load_scene(project_id, scene), store.load_scene(project_id, scene)
+    store.save_slot(project_id, "voice", SHOT_1, voice_take(store, project_id, first, SHOT_1))
+
+    with pytest.raises(ConcurrentEditError, match="Take 1 of voice for scene 1 shot_01 was saved by someone else"):
+        store.save_slot(project_id, "voice", SHOT_1, voice_take(store, project_id, second, SHOT_1))
+    assert len(store.load_scene(project_id, scene).slots[SHOT_1.slot_key("voice")].takes) == 1
+
+
+def test_a_step_that_isnt_exclusive_may_change_only_its_output(pipeline, store, project_id):
+    scene = scripted_scene(pipeline, project_id)
+    ctx = StepContext(store, store.load_project(project_id), store.load_scene(project_id, scene))
+    ctx.project.title = "Changed"
+
+    with pytest.raises(RuntimeError, match=r"voice changed more than its output .*; make it EXCLUSIVE"):
+        ctx.save_output(STEPS_BY_NAME["voice"], SHOT_1)
+    assert store.load_project(project_id).title == "Test Movie"
+
+
+def test_an_exclusive_step_saves_the_project_and_scene_whole(pipeline, store, project_id):
+    scene = scripted_scene(pipeline, project_id)
+    ctx = StepContext(store, store.load_project(project_id), store.load_scene(project_id, scene))
+    ctx.project.title = "Changed"
+    ctx.current_scene.direction = "Slower"
+
+    ctx.save_output(STEPS_BY_NAME["script"], SCRIPT.target)
+
+    assert store.load_project(project_id).title == "Changed"
+    assert store.load_scene(project_id, scene).direction == "Slower"
+
+
+# What may start
+
+
+def running_jobs(queue, pipeline, project_id, count=2):
+    """count jobs of the project, claimed so they're running."""
+    if not pipeline.store.scene_numbers(project_id):
+        pipeline.new_scene(project_id)
+    for _ in range(count):
+        queue.enqueue_run(project_id, 1, "run_all")
+    return [queue.claim("w") for _ in range(count)]
+
+
+def test_an_output_is_generated_by_one_job_at_a_time(pipeline, queue, project_id):
+    first, second = running_jobs(queue, pipeline, project_id)
+
+    assert queue.start_generation(first, VOICE_1, None, exclusive=False) is None
+    assert queue.start_generation(second, VOICE_1, None, exclusive=False) == "Another job is making it"
+    assert queue.start_generation(second, VOICE_2, None, exclusive=False) is None
+    assert queue.get(first.id).current == [{"step": "voice", "scene": 1, "shot": "shot_01"}]
+    assert queue.generations(project_id) == [(first.id, VOICE_1), (second.id, VOICE_2)]
+
+    queue.finish_generation(first, VOICE_1, done=True)
+
+    assert queue.start_generation(second, VOICE_1, None, exclusive=False) is None
+    finished = queue.get(first.id)
+    assert (finished.current, finished.progress) == ([], [{"step": "voice", "scene": 1, "shot": "shot_01"}])
+
+
+def test_a_limit_counts_generations_across_jobs_and_projects(pipeline, queue, project_id):
+    first, second = running_jobs(queue, pipeline, project_id)
+    (elsewhere,) = running_jobs(queue, pipeline, kit_project(pipeline, "Other Movie"), count=1)
+    gpu = Limit("gpu", at_once=2)
+
+    assert queue.start_generation(first, VOICE_1, gpu, exclusive=False) is None
+    assert queue.start_generation(elsewhere, VOICE_1, gpu, exclusive=False) is None
+    assert queue.start_generation(second, VOICE_2, gpu, exclusive=False) == "Waits for gpu, which runs 2 at a time"
+    # Another limit, or none, isn't taken.
+    assert queue.start_generation(second, VOICE_2, Limit("cpu"), exclusive=False) is None
+    assert queue.start_generation(second, SCRIPT, None, exclusive=False) is None
+
+    # A failed generation leaves its place too, and isn't progress.
+    queue.finish_generation(elsewhere, VOICE_1, done=False)
+    assert queue.start_generation(first, Action("keyframe", SHOT_1), gpu, exclusive=False) is None
+    assert queue.get(elsewhere.id).progress == []
+
+
+def test_an_exclusive_generation_runs_alone_in_its_project(pipeline, queue, project_id):
+    first, second = running_jobs(queue, pipeline, project_id)
+    (elsewhere,) = running_jobs(queue, pipeline, kit_project(pipeline, "Other Movie"), count=1)
+
+    assert queue.start_generation(first, VOICE_1, None, exclusive=False) is None
+    assert queue.start_generation(second, SCRIPT, None, exclusive=True) == (
+        "The script runs alone in the project, so it waits for what's being made there"
+    )
+
+    queue.finish_generation(first, VOICE_1, done=True)
+    assert queue.start_generation(second, SCRIPT, None, exclusive=True) is None
+    assert queue.start_generation(first, VOICE_2, None, exclusive=False) == (
+        "Waits while the script is made, since nothing else in the project runs beside it"
+    )
+    assert queue.start_generation(elsewhere, VOICE_1, None, exclusive=False) is None
+
+
+def age_uses(db_sessions, key, age):
+    """Make a limit's uses look age older, as if that much time had passed (the test's now() doesn't move)."""
+    with db_sessions.begin() as session:
+        session.execute(
+            update(LimitUseRow).where(LimitUseRow.limit_key == key).values(used_at=LimitUseRow.used_at - age)
+        )
+
+
+def keyframe(shot):
+    return Action("keyframe", Target.for_shot(1, shot))
+
+
+def test_a_limit_per_minute_counts_generations_that_ended(pipeline, queue, db_sessions, project_id):
+    (job,) = running_jobs(queue, pipeline, project_id, count=1)
+    images = Limit("images", at_once=5, per_minute=2)
+    for shot in ("shot_01", "shot_02"):
+        assert queue.start_generation(job, keyframe(shot), images, exclusive=False) is None
+        queue.finish_generation(job, keyframe(shot), done=True)
+
+    assert queue.start_generation(job, keyframe("shot_03"), images, exclusive=False) == (
+        "Waits for images, which starts 2 a minute"
+    )
+
+    age_uses(db_sessions, "images", timedelta(seconds=61))
+    assert queue.start_generation(job, keyframe("shot_03"), images, exclusive=False) is None
+
+
+def test_a_used_up_day_isnt_waited_for_and_says_when_it_frees_up(pipeline, queue, db_sessions, project_id):
+    (job,) = running_jobs(queue, pipeline, project_id, count=1)
+    videos = Limit("videos", at_once=5, per_day=2)
+    for shot in ("shot_01", "shot_02"):
+        assert queue.start_generation(job, keyframe(shot), videos, exclusive=False) is None
+        queue.finish_generation(job, keyframe(shot), done=True)
+    age_uses(db_sessions, "videos", timedelta(hours=1))
+    with db_sessions() as session:
+        now = session.scalar(select(func.now()))
+    # The oldest use leaves the last 24 hours in 23 hours, rounded up to the minute.
+    frees = (now + timedelta(hours=23, seconds=59)).astimezone(UTC).replace(second=0, microsecond=0)
+
+    with pytest.raises(DailyLimitError) as raised:
+        queue.start_generation(job, keyframe("shot_03"), videos, exclusive=False)
+    assert str(raised.value) == (
+        f"videos takes 2 a day, all used in the last 24 hours; more from {frees:%Y-%m-%d %H:%M} UTC"
+    )
+    assert queue.generations(project_id) == []
+
+    # A day after they started, the uses count no more, and go.
+    age_uses(db_sessions, "videos", timedelta(hours=23, seconds=1))
+    assert queue.start_generation(job, keyframe("shot_03"), videos, exclusive=False) is None
+    with db_sessions() as session:
+        assert session.scalar(select(func.count()).select_from(LimitUseRow)) == 1
+
+
+def test_only_limits_per_minute_or_day_record_uses(pipeline, queue, db_sessions, project_id):
+    (job,) = running_jobs(queue, pipeline, project_id, count=1)
+    queue.start_generation(job, VOICE_1, Limit("speech", at_once=2), exclusive=False)
+    queue.start_generation(job, VOICE_2, None, exclusive=False)
+
+    with db_sessions() as session:
+        assert session.scalar(select(func.count()).select_from(LimitUseRow)) == 0
+
+
+def test_a_used_up_day_fails_the_target_saying_when_it_frees_up(pipeline, queue, project_id, kit):
+    scene = scripted_scene(pipeline, project_id)
+    limits = Limits.parse({"models": {"kit/kit-speech": {"per_day": 1}}})
+    worker = Worker(pipeline, queue, name="test-worker", threads=1, limits=limits)
+    job = queue.enqueue_run(project_id, scene, "run", step="voice")
+
+    worker.run_once()
+
+    finished = queue.get(job.id)
+    failure, reason = (finished.error or "").split(": ", 1)
+    assert (finished.status, failure) == ("failed", "voice failed for scene 1 shot_02")
+    assert reason.startswith("kit/kit-speech takes 1 a day, all used in the last 24 hours; more from ")
+    assert (finished.progress, finished.waiting) == ([{"step": "voice", "scene": scene, "shot": "shot_01"}], [])
+    # It shows up as a failed output, which can be run again once the limit frees up.
+    voice = {status.target.shot: status for status in pipeline.status(project_id, scene) if status.step == "voice"}
+    assert (voice["shot_02"].state, voice["shot_02"].message) == ("failed", reason)
+    assert len(kit.calls_of(ModelType.SPEECH)) == 1
+
+
+def test_a_job_records_what_it_waits_for(pipeline, queue, project_id):
+    (job,) = running_jobs(queue, pipeline, project_id, count=1)
+
+    queue.set_waiting(job, [(VOICE_2, "Waits for kit/kit-speech, which runs 1 at a time")])
+    assert queue.get(job.id).waiting == [
+        {"step": "voice", "scene": 1, "shot": "shot_02", "reason": "Waits for kit/kit-speech, which runs 1 at a time"}
+    ]
+
+    queue.finish(job.id, "succeeded")
+    assert queue.get(job.id).waiting == []
+
+
+def test_a_job_that_isnt_running_starts_nothing(pipeline, queue, project_id):
+    (job,) = running_jobs(queue, pipeline, project_id, count=1)
+    queue.finish(job.id, "cancelled")
+
+    with pytest.raises(JobFinishedError, match=f"Job {job.id} isn't running"):
+        queue.start_generation(job, VOICE_1, None, exclusive=False)
+
+
+def test_a_finished_or_stale_job_leaves_no_generations(pipeline, queue, project_id):
+    first, second = running_jobs(queue, pipeline, project_id)
+    queue.start_generation(first, VOICE_1, None, exclusive=False)
+    queue.start_generation(second, VOICE_2, None, exclusive=False)
+
+    queue.finish(first.id, "failed", "boom")
+    assert queue.generations(project_id) == [(second.id, VOICE_2)]
+
+    # A negative age makes every running job stale, however recent its heartbeat.
+    assert queue.mark_stale(max_age=-timedelta(minutes=1)) == [second.id]
+    assert queue.generations(project_id) == []
+
+
+def test_what_an_unfinished_job_will_still_work_on(pipeline, queue, project_id):
+    scene = pipeline.new_scene(project_id)
+    pipeline.new_scene(project_id)
+    pipeline.add_character(project_id, "Hero", "A tired traveller")
+    run_all = queue.enqueue_run(project_id, scene, "run_all")
+    redo = queue.enqueue_run(project_id, scene, "redo", step="voice")
+    one_shot = queue.enqueue_run(project_id, scene, "run", step="voice", shot="shot_02")
+    asset = queue.enqueue_asset(project_id, "character", "hero")
+    keyframe = Action("keyframe", SHOT_1)
+    hero = Action("reference_image", Target.for_asset("character", "hero"))
+
+    # A scene run: whatever in its scene needs work.
+    assert run_all.covers(keyframe, needs_work=True)
+    assert not run_all.covers(keyframe, needs_work=False)
+    assert not run_all.covers(Action("keyframe", Target.for_shot(2, "shot_01")), needs_work=True)
+    # A redo: its step's outputs, even done ones.
+    assert redo.covers(VOICE_1, needs_work=False)
+    assert not redo.covers(keyframe, needs_work=True)
+    # A run of one shot: that shot, if it needs work.
+    assert one_shot.covers(VOICE_2, needs_work=True)
+    assert not one_shot.covers(VOICE_1, needs_work=True)
+    assert not one_shot.covers(VOICE_2, needs_work=False)
+    # An asset job: its image.
+    assert asset.covers(hero, needs_work=False)
+    assert not asset.covers(Action("reference_image", Target.for_asset("character", "hero", "side")), True)
+    # Nothing it already finished.
+    finished = redo.model_copy(update={"progress": [{"step": "voice", "scene": scene, "shot": "shot_01"}]})
+    assert not finished.covers(VOICE_1, needs_work=True)
+    assert finished.covers(VOICE_2, needs_work=True)
+
+
+# Workers running generations side by side
+
+
+@pytest.fixture
+def live_sessions(db_engine):
+    """Sessions that commit, so a worker's threads each have their own connection. What a test made is deleted
+    when it ends: its projects (with their jobs, scenes and takes), the kit catalog and the kit models' uses."""
+    sessions = make_session_factory(db_engine)
+    kit_platforms = [KIT_PLATFORM, QUIET_PLATFORM]
+
+    def clean():
+        with sessions.begin() as session:
+            session.execute(delete(ProjectRow).where(ProjectRow.id.in_(["test-movie", "other-movie"])))
+            session.execute(delete(ModelRow).where(ModelRow.platform.in_(kit_platforms)))
+            session.execute(delete(PlatformRow).where(PlatformRow.name.in_(kit_platforms)))
+            session.execute(delete(LimitUseRow).where(LimitUseRow.limit_key.startswith("kit/")))
+
+    clean()
+    yield sessions
+    clean()
+
+
+@pytest.fixture
+def live_pipeline(live_sessions, tmp_path, kit):
+    store = ProjectStore(live_sessions, MediaStore(tmp_path / "media"))
+    store.add_platform(Platform(KIT_PLATFORM, default_voice=KIT_VOICE))
+    store.add_platform(Platform(QUIET_PLATFORM))
+    for model in [*KIT_MODELS, QUIET_SPEECH]:
+        store.add_model(model)
+    return Pipeline(store)
+
+
+@pytest.fixture
+def live_queue(live_sessions):
+    return JobQueue(live_sessions)
+
+
+@pytest.fixture
+def live_project(live_pipeline):
+    return kit_project(live_pipeline, "Test Movie", style="Muted film look")
+
+
+def make_worker(pipeline, queue, limits=None, threads=4):
+    return Worker(pipeline, queue, name="live-worker", threads=threads, limits=Limits.parse(limits or {}))
+
+
+def run_until_idle(worker, queue, project_id):
+    """Run jobs until none of the project's is queued or running."""
+    for _ in range(1000):
+        worker.schedule()
+        if not queue.for_project(project_id, ["queued", "running"]):
+            return
+        worker.wait(0.1)
+    pytest.fail("The project's jobs didn't finish")
+
+
+def together(kit, model_type: ModelType, count: int) -> None:
+    """Have each call of a model type wait until count of them are running at once; one that waits alone fails."""
+    barrier = threading.Barrier(count, timeout=WAIT_SECONDS)
+
+    def handler(request):
+        barrier.wait()
+        return DEFAULT_OUTPUTS[model_type](request)
+
+    kit.handlers[model_type] = handler
+
+
+class Gate:
+    """A handler that lets each call through once the gate opens, saying when the first call arrives."""
+
+    def __init__(self, model_type: ModelType) -> None:
+        self.model_type = model_type
+        self.entered = threading.Event()
+        self.opened = threading.Event()
+
+    def __call__(self, request):
+        self.entered.set()
+        assert self.opened.wait(WAIT_SECONDS), "The gate never opened"
+        return DEFAULT_OUTPUTS[self.model_type](request)
+
+
+def meeting(kit, *model_types: ModelType) -> threading.Barrier:
+    """Have the first call of each model type wait until the first calls of all of them are running together; later
+    calls go straight through. A call that waits alone fails its step."""
+    barrier = threading.Barrier(len(model_types), timeout=WAIT_SECONDS)
+    for model_type in model_types:
+        waited = []
+
+        def handler(request, model_type=model_type, waited=waited):
+            if not waited:
+                waited.append(True)
+                barrier.wait()
+            return DEFAULT_OUTPUTS[model_type](request)
+
+        kit.handlers[model_type] = handler
+    return barrier
+
+
+def test_a_job_generates_its_targets_side_by_side(live_pipeline, live_queue, live_project, kit):
+    scene = scripted_scene(live_pipeline, live_project)
+    # Both lines must be spoken at once for either to finish.
+    together(kit, ModelType.SPEECH, 2)
+    job = live_queue.enqueue_run(live_project, scene, "run", step="voice")
+
+    run_until_idle(make_worker(live_pipeline, live_queue, {"models": {"kit/kit-speech": 2}}), live_queue, live_project)
+
+    finished = live_queue.get(job.id)
+    assert (finished.status, finished.error, len(finished.progress)) == ("succeeded", None, 2)
+
+
+def test_jobs_on_different_outputs_of_one_scene_run_side_by_side(live_pipeline, live_queue, live_project, kit):
+    scene = scripted_scene(live_pipeline, live_project)
+    together(kit, ModelType.SPEECH, 2)
+    jobs = [
+        live_queue.enqueue_run(live_project, scene, "run", step="voice", shot=shot) for shot in ("shot_01", "shot_02")
+    ]
+
+    run_until_idle(make_worker(live_pipeline, live_queue, {"models": {"kit/kit-speech": 2}}), live_queue, live_project)
+
+    assert [live_queue.get(job.id).status for job in jobs] == ["succeeded", "succeeded"]
+    voices = [live_pipeline.slot(live_project, scene, "voice", shot=shot).selected for shot in ("shot_01", "shot_02")]
+    assert voices == [1, 1]
+
+
+def test_a_model_runs_no_more_than_its_limit(live_pipeline, live_queue, live_project, kit):
+    scene = scripted_scene(live_pipeline, live_project)
+    gate = kit.handlers[ModelType.SPEECH] = Gate(ModelType.SPEECH)
+    job = live_queue.enqueue_run(live_project, scene, "run", step="voice")
+    worker = make_worker(live_pipeline, live_queue)
+    try:
+        worker.schedule()
+        assert gate.entered.wait(WAIT_SECONDS)
+        worker.schedule()
+        running = live_queue.get(job.id)
+        assert running.current == [{"step": "voice", "scene": scene, "shot": "shot_01"}]
+        reason = "Waits for kit/kit-speech, which runs 1 at a time"
+        assert running.waiting == [{"step": "voice", "scene": scene, "shot": "shot_02", "reason": reason}]
+    finally:
+        gate.opened.set()
+
+    run_until_idle(worker, live_queue, live_project)
+    finished = live_queue.get(job.id)
+    assert (finished.status, finished.waiting) == ("succeeded", [])
+    assert len(kit.calls_of(ModelType.SPEECH)) == 2
+
+
+def test_a_limit_per_minute_makes_targets_wait_and_says_so(live_pipeline, live_queue, live_sessions, live_project, kit):
+    scene = scripted_scene(live_pipeline, live_project)
+    job = live_queue.enqueue_run(live_project, scene, "run", step="voice")
+    worker = make_worker(live_pipeline, live_queue, {"models": {"kit/kit-speech": {"at_once": 2, "per_minute": 1}}})
+
+    worker.schedule()
+
+    reason = "Waits for kit/kit-speech, which starts 1 a minute"
+    assert live_queue.get(job.id).waiting == [{"step": "voice", "scene": scene, "shot": "shot_02", "reason": reason}]
+    # A minute later, the second line can start.
+    age_uses(live_sessions, "kit/kit-speech", timedelta(seconds=61))
+    run_until_idle(worker, live_queue, live_project)
+    finished = live_queue.get(job.id)
+    assert (finished.status, len(finished.progress), finished.waiting) == ("succeeded", 2, [])
+
+
+def test_models_in_a_group_share_its_limit(live_pipeline, live_queue, live_project, kit):
+    scene = scripted_scene(live_pipeline, live_project)
+    gate = kit.handlers[ModelType.IMAGE] = Gate(ModelType.IMAGE)
+    image = live_queue.enqueue_asset(live_project, "character", "hero")
+    voice = live_queue.enqueue_run(live_project, scene, "run", step="voice", shot="shot_01")
+    gpu = {"groups": {"gpu": {"at_once": 1, "models": ["kit/kit-image", "kit/kit-speech"]}}}
+    worker = make_worker(live_pipeline, live_queue, gpu)
+    try:
+        worker.schedule()
+        assert gate.entered.wait(WAIT_SECONDS)
+        worker.schedule()
+        assert live_queue.get(voice.id).current == []
+        assert kit.calls_of(ModelType.SPEECH) == []
+    finally:
+        gate.opened.set()
+
+    run_until_idle(worker, live_queue, live_project)
+    assert [live_queue.get(job.id).status for job in (image, voice)] == ["succeeded", "succeeded"]
+
+
+def test_a_scene_run_makes_outputs_of_different_models_side_by_side(live_pipeline, live_queue, live_project, kit):
+    scene = scripted_scene(live_pipeline, live_project)
+    # After the script, the lines (speech) and the reference images (image) can all be made.
+    meeting(kit, ModelType.SPEECH, ModelType.IMAGE)
+    job = live_queue.enqueue_run(live_project, scene, "run_all")
+
+    run_until_idle(make_worker(live_pipeline, live_queue), live_queue, live_project)
+
+    finished = live_queue.get(job.id)
+    assert (finished.status, finished.error) == ("succeeded", None)
+    assert all(status.state in ("done", "skipped") for status in live_pipeline.status(live_project, scene))
+
+
+def video_ready(pipeline, project_id) -> int:
+    """A scene whose first shot has everything its video needs."""
+    scene = scripted_scene(pipeline, project_id)
+    pipeline.run(project_id, scene, "voice", "shot_01")
+    for kind, asset_id in (("character", "hero"), ("location", "town")):
+        pipeline.generate_asset(project_id, kind, asset_id)
+    pipeline.run(project_id, scene, "keyframe", "shot_01")
+    return scene
+
+
+def test_a_target_waits_for_a_dependency_an_earlier_job_redoes(live_pipeline, live_queue, live_project, kit):
+    scene = video_ready(live_pipeline, live_project)
+    gate = kit.handlers[ModelType.IMAGE] = Gate(ModelType.IMAGE)
+    redo = live_queue.enqueue_run(live_project, scene, "redo", step="keyframe", shot="shot_01")
+    video = live_queue.enqueue_run(live_project, scene, "run", step="video", shot="shot_01")
+    worker = make_worker(live_pipeline, live_queue)
+    try:
+        worker.schedule()
+        assert gate.entered.wait(WAIT_SECONDS)
+        worker.schedule()
+        # The keyframe it would use is being remade, so it waits for the new one.
+        assert live_queue.get(video.id).current == []
+        assert kit.calls_of(ModelType.VIDEO) == []
+    finally:
+        gate.opened.set()
+
+    run_until_idle(worker, live_queue, live_project)
+    assert [live_queue.get(job.id).status for job in (redo, video)] == ["succeeded", "succeeded"]
+    take = live_pipeline.slot(live_project, scene, "video", shot="shot_01").selected_take()
+    keyframe = SHOT_1.slot_key("keyframe")
+    assert [each.take for each in take.inputs if each.output == keyframe] == [2]
+
+
+def test_a_target_whose_dependencies_nothing_will_make_fails(live_pipeline, live_queue, live_project, kit):
+    scene = scripted_scene(live_pipeline, live_project)
+    job = live_queue.enqueue_run(live_project, scene, "run", step="video", shot="shot_01")
+
+    run_until_idle(make_worker(live_pipeline, live_queue), live_queue, live_project)
+
+    finished = live_queue.get(job.id)
+    assert finished.status == "failed"
+    assert finished.error.startswith(
+        "video can't run yet: scene 1 shot_01 waits on voice for scene 1 shot_01 (pending)"
+    )
+    assert kit.calls_of(ModelType.VIDEO) == []
+
+
+def test_the_script_waits_until_nothing_else_in_the_project_runs(live_pipeline, live_queue, live_project, kit):
+    scene = scripted_scene(live_pipeline, live_project)
+    gate = kit.handlers[ModelType.IMAGE] = Gate(ModelType.IMAGE)
+    image = live_queue.enqueue_asset(live_project, "character", "hero")
+    script = live_queue.enqueue_run(live_project, scene, "redo", step="script")
+    worker = make_worker(live_pipeline, live_queue)
+    calls = len(kit.calls_of(ModelType.TEXT))
+    try:
+        worker.schedule()
+        assert gate.entered.wait(WAIT_SECONDS)
+        worker.schedule()
+        assert live_queue.get(script.id).current == []
+        assert len(kit.calls_of(ModelType.TEXT)) == calls
+    finally:
+        gate.opened.set()
+
+    run_until_idle(worker, live_queue, live_project)
+    assert [live_queue.get(job.id).status for job in (image, script)] == ["succeeded", "succeeded"]
+    assert live_pipeline.slot(live_project, scene, "script").selected == 2
+
+
+def test_a_cancelled_job_finishes_what_it_started_and_starts_nothing_more(live_pipeline, live_queue, live_project, kit):
+    scene = scripted_scene(live_pipeline, live_project)
+    job = live_queue.enqueue_run(live_project, scene, "run_all")
+    barrier = threading.Barrier(2, timeout=WAIT_SECONDS)
+
+    def speak_together_then_cancel(request):
+        barrier.wait()
+        live_queue.request_cancel(job.id)
+        return DEFAULT_OUTPUTS[ModelType.SPEECH](request)
+
+    kit.handlers[ModelType.SPEECH] = speak_together_then_cancel
+
+    run_until_idle(make_worker(live_pipeline, live_queue, {"models": {"kit/kit-speech": 2}}), live_queue, live_project)
+
+    finished = live_queue.get(job.id)
+    assert (finished.status, finished.error) == ("cancelled", None)
+    voices = [{"step": "voice", "scene": scene, "shot": shot} for shot in ("shot_01", "shot_02")]
+    assert all(voice in finished.progress for voice in voices)
+    assert kit.calls_of(ModelType.VIDEO) == []
+    assert kit.calls_of(ModelType.LIPSYNC) == []

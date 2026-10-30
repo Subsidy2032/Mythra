@@ -79,6 +79,8 @@ class ScriptStep(Step):
     AFTER = None
     BEFORE = None
     UPLOADABLE = False
+    # It adds the characters, locations and props a script brings to the bible, and numbers new shots and effects.
+    EXCLUSIVE = True
 
     def targets(self, ctx):
         return [Target.for_scene(ctx.current_scene.number)]

@@ -8,7 +8,7 @@ With Docker Compose (copy `.env.example` to `.env` first):
 
 ```sh
 docker compose up -d --build            # database, migrations, API and one worker
-docker compose up -d --scale worker=3   # more workers, to run jobs of several projects at once
+docker compose up -d --scale worker=3   # more workers (one runs several jobs at once already)
 docker compose logs -f api worker
 ```
 
@@ -16,7 +16,7 @@ The API is on http://127.0.0.1:8000 (`MYTHRA_API_PORT` changes the port), with i
 
 To run models on this machine's GPU (the Local platform), add `compose.gpu.yaml`; see `docs/local-models.md`.
 
-Stopping a worker (`docker compose stop worker`, or `down`) lets it finish its current job first, for up to 10 minutes (`stop_grace_period` in `compose.yaml`). A job still running after that is killed and later marked failed (see below).
+Stopping a worker (`docker compose stop worker`, or `down`) lets it finish the jobs it's running first, for up to 10 minutes (`stop_grace_period` in `compose.yaml`). A job still running after that is killed and later marked failed (see below).
 
 From the venv instead, for development (the tests also use the venv):
 
@@ -82,12 +82,13 @@ Queue a scene run with `POST /projects/{id}/scenes/{n}/jobs`:
 
 Reference images are queued with `POST /projects/{id}/assets/{character|location|prop}/{asset_id}/jobs`.
 
-Then poll `GET /jobs/{job_id}` until `status` is `succeeded`, `failed` or `cancelled`. While a job runs, `current` is the target it's working on and `progress` lists each target it finished (as `{"step", ...the target's fields}`), and `error` says why a failed job failed. `GET /projects/{id}/jobs` lists a project's jobs, oldest first; `?status=` keeps those in a status, and can be given several times (`?status=queued&status=running` for the ones not finished).
+Then poll `GET /jobs/{job_id}` until `status` is `succeeded`, `failed` or `cancelled`. While a job runs, `current` lists the targets it's generating now, `progress` each target it finished (both as `{"step", ...the target's fields}`), and `waiting` the targets it waits to start, each with a `reason` ("Waits for kling/kling-4.0, which runs 1 at a time"); `error` says why a failed job failed. `GET /projects/{id}/jobs` lists a project's jobs, oldest first; `?status=` keeps those in a status, and can be given several times (`?status=queued&status=running` for the ones not finished).
 
-- **Order.** A project's jobs run one at a time, in the order they were queued. Different projects run in parallel, one per worker.
+- **Side by side.** Jobs run at the same time, in one project too, and so do a job's targets: two shots' videos, or sound effects while keyframes are made. A worker runs up to `MYTHRA_WORKER_THREADS` generations at once (8 by default), and each model only as its limits in `server/model_limits.toml` allow, across every worker: how many at once, and how many start in a minute or a day (see `docs/model-catalog.md`). The local GPU models share one limit of 1 at once, so an image and a video are never made together. A model whose limit for the day is used up fails the target, saying when it frees up, rather than keep the job waiting for hours.
+- **What waits.** An output is made by one job at a time. A target waits while one of its dependencies is being made, or may still be remade by a job queued before its own: queue "new take of the keyframe" and then "video", and the video waits for the new keyframe. A target whose dependencies aren't done, with nothing earlier going to make them, fails the job, as running the step directly would. The script step changes the bible, so it waits until nothing else in the project is being made, and nothing else starts while it runs.
 - **Shot IDs are checked when a job runs, not when it's queued,** so you can queue the script and then the voice of `shot_02` before the script exists.
-- **Cancelling.** `POST /jobs/{job_id}/cancel` cancels a queued job straight away. A running job stops after the target it's working on, because a model call can't be interrupted.
-- **Workers that stop.** A worker that crashes or is killed stops updating its job's heartbeat. After 5 minutes the job is marked failed, and the project's next job can start. It's never retried automatically, so paid work isn't repeated without asking.
+- **Cancelling.** `POST /jobs/{job_id}/cancel` cancels a queued job straight away. A running job starts nothing more and stops once the targets it's working on finish, because a model call can't be interrupted.
+- **Workers that stop.** A worker that crashes or is killed stops updating its job's heartbeat. After 5 minutes the job is marked failed, and what it was making can be made by another job. It's never retried automatically, so paid work isn't repeated without asking.
 
 ## Props, documents and tracks
 
@@ -175,7 +176,7 @@ Each character, and the narrator, speaks in a voice of the project's speech mode
 
 ## Editing while a job runs
 
-While one of a project's jobs is running, requests that change the project or any of its scenes get **409** ("project is busy"). Otherwise the job's save would fail, and its output would be lost. Reading, queuing more jobs and cancelling still work. Edits are allowed while jobs are only queued, because a job reads the project when it starts.
+While one of a project's jobs is running, requests that change the project or any of its scenes get **409** ("project is busy"). Otherwise the job's save would fail, and its output would be lost. (Jobs don't get in each other's way: a run saves only the output it made, and the script step, which changes more, runs alone.) Reading, queuing more jobs and cancelling still work. Edits are allowed while jobs are only queued, because a job reads the project when it starts.
 
 ## Orphaned media
 

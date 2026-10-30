@@ -52,6 +52,26 @@ class StepContext:
             self.store.save_scene(self.project.id, self.scene)
             self._saved_scene = _snapshot(self.scene)
 
+    def save_output(self, step: Step, target: Target) -> None:
+        """Save what a run of a step did for a target: the project and scene, for an EXCLUSIVE step; otherwise just the
+        target's slot, so runs of other outputs save beside it. The context's versions aren't brought up to date by
+        the latter, so a whole save of it afterwards conflicts.
+
+        Raises RuntimeError if a step that isn't exclusive changed anything but its output, which saving the slot would
+        lose.
+        """
+        if step.EXCLUSIVE:
+            self.save()
+            return
+        key = target.slot_key(step.NAME)
+        project, scene = _snapshot(self.project), _snapshot(self.scene)
+        if _without(project, key) != _without(self._saved_project, key) or _without(scene, key) != _without(
+            self._saved_scene, key
+        ):
+            raise RuntimeError(f"{step.NAME} changed more than its output for {target.describe()}; make it EXCLUSIVE")
+        self.store.save_slot(self.project.id, step.NAME, target, self.slot(step.NAME, target))
+        self._saved_project, self._saved_scene = project, scene
+
     # Models
 
     @cached_property
@@ -203,6 +223,14 @@ def client_for(model: Model, seed: int | None = None) -> LoggedClient:
 
 
 _EMPTY_SLOT = Slot().model_dump()
+
+
+def _without(snapshot: dict[str, Any] | None, slot_key: str) -> dict[str, Any] | None:
+    """A snapshot without one slot, whichever of the project's or the scene's slots holds it."""
+    if snapshot is None:
+        return None
+    slots = "asset_slots" if "asset_slots" in snapshot else "slots"
+    return {**snapshot, slots: {key: slot for key, slot in snapshot[slots].items() if key != slot_key}}
 
 
 def _snapshot(state: Project | SceneState | None) -> dict[str, Any] | None:

@@ -5,6 +5,7 @@ import {
   buildBoard,
   cellState,
   describeJob,
+  describeWaits,
   idLabel,
   outputKey,
   parseOutputKey,
@@ -50,7 +51,8 @@ function job(fields: Partial<Job>): Job {
     status: "queued",
     cancel_requested: false,
     progress: [],
-    current: null,
+    current: [],
+    waiting: [],
     error: null,
     ...fields,
   };
@@ -161,9 +163,19 @@ it("counts what running the scene would make, by step", () => {
 it("shows what a job is making, and what it will make", () => {
   const video = STATUS[4];
   const done = STATUS[2];
-  const running = job({ status: "running", current: { step: "video", scene: 1, shot: "shot_01" } });
+  const running = job({ status: "running", current: [{ step: "video", scene: 1, shot: "shot_01" }] });
 
   expect(cellState(video, [running])).toBe("making");
+  // Several jobs run at once, each making several outputs.
+  const voice = job({ id: 2, kind: "redo", step: "voice", status: "running" });
+  const both = {
+    ...voice,
+    current: [
+      { step: "voice", scene: 1, shot: "shot_02" },
+      { step: "voice", scene: 1, shot: "shot_01" },
+    ],
+  };
+  expect(cellState(done, [running, both])).toBe("making");
   // A scene run will make what needs work, not what's done.
   expect(cellState(STATUS[5], [running])).toBe("queued");
   expect(cellState(done, [running])).toBe("done");
@@ -206,10 +218,30 @@ it("describes jobs and targets in words", () => {
   expect(describeJob(job({ kind: "redo", step: "keyframe", shot: "shot_02" }), STEPS)).toBe(
     "New take of keyframe · Scene 1, Shot 2",
   );
-  const running = job({ status: "running", current: { step: "sound_effect", scene: 1, shot: "shot_01", effect: "sfx_02" } });
+  const running = job({ status: "running", current: [{ step: "sound_effect", scene: 1, shot: "shot_01", effect: "sfx_02" }] });
   expect(describeJob(running, STEPS)).toBe("Sound effects · Scene 1, Shot 1, Effect 2");
+  const more = { step: "sound_effect", scene: 1, shot: "shot_02", effect: "sfx_01" };
+  expect(describeJob({ ...running, current: [...running.current, more, more] }, STEPS)).toBe(
+    "Sound effects · Scene 1, Shot 1, Effect 2 and 2 more",
+  );
+  // Between targets, it says what it runs.
+  expect(describeJob(job({ status: "running" }), STEPS)).toBe("Everything in Scene 1");
   const image = job({ kind: "generate_asset", scene: null, step: "reference_image", asset_id: "mara", asset_image: "side" });
   expect(describeJob(image, STEPS)).toBe("Reference images · mara, side");
+});
+
+it("says why running jobs wait to start something", () => {
+  const reason = "Waits for kling/kling-4.0, which runs 1 at a time";
+  const video = { step: "video", scene: 1, shot: "shot_02", reason };
+  const waits = job({ status: "running", waiting: [video] });
+
+  expect(describeWaits([waits], STEPS)).toBe(`Video · Scene 1, Shot 2: ${reason}`);
+  const more = { step: "voice", scene: 1, shot: "shot_03", reason: "Waits for this worker, which runs 8 at a time" };
+  expect(describeWaits([job({ status: "running" }), { ...waits, waiting: [video, more, more] }], STEPS)).toBe(
+    `Video · Scene 1, Shot 2: ${reason} (and 2 more waiting)`,
+  );
+  // Nothing waits, or only queued jobs, which wait for a worker.
+  expect(describeWaits([job({ status: "running" }), job({})], STEPS)).toBeNull();
 });
 
 it("adds up a scene's states for its progress bar", () => {

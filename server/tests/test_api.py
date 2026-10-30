@@ -415,7 +415,7 @@ def test_cancelling_jobs(client, project_id):
     assert client.get(f"/projects/{project_id}/jobs", params={"status": "queued"}).json() == []
     active = client.post(SCENE_1 + "/jobs", json={"action": "run_all"}).json()
     listed = client.get(f"/projects/{project_id}/jobs", params={"status": ["queued", "running"]}).json()
-    assert [(job["id"], job["current"]) for job in listed] == [(active["id"], None)]
+    assert [(job["id"], job["current"]) for job in listed] == [(active["id"], [])]
     assert client.get("/jobs/999999").status_code == 404
     assert client.get("/projects/nope/jobs").status_code == 404
 

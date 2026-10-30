@@ -284,14 +284,12 @@ JOB_STATUSES = ("queued", "running", "succeeded", "failed", "cancelled")
 
 
 class JobRow(Base):
-    """A run queued for a worker. A project's jobs run one at a time, in the order they were queued."""
+    """A run queued for a worker. Its targets run as generations (GenerationRow), alongside other jobs' too."""
 
     __tablename__ = "jobs"
     __table_args__ = (
         CheckConstraint(_one_of("kind", JOB_KINDS), name="kind"),
         CheckConstraint(_one_of("status", JOB_STATUSES), name="status"),
-        # Two runs in one project could both save the project, and one save would be rejected.
-        Index("uq_jobs_running_per_project", "project_id", unique=True, postgresql_where=text("status = 'running'")),
         Index("ix_jobs_project_status", "project_id", "status"),
         ForeignKeyConstraint(
             ["project_id", "scene_number"],
@@ -317,8 +315,8 @@ class JobRow(Base):
     cancel_requested: Mapped[bool] = mapped_column(Boolean, server_default=false())
     # Targets finished so far, as Target fields.
     progress: Mapped[list] = mapped_column(JSONB, server_default="[]")
-    # The target a running job is working on, the same way; NULL between targets.
-    current: Mapped[dict | None] = mapped_column(JSONB)
+    # What a running job waits to start and why, the same way with a "reason"; empty while it waits for nothing.
+    waiting: Mapped[list] = mapped_column(JSONB, server_default="[]")
     error: Mapped[str | None] = mapped_column(Text)
     worker: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -326,6 +324,58 @@ class JobRow(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Updated while a worker runs the job; a stale heartbeat means the worker stopped.
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class GenerationRow(Base):
+    """A target a running job is generating now. The rows say what may start next: one generation per output, as many
+    per model as its limit allows (server/model_limits.toml), and nothing else in a project beside an exclusive one."""
+
+    __tablename__ = "generations"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id",
+            "scene_number",
+            "step",
+            "shot",
+            "effect",
+            "asset_kind",
+            "asset_id",
+            "asset_image",
+            name="uq_generations_target",
+            postgresql_nulls_not_distinct=True,
+        ),
+        Index("ix_generations_limit_key", "limit_key"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    job_id: Mapped[int] = mapped_column(Integer, ForeignKey("jobs.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[str] = mapped_column(Id, ForeignKey("projects.id", ondelete="CASCADE"))
+    # The target, as in SlotRow.
+    scene_number: Mapped[int | None] = mapped_column(Integer)
+    step: Mapped[str] = mapped_column(Id)
+    shot: Mapped[str | None] = mapped_column(Id)
+    effect: Mapped[str | None] = mapped_column(Id)
+    asset_kind: Mapped[str | None] = mapped_column(String(16))
+    asset_id: Mapped[str | None] = mapped_column(Id)
+    asset_image: Mapped[str | None] = mapped_column(Id)
+    # What it counts against: its model's group or name (server/production/limits.py); NULL for a step that uses
+    # no model.
+    limit_key: Mapped[str | None] = mapped_column(Text)
+    # Whether its step changes more of the project than its output, so nothing else in the project runs beside it.
+    exclusive: Mapped[bool] = mapped_column(Boolean)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class LimitUseRow(Base):
+    """A generation started under a limit with a limit per minute or day, which counts it for as long as the day lasts
+    (server/model_limits.toml). Kept after the generation ends, and deleted once it's a day old."""
+
+    __tablename__ = "limit_uses"
+    __table_args__ = (Index("ix_limit_uses_limit_key_used_at", "limit_key", "used_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    limit_key: Mapped[str] = mapped_column(Text)
+    used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class UserRow(Base):

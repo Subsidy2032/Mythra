@@ -117,7 +117,7 @@ export function TakeDrawer({
     });
   }
 
-  const busyTitle = busy ? "Wait for the running job to finish, or stop it" : undefined;
+  const busyTitle = busy ? "Wait for the running jobs to finish, or stop them" : undefined;
   return (
     <dialog
       ref={dialog}

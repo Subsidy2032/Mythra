@@ -1,0 +1,60 @@
+# How much each model may be used, across every worker (server/production/limits.py):
+#   at_once     how many requests run at the same time (1 when not set)
+#   per_minute  how many start in any minute; more wait
+#   per_day     how many start in any 24 hours; more fail, saying when the limit frees up
+# A model that isn't listed runs one request at a time, with no limit per minute or day. In [models], a plain number
+# is at_once.
+#
+# Providers usually limit an account by its plan; the numbers here are those of a provider's entry plan, from its own
+# documentation. MYTHRA_MODEL_LIMITS overrides any group or model for this deployment's accounts, such as
+# MYTHRA_MODEL_LIMITS='{"sync": 3, "anthropic/claude-opus-5-5": {"per_minute": 5000}}'.
+
+# Models in a group share its limits.
+
+[groups.local-gpu]
+# The local models share one GPU: a video clip takes 13.7 GB of VRAM and leaves room for almost nothing else
+# (docs/local-models.md). Ollama runs the text model on the GPU too. Kokoro (speech) runs on the CPU, so it isn't here.
+at_once = 1
+models = [
+    "local/qwen-image-2.1-turbo",
+    "local/ltx-2.5-distilled",
+    "local/acestep-v1.5-xl-turbo",
+    "local/stable-audio-3-medium",
+    "local/qwen3.5-9b",
+]
+
+[groups.sync]
+# An account's concurrent generations, across its models: 1 on the Free and Hobbyist plans, 3 on Creator, 6 on Growth,
+# 15 on Scale (https://support.sync.so/articles/7391977257-sync-support-faq). More return 429.
+at_once = 1
+models = ["sync/lipsync-2-pro", "sync/lipsync-2"]
+
+[models]
+# Concurrent requests by plan: Free 2, Starter 3, Creator 5, Pro 10
+# (https://help.elevenlabs.io/hc/en-us/articles/19571824571921-API-Error-Code-429).
+"elevenlabs/eleven_v4" = 2
+
+# 1,000 requests a minute on the Start tier, 5,000 on Build, 10,000 on Scale, each model on its own
+# (https://platform.claude.com/docs/en/api/rate-limits). No limit on how many run at once is documented; the script
+# step runs alone anyway.
+"anthropic/claude-opus-5-5" = { per_minute = 1000 }
+"anthropic/claude-haiku-5-5" = { per_minute = 1000 }
+
+# Fake models, which make no API calls.
+"mock/mock-text" = 4
+"mock/mock-image" = 4
+"mock/mock-video" = 4
+"mock/mock-speech" = 4
+"mock/mock-music" = 4
+"mock/mock-sound" = 4
+"mock/mock-lipsync" = 4
+
+# Not listed, so one at a time:
+# - kling/kling-4.0: each resource package sets its own limit on how many run at once, and the documentation doesn't
+#   give one; there's no limit per minute (https://kling.ai/document-api/api/get-started/concurrency-rules.md). Set
+#   your package's.
+# - openai/gpt-image-2.5-*: OpenAI limits images per minute by usage tier. Its model page couldn't be checked; a copy of
+#   it gives 5 a minute on tier 1. Check yours in the dashboard and set, for example,
+#   MYTHRA_MODEL_LIMITS='{"openai/gpt-image-2.5-flare": {"at_once": 5, "per_minute": 5}}'.
+# - google/gemini-omni-1.1-flash: Google limits requests per minute and per day by tier, per project, shown in AI
+#   Studio (https://ai.google.dev/gemini-api/docs/rate-limits); the documentation gives no numbers for video models.

@@ -181,9 +181,13 @@ export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancell
 /** A step and the fields of its target that are set, as jobs record them. */
 export type JobTarget = { step: string } & Partial<Target>;
 
+/** A target a running job waits to start, and why: "Waits for kling/kling-4.0, which runs 1 at a time". */
+export type JobWait = JobTarget & { reason: string };
+
 /**
  * A run queued for a worker: a scene's (run_all, or one step's run or redo, for one shot or effect or every one), or
- * a reference image's (generate_asset). A project's jobs run one at a time, in the order they were queued.
+ * a reference image's (generate_asset). Jobs run side by side, in one project too, and so do a job's targets, as many
+ * at once as their models allow; a target waits while an earlier job may still remake what it needs.
  */
 export type Job = {
   id: number;
@@ -197,11 +201,12 @@ export type Job = {
   asset_id: string | null;
   asset_image: string | null;
   status: JobStatus;
-  // A running job stops after its current target once cancelled.
+  // A running job starts no more targets once cancelled, and stops when those it's working on finish.
   cancel_requested: boolean;
-  // The targets it finished, and the one it's working on.
+  // The targets it finished, those it's working on now, and those it waits to start (a model's limit, say).
   progress: JobTarget[];
-  current: JobTarget | null;
+  current: JobTarget[];
+  waiting: JobWait[];
   error: string | null;
 };
 
@@ -785,7 +790,7 @@ export function getJob(token: string, jobId: number): Promise<Job> {
   return request(`/jobs/${jobId}`, { token });
 }
 
-/** Cancels a queued job, or stops a running one after its current target. */
+/** Cancels a queued job, or stops a running one once the targets it's working on finish. */
 export function cancelJob(token: string, jobId: number): Promise<Job> {
   return request(`/jobs/${jobId}/cancel`, { method: "POST", token });
 }

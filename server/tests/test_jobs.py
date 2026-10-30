@@ -4,7 +4,6 @@ from typing import get_args
 import pytest
 from conftest import DEFAULT_OUTPUTS, kit_project, states
 from sqlalchemy import func, select, update
-from sqlalchemy.exc import IntegrityError
 
 from server.constants.ai_platforms import ModelType
 from server.db.tables import JOB_KINDS, JOB_STATUSES, JobRow
@@ -26,30 +25,19 @@ def test_the_database_takes_every_job_kind_and_status():
 # Order and claiming
 
 
-def test_a_projects_jobs_run_in_order_and_projects_run_in_parallel(pipeline, queue, project_id):
+def test_jobs_are_claimed_oldest_first_in_one_project_too(pipeline, queue, project_id):
     other = kit_project(pipeline, "Other Movie")
     first = queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run", step="script")
     second = queue.enqueue_run(project_id, 1, "run_all")
     elsewhere = queue.enqueue_run(other, pipeline.new_scene(other), "run_all")
 
     assert queue.claim("a").id == first.id
-    # The second job waits for the first; the other project's job doesn't.
-    assert queue.claim("b").id == elsewhere.id
-    assert queue.claim("c") is None
-
-    queue.finish(first.id, "succeeded")
-    claimed = queue.claim("c")
-    assert (claimed.id, claimed.status, claimed.worker) == (second.id, "running", "c")
+    # The second job doesn't wait for the first: which of its targets wait is up to the worker.
+    claimed = queue.claim("b")
+    assert (claimed.id, claimed.status, claimed.worker) == (second.id, "running", "b")
     assert claimed.started_at is not None and claimed.heartbeat_at is not None
-
-
-def test_only_one_job_per_project_can_be_running(pipeline, db_sessions, project_id):
-    pipeline.new_scene(project_id)
-    with pytest.raises(IntegrityError), db_sessions.begin() as session:
-        session.add_all([
-            JobRow(project_id=project_id, scene_number=1, kind="run_all", status="running"),
-            JobRow(project_id=project_id, scene_number=1, kind="run_all", status="running"),
-        ])
+    assert queue.claim("c").id == elsewhere.id
+    assert queue.claim("d") is None
 
 
 # Running
@@ -87,10 +75,10 @@ def test_a_running_job_shows_the_target_it_works_on(pipeline, queue, worker, pro
     finished = worker.run_once()
 
     assert seen == [
-        ({"step": "voice", "scene": scene, "shot": "shot_01"}, 0),
-        ({"step": "voice", "scene": scene, "shot": "shot_02"}, 1),
+        ([{"step": "voice", "scene": scene, "shot": "shot_01"}], 0),
+        ([{"step": "voice", "scene": scene, "shot": "shot_02"}], 1),
     ]
-    assert (finished.status, finished.current) == ("succeeded", None)
+    assert (finished.status, finished.current) == ("succeeded", [])
 
 
 def test_an_asset_job_shows_its_image_while_it_runs(pipeline, queue, worker, project_id, kit):
@@ -99,8 +87,8 @@ def test_an_asset_job_shows_its_image_while_it_runs(pipeline, queue, worker, pro
     seen = []
     kit.handlers[ModelType.IMAGE] = lambda request: seen.append(queue.get(job.id).current) or b"image"
 
-    assert worker.run_once().current is None
-    assert seen == [{"step": "reference_image", "asset_kind": "character", "asset_id": "hero"}]
+    assert worker.run_once().current == []
+    assert seen == [[{"step": "reference_image", "asset_kind": "character", "asset_id": "hero"}]]
 
 
 def test_worker_runs_one_step_for_one_shot(pipeline, queue, worker, project_id, kit):
@@ -157,7 +145,7 @@ def test_unexpected_errors_fail_the_job(pipeline, queue, worker, project_id, mon
     def broken(*args, **kwargs):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(pipeline, "run_all", broken)
+    monkeypatch.setattr(pipeline, "run_target", broken)
     queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run_all")
 
     assert worker.run_once().model_dump(include={"status", "error"}) == {"status": "failed", "error": "boom"}
@@ -229,12 +217,12 @@ def test_claiming_fails_stale_jobs_so_the_project_can_go_on(pipeline, queue, db_
 
 def test_heartbeat_updates_only_running_jobs(pipeline, queue, db_sessions, project_id):
     job = queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run_all")
-    queue.heartbeat(job.id)
+    queue.heartbeat([job.id])
     assert queue.get(job.id).heartbeat_at is None
 
     queue.claim("w")
     set_heartbeat(db_sessions, job.id, LONG_AGO)
-    queue.heartbeat(job.id)
+    queue.heartbeat([job.id])
     assert queue.get(job.id).heartbeat_at > LONG_AGO
 
 
@@ -317,4 +305,5 @@ def test_jobs_are_logged(pipeline, queue, worker, project_id, caplog):
 
     events = [(record.getMessage(), record.fields) for record in caplog.records if record.name.endswith("worker")]
     assert events[0] == ("job started", {"job": job.id, "project": project_id, "scene": 1, "kind": "run_all"})
-    assert events[-1] == ("job finished", {"job": job.id, "project": project_id, "scene": 1})
+    done = len(queue.get(job.id).progress)
+    assert events[-1] == ("job finished", {"job": job.id, "project": project_id, "scene": 1, "done": done})

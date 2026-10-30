@@ -90,6 +90,10 @@ class Step(ABC):
     TRACK: ClassVar["TrackKindInfo | None"] = None
     # Whether a file made elsewhere can be uploaded as a take (the script is edited instead).
     UPLOADABLE: ClassVar[bool] = True
+    # Whether producing changes more of the project than the target's output (such as the bible), so a run saves the
+    # project and scene whole, and nothing else in the project runs beside it. Other steps save only their output,
+    # and runs of them overlap.
+    EXCLUSIVE: ClassVar[bool] = False
 
     @classmethod
     def track_input(cls, description: str, seconds: float) -> MusicInput | SoundInput:

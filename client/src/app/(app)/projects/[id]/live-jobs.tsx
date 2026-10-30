@@ -5,7 +5,7 @@ import { useEffect, useState, useTransition } from "react";
 
 import { StateBadge } from "@/components/state-badge";
 import type { Job, StepInfo } from "@/lib/api";
-import { describeJob } from "@/lib/scene-board";
+import { describeJob, describeWaits } from "@/lib/scene-board";
 import type { LiveJobs as Live } from "@/app/live/[project]/route";
 
 import { stopJobs } from "./actions";
@@ -14,13 +14,15 @@ import styles from "./live-jobs.module.css";
 // How often the jobs are checked while some haven't finished, in milliseconds.
 const POLL_EVERY = 2000;
 
-/** What changes the page: which jobs there are, how far each is, and what each is working on. */
+/** What changes the page: which jobs there are, how far each is, what each is working on, and what it waits for. */
 const signature = (jobs: Job[]) =>
-  JSON.stringify(jobs.map((job) => [job.id, job.status, job.cancel_requested, job.progress.length, job.current]));
+  JSON.stringify(
+    jobs.map((job) => [job.id, job.status, job.cancel_requested, job.progress.length, job.current, job.waiting]),
+  );
 
 /**
- * A bar at the bottom of the window while the project's jobs run: what's being made, how many wait, and a way to stop
- * them. It follows them (through /live/{project}) and refreshes the page as each target finishes, so the page's
+ * A bar at the bottom of the window while the project's jobs run: what's being made, how many wait (and why, when a
+ * running job waits to start something), and a way to stop them. It follows them (through /live/{project}) and refreshes the page as each target finishes, so the page's
  * outputs update; then it says how any that failed ended. jobs: those that hadn't finished when the page was loaded.
  */
 export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string; jobs: Job[]; steps: StepInfo[] }) {
@@ -70,8 +72,9 @@ export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string
   }, [jobs, projectId, router]);
 
   if (!jobs.length && !failed.length) return null;
-  const running = jobs.find((job) => job.status === "running");
+  const [running, ...alsoRunning] = jobs.filter((job) => job.status === "running");
   const waiting = jobs.filter((job) => job.status === "queued");
+  const waits = describeWaits(jobs, steps);
   const cancelling = jobs.some((job) => job.cancel_requested);
 
   function stop() {
@@ -92,6 +95,12 @@ export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string
               <>
                 <strong>{describeJob(running, steps)}</strong>
                 {running.progress.length > 0 && <span> · {running.progress.length} done so far</span>}
+                {alsoRunning.length > 0 && (
+                  <span className={styles.more}>
+                    {" "}
+                    · {alsoRunning.length} more {alsoRunning.length === 1 ? "job" : "jobs"} running
+                  </span>
+                )}
               </>
             ) : (
               <>
@@ -102,6 +111,7 @@ export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string
             {waiting.length > (running ? 0 : 1) && (
               <span className={styles.more}> · {waiting.length - (running ? 0 : 1)} more queued</span>
             )}
+            {waits && <span className={styles.waits}>{waits}</span>}
           </p>
           <button
             type="button"
@@ -109,7 +119,7 @@ export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string
             onClick={stop}
             disabled={stopping || (cancelling && !waiting.length)}
           >
-            {cancelling && !waiting.length ? "Stopping after this one…" : stopping ? "Stopping…" : "Stop"}
+            {cancelling && !waiting.length ? "Stopping once these finish…" : stopping ? "Stopping…" : "Stop"}
           </button>
         </div>
       )}

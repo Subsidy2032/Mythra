@@ -67,7 +67,7 @@ const PRIORITY: CellState[] = ["making", "failed", "queued", "stale", "pending",
 
 const TARGET_FIELDS = ["scene", "shot", "effect", "asset_kind", "asset_id", "image"] as const;
 
-/** Whether a job's target (current, or one of its progress) is the status's. */
+/** Whether a job's target (one of its current or its progress) is the status's. */
 function isTarget(jobTarget: JobTarget, status: SlotStatus): boolean {
   return (
     jobTarget.step === status.step &&
@@ -75,7 +75,10 @@ function isTarget(jobTarget: JobTarget, status: SlotStatus): boolean {
   );
 }
 
-/** Whether a job will work on the output, if it hasn't yet: what it runs, as far as the output needs it. */
+/**
+ * Whether a job will work on the output, if it hasn't yet: what it runs, as far as the output needs it. The server
+ * decides what waits for earlier jobs the same way (Job.covers in server/production/jobs.py).
+ */
 function covers(job: Job, status: SlotStatus): boolean {
   if (job.progress.some((done) => isTarget(done, status))) return false;
   const { target } = status;
@@ -102,8 +105,8 @@ function covers(job: Job, status: SlotStatus): boolean {
 export function cellState(status: SlotStatus, jobs: Job[]): CellState {
   // Not needed whatever a job does: a run of it only says so again.
   if (status.state === "skipped") return "skipped";
-  const running = jobs.find((job) => job.status === "running");
-  if (running?.current && isTarget(running.current, status)) return "making";
+  const making = jobs.some((job) => job.status === "running" && job.current.some((each) => isTarget(each, status)));
+  if (making) return "making";
   if (jobs.some((job) => covers(job, status))) return "queued";
   if (needsWork(status.state) && !status.ready) return "waiting";
   return status.state;
@@ -255,10 +258,14 @@ export function describeTarget(target: Partial<Target>): string {
     .join(", ");
 }
 
-/** What a job is doing, or will do, in a few words: "Video · Scene 2, Shot 3". */
+/** What a job is doing, or will do, in a few words: "Video · Scene 2, Shot 3", or "… and 2 more" while it makes more. */
 export function describeJob(job: Job, steps: StepInfo[]): string {
   const label = (name: string | null) => steps.find((step) => step.name === name)?.label ?? name ?? "";
-  if (job.status === "running" && job.current) return `${label(job.current.step)} · ${describeTarget(job.current)}`;
+  const [first, ...others] = job.status === "running" ? job.current : [];
+  if (first) {
+    const more = others.length ? ` and ${others.length} more` : "";
+    return `${label(first.step)} · ${describeTarget(first)}${more}`;
+  }
   const where = describeTarget({
     scene: job.scene,
     shot: job.shot,
@@ -269,4 +276,17 @@ export function describeJob(job: Job, steps: StepInfo[]): string {
   if (job.kind === "run_all") return `Everything in ${where}`;
   if (job.kind === "redo") return `New take of ${label(job.step).toLowerCase()} · ${where}`;
   return `${label(job.step)} · ${where}`;
+}
+
+/**
+ * What running jobs wait to start and why, in a few words, from the first that waits: "Video · Scene 1, Shot 2: Waits
+ * for kling/kling-4.0, which runs 1 at a time", "… (and 3 more waiting)"; null when none waits.
+ */
+export function describeWaits(jobs: Job[], steps: StepInfo[]): string | null {
+  const waits = jobs.filter((job) => job.status === "running").flatMap((job) => job.waiting);
+  const [first, ...others] = waits;
+  if (!first) return null;
+  const label = steps.find((step) => step.name === first.step)?.label ?? first.step;
+  const more = others.length ? ` (and ${others.length} more waiting)` : "";
+  return `${label} · ${describeTarget(first)}: ${first.reason}${more}`;
 }

@@ -3,7 +3,8 @@
 Each local model's weights take 6 to 25 GB of RAM while loaded, so a worker that kept every model it had used would
 run out of memory. Using a model through the pool unloads any other model first, and a model left unused for
 IDLE_SECONDS is unloaded too, which lets a process that only made a suggestion (the API) give its memory back.
-One generation runs at a time per process: the GPU has room for one.
+One generation runs at a time per process: the GPU has room for one. Across processes, jobs keep to one
+through the local-gpu limit in server/model_limits.toml.
 
     with LOCAL_MODELS.use(("qwen-image", repo), lambda: load(repo)) as pipeline:
         pipeline(...)

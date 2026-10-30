@@ -29,6 +29,7 @@ from server.db.engine import make_engine, make_session_factory
 from server.logs import ROOT_LOGGER
 from server.paths import ALEMBIC_INI_FILE
 from server.production.jobs import JobQueue
+from server.production.limits import Limits
 from server.production.media import MediaStore
 from server.production.pipeline import STEPS, Pipeline
 from server.production.store import ProjectStore
@@ -318,8 +319,9 @@ def client(pipeline, queue, users):
 
 @pytest.fixture
 def worker(pipeline, queue):
-    """A worker that tests drive with run_once(), so jobs run in the test's thread."""
-    return Worker(pipeline, queue, name="test-worker")
+    """A worker that tests drive with run_once(). It runs one generation at a time, in the order a step's targets
+    come, so what jobs do is as repeatable as running the steps directly."""
+    return Worker(pipeline, queue, name="test-worker", threads=1, limits=Limits.parse({}))
 
 
 @pytest.fixture

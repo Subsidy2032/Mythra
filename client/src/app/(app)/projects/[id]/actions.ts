@@ -27,8 +27,8 @@ export async function newScene(projectId: string, _state: SaveState, formData: F
 }
 
 /**
- * Cancels the jobs: queued ones at once, and a running one after the target it's working on. One that finished in the
- * meantime is left as it is.
+ * Cancels the jobs: queued ones at once, and running ones once the targets they're working on finish. One that
+ * finished in the meantime is left as it is.
  */
 export async function stopJobs(jobIds: number[]): Promise<SaveState> {
   const token = await getSessionToken();

@@ -1,8 +1,11 @@
 """Runs queued for workers (server/production/worker.py), saved in PostgreSQL.
 
-A project's jobs run one at a time, in the order they were queued: any run can save the project (the
-script step adds characters and locations), so two runs in one project would conflict. Different
-projects run in parallel. A worker claims a job by locking its row, so no two workers run the same job.
+A worker claims a job by locking its row, so no two workers run the same job. Jobs run side by side, in one
+project too, and so do a job's targets: each target a job works on is a generation, recorded here while it runs.
+Generations decide what may start (start_generation): one at a time per output, as many per model as its limit
+allows (server/production/limits.py), and nothing else in a project beside an exclusive step's (the script
+step adds to the bible, which other runs' saves would conflict with). Which targets a job waits for, rather
+than starting, is the worker's to decide; jobs queued earlier come first where they touch the same outputs.
 
 While a job runs, a worker updates its heartbeat. A running job whose heartbeat is too old belongs to a
 worker that stopped; it's marked failed, not queued again, so paid work isn't repeated without asking.
@@ -10,21 +13,31 @@ worker that stopped; it's marked failed, not queued again, so paid work isn't re
 
 import dataclasses
 import logging
-from collections.abc import Collection
-from datetime import datetime, timedelta
+from collections.abc import Collection, Iterable
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import exists, func, literal, select, update
+from sqlalchemy import and_, delete, func, literal, select, update
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, aliased, sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 
-from server.db.tables import CharacterRow, JobRow, LocationRow, ProjectRow, PropRow, SceneRow
+from server.db.tables import (
+    CharacterRow,
+    GenerationRow,
+    JobRow,
+    LimitUseRow,
+    LocationRow,
+    ProjectRow,
+    PropRow,
+    SceneRow,
+)
 from server.logs import log_event
-from server.production.models import AssetKind, Record
+from server.production.limits import Limit
+from server.production.models import AssetKind, Record, asset_kind
 from server.production.pipeline import STEPS_BY_NAME, Action
 from server.production.steps.reference_image_step import must_match_message
-from server.production.store import ProjectNotFoundError, SceneNotFoundError
+from server.production.store import ProjectNotFoundError, SceneNotFoundError, target_matches
+from server.production.target import Target
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +48,9 @@ FINISHED: tuple[JobStatus, ...] = ("succeeded", "failed", "cancelled")
 # Workers update the heartbeat this often; a running job with a heartbeat older than STALE_AFTER is failed.
 HEARTBEAT_SECONDS = 30
 STALE_AFTER = timedelta(minutes=5)
-# Times a claim is retried when another worker claims a job of the same project at the same moment.
-CLAIM_ATTEMPTS = 3
+# The advisory lock starting a generation takes, so two workers don't both take a model's last place.
+GENERATIONS_LOCK = 7_301_001
+MINUTE, DAY = timedelta(minutes=1), timedelta(days=1)
 
 
 class JobNotFoundError(LookupError):
@@ -49,6 +63,10 @@ class JobFinishedError(Exception):
 
 class ProjectBusyError(Exception):
     """The project has a running job, so it can't be edited until the job finishes."""
+
+
+class DailyLimitError(Exception):
+    """A model's limit per day is used up, so a generation can't start until it frees up."""
 
 
 class Job(Record):
@@ -68,14 +86,42 @@ class Job(Record):
     cancel_requested: bool
     # Each finished target: its step and target fields, such as {"step": "video", "scene": 1, "shot": "s1"}.
     progress: list[dict]
-    # The target a running job is working on, the same way; None between targets and once it's finished.
-    current: dict | None = None
+    # The targets a running job is generating now, the same way, in the order they started; none once it's finished.
+    current: list[dict] = []
+    # What a running job waits to start, the same way with why, such as {"step": "video", "scene": 1, "shot": "s2",
+    # "reason": "Waits for kling/kling-4.0, which runs 1 at a time"}.
+    waiting: list[dict] = []
     error: str | None
     worker: str | None
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
     heartbeat_at: datetime | None
+
+    def covers(self, action: Action, needs_work: bool) -> bool:
+        """Whether the job, unfinished, will still work on an output (needs_work: whether the output needs work now):
+        what it runs, as far as the output needs it. It's covers() in client/src/lib/scene-board.ts, for the server."""
+        if _action_fields(action) in self.progress:
+            return False
+        target = action.target
+        if self.kind == "generate_asset":
+            return (
+                action.step == self.step
+                and target.asset_kind == self.asset_kind
+                and target.asset_id == self.asset_id
+                and target.image == self.asset_image
+            )
+        if self.scene != target.scene:
+            return False
+        # A scene run makes everything that needs work; a redo makes new takes even of what's done.
+        if self.kind == "run_all":
+            return needs_work
+        return (
+            self.step == action.step
+            and self.shot in (None, target.shot)
+            and self.effect in (None, target.effect)
+            and (self.kind == "redo" or needs_work)
+        )
 
 
 class JobQueue:
@@ -136,7 +182,12 @@ class JobQueue:
             row = session.get(JobRow, job_id)
             if row is None:
                 raise JobNotFoundError(f"No job {job_id}")
-            return _job(row)
+            return _jobs(session, [row])[0]
+
+    def jobs(self, job_ids: Collection[int]) -> list[Job]:
+        """The jobs with these IDs that exist, oldest first."""
+        with self.sessions() as session:
+            return _jobs(session, session.scalars(select(JobRow).where(JobRow.id.in_(job_ids)).order_by(JobRow.id)))
 
     def for_project(self, project_id: str, statuses: Collection[JobStatus] = ()) -> list[Job]:
         """A project's jobs, oldest first: those in one of statuses, or every one without any."""
@@ -144,12 +195,19 @@ class JobQueue:
             query = select(JobRow).where(JobRow.project_id == project_id).order_by(JobRow.id)
             if statuses:
                 query = query.where(JobRow.status.in_(statuses))
-            return [_job(row) for row in session.scalars(query)]
+            return _jobs(session, session.scalars(query))
 
     def running_job(self, project_id: str) -> int | None:
+        """The oldest of the project's running jobs, or None."""
         with self.sessions() as session:
             query = select(JobRow.id).where(JobRow.project_id == project_id, JobRow.status == "running")
-            return session.scalar(query)
+            return session.scalar(query.order_by(JobRow.id).limit(1))
+
+    def generations(self, project_id: str) -> list[tuple[int, Action]]:
+        """What the project's jobs are generating now, as (job ID, action), in the order they started."""
+        with self.sessions() as session:
+            query = select(GenerationRow).where(GenerationRow.project_id == project_id).order_by(GenerationRow.id)
+            return [(row.job_id, _generation_action(row)) for row in session.scalars(query)]
 
     def ensure_idle(self, project_id: str) -> None:
         """Raise ProjectBusyError if a job is running in the project, since saving an edit would make it fail."""
@@ -162,7 +220,7 @@ class JobQueue:
     # Cancelling
 
     def request_cancel(self, job_id: int) -> Job:
-        """Cancel a queued job, or ask a running one to stop after the target it's working on."""
+        """Cancel a queued job, or ask a running one to stop once the targets it's working on finish."""
         with self.sessions.begin() as session:
             row = session.get(JobRow, job_id, with_for_update=True)
             if row is None:
@@ -175,60 +233,99 @@ class JobQueue:
                 row.cancel_requested = True
             session.flush()
             session.refresh(row)
-            job = _job(row)
+            job = _jobs(session, [row])[0]
         log_event(logger, logging.INFO, "job cancel requested", job=job_id, project=job.project_id, status=job.status)
         return job
 
     # Working, for workers
 
     def claim(self, worker: str) -> Job | None:
-        """Start the oldest job that can run now (none earlier in its project is queued or running), or None."""
+        """Start the oldest queued job, or None when none is queued."""
         self.mark_stale()
-        earlier = aliased(JobRow)
-        waiting = exists().where(
-            earlier.project_id == JobRow.project_id,
-            earlier.status.in_(("queued", "running")),
-            earlier.id < JobRow.id,
-        )
-        query = (
-            select(JobRow)
-            .where(JobRow.status == "queued", ~waiting)
-            .order_by(JobRow.id)
-            .limit(1)
-            .with_for_update(skip_locked=True, of=JobRow)
-        )
-        for _ in range(CLAIM_ATTEMPTS):
-            try:
-                with self.sessions.begin() as session:
-                    row = session.scalars(query).first()
-                    if row is None:
-                        return None
-                    row.status, row.worker = "running", worker
-                    row.started_at = row.heartbeat_at = func.now()
-                    session.flush()
-                    session.refresh(row)
-                    return _job(row)
-            except IntegrityError:
-                # Another worker started a job of the same project at the same moment.
-                continue
-        return None
+        query = select(JobRow).where(JobRow.status == "queued").order_by(JobRow.id).limit(1)
+        query = query.with_for_update(skip_locked=True)
+        with self.sessions.begin() as session:
+            row = session.scalars(query).first()
+            if row is None:
+                return None
+            row.status, row.worker = "running", worker
+            row.started_at = row.heartbeat_at = func.now()
+            session.flush()
+            session.refresh(row)
+            return _jobs(session, [row])[0]
 
-    def heartbeat(self, job_id: int) -> None:
+    def heartbeat(self, job_ids: Collection[int]) -> None:
         with self.sessions.begin() as session:
             session.execute(
-                update(JobRow).where(JobRow.id == job_id, JobRow.status == "running").values(heartbeat_at=func.now())
+                update(JobRow)
+                .where(JobRow.id.in_(job_ids), JobRow.status == "running")
+                .values(heartbeat_at=func.now())
             )
 
-    def start_target(self, job_id: int, action: Action) -> None:
-        """Record the target the job is starting on as its current one."""
-        with self.sessions.begin() as session:
-            session.execute(update(JobRow).where(JobRow.id == job_id).values(current=_action_fields(action)))
+    def start_generation(self, job: Job, action: Action, limit: Limit | None, exclusive: bool) -> str | None:
+        """Record that a running job starts generating an action's target, if it may now: None once it has, or why it
+        has to wait.
 
-    def add_progress(self, job_id: int, action: Action) -> None:
-        """Record a target the job finished; it has none current until it starts the next."""
-        appended = JobRow.progress.op("||")(literal([_action_fields(action)], JSONB))
+        It waits while the target is being generated already, something exclusive is being generated in the project
+        (anything, for an exclusive one), or its model's limit (None for a step without a model) has as many running
+        as it takes at once, or has started as many as it takes in a minute. A limit per day isn't waited for: when
+        it's used up, this raises DailyLimitError, saying when it frees up. Raises JobFinishedError if the job isn't
+        running any more (its heartbeat went stale, say).
+        """
         with self.sessions.begin() as session:
-            session.execute(update(JobRow).where(JobRow.id == job_id).values(progress=appended, current=None))
+            # Held until the transaction ends, so what's counted can't change before the row is added.
+            session.execute(select(func.pg_advisory_xact_lock(GENERATIONS_LOCK)))
+            status = session.scalar(select(JobRow.status).where(JobRow.id == job.id))
+            if status != "running":
+                raise JobFinishedError(f"Job {job.id} isn't running ({status})")
+            in_project = list(session.scalars(select(GenerationRow).where(GenerationRow.project_id == job.project_id)))
+            if any(_generation_action(row) == action for row in in_project):
+                return "Another job is making it"
+            alone = next((row for row in in_project if row.exclusive), None)
+            if alone is not None:
+                return f"Waits while the {alone.step} is made, since nothing else in the project runs beside it"
+            if exclusive and in_project:
+                return f"The {action.step} runs alone in the project, so it waits for what's being made there"
+            if limit is not None:
+                reason = _limit_reason(session, limit)
+                if reason is not None:
+                    return reason
+            target = action.target
+            session.add(GenerationRow(
+                job_id=job.id,
+                project_id=job.project_id,
+                scene_number=target.scene,
+                step=action.step,
+                shot=target.shot,
+                effect=target.effect,
+                asset_kind=target.asset_kind,
+                asset_id=target.asset_id,
+                asset_image=target.image,
+                limit_key=None if limit is None else limit.key,
+                exclusive=exclusive,
+            ))
+            if limit is not None and (limit.per_minute or limit.per_day):
+                session.add(LimitUseRow(limit_key=limit.key))
+                # Uses older than a day count against nothing any more.
+                old = and_(LimitUseRow.limit_key == limit.key, LimitUseRow.used_at < func.now() - DAY)
+                session.execute(delete(LimitUseRow).where(old))
+            return None
+
+    def set_waiting(self, job: Job, waits: Iterable[tuple[Action, str]]) -> None:
+        """Record what a running job waits to start, each with why."""
+        waiting = [{**_action_fields(action), "reason": reason} for action, reason in waits]
+        with self.sessions.begin() as session:
+            running = update(JobRow).where(JobRow.id == job.id, JobRow.status == "running")
+            session.execute(running.values(waiting=waiting))
+
+    def finish_generation(self, job: Job, action: Action, done: bool) -> None:
+        """Record that a job stopped generating an action's target, which it finished when done (not when it failed)."""
+        with self.sessions.begin() as session:
+            matches = target_matches(GenerationRow, job.project_id, action.step, action.target)
+            session.execute(delete(GenerationRow).where(GenerationRow.job_id == job.id, matches))
+            if done:
+                appended = JobRow.progress.op("||")(literal([_action_fields(action)], JSONB))
+                session.execute(update(JobRow).where(JobRow.id == job.id).values(progress=appended))
 
     def finish(self, job_id: int, status: JobStatus, error: str | None = None) -> None:
         if status not in FINISHED:
@@ -237,21 +334,25 @@ class JobQueue:
             session.execute(
                 update(JobRow)
                 .where(JobRow.id == job_id)
-                .values(status=status, error=error, finished_at=func.now(), current=None)
+                .values(status=status, error=error, finished_at=func.now(), waiting=[])
             )
+            session.execute(delete(GenerationRow).where(GenerationRow.job_id == job_id))
 
     def mark_stale(self, now: datetime | None = None, max_age: timedelta = STALE_AFTER) -> list[int]:
-        """Fail running jobs whose worker stopped updating their heartbeat; returns their IDs."""
+        """Fail running jobs whose worker stopped updating their heartbeat, ending their generations; returns their
+        IDs."""
         cutoff = (func.now() if now is None else now) - max_age
         with self.sessions.begin() as session:
             stale = session.execute(
                 update(JobRow)
                 .where(JobRow.status == "running", JobRow.heartbeat_at < cutoff)
                 .values(
-                    status="failed", error="The worker running this job stopped", finished_at=func.now(), current=None
+                    status="failed", error="The worker running this job stopped", finished_at=func.now(), waiting=[]
                 )
                 .returning(JobRow.id, JobRow.project_id, JobRow.worker)
             ).all()
+            if stale:
+                session.execute(delete(GenerationRow).where(GenerationRow.job_id.in_([row.id for row in stale])))
         for job_id, project_id, worker in stale:
             log_event(logger, logging.WARNING, "stale job failed", job=job_id, project=project_id, worker=worker)
         return [job_id for job_id, _, _ in stale]
@@ -260,7 +361,7 @@ class JobQueue:
         session.add(row)
         session.flush()
         session.refresh(row)
-        job = _job(row)
+        job = _jobs(session, [row])[0]
         log_event(logger, logging.INFO, "job queued", job=job.id, project=job.project_id, scene=job.scene,
                   kind=job.kind, step=job.step, shot=job.shot, effect=job.effect, asset=job.asset_id)
         return job
@@ -292,7 +393,60 @@ def _require_project(session: Session, project_id: str) -> None:
         raise ProjectNotFoundError(f"No project {project_id!r}")
 
 
-def _job(row: JobRow) -> Job:
+def _limit_reason(session: Session, limit: Limit) -> str | None:
+    """Why a limit doesn't let another generation start now, or None when it does. Raises DailyLimitError when the
+    last 24 hours used up its day."""
+    if limit.per_day is not None:
+        used, oldest = session.execute(
+            select(func.count(), func.min(LimitUseRow.used_at))
+            .where(LimitUseRow.limit_key == limit.key, LimitUseRow.used_at > func.now() - DAY)
+        ).one()
+        if used >= limit.per_day:
+            # Rounded up, so it's never too early to try again.
+            frees = (oldest + DAY + timedelta(seconds=59)).astimezone(UTC).replace(second=0, microsecond=0)
+            raise DailyLimitError(
+                f"{limit.key} takes {limit.per_day} a day, all used in the last 24 hours; more from "
+                f"{frees:%Y-%m-%d %H:%M} UTC"
+            )
+    running = session.scalar(
+        select(func.count()).select_from(GenerationRow).where(GenerationRow.limit_key == limit.key)
+    )
+    if (running or 0) >= limit.at_once:
+        return f"Waits for {limit.key}, which runs {limit.at_once} at a time"
+    if limit.per_minute is not None:
+        started = session.scalar(
+            select(func.count())
+            .select_from(LimitUseRow)
+            .where(LimitUseRow.limit_key == limit.key, LimitUseRow.used_at > func.now() - MINUTE)
+        )
+        if (started or 0) >= limit.per_minute:
+            return f"Waits for {limit.key}, which starts {limit.per_minute} a minute"
+    return None
+
+
+def _generation_action(row: GenerationRow) -> Action:
+    target = Target(
+        scene=row.scene_number,
+        shot=row.shot,
+        effect=row.effect,
+        asset_kind=None if row.asset_kind is None else asset_kind(row.asset_kind),
+        asset_id=row.asset_id,
+        image=row.asset_image,
+    )
+    return Action(row.step, target)
+
+
+def _jobs(session: Session, rows: Iterable[JobRow]) -> list[Job]:
+    """Jobs from their rows, with what they're generating now."""
+    rows = list(rows)
+    current: dict[int, list[dict]] = {row.id: [] for row in rows}
+    query = select(GenerationRow).where(GenerationRow.job_id.in_(current)).order_by(GenerationRow.id)
+    for generation in session.scalars(query):
+        current[generation.job_id].append(_action_fields(_generation_action(generation)))
+    return [_job(row, current[row.id]) for row in rows]
+
+
+def _job(row: JobRow, current: list[dict]) -> Job:
     # Validated from a dict, which turns the stored strings into their Literal types.
     return Job.model_validate(dict(
         id=row.id,
@@ -308,7 +462,8 @@ def _job(row: JobRow) -> Job:
         status=row.status,
         cancel_requested=row.cancel_requested,
         progress=row.progress,
-        current=row.current,
+        current=current,
+        waiting=row.waiting,
         error=row.error,
         worker=row.worker,
         created_at=row.created_at,

@@ -1017,7 +1017,7 @@ class Pipeline:
         step = _step("script")
         target = Target.for_scene(scene)
         prepared = prepare_script(ctx.project, ctx.current_scene, script, keep_ids=True)
-        input_hash = ctx.plan_hash(step, ctx.plan(step, target))
+        input_hash = ctx.plan_hash(ctx.plan(step, target))
         slot = ctx.slot(step.NAME, target)
         content = prepared.model_dump(mode="json")
         take = self.store.add_take(
@@ -1252,10 +1252,13 @@ class Pipeline:
     def _state(self, ctx: StepContext, step: Step, target: Target) -> tuple[SlotState, str | None]:
         slot = ctx.slot(step.NAME, target)
         try:
-            plan = ctx.plan(step, target)
-            current, message = ctx.plan_hash(step, plan), None
+            plan, message = ctx.plan(step, target), None
         except StepError as error:
-            plan, current, message = None, None, str(error)
+            plan, message = None, str(error)
+
+        def made_from_plan(recorded: str) -> bool:
+            return plan is not None and ctx.made_from(step, plan, recorded)
+
         # What the plan says isn't needed is skipped from the start, saying why, without a run having to find out;
         # a take still in use from before is stale, so a run clears it.
         if plan is not None and plan.skip_reason is not None:
@@ -1263,7 +1266,7 @@ class Pipeline:
         if slot.error is not None:
             return "failed", slot.error
         if slot.skipped_hash is not None:
-            return ("skipped" if slot.skipped_hash == current else "stale"), message
+            return ("skipped" if made_from_plan(slot.skipped_hash) else "stale"), message
         take = slot.selected_take()
         if take is None:
             return "pending", message
@@ -1273,7 +1276,7 @@ class Pipeline:
         reason = step.outdated(ctx, take)
         if reason is not None:
             return "stale", message or reason
-        return ("done" if take.input_hash == current else "stale"), message
+        return ("done" if made_from_plan(take.input_hash) else "stale"), message
 
     def _waiting_on(self, ctx: StepContext, step: Step, target: Target) -> list[str]:
         """Dependencies of a target that aren't done or skipped, described for error messages."""
@@ -1361,7 +1364,7 @@ class Pipeline:
         _info("step started")
         try:
             plan = ctx.plan(step, target)
-            input_hash = ctx.plan_hash(step, plan)
+            input_hash = ctx.plan_hash(plan)
             take = None
             if plan.skip_reason is not None:
                 slot.skipped_hash, slot.selected, slot.error = input_hash, None, None
@@ -1369,10 +1372,12 @@ class Pipeline:
                 # A model that takes a seed gets a new one, recorded so the take can be redone, when none is set or
                 # the set one already made a take of these inputs (it would only make the same take again). The
                 # take still counts as made from the current inputs, like one made with a random seed.
-                seedable = step.MODEL_TYPE is not None and ctx.model(step).supports_seed
-                if seedable and (plan.seed is None or _made_with(slot, input_hash, plan.seed)):
+                model = None if step.MODEL_TYPE is None else ctx.model(step)
+                seedable = model is not None and model.supports_seed
+                if seedable and (plan.seed is None or _made_with(slot, input_hash, plan.seed, str(model))):
                     plan = replace(plan, seed=_new_seed())
                 output = step.produce(ctx, target, plan)
+                generated = output.source == "generated"
                 take = self.store.add_take(
                     ctx.project.id,
                     step.NAME,
@@ -1385,8 +1390,9 @@ class Pipeline:
                     prompt=plan.prompt,
                     source=output.source,
                     duration_seconds=output.duration_seconds,
-                    # A take the model didn't make (such as a project track used as music) had no seed.
-                    seed=plan.seed if output.source == "generated" else None,
+                    # A take the model didn't make (such as a project track used as music) had no seed or model.
+                    seed=plan.seed if generated else None,
+                    model=str(model) if generated and model is not None else None,
                     inputs=[
                         TakeInput(output=file.target.slot_key(file.step), take=file.take.number)
                         for file in plan.files.values()
@@ -1418,7 +1424,7 @@ class Pipeline:
             # Later steps time the shot by its voice, so the length is read from the file when it isn't given.
             _, duration_seconds = read_audio(data)
         try:
-            input_hash = ctx.plan_hash(step, ctx.plan(step, target))
+            input_hash = ctx.plan_hash(ctx.plan(step, target))
         except StepError as error:
             raise StepNotReadyError(f"Can't upload {step.NAME} for {target.describe()} yet: {error}") from error
         slot = ctx.slot(step.NAME, target)
@@ -1447,7 +1453,7 @@ class Pipeline:
         slot = ctx.slot(step.NAME, target)
         take = _require(slot.selected_take(), f"No {step.NAME} take is selected for {target.describe()}")
         try:
-            take.input_hash = ctx.plan_hash(step, ctx.plan(step, target))
+            take.input_hash = ctx.plan_hash(ctx.plan(step, target))
         except StepError as error:
             raise StepNotReadyError(f"Can't accept {step.NAME} for {target.describe()}: {error}") from error
         slot.error = None
@@ -1467,7 +1473,7 @@ class Pipeline:
         # The selected take stays done when it was made with the seed now used, such as when pinning its own seed.
         take = slot.selected_take()
         if was_done and take is not None and take.source == "generated" and take.seed == ctx.seed(step, target)[0]:
-            take.input_hash = ctx.plan_hash(step, ctx.plan(step, target))
+            take.input_hash = ctx.plan_hash(ctx.plan(step, target))
         ctx.save()
         _info("seed pinned" if seed is not None else "seed unpinned", step=step.NAME, target=target.describe(),
               seed=seed)
@@ -1487,10 +1493,12 @@ def _check_seed(seed: int) -> None:
         raise ValueError(f"A seed is a whole number from 0 to {MAX_SEED}")
 
 
-def _made_with(slot: Slot, input_hash: str, seed: int) -> bool:
-    """Whether a generated take of the slot was made from these inputs with this seed."""
+def _made_with(slot: Slot, input_hash: str, seed: int, model: str) -> bool:
+    """Whether a generated take of the slot was made from these inputs with this seed, by this model (another model
+    makes another take with the same seed)."""
     return any(
-        take.source == "generated" and take.input_hash == input_hash and take.seed == seed for take in slot.takes
+        take.source == "generated" and take.input_hash == input_hash and take.seed == seed and take.model == model
+        for take in slot.takes
     )
 
 

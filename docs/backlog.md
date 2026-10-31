@@ -71,13 +71,8 @@ Use the last frame of a shot's video as the first frame of the next shot, so con
 ### Keep later scenes in sync with earlier ones
 A scene's script is written using the summaries of earlier scenes, but changing an earlier scene doesn't mark later scripts as stale yet.
 
-### Changing a model doesn't outdate what it made
-An output goes stale when its plan's hash changes, and the hash includes the step's model (`plan_hash` in `server/production/context.py`). So choosing another model for a step puts every output of that step out of date, though nothing it was made from changed. On 2026-10-28, switching Tidewell's image model from Qwen to GPT Image 2.5 Flare put all 7 of its reference images out of date, and with them the keyframes that use them. All 7 were uploaded, and the bottle's must match, so running it again would have been refused.
-
-An output should go stale only when what it uses changes: its prompt, its parameters, the takes it's given, its pinned seed. The model alone shouldn't count, for generated takes too. A take stays usable after the project moves to another model, and the next take, when someone asks for one, uses the new model.
-- **What a model changes in the request still counts**, since it's part of the plan. A model that takes fewer reference images, makes other clip lengths or another aspect ratio changes the plan's files or params, and that makes the output stale, as it should.
-- **Takes made so far** have the model in their hashes. Dropping it needs a migration that recomputes them, or a check that accepts a hash made with or without the model.
-- **Saying which model made a take.** Without staleness to show it, the take panel should say which model made each take, and the page could offer to remake a step's outputs with its new model (see "Which model made a take" under More for the production pages).
+### Remaking outputs with a new model
+Choosing another model for a step doesn't make its outputs stale unless the new model would get another request (`plan_hash` in `server/production/context.py`), so outputs made by the old model stay in use. Each take says which model made it, but nothing gathers them: the page could offer to remake a step's outputs that another model made, with its new one.
 
 ### Reordering scenes
 Scenes are ordered by their number, which never changes, so the story order can't be changed and deleting a scene leaves a gap. Give scenes a separate position that can be changed, keeping the number as a fixed ID so media files don't have to move. A script's "story so far" should follow the new order, and reordering should mark scripts that relied on the old order as stale.
@@ -166,7 +161,6 @@ The project page, the scene's storyboard, the take panel and the script editor (
 - **Comparing takes** side by side, rather than one at a time in the take panel.
 - **The edit page while a job runs.** Saving the project form while one of its jobs runs gets 409 ("project is busy"); the jobs bar that says so is only on the project and scene pages. The edit page could show it too, through a layout for every `/projects/{id}` page.
 - **Characters the script editor can't add.** It only offers what's in the bible; adding someone new means saving the script, adding them in the project form, and coming back.
-- **Which model made a take.** A take records what the model was asked, its seed, the takes it was given and what it left out, but not the model. After the project switches models, the take panel can't say which model made an older take, or whose limit left out its reference images.
 - **One seed control.** The take panel pins a slot's seed (`SeedPin` in `take-drawer.tsx`), and the project form's suggestions take one (`SeedInput` in `_form/suggestions.tsx`): two controls for the same kind of value.
 
 ## Found while building

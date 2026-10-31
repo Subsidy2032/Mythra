@@ -115,6 +115,25 @@ def test_another_take_of_the_same_inputs_gets_a_new_seed(pipeline, project_id, k
     assert image_seeds(kit) == [7, 1111, 7]
 
 
+def test_another_model_makes_its_own_take_with_the_set_seed(pipeline, project_id, kit, hero, new_seeds, store):
+    store.add_model(Model(KIT_PLATFORM, "kit-image-twin", ModelType.IMAGE, max_reference_images=4,
+                          aspect_ratios=("16:9", "1:1"), supports_seed=True))
+    pipeline.set_project_seed(project_id, ModelType.IMAGE, 7)
+    pipeline.generate_asset(project_id, "character", hero)
+
+    # The same request, so the take stays done; seed 7 makes another take with the new model, but only once.
+    pipeline.set_model(project_id, "reference_image", KIT_PLATFORM, "kit-image-twin")
+    assert pipeline.asset_status(project_id, "character", hero).state == "done"
+    pipeline.generate_asset(project_id, "character", hero)
+    pipeline.generate_asset(project_id, "character", hero)
+
+    assert image_seeds(kit) == [7, 7, 1111]
+    takes = pipeline.asset_slot(project_id, "character", hero).takes
+    assert [(take.model, take.seed) for take in takes] == [
+        ("kit/kit-image", 7), ("kit/kit-image-twin", 7), ("kit/kit-image-twin", 1111)
+    ]
+
+
 def test_pinning_the_selected_takes_own_seed_keeps_it_done(pipeline, project_id, hero, new_seeds):
     pipeline.set_project_seed(project_id, ModelType.IMAGE, 7)
     pipeline.generate_asset(project_id, "character", hero)

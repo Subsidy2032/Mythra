@@ -314,6 +314,7 @@ type FakeTake = {
   source: string;
   duration_seconds: number | null;
   seed: number | null;
+  model: string | null;
   inputs: { output: string; take: number }[] | null;
   left_out: { output: string; reason: string }[];
   created_at: string;
@@ -422,7 +423,7 @@ function addTake(
   const number = slot.takes.length + 1;
   const created_at = new Date(Date.UTC(2026, 9, 2) + number * 1000).toISOString();
   const prompt = content ? "" : "What the model was asked";
-  slot.takes.push({ number, content, prompt, source, duration_seconds: null, seed: null, inputs, left_out, created_at });
+  slot.takes.push({ number, content, prompt, source, duration_seconds: null, seed: null, model: null, inputs, left_out, created_at });
   Object.assign(slot, { selected: number, error: null, stale: false });
 }
 
@@ -1097,7 +1098,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       entryOf(project, kind, id);
       // One take at most: the image uploaded or made last.
       const uploaded = project.images[image ? `${kind}/${id}/${image}` : `${kind}/${id}`];
-      const take = { number: 1, content: null, prompt: "", source: "uploaded", duration_seconds: null, seed: null, inputs: null, left_out: [], created_at: null };
+      const take = { number: 1, content: null, prompt: "", source: "uploaded", duration_seconds: null, seed: null, model: null, inputs: null, left_out: [], created_at: null };
       return [200, { status: {}, slot: { takes: uploaded ? [take] : [], selected: uploaded ? 1 : null, error: null, seed: null } }];
     },
     "active",

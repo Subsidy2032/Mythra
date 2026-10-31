@@ -164,6 +164,7 @@ export function TakeDrawer({
                   </span>
                   <span className={styles.takeMeta}>
                     {SOURCES[each.source]}
+                    {each.model && ` · ${each.model}`}
                     {each.seed !== null && ` · seed ${each.seed}`}
                     {each.created_at && ` · ${DATE.format(new Date(each.created_at))}`}
                   </span>

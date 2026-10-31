@@ -283,3 +283,16 @@ def test_unsafe_ids_are_rejected(bad_id):
 def test_unknown_fields_are_rejected():
     with pytest.raises(pydantic.ValidationError):
         models.MusicCue(needed=True, descripton="typo")  # pyright: ignore[reportCallIssue]
+
+
+def test_a_take_keeps_the_model_that_made_it(store, project):
+    target = Target.for_asset("character", "zed")
+    slot = project.asset_slots.setdefault(target.slot_key("reference_image"), models.Slot())
+    store.add_take(project.id, "reference_image", target, slot, data=b"made", extension=".png", input_hash="h",
+                   model="kit/kit-image")
+    store.add_take(project.id, "reference_image", target, slot, data=b"uploaded", extension=".png", input_hash="h",
+                   source="uploaded")
+    store.save_project(project)
+
+    saved = store.load_project(project.id).asset_slots[target.slot_key("reference_image")]
+    assert [take.model for take in saved.takes] == ["kit/kit-image", None]

@@ -445,6 +445,7 @@ class ProjectStore:
         source: TakeSource = "generated",
         duration_seconds: float | None = None,
         seed: int | None = None,
+        model: str | None = None,
         inputs: list[TakeInput] | None = None,
         left_out: list[LeftOutInput] | None = None,
     ) -> Take:
@@ -471,6 +472,7 @@ class ProjectStore:
             source=source,
             duration_seconds=duration_seconds,
             seed=seed,
+            model=model,
             inputs=inputs,
             left_out=left_out or [],
         )
@@ -652,6 +654,7 @@ def _load_slots(session: Session, project_id: str, scene_number: int | None) -> 
                 source=take.source,
                 duration_seconds=take.duration_seconds,
                 seed=take.seed,
+                model=take.model,
                 inputs=take.inputs,
                 left_out=take.left_out,
                 created_at=take.created_at,
@@ -744,6 +747,7 @@ def _save_slot(
             source=take.source,
             duration_seconds=take.duration_seconds,
             seed=take.seed,
+            model=take.model,
             inputs=None if take.inputs is None else [each.model_dump() for each in take.inputs],
             left_out=[each.model_dump() for each in take.left_out],
         )

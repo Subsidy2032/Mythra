@@ -180,6 +180,9 @@ class Take(Record):
     duration_seconds: float | None = None
     # The seed the model was given, for a generated take of a model that takes one.
     seed: Seed | None = None
+    # The model that made it ("platform/id"); None for a take no model made (uploaded, edited, a track, or made by a
+    # step without one), and for takes made before it was recorded.
+    model: str | None = None
     # The takes of other outputs the model was given, in the order it got them, and what it left out; None for a take
     # made before they were recorded, or not made by running the step.
     inputs: list[TakeInput] | None = None

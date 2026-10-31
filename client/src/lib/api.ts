@@ -94,6 +94,9 @@ export type Take = {
   duration_seconds: number | null;
   // The seed the model was given, if it takes one.
   seed: number | null;
+  // The model that made it ("platform/id"); null for takes no model made, and for those made before it was recorded.
+  // Choosing another model doesn't make a take stale, so this is how to tell.
+  model: string | null;
   // The takes of other outputs the model was given, in order (output: their key, see outputKey), and what it could
   // have been given but wasn't, and why; inputs is null for takes made before it was recorded, uploaded or edited.
   inputs: { output: string; take: number }[] | null;

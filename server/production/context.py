@@ -114,18 +114,28 @@ class StepContext:
         project_seed = self.project.seeds.get(step.MODEL_TYPE)
         return (None, None) if project_seed is None else (project_seed, "project")
 
-    def plan_hash(self, step: Step, plan: Plan) -> str:
-        basis = {
-            "model": None if step.MODEL_TYPE is None else str(self.model(step)),
-            "prompt": plan.prompt if plan.hash_basis is None else plan.hash_basis,
-            "params": plan.params,
-            "skip": plan.skip_reason is not None,
-            "files": {name: file.take.content_hash for name, file in plan.files.items()},
-        }
-        # Only a set seed (see seed) is an input; leaving it out otherwise keeps the hashes of takes made before seeds.
-        if plan.seed is not None:
-            basis["seed"] = plan.seed
-        return hashlib.sha256(json.dumps(basis, sort_keys=True).encode()).hexdigest()
+    def plan_hash(self, plan: Plan) -> str:
+        """The hash of a plan's request, which a take made from it records as its input_hash. The model isn't part of
+        it: choosing another model doesn't make a take stale, unless the new model changes the request (its prompt,
+        params, files or seed)."""
+        return _digest(_hash_basis(plan))
+
+    def made_from(self, step: Step, plan: Plan, recorded: str) -> bool:
+        """Whether a take (or skip) that recorded this hash was made from the plan's request: it has the plan's hash,
+        or the one takes got before the model was left out of it, with any model of the step's type (whichever made
+        it). Those are only worked out when the plan's hash doesn't match, so up-to-date takes cost nothing more."""
+        basis = _hash_basis(plan)
+        if recorded == _digest(basis):
+            return True
+        models = [None] if step.MODEL_TYPE is None else [
+            str(model) for model in self.catalog.models(model_type=step.MODEL_TYPE, include_retired=True)
+        ]
+        return any(recorded == _digest({**basis, "model": model}) for model in models)
+
+    def old_plan_hash(self, plan: Plan, model: str | None) -> str:
+        """The hash a take made from the plan by model ("platform/id", None for a step without one) got before the
+        model was left out of it."""
+        return _digest({**_hash_basis(plan), "model": model})
 
     # Slots and takes
 
@@ -223,6 +233,24 @@ def client_for(model: Model, seed: int | None = None) -> LoggedClient:
 
 
 _EMPTY_SLOT = Slot().model_dump()
+
+
+def _hash_basis(plan: Plan) -> dict[str, Any]:
+    basis: dict[str, Any] = {
+        "prompt": plan.prompt if plan.hash_basis is None else plan.hash_basis,
+        "params": plan.params,
+        "skip": plan.skip_reason is not None,
+        "files": {name: file.take.content_hash for name, file in plan.files.items()},
+    }
+    # Only a set seed (see StepContext.seed) is an input; leaving it out otherwise keeps the hashes of takes made
+    # before seeds.
+    if plan.seed is not None:
+        basis["seed"] = plan.seed
+    return basis
+
+
+def _digest(basis: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(basis, sort_keys=True).encode()).hexdigest()
 
 
 def _without(snapshot: dict[str, Any] | None, slot_key: str) -> dict[str, Any] | None:

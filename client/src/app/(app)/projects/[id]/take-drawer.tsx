@@ -8,10 +8,11 @@ import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { StateBadge } from "@/components/state-badge";
 import type { SaveState } from "@/lib/action-errors";
-import type { Script, Slot, StepInfo, Take } from "@/lib/api";
+import type { ApiModelChoice, Model, Script, Slot, StepInfo, Take } from "@/lib/api";
+import { modelKey, modelRef } from "@/lib/project-form";
 import { idLabel, type CellState } from "@/lib/scene-board";
 
-import { chooseTake, keepTake, makeTake, pinSeed, uploadOutputTake, type Output } from "./take-actions";
+import { chooseModel, chooseTake, keepTake, makeTake, pinSeed, uploadOutputTake, type Output } from "./take-actions";
 import styles from "./take-drawer.module.css";
 
 const DATE = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
@@ -37,8 +38,9 @@ const ACCEPT: Record<StepInfo["media"], string> = {
  * from, for the takes that recorded it. urls: each take's file; poster: the
  * image a video is shown by. needed: it isn't made, failed or is out of date; ready: what it's made from is done.
  * generates: whether the model can make it (a must-match prop's image can only be
- * uploaded). seedable: whether the step's model takes a seed; seed: the one the next run uses, if any, with where it
- * comes from (inherited, when it isn't the output's own). busy: a job of the project runs, so edits wait.
+ * uploaded). models: those that can run of the step's model type (none for a step made without one); model: the one
+ * the project's step uses. seedable: whether the step's model takes a seed; seed: the one the next run uses, if any,
+ * with where it comes from (inherited, when it isn't the output's own). busy: a job of the project runs, so edits wait.
  */
 export function TakeDrawer({
   projectId,
@@ -56,6 +58,8 @@ export function TakeDrawer({
   closeHref,
   busy,
   generates,
+  models,
+  model,
   seedable,
   seed,
   maxSeed,
@@ -75,6 +79,8 @@ export function TakeDrawer({
   closeHref: string;
   busy: boolean;
   generates: boolean;
+  models: Model[];
+  model: ApiModelChoice | null;
   seedable: boolean;
   seed: SeedInUse;
   maxSeed: number;
@@ -231,6 +237,17 @@ export function TakeDrawer({
           </form>
         )}
 
+        {generates && models.length > 0 && (
+          <ModelChoice
+            step={step}
+            models={models}
+            chosen={model}
+            disabled={pending || busy}
+            title={busyTitle}
+            onChoose={(choice) => run(() => chooseModel(projectId, step.name, choice))}
+          />
+        )}
+
         {seedable && (
           <SeedPin
             pinned={slot.seed}
@@ -358,6 +375,61 @@ function ScriptPreview({ script }: { script: Script | null }) {
           </li>
         ))}
       </ol>
+    </div>
+  );
+}
+
+/**
+ * The model the step uses, for every output of it in the project: one chosen makes the next take. chosen: the one in
+ * use, offered although it can't run any more (retired, or without a client) so the field shows it.
+ */
+function ModelChoice({
+  step,
+  models,
+  chosen,
+  disabled,
+  title,
+  onChoose,
+}: {
+  step: StepInfo;
+  models: Model[];
+  chosen: ApiModelChoice | null;
+  disabled: boolean;
+  title?: string;
+  onChoose: (model: ApiModelChoice) => void;
+}) {
+  const chosenKey = chosen ? modelKey({ platform: chosen.platform, modelId: chosen.model_id }) : "";
+  const keyOf = (model: Model) => modelKey({ platform: model.platform, modelId: model.id });
+  const offered = !chosen || models.some((model) => keyOf(model) === chosenKey);
+  return (
+    <div className={`${styles.model} ${controls.fields}`}>
+      <label>
+        {step.label} model <span className={controls.optional}>for the whole project</span>
+        <select
+          value={chosenKey}
+          disabled={disabled}
+          title={title}
+          onChange={(event) => {
+            const { platform, modelId } = modelRef(event.target.value);
+            onChoose({ platform, model_id: modelId });
+          }}
+        >
+          {!offered && chosen && (
+            <option value={chosenKey} disabled>
+              {chosen.model_id} ({chosen.platform}), can&apos;t run
+            </option>
+          )}
+          {models.map((model) => (
+            <option key={keyOf(model)} value={keyOf(model)}>
+              {model.id} ({model.platform}){model.is_default ? ", default" : ""}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className={controls.hint}>
+        The next take is the new model&apos;s. Takes made stay in use, unless the new model is asked something else (such
+        as fewer reference images or other clip lengths), which makes them out of date.
+      </p>
     </div>
   );
 }

@@ -39,7 +39,7 @@ type Body = Pick<NonNullable<Parameters<APIRequestContext["fetch"]>[1]>, "data" 
 export async function asAlice(request: APIRequestContext) {
   const login = await request.post(`${API_URL}/auth/login`, { data: { username: "alice", password: ALICE_PASSWORD } });
   const headers = { Authorization: `Bearer ${(await login.json()).token}` };
-  return async (method: "POST" | "PUT" | "DELETE", path: string, body: Body = {}) => {
+  return async (method: "GET" | "POST" | "PUT" | "DELETE", path: string, body: Body = {}) => {
     const response = await request.fetch(`${API_URL}${path}`, { method, headers, ...body });
     expect(response.ok(), `${method} ${path}`).toBe(true);
     return response.status() === 204 ? null : response.json();

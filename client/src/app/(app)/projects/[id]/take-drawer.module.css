@@ -204,6 +204,18 @@
   border-top: 1px solid var(--border);
 }
 
+/* The model the step uses across the project. */
+.model {
+  display: grid;
+  gap: 10px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.model > p {
+  font-size: 0.8rem;
+}
+
 .upload input[type="file"] {
   padding: 8px;
   font-size: 0.85rem;

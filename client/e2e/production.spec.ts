@@ -317,6 +317,25 @@ test("a take can be uploaded, and a seed pinned for models that take one", async
   await expect(drawer(page).getByText("7, the project's image seed")).toBeVisible();
 });
 
+test("a step's model is changed for the whole project from an output's takes", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await openScene(page);
+  await shots(page).nth(1).getByRole("link", { name: /^Keyframe/ }).click();
+
+  const model = drawer(page).getByLabel(/^Keyframe model/);
+  await expect(model).toHaveValue("fake/fake-image");
+  await expect(drawer(page).getByLabel(/^Seed/)).toBeVisible();
+  await model.selectOption("fake/fake-image-wide");
+
+  // The other image model takes no seed, so there's none to pin.
+  await expect(drawer(page).getByLabel(/^Seed/)).toHaveCount(0);
+  await expect(model).toHaveValue("fake/fake-image-wide");
+  // Only this step's model changed: the reference images keep theirs.
+  const saved = await call("GET", "/projects/night-signal");
+  expect(saved.model_choices.keyframe).toEqual({ platform: "fake", model_id: "fake-image-wide" });
+  expect(saved.model_choices.reference_image).toEqual({ platform: "fake", model_id: "fake-image" });
+});
+
 test("a reference image is made from the project's page", async ({ page, request }) => {
   await project(request);
   await logIn(page, "alice", ALICE_PASSWORD);

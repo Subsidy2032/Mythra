@@ -143,6 +143,8 @@ export async function OutputDrawer({
       closeHref={closeHref}
       busy={jobs.some((job) => job.status === "running")}
       generates={!mustMatch}
+      models={step.model_type ? models.filter((each) => each.type === step.model_type) : []}
+      model={choice ?? (model ? { platform: model.platform, model_id: model.id } : null)}
       seedable={!!step.model_type && !!model?.supports_seed}
       seed={seedOf(project, status, step.model_type)}
       maxSeed={rules.max_seed}

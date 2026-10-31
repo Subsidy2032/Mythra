@@ -12,8 +12,10 @@ import {
   selectTake,
   setReferenceSeed,
   setSlotSeed,
+  setStepModel,
   uploadReferenceImage,
   uploadTake,
+  type ApiModelChoice,
   type Target,
 } from "@/lib/api";
 import { slotOf } from "@/lib/scene-board";
@@ -63,6 +65,11 @@ export async function pinSeed(projectId: string, output: Output, seed: number | 
       ? setReferenceSeed(token, projectId, ...asset(output), seed)
       : setSlotSeed(token, projectId, slotOf(output.step, output.target), seed),
   );
+}
+
+/** Makes model the one the step uses for every output of it in the project, from the next take on. */
+export async function chooseModel(projectId: string, step: string, model: ApiModelChoice): Promise<SaveState> {
+  return act((token) => setStepModel(token, projectId, step, model));
 }
 
 /** Queues a run that makes the output (again, with redo: a new take even if it's done). */

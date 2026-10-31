@@ -4,22 +4,51 @@ Work deliberately left out of the first version of the scene production pipeline
 
 ## Next
 
-Nothing is queued; pick the next items from Later.
+### Deliverable files
+The assembly step (`server/production/steps/assembly_step.py`, `server/production/assembly.py`) puts a scene together as one MP4 that the scene page plays with its captions, but the result can't be handed to a client yet:
+- **Downloading** the assembled scene (and its captions) from the client.
+- **Captions in the file.** The captions are a separate WebVTT file the player loads, since browsers don't show subtitle tracks inside an MP4. A downloaded or exported scene would need them muxed in (`mov_text`) or burned into the picture, for platforms that autoplay without sound.
+- **Loudness.** The mix is only kept from clipping. Broadcasters reject spots that miss their loudness standard (−23 LUFS, EBU R128, in Europe; −24 LKFS, ATSC A/85, in the US), and web platforms play at about −14 LUFS. Normalising the mix to a target the project chooses would meet them, and make scenes play at the same level as each other and as other videos.
+- **Transitions.** Shots cut straight to each other, and the picture doesn't fade at the end (only the music does). A commercial nearly always ends on a fade to black or a cut to its end card. Assembly can draw transitions itself (ffmpeg's `fade` and `xfade`), so no model makes them, and where they go is an editing choice for the user, not the script: a fade to black at the end of every scene by default, and in the storyboard a choice per cut (cut, dissolve, fade through black) and how long the black lasts at the start and end. Changing one only re-runs assembly. A black tail adds to the scene's length and a dissolve overlaps two shots, so fitting an exact running time has to count them.
+
+### End cards and logos
+Commercials usually end on a card with the logo, the product and a tagline, and often show legal text. Image and video models garble logos and lettering, even with a must-match reference. Composite them over the finished video in the assembly step instead: an end card per project or scene, made from uploaded images and typed text.
+
+## For commercials
+
+What making commercials needs after Next, most important first. A commercial is usually a single scene, so most of this is about the finished file rather than the story.
+
+### Exact running time
+Broadcast and pre-roll slots are exactly 6, 15, 30 or 60 seconds, and a spot that runs over doesn't fit its slot. A scene's `target_seconds` (`server/production/models.py`) is only a hint in the script's prompt: clips are rounded up to lengths the video model makes, and assembly joins them as they are, so a "30 s" scene can come out at 33 s. A scene could have a required length that assembly fits the cut to (trimming shots without lines first), with the script told to plan for it. Related:
+- **Clip lengths as a range.** `clip_seconds` lists whole seconds, made for models with fixed lengths (Veo's 4, 6 and 8). Gemini Omni Flash makes any length from 3 to 10 seconds, fractions included, so its catalog entry lists 3 to 10, and a shot planned at 4.5 s, or a 4.2 s voice line, gets a 5 s clip. A `min_seconds`/`max_seconds` range on `Model`, for models that take any length, would let each clip match its plan and its line exactly (`clip_seconds` in `server/production/steps/video_step.py`), and the script prompt could say so.
+- **Fitting tracks to the scene.** Assembly loops ambience and fades out music that runs past the scene's end, but music shorter than the scene stops early. The script could be told to pace the scene to the track, or music could end on a cadence rather than a fade. In a commercial the music should end on the spot's last frame.
+
+### Several formats from one project
+A campaign usually delivers the same spot in 16:9, 9:16 and 1:1, and often 6 s and 15 s cutdowns of a 30 s spot. A project has one `aspect_ratio`, so each version is a new project made from scratch, whose takes drift from the original's. Versions of a scene that share its script and chosen takes but have their own aspect ratio (keyframes and videos made again, reframed for it) or length (some of its shots) would keep them consistent. Matching clip formats (in Later) would give each version a target resolution as well.
+
+### Music good enough for clients
+The music often carries a commercial.
+- **A real music platform.** Music comes only from the local ACE-Step model, which is unlikely to be good enough for a client. A client for a real music platform (see Real provider clients) would fix that.
+- **Where a track came from.** Nothing records whether a track was uploaded or generated, or with which model, prompt and seed. That matters for licensing (an agency needs to know whether it may air a track) and for making a similar one again.
+
+### Mix levels per scene
+Voice, effects, music and ambience have fixed levels, and music always drops 10 dB under lines (constants in `assembly_step.py`, `DUCK_DB` in `assembly.py`). Commercials are often music-forward, with voice-over or no dialogue at all: a scene might want its music up front, or an effect louder. The script or the scene page could set levels per scene or per sound.
+
+### Lip sync only where a mouth is seen
+The lip sync step runs on every dialogue shot (`server/production/steps/lipsync_step.py` skips only narration). Many dialogue shots don't show the speaker's mouth: a wide shot, an over-the-shoulder shot from behind the speaker, a speaker turned away or off screen (a voice from the next room, a phone call), a face behind a helmet or mask, or a speaker with no mouth to move (a robot, an animal). Commercials add product shots and cutaways under a line. Lip syncing those costs money and can leave artifacts on whatever face is in the frame. The script could say per shot whether the speaker's mouth is visible (the script step knows the framing it wrote), the storyboard could let the user turn lip sync off for a shot, and later a model could check the finished video for a visible speaking face. A shot without lip sync uses its video as it is.
+
+### Cost estimates and limits
+Video generation costs money. Show an estimated cost before a job is queued: the scene page's "Run scene" already asks first, listing how many of each output it will make, and could add each one's price from the catalog. Nothing limits cost yet either: a script with 40 shots would queue 40 videos. Add limits such as a maximum number of shots per scene and a spending cap per job.
 
 ## Later
 
+### Editing
+Assembly makes the cut by itself, from the script: every shot plays whole, in order, with fixed sound levels. A user can change what's made (takes, the script) but not how it's put together. Editing would cover choices such as trimming shots, transitions (see Deliverable files), fitting an exact running time (see Exact running time), mix levels (see Mix levels per scene) and where captions and the end card appear. How isn't decided: controls in the storyboard, a timeline view in the client, exporting the cut to an editing program (as an EDL, FCPXML or OpenTimelineIO file with the media) for an editor to finish, or a mix. Whichever it is, edits should only re-run assembly, never the steps that call models.
+
 ### More from assembly
-The assembly step (`server/production/steps/assembly_step.py`, `server/production/assembly.py`) puts a scene together as one MP4 that the scene page plays with its captions. What's left:
-- **Captions in the file.** The captions are a separate WebVTT file the player loads, since browsers don't show subtitle tracks inside an MP4. A downloaded or exported scene would need them muxed in (`mov_text`) or burned into the picture, for platforms that autoplay without sound.
-- **Downloading** the assembled scene (and its captions) from the client.
-- **Mix levels per scene.** Voice, effects, music and ambience have fixed levels, and music always drops 10 dB under lines (constants in `assembly_step.py`, `DUCK_DB` in `assembly.py`). A scene with no dialogue might want its music up front, or an effect louder; the script or the scene page could set levels per scene or per sound.
-- **Loudness.** The mix is only kept from clipping. Normalising it to a loudness target (such as −14 LUFS for the web, or −23 LUFS for broadcast) would make scenes play at the same level as each other and as other videos.
-- **Transitions.** Shots cut straight to each other. Fades, dissolves and fades to black at the start and end of a scene would need the script to say where.
+The assembly step puts a scene together as one MP4 (see Deliverable files for what it needs first). Also left:
 - **A whole film.** Joining a project's scenes in order into one video, with a fade between scenes.
 - **Video models' own sound.** Assembly uses only the clips' pictures; once "Native video audio" exists, it should mix in a clip's own sound when the project chooses it.
-
-### Clip lengths as a range
-`clip_seconds` lists whole seconds, made for models with fixed lengths (Veo's 4, 6 and 8). Gemini Omni Flash makes any length from 3 to 10 seconds, fractions included, so its catalog entry lists 3 to 10, and a shot planned at 4.5 s, or a 4.2 s voice line, gets a 5 s clip. A `min_seconds`/`max_seconds` range on `Model`, for models that take any length, would let each clip match its plan and its line exactly (`clip_seconds` in `server/production/steps/video_step.py`), and the script prompt could say so.
 
 ### Matching clip formats
 Different video models produce different resolutions and frame rates. Assembly copes (it scales every clip to fit the largest and letterboxes it, at the fastest clip's frame rate), but a small clip scaled up looks soft and a slow one plays in steps next to a smooth one. Record resolution and frame rate in the model catalog, and give projects a target format that the video step checks, as it already does for aspect ratios.
@@ -27,11 +56,12 @@ Different video models produce different resolutions and frame rates. Assembly c
 ### Faster status for long projects
 Every status check builds each step's request, and the script's request loads every earlier scene in full (with all their slots and takes) just to read one summary each. With many scenes that's a lot of database reads. Store each scene's script summary on the scene (updated when its script take changes) so earlier scenes don't have to be loaded.
 
-### Cost estimates and limits
-Video generation costs money. Show an estimated cost before a job is queued: the scene page's "Run scene" already asks first, listing how many of each output it will make, and could add each one's price from the catalog. Nothing limits cost yet either: a script with 40 shots would queue 40 videos. Add limits such as a maximum number of shots per scene and a spending cap per job.
-
 ### Characters that change over the story
-Each character has one reference image, so a costume change, an injury or aging between scenes can't be shown. Allow several "looks" per character (each with its own reference image), with the script saying which look a character has in a scene.
+A costume change, an injury or aging can already be an extra image of the character ("torn coat, bandaged arm"), which the script can choose for a shot instead of the main image (see Several reference images per entry). What's left for it to work as a look:
+- **The text contradicts the image.** A shot's prompt always describes the character with its one description (`describe_shot` in `server/production/steps/shot_prompt.py`), so a shot that chose the aged image still says "in her thirties, red coat". A look could carry a description that replaces the character's, or adds to it, in the shots that choose it.
+- **A generated look may not be the same person.** An extra image is generated from text only (the description plus "Showing: <label>", in `reference_request`), not from the main image, so "aged 70" can come out with another face, and "torn grey coat" is asked for together with a description that says red coat. Generating it with the main image as a reference, on models that take one, would keep the face.
+- **Nothing keeps a look from scene to scene.** The script chooses images per shot, and its prompt presents extra images as views ("a side view for a profile shot"). That the injury lasts from scene 5 on is left to the model reading the story so far. The prompt could say extra images may be states that persist, scene summaries could record which look each character ended in, or a scene could set a character's look for all its shots.
+- **Voices** (aging can change one, see Character voices) and **the library** (see Library of characters and locations) would need looks too.
 
 ### Character voices
 The project form (new or edited) chooses each character's and the narrator's voice from the speech model's voices (or the AI suggests one), or clones it from an uploaded recording, and stores its ID for that platform. What's still missing:
@@ -49,9 +79,6 @@ Some video models generate sound along with the picture. Offer it as an alternat
 
 ### Sync effects to the finished video
 Sound effect times come from the script, written before any video exists, so they're estimates: a door may slam on screen at 2.8 s while its effect starts at 2.0 s. Fixing a time is a script edit and doesn't regenerate the effect. Later, times could be suggested from the finished video (for example by a model that watches the clip).
-
-### Lip sync only where a mouth is seen
-The lip sync step runs on every dialogue shot (`server/production/steps/lipsync_step.py` skips only narration). Many dialogue shots don't show the speaker's mouth: a wide shot, an over-the-shoulder shot from behind the speaker, a speaker turned away or off screen (a voice from the next room, a phone call), a face behind a helmet or mask, or a speaker with no mouth to move (a robot, an animal). Lip syncing those costs money and can leave artifacts on whatever face is in the frame. The script could say per shot whether the speaker's mouth is visible (the script step knows the framing it wrote), the storyboard could let the user turn lip sync off for a shot, and later a model could check the finished video for a visible speaking face. A shot without lip sync uses its video as it is.
 
 ### Visual continuity between shots
 Use the last frame of a shot's video as the first frame of the next shot, so consecutive shots flow into each other.
@@ -103,18 +130,13 @@ Characters and locations only exist inside a project (their rows and reference i
 - **Looks.** If characters get several looks (see Characters that change over the story), library entries should carry them too.
 - **Ownership.** With several users (see More users): whose library it is, and whether entries can be shared.
 
-### End cards and logos
-Commercials usually end on a card with the logo, the product and a tagline, and often show legal text. Image and video models garble logos and lettering, even with a must-match reference. Composite them over the finished video in the assembly step instead (see More from assembly): an end card per project or scene, made from uploaded images and typed text.
-
 ### More from a project's own audio
 A project's tracks are music, sound effects or ambience, uploaded or generated in the new project form, and can belong to a character, location or prop. Scripts reuse them as a scene's music or ambience or as a shot's effect, and can ask for music that's a variation on a track. Next steps:
 - **Takes for a track's audio.** A generated track is a single file, chosen in the form before the project exists. Generating it as a bible asset with takes (like reference images) would let it be redone, compared and kept with its seed.
-- **Where a track came from.** Nothing records whether a track was uploaded or generated, or with which model, prompt and seed. That matters for licensing (a commercial needs to know what it may use) and for making a similar one again.
 - **Variations of effects and ambience.** Only music can be a variation on a track. The same creature could make a different sound in each scene (another growl in the same voice), or a place's ambience could change with the weather, given a sound model that takes a reference.
 - **Recurring sounds chosen automatically.** The script is told to prefer the tracks of the entries in a scene, but nothing makes it: a scene at the crypt may still describe new ambience. The ambience step could default to the location's own ambience track when the script asks for none.
 - **Voice effects.** A character's lines can't be processed the same way in every scene (reverb, pitch, distortion), so an eerie voice has to come from the voice itself. Effects per character, applied after the voice step or at assembly, would keep it consistent.
 - **Recorded voice-over.** A narration recording replaces generated speech: it needs a transcript to become the scene's narration lines, and the audio split into those lines.
-- **Fitting tracks to the scene.** Assembly loops ambience and fades out music that runs past the scene's end, but music shorter than the scene stops early. The script could be told to pace the scene to the track, or music could end on a cadence rather than a fade.
 
 ### Several reference images per entry
 Characters, locations and props can have extra reference images besides the main one, each labelled with what it shows ("side view", "open lid"), uploaded or generated from the label. The script chooses which images each shot uses (`shots[].images`), and only those reach its keyframe and video. What's left:
@@ -122,7 +144,7 @@ Characters, locations and props can have extra reference images besides the main
 - **Keyframes** whose image model takes more references than a shot chose could get every image of what's in the shot, not only the chosen ones.
 - **Choosing without the script.** A shot's images are only chosen when the script is written or edited. Adding an image later doesn't reach existing shots unless their script is edited. A step could match images to shots by their description.
 - **Characters the script adds** have only a main image; the script could ask for more (a turnaround).
-- **Character looks** (see Characters that change over the story) are a set of images too: a look could be one entry's images for one costume, so the two should be designed together.
+- **Character looks** are extra images for now; what they still lack is in Characters that change over the story.
 
 ### Seeds
 Models with `supports_seed` are given a seed: the output's pinned one, else its entry's (for reference images), else the project's for the model's type, recorded on the take; another take of the same inputs gets a new one (`docs/api.md`, Seeds). The project form sets the types' and entries' seeds, and its suggestions start from them. What's left:

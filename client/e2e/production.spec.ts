@@ -61,6 +61,8 @@ test("a scene's length is set with its direction and shown against its plan", as
 
   // The fake script's two shots plan no seconds, so each gets the shortest clip, 4 s: far short of 20.
   await page.getByRole("button", { name: "Write script" }).click();
+  // The click returns before the page queues the job, so it's only moved on once the page shows it.
+  await expect(jobsBar(page)).toContainText("Script · Scene 1");
   await moveJobs(request, "finish");
   await page.reload();
   await expect(page.getByText(/Runs 8 s as planned, aiming for about 20 s — edit the script's shot lengths/)).toBeVisible();

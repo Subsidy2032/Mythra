@@ -8,6 +8,7 @@ downloaded scene carries them.
 
 from server.production.assembly import AssemblyError, Bed, Clip, Sound, assemble
 from server.production.captions import CaptionError, read_webvtt
+from server.production.loudness import STANDARDS, Loudness
 from server.production.steps.ambience_step import AmbienceStep
 from server.production.steps.base_step import InputFile, Plan, Step, StepError, StepOutput
 from server.production.steps.lipsync_step import LipSyncStep
@@ -83,8 +84,12 @@ class AssemblyStep(Step):
         # The captions file rather than the subtitles' cues, since it can be an uploaded edit.
         if _needed(ctx, _SUBTITLES, target):
             files["captions"] = ctx.selected_media("subtitles", target)
+        # The project's loudness standard, by its levels, so changing it (or its levels changing) makes the scene stale.
+        loudness = STANDARDS[ctx.project.loudness].loudness
         # The timing and the mix are part of the output, so moving an effect or changing a level makes it stale.
-        return Plan(params={"clips": clips, "sounds": sounds, "beds": beds, "spoken": spoken}, files=files)
+        params = {"clips": clips, "sounds": sounds, "beds": beds, "spoken": spoken,
+                  "loudness": [loudness.lufs, loudness.true_peak_db]}
+        return Plan(params=params, files=files)
 
     def produce(self, ctx, target, plan):
         params = plan.params
@@ -100,6 +105,7 @@ class AssemblyStep(Step):
                 [Bed(path(key), gain, loop, ducked) for key, gain, loop, ducked in params["beds"]],
                 [(start, end) for start, end in params["spoken"]],
                 captions,
+                Loudness(*params["loudness"]),
             )
         except (AssemblyError, CaptionError) as error:
             raise StepError(str(error)) from error

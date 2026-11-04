@@ -89,6 +89,8 @@ export type ProjectInput = {
   premise: string;
   style: string;
   aspectRatio: string;
+  // A loudness standard's name.
+  loudness: string;
   characters: EntryInput[];
   locations: EntryInput[];
   props: EntryInput[];
@@ -274,6 +276,7 @@ export function validateProject(
   if (!idFromName(input.title, "-")) return "The title needs at least one Latin letter or digit, to make the project's ID";
   if (!input.premise.trim()) return "Describe the premise";
   if (!/^[1-9][0-9]*:[1-9][0-9]*$/.test(input.aspectRatio)) return "Choose an aspect ratio";
+  if (!rules.loudness_standards.some((standard) => standard.name === input.loudness)) return "Choose where it will play";
   const seedProblem = `A seed is a whole number from 0 to ${rules.max_seed}`;
   if (Object.values(input.seeds).some((seed) => !isSeed(seed, rules.max_seed))) return seedProblem;
 
@@ -340,7 +343,7 @@ export function validateProject(
 }
 
 /**
- * Fields: title, premise, style, aspect_ratio, narrator_voice, narrator_voice_sample, narrator_voice_consent,
+ * Fields: title, premise, style, aspect_ratio, loudness, narrator_voice, narrator_voice_sample, narrator_voice_consent,
  * model.<type> ("<platform>/<model ID>"), seed.<type>; character.<n>.name / .description / .image / .seed /
  * .extra.<m>.label / .extra.<m>.image / .voice / .voice_sample / .voice_consent (and location, and prop with
  * .must_match, without .seed when it's set);
@@ -353,6 +356,7 @@ export function toFormData(input: ProjectInput): FormData {
   data.set("premise", input.premise);
   data.set("style", input.style);
   data.set("aspect_ratio", input.aspectRatio);
+  data.set("loudness", input.loudness);
   data.set("narrator_voice", input.narratorVoice);
   if (input.narratorVoiceSample) data.set("narrator_voice_sample", input.narratorVoiceSample);
   if (input.narratorVoiceConsent) data.set("narrator_voice_consent", "on");
@@ -455,6 +459,7 @@ export function fromFormData(data: FormData): ProjectInput {
     premise: text("premise"),
     style: text("style"),
     aspectRatio: text("aspect_ratio"),
+    loudness: text("loudness"),
     characters: entries("character"),
     locations: entries("location"),
     props: entries("prop"),

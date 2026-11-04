@@ -3,7 +3,8 @@
 The picture is each shot's clip in turn, scaled to one size and frame rate (letterboxed when its shape differs), and
 cut or held on its last frame to last as long as its shot. The sound is mixed here from separate files rather than
 taken from the clips: voice lines and effects at their start times, and beds (ambience, music) under the whole scene,
-looped when they're short, ducked under spoken lines when they're music, and faded out at the end. The captions are a
+looped when they're short, ducked under spoken lines when they're music, and faded out at the end; then the whole mix is
+brought to the project's loudness standard (see loudness.py). The captions are a
 text track that players can turn on (browsers ignore it, so the scene page plays them from their WebVTT file).
 """
 
@@ -26,6 +27,7 @@ from av.video.stream import VideoStream
 
 from server.clients.video_files import CRF, mp4_file
 from server.production.captions import Cue, plain_segments
+from server.production.loudness import Loudness, normalized
 
 SAMPLE_RATE = 48_000
 # AAC encodes 1024 samples a frame.
@@ -42,8 +44,6 @@ END_FADE_SECONDS = 1.0
 # How far ducked beds drop under spoken lines, and how long they take to get there and back.
 DUCK_DB = -10.0
 DUCK_RAMP_SECONDS = 0.25
-# The mix is scaled down to peak here when it would go past it, so it never clips.
-CEILING = 10 ** (-1 / 20)
 
 
 class AssemblyError(ValueError):
@@ -84,14 +84,18 @@ def assemble(
     beds: list[Bed],
     spoken: list[tuple[float, float]],
     captions: list[Cue] | None = None,
+    loudness: Loudness | None = None,
 ) -> bytes:
     """An MP4 of the clips back to back with the sounds and beds mixed under them, and the captions as a text track;
-    spoken lists the (start, end) of each spoken line, which ducked beds drop under."""
+    spoken lists the (start, end) of each spoken line, which ducked beds drop under. The mix is brought to loudness;
+    without it, it's left at the levels it was mixed at."""
     if not clips:
         raise AssemblyError("A scene needs at least one clip")
     width, height, fps = _picture_format(clips)
     seconds = sum(clip.seconds for clip in clips)
     mix = _mix(round(seconds * SAMPLE_RATE), sounds, beds, spoken)
+    if loudness:
+        mix = normalized(mix, SAMPLE_RATE, loudness)
     with mp4_file() as path:
         with av.open(str(path), "w", format="mp4", options={"movflags": "faststart"}) as target:
             video = target.add_stream("libx264", rate=fps)
@@ -213,11 +217,7 @@ def _mix(length: int, sounds: list[Sound], beds: list[Bed], spoken: list[tuple[f
             samples *= duck[:span]
         mix[:, :span] += samples
     # Sounds cut at the scene's end are faded there.
-    mix = _faded(mix)
-    peak = float(np.abs(mix).max(initial=0))
-    if peak > CEILING:
-        mix *= CEILING / peak
-    return mix
+    return _faded(mix)
 
 
 def _samples(path: Path) -> np.ndarray:

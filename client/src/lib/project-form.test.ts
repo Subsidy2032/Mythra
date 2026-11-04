@@ -42,6 +42,7 @@ const PROJECT: ProjectInput = {
   premise: "A lighthouse keeper receives messages from a ship that sank decades ago.",
   style: "Muted film look",
   aspectRatio: "16:9",
+  loudness: "web",
   characters: [],
   locations: [],
   props: [],
@@ -303,6 +304,7 @@ describe("validation", () => {
     [{ title: "לילה" }, "The title needs at least one Latin letter or digit, to make the project's ID"],
     [{ premise: "" }, "Describe the premise"],
     [{ aspectRatio: "wide" }, "Choose an aspect ratio"],
+    [{ loudness: "loud" }, "Choose where it will play"],
     [{ characters: [entry(" ")] }, "Character 1 needs a name"],
     [{ locations: [entry("Harbour"), entry("?!")] }, "Location 2's name needs at least one Latin letter or digit"],
   ])("refuses %o", (change, message) => {

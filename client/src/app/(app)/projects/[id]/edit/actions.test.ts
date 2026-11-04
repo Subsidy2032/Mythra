@@ -84,6 +84,7 @@ const UNCHANGED: ProjectInput = {
   premise: "A keeper hears from a sunken ship.",
   style: "Muted",
   aspectRatio: "16:9",
+  loudness: "web",
   characters: [
     {
       ...{ id: "mara", name: "Mara", description: "", image: null, hasImage: true, voice: "gravel" },
@@ -145,8 +146,12 @@ it("changes nothing when nothing changed, and goes home", async () => {
 });
 
 it("sends only the project's fields that changed", async () => {
-  await redirectOf(save({ ...UNCHANGED, title: " Night Signals ", aspectRatio: "1:1" }));
-  expect(updateProject).toHaveBeenCalledWith("t1", "night-signal", { title: "Night Signals", aspect_ratio: "1:1" });
+  await redirectOf(save({ ...UNCHANGED, title: " Night Signals ", aspectRatio: "1:1", loudness: "ebu_r128" }));
+  expect(updateProject).toHaveBeenCalledWith("t1", "night-signal", {
+    title: "Night Signals",
+    aspect_ratio: "1:1",
+    loudness: "ebu_r128",
+  });
 });
 
 it("sets a type's new model on each of its steps", async () => {

@@ -217,6 +217,7 @@ export default function ProjectForm({
   // A saved project's ratio stays on offer until another model is chosen, even if its models can't make it.
   const offeredRatios = ratiosFor(models, chosenModels);
   const aspectRatios = offeredRatios.includes(aspectRatio) ? offeredRatios : [aspectRatio, ...offeredRatios];
+  const [loudness, setLoudness] = useState(() => saved?.loudness ?? rules.loudness_standards[0]?.name ?? "");
   const [starting] = useState(() => startingLists(saved, speech));
   const [characters, setCharacters] = useState<Entry[]>(starting.characters);
   const [locations, setLocations] = useState<Entry[]>(starting.locations);
@@ -253,6 +254,7 @@ export default function ProjectForm({
     premise,
     style,
     aspectRatio,
+    loudness,
     characters,
     locations,
     props,
@@ -445,6 +447,19 @@ export default function ProjectForm({
               </label>
               <Frame ratio={aspectRatio} />
             </div>
+            <label className={styles.narrow}>
+              Where it will play
+              <select value={loudness} onChange={(event) => setLoudness(event.target.value)}>
+                {rules.loudness_standards.map((standard) => (
+                  <option key={standard.name} value={standard.name}>
+                    {standard.label} ({formatLufs(standard.lufs)} LUFS)
+                  </option>
+                ))}
+              </select>
+              <span className={controls.hint}>
+                Scenes are mixed to the loudness it expects, so they play as loud as what&apos;s around them.
+              </span>
+            </label>
           </Section>
 
           <ModelChooser
@@ -518,6 +533,11 @@ export default function ProjectForm({
       </RailLayout>
     </RulesProvider>
   );
+}
+
+/** A loudness in LUFS, with a true minus sign: "−14". */
+function formatLufs(lufs: number): string {
+  return String(lufs).replace("-", "\u2212");
 }
 
 /** A frame of the aspect ratio, such as "16:9", to see its shape. */

@@ -12,7 +12,6 @@ from server.clients.mock_client.mock_mp4 import mp4, mp4_shape, panning
 from server.clients.video_files import mp4_from_frames
 from server.constants.ai_platforms import ModelType
 from server.production.assembly import (
-    CEILING,
     DUCK_DB,
     SAMPLE_RATE,
     AssemblyError,
@@ -23,6 +22,7 @@ from server.production.assembly import (
     assemble,
 )
 from server.production.captions import Cue
+from server.production.loudness import STANDARDS, Loudness, measure
 from server.production.models import Script
 from server.production.pipeline import StepFailedError, StepNotReadyError
 
@@ -211,10 +211,42 @@ def test_ducked_beds_drop_under_spoken_lines(files):
     assert level(mix, 2.5, 2.9) > level(mix, 2.1, 2.2) > level(mix, 1.1, 1.9)
 
 
-def test_the_mix_never_clips(files):
-    loud = files("loud.wav", tone(1, amplitude=0.9))
-    mix = _mix(SAMPLE_RATE, [Sound(loud, 0, 0), Sound(loud, 0, 0), Sound(loud, 0, 0)], [], [])
-    assert np.abs(mix).max() == pytest.approx(CEILING)
+def audio_of(data: bytes) -> np.ndarray:
+    """The MP4's sound as stereo samples."""
+    with av.open(io.BytesIO(data), "r") as source:
+        chunks = [frame.to_ndarray() for frame in source.decode(source.streams.audio[0])]
+    return np.concatenate(chunks, axis=1)
+
+
+@pytest.mark.parametrize("name", list(STANDARDS))
+@pytest.mark.parametrize("amplitude", [0.02, 0.9])
+def test_the_scene_is_brought_to_its_loudness(files, name, amplitude):
+    target = STANDARDS[name].loudness
+    clip = mock_clip(files, "red.mp4", RED, 4)
+    # Three loud lines at once would clip without the limiter.
+    line = files("line.wav", tone(3, amplitude=amplitude))
+    scene = assemble([Clip(clip, 4)], [Sound(line, 0.5, 0)] * 3, [], [], loudness=target)
+
+    measured = measure(audio_of(scene), SAMPLE_RATE)
+    assert measured.lufs == pytest.approx(target.lufs, abs=0.5)
+    assert measured.true_peak_db <= target.true_peak_db
+
+
+def test_peaks_are_held_under_the_ceiling(files):
+    # A quiet bed under short loud hits: turning it up to the target would push the hits far past the ceiling.
+    hits = [Sound(files(f"hit{i}.wav", tone(0.05, amplitude=0.95)), i * 0.5, 0) for i in range(8)]
+    bed = Bed(files("rain.wav", tone(4, amplitude=0.02)), 0, loop=False, ducked=False)
+    target = Loudness(-14, -1)
+    scene = assemble([Clip(mock_clip(files, "red.mp4", RED, 4), 4)], hits, [bed], [], loudness=target)
+
+    measured = measure(audio_of(scene), SAMPLE_RATE)
+    assert measured.lufs == pytest.approx(target.lufs, abs=0.5)
+    assert measured.true_peak_db <= target.true_peak_db
+
+
+def test_a_silent_scene_stays_silent(files):
+    scene = assemble([Clip(mock_clip(files, "red.mp4", RED, 2), 2)], [], [], [], loudness=Loudness(-14, -1))
+    assert np.abs(audio_of(scene)).max() == 0
 
 
 def test_the_scene_has_its_mix_as_sound(files):
@@ -355,6 +387,20 @@ def test_captions_that_cant_be_read_fail_the_scene(pipeline, project_id, kit):
     pipeline.upload(project_id, scene, "subtitles", b"1\n00:00:01,000 --> 00:00:02,000\nAn SRT file\n")
     with pytest.raises(StepFailedError, match="don't start with WEBVTT"):
         pipeline.run(project_id, scene, "assembly")
+
+
+def test_a_new_loudness_makes_only_the_scene_stale(pipeline, project_id, kit):
+    # The kit's sound is silent, so the levels themselves are tested on assemble above.
+    scene = made_scene(pipeline, project_id, kit)
+    calls_before = len(kit.calls)
+
+    pipeline.update_project(project_id, loudness="ebu_r128")
+    assert {state for (step, _), state in states(pipeline, project_id, scene).items() if step != "assembly"} <= {
+        "done", "skipped"
+    }
+    assert states(pipeline, project_id, scene, "assembly") == {("assembly", None): "stale"}
+    pipeline.run(project_id, scene, "assembly")
+    assert len(kit.calls) == calls_before
 
 
 def test_the_scene_cant_be_uploaded(pipeline, project_id, kit):

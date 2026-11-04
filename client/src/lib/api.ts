@@ -52,6 +52,8 @@ export type Project = {
   premise: string;
   style: string;
   aspect_ratio: string;
+  // The name of the loudness standard its scenes are mixed to (one of ProjectRules' loudness_standards).
+  loudness: string;
   characters: BibleEntry[];
   locations: BibleEntry[];
   props: BibleEntry[];
@@ -335,7 +337,12 @@ export type ProjectRules = {
   track_kinds: TrackKindRule[];
   // Every step, in the order a scene runs them.
   steps: StepInfo[];
+  // The loudness standards a project's scenes can be mixed to, in the order to offer them.
+  loudness_standards: LoudnessStandard[];
 };
+
+/** Where a project's scenes will play, and the integrated loudness and true-peak ceiling their sound is mixed to. */
+export type LoudnessStandard = { name: string; label: string; lufs: number; true_peak_db: number };
 
 /** A voice cloned from a recording, now the speaker's voice on platform. */
 export type ClonedVoice = {
@@ -436,6 +443,7 @@ export function createProject(
     premise: string;
     style: string;
     aspect_ratio: string;
+    loudness: string;
     // The model every step of a type uses, by type; the others use the default model of their type.
     models: Record<string, ApiModelChoice>;
     // The seed of every output made by a model of a type, by type; a type left out gets a new one each run.
@@ -465,7 +473,7 @@ export function getScriptUses(token: string, projectId: string): Promise<ScriptU
 export function updateProject(
   token: string,
   projectId: string,
-  fields: Partial<{ title: string; premise: string; style: string; aspect_ratio: string }>,
+  fields: Partial<{ title: string; premise: string; style: string; aspect_ratio: string; loudness: string }>,
 ): Promise<Project> {
   return request(`/projects/${encodeURIComponent(projectId)}`, { method: "PATCH", token, body: fields });
 }

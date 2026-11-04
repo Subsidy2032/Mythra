@@ -8,6 +8,7 @@ export function apiProject(fields: Partial<Project> = {}): Project {
     premise: "A keeper hears from a sunken ship.",
     style: "",
     aspect_ratio: "16:9",
+    loudness: "web",
     characters: [],
     locations: [],
     props: [],

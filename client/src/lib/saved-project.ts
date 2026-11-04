@@ -51,6 +51,7 @@ export type SavedProject = {
   premise: string;
   style: string;
   aspectRatio: string;
+  loudness: string;
   // By type, as the form chooses them.
   models: ModelChoices;
   seeds: Seeds;
@@ -117,6 +118,7 @@ export async function loadSavedProject(token: string, projectId: string, rules: 
     premise: project.premise,
     style: project.style,
     aspectRatio: project.aspect_ratio,
+    loudness: project.loudness,
     models: modelsByType(project.model_choices, rules.model_steps),
     seeds: project.seeds,
     narratorVoices: project.narrator_voices,

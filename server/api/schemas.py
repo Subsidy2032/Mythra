@@ -11,6 +11,7 @@ from server.clients.payloads import AudioOutput, Voice
 from server.constants.ai_platforms import Model, ModelType
 from server.production.audio import EXTENSIONS as AUDIO_EXTENSIONS
 from server.production.context import SeedSource
+from server.production.loudness import STANDARDS
 from server.production.models import (
     MAX_DOCUMENT_CHARS,
     MAX_SEED,
@@ -18,6 +19,7 @@ from server.production.models import (
     AspectRatio,
     AssetKind,
     Id,
+    LoudnessTarget,
     Owner,
     Seed,
     Slot,
@@ -61,6 +63,7 @@ class ProjectCreate(Body):
     premise: str
     style: str = ""
     aspect_ratio: AspectRatio = "16:9"
+    loudness: LoudnessTarget = "web"
     # Made from the title when left out.
     id: Id | None = None
     # The model every step of a type uses, by type; the others use the catalog's default model of their type.
@@ -75,6 +78,7 @@ class ProjectUpdate(Body):
     premise: str | None = None
     style: str | None = None
     aspect_ratio: AspectRatio | None = None
+    loudness: LoudnessTarget | None = None
 
 
 class BibleEntryCreate(Body):
@@ -474,6 +478,15 @@ class StepOut(BaseModel):
         )
 
 
+class LoudnessStandardOut(BaseModel):
+    """A loudness standard a project's scenes can be mixed to: its integrated loudness and its true-peak ceiling."""
+
+    name: LoudnessTarget
+    label: str
+    lufs: float
+    true_peak_db: float
+
+
 class ProjectRulesOut(BaseModel):
     """What a project can hold, so a form can be checked before it's sent; the API checks everything again."""
 
@@ -492,6 +505,8 @@ class ProjectRulesOut(BaseModel):
     track_kinds: list[TrackKindOut]
     # Every step, in the order a scene runs them.
     steps: list[StepOut]
+    # The loudness standards a project can choose (its loudness), in the order to offer them.
+    loudness_standards: list[LoudnessStandardOut]
 
     @classmethod
     def current(cls) -> "ProjectRulesOut":
@@ -506,4 +521,9 @@ class ProjectRulesOut(BaseModel):
             model_steps={step.NAME: step.MODEL_TYPE for step in STEPS if step.MODEL_TYPE},
             track_kinds=[TrackKindOut.of(kind) for kind in track_steps()],
             steps=[StepOut.of(step) for step in STEPS],
+            loudness_standards=[
+                LoudnessStandardOut(name=name, label=standard.label, lufs=standard.loudness.lufs,
+                                    true_peak_db=standard.loudness.true_peak_db)
+                for name, standard in STANDARDS.items()
+            ],
         )

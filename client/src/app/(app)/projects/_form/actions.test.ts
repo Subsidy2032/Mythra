@@ -22,6 +22,7 @@ const PROJECT: ProjectInput = {
   premise: "A keeper hears from a sunken ship.",
   style: "",
   aspectRatio: "9:16",
+  loudness: "web",
   characters: [],
   locations: [],
   props: [],

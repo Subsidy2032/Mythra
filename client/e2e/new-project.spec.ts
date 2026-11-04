@@ -62,6 +62,8 @@ test("creates the project with its characters, locations and images, then goes h
   // Only the ratios both default models can make.
   await expect(page.getByLabel("Aspect ratio").locator("option")).toHaveText(["16:9", "1:1"]);
   await page.getByLabel("Aspect ratio").selectOption("1:1");
+  await expect(page.getByLabel(/^Where it will play/)).toHaveValue("web");
+  await page.getByLabel(/^Where it will play/).selectOption({ label: "TV in Europe (EBU R128) (\u221223 LUFS)" });
 
   const mara = await addEntry(page, "Character", "Mara Voss", "A weary keeper");
   await imageInput(mara).setInputFiles(await image("mara.jpg", "jpeg"));
@@ -81,6 +83,7 @@ test("creates the project with its characters, locations and images, then goes h
       premise: "A lighthouse keeper hears from a ship that sank decades ago.",
       style: "Muted film look",
       aspect_ratio: "1:1",
+      loudness: "ebu_r128",
       models: DEFAULT_MODELS,
       seeds: ANY_SEEDS,
       characters: [

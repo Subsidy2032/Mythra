@@ -47,6 +47,7 @@ const PROJECT: ProjectInput = {
   premise: "A keeper hears from a sunken ship.",
   style: "",
   aspectRatio: "9:16",
+  loudness: "web",
   characters: [],
   locations: [],
   props: [],
@@ -91,6 +92,7 @@ it("creates the project, then its bible in order with PNG images, then goes home
     premise: "A keeper hears from a sunken ship.",
     style: "",
     aspect_ratio: "9:16",
+    loudness: "web",
     models: { speech: { platform: "mock", model_id: "mock-speech" } },
     seeds: {},
   });

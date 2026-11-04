@@ -97,6 +97,8 @@ class ProjectRow(Base):
     premise: Mapped[str] = mapped_column(Text)
     style: Mapped[str] = mapped_column(Text)
     aspect_ratio: Mapped[str] = mapped_column(String(16))
+    # A LoudnessTarget (server/production/models.py).
+    loudness: Mapped[str] = mapped_column(String(16), server_default="web")
     narrator_voices: Mapped[dict] = mapped_column(JSONB)
     # A VoiceSample (server/production/models.py), or null.
     narrator_voice_sample: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))

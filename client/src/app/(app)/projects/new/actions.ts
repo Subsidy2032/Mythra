@@ -65,6 +65,7 @@ export async function createNewProject(_state: SaveState, formData: FormData): P
       premise: input.premise.trim(),
       style: input.style.trim(),
       aspect_ratio: input.aspectRatio,
+      loudness: input.loudness,
       models: apiModels(input.models),
       seeds: input.seeds,
     });

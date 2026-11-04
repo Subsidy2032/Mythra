@@ -51,6 +51,7 @@ def create_project(body: ProjectCreate, pipeline: PipelineDep) -> Project:
         body.premise,
         style=body.style,
         aspect_ratio=body.aspect_ratio,
+        loudness=body.loudness,
         project_id=body.id,
         models=models,
         seeds=body.seeds,

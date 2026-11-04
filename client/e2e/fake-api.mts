@@ -45,6 +45,7 @@ type Project = {
   premise: string;
   style: string;
   aspect_ratio: string;
+  loudness: string;
   characters: Entry[];
   locations: Entry[];
   props: Entry[];
@@ -117,6 +118,11 @@ const PROJECT_RULES = {
   max_track_bytes: 30 * 1024 * 1024,
   max_voice_sample_bytes: 10 * 1024 * 1024,
   audio_extensions: [".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac"],
+  loudness_standards: [
+    { name: "web", label: "Web and social", lufs: -14, true_peak_db: -1 },
+    { name: "ebu_r128", label: "TV in Europe (EBU R128)", lufs: -23, true_peak_db: -1 },
+    { name: "atsc_a85", label: "TV in the US (ATSC A/85)", lufs: -24, true_peak_db: -2 },
+  ],
   model_types: ["text", "image", "video", "speech", "music", "lipsync", "sound"],
   model_steps: {
     script: "text",
@@ -202,13 +208,13 @@ const publicUser = ({ id, username, must_change_password }: User) => ({ id, user
 
 /** The project as GET /projects/{id} returns it. */
 function publicProject(project: Project) {
-  const { id, title, premise, style, aspect_ratio } = project;
+  const { id, title, premise, style, aspect_ratio, loudness } = project;
   const { version, steps } = kept.get(id)!;
   const sample = (speaker: string) => (project.voiceSamples[speaker] ? { consent_by: "alice" } : null);
   const entries = (kind: string, list: Entry[]) =>
     list.map((entry) => ({ ...entry, extra_images: project.extraImages[`${kind}/${entry.id}`] ?? [] }));
   return {
-    ...{ id, title, premise, style, aspect_ratio, version, model_choices: steps, seeds: project.seeds },
+    ...{ id, title, premise, style, aspect_ratio, loudness, version, model_choices: steps, seeds: project.seeds },
     characters: entries("character", project.characters).map((character) => ({
       ...character,
       voices: project.voices[`character/${character.id}`] ?? {},
@@ -771,14 +777,14 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects$/,
     async (request) => {
       const body = await readJson(request);
-      const { title, premise, style, aspect_ratio } = body as Record<string, string>;
+      const { title, premise, style, aspect_ratio, loudness = "web" } = body as Record<string, string>;
       const models = (body.models ?? {}) as Project["models"];
       // Left out, none (the real API picks one at random for every type), so the tests that don't send them have none.
       const seeds = (body.seeds ?? {}) as Project["seeds"];
       const id = slug(title, "-");
       if (projects.has(id)) throw new HttpError(400, `Project '${id}' already exists`);
       const project = {
-        ...{ id, title, premise, style, aspect_ratio, models, seeds },
+        ...{ id, title, premise, style, aspect_ratio, loudness, models, seeds },
         ...{ characters: [], locations: [], props: [], tracks: [], documents: [], voices: {}, voiceSamples: {}, extraImages: {}, images: {} },
       };
       projects.set(id, project);

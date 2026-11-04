@@ -43,6 +43,7 @@ from server.production.models import (
     ExtraImage,
     LeftOutInput,
     Location,
+    LoudnessTarget,
     ModelChoice,
     Owner,
     Project,
@@ -241,6 +242,7 @@ class Pipeline:
         *,
         style: str = "",
         aspect_ratio: str = "16:9",
+        loudness: LoudnessTarget = "web",
         project_id: str | None = None,
         models: dict[ModelType, ModelChoice] | None = None,
         seeds: dict[ModelType, int] | None = None,
@@ -271,6 +273,7 @@ class Pipeline:
             premise=premise,
             style=style,
             aspect_ratio=aspect_ratio,
+            loudness=loudness,
             model_choices={
                 step_name: ModelChoice(platform=model.platform, model_id=model.id)
                 for step_name, model in defaults.items()
@@ -294,9 +297,12 @@ class Pipeline:
         premise: str | None = None,
         style: str | None = None,
         aspect_ratio: str | None = None,
+        loudness: LoudnessTarget | None = None,
     ) -> Project:
         project = self.store.load_project(project_id)
-        changes = {"title": title, "premise": premise, "style": style, "aspect_ratio": aspect_ratio}
+        changes = {
+            "title": title, "premise": premise, "style": style, "aspect_ratio": aspect_ratio, "loudness": loudness,
+        }
         updated = Project.model_validate(
             {**project.model_dump(), **{field: value for field, value in changes.items() if value is not None}}
         )

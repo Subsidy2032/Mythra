@@ -27,6 +27,9 @@ MAX_TOTAL_DOCUMENT_CHARS = 60_000
 LineKind = Literal["narration", "dialogue"]
 # What a project's track is for: a scene's music, a sound effect in a shot, or a scene's background ambience.
 TrackKind = Literal["music", "effect", "ambience"]
+# The loudness standard a project's scenes are mixed to (see STANDARDS in server/production/loudness.py).
+LoudnessTarget = Literal["web", "ebu_r128", "atsc_a85"]
+_LOUDNESS_TARGET = TypeAdapter(LoudnessTarget)
 
 
 def required[T](value: T | None, message: str) -> T:
@@ -39,6 +42,11 @@ def required[T](value: T | None, message: str) -> T:
 def asset_kind(value: str) -> AssetKind:
     """A string read back from a slot key or a row as an AssetKind, raising ValueError for any other string."""
     return _ASSET_KIND.validate_python(value)
+
+
+def loudness_target(value: str) -> LoudnessTarget:
+    """A string read back from a row as a LoudnessTarget, raising ValueError for any other string."""
+    return _LOUDNESS_TARGET.validate_python(value)
 
 
 class Record(BaseModel):
@@ -216,6 +224,8 @@ class Project(Record):
     premise: str
     style: str = ""
     aspect_ratio: AspectRatio = "16:9"
+    # The loudness its scenes are mixed to, for where they'll play.
+    loudness: LoudnessTarget = "web"
     narrator_voices: dict[str, str] = {}
     narrator_voice_sample: VoiceSample | None = None
     characters: list[Character] = []

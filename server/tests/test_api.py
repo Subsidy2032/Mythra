@@ -36,7 +36,11 @@ def test_project_lifecycle(client, kit_catalog):
     assert summary["created_at"]
 
     updated = client.patch("/projects/api-movie", json={"title": "Better Title"})
-    assert (updated.json()["title"], updated.json()["style"]) == ("Better Title", "Noir")
+    assert (updated.json()["title"], updated.json()["style"], updated.json()["loudness"]) == (
+        "Better Title", "Noir", "web"
+    )
+    assert client.patch("/projects/api-movie", json={"loudness": "ebu_r128"}).json()["loudness"] == "ebu_r128"
+    assert client.patch("/projects/api-movie", json={"loudness": "loud"}).status_code == 422
     assert client.get("/projects/api-movie").json()["title"] == "Better Title"
 
     assert client.delete("/projects/api-movie").status_code == 204
@@ -135,6 +139,8 @@ def test_project_rules(client):
         "example_description": "A dry, rasping whisper that seems to come from right behind you",
     }
     assert [kind["kind"] for kind in rules["track_kinds"]] == ["music", "effect", "ambience"]
+    assert rules["loudness_standards"][0] == {"name": "web", "label": "Web and social", "lufs": -14, "true_peak_db": -1}
+    assert [standard["name"] for standard in rules["loudness_standards"]] == ["web", "ebu_r128", "atsc_a85"]
 
 
 def test_project_rules_steps(client):

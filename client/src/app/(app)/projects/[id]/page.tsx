@@ -13,6 +13,7 @@ import {
   listReferences,
   listScenes,
   type Project,
+  type ProjectRules,
   type SceneSummary,
 } from "@/lib/api";
 import { takeUrl } from "@/lib/files";
@@ -49,7 +50,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   const next = Math.max(0, ...scenes.map((scene) => scene.number)) + 1;
   return (
     <main className={styles.page}>
-      <Hero project={project} />
+      <Hero project={project} rules={rules} />
 
       <section className={styles.part} aria-labelledby="scenes">
         <header className={styles.partHeader}>
@@ -95,8 +96,9 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   );
 }
 
-/** The project's title over its poster color, with its premise, look and a way to edit it. */
-function Hero({ project }: { project: Project }) {
+/** The project's title over its poster color, with its premise, look, where it will play and a way to edit it. */
+function Hero({ project, rules }: { project: Project; rules: ProjectRules }) {
+  const loudness = rules.loudness_standards.find((standard) => standard.name === project.loudness);
   const counts = [
     [project.characters.length, "character"],
     [project.locations.length, "location"],
@@ -110,6 +112,7 @@ function Hero({ project }: { project: Project }) {
         <p className={styles.premise}>{project.premise}</p>
         <p className={styles.meta}>
           <span>{project.aspect_ratio}</span>
+          {loudness && <span>{loudness.label}</span>}
           {counts.map(([count, one]) => (
             <span key={one}>
               {count} {one}

@@ -58,6 +58,7 @@ from server.production.models import (
     Track,
     VoiceSample,
     asset_kind,
+    loudness_target,
 )
 from server.production.target import Target
 
@@ -211,6 +212,7 @@ class ProjectStore:
                 premise=row.premise,
                 style=row.style,
                 aspect_ratio=row.aspect_ratio,
+                loudness=loudness_target(row.loudness),
                 narrator_voices=row.narrator_voices,
                 narrator_voice_sample=_voice_sample(row.narrator_voice_sample),
                 characters=[
@@ -261,6 +263,7 @@ class ProjectStore:
                 row.premise = project.premise
                 row.style = project.style
                 row.aspect_ratio = project.aspect_ratio
+                row.loudness = project.loudness
                 row.narrator_voices = project.narrator_voices
                 row.narrator_voice_sample = _json(project.narrator_voice_sample)
                 row.seeds = {model_type.value: seed for model_type, seed in project.seeds.items()}

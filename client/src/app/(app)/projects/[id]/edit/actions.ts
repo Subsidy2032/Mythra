@@ -151,7 +151,13 @@ async function saveChanges(
   }
 
   const fields = changed(
-    { title: input.title.trim(), premise: input.premise.trim(), style: input.style.trim(), aspect_ratio: input.aspectRatio },
+    {
+      title: input.title.trim(),
+      premise: input.premise.trim(),
+      style: input.style.trim(),
+      aspect_ratio: input.aspectRatio,
+      loudness: input.loudness,
+    },
     project,
   );
   if (!isEmpty(fields)) await updateProject(token, projectId, fields);

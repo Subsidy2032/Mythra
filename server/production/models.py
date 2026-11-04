@@ -30,6 +30,12 @@ TrackKind = Literal["music", "effect", "ambience"]
 # The loudness standard a project's scenes are mixed to (see STANDARDS in server/production/loudness.py).
 LoudnessTarget = Literal["web", "ebu_r128", "atsc_a85"]
 _LOUDNESS_TARGET = TypeAdapter(LoudnessTarget)
+# The longest a transition between shots, or a fade at a scene's start or end, can be; and the longest black held before
+# or after a scene.
+MAX_TRANSITION_SECONDS = 3.0
+MAX_BLACK_SECONDS = 5.0
+# How a shot follows the one before it: a straight cut, a dissolve that overlaps the two, or a fade out to black and in.
+CutKind = Literal["cut", "dissolve", "fade_black"]
 
 
 def required[T](value: T | None, message: str) -> T:
@@ -337,11 +343,39 @@ class Script(Record):
     new_props: list[Prop] = []
 
 
+class Cut(Record):
+    """How a shot begins after the one before it. A dissolve overlaps the two shots by seconds, so the scene gets
+    shorter; a fade through black fades the one out and the next in over seconds, half each, and keeps the length."""
+
+    kind: CutKind = "cut"
+    seconds: float = Field(default=0.5, gt=0, le=MAX_TRANSITION_SECONDS)
+
+
+class Edge(Record):
+    """How a scene opens or ends: fading from or to black over its first or last shot (keeping its length), and black
+    held before or after it (adding to its length)."""
+
+    fade_seconds: float = Field(default=0, ge=0, le=MAX_TRANSITION_SECONDS)
+    black_seconds: float = Field(default=0, ge=0, le=MAX_BLACK_SECONDS)
+
+
+class Editing(Record):
+    """How a scene's shots are put together: choices made after the script, which only change the assembled scene and
+    its captions' timing, never what a model makes."""
+
+    opening: Edge = Edge()
+    # A scene ends on a fade to black unless it's changed.
+    ending: Edge = Edge(fade_seconds=1.0)
+    # By the ID of the shot each leads into; shots without one are cut to, and IDs no longer in the script are ignored.
+    cuts: dict[Id, Cut] = {}
+
+
 class SceneState(Record):
     number: int
     direction: str | None = None
     # About how long the scene should run, which the script plans its shots to; None leaves it to the story.
     target_seconds: int | None = Field(default=None, gt=0)
+    editing: Editing = Editing()
     next_shot_number: int = 1
     next_effect_number: int = 1
     slots: dict[str, Slot] = {}

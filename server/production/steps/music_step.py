@@ -10,7 +10,7 @@ from server.constants.ai_platforms import ModelType
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.formats import max_seconds
 from server.production.steps.tracks import TrackKindInfo, copy_track, project_track, track_plan
-from server.production.steps.video_step import scene_seconds
+from server.production.steps.video_step import clips_seconds
 from server.production.target import Target
 
 
@@ -56,7 +56,7 @@ class MusicStep(Step):
         if script.music.track is not None:
             return track_plan(ctx, script.music.track, "music")
         model = ctx.model(self)
-        duration = scene_seconds(ctx, target.scene_number)
+        duration = clips_seconds(ctx, target.scene_number)
         longest = max_seconds(model)
         if duration > longest:
             raise StepError(f"The scene is {duration}s but {model} makes at most {longest}s of music")

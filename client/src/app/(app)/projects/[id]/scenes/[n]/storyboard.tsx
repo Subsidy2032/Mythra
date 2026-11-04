@@ -1,12 +1,14 @@
 import Link from "next/link";
+import { Fragment } from "react";
 
 import { Icon, type IconName } from "@/components/icon";
 import { StateBadge } from "@/components/state-badge";
-import type { Project, Shot, StepInfo } from "@/lib/api";
+import type { Editing, Project, Shot, StepInfo } from "@/lib/api";
 import { referenceUrl, takeUrl, type TakeFileOptions } from "@/lib/files";
 import { idLabel, slotOf, STATE_LABELS, type Board, type Cell, type ShotRow } from "@/lib/scene-board";
 
 import styles from "./scene.module.css";
+import { CutRow } from "./transitions";
 
 const MEDIA_ICONS: Record<StepInfo["media"], IconName> = {
   script: "document",
@@ -143,8 +145,26 @@ function ShotInfo({ project, row }: { project: Project; row: ShotRow }) {
   );
 }
 
-/** A row per shot, with a cell per step (its sound effects together), in the order the steps run. */
-export function Storyboard({ project, board }: { project: Project; board: Board; steps: StepInfo[] }) {
+/**
+ * A row per shot, with a cell per step (its sound effects together), in the order the steps run, and between shots,
+ * how each follows the one before it (editing.cuts), which can be changed unless busy.
+ */
+export function Storyboard({
+  project,
+  board,
+  scene,
+  busy,
+  editing,
+  maxTransitionSeconds,
+}: {
+  project: Project;
+  board: Board;
+  steps: StepInfo[];
+  scene: number;
+  busy: boolean;
+  editing: Editing;
+  maxTransitionSeconds: number;
+}) {
   // The shot's own image, to show its video by before the video plays.
   const posterStep = board.shotSteps.find((step) => step.scope === "shot" && step.media === "image");
   return (
@@ -168,26 +188,41 @@ export function Storyboard({ project, board }: { project: Project; board: Board;
               </tr>
             </thead>
             <tbody>
-              {board.shots.map((row) => {
+              {board.shots.map((row, index) => {
                 const posterCell = posterStep && row.cells[posterStep.name]?.[0];
                 const poster = posterCell ? selectedUrl(project, posterCell) : null;
+                // Only shots in the script follow one another; those no longer in it come after them.
+                const follows = index > 0 && row.shot && board.shots[index - 1].shot;
                 return (
-                  <tr key={row.id}>
-                    <th scope="row">
-                      <ShotInfo project={project} row={row} />
-                    </th>
-                    {board.shotSteps.map((step) => (
-                      <td key={step.name} data-label={step.label}>
-                        {step.scope === "effect" ? (
-                          <EffectList cells={row.cells[step.name] ?? []} shot={row.shot} />
-                        ) : (
-                          row.cells[step.name]?.map((cell) => (
-                            <CellView key={cell.key} project={project} cell={cell} step={step} poster={poster} />
-                          ))
-                        )}
-                      </td>
-                    ))}
-                  </tr>
+                  <Fragment key={row.id}>
+                    {follows && (
+                      <CutRow
+                        projectId={project.id}
+                        scene={scene}
+                        busy={busy}
+                        shot={row.id}
+                        cut={editing.cuts[row.id]}
+                        columns={board.shotSteps.length + 1}
+                        maxSeconds={maxTransitionSeconds}
+                      />
+                    )}
+                    <tr>
+                      <th scope="row">
+                        <ShotInfo project={project} row={row} />
+                      </th>
+                      {board.shotSteps.map((step) => (
+                        <td key={step.name} data-label={step.label}>
+                          {step.scope === "effect" ? (
+                            <EffectList cells={row.cells[step.name] ?? []} shot={row.shot} />
+                          ) : (
+                            row.cells[step.name]?.map((cell) => (
+                              <CellView key={cell.key} project={project} cell={cell} step={step} poster={poster} />
+                            ))
+                          )}
+                        </td>
+                      ))}
+                    </tr>
+                  </Fragment>
                 );
               })}
             </tbody>

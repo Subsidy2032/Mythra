@@ -2,7 +2,7 @@
 
 They're captions for deaf and hard-of-hearing viewers: narration in italics, on-screen dialogue with the
 speaker's name, sound effects in brackets at their times, and the scene's ambience and music as it opens.
-Each shot starts where the previous shot's clip ends, and a line lasts as long as its voice take.
+Shots are timed as the scene is put together (see scene_timeline), and a line lasts as long as its voice take.
 """
 
 import html
@@ -10,7 +10,7 @@ import textwrap
 
 from server.production.captions import Cue, render_webvtt
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
-from server.production.steps.video_step import check_effect_fits, shot_timeline, voice_seconds
+from server.production.steps.video_step import check_effect_fits, scene_timeline, voice_seconds
 from server.production.target import Target
 
 # How long the scene's ambience and music are captioned for as it opens.
@@ -40,8 +40,8 @@ class SubtitlesStep(Step):
     def plan(self, ctx, target):
         script = ctx.script()
         cues = []
-        timeline = shot_timeline(ctx, target.scene_number)
-        for time in timeline:
+        timeline = scene_timeline(ctx, target.scene_number)
+        for time in timeline.shots:
             shot, offset = time.shot, time.start
             if shot.line:
                 duration = voice_seconds(ctx, Target.for_shot(target.scene_number, shot.assigned_id))
@@ -53,11 +53,13 @@ class SubtitlesStep(Step):
                 start, end = offset + effect.start_seconds, offset + effect.start_seconds + effect.duration_seconds
                 cues.append(_cue(effect.assigned_id, start, end, _caption(effect.description)))
 
-        opening = min(OPENING_CAPTION_SECONDS, sum(time.seconds for time in timeline))
+        # From when the picture starts, after any black held before it.
+        start = timeline.picture_start
+        opening = start + min(OPENING_CAPTION_SECONDS, timeline.picture_end - start)
         if script.ambience.needed:
-            cues.append(_cue("ambience", 0, opening, _caption(script.ambience.description)))
+            cues.append(_cue("ambience", start, opening, _caption(script.ambience.description)))
         if script.music.needed:
-            cues.append(_cue("music", 0, opening, _caption(script.music.description, music=True)))
+            cues.append(_cue("music", start, opening, _caption(script.music.description, music=True)))
         if not cues:
             return Plan(skip_reason="The scene has no lines or sounds to caption")
         cues.sort(key=lambda cue: (cue["start"], cue["id"]))

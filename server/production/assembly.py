@@ -1,17 +1,19 @@
 """Joins a scene's clips and sounds into one MP4 that plays in a browser.
 
-The picture is each shot's clip in turn, scaled to one size and frame rate (letterboxed when its shape differs), and
-cut or held on its last frame to last as long as its shot. The sound is mixed here from separate files rather than
-taken from the clips: voice lines and effects at their start times, and beds (ambience, music) under the whole scene,
-looped when they're short, ducked under spoken lines when they're music, and faded out at the end; then the whole mix is
-brought to the project's loudness standard (see loudness.py). The captions are a
-text track that players can turn on (browsers ignore it, so the scene page plays them from their WebVTT file).
+The picture is each shot's clip from its start time, scaled to one size and frame rate (letterboxed when its shape
+differs), and cut or held on its last frame to last as long as its shot. Clips that overlap dissolve from one to the
+next, a clip can fade in from black and out to it, and where no clip plays the picture is black. The sound is mixed
+here from separate files rather than taken from the clips: voice lines and effects at their start times, and beds
+(ambience, music) under the whole picture, looped when they're short, ducked under spoken lines when they're music, and
+faded in and out with it; then the whole mix is brought to the project's loudness standard (see loudness.py). The
+captions are a text track that players can turn on (browsers ignore it, so the scene page plays them from their WebVTT
+file).
 """
 
 import struct
 from collections.abc import Generator, Iterator
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -28,6 +30,7 @@ from av.video.stream import VideoStream
 from server.clients.video_files import CRF, mp4_file
 from server.production.captions import Cue, plain_segments
 from server.production.loudness import Loudness, normalized
+from server.production.models import required
 
 SAMPLE_RATE = 48_000
 # AAC encodes 1024 samples a frame.
@@ -39,8 +42,6 @@ MAX_FPS = 30
 EDGE_FADE_SECONDS = 0.02
 # How much of a looped bed's end and start overlap, so the seam doesn't jump.
 LOOP_CROSSFADE_SECONDS = 0.5
-# Beds fade out over the scene's last second.
-END_FADE_SECONDS = 1.0
 # How far ducked beds drop under spoken lines, and how long they take to get there and back.
 DUCK_DB = -10.0
 DUCK_RAMP_SECONDS = 0.25
@@ -52,10 +53,28 @@ class AssemblyError(ValueError):
 
 @dataclass(frozen=True)
 class Clip:
-    """A shot's picture, played for seconds."""
+    """A shot's picture, played for seconds from start (seconds into the scene), or without a start, from where the
+    clip before it ends. It fades in from black over fade_in seconds and out to black over fade_out."""
 
     path: Path
     seconds: float
+    start: float | None = None
+    fade_in: float = 0
+    fade_out: float = 0
+
+    @property
+    def end(self) -> float:
+        return required(self.start, "The clip has no start yet") + self.seconds
+
+
+@dataclass(frozen=True)
+class Span:
+    """When beds play (from start to end, seconds into the scene) and how long they take to fade in and out."""
+
+    start: float
+    end: float
+    fade_in: float = 0
+    fade_out: float = 0
 
 
 @dataclass(frozen=True)
@@ -85,15 +104,20 @@ def assemble(
     spoken: list[tuple[float, float]],
     captions: list[Cue] | None = None,
     loudness: Loudness | None = None,
+    seconds: float | None = None,
 ) -> bytes:
-    """An MP4 of the clips back to back with the sounds and beds mixed under them, and the captions as a text track;
-    spoken lists the (start, end) of each spoken line, which ducked beds drop under. The mix is brought to loudness;
-    without it, it's left at the levels it was mixed at."""
+    """An MP4 of the clips, in order of their starts, with the sounds and beds mixed under them, and the captions as a
+    text track; spoken lists the (start, end) of each spoken line, which ducked beds drop under. The mix is brought to
+    loudness; without it, it's left at the levels it was mixed at. The scene lasts seconds (black after the last clip),
+    or without it until the last clip ends."""
     if not clips:
         raise AssemblyError("A scene needs at least one clip")
+    clips = _placed(clips)
     width, height, fps = _picture_format(clips)
-    seconds = sum(clip.seconds for clip in clips)
-    mix = _mix(round(seconds * SAMPLE_RATE), sounds, beds, spoken)
+    seconds = max(clip.end for clip in clips) if seconds is None else seconds
+    # Beds play under the picture, fading in and out with it.
+    span = Span(clips[0].start or 0, clips[-1].end, clips[0].fade_in, clips[-1].fade_out)
+    mix = _mix(round(seconds * SAMPLE_RATE), sounds, beds, spoken, span)
     if loudness:
         mix = normalized(mix, SAMPLE_RATE, loudness)
     with mp4_file() as path:
@@ -108,7 +132,7 @@ def assemble(
             texts = _TextTrack(target, captions) if captions else None
             # Written in time order, so the file's video and audio are interleaved and it plays as it loads.
             written = 0
-            for index, frame in enumerate(_pictures(clips, width, height, fps)):
+            for index, frame in enumerate(_pictures(clips, width, height, fps, round(seconds * fps))):
                 frame.pts, frame.time_base = index, 1 / fps
                 if texts:
                     texts.write_until(float(index / fps))
@@ -139,24 +163,94 @@ def _picture_format(clips: list[Clip]) -> tuple[int, int, Fraction]:
     return width // 2 * 2, height // 2 * 2, min(max(rates), Fraction(MAX_FPS))
 
 
-def _pictures(clips: list[Clip], width: int, height: int, fps: Fraction) -> Iterator[av.VideoFrame]:
-    """Every frame of the scene: each clip's for as long as its shot lasts."""
+def _placed(clips: list[Clip]) -> list[Clip]:
+    """The clips with their starts, each without one starting where the one before it ends, in order of their starts."""
+    placed: list[Clip] = []
     for clip in clips:
-        wanted = round(clip.seconds * fps)
-        last = None
-        count = 0
-        # Closed when the clip is cut short, rather than when it's garbage collected.
-        with closing(_clip_frames(clip.path, width, height, fps)) as frames:
-            for frame in frames:
-                if count == wanted:
-                    break
-                yield frame
-                last, count = frame, count + 1
-        if last is None:
-            raise AssemblyError(f"{clip.path.name} has no frames")
-        # A clip shorter than its shot holds its last frame.
-        for _ in range(wanted - count):
-            yield last
+        start = clip.start if clip.start is not None else (placed[-1].end if placed else 0.0)
+        placed.append(replace(clip, start=start))
+    return sorted(placed, key=lambda clip: clip.end - clip.seconds)
+
+
+def _pictures(clips: list[Clip], width: int, height: int, fps: Fraction, count: int) -> Iterator[av.VideoFrame]:
+    """The scene's count frames: each clip's frames from its start for as long as its shot lasts, faded to black at its
+    fades, blended where clips overlap, and black where none plays."""
+    spans = [(round((clip.start or 0) * fps), round(clip.end * fps)) for clip in clips]
+    black = None
+    # Each clip's frames, opened when it starts and closed when it ends (or the scene does).
+    playing: dict[int, Iterator[av.VideoFrame]] = {}
+    try:
+        for index in range(count):
+            layers = []
+            for number, (first, end) in enumerate(spans):
+                if first <= index < end:
+                    if number not in playing:
+                        playing[number] = _held_frames(clips[number], width, height, fps, end - first)
+                    layers.append((number, next(playing[number])))
+                elif index >= end and number in playing:
+                    _close(playing.pop(number))
+            weights = [_weight(clips[number], spans, number, index, fps) for number, _ in layers]
+            if len(layers) == 1 and weights[0] == 1:
+                yield layers[0][1]
+                continue
+            if black is None:
+                black = _black(width, height)
+            picture = black * (1 - sum(weights))
+            for (_, frame), weight in zip(layers, weights, strict=True):
+                picture += frame.to_ndarray().astype(np.float32) * weight
+            yield av.VideoFrame.from_ndarray(np.clip(np.rint(picture), 0, 255).astype(np.uint8), format="yuv420p")
+    finally:
+        for frames in playing.values():
+            _close(frames)
+
+
+def _weight(clip: Clip, spans: list[tuple[int, int]], number: int, index: int, fps: Fraction) -> float:
+    """How much of frame index is the clip's picture (the rest is the other clip it dissolves with, or black): its
+    share of a dissolve with the clip before or after it, times how far it has faded in or out."""
+    first, end = spans[number]
+    weight = 1.0
+    # Over a dissolve, the earlier clip's share goes from 1 to 0 and the later one's from 0 to 1.
+    if number > 0 and index < spans[number - 1][1]:
+        weight *= (index - first + 0.5) / (spans[number - 1][1] - first)
+    if number + 1 < len(spans) and index >= spans[number + 1][0]:
+        weight *= (end - index - 0.5) / (end - spans[number + 1][0])
+    fade_in, fade_out = round(clip.fade_in * fps), round(clip.fade_out * fps)
+    if fade_in and index - first < fade_in:
+        weight *= (index - first + 0.5) / fade_in
+    if fade_out and end - index <= fade_out:
+        weight *= (end - index - 0.5) / fade_out
+    return weight
+
+
+def _held_frames(clip: Clip, width: int, height: int, fps: Fraction, wanted: int) -> Iterator[av.VideoFrame]:
+    """wanted frames of the clip: cut when it's longer, and holding its last frame when it's shorter."""
+    last = None
+    count = 0
+    # Closed when the clip is cut short, rather than when it's garbage collected.
+    with closing(_clip_frames(clip.path, width, height, fps)) as frames:
+        for frame in frames:
+            if count == wanted:
+                break
+            yield frame
+            last, count = frame, count + 1
+    if last is None:
+        raise AssemblyError(f"{clip.path.name} has no frames")
+    for _ in range(wanted - count):
+        yield last
+
+
+def _black(width: int, height: int) -> np.ndarray:
+    """A black yuv420p picture, as VideoFrame.to_ndarray gives one: the luma plane (black is 16), then both chroma
+    planes (neutral is 128)."""
+    picture = np.full((height * 3 // 2, width), 128, dtype=np.float32)
+    picture[:height] = 16
+    return picture
+
+
+def _close(frames: Iterator[av.VideoFrame]) -> None:
+    close = getattr(frames, "close", None)
+    if close:
+        close()
 
 
 def _clip_frames(path: Path, width: int, height: int, fps: Fraction) -> Generator[av.VideoFrame]:
@@ -191,8 +285,11 @@ def _pull(graph: Graph) -> Iterator[av.VideoFrame]:
 # Sound
 
 
-def _mix(length: int, sounds: list[Sound], beds: list[Bed], spoken: list[tuple[float, float]]) -> np.ndarray:
-    """The scene's sound: length stereo samples at SAMPLE_RATE, as floats from -1 to 1."""
+def _mix(
+    length: int, sounds: list[Sound], beds: list[Bed], spoken: list[tuple[float, float]], span: Span | None = None
+) -> np.ndarray:
+    """The scene's sound: length stereo samples at SAMPLE_RATE, as floats from -1 to 1. Beds play over span, by
+    default the whole scene."""
     mix = np.zeros((2, length), dtype=np.float32)
     for sound in sounds:
         samples = _faded(_samples(sound.path)) * _gain(sound.gain_db)
@@ -201,21 +298,26 @@ def _mix(length: int, sounds: list[Sound], beds: list[Bed], spoken: list[tuple[f
         if end > start:
             mix[:, start:end] += samples[:, : end - start]
     duck = _duck_envelope(length, spoken)
+    span = span or Span(0, length / SAMPLE_RATE)
+    first, until = round(span.start * SAMPLE_RATE), min(length, round(span.end * SAMPLE_RATE))
     for bed in beds:
         samples = _samples(bed.path)
-        if not samples.shape[1]:
+        if not samples.shape[1] or until <= first:
             continue
         if bed.loop:
-            samples = _looped(samples, length)
-        samples = _faded(samples[:, :length]) * _gain(bed.gain_db)
-        span = samples.shape[1]
-        # Faded out over the scene's end; one that ends sooner was faded at its own end above.
-        fade = min(round(END_FADE_SECONDS * SAMPLE_RATE), length)
-        if span == length and fade:
-            samples[:, -fade:] *= np.linspace(1, 0, fade, dtype=np.float32)
+            samples = _looped(samples, until - first)
+        samples = _faded(samples[:, : until - first]) * _gain(bed.gain_db)
+        played = samples.shape[1]
+        # Faded in and out with the picture; one that ends sooner was faded at its own end above.
+        fade_in = min(round(span.fade_in * SAMPLE_RATE), played)
+        if fade_in:
+            samples[:, :fade_in] *= np.linspace(0, 1, fade_in, dtype=np.float32)
+        fade_out = min(round(span.fade_out * SAMPLE_RATE), played)
+        if played == until - first and fade_out:
+            samples[:, -fade_out:] *= np.linspace(1, 0, fade_out, dtype=np.float32)
         if bed.ducked:
-            samples *= duck[:span]
-        mix[:, :span] += samples
+            samples *= duck[first : first + played]
+        mix[:, first : first + played] += samples
     # Sounds cut at the scene's end are faded there.
     return _faded(mix)
 

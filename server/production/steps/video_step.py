@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from server.clients.payloads import VideoInput
 from server.constants.ai_platforms import Model, ModelType
-from server.production.models import Shot, SoundEffect
+from server.production.models import Cut, Edge, Shot, SoundEffect
 from server.production.steps.base_step import LeftOut, Plan, Step, StepError, StepOutput
 from server.production.steps.formats import aspect_ratio_for
 from server.production.steps.shot_prompt import (
@@ -83,8 +83,9 @@ def shot_seconds(ctx, scene: int, shot_id: str) -> int:
     return clip_seconds(ctx.model(_VIDEO_STEP), voice_seconds(ctx, target), ctx.shot(target).seconds)
 
 
-def scene_seconds(ctx, scene: int) -> int:
-    """Length of a scene: its shots' clips back to back."""
+def clips_seconds(ctx, scene: int) -> int:
+    """The scene's shots' clips back to back: how long its music and ambience are made, so editing how the shots are put
+    together never changes what a model makes."""
     return sum(shot_seconds(ctx, scene, shot.id) for shot in ctx.script().shots)
 
 
@@ -94,17 +95,90 @@ class ShotTime:
     # When the shot's clip starts in the scene, and how long it lasts.
     start: float
     seconds: int
+    # How it begins after the shot before it; None for the first shot.
+    cut: Cut | None
+
+    @property
+    def end(self) -> float:
+        return self.start + self.seconds
 
 
-def shot_timeline(ctx, scene: int) -> list[ShotTime]:
-    """Each shot of the scene with its clip's place in it: each starts where the previous shot's clip ends."""
-    timeline = []
-    start = 0.0
+@dataclass(frozen=True)
+class SceneTimeline:
+    """Where each shot's clip plays in the scene, with its transitions, and the black before and after it."""
+
+    shots: list[ShotTime]
+    opening: Edge
+    ending: Edge
+
+    @property
+    def picture_start(self) -> float:
+        return self.opening.black_seconds
+
+    @property
+    def picture_end(self) -> float:
+        return self.shots[-1].end if self.shots else self.picture_start
+
+    @property
+    def seconds(self) -> float:
+        """How long the whole scene runs, black included."""
+        return self.picture_end + self.ending.black_seconds
+
+    def cut_after(self, index: int) -> Cut | None:
+        """How the shot at index ends into the next one; None for the last shot."""
+        return self.shots[index + 1].cut if index + 1 < len(self.shots) else None
+
+
+def scene_timeline(ctx, scene: int) -> SceneTimeline:
+    """Each shot of the scene with its clip's place in it: after the black held before the scene, each starts where the
+    previous shot's clip ends, or that much earlier when it dissolves in. Raises StepError when a transition can't fit:
+    one takes at most half of each shot it touches, and a dissolve can't run over the line of the shot it leaves."""
+    editing = ctx.current_scene.editing
+    timeline: list[ShotTime] = []
+    start = editing.opening.black_seconds
     for shot in ctx.script().shots:
         seconds = shot_seconds(ctx, scene, shot.assigned_id)
-        timeline.append(ShotTime(shot, start, seconds))
+        cut = None
+        if timeline:
+            before = timeline[-1]
+            cut = editing.cuts.get(shot.assigned_id, Cut(kind="cut"))
+            _check_cut(ctx, scene, before, shot, seconds, cut)
+            if cut.kind == "dissolve":
+                start -= cut.seconds
+        timeline.append(ShotTime(shot, start, seconds, cut))
         start += seconds
-    return timeline
+    if timeline:
+        _check_fade(editing.opening, "fade in", timeline[0])
+        _check_fade(editing.ending, "fade out", timeline[-1])
+    return SceneTimeline(timeline, editing.opening, editing.ending)
+
+
+def _check_cut(ctx, scene: int, before: ShotTime, shot: Shot, seconds: int, cut: Cut) -> None:
+    # A fade through black spends half its length on each shot; a dissolve its whole length on both.
+    if cut.kind == "cut":
+        return
+    used = cut.seconds if cut.kind == "dissolve" else cut.seconds / 2
+    name = "dissolve" if cut.kind == "dissolve" else "fade through black"
+    for other, other_seconds in ((before.shot, before.seconds), (shot, seconds)):
+        if used > other_seconds / 2:
+            raise StepError(
+                f"The {name} into {shot.id} is {cut.seconds:g}s, but a transition can take at most half of a shot, "
+                f"and {other.id}'s clip is {other_seconds}s"
+            )
+    line = voice_seconds(ctx, Target.for_shot(scene, before.shot.assigned_id))
+    if cut.kind == "dissolve" and line is not None and line > before.seconds - cut.seconds:
+        raise StepError(
+            f"The dissolve into {shot.id} would start before {before.shot.id}'s line ends; shorten the dissolve to "
+            f"{max(before.seconds - line, 0):.1f}s or less, or the line"
+        )
+
+
+def _check_fade(edge: Edge, name: str, time: ShotTime) -> None:
+    if edge.fade_seconds > time.seconds / 2:
+        raise StepError(
+            f"The scene's {name} is {edge.fade_seconds:g}s, but a fade can take at most half of a shot, and "
+            f"{time.shot.id}'s clip is {time.seconds}s"
+        )
 
 
 def check_effect_fits(effect: SoundEffect, shot: Shot, clip: int) -> None:

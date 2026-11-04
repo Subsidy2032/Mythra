@@ -12,6 +12,7 @@ from server.api.deps import Idle, PipelineDep
 from server.api.schemas import (
     ActionOut,
     Direction,
+    Edges,
     SceneCreate,
     SceneCreated,
     SceneLengthOut,
@@ -21,7 +22,7 @@ from server.api.schemas import (
     TakeChoice,
     TargetLength,
 )
-from server.production.models import SceneState, Script, Slot
+from server.production.models import Cut, SceneState, Script, Slot
 from server.production.pipeline import CaptionFormat
 
 router = APIRouter(tags=["scenes"])
@@ -60,6 +61,20 @@ def set_direction(project_id: str, scene: int, body: Direction, pipeline: Pipeli
 @router.put(SCENE + "/target-length", status_code=204, dependencies=[Idle])
 def set_target_length(project_id: str, scene: int, body: TargetLength, pipeline: PipelineDep) -> None:
     pipeline.set_target_seconds(project_id, scene, body.target_seconds)
+
+
+@router.put(SCENE + "/edges", status_code=204, dependencies=[Idle])
+def set_edges(project_id: str, scene: int, body: Edges, pipeline: PipelineDep) -> None:
+    """How the scene opens and ends: fading from and to black over its first and last shot, and black held before and
+    after it. Only the subtitles and the assembled scene change."""
+    pipeline.set_edges(project_id, scene, body.opening, body.ending)
+
+
+@router.put(SCENE + "/cuts/{shot}", status_code=204, dependencies=[Idle])
+def set_cut(project_id: str, scene: int, shot: str, body: Cut, pipeline: PipelineDep) -> None:
+    """How a shot begins after the one before it: a cut, a dissolve or a fade through black. Only the subtitles and the
+    assembled scene change."""
+    pipeline.set_cut(project_id, scene, shot, body)
 
 
 @router.get(SCENE + "/length")

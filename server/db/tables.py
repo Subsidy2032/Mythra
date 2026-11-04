@@ -210,6 +210,8 @@ class SceneRow(Base):
     number: Mapped[int] = mapped_column(Integer, primary_key=True)
     direction: Mapped[str | None] = mapped_column(Text)
     target_seconds: Mapped[int | None] = mapped_column(Integer)
+    # An Editing (server/production/models.py); empty for its defaults.
+    editing: Mapped[dict] = mapped_column(JSONB, server_default="{}")
     next_shot_number: Mapped[int] = mapped_column(Integer)
     next_effect_number: Mapped[int] = mapped_column(Integer, server_default="1")
     version: Mapped[int] = mapped_column(Integer)

@@ -44,6 +44,7 @@ from server.production.media import MediaStore, content_hash
 from server.production.models import (
     Character,
     Document,
+    Editing,
     LeftOutInput,
     Location,
     ModelChoice,
@@ -340,6 +341,7 @@ class ProjectStore:
                 number=row.number,
                 direction=row.direction,
                 target_seconds=row.target_seconds,
+                editing=Editing.model_validate(row.editing),
                 next_shot_number=row.next_shot_number,
                 next_effect_number=row.next_effect_number,
                 slots=_load_slots(session, project_id, number),
@@ -360,6 +362,7 @@ class ProjectStore:
                     raise ConcurrentEditError(f"Scene {scene.number} was changed by someone else since it was loaded")
                 row.direction = scene.direction
                 row.target_seconds = scene.target_seconds
+                row.editing = scene.editing.model_dump(mode="json")
                 row.next_shot_number = scene.next_shot_number
                 row.next_effect_number = scene.next_effect_number
                 row.version = scene.version + 1

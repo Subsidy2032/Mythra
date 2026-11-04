@@ -13,11 +13,14 @@ from server.production.audio import EXTENSIONS as AUDIO_EXTENSIONS
 from server.production.context import SeedSource
 from server.production.loudness import STANDARDS
 from server.production.models import (
+    MAX_BLACK_SECONDS,
     MAX_DOCUMENT_CHARS,
     MAX_SEED,
     MAX_TOTAL_DOCUMENT_CHARS,
+    MAX_TRANSITION_SECONDS,
     AspectRatio,
     AssetKind,
+    Edge,
     Id,
     LoudnessTarget,
     Owner,
@@ -144,6 +147,13 @@ class SceneCreate(Body):
 
 class Direction(Body):
     direction: str | None
+
+
+class Edges(Body):
+    """How a scene opens and ends."""
+
+    opening: Edge
+    ending: Edge
 
 
 class TargetLength(Body):
@@ -315,7 +325,7 @@ class SceneCreated(BaseModel):
 class SceneLengthOut(BaseModel):
     """How long the scene runs as planned, in seconds, against its target; shots is each shot's clip length by ID."""
 
-    seconds: int
+    seconds: float
     target_seconds: int | None
     shots: dict[str, int]
 
@@ -495,6 +505,10 @@ class ProjectRulesOut(BaseModel):
     max_total_document_chars: int
     max_track_bytes: int
     max_voice_sample_bytes: int
+    # The longest a transition between shots or a fade at a scene's start or end can be, and the longest black held
+    # before or after a scene.
+    max_transition_seconds: float
+    max_black_seconds: float
     # The extensions of the audio formats tracks and voice recordings can be in.
     audio_extensions: list[str]
     # A model is chosen for each type, for every step of that type.
@@ -516,6 +530,8 @@ class ProjectRulesOut(BaseModel):
             max_total_document_chars=MAX_TOTAL_DOCUMENT_CHARS,
             max_track_bytes=MAX_TRACK_BYTES,
             max_voice_sample_bytes=MAX_VOICE_SAMPLE_BYTES,
+            max_transition_seconds=MAX_TRANSITION_SECONDS,
+            max_black_seconds=MAX_BLACK_SECONDS,
             audio_extensions=list(AUDIO_EXTENSIONS.values()),
             model_types=list(ModelType),
             model_steps={step.NAME: step.MODEL_TYPE for step in STEPS if step.MODEL_TYPE},

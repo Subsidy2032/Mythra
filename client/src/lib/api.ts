@@ -172,7 +172,17 @@ export type Scene = {
   direction: string | null;
   // About how long it should run, which its script is written to; null leaves it to the story.
   target_seconds: number | null;
+  editing: Editing;
 };
+
+/** How a shot follows the one before it. */
+export type CutKind = "cut" | "dissolve" | "fade_black";
+/** A dissolve overlaps the shots by seconds; a fade through black spends half of them on each shot. */
+export type Cut = { kind: CutKind; seconds: number };
+/** How a scene opens or ends: a fade from or to black over its first or last shot, and black held before or after. */
+export type Edge = { fade_seconds: number; black_seconds: number };
+/** How a scene's shots are put together; cuts are by the ID of the shot each leads into, and shots without one cut. */
+export type Editing = { opening: Edge; ending: Edge; cuts: Record<string, Cut> };
 
 /** How long a scene's shots run as planned (GET …/scenes/{n}/length): in all, and each shot's clip, by shot ID. */
 export type SceneLength = {
@@ -328,6 +338,9 @@ export type ProjectRules = {
   max_total_document_chars: number;
   max_track_bytes: number;
   max_voice_sample_bytes: number;
+  // The longest a transition or a scene's fade can be, and the longest black held before or after a scene.
+  max_transition_seconds: number;
+  max_black_seconds: number;
   // The extensions of the audio formats tracks and voice recordings can be in, such as ".mp3".
   audio_extensions: string[];
   // A model is chosen for each type, for every step of that type.
@@ -711,6 +724,16 @@ export function setSceneDirection(token: string, projectId: string, scene: numbe
 /** Sets about how long the scene should run, which the script is written to; null leaves it to the story. */
 export function setSceneTargetLength(token: string, projectId: string, scene: number, seconds: number | null): Promise<void> {
   return request(`${scenesPath(projectId)}/${scene}/target-length`, { method: "PUT", token, body: { target_seconds: seconds } });
+}
+
+/** Sets how the scene opens and ends; only its subtitles and the assembled scene change. */
+export function setSceneEdges(token: string, projectId: string, scene: number, edges: { opening: Edge; ending: Edge }): Promise<void> {
+  return request(`${scenesPath(projectId)}/${scene}/edges`, { method: "PUT", token, body: edges });
+}
+
+/** Sets how a shot begins after the one before it; a cut removes the transition. */
+export function setSceneCut(token: string, projectId: string, scene: number, shot: string, cut: Cut): Promise<void> {
+  return request(`${scenesPath(projectId)}/${scene}/cuts/${encodeURIComponent(shot)}`, { method: "PUT", token, body: cut });
 }
 
 /** How long the scene's shots run as planned; the API answers 409 while the scene has no script. */

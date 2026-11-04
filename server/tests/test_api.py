@@ -292,6 +292,29 @@ def test_scene_target_length_and_planned_length(client, pipeline, project_id):
     assert client.post(f"/projects/{project_id}/scenes", json={"target_seconds": -5}).status_code == 422
 
 
+def test_transitions(client, pipeline, project_id, produced):
+    edges = {"opening": {"fade_seconds": 0.5, "black_seconds": 1}, "ending": {"fade_seconds": 1, "black_seconds": 0}}
+    assert client.put(SCENE_1 + "/edges", json=edges).status_code == 204
+    assert client.put(SCENE_1 + "/cuts/shot_02", json={"kind": "dissolve", "seconds": 1}).status_code == 204
+    assert client.get(SCENE_1).json()["editing"] == {
+        **edges, "cuts": {"shot_02": {"kind": "dissolve", "seconds": 1}},
+    }
+    assert client.get(SCENE_1 + "/length").json()["seconds"] == 8
+    stale = {row["step"] for row in client.get(SCENE_1 + "/status").json() if row["state"] == "stale"}
+    assert stale == {"subtitles", "assembly"}
+
+    first = client.put(SCENE_1 + "/cuts/shot_01", json={"kind": "dissolve", "seconds": 1})
+    assert (first.status_code, first.json()["detail"]) == (
+        400, "shot_01 is the scene's first shot, so no shot comes before it; its fade in is the scene's"
+    )
+    assert client.put(SCENE_1 + "/cuts/shot_09", json={"kind": "dissolve"}).status_code == 404
+    assert client.put(SCENE_1 + "/cuts/shot_02", json={"kind": "wipe"}).status_code == 422
+    assert client.put(SCENE_1 + "/cuts/shot_02", json={"kind": "dissolve", "seconds": 9}).status_code == 422
+    assert client.put(SCENE_1 + "/edges", json={**edges, "ending": {"black_seconds": -1}}).status_code == 422
+    rules = client.get("/project-rules").json()
+    assert (rules["max_transition_seconds"], rules["max_black_seconds"]) == (3, 5)
+
+
 def test_script_before_it_exists_is_a_conflict(client, project_id):
     client.post(f"/projects/{project_id}/scenes", json={})
     response = client.get(SCENE_1 + "/script")

@@ -27,7 +27,9 @@ async function openScene(page: Page) {
 }
 
 const jobsBar = (page: Page) => page.getByRole("complementary", { name: "Jobs" });
-const shots = (page: Page) => page.getByRole("table").getByRole("row");
+// The header row, then a row per shot, leaving out the rows between shots that say how each follows the one before.
+const shots = (page: Page) =>
+  page.getByRole("table").getByRole("row").filter({ hasNot: page.getByLabel(/^Transition into/) });
 
 test("a project's page adds a scene from its direction and opens it", async ({ page, request }) => {
   await project(request);
@@ -149,7 +151,7 @@ test("the whole scene plays with its captions once its shots are made, and is pu
   await openScene(page);
   const player = page.getByRole("region", { name: "The whole scene", exact: true });
   await expect(player).toContainText("Once every shot's video and sound is made");
-  await expect(player.getByRole("button")).toHaveCount(0);
+  await expect(player.getByRole("button", { name: /^Put/ })).toHaveCount(0);
 
   // Queued behind the page's back, so it's reloaded to show what's made.
   await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
@@ -184,6 +186,45 @@ test("the whole scene plays with its captions once its shots are made, and is pu
   await expect(jobsBar(page)).toContainText("Scene · Scene 1");
   const [job] = (await apiState(request)).jobs.slice(-1);
   expect([job.kind, job.step]).toEqual(["run", "assembly"]);
+});
+
+test("shots dissolve into each other, and the scene opens from black, putting only the whole scene out of date", async ({
+  page,
+  request,
+}) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await moveJobs(request, "finish");
+  await openScene(page);
+  const player = page.getByRole("region", { name: "The whole scene", exact: true });
+  await expect(player).toContainText("Cuts in · Fades out over 1 s");
+
+  // Between the two shots, how the second follows the first.
+  await page.getByRole("button", { name: "Transition into Shot 2: Cut" }).click();
+  const form = page.getByRole("form", { name: "Transition into Shot 2" });
+  await form.getByLabel("Dissolve").check();
+  await form.getByLabel("Seconds").fill("1");
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("button", { name: "Transition into Shot 2: Dissolve · 1 s" })).toBeVisible();
+  await expect(player).toContainText("Out of date");
+
+  await player.getByRole("button", { name: "Change how it opens and ends" }).click();
+  const edges = player.getByRole("form", { name: "How the scene opens and ends" });
+  await edges.getByLabel("Black before, seconds").fill("9");
+  await edges.getByRole("button", { name: "Save" }).click();
+  await expect(edges.getByRole("alert")).toHaveText("Give the black before in seconds, from 0 to 5");
+  await edges.getByLabel("Black before, seconds").fill("1");
+  await edges.getByRole("button", { name: "Save" }).click();
+  await expect(player).toContainText("1 s of black, then cuts in · Fades out over 1 s");
+
+  const { editing, slots } = (await apiState(request)).scenes["night-signal"]["1"];
+  expect(editing).toEqual({
+    opening: { fade_seconds: 0, black_seconds: 1 },
+    ending: { fade_seconds: 1, black_seconds: 0 },
+    cuts: { shot_02: { kind: "dissolve", seconds: 1 } },
+  });
+  const stale = Object.entries(slots as Record<string, { stale: boolean }>).filter(([, slot]) => slot.stale);
+  expect(stale.map(([key]) => key).sort()).toEqual(["assembly", "subtitles"]);
 });
 
 test("a step runs on its own from the strip", async ({ page, request }) => {

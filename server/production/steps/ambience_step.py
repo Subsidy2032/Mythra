@@ -9,7 +9,7 @@ from server.constants.ai_platforms import ModelType
 from server.production.steps.base_step import Plan, Step, StepOutput
 from server.production.steps.formats import max_seconds
 from server.production.steps.tracks import TrackKindInfo, copy_track, track_plan
-from server.production.steps.video_step import scene_seconds
+from server.production.steps.video_step import clips_seconds
 from server.production.target import Target
 
 # Ends every ambience prompt, the scene's and a project track's (track_input).
@@ -59,7 +59,7 @@ class AmbienceStep(Step):
         if script.ambience.track is not None:
             return track_plan(ctx, script.ambience.track, "ambience")
         # Scenes longer than the model's longest clip repeat it, so it's made to loop seamlessly.
-        duration = min(scene_seconds(ctx, target.scene_number), max_seconds(ctx.model(self)))
+        duration = min(clips_seconds(ctx, target.scene_number), max_seconds(ctx.model(self)))
         prompt = f"{script.ambience.description}. {AMBIENCE_PROMPT_ENDING}"
         return Plan(prompt=prompt, params={"duration_seconds": duration, "loop": True})
 

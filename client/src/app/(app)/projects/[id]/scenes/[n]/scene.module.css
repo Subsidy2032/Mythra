@@ -596,6 +596,93 @@
   font-weight: 600;
 }
 
+/* Between two shots: how the second follows the first, as a small label on the line between them. */
+
+.table .cutRow > td {
+  padding: 0 12px;
+  text-align: center;
+  background: var(--surface-raised);
+}
+
+.cutButton {
+  margin: -1px 0;
+  padding: 2px 10px;
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.cutButton:hover {
+  color: var(--accent);
+  border-color: var(--border-strong);
+}
+
+.cutForm {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 12px 0;
+  text-align: left;
+}
+
+.cutKinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.cutKinds legend {
+  margin-bottom: 6px;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.cutKinds label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 400;
+}
+
+.cutSeconds input,
+.edgesFields input {
+  max-width: 110px;
+}
+
+/* How the scene opens and ends, under its video. */
+
+.edges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.edgesForm {
+  display: grid;
+  gap: 10px;
+}
+
+.edgesFields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+
 /* On a phone, each shot is a card: what it shows, then its outputs two by two, each under its step's name. */
 @media (max-width: 760px) {
   .page {
@@ -639,6 +726,23 @@
     grid-column: 1 / -1;
     width: auto;
     min-width: 0;
+  }
+
+  .table tr.cutRow {
+    display: block;
+    padding: 0;
+    text-align: center;
+    background: none;
+    border: none;
+  }
+
+  .table .cutRow > td {
+    display: block;
+    background: none;
+  }
+
+  .table .cutRow > td::before {
+    content: none;
   }
 
   .table td::before {

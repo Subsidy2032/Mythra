@@ -80,9 +80,17 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
       />
       <ScriptCard {...context} project={project} script={script} cell={board.script} />
       <StepStrip {...context} progress={board.progress} />
-      <ScenePlayer projectId={project.id} scene={number} project={project} board={board} />
+      <ScenePlayer {...context} project={project} board={board} editing={scene.editing} rules={rules} />
       <ReferenceStrip project={project} cells={board.references} />
-      <Storyboard project={project} board={board} steps={rules.steps} />
+      <Storyboard
+        project={project}
+        board={board}
+        steps={rules.steps}
+        scene={number}
+        busy={busy}
+        editing={scene.editing}
+        maxTransitionSeconds={rules.max_transition_seconds}
+      />
       <SceneSound project={project} cells={board.sceneCells} steps={rules.steps} />
       <LiveJobs projectId={project.id} jobs={jobs} steps={rules.steps} />
       <OutputDrawer

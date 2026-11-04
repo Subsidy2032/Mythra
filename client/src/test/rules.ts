@@ -8,6 +8,8 @@ export const RULES: ProjectRules = {
   max_track_bytes: 30 * 1024 * 1024,
   max_voice_sample_bytes: 10 * 1024 * 1024,
   audio_extensions: [".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac"],
+  max_transition_seconds: 3,
+  max_black_seconds: 5,
   loudness_standards: [
     { name: "web", label: "Web and social", lufs: -14, true_peak_db: -1 },
     { name: "ebu_r128", label: "TV in Europe (EBU R128)", lufs: -23, true_peak_db: -1 },

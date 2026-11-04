@@ -39,7 +39,9 @@ from server.production.models import (
     MAX_SEED,
     AssetKind,
     Character,
+    Cut,
     Document,
+    Edge,
     ExtraImage,
     LeftOutInput,
     Location,
@@ -69,7 +71,7 @@ from server.production.steps.reference_image_step import (
 )
 from server.production.steps.script_step import ScriptUse, prepare_script, script_uses
 from server.production.steps.tracks import track_steps
-from server.production.steps.video_step import shot_seconds
+from server.production.steps.video_step import scene_timeline
 from server.production.store import ProjectStore
 from server.production.suggestions import (
     IMAGE_STEP,
@@ -168,7 +170,7 @@ class Readiness:
 class SceneLength:
     """How long a scene runs as planned (see Pipeline.scene_length), in seconds."""
 
-    seconds: int
+    seconds: float
     target_seconds: int | None
     # Each shot's clip length, by shot ID, in the script's order.
     shots: dict[str, int]
@@ -891,12 +893,40 @@ class Pipeline:
         _info("target length changed", target_seconds=seconds)
 
     @_logged
-    def scene_length(self, project_id: str, scene: int) -> SceneLength:
-        """How long the scene's shots run as planned: each shot's clip length, from its voice take where there is one,
-        else its planned seconds (see shot_seconds)."""
+    def set_edges(self, project_id: str, scene: int, opening: Edge, ending: Edge) -> None:
+        """Set how the scene opens and ends: its fades from and to black, and the black held before and after it."""
+        state = self.store.load_scene(project_id, scene)
+        state.editing = state.editing.model_copy(update={"opening": opening, "ending": ending})
+        self.store.save_scene(project_id, state)
+        _info("edges changed")
+
+    @_logged
+    def set_cut(self, project_id: str, scene: int, shot: str, cut: Cut) -> None:
+        """Set how a shot of the scene's script begins after the one before it; a straight cut removes the choice."""
         ctx = self._context(project_id, scene)
-        shots = {shot.assigned_id: shot_seconds(ctx, scene, shot.assigned_id) for shot in ctx.script().shots}
-        return SceneLength(seconds=sum(shots.values()), target_seconds=ctx.current_scene.target_seconds, shots=shots)
+        shot_ids = [each.assigned_id for each in ctx.script().shots]
+        if shot not in shot_ids:
+            raise LookupError(f"Scene {scene}'s script has no shot {shot!r}")
+        if shot == shot_ids[0]:
+            raise ValueError(
+                f"{shot} is the scene's first shot, so no shot comes before it; its fade in is the scene's"
+            )
+        state = ctx.current_scene
+        cuts = {key: value for key, value in state.editing.cuts.items() if key != shot}
+        if cut.kind != "cut":
+            cuts[shot] = cut
+        state.editing = state.editing.model_copy(update={"cuts": cuts})
+        self.store.save_scene(project_id, state)
+        _info("cut changed", shot=shot, kind=cut.kind)
+
+    @_logged
+    def scene_length(self, project_id: str, scene: int) -> SceneLength:
+        """How long the scene runs as planned: each shot's clip length, from its voice take where there is one, else
+        its planned seconds (see shot_seconds), put together with its transitions and black (see scene_timeline)."""
+        ctx = self._context(project_id, scene)
+        timeline = scene_timeline(ctx, scene)
+        shots = {time.shot.assigned_id: time.seconds for time in timeline.shots}
+        return SceneLength(seconds=timeline.seconds, target_seconds=ctx.current_scene.target_seconds, shots=shots)
 
     @_logged
     def script(self, project_id: str, scene: int) -> Script:

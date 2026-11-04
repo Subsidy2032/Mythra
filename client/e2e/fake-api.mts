@@ -117,6 +117,8 @@ const PROJECT_RULES = {
   max_total_document_chars: 60_000,
   max_track_bytes: 30 * 1024 * 1024,
   max_voice_sample_bytes: 10 * 1024 * 1024,
+  max_transition_seconds: 3,
+  max_black_seconds: 5,
   audio_extensions: [".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac"],
   loudness_standards: [
     { name: "web", label: "Web and social", lufs: -14, true_peak_db: -1 },
@@ -326,10 +328,13 @@ type FakeTake = {
   created_at: string;
 };
 type FakeSlot = { takes: FakeTake[]; selected: number | null; error: string | null; seed: number | null; stale: boolean };
+type FakeEdge = { fade_seconds: number; black_seconds: number };
+type FakeEditing = { opening: FakeEdge; ending: FakeEdge; cuts: Record<string, { kind: string; seconds: number }> };
 type FakeScene = {
   number: number;
   direction: string | null;
   target_seconds: number | null;
+  editing: FakeEditing;
   slots: Record<string, FakeSlot>;
   nextShot: number;
   nextEffect: number;
@@ -414,6 +419,14 @@ function sceneOf(projectId: string, number: number): FakeScene {
 /** The scenes as GET /__state shows them: by project, then number. */
 function sceneState() {
   return Object.fromEntries([...scenes].map(([id, byNumber]) => [id, Object.fromEntries(byNumber)]));
+}
+
+/** As editing puts them out of date: only the captions and the assembled scene. */
+function markEdited(scene: FakeScene): void {
+  for (const step of PROJECT_RULES.steps.filter((each) => each.scope === "scene" && each.model_type === null)) {
+    const slot = scene.slots[step.name];
+    if (slot?.selected) slot.stale = true;
+  }
 }
 
 function slotOf(scene: FakeScene, key: string): FakeSlot {
@@ -1225,7 +1238,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const byNumber = scenes.get(projectId) ?? new Map<number, FakeScene>();
       scenes.set(projectId, byNumber);
       const number = Math.max(0, ...byNumber.keys()) + 1;
-      byNumber.set(number, { number, direction, target_seconds, slots: {}, nextShot: 1, nextEffect: 1 });
+      const editing = { opening: { fade_seconds: 0, black_seconds: 0 }, ending: { fade_seconds: 1, black_seconds: 0 }, cuts: {} };
+      byNumber.set(number, { number, direction, target_seconds, editing, slots: {}, nextShot: 1, nextEffect: 1 });
       return [201, { number }];
     },
     "active",
@@ -1234,8 +1248,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     "GET",
     /^\/projects\/([\w-]+)\/scenes\/(\d+)$/,
     async (_request, [projectId, number]) => {
-      const { direction, target_seconds, slots } = sceneOf(projectId, Number(number));
-      return [200, { number: Number(number), direction, target_seconds, slots }];
+      const { direction, target_seconds, editing, slots } = sceneOf(projectId, Number(number));
+      return [200, { number: Number(number), direction, target_seconds, editing, slots }];
     },
     "active",
   ],
@@ -1266,6 +1280,36 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   ],
   [
     "PUT",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/edges$/,
+    async (request, [projectId, number]) => {
+      const scene = sceneOf(projectId, Number(number));
+      ensureIdle(projectId);
+      const { opening, ending } = (await readJson(request)) as { opening: FakeEdge; ending: FakeEdge };
+      scene.editing = { ...scene.editing, opening, ending };
+      markEdited(scene);
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/cuts\/(\w+)$/,
+    async (request, [projectId, number, shot]) => {
+      const scene = sceneOf(projectId, Number(number));
+      ensureIdle(projectId);
+      const shots = scriptOf(scene)?.shots.map((each) => each.id) ?? [];
+      if (!shots.includes(shot)) throw new HttpError(404, `Scene ${number}'s script has no shot '${shot}'`);
+      if (shot === shots[0]) throw new HttpError(400, `${shot} is the scene's first shot, so no shot comes before it`);
+      const cut = (await readJson(request)) as { kind: string; seconds: number };
+      const cuts = Object.fromEntries(Object.entries(scene.editing.cuts).filter(([key]) => key !== shot));
+      scene.editing = { ...scene.editing, cuts: cut.kind === "cut" ? cuts : { ...cuts, [shot]: cut } };
+      markEdited(scene);
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "PUT",
     /^\/projects\/([\w-]+)\/scenes\/(\d+)\/target-length$/,
     async (request, [projectId, number]) => {
       const scene = sceneOf(projectId, Number(number));
@@ -1289,7 +1333,11 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const script = scriptOf(scene);
       if (!script) throw new HttpError(409, `Scene ${number} has no script yet`);
       const shots = Object.fromEntries(script.shots.map((shot) => [shot.id!, shotSeconds(shot)]));
-      const seconds = Object.values(shots).reduce((total, each) => total + each, 0);
+      // As the API counts them: dissolves overlap shots, and black adds to the scene.
+      const { opening, ending, cuts } = scene.editing;
+      const overlap = Object.values(cuts).reduce((total, cut) => total + (cut.kind === "dissolve" ? cut.seconds : 0), 0);
+      const clips = Object.values(shots).reduce((total, each) => total + each, 0);
+      const seconds = clips - overlap + opening.black_seconds + ending.black_seconds;
       return [200, { seconds, target_seconds: scene.target_seconds, shots }];
     },
     "active",

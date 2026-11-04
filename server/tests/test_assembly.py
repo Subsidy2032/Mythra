@@ -18,12 +18,13 @@ from server.production.assembly import (
     Bed,
     Clip,
     Sound,
+    Span,
     _mix,
     assemble,
 )
 from server.production.captions import Cue
 from server.production.loudness import STANDARDS, Loudness, measure
-from server.production.models import Script
+from server.production.models import Cut, Edge, Script
 from server.production.pipeline import StepFailedError, StepNotReadyError
 
 RED, GREEN = (200, 40, 40), (40, 200, 40)
@@ -133,6 +134,44 @@ def test_the_frame_rate_is_the_fastest_clips_up_to_30(files):
     assert (fps, len(pictures)) == (30, 60)
 
 
+def test_overlapping_clips_dissolve(files):
+    red, green = mock_clip(files, "red.mp4", RED, 2), mock_clip(files, "green.mp4", GREEN, 2)
+    scene = assemble([Clip(red, 2, start=0), Clip(green, 2, start=1)], [], [], [])
+
+    assert mp4_shape(scene) == (3.0, 160, 90)
+    assert near(color_at(scene, 0.5, 4, 4), RED)
+    # Halfway through the dissolve, half of each.
+    assert near(color_at(scene, 1.5, 4, 4), (120, 120, 40))
+    assert near(color_at(scene, 2.5, 4, 4), GREEN)
+
+
+def test_clips_fade_to_and_from_black(files):
+    red, green = mock_clip(files, "red.mp4", RED, 2), mock_clip(files, "green.mp4", GREEN, 2)
+    scene = assemble([Clip(red, 2, fade_out=0.5), Clip(green, 2, fade_in=0.5)], [], [], [])
+
+    assert mp4_shape(scene) == (4.0, 160, 90)
+    assert near(color_at(scene, 1.0, 4, 4), RED)
+    # Darkest where they meet, and part way to black through each fade (the mock clips have 8 frames a second).
+    assert near(color_at(scene, 1.95, 4, 4), (0, 0, 0))
+    assert 40 < color_at(scene, 1.75, 4, 4)[0] < 160
+    assert 40 < color_at(scene, 2.25, 4, 4)[1] < 160
+    assert near(color_at(scene, 3.0, 4, 4), GREEN)
+
+
+def test_black_is_held_before_and_after_the_picture(files):
+    red = mock_clip(files, "red.mp4", RED, 2)
+    bed = Bed(files("rain.wav", tone(4)), 0, loop=False, ducked=False)
+    scene = assemble([Clip(red, 2, start=1)], [], [bed], [], seconds=4)
+
+    assert mp4_shape(scene) == (4.0, 160, 90)
+    for seconds, color in [(0.5, (0, 0, 0)), (2, RED), (3.5, (0, 0, 0))]:
+        assert near(color_at(scene, seconds, 4, 4), color), seconds
+    sound = audio_of(scene)
+    assert np.abs(sound[:, : round(0.9 * SAMPLE_RATE)]).max() < 0.01
+    assert np.abs(sound[:, round(1.5 * SAMPLE_RATE) : round(2.5 * SAMPLE_RATE)]).max() > 0.1
+    assert np.abs(sound[:, round(3.1 * SAMPLE_RATE) :]).max() < 0.01
+
+
 def test_a_file_without_a_picture_fails(files):
     with pytest.raises(AssemblyError, match=r"voice\.wav has no video"):
         assemble([Clip(files("voice.wav", tone(1)), 1)], [], [], [])
@@ -197,8 +236,14 @@ def test_a_looped_bed_lasts_the_whole_scene(files):
     assert level(once, 1.6, 5) == 0
 
 
-def test_beds_fade_out_at_the_end(files):
-    mix = _mix(4 * SAMPLE_RATE, [], [Bed(files("music.wav", tone(4)), 0, loop=False, ducked=False)], [])
+def test_beds_play_and_fade_with_the_picture(files):
+    bed = Bed(files("music.wav", tone(4)), 0, loop=False, ducked=False)
+    mix = _mix(5 * SAMPLE_RATE, [], [bed], [], Span(1, 4, fade_in=0.5, fade_out=1))
+
+    # Silent in the black before and after the picture.
+    assert level(mix, 0, 0.99) == 0
+    assert level(mix, 4.01, 5) == 0
+    assert level(mix, 1, 1.1) < level(mix, 2, 3) / 5
     assert level(mix, 3.9, 4) < level(mix, 2, 3) / 5
 
 
@@ -401,6 +446,55 @@ def test_a_new_loudness_makes_only_the_scene_stale(pipeline, project_id, kit):
     assert states(pipeline, project_id, scene, "assembly") == {("assembly", None): "stale"}
     pipeline.run(project_id, scene, "assembly")
     assert len(kit.calls) == calls_before
+
+
+def test_a_dissolve_overlaps_the_shots(pipeline, project_id, kit):
+    scene = made_scene(pipeline, project_id, kit)
+    calls_before = len(kit.calls)
+    # shot_01's line ends at 3 s, so a 1 s dissolve into shot_02 just fits.
+    pipeline.set_cut(project_id, scene, "shot_02", Cut(kind="dissolve", seconds=1))
+
+    stale = {step for (step, _), state in states(pipeline, project_id, scene).items() if state == "stale"}
+    assert stale == {"subtitles", "assembly"}
+    pipeline.run_all(project_id, scene)
+    assert len(kit.calls) == calls_before
+    assert pipeline.slot(project_id, scene, "assembly").selected_take().duration_seconds == 7
+    assert mp4_shape(pipeline.read_take(project_id, scene, "assembly")) == (7.0, 160, 90)
+    assert "shot_02\n00:00:03.000 --> 00:00:06.000" in pipeline.read_take(project_id, scene, "subtitles").decode()
+    assert pipeline.scene_length(project_id, scene).seconds == 7
+
+
+def test_a_dissolve_cant_run_over_a_line(pipeline, project_id, kit):
+    scene = made_scene(pipeline, project_id, kit)
+    pipeline.set_cut(project_id, scene, "shot_02", Cut(kind="dissolve", seconds=1.5))
+
+    [status] = [s for s in pipeline.status(project_id, scene) if s.step == "assembly"]
+    assert status.state == "stale"
+    assert status.message == (
+        "The dissolve into shot_02 would start before shot_01's line ends; shorten the dissolve to 1.0s or less, "
+        "or the line"
+    )
+
+
+def test_black_before_the_scene_moves_everything_later(pipeline, project_id, kit):
+    scene = made_scene(pipeline, project_id, kit)
+    pipeline.set_edges(project_id, scene, Edge(fade_seconds=0.5, black_seconds=1), Edge(black_seconds=2))
+    pipeline.run_all(project_id, scene)
+
+    assert pipeline.scene_length(project_id, scene).seconds == 11
+    data = pipeline.read_take(project_id, scene, "assembly")
+    assert mp4_shape(data) == (11.0, 160, 90)
+    assert near(color_at(data, 0.5, 4, 4), (0, 0, 0))
+    assert near(color_at(data, 10, 4, 4), (0, 0, 0))
+    captions = pipeline.read_take(project_id, scene, "subtitles").decode()
+    assert "shot_01\n00:00:01.000 --> 00:00:04.000" in captions
+    assert "ambience\n00:00:01.000 --> 00:00:04.000" in captions
+
+
+def test_a_scene_ends_on_a_fade_to_black(pipeline, project_id, kit):
+    data = pipeline.read_take(project_id, made_scene(pipeline, project_id, kit), "assembly")
+    assert near(color_at(data, 7.98, 4, 4), (0, 0, 0))
+    assert near(color_at(data, 7.5, 4, 4), tuple(c // 2 for c in KIT_LIPSYNC_COLOR), tolerance=30)
 
 
 def test_the_scene_cant_be_uploaded(pipeline, project_id, kit):

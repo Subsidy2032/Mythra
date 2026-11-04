@@ -4,13 +4,6 @@ Work deliberately left out of the first version of the scene production pipeline
 
 ## Next
 
-### Deliverable files
-The assembly step (`server/production/steps/assembly_step.py`, `server/production/assembly.py`) puts a scene together as one MP4 that the scene page plays with its captions, but the result can't be handed to a client yet:
-- **Downloading** the assembled scene (and its captions) from the client.
-- **Captions in the file.** The captions are a separate WebVTT file the player loads, since browsers don't show subtitle tracks inside an MP4. A downloaded or exported scene would need them muxed in (`mov_text`) or burned into the picture, for platforms that autoplay without sound.
-- **Loudness.** The mix is only kept from clipping. Broadcasters reject spots that miss their loudness standard (−23 LUFS, EBU R128, in Europe; −24 LKFS, ATSC A/85, in the US), and web platforms play at about −14 LUFS. Normalising the mix to a target the project chooses would meet them, and make scenes play at the same level as each other and as other videos.
-- **Transitions.** Shots cut straight to each other, and the picture doesn't fade at the end (only the music does). A commercial nearly always ends on a fade to black or a cut to its end card. Assembly can draw transitions itself (ffmpeg's `fade` and `xfade`), so no model makes them, and where they go is an editing choice for the user, not the script: a fade to black at the end of every scene by default, and in the storyboard a choice per cut (cut, dissolve, fade through black) and how long the black lasts at the start and end. Changing one only re-runs assembly. A black tail adds to the scene's length and a dissolve overlaps two shots, so fitting an exact running time has to count them.
-
 ### End cards and logos
 Commercials usually end on a card with the logo, the product and a tagline, and often show legal text. Image and video models garble logos and lettering, even with a must-match reference. Composite them over the finished video in the assembly step instead: an end card per project or scene, made from uploaded images and typed text.
 
@@ -19,7 +12,7 @@ Commercials usually end on a card with the logo, the product and a tagline, and 
 What making commercials needs after Next, most important first. A commercial is usually a single scene, so most of this is about the finished file rather than the story.
 
 ### Exact running time
-Broadcast and pre-roll slots are exactly 6, 15, 30 or 60 seconds, and a spot that runs over doesn't fit its slot. A scene's `target_seconds` (`server/production/models.py`) is only a hint in the script's prompt: clips are rounded up to lengths the video model makes, and assembly joins them as they are, so a "30 s" scene can come out at 33 s. A scene could have a required length that assembly fits the cut to (trimming shots without lines first), with the script told to plan for it. Related:
+Broadcast and pre-roll slots are exactly 6, 15, 30 or 60 seconds, and a spot that runs over doesn't fit its slot. A scene's `target_seconds` (`server/production/models.py`) is only a hint in the script's prompt: clips are rounded up to lengths the video model makes, and assembly joins them as they are, so a "30 s" scene can come out at 33 s. A scene could have a required length that assembly fits the cut to (trimming shots without lines first), with the script told to plan for it. The scene's timeline (`scene_timeline` in `server/production/steps/video_step.py`) already counts dissolves and black, so fitting would work from it. Related:
 - **Clip lengths as a range.** `clip_seconds` lists whole seconds, made for models with fixed lengths (Veo's 4, 6 and 8). Gemini Omni Flash makes any length from 3 to 10 seconds, fractions included, so its catalog entry lists 3 to 10, and a shot planned at 4.5 s, or a 4.2 s voice line, gets a 5 s clip. A `min_seconds`/`max_seconds` range on `Model`, for models that take any length, would let each clip match its plan and its line exactly (`clip_seconds` in `server/production/steps/video_step.py`), and the script prompt could say so.
 - **Fitting tracks to the scene.** Assembly loops ambience and fades out music that runs past the scene's end, but music shorter than the scene stops early. The script could be told to pace the scene to the track, or music could end on a cadence rather than a fade. In a commercial the music should end on the spot's last frame.
 
@@ -30,6 +23,9 @@ A campaign usually delivers the same spot in 16:9, 9:16 and 1:1, and often 6 s a
 The music often carries a commercial.
 - **A real music platform.** Music comes only from the local ACE-Step model, which is unlikely to be good enough for a client. A client for a real music platform (see Real provider clients) would fix that.
 - **Where a track came from.** Nothing records whether a track was uploaded or generated, or with which model, prompt and seed. That matters for licensing (an agency needs to know whether it may air a track) and for making a similar one again.
+
+### Burned-in captions
+A scene's captions are a track inside its MP4 and separate VTT and SRT downloads, which players and platforms can turn on. Social feeds autoplay without sound and often without captions, so spots made for them usually have the captions drawn into the picture. PyAV's FFmpeg has no filter that draws text (`subtitles`, `drawtext`), so assembly would draw them itself: Pillow in the main dependencies (it's only in the local extras), a bundled font, line layout within the picture's safe area for each aspect ratio, and a second deliverable next to the one the scene page plays (which shows the captions from their file, and would show them twice). Related: the SRT download keeps the WebVTT's overlapping cues (the ambience and music captions under the first line), which some platforms may refuse; it could merge them as the MP4's track does (`plain_segments` in `server/production/captions.py`).
 
 ### Mix levels per scene
 Voice, effects, music and ambience have fixed levels, and music always drops 10 dB under lines (constants in `assembly_step.py`, `DUCK_DB` in `assembly.py`). Commercials are often music-forward, with voice-over or no dialogue at all: a scene might want its music up front, or an effect louder. The script or the scene page could set levels per scene or per sound.
@@ -43,10 +39,10 @@ Video generation costs money. Show an estimated cost before a job is queued: the
 ## Later
 
 ### Editing
-Assembly makes the cut by itself, from the script: every shot plays whole, in order, with fixed sound levels. A user can change what's made (takes, the script) but not how it's put together. Editing would cover choices such as trimming shots, transitions (see Deliverable files), fitting an exact running time (see Exact running time), mix levels (see Mix levels per scene) and where captions and the end card appear. How isn't decided: controls in the storyboard, a timeline view in the client, exporting the cut to an editing program (as an EDL, FCPXML or OpenTimelineIO file with the media) for an editor to finish, or a mix. Whichever it is, edits should only re-run assembly, never the steps that call models.
+Assembly makes the cut by itself, from the script: every shot plays whole, in order, with fixed sound levels. A user can change what's made (takes, the script) but not how it's put together. Transitions are the first of these choices: a scene's `editing` (`server/production/models.py`) holds the cut into each shot and how the scene opens and ends, set from the storyboard and the scene's player, and only re-runs the subtitles and assembly. Editing would also cover choices such as trimming shots, fitting an exact running time (see Exact running time), mix levels (see Mix levels per scene) and where captions and the end card appear. How isn't decided: controls in the storyboard, a timeline view in the client, exporting the cut to an editing program (as an EDL, FCPXML or OpenTimelineIO file with the media) for an editor to finish, or a mix. Whichever it is, edits should only re-run assembly, never the steps that call models.
 
 ### More from assembly
-The assembly step puts a scene together as one MP4 (see Deliverable files for what it needs first). Also left:
+The assembly step puts a scene together as one MP4, with its captions, mixed to the project's loudness and with its transitions. Also left:
 - **A whole film.** Joining a project's scenes in order into one video, with a fade between scenes.
 - **Video models' own sound.** Assembly uses only the clips' pictures; once "Native video audio" exists, it should mix in a clip's own sound when the project chooses it.
 

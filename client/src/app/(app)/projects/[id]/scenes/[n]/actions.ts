@@ -3,9 +3,19 @@
 import { redirect } from "next/navigation";
 
 import { errorState, type SaveState } from "@/lib/action-errors";
-import { deleteScene, queueSceneJob, setSceneDirection, setSceneTargetLength, type RunRequest } from "@/lib/api";
+import {
+  deleteScene,
+  queueSceneJob,
+  setSceneCut,
+  setSceneDirection,
+  setSceneEdges,
+  setSceneTargetLength,
+  type CutKind,
+  type RunRequest,
+} from "@/lib/api";
 import { parseTargetSeconds, TARGET_SECONDS_ERROR } from "@/lib/scene-length";
 import { getSessionToken } from "@/lib/session";
+import { parseSeconds, secondsError } from "@/lib/transitions";
 
 // The scene page's actions. Each returns why it failed, if it did; the page refreshes itself after one succeeds.
 
@@ -55,6 +65,56 @@ export async function saveDirection(projectId: string, scene: number, direction:
     const session = await token();
     await setSceneDirection(session, projectId, scene, direction.trim() || null);
     await setSceneTargetLength(session, projectId, scene, seconds);
+  } catch (error) {
+    return errorState(error);
+  }
+}
+
+/**
+ * Sets how a shot begins after the one before it: kind, over seconds as typed (unused for a cut), up to max seconds.
+ * Only the subtitles and the assembled scene go out of date.
+ */
+export async function saveCut(
+  projectId: string,
+  scene: number,
+  shot: string,
+  kind: CutKind,
+  seconds: string,
+  max: number,
+): Promise<SaveState> {
+  const value = kind === "cut" ? 0.5 : parseSeconds(seconds, max);
+  if (!value) return { error: `Give the transition's length in seconds, more than 0 and up to ${max}` };
+  try {
+    await setSceneCut(await token(), projectId, scene, shot, { kind, seconds: value });
+  } catch (error) {
+    return errorState(error);
+  }
+}
+
+/**
+ * Sets how the scene opens and ends, from the lengths as typed (empty for none): fades up to maxFade seconds and black
+ * up to maxBlack. Only the subtitles and the assembled scene go out of date.
+ */
+export async function saveEdges(
+  projectId: string,
+  scene: number,
+  typed: { fadeIn: string; blackBefore: string; fadeOut: string; blackAfter: string },
+  { maxFade, maxBlack }: { maxFade: number; maxBlack: number },
+): Promise<SaveState> {
+  const lengths = [
+    ["fade in", parseSeconds(typed.fadeIn, maxFade), maxFade],
+    ["black before", parseSeconds(typed.blackBefore, maxBlack), maxBlack],
+    ["fade out", parseSeconds(typed.fadeOut, maxFade), maxFade],
+    ["black after", parseSeconds(typed.blackAfter, maxBlack), maxBlack],
+  ] as const;
+  const wrong = lengths.find(([, value]) => value === undefined);
+  if (wrong) return { error: secondsError(wrong[0], wrong[2]) };
+  const [fadeIn, blackBefore, fadeOut, blackAfter] = lengths.map(([, value]) => value!);
+  try {
+    await setSceneEdges(await token(), projectId, scene, {
+      opening: { fade_seconds: fadeIn, black_seconds: blackBefore },
+      ending: { fade_seconds: fadeOut, black_seconds: blackAfter },
+    });
   } catch (error) {
     return errorState(error);
   }

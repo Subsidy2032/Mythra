@@ -5,6 +5,7 @@ from conftest import script_dict, shot, states
 
 from server.clients.payloads import AudioOutput
 from server.constants.ai_platforms import Model, ModelType
+from server.production.models import Cut, Edge
 from server.production.steps.base_step import StepError
 
 # The kit video model makes clips of 4 or 8 seconds.
@@ -87,3 +88,67 @@ def test_a_scene_without_a_script_has_no_length_yet(pipeline, project_id):
     number = pipeline.new_scene(project_id)
     with pytest.raises(StepError, match="no script yet"):
         pipeline.scene_length(project_id, number)
+
+
+# Transitions, which change how long the scene runs but never its clips.
+
+
+def test_transitions_and_black_change_the_scenes_length(pipeline, project_id, scene):
+    # A dissolve overlaps two shots; a fade through black spends half on each, keeping the length; black adds to it.
+    pipeline.set_cut(project_id, scene, "shot_02", Cut(kind="dissolve", seconds=2))
+    pipeline.set_cut(project_id, scene, "shot_03", Cut(kind="fade_black", seconds=3))
+    assert pipeline.scene_length(project_id, scene).seconds == 22
+    pipeline.set_edges(project_id, scene, Edge(fade_seconds=1, black_seconds=1), Edge(fade_seconds=2, black_seconds=2))
+    length = pipeline.scene_length(project_id, scene)
+
+    assert length.seconds == 25
+    assert length.shots == {"shot_01": 8, "shot_02": 4, "shot_03": 8, "shot_04": 4}
+    assert pipeline.load_scene(project_id, scene).editing.cuts == {
+        "shot_02": Cut(kind="dissolve", seconds=2), "shot_03": Cut(kind="fade_black", seconds=3),
+    }
+
+
+def test_a_straight_cut_removes_the_transition(pipeline, project_id, scene):
+    pipeline.set_cut(project_id, scene, "shot_02", Cut(kind="dissolve", seconds=1))
+    pipeline.set_cut(project_id, scene, "shot_02", Cut(kind="cut"))
+    assert pipeline.load_scene(project_id, scene).editing.cuts == {}
+
+
+@pytest.mark.parametrize(
+    "cuts, edges, message",
+    [
+        ({"shot_02": Cut(kind="dissolve", seconds=2.5)}, None,
+         "The dissolve into shot_02 is 2.5s, but a transition can take at most half of a shot, and shot_02's clip "
+         "is 4s"),
+        # Half of 3 s on each shot fits even the 4 s ones.
+        ({"shot_04": Cut(kind="fade_black", seconds=3)}, None, None),
+        ({}, (Edge(fade_seconds=3), Edge(fade_seconds=2)), None),
+        ({}, (Edge(), Edge(fade_seconds=2.5)),
+         "The scene's fade out is 2.5s, but a fade can take at most half of a shot, and shot_04's clip is 4s"),
+    ],
+)
+def test_a_transition_takes_at_most_half_of_a_shot(pipeline, project_id, scene, cuts, edges, message):
+    for shot_id, cut in cuts.items():
+        pipeline.set_cut(project_id, scene, shot_id, cut)
+    if edges:
+        pipeline.set_edges(project_id, scene, *edges)
+    if message is None:
+        pipeline.scene_length(project_id, scene)
+        return
+    with pytest.raises(StepError) as error:
+        pipeline.scene_length(project_id, scene)
+    assert str(error.value) == message
+
+
+def test_a_transition_of_a_shot_no_longer_in_the_script_is_ignored(pipeline, project_id, scene):
+    pipeline.set_cut(project_id, scene, "shot_02", Cut(kind="dissolve", seconds=2))
+    script = pipeline.script(project_id, scene)
+    pipeline.edit_script(project_id, scene, script.model_copy(update={"shots": [script.shots[0], *script.shots[2:]]}))
+    assert pipeline.scene_length(project_id, scene).seconds == 20
+
+
+def test_only_a_shot_after_another_has_a_transition(pipeline, project_id, scene):
+    with pytest.raises(ValueError, match="shot_01 is the scene's first shot"):
+        pipeline.set_cut(project_id, scene, "shot_01", Cut(kind="dissolve"))
+    with pytest.raises(LookupError, match="Scene 1's script has no shot 'shot_09'"):
+        pipeline.set_cut(project_id, scene, "shot_09", Cut(kind="dissolve"))

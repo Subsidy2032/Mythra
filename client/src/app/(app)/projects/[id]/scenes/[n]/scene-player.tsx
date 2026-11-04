@@ -3,13 +3,14 @@ import Link from "next/link";
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { StateBadge } from "@/components/state-badge";
-import type { Project } from "@/lib/api";
+import type { Editing, Project, ProjectRules } from "@/lib/api";
 import { needsWork, type Board, type CellState } from "@/lib/scene-board";
 
 import { ActionButton } from "../../action-button";
 import { runScene } from "./actions";
 import styles from "./scene.module.css";
 import { selectedUrl } from "./storyboard";
+import { EdgesForm } from "./transitions";
 
 /** What the player says about the scene's video, by where it stands; done needs nothing said. */
 const NOTES: Record<Exclude<CellState, "done" | "skipped">, string> = {
@@ -26,7 +27,23 @@ const NOTES: Record<Exclude<CellState, "done" | "skipped">, string> = {
  * out-of-date one still plays, with a way to put it together again. Its takes open from the badge, and the video and
  * its captions download from links under it.
  */
-export function ScenePlayer({ projectId, scene, project, board }: { projectId: string; scene: number; project: Project; board: Board }) {
+export function ScenePlayer({
+  projectId,
+  scene,
+  project,
+  board,
+  busy,
+  editing,
+  rules,
+}: {
+  projectId: string;
+  scene: number;
+  project: Project;
+  board: Board;
+  busy: boolean;
+  editing: Editing;
+  rules: ProjectRules;
+}) {
   const video = board.sceneVideo;
   // Before the script, there are no shots to put together.
   if (!video || board.shots.length === 0) return null;
@@ -88,8 +105,17 @@ export function ScenePlayer({ projectId, scene, project, board }: { projectId: s
           SRT file.
         </p>
       )}
+      <EdgesForm
+        projectId={projectId}
+        scene={scene}
+        busy={busy}
+        editing={editing}
+        maxFade={rules.max_transition_seconds}
+        maxBlack={rules.max_black_seconds}
+      />
       {note && <p className={state === "stale" || state === "failed" ? styles.message : controls.hint}>{note}</p>}
-      {state === "failed" && status.message && <p className={styles.message}>{status.message}</p>}
+      {/* Why it failed, or what keeps it from being put together again, such as a transition that doesn't fit. */}
+      {(state === "failed" || state === "stale") && status.message && <p className={styles.message}>{status.message}</p>}
       {needsWork(status.state) && status.ready && (
         <div className={styles.cardActions}>
           <ActionButton

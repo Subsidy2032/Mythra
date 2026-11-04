@@ -163,6 +163,17 @@ test("the whole scene plays with its captions once its shots are made, and is pu
   await expect(track).toHaveAttribute("src", /\/slots\/subtitles\/file\b/);
   await expect(player.getByRole("link", { name: /Done/ })).toHaveAttribute("href", "?output=assembly");
 
+  // The video and its captions download, named after the scene, with the captions also as SubRip.
+  const downloads = player.getByRole("group", { name: "Download" });
+  const [videoFile] = await Promise.all([page.waitForEvent("download"), downloads.getByRole("link", { name: "Video (MP4)" }).click()]);
+  expect(videoFile.suggestedFilename()).toBe("night-signal-scene-1.mp4");
+  const [srtFile] = await Promise.all([page.waitForEvent("download"), downloads.getByRole("link", { name: "Captions (SRT)" }).click()]);
+  expect(srtFile.suggestedFilename()).toBe("night-signal-scene-1.srt");
+  await expect(downloads.getByRole("link", { name: "Captions (VTT)" })).toHaveAttribute(
+    "href",
+    /\/slots\/subtitles\/file\?take=1&download=true$/,
+  );
+
   // A new take of a shot's video puts the scene out of date; it still plays until it's put together again.
   await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "video", shot: "shot_01" } });
   await moveJobs(request, "finish");

@@ -22,8 +22,9 @@ from server.production.assembly import (
     _mix,
     assemble,
 )
+from server.production.captions import Cue
 from server.production.models import Script
-from server.production.pipeline import StepNotReadyError
+from server.production.pipeline import StepFailedError, StepNotReadyError
 
 RED, GREEN = (200, 40, 40), (40, 200, 40)
 
@@ -76,6 +77,22 @@ def near(color, expected, tolerance=24) -> bool:
     return all(abs(a - b) <= tolerance for a, b in zip(color, expected, strict=True))
 
 
+def text_track(data: bytes) -> list[tuple[float, float, str]] | None:
+    """The MP4's captions as (start, end, text), leaving out the empty samples between them; None without a track."""
+    with av.open(io.BytesIO(data), "r") as source:
+        if not source.streams.subtitles:
+            return None
+        stream = source.streams.subtitles[0]
+        assert stream.codec_context.name == "mov_text"
+        captions = []
+        for packet in source.demux(stream):
+            # A sample is the text's length in two bytes, then the text.
+            if packet.size > 2 and packet.pts is not None and packet.duration is not None:
+                start, seconds = packet.pts * packet.time_base, packet.duration * packet.time_base
+                captions.append((float(start), float(start + seconds), bytes(packet)[2:].decode()))
+        return captions
+
+
 def mock_clip(files, name, color, seconds, width=160, height=90):
     return files(name, mp4(width, height, color, panning(width, height, seconds)))
 
@@ -121,6 +138,28 @@ def test_a_file_without_a_picture_fails(files):
         assemble([Clip(files("voice.wav", tone(1)), 1)], [], [], [])
     with pytest.raises(AssemblyError, match=r"junk\.mp4 can't be read"):
         assemble([Clip(files("junk.mp4", b"not a video"), 1)], [], [], [])
+
+
+# Captions
+
+
+def test_captions_are_a_text_track(files):
+    clip = mock_clip(files, "red.mp4", RED, 4)
+    captions = [Cue(0, 3, "[Heavy rain]"), Cue(0.5, 2.5, "<i>Nobody expected him back.</i>"), Cue(3.5, 4, "Bye")]
+    scene = assemble([Clip(clip, 4)], [], [], [], captions)
+
+    # Overlapping captions are shown together, since the track shows one text at a time.
+    assert text_track(scene) == [
+        (0, 0.5, "[Heavy rain]"),
+        (0.5, 2.5, "[Heavy rain]\nNobody expected him back."),
+        (2.5, 3, "[Heavy rain]"),
+        (3.5, 4, "Bye"),
+    ]
+    assert mp4_shape(scene) == (4.0, 160, 90)
+
+
+def test_a_scene_without_captions_has_no_text_track(files):
+    assert text_track(assemble([Clip(mock_clip(files, "red.mp4", RED, 1), 1)], [], [], [])) is None
 
 
 # Sound
@@ -243,6 +282,7 @@ def test_shots_show_their_lip_synced_clip_or_their_video(pipeline, project_id, k
         "voice/shot_02",
         "ambience",
         "music",
+        "subtitles",
     ]
     data = pipeline.read_take(project_id, scene, "assembly")
     assert near(color_at(data, 1, 4, 4), KIT_VIDEO_COLOR)
@@ -291,6 +331,30 @@ def test_moving_an_effect_makes_the_scene_stale(pipeline, project_id, kit):
     # The effect itself is the same take; only its place in the scene moved.
     assert states(pipeline, project_id, scene, "sound_effect") == {("sound_effect", "sfx_01"): "done"}
     assert states(pipeline, project_id, scene, "assembly") == {("assembly", None): "stale"}
+
+
+def test_the_scene_carries_its_captions(pipeline, project_id, kit):
+    scene = made_scene(pipeline, project_id, kit)
+    track = text_track(pipeline.read_take(project_id, scene, "assembly"))
+    assert track is not None
+    assert (4, 7, "HERO: I'm home.") in track
+
+
+def test_edited_captions_make_the_scene_stale(pipeline, project_id, kit):
+    scene = made_scene(pipeline, project_id, kit)
+    captions = pipeline.read_take(project_id, scene, "subtitles").replace(b"I'm home.", b"Home at last.")
+    pipeline.upload(project_id, scene, "subtitles", captions)
+    assert states(pipeline, project_id, scene, "assembly") == {("assembly", None): "stale"}
+
+    pipeline.run(project_id, scene, "assembly")
+    assert (4, 7, "HERO: Home at last.") in (text_track(pipeline.read_take(project_id, scene, "assembly")) or [])
+
+
+def test_captions_that_cant_be_read_fail_the_scene(pipeline, project_id, kit):
+    scene = made_scene(pipeline, project_id, kit)
+    pipeline.upload(project_id, scene, "subtitles", b"1\n00:00:01,000 --> 00:00:02,000\nAn SRT file\n")
+    with pytest.raises(StepFailedError, match="don't start with WEBVTT"):
+        pipeline.run(project_id, scene, "assembly")
 
 
 def test_the_scene_cant_be_uploaded(pipeline, project_id, kit):

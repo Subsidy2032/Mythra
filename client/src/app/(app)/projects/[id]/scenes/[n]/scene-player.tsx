@@ -23,7 +23,8 @@ const NOTES: Record<Exclude<CellState, "done" | "skipped">, string> = {
 
 /**
  * The whole scene as one video, with its captions, once its shots are put together; until then, where that stands. An
- * out-of-date one still plays, with a way to put it together again. Its takes open from the badge.
+ * out-of-date one still plays, with a way to put it together again. Its takes open from the badge, and the video and
+ * its captions download from links under it.
  */
 export function ScenePlayer({ projectId, scene, project, board }: { projectId: string; scene: number; project: Project; board: Board }) {
   const video = board.sceneVideo;
@@ -56,6 +57,36 @@ export function ScenePlayer({ projectId, scene, project, board }: { projectId: s
         <video key={url} className={styles.sceneVideo} src={url} poster={poster ?? undefined} controls preload="metadata" aria-label="The whole scene">
           {captions && <track kind="captions" src={captions} label="Captions" />}
         </video>
+      )}
+      {url && (
+        <div className={styles.cardActions} role="group" aria-label="Download">
+          <a href={selectedUrl(project, video, { download: true })!} download className={controls.secondary}>
+            <Icon name="download" size={16} />
+            Video (MP4)
+          </a>
+          {board.captions && captions && (
+            <>
+              <a href={selectedUrl(project, board.captions, { download: true })!} download className={controls.secondary}>
+                <Icon name="download" size={16} />
+                Captions (VTT)
+              </a>
+              <a
+                href={selectedUrl(project, board.captions, { download: true, format: "srt" })!}
+                download
+                className={controls.secondary}
+              >
+                <Icon name="download" size={16} />
+                Captions (SRT)
+              </a>
+            </>
+          )}
+        </div>
+      )}
+      {url && captions && (
+        <p className={controls.hint}>
+          The video carries its captions for players that can show them; some platforms ask for them as a separate VTT or
+          SRT file.
+        </p>
       )}
       {note && <p className={state === "stale" || state === "failed" ? styles.message : controls.hint}>{note}</p>}
       {state === "failed" && status.message && <p className={styles.message}>{status.message}</p>}

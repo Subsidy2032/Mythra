@@ -8,6 +8,7 @@ Each shot starts where the previous shot's clip ends, and a line lasts as long a
 import html
 import textwrap
 
+from server.production.captions import Cue, render_webvtt
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.video_step import check_effect_fits, shot_timeline, voice_seconds
 from server.production.target import Target
@@ -26,6 +27,7 @@ class SubtitlesStep(Step):
     EXTENSION = ".vtt"
     AFTER = "music"
     BEFORE = None
+    DELIVERABLE = True
 
     def targets(self, ctx):
         return [Target.for_scene(ctx.current_scene.number)]
@@ -63,14 +65,7 @@ class SubtitlesStep(Step):
         return Plan(params={"cues": cues})
 
     def produce(self, ctx, target, plan):
-        return StepOutput(render_webvtt(plan.params["cues"]).encode())
-
-
-def render_webvtt(cues: list[dict]) -> str:
-    blocks = ["WEBVTT"]
-    for cue in cues:
-        blocks.append(f"{cue['id']}\n{_timestamp(cue['start'])} --> {_timestamp(cue['end'])}\n{cue['text']}")
-    return "\n\n".join(blocks) + "\n"
+        return StepOutput(render_webvtt([Cue(**cue) for cue in plan.params["cues"]]).encode())
 
 
 def _line_text(ctx, shot) -> str:
@@ -94,11 +89,3 @@ def _wrap(text: str) -> str:
 
 def _cue(cue_id: str, start: float, end: float, text: str) -> dict:
     return {"id": cue_id, "start": round(start, 3), "end": round(end, 3), "text": text}
-
-
-def _timestamp(seconds: float) -> str:
-    milliseconds = round(seconds * 1000)
-    hours, milliseconds = divmod(milliseconds, 3_600_000)
-    minutes, milliseconds = divmod(milliseconds, 60_000)
-    secs, milliseconds = divmod(milliseconds, 1000)
-    return f"{hours:02d}:{minutes:02d}:{secs:02d}.{milliseconds:03d}"

@@ -32,6 +32,7 @@ from server.clients.speech_client import SpeechVoices, VoiceCloning
 from server.constants.ai_platforms import Model, ModelType
 from server.logs import log_context, log_event
 from server.production.audio import read_audio
+from server.production.captions import read_webvtt, render_srt
 from server.production.context import SeedSource, StepContext, client_for
 from server.production.models import (
     MAIN_IMAGE,
@@ -170,6 +171,20 @@ class SceneLength:
     target_seconds: int | None
     # Each shot's clip length, by shot ID, in the script's order.
     shots: dict[str, int]
+
+
+# Formats a captions take can be converted to when it's read.
+CaptionFormat = Literal["srt"]
+
+
+@dataclass(frozen=True)
+class TakeFile:
+    """A media take's file to send (see Pipeline.take_file): the file as it is (path), or converted (data)."""
+
+    filename: str
+    path: Path | None = None
+    data: bytes | None = None
+    media_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1102,6 +1117,37 @@ class Pipeline:
         """Path of a media take's file (the selected take by default). Scripts have no file; use read_take."""
         ctx = self._context(project_id, scene)
         return ctx.media_path(self._take(ctx, step_name, self._target(ctx, step_name, scene, shot, effect), take))
+
+    @_logged
+    def take_file(
+        self,
+        project_id: str,
+        scene: int,
+        step_name: str,
+        *,
+        shot: str | None = None,
+        effect: str | None = None,
+        take: int | None = None,
+        format: CaptionFormat | None = None,
+    ) -> TakeFile:
+        """A media take's file with the name to save it under (the selected take by default). The scene's video and
+        captions are named after the scene, so they share a name; other outputs add their shot, effect and step.
+        format="srt" converts a captions take to SubRip."""
+        ctx = self._context(project_id, scene)
+        step = _step(step_name)
+        path = ctx.media_path(self._take(ctx, step_name, self._target(ctx, step_name, scene, shot, effect), take))
+        parts = [project_id, f"scene-{scene}"]
+        if not step.DELIVERABLE:
+            parts += [part for part in (shot, effect) if part] + [_slug(step.LABEL)]
+        name = "-".join(parts)
+        if format is None:
+            return TakeFile(name + path.suffix, path=path)
+        if path.suffix != ".vtt":
+            raise ValueError(
+                f"Only captions can be converted to {format}; the {step_name} take is a {path.suffix} file"
+            )
+        data = render_srt(read_webvtt(path.read_bytes())).encode()
+        return TakeFile(f"{name}.srt", data=data, media_type="application/x-subrip")
 
     @_logged
     def read_take(

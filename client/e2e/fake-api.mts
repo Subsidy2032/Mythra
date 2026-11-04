@@ -1343,10 +1343,20 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     "GET",
     /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)\/file(?:\?(.*))?$/,
     async (_request, [projectId, number, step, query]) => {
+      const params = new URLSearchParams(query ?? "");
       const slot = sceneOf(projectId, Number(number)).slots[slotKey(step, slotTarget(number, query))];
-      const take = Number(new URLSearchParams(query ?? "").get("take")) || slot?.selected;
+      const take = Number(params.get("take")) || slot?.selected;
       if (!take || !slot?.takes[take - 1]) throw new HttpError(404, `No take ${take ?? ""}`.trim());
-      return [200, { file: MEDIA_FILES[stepOf(step)!.media].data, type: MEDIA_FILES[stepOf(step)!.media].type }];
+      const media = stepOf(step)!.media;
+      const srt = params.get("format") === "srt";
+      if (srt && media !== "captions") throw new HttpError(400, `Only captions can be converted to srt`);
+      // As the API converts them: the fake captions' one cue, numbered and with a comma before the milliseconds.
+      const file = srt ? Buffer.from("1\n00:00:00,000 --> 00:00:02,500\nNobody had lit the lamp in years.\n") : MEDIA_FILES[media].data;
+      const type = srt ? "application/x-subrip" : MEDIA_FILES[media].type;
+      // Named as the API names the scene's video and captions; the fake has no other downloads.
+      const extension = srt ? "srt" : { video: "mp4", captions: "vtt", audio: "mp3", image: "png" }[media];
+      const disposition = params.get("download") === "true" ? `attachment; filename="${projectId}-scene-${number}.${extension}"` : undefined;
+      return [200, { file, type, disposition }];
     },
     "active",
   ],
@@ -1550,8 +1560,12 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     const changed = request.url!.match(/^\/projects\/([\w-]+)(?:\/(?!shot-references$)|$)/)?.[1];
     if (method !== "GET" && changed && kept.has(changed)) kept.get(changed)!.version += 1;
     if (body && typeof body === "object" && "file" in body && Buffer.isBuffer(body.file)) {
-      const { file, type } = body as { file: Buffer; type: string };
-      response.writeHead(status, { "Content-Type": type, "Content-Length": file.length });
+      const { file, type, disposition } = body as { file: Buffer; type: string; disposition?: string };
+      response.writeHead(status, {
+        "Content-Type": type,
+        "Content-Length": file.length,
+        ...(disposition && { "Content-Disposition": disposition }),
+      });
       return void response.end(file);
     }
     return send(response, status, body);

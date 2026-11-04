@@ -47,6 +47,21 @@ it("passes on a scene's takes, by shot and sound effect, with the range asked fo
   );
 });
 
+it("passes on a download, its format and the name to save it under", async () => {
+  vi.mocked(fetchProjectFile).mockResolvedValue(
+    new Response("1\n", {
+      headers: { "Content-Type": "application/x-subrip", "Content-Disposition": 'attachment; filename="night-signal-scene-1.srt"' },
+    }),
+  );
+  const response = await get("/files/night-signal/scenes/1/slots/subtitles/file?take=2&download=true&format=srt");
+  expect(fetchProjectFile).toHaveBeenCalledWith(
+    "t1",
+    "night-signal/scenes/1/slots/subtitles/file?take=2&download=true&format=srt",
+    null,
+  );
+  expect(response.headers.get("Content-Disposition")).toBe('attachment; filename="night-signal-scene-1.srt"');
+});
+
 it("refuses the rest of the API", async () => {
   for (const url of ["/files/night-signal/scenes/2/jobs", "/files/night-signal", "/files/night-signal/scenes/x/slots/video/file"]) {
     expect((await get(url)).status).toBe(404);

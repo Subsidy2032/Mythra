@@ -7,7 +7,6 @@ from conftest import script_dict, shot, states
 from server.constants.ai_platforms import ModelType
 from server.logs import ROOT_LOGGER
 from server.production.pipeline import StepFailedError, StepNotReadyError
-from server.production.steps.subtitles_step import _timestamp
 
 
 def effect(description, start, duration):
@@ -148,9 +147,3 @@ def test_subtitle_runs_are_logged_without_a_model_call(pipeline, project_id, kit
     messages = [record.getMessage() for record in caplog.records]
     assert messages == ["step started", "step finished"]
 
-
-@pytest.mark.parametrize(
-    "seconds, expected", [(0, "00:00:00.000"), (4.25, "00:00:04.250"), (3725.5, "01:02:05.500")]
-)
-def test_timestamps(seconds, expected):
-    assert _timestamp(seconds) == expected

@@ -3,7 +3,7 @@ import Link from "next/link";
 import { Icon, type IconName } from "@/components/icon";
 import { StateBadge } from "@/components/state-badge";
 import type { Project, Shot, StepInfo } from "@/lib/api";
-import { referenceUrl, takeUrl } from "@/lib/files";
+import { referenceUrl, takeUrl, type TakeFileOptions } from "@/lib/files";
 import { idLabel, slotOf, STATE_LABELS, type Board, type Cell, type ShotRow } from "@/lib/scene-board";
 
 import styles from "./scene.module.css";
@@ -16,12 +16,12 @@ const MEDIA_ICONS: Record<StepInfo["media"], IconName> = {
   captions: "document",
 };
 
-/** The URL of the take in use of an output, or null without one. */
-export function selectedUrl(project: Project, cell: Cell): string | null {
+/** The URL of the take in use of an output, or null without one; options apply to a scene's outputs. */
+export function selectedUrl(project: Project, cell: Cell, options?: TakeFileOptions): string | null {
   const { step, target, selected } = cell.status;
   if (selected === null) return null;
   if (target.asset_kind) return referenceUrl(project.id, target.asset_kind, target.asset_id!, selected, target.image);
-  return takeUrl(project.id, slotOf(step, target), selected);
+  return takeUrl(project.id, slotOf(step, target), selected, options);
 }
 
 /** A character's, location's or prop's name, and the label of one of its extra images. */

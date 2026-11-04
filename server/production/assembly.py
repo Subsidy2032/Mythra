@@ -3,9 +3,11 @@
 The picture is each shot's clip in turn, scaled to one size and frame rate (letterboxed when its shape differs), and
 cut or held on its last frame to last as long as its shot. The sound is mixed here from separate files rather than
 taken from the clips: voice lines and effects at their start times, and beds (ambience, music) under the whole scene,
-looped when they're short, ducked under spoken lines when they're music, and faded out at the end.
+looped when they're short, ducked under spoken lines when they're music, and faded out at the end. The captions are a
+text track that players can turn on (browsers ignore it, so the scene page plays them from their WebVTT file).
 """
 
+import struct
 from collections.abc import Generator, Iterator
 from contextlib import closing
 from dataclasses import dataclass
@@ -23,6 +25,7 @@ from av.filter import Graph
 from av.video.stream import VideoStream
 
 from server.clients.video_files import CRF, mp4_file
+from server.production.captions import Cue, plain_segments
 
 SAMPLE_RATE = 48_000
 # AAC encodes 1024 samples a frame.
@@ -75,9 +78,15 @@ class Bed:
     ducked: bool
 
 
-def assemble(clips: list[Clip], sounds: list[Sound], beds: list[Bed], spoken: list[tuple[float, float]]) -> bytes:
-    """An MP4 of the clips back to back with the sounds and beds mixed under them; spoken lists the (start, end) of
-    each spoken line, which ducked beds drop under."""
+def assemble(
+    clips: list[Clip],
+    sounds: list[Sound],
+    beds: list[Bed],
+    spoken: list[tuple[float, float]],
+    captions: list[Cue] | None = None,
+) -> bytes:
+    """An MP4 of the clips back to back with the sounds and beds mixed under them, and the captions as a text track;
+    spoken lists the (start, end) of each spoken line, which ducked beds drop under."""
     if not clips:
         raise AssemblyError("A scene needs at least one clip")
     width, height, fps = _picture_format(clips)
@@ -92,13 +101,18 @@ def assemble(clips: list[Clip], sounds: list[Sound], beds: list[Bed], spoken: li
             video.options = {"crf": str(CRF)}
             audio = target.add_stream("aac", rate=SAMPLE_RATE, layout="stereo")
             audio.bit_rate = AUDIO_BIT_RATE
+            texts = _TextTrack(target, captions) if captions else None
             # Written in time order, so the file's video and audio are interleaved and it plays as it loads.
             written = 0
             for index, frame in enumerate(_pictures(clips, width, height, fps)):
                 frame.pts, frame.time_base = index, 1 / fps
+                if texts:
+                    texts.write_until(float(index / fps))
                 target.mux(video.encode(frame))
                 written = _write_audio(target, audio, mix, written, round((index + 1) / fps * SAMPLE_RATE))
             _write_audio(target, audio, mix, written, mix.shape[1], last=True)
+            if texts:
+                texts.write_until(seconds)
             target.mux(video.encode())
             target.mux(audio.encode())
         return path.read_bytes()
@@ -274,6 +288,35 @@ def _write_audio(target, stream, mix: np.ndarray, written: int, until: int, *, l
         target.mux(stream.encode(frame))
         written += size
     return written
+
+
+# Captions
+
+
+class _TextTrack:
+    """The captions as an MP4 text track (mov_text), written as the scene reaches each one's start."""
+
+    TIME_BASE = Fraction(1, 1000)
+
+    def __init__(self, target, captions: list[Cue]):
+        self.target = target
+        # There's no encoder to open: mov_text samples are simple enough to write as they are.
+        self.stream = target.add_mux_stream("mov_text")
+        self.segments = plain_segments(captions)
+        self.next = 0
+
+    def write_until(self, seconds: float) -> None:
+        """Write every caption that starts by seconds; the MP4 shows no text in the gaps between them."""
+        while self.next < len(self.segments) and self.segments[self.next].start <= seconds:
+            segment = self.segments[self.next]
+            text = segment.text.encode()
+            # A mov_text sample is the text's length in bytes, then the text.
+            packet = av.Packet(struct.pack(">H", len(text)) + text)
+            packet.stream, packet.time_base = self.stream, self.TIME_BASE
+            packet.pts = packet.dts = round(segment.start * 1000)
+            packet.duration = round(segment.end * 1000) - packet.pts
+            self.target.mux(packet)
+            self.next += 1
 
 
 # Files

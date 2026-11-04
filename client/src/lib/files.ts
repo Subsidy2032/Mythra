@@ -30,7 +30,18 @@ export function referenceUrl(
   return fileUrl(projectId, "assets", kind, entryId, "file") + query({ image, take });
 }
 
+/** How a take's file is fetched: saved rather than shown (download), and captions as SubRip (format "srt"). */
+export type TakeFileOptions = { download?: boolean; format?: "srt" };
+
 /** The URL of a take of a scene's output: the scene's, a shot's or a sound effect's. Without take, the one in use. */
-export function takeUrl(projectId: string, { scene, step, shot, effect }: SlotRef, take: number | null): string {
-  return fileUrl(projectId, "scenes", String(scene), "slots", step, "file") + query({ shot, effect, take });
+export function takeUrl(
+  projectId: string,
+  { scene, step, shot, effect }: SlotRef,
+  take: number | null,
+  { download, format }: TakeFileOptions = {},
+): string {
+  return (
+    fileUrl(projectId, "scenes", String(scene), "slots", step, "file") +
+    query({ shot, effect, take, download: download ? "true" : null, format })
+  );
 }

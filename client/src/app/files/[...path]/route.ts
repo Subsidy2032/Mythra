@@ -10,10 +10,19 @@ const FILES = [
   /^[\w-]+\/(characters\/[\w-]+|narrator)\/voice-sample\/file$/,
   /^[\w-]+\/scenes\/\d+\/slots\/\w+\/file$/,
 ];
-// What's passed on to the API: which extra image, shot or sound effect, and which take.
-const QUERY = ["image", "shot", "effect", "take"];
-// The API's headers the browser gets.
-const PASSED_ON = ["Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"];
+// What's passed on to the API: which extra image, shot or sound effect, and which take; whether it's saved rather than
+// shown (download), and the format captions are converted to.
+const QUERY = ["image", "shot", "effect", "take", "download", "format"];
+// The API's headers the browser gets; Content-Disposition names a download.
+const PASSED_ON = [
+  "Content-Type",
+  "Content-Length",
+  "Content-Range",
+  "Accept-Ranges",
+  "ETag",
+  "Last-Modified",
+  "Content-Disposition",
+];
 
 /** Loads a project's file from the API with the session's token, and sends it on as the API sent it. */
 export async function GET(request: Request, { params }: RouteContext<"/files/[...path]">) {

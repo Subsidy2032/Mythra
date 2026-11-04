@@ -2,14 +2,17 @@
 
 Each shot shows its lip-synced clip, or its video when it has none, for as long as its clip lasts: the timeline the
 subtitles use, so the scene's captions fit it. The sound comes from the voice, effect, ambience and music takes rather
-than from the clips, so a lip-synced clip's voice isn't heard twice.
+than from the clips, so a lip-synced clip's voice isn't heard twice. The captions go in as a text track, so a
+downloaded scene carries them.
 """
 
 from server.production.assembly import AssemblyError, Bed, Clip, Sound, assemble
+from server.production.captions import CaptionError, read_webvtt
 from server.production.steps.ambience_step import AmbienceStep
 from server.production.steps.base_step import InputFile, Plan, Step, StepError, StepOutput
 from server.production.steps.lipsync_step import LipSyncStep
 from server.production.steps.music_step import MusicStep
+from server.production.steps.subtitles_step import SubtitlesStep
 from server.production.steps.video_step import shot_timeline
 from server.production.steps.voice_step import VoiceStep
 from server.production.target import Target
@@ -31,13 +34,14 @@ class AssemblyStep(Step):
     BEFORE = None
     # It's made from the takes it shows, so a scene edited elsewhere would go stale as soon as it's uploaded.
     UPLOADABLE = False
+    DELIVERABLE = True
 
     def targets(self, ctx):
         return [Target.for_scene(ctx.current_scene.number)]
 
     def dependencies(self, ctx, target):
         scene = target.scene_number
-        dependencies = [("script", target), ("ambience", target), ("music", target)]
+        dependencies = [("script", target), ("ambience", target), ("music", target), ("subtitles", target)]
         for shot in ctx.shots():
             shot_target = Target.for_shot(scene, shot.assigned_id)
             dependencies += [("voice", shot_target), ("video", shot_target), ("lipsync", shot_target)]
@@ -76,6 +80,9 @@ class AssemblyStep(Step):
         if _needed(ctx, _MUSIC, target):
             files["music"] = ctx.selected_media("music", target)
             beds.append(["music", MUSIC_DB, False, True])
+        # The captions file rather than the subtitles' cues, since it can be an uploaded edit.
+        if _needed(ctx, _SUBTITLES, target):
+            files["captions"] = ctx.selected_media("subtitles", target)
         # The timing and the mix are part of the output, so moving an effect or changing a level makes it stale.
         return Plan(params={"clips": clips, "sounds": sounds, "beds": beds, "spoken": spoken}, files=files)
 
@@ -86,18 +93,21 @@ class AssemblyStep(Step):
             return ctx.media_path(plan.files[key].take)
 
         try:
+            captions = read_webvtt(path("captions").read_bytes()) if "captions" in plan.files else None
             data = assemble(
                 [Clip(path(key), seconds) for key, seconds in params["clips"]],
                 [Sound(path(key), start, gain) for key, start, gain in params["sounds"]],
                 [Bed(path(key), gain, loop, ducked) for key, gain, loop, ducked in params["beds"]],
                 [(start, end) for start, end in params["spoken"]],
+                captions,
             )
-        except AssemblyError as error:
+        except (AssemblyError, CaptionError) as error:
             raise StepError(str(error)) from error
         return StepOutput(data, duration_seconds=sum(seconds for _, seconds in params["clips"]))
 
 
-_LIPSYNC, _VOICE, _AMBIENCE, _MUSIC = LipSyncStep(), VoiceStep(), AmbienceStep(), MusicStep()
+_LIPSYNC, _VOICE, _SUBTITLES = LipSyncStep(), VoiceStep(), SubtitlesStep()
+_AMBIENCE, _MUSIC = AmbienceStep(), MusicStep()
 
 
 def _needed(ctx, step: Step, target: Target) -> bool:

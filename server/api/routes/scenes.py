@@ -6,7 +6,7 @@ A slot is one step's output for the scene, a shot (?shot=) or a sound effect in 
 from typing import Annotated
 
 from fastapi import APIRouter, Form, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
 from server.api.deps import Idle, PipelineDep
 from server.api.schemas import (
@@ -22,6 +22,7 @@ from server.api.schemas import (
     TargetLength,
 )
 from server.production.models import SceneState, Script, Slot
+from server.production.pipeline import CaptionFormat
 
 router = APIRouter(tags=["scenes"])
 SCENES = "/projects/{project_id}/scenes"
@@ -160,6 +161,15 @@ def take_file(
     shot: str | None = None,
     effect: str | None = None,
     take: int | None = None,
-) -> FileResponse:
-    """A media take's file, the selected take by default. Script takes have no file; their content is in the slot."""
-    return FileResponse(pipeline.take_path(project_id, scene, step, shot=shot, effect=effect, take=take))
+    download: bool = False,
+    format: CaptionFormat | None = None,
+) -> Response:
+    """A media take's file, the selected take by default. Script takes have no file; their content is in the slot.
+    download=true has the browser save it, named after the project and scene; format=srt converts captions to
+    SubRip."""
+    file = pipeline.take_file(project_id, scene, step, shot=shot, effect=effect, take=take, format=format)
+    if file.path is not None:
+        return FileResponse(file.path, filename=file.filename if download else None)
+    # The name is made from IDs, so it needs no quoting beyond the quotes.
+    headers = {"Content-Disposition": f'attachment; filename="{file.filename}"'} if download else None
+    return Response(file.data, media_type=file.media_type, headers=headers)

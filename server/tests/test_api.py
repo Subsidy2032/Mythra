@@ -349,6 +349,31 @@ def test_uploading_takes(client, project_id, produced):
     assert voice.json()["takes"][-1]["duration_seconds"] == 2.5
 
 
+def test_downloading_the_finished_scene(client, pipeline, project_id, produced):
+    video = client.get(SCENE_1 + "/slots/assembly/file", params={"download": True})
+    assert video.headers["content-disposition"] == 'attachment; filename="test-movie-scene-1.mp4"'
+    assert video.content == pipeline.read_take(project_id, 1, "assembly")
+    # Played rather than saved without download.
+    assert "content-disposition" not in client.get(SCENE_1 + "/slots/assembly/file").headers
+
+    # The captions share the video's name, so players find them beside it.
+    captions = client.get(SCENE_1 + "/slots/subtitles/file", params={"download": True})
+    assert captions.headers["content-disposition"] == 'attachment; filename="test-movie-scene-1.vtt"'
+    srt = client.get(SCENE_1 + "/slots/subtitles/file", params={"download": True, "format": "srt"})
+    assert srt.headers["content-disposition"] == 'attachment; filename="test-movie-scene-1.srt"'
+    assert srt.headers["content-type"].startswith("application/x-subrip")
+    assert srt.text.startswith("1\n00:00:")
+
+    # Other outputs say what they are.
+    voice = client.get(SCENE_1 + "/slots/voice/file", params={"shot": "shot_02", "download": True})
+    assert voice.headers["content-disposition"] == 'attachment; filename="test-movie-scene-1-shot_02-voice.mp3"'
+    not_captions = client.get(SCENE_1 + "/slots/assembly/file", params={"format": "srt"})
+    assert (not_captions.status_code, not_captions.json()["detail"]) == (
+        400, "Only captions can be converted to srt; the assembly take is a .mp4 file"
+    )
+    assert client.get(SCENE_1 + "/slots/subtitles/file", params={"format": "docx"}).status_code == 422
+
+
 def test_slot_target_errors(client, project_id, produced):
     no_shot = client.get(SCENE_1 + "/slots/voice")
     assert (no_shot.status_code, no_shot.json()["detail"]) == (400, "voice is per shot, so a shot is needed")

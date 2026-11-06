@@ -18,7 +18,7 @@ from server.clients.sync_client import sync_api
 from server.clients.sync_client.sync_lipsync_client import SyncLipSyncClient
 from server.constants.ai_platforms import ModelType
 
-PRO, DRAFT = SyncLipSyncClient.MODELS
+SYNC_3, PRO, DRAFT = SyncLipSyncClient.MODELS
 VIDEO = mp4(64, 36, (200, 40, 40), panning(64, 36, 4))
 AUDIO = silent_mp3(2.5).data
 OUTPUT_URL = "https://cdn.sync.so/output/gen-1.mp4"
@@ -79,7 +79,7 @@ def form(request) -> dict:
 
 def test_registered_for_sync_lipsync():
     assert BaseClient.get_client_class("sync", ModelType.LIPSYNC) is SyncLipSyncClient
-    assert [model.id for model in SyncLipSyncClient.MODELS] == ["lipsync-2-pro", "lipsync-2"]
+    assert [model.id for model in SyncLipSyncClient.MODELS] == ["sync-3", "lipsync-2-pro", "lipsync-2"]
 
 
 def test_sends_the_video_and_voice_then_waits_and_downloads_the_result(api):
@@ -102,9 +102,12 @@ def test_sends_the_video_and_voice_then_waits_and_downloads_the_result(api):
     assert fetch.full_url == OUTPUT_URL
 
 
-def test_the_draft_model_is_asked_for_by_its_id(api):
-    SyncLipSyncClient(DRAFT).generate(LipSyncInput(VIDEO, AUDIO))
-    assert form(api.requests[0])["model"][2] == b"lipsync-2"
+@pytest.mark.parametrize(("model", "model_id"), [(SYNC_3, b"sync-3"), (DRAFT, b"lipsync-2")])
+def test_each_model_is_asked_for_by_its_id_with_the_same_options(api, model, model_id):
+    SyncLipSyncClient(model).generate(LipSyncInput(VIDEO, AUDIO))
+    sent = form(api.requests[0])
+    assert sent["model"][2] == model_id
+    assert sent["options"][2] == json.dumps({"sync_mode": "silence"}).encode()
 
 
 def test_a_failed_job_says_why(api):

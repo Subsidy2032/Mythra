@@ -27,7 +27,7 @@ models = [
 # An account's concurrent generations, across its models: 1 on the Free and Hobbyist plans, 3 on Creator, 6 on Growth,
 # 15 on Scale (https://support.sync.so/articles/7391977257-sync-support-faq). More return 429.
 at_once = 1
-models = ["sync/lipsync-2-pro", "sync/lipsync-2"]
+models = ["sync/sync-3", "sync/lipsync-2-pro", "sync/lipsync-2"]
 
 [models]
 # Concurrent requests by plan: Free 2, Starter 3, Creator 5, Pro 10

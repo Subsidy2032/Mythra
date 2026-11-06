@@ -30,6 +30,14 @@ _VERIFIED = (
 
 class SyncLipSyncClient(SyncClient[LipSyncInput, bytes], model_type=ModelType.LIPSYNC):
     MODELS = (
+        Model("sync", "sync-3", ModelType.LIPSYNC,
+              notes="Verified against https://sync.so/docs/models/sync-3, https://sync.so/docs/models/lipsync and "
+              "https://sync.so/docs/product/billing, and a call to the API, on 2026-11-06 (a 4 s 1280x720 shot with "
+              "a 2 s line, in 128 s; sync_mode silence kept the clip's length). sync.so's best model: it reads the "
+              "whole shot and "
+              "makes every frame together (the lipsync-2 models work in 2-second pieces), with the face at up to 4K, "
+              "and copes with close-ups, extreme angles and faces partly hidden. $0.133/s of output (less on Growth "
+              "and Scale plans). No seed."),
         Model("sync", "lipsync-2-pro", ModelType.LIPSYNC,
               notes=f"{_VERIFIED} $0.083/s of output (less on Growth and Scale plans). No seed."),
         Model("sync", "lipsync-2", ModelType.LIPSYNC,

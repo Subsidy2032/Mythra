@@ -127,6 +127,9 @@ export type Slot = {
 export type SlotSettings = {
   // Lip sync: the speaker's face, marked on the shot's keyframe; it can't be made without it.
   speaker?: SpeakerMark | null;
+  // False when the user turned it off for the output (lip sync for a shot whose speaker's mouth isn't seen), which
+  // makes it not needed; its takes are kept, for when it's turned back on.
+  needed?: boolean;
 };
 
 /**
@@ -167,6 +170,8 @@ export type SlotStatus = {
   seed_from: SeedSource | null;
   // What the user has to do before it can run, such as marking the speaker's face; it isn't ready until then.
   needs: string | null;
+  // What the user set on it for its model (as on its slot).
+  settings: SlotSettings;
 };
 
 /** Where an output's seed comes from: its own pinned one, its entry's, or the project's for its model's type. */

@@ -12,7 +12,7 @@ import {
   type Target,
 } from "@/lib/api";
 import { referenceUrl, takeUrl } from "@/lib/files";
-import { cellState, idLabel, outputKey, parseOutputKey, slotOf } from "@/lib/scene-board";
+import { cellState, idLabel, outputKey, parseOutputKey, slotOf, turnedOff } from "@/lib/scene-board";
 
 import { TakeDrawer, type MadeFrom, type SeedInUse } from "./take-drawer";
 
@@ -99,8 +99,8 @@ export async function OutputDrawer({
 }) {
   const parsed = output ? parseOutputKey(output, rules.steps, scene) : null;
   const status = parsed && statuses.find((each) => outputKey(each) === output);
-  // What isn't needed has nothing to show or do.
-  if (!parsed || !status || status.state === "skipped") return null;
+  // What isn't needed has nothing to show or do, unless the user turned it off, which can be undone.
+  if (!parsed || !status || (status.state === "skipped" && !turnedOff(status))) return null;
   const { step, target } = parsed;
   const [slot, models] = await Promise.all([
     target.asset_kind

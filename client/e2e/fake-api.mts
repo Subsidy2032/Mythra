@@ -172,7 +172,7 @@ const PROJECT_RULES = {
     { name: "voice", label: "Voice", scope: "shot", model_type: "speech", media: "audio", uploadable: true, settings: [] },
     { name: "keyframe", label: "Keyframe", scope: "shot", model_type: "image", media: "image", uploadable: true, settings: [] },
     { name: "video", label: "Video", scope: "shot", model_type: "video", media: "video", uploadable: true, settings: [] },
-    { name: "lipsync", label: "Lip sync", scope: "shot", model_type: "lipsync", media: "video", uploadable: true, settings: ["speaker"] },
+    { name: "lipsync", label: "Lip sync", scope: "shot", model_type: "lipsync", media: "video", uploadable: true, settings: ["speaker", "needed"] },
     { name: "sound_effect", label: "Sound effects", scope: "effect", model_type: "sound", media: "audio", uploadable: true, settings: [] },
     { name: "ambience", label: "Ambience", scope: "scene", model_type: "sound", media: "audio", uploadable: true, settings: [] },
     { name: "music", label: "Music", scope: "scene", model_type: "music", media: "audio", uploadable: true, settings: [] },
@@ -333,7 +333,7 @@ type FakeSlot = {
   selected: number | null;
   error: string | null;
   seed: number | null;
-  settings: { speaker?: FakeSpeaker | null };
+  settings: { speaker?: FakeSpeaker | null; needed?: boolean };
   stale: boolean;
 };
 type FakeEdge = { fade_seconds: number; black_seconds: number };
@@ -366,6 +366,7 @@ type FakeStatus = {
   seed: number | null;
   seed_from: string | null;
   needs: string | null;
+  settings: FakeSlot["settings"];
 };
 type FakeShot = {
   id?: string;
@@ -556,7 +557,7 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
     const message = skip || slot?.error || (slot?.stale ? "What it was made from changed" : null);
     const seed = seedOf(project, step, at, slot?.seed ?? null);
     const row = { step, target: at, state, ready: ready && !needs, takes: slot?.takes.length ?? 0, selected: slot?.selected ?? null };
-    rows.push({ ...row, message, needs, ...seed });
+    rows.push({ ...row, message, needs, settings: slot?.settings ?? {}, ...seed });
   };
   const sceneTarget = target({ scene: scene.number });
   add("script", sceneTarget, false, true);
@@ -573,14 +574,15 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
     const made = project.images[key];
     const at = target({ asset_kind: kind, asset_id: id });
     rows.push({ step: "reference_image", target: at, state: made ? "done" : "pending", ready: true, takes: made ? 1 : 0,
-                selected: made ? 1 : null, message: null, needs: null, ...seedOf(project, "reference_image", at, null) });
+                selected: made ? 1 : null, message: null, needs: null, settings: {}, ...seedOf(project, "reference_image", at, null) });
   }
   for (const shot of shots) {
     const at = target({ scene: scene.number, shot: shot.id });
     add("voice", at, !shot.line && "The shot has no spoken line", scripted);
     add("keyframe", at, false, scripted);
     add("video", at, false, satisfied("voice", at) && satisfied("keyframe", at));
-    const lipsync = (shot.line_kind !== "dialogue" || !shot.line) && "Only dialogue shots need lip sync";
+    const turnedOff = scene.slots[slotKey("lipsync", at)]?.settings.needed === false && "Turned off for this shot";
+    const lipsync = ((shot.line_kind !== "dialogue" || !shot.line) && "Only dialogue shots need lip sync") || turnedOff;
     add("lipsync", at, lipsync, satisfied("video", at) && satisfied("voice", at), lipsync ? null : speakerNeeds(scene, at));
   }
   for (const shot of shots) {
@@ -1486,17 +1488,26 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const settings = (await readJson(request)) as FakeSlot["settings"];
       const unknown = Object.keys(settings).filter((name) => !(stepOf(step)!.settings as string[]).includes(name));
       if (unknown.length) throw new HttpError(400, `Unknown settings: ${unknown.join(", ")}`);
+      const shot = scriptOf(scene)?.shots.find((each) => each.id === at.shot);
+      if (step === "lipsync" && (shot?.line_kind !== "dialogue" || !shot.line)) {
+        throw new HttpError(400, `lipsync for scene ${number} ${at.shot} isn't needed: Only dialogue shots need lip sync`);
+      }
       const mark = settings.speaker;
-      if (mark) {
+      const slot = slotOf(scene, slotKey(step, at));
+      if (mark && JSON.stringify(mark) !== JSON.stringify(slot.settings.speaker)) {
         if (![mark.x, mark.y].every((value) => value >= 0 && value <= 1)) throw new HttpError(400, "x and y are from 0 to 1");
         const keyframe = scene.slots[slotKey("keyframe", at)]?.selected;
         if (!keyframe) throw new HttpError(409, `scene ${number} ${at.shot} has no keyframe to mark the speaker on yet`);
         if (keyframe !== mark.keyframe) throw new HttpError(400, `Keyframe take ${keyframe} is in use; mark the speaker on that one`);
       }
-      const slot = slotOf(scene, slotKey(step, at));
-      const changed = JSON.stringify(slot.settings) !== JSON.stringify(settings);
+      const speakerMoved = JSON.stringify(slot.settings.speaker ?? null) !== JSON.stringify(settings.speaker ?? null);
+      const wasOff = slot.settings.needed === false;
       slot.settings = settings;
-      if (changed && slot.selected) slot.stale = true;
+      // Turned off, it's not needed at once, keeping its takes; on again, its last take is back in use, as the
+      // pipeline does when it still fits.
+      if (settings.needed === false) Object.assign(slot, { selected: null, stale: false });
+      else if (wasOff && slot.takes.length && !speakerMoved) slot.selected = slot.takes.length;
+      else if (speakerMoved && slot.selected) slot.stale = true;
       return [204];
     },
     "active",

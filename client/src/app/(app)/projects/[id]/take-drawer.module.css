@@ -371,3 +371,22 @@ a.input:hover {
   transform: translate(-50%, -50%);
   pointer-events: none;
 }
+
+/* Whether the output is needed: a checkbox the user turns off for one that isn't. */
+.needed {
+  display: grid;
+  gap: 6px;
+}
+
+.neededLabel {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.neededLabel input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}

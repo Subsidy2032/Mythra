@@ -19,7 +19,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import Callable, Collection
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
@@ -61,7 +61,7 @@ from server.production.models import (
     VoiceSample,
     check_document_sizes,
 )
-from server.production.steps.base_step import Step, StepError
+from server.production.steps.base_step import Plan, Step, StepError
 from server.production.steps.order import order_steps, step_classes
 from server.production.steps.reference_image_step import (
     PICTURE_STEPS,
@@ -130,6 +130,8 @@ class SlotStatus:
     # What the user has to do before it can run (Step.needs), such as marking the speaker's face; it isn't ready
     # until then.
     needs: str | None = None
+    # What the user set on it for its model (Slot.settings), such as lip sync's speaker, or turning it off.
+    settings: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1175,27 +1177,47 @@ class Pipeline:
     ) -> None:
         """Set what the user sets on an output for its model, all of it at once, as its step's SETTINGS read it (such
         as lip sync's speaker), raising ValueError for settings that don't fit and StepNotReadyError for ones that
-        can't be set yet. The plan reads them, so a change makes a take made from others stale."""
+        can't be set yet. The plan reads them, so a change makes a take made from others stale.
+
+        Settings can also make the output unneeded (lip sync turned off for a shot), which takes effect at once, as a
+        run would find it: it's skipped, keeping its takes. Needed again, the newest take made from what it's asked
+        now is back in use. Settings of an output that isn't needed whatever they are (lip sync for narration) are
+        refused."""
         ctx = self._context(project_id, scene)
         step = _step(step_name)
         if step.SETTINGS is None:
             raise ValueError(f"{step_name} takes no settings")
         target = self._target(ctx, step_name, scene, shot, effect)
         checked = step.SETTINGS.model_validate(settings)
-        try:
-            skip_reason = ctx.plan(step, target).skip_reason
-        except StepError:
-            # What it's made from isn't done yet, which doesn't stop its settings being set.
-            skip_reason = None
-        if skip_reason is not None:
-            raise ValueError(f"{step_name} for {target.describe()} isn't needed: {skip_reason}")
+        slot = ctx.slot(step.NAME, target)
+        # Whether it's needed with the settings left as they come: what the user can't change.
+        current, slot.settings = slot.settings, {}
+        unneeded = self._plan_if_ready(ctx, step, target)
+        if unneeded is not None and unneeded.skip_reason is not None:
+            raise ValueError(f"{step_name} for {target.describe()} isn't needed: {unneeded.skip_reason}")
+        slot.settings = current
         try:
             step.check_settings(ctx, target, checked)
         except StepError as error:
             raise StepNotReadyError(str(error)) from error
-        ctx.slot(step.NAME, target).settings = checked.model_dump()
+        slot.settings = checked.model_dump()
+        plan = self._plan_if_ready(ctx, step, target)
+        if plan is not None and plan.skip_reason is not None:
+            slot.skipped_hash, slot.selected, slot.error = ctx.plan_hash(plan), None, None
+        elif slot.skipped_hash is not None:
+            slot.skipped_hash = None
+            made = [take for take in slot.takes if plan is not None and ctx.made_from(step, plan, take.input_hash)]
+            if made:
+                slot.selected = made[-1].number
         ctx.save()
-        _info("settings set", step=step.NAME, target=target.describe(), settings=checked.model_dump())
+        _info("settings set", step=step.NAME, target=target.describe(), settings=slot.settings)
+
+    def _plan_if_ready(self, ctx: StepContext, step: Step, target: Target) -> Plan | None:
+        """The target's plan, or None while what it's made from isn't done; a skip needs nothing made."""
+        try:
+            return ctx.plan(step, target)
+        except StepError:
+            return None
 
     @_logged
     def take_path(
@@ -1448,6 +1470,7 @@ class Pipeline:
             seed=seed,
             seed_from=seed_from,
             needs=blockers.needs,
+            settings=slot.settings,
         )
 
     def _run(

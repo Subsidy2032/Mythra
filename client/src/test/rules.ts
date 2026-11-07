@@ -62,7 +62,7 @@ export const RULES: ProjectRules = {
     { name: "voice", label: "Voice", scope: "shot", model_type: "speech", media: "audio", uploadable: true, settings: [] },
     { name: "keyframe", label: "Keyframe", scope: "shot", model_type: "image", media: "image", uploadable: true, settings: [] },
     { name: "video", label: "Video", scope: "shot", model_type: "video", media: "video", uploadable: true, settings: [] },
-    { name: "lipsync", label: "Lip sync", scope: "shot", model_type: "lipsync", media: "video", uploadable: true, settings: ["speaker"] },
+    { name: "lipsync", label: "Lip sync", scope: "shot", model_type: "lipsync", media: "video", uploadable: true, settings: ["speaker", "needed"] },
     { name: "sound_effect", label: "Sound effects", scope: "effect", model_type: "sound", media: "audio", uploadable: true, settings: [] },
     { name: "ambience", label: "Ambience", scope: "scene", model_type: "sound", media: "audio", uploadable: true, settings: [] },
     { name: "music", label: "Music", scope: "scene", model_type: "music", media: "audio", uploadable: true, settings: [] },

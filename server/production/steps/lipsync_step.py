@@ -2,6 +2,8 @@
 
 Models can't tell who speaks when a shot shows more than one face, so the user marks the speaker's face on the shot's
 keyframe first (the speaker setting), and the model is pointed at it in the video's first frame, which the keyframe is.
+A shot whose speaker's mouth isn't seen (a voice off screen, a speaker turned away) has nothing to sync, so the user
+can turn lip sync off for it (the needed setting), and its video is used as it is.
 """
 
 from pydantic import Field
@@ -26,6 +28,8 @@ class SpeakerMark(Record):
 class LipSyncSettings(Record):
     # Needed before it runs (needs()).
     speaker: SpeakerMark | None = None
+    # Off for a shot whose speaker's mouth isn't seen; the speaker stays marked for when it's turned back on.
+    needed: bool = True
 
 
 class LipSyncStep(Step):
@@ -46,7 +50,8 @@ class LipSyncStep(Step):
 
     def check_settings(self, ctx, target, settings):
         assert isinstance(settings, LipSyncSettings)
-        if settings.speaker is None:
+        # A mark already set stays, though the keyframe changed since (needs() asks for it again).
+        if settings.speaker is None or settings.speaker == _settings(ctx, target).speaker:
             return
         keyframe = ctx.selected_take(KeyframeStep.NAME, target)
         if keyframe is None:
@@ -55,9 +60,10 @@ class LipSyncStep(Step):
             raise ValueError(f"Keyframe take {keyframe.number} is in use; mark the speaker on that one")
 
     def needs(self, ctx, target):
-        if not _spoken(ctx.shot(target)):
+        settings = _settings(ctx, target)
+        if not _spoken(ctx.shot(target)) or not settings.needed:
             return None
-        mark = _speaker(ctx, target)
+        mark = settings.speaker
         if mark is None:
             return "Mark the speaker's face on the keyframe"
         keyframe = ctx.selected_take(KeyframeStep.NAME, target)
@@ -71,8 +77,11 @@ class LipSyncStep(Step):
     def plan(self, ctx, target):
         if not _spoken(ctx.shot(target)):
             return Plan(skip_reason="Only dialogue shots need lip sync")
+        settings = _settings(ctx, target)
+        if not settings.needed:
+            return Plan(skip_reason="Turned off for this shot")
         # A take made before the speaker was marked keeps its inputs, and marking it makes the take stale.
-        mark = _speaker(ctx, target)
+        mark = settings.speaker
         return Plan(
             params={} if mark is None else {"speaker": [mark.x, mark.y]},
             files={
@@ -91,8 +100,8 @@ class LipSyncStep(Step):
         return StepOutput(ctx.client(self, plan).generate(request))
 
 
-def _speaker(ctx, target: Target) -> SpeakerMark | None:
-    return LipSyncSettings.model_validate(ctx.slot(LipSyncStep.NAME, target).settings).speaker
+def _settings(ctx, target: Target) -> LipSyncSettings:
+    return LipSyncSettings.model_validate(ctx.slot(LipSyncStep.NAME, target).settings)
 
 
 def _spoken(shot: Shot) -> bool:

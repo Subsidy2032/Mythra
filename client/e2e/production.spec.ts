@@ -180,6 +180,32 @@ test("running the scene says what it will make, then makes it", async ({ page, r
   await expect(shots(page).nth(2).getByRole("link", { name: "Lip sync: Done, take 1" })).toBeVisible();
 });
 
+test("lip sync is turned off for a shot that doesn't need it, and back on, using its take again", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await openScene(page);
+  const lipsync = shots(page).nth(2);
+
+  await lipsync.getByRole("link", { name: "Lip sync: Done, take 1" }).click();
+  await drawer(page).getByRole("checkbox", { name: "Needs lip sync" }).uncheck();
+
+  // Not needed at once, saying why, and the panel only offers turning it back on.
+  await expect(drawer(page)).toContainText("Turned off for this shot");
+  await expect(drawer(page).getByRole("button", { name: "Mark the speaker's face" })).toHaveCount(0);
+  await expect(drawer(page).getByRole("button", { name: /Make/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  const off = lipsync.getByRole("link", { name: "Lip sync: Not needed" });
+  await expect(off).toContainText("Turned off for this shot");
+  const settings = (await apiState(request)).scenes["night-signal"]["1"].slots["lipsync/shot_02"].settings;
+  expect(settings).toEqual({ speaker: { x: 0.5, y: 0.4, keyframe: 1 }, needed: false });
+
+  await off.click();
+  await drawer(page).getByRole("checkbox", { name: "Needs lip sync" }).check();
+  await expect(drawer(page).getByRole("checkbox", { name: "Needs lip sync" })).toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(lipsync.getByRole("link", { name: "Lip sync: Done, take 1" })).toBeVisible();
+});
+
 test("the whole scene plays with its captions once its shots are made, and is put together again after a change", async ({
   page,
   request,

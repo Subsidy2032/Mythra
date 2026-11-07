@@ -377,6 +377,19 @@ def test_shots_show_their_lip_synced_clip_or_their_video(pipeline, project_id, k
     assert near(color_at(data, 5, 4, 4), KIT_LIPSYNC_COLOR)
 
 
+def test_a_shot_with_lip_sync_turned_off_shows_its_video(pipeline, project_id, kit):
+    scene = made_scene(pipeline, project_id, kit)
+    speaker = pipeline.slot(project_id, scene, "lipsync", shot="shot_02").settings["speaker"]
+
+    pipeline.set_settings(project_id, scene, "lipsync", {"speaker": speaker, "needed": False}, shot="shot_02")
+
+    assert states(pipeline, project_id, scene, "assembly") == {("assembly", None): "stale"}
+    pipeline.run_all(project_id, scene)
+    assert "lipsync/shot_02" not in assembly_inputs(pipeline, project_id, scene)
+    data = pipeline.read_take(project_id, scene, "assembly")
+    assert near(color_at(data, 5, 4, 4), KIT_VIDEO_COLOR)
+
+
 def test_unneeded_ambience_and_music_are_left_out(pipeline, project_id, kit):
     scene = made_scene(pipeline, project_id, kit, script_dict(shots=[shot("A silent shot")]))
     assert assembly_inputs(pipeline, project_id, scene) == ["video/shot_01"]

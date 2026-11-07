@@ -88,6 +88,8 @@ export function TakeDrawer({
 }) {
   const { message, needs, ready } = status;
   const needed = needsWork(status.state);
+  // Turned off by the user: only turning it back on, and looking at its takes, are left.
+  const off = status.state === "skipped";
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const [pending, startTransition] = useTransition();
@@ -154,7 +156,17 @@ export function TakeDrawer({
           {!message && !needs && state === "waiting" && <p>It waits for what it&apos;s made from to be done.</p>}
         </div>
 
-        {speakerKeyframe !== undefined && (
+        {step.settings.includes("needed") && (
+          <NeededToggle
+            label={step.label}
+            needed={slot.settings.needed ?? true}
+            disabled={pending || busy}
+            title={busyTitle}
+            onChange={(on) => run(() => saveSettings(projectId, output, { ...slot.settings, needed: on }))}
+          />
+        )}
+
+        {speakerKeyframe !== undefined && !off && (
           <SpeakerMarker
             keyframe={speakerKeyframe}
             mark={slot.settings.speaker ?? null}
@@ -200,45 +212,47 @@ export function TakeDrawer({
           </p>
         )}
 
-        <div className={styles.actions}>
-          {take && take.number !== slot.selected && (
-            <button
-              type="button"
-              className={controls.primary}
-              disabled={pending || busy}
-              title={busyTitle}
-              onClick={() => run(() => chooseTake(projectId, output, take.number))}
-            >
-              <Icon name="check" size={16} />
-              Use take {take.number}
-            </button>
-          )}
-          {state === "stale" && (
-            <button
-              type="button"
-              className={controls.secondary}
-              disabled={pending || busy}
-              title={busyTitle ?? "Keep the take in use although what it was made from changed"}
-              onClick={() => run(() => keepTake(projectId, output))}
-            >
-              Keep as it is
-            </button>
-          )}
-          {generates && (
-            <button
-              type="button"
-              className={slot.takes.length && !needed ? controls.secondary : controls.primary}
-              disabled={pending || making || !!needs || (!ready && !slot.takes.length)}
-              title={needs ?? (!ready ? "What it's made from isn't done yet" : undefined)}
-              onClick={() => run(() => makeTake(projectId, output, !needed))}
-            >
-              <Icon name={slot.takes.length ? "redo" : "play"} size={16} />
-              {making ? "Queued…" : slot.takes.length ? "Make another take" : "Make it"}
-            </button>
-          )}
-        </div>
+        {!off && (
+          <div className={styles.actions}>
+            {take && take.number !== slot.selected && (
+              <button
+                type="button"
+                className={controls.primary}
+                disabled={pending || busy}
+                title={busyTitle}
+                onClick={() => run(() => chooseTake(projectId, output, take.number))}
+              >
+                <Icon name="check" size={16} />
+                Use take {take.number}
+              </button>
+            )}
+            {state === "stale" && (
+              <button
+                type="button"
+                className={controls.secondary}
+                disabled={pending || busy}
+                title={busyTitle ?? "Keep the take in use although what it was made from changed"}
+                onClick={() => run(() => keepTake(projectId, output))}
+              >
+                Keep as it is
+              </button>
+            )}
+            {generates && (
+              <button
+                type="button"
+                className={slot.takes.length && !needed ? controls.secondary : controls.primary}
+                disabled={pending || making || !!needs || (!ready && !slot.takes.length)}
+                title={needs ?? (!ready ? "What it's made from isn't done yet" : undefined)}
+                onClick={() => run(() => makeTake(projectId, output, !needed))}
+              >
+                <Icon name={slot.takes.length ? "redo" : "play"} size={16} />
+                {making ? "Queued…" : slot.takes.length ? "Make another take" : "Make it"}
+              </button>
+            )}
+          </div>
+        )}
 
-        {step.uploadable && (
+        {step.uploadable && !off && (
           <form className={`${styles.upload} ${controls.fields}`} onSubmit={upload}>
             <label>
               Upload a take <span className={controls.optional}>made elsewhere</span>
@@ -251,7 +265,7 @@ export function TakeDrawer({
           </form>
         )}
 
-        {generates && models.length > 0 && (
+        {generates && models.length > 0 && !off && (
           <ModelChoice
             step={step}
             models={models}
@@ -262,7 +276,7 @@ export function TakeDrawer({
           />
         )}
 
-        {seedable && (
+        {seedable && !off && (
           <SeedPin
             pinned={slot.seed}
             inUse={seed}
@@ -283,6 +297,54 @@ export function TakeDrawer({
         )}
       </div>
     </dialog>
+  );
+}
+
+/**
+ * Whether the output is needed (its needed setting), which the user turns off for one that isn't, such as lip sync for
+ * a shot whose speaker's mouth isn't seen, and back on; label: the step's. It shows a click at once, and what's saved
+ * once the page has it.
+ */
+function NeededToggle({
+  label,
+  needed,
+  disabled,
+  title,
+  onChange,
+}: {
+  label: string;
+  needed: boolean;
+  disabled: boolean;
+  title?: string;
+  onChange: (needed: boolean) => void;
+}) {
+  const [shown, setShown] = useState(needed);
+  const [saved, setSaved] = useState(needed);
+  if (needed !== saved) {
+    setSaved(needed);
+    setShown(needed);
+  }
+  return (
+    <div className={`${styles.needed} ${controls.fields}`}>
+      <label className={styles.neededLabel}>
+        <input
+          type="checkbox"
+          checked={shown}
+          disabled={disabled}
+          title={title}
+          onChange={(event) => {
+            setShown(event.target.checked);
+            onChange(event.target.checked);
+          }}
+        />
+        Needs {label.toLowerCase()}
+      </label>
+      <p className={controls.hint}>
+        {shown
+          ? "Turn it off for a shot that doesn't need it, such as one where the speaker's mouth isn't seen; its video is used as it is."
+          : "Turned off for this shot. Its takes are kept, so turning it back on uses the last one again if it still fits."}
+      </p>
+    </div>
   );
 }
 

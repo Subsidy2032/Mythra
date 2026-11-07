@@ -163,7 +163,7 @@ def test_project_rules_steps(client):
         "uploadable": True,
         "settings": [],
     }
-    assert {step["name"]: step["settings"] for step in steps if step["settings"]} == {"lipsync": ["speaker"]}
+    assert {step["name"]: step["settings"] for step in steps if step["settings"]} == {"lipsync": ["speaker", "needed"]}
     assert [by_name[name]["media"] for name in ("script", "keyframe", "video", "subtitles")] == [
         "script", "image", "video", "captions",
     ]
@@ -217,7 +217,7 @@ def test_producing_a_scene_through_a_job(client, pipeline, project_id, produced)
     assert {status["state"] for status in statuses} <= {"done", "skipped"}
     voice = next(s for s in statuses if s["step"] == "voice" and s["target"]["shot"] == "shot_02")
     assert voice == {"step": "voice", "state": "done", "ready": True, "takes": 1, "selected": 1, "message": None,
-                     "seed": None, "seed_from": None, "needs": None,
+                     "seed": None, "seed_from": None, "needs": None, "settings": {},
                      "target": {"scene": 1, "shot": "shot_02", "effect": None, "asset_kind": None, "asset_id": None,
                                 "image": None}}
     assert client.get(SCENE_1 + "/next").json() == []
@@ -418,7 +418,7 @@ def test_setting_an_outputs_settings(client, project_id, produced):
         return client.put(path, params={"shot": "shot_02"}, json={"speaker": {"x": x, "y": 0.4, "keyframe": keyframe}})
 
     settings = client.get(SCENE_1 + "/slots/lipsync", params={"shot": "shot_02"}).json()["settings"]
-    assert settings == {"speaker": {"x": 0.5, "y": 0.4, "keyframe": 1}}
+    assert settings == {"speaker": {"x": 0.5, "y": 0.4, "keyframe": 1}, "needed": True}
     assert speaker(1.5).status_code == 400
     assert client.put(path, params={"shot": "shot_02"}, json={"mouth": "open"}).status_code == 400
     wrong = speaker(0.5, keyframe=3)

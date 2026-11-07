@@ -27,6 +27,12 @@ const NEEDS_WORK: SlotState[] = ["pending", "failed", "stale"];
 /** Whether the API's state needs a run: not made yet, failed, or out of date. */
 export const needsWork = (state: SlotState) => NEEDS_WORK.includes(state);
 
+/**
+ * Whether the user turned the output off (its needed setting), so it isn't needed: unlike one the script makes
+ * unnecessary, it opens its takes, to turn it back on.
+ */
+export const turnedOff = (status: SlotStatus) => status.state === "skipped" && status.settings.needed === false;
+
 /** One output: its status, what the board shows, and its key (see outputKey). */
 export type Cell = { status: SlotStatus; state: CellState; key: string };
 

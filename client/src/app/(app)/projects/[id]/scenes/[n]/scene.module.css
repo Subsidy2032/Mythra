@@ -491,6 +491,16 @@
   cursor: default;
 }
 
+/* Turned off by the user, it still opens, to turn it back on. */
+a.notNeeded {
+  cursor: pointer;
+}
+
+a.notNeeded:hover,
+a.notNeeded:focus-visible {
+  opacity: 0.85;
+}
+
 .notNeeded .preview {
   padding: 8px 10px;
   border-style: dashed;

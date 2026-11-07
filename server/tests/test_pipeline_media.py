@@ -382,10 +382,10 @@ def video_made(pipeline, project_id, scene):
     run_through(pipeline, project_id, scene, "voice", "keyframe", "video")
 
 
-def mark(pipeline, project_id, scene, x, keyframe=1, shot="shot_02", step="lipsync"):
-    """Mark the speaker's face in the shot at x (and y 0.4) on keyframe take keyframe."""
+def mark(pipeline, project_id, scene, x, keyframe=1, shot="shot_02", step="lipsync", needed=True):
+    """Mark the speaker's face in the shot at x (and y 0.4) on keyframe take keyframe, with lip sync on or off."""
     speaker = {"x": x, "y": 0.4, "keyframe": keyframe}
-    pipeline.set_settings(project_id, scene, step, {"speaker": speaker}, shot=shot)
+    pipeline.set_settings(project_id, scene, step, {"speaker": speaker, "needed": needed}, shot=shot)
 
 
 def test_lipsync_waits_for_its_speaker_to_be_marked(pipeline, project_id, scene, kit):
@@ -412,6 +412,7 @@ def test_the_marked_speaker_reaches_the_lipsync_model(pipeline, project_id, scen
     assert (status.ready, status.needs) == (True, None)
     assert pipeline.slot(project_id, scene, "lipsync", shot="shot_02").settings == {
         "speaker": {"x": 0.25, "y": 0.4, "keyframe": 1},
+        "needed": True,
     }
     pipeline.run(project_id, scene, "lipsync", shot="shot_02")
     [request] = kit.calls_of(ModelType.LIPSYNC)
@@ -439,10 +440,71 @@ def test_another_keyframe_take_needs_the_speaker_marked_again(pipeline, project_
     assert lipsync_status(pipeline, project_id, scene).needs == (
         "The speaker's face was marked on keyframe take 1, and take 2 is in use; mark it again"
     )
+    # Moved, the mark has to be on the keyframe in use; left as it was, it can be sent back (with other settings).
     with pytest.raises(ValueError, match="Keyframe take 2 is in use; mark the speaker on that one"):
-        mark(pipeline, project_id, scene, 0.25)
+        mark(pipeline, project_id, scene, 0.3)
     mark(pipeline, project_id, scene, 0.3, keyframe=2)
     assert lipsync_status(pipeline, project_id, scene).needs is None
+
+
+def test_lipsync_turned_off_for_a_shot_is_not_needed_at_once_and_keeps_its_takes(pipeline, project_id, scene, kit):
+    video_made(pipeline, project_id, scene)
+    mark(pipeline, project_id, scene, 0.25)
+    pipeline.run(project_id, scene, "lipsync", shot="shot_02")
+
+    mark(pipeline, project_id, scene, 0.25, needed=False)
+
+    status = lipsync_status(pipeline, project_id, scene)
+    assert (status.state, status.message, status.needs) == ("skipped", "Turned off for this shot", None)
+    assert status.settings == {"speaker": {"x": 0.25, "y": 0.4, "keyframe": 1}, "needed": False}
+    slot = pipeline.slot(project_id, scene, "lipsync", shot="shot_02")
+    assert (slot.selected, len(slot.takes)) == (None, 1)
+    # Running it again only says so again.
+    pipeline.redo(project_id, scene, "lipsync", shot="shot_02")
+    assert len(kit.calls_of(ModelType.LIPSYNC)) == 1
+    assert lipsync_status(pipeline, project_id, scene).state == "skipped"
+
+
+def test_lipsync_turned_back_on_uses_its_take_again(pipeline, project_id, scene, kit):
+    video_made(pipeline, project_id, scene)
+    mark(pipeline, project_id, scene, 0.25)
+    pipeline.run(project_id, scene, "lipsync", shot="shot_02")
+    mark(pipeline, project_id, scene, 0.25, needed=False)
+
+    mark(pipeline, project_id, scene, 0.25)
+
+    assert lipsync_status(pipeline, project_id, scene).state == "done"
+    assert pipeline.slot(project_id, scene, "lipsync", shot="shot_02").selected == 1
+    # Turned back on with the speaker moved, there's no take of it yet.
+    mark(pipeline, project_id, scene, 0.25, needed=False)
+    mark(pipeline, project_id, scene, 0.6)
+    assert lipsync_status(pipeline, project_id, scene).state == "pending"
+
+
+def test_lipsync_can_be_turned_off_before_the_speaker_is_marked(pipeline, project_id, scene, kit):
+    video_made(pipeline, project_id, scene)
+
+    pipeline.set_settings(project_id, scene, "lipsync", {"needed": False}, shot="shot_02")
+
+    status = lipsync_status(pipeline, project_id, scene)
+    assert (status.state, status.ready, status.needs) == ("skipped", True, None)
+    pipeline.run_all(project_id, scene)
+    assert kit.calls_of(ModelType.LIPSYNC) == []
+    assert states(pipeline, project_id, scene, "assembly") == {("assembly", None): "done"}
+    # On again, it waits for the speaker.
+    pipeline.set_settings(project_id, scene, "lipsync", {"needed": True}, shot="shot_02")
+    assert lipsync_status(pipeline, project_id, scene).needs == "Mark the speaker's face on the keyframe"
+
+
+def test_a_marked_speaker_stays_when_another_keyframe_take_is_chosen(pipeline, project_id, scene, kit):
+    video_made(pipeline, project_id, scene)
+    mark(pipeline, project_id, scene, 0.25)
+    pipeline.redo(project_id, scene, "keyframe", shot="shot_02")
+
+    # The mark made on take 1 can still be sent back with lip sync turned off.
+    mark(pipeline, project_id, scene, 0.25, needed=False)
+
+    assert lipsync_status(pipeline, project_id, scene).state == "skipped"
 
 
 def test_a_speaker_is_only_marked_where_lipsync_needs_one(pipeline, project_id, scene, kit):
@@ -451,6 +513,8 @@ def test_a_speaker_is_only_marked_where_lipsync_needs_one(pipeline, project_id, 
     video_made(pipeline, project_id, scene)
     with pytest.raises(ValueError, match="lipsync for scene 1 shot_03 isn't needed: Only dialogue shots need lip sync"):
         mark(pipeline, project_id, scene, 0.5, shot="shot_03")
+    with pytest.raises(ValueError, match="shot_03 isn't needed: Only dialogue shots need lip sync"):
+        pipeline.set_settings(project_id, scene, "lipsync", {"needed": False}, shot="shot_03")
     with pytest.raises(ValueError, match="video takes no settings"):
         mark(pipeline, project_id, scene, 0.5, step="video")
     # Settings are read with the step's model, which knows only its own and checks their values.

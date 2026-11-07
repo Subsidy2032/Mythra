@@ -5,7 +5,7 @@ import { Icon, type IconName } from "@/components/icon";
 import { StateBadge } from "@/components/state-badge";
 import type { Editing, Project, Shot, StepInfo } from "@/lib/api";
 import { referenceUrl, takeUrl, type TakeFileOptions } from "@/lib/files";
-import { idLabel, slotOf, STATE_LABELS, type Board, type Cell, type ShotRow } from "@/lib/scene-board";
+import { idLabel, slotOf, STATE_LABELS, turnedOff, type Board, type Cell, type ShotRow } from "@/lib/scene-board";
 
 import styles from "./scene.module.css";
 import { CutRow } from "./transitions";
@@ -39,18 +39,29 @@ function entryName(project: Project, cell: Cell): string {
 /**
  * One output on the board, which opens its takes: the take in use (an image, or for a video the shot's keyframe; audio
  * and captions as an icon), or where it stands without one. poster: the keyframe a video is shown by. One that isn't
- * needed (such as lip sync for narration) is grayed out with the reason, and opens nothing: there's nothing to do.
+ * needed (such as lip sync for narration) is grayed out with the reason, and opens nothing: there's nothing to do;
+ * one the user turned off is grayed out the same way but opens its takes, to turn it back on.
  */
 function CellView({ project, cell, step, poster }: { project: Project; cell: Cell; step: StepInfo; poster?: string | null }) {
   if (cell.state === "skipped") {
-    return (
-      <div className={`${styles.cell} ${styles.notNeeded}`} data-media={step.media} aria-label={`${step.label}: Not needed`}>
+    const content = (
+      <>
         <span className={styles.preview}>
           <span className={styles.reason}>{cell.status.message ?? "Not needed"}</span>
         </span>
         <span className={styles.cellFooter}>
           <StateBadge state="skipped" />
         </span>
+      </>
+    );
+    const label = `${step.label}: Not needed`;
+    return turnedOff(cell.status) ? (
+      <Link href={`?output=${cell.key}`} scroll={false} className={`${styles.cell} ${styles.notNeeded}`} data-media={step.media} aria-label={label}>
+        {content}
+      </Link>
+    ) : (
+      <div className={`${styles.cell} ${styles.notNeeded}`} data-media={step.media} aria-label={label}>
+        {content}
       </div>
     );
   }

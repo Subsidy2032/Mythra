@@ -11,6 +11,7 @@ import {
   parseOutputKey,
   progressOf,
   runSummary,
+  turnedOff,
   waitingOnUser,
 } from "@/lib/scene-board";
 import { RULES } from "@/test/rules";
@@ -29,6 +30,7 @@ function status(step: string, target: Partial<Target> = {}, fields: Partial<Slot
     selected: 1,
     message: null,
     needs: null,
+    settings: {},
     seed: null,
     seed_from: null,
     ...fields,
@@ -265,4 +267,11 @@ it("adds up a scene's states for its progress bar", () => {
   const states: Partial<Record<SlotState, number>> = { done: 5, skipped: 1, stale: 2, failed: 1, pending: 3 };
   expect(progressOf(states)).toEqual({ finished: 6, stale: 2, failed: 1, pending: 3, total: 12 });
   expect(progressOf({})).toEqual({ finished: 0, stale: 0, failed: 0, pending: 0, total: 0 });
+});
+
+it("tells an output the user turned off from one the script makes unnecessary", () => {
+  expect(turnedOff(status("lipsync", { shot: "shot_02" }, { state: "skipped", settings: { needed: false } }))).toBe(true);
+  expect(turnedOff(status("lipsync", { shot: "shot_01" }, { state: "skipped" }))).toBe(false);
+  // Off but not yet skipped (a take was still in use), it shows as it stands.
+  expect(turnedOff(status("lipsync", { shot: "shot_02" }, { state: "stale", settings: { needed: false } }))).toBe(false);
 });

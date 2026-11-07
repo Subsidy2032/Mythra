@@ -34,6 +34,13 @@ def without_audio(mp4: bytes) -> bytes:
         return path.read_bytes()
 
 
+def frame_size(mp4: bytes) -> tuple[int, int]:
+    """The width and height of the video's frames, in pixels."""
+    with av.open(io.BytesIO(mp4), "r") as source:
+        video = source.streams.video[0]
+        return video.width, video.height
+
+
 def mp4_from_frames(frames: Any, fps: int) -> bytes:
     """An H.264 MP4, without sound, of frames: an array of shape (frames, height, width, 3) of 8-bit RGB."""
     with mp4_file() as path:

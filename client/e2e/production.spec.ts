@@ -20,6 +20,20 @@ async function project(request: APIRequestContext, { scripted = false } = {}) {
   return call;
 }
 
+type Call = Awaited<ReturnType<typeof asAlice>>;
+
+/**
+ * Produces scene 1 whole, as the user does: a run, which stops before Mara's lip sync, marking her face on shot 2's
+ * keyframe, and a run of the rest.
+ */
+async function produceScene(call: Call, request: APIRequestContext) {
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await moveJobs(request, "finish");
+  await call("PUT", "/projects/night-signal/scenes/1/slots/lipsync/speaker?shot=shot_02", { data: { x: 0.5, y: 0.4, keyframe: 1 } });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await moveJobs(request, "finish");
+}
+
 async function openScene(page: Page) {
   await logIn(page, "alice", ALICE_PASSWORD);
   await expect(page).toHaveURL("/");
@@ -119,7 +133,7 @@ test("running the scene says what it will make, then makes it", async ({ page, r
 
   await page.getByRole("button", { name: "Run scene" }).click();
   const dialog = page.getByRole("dialog", { name: "Run scene 1?" });
-  await expect(dialog.getByRole("listitem")).toHaveText([
+  await expect(dialog.getByRole("list").first().getByRole("listitem")).toHaveText([
     "Reference images2",
     "Voice2",
     "Keyframe2",
@@ -130,16 +144,39 @@ test("running the scene says what it will make, then makes it", async ({ page, r
     "Subtitles1",
     "Scene1",
   ]);
+  // Mara's lip sync needs her face marked first, so the run stops before it.
+  await expect(dialog.getByRole("list").last()).toHaveText(["Lip sync · Shot 2 Mark the speaker's face on the keyframe"]);
   await dialog.getByRole("button", { name: "Run" }).click();
   await expect(jobsBar(page)).toContainText("Everything in Scene 1");
   await expect(page.getByRole("button", { name: "Running…" })).toBeDisabled();
   await moveJobs(request, "finish");
 
   await expect(jobsBar(page)).toBeHidden();
-  await expect(page.getByRole("button", { name: "All done" })).toBeDisabled();
   await expect(shots(page).nth(2).getByRole("link", { name: "Video: Done, take 1" })).toBeVisible();
   const [job] = (await apiState(request)).jobs.slice(-1);
   expect(job.kind).toBe("run_all");
+
+  // Marking her face on the keyframe lets her lip sync, and the rest, be made.
+  await shots(page).nth(2).getByRole("link", { name: "Lip sync: Waiting" }).click();
+  await expect(drawer(page)).toContainText("Mark the speaker's face on the keyframe.");
+  await expect(drawer(page).getByRole("button", { name: "Make it" })).toBeDisabled();
+  await expect(drawer(page).getByTestId("speaker-dot")).toHaveCount(0);
+  await drawer(page).getByRole("button", { name: "Mark the speaker's face" }).click({ position: { x: 20, y: 10 } });
+  await expect(drawer(page).getByTestId("speaker-dot")).toBeVisible();
+  await expect(drawer(page)).not.toContainText("Mark the speaker's face on the keyframe.");
+  await expect(drawer(page).getByRole("button", { name: "Make it" })).toBeEnabled();
+  const speaker = (await apiState(request)).scenes["night-signal"]["1"].slots["lipsync/shot_02"].speaker;
+  expect(speaker.keyframe).toBe(1);
+  expect(speaker.x).toBeGreaterThan(0);
+  expect(speaker.y).toBeGreaterThan(0);
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "Run scene" }).click();
+  await expect(dialog.getByRole("list").first().getByRole("listitem")).toHaveText(["Lip sync1", "Scene1"]);
+  await dialog.getByRole("button", { name: "Run" }).click();
+  await moveJobs(request, "finish");
+  await expect(page.getByRole("button", { name: "All done" })).toBeDisabled();
+  await expect(shots(page).nth(2).getByRole("link", { name: "Lip sync: Done, take 1" })).toBeVisible();
 });
 
 test("the whole scene plays with its captions once its shots are made, and is put together again after a change", async ({
@@ -153,9 +190,8 @@ test("the whole scene plays with its captions once its shots are made, and is pu
   await expect(player).toContainText("Once every shot's video and sound is made");
   await expect(player.getByRole("button", { name: /^Put/ })).toHaveCount(0);
 
-  // Queued behind the page's back, so it's reloaded to show what's made.
-  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
-  await moveJobs(request, "finish");
+  // Made behind the page's back, so it's reloaded to show what's made.
+  await produceScene(call, request);
   await page.reload();
   const video = player.getByLabel("The whole scene");
   await expect(video).toHaveAttribute("src", /\/files\/night-signal\/scenes\/1\/slots\/assembly\/file\b/);
@@ -193,8 +229,7 @@ test("shots dissolve into each other, and the scene opens from black, putting on
   request,
 }) => {
   const call = await project(request, { scripted: true });
-  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
-  await moveJobs(request, "finish");
+  await produceScene(call, request);
   await openScene(page);
   const player = page.getByRole("region", { name: "The whole scene", exact: true });
   await expect(player).toContainText("Cuts in · Fades out over 1 s");

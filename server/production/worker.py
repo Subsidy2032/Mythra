@@ -276,6 +276,8 @@ class Worker:
                 waiting = ", ".join(f"{dep.step} for {dep.target.describe()} ({state.dependencies[dep]})"
                                     for dep in state.waiting_on)
                 raise StepNotReadyError(f"{action.step} can't run yet: {action.target.describe()} waits on {waiting}")
+            if state.needs is not None:
+                raise StepNotReadyError(f"{action.step} can't run yet: {action.target.describe()}: {state.needs}")
             startable.append(action)
         free = self._free_threads()
         for action in startable:

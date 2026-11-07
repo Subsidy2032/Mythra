@@ -54,6 +54,7 @@ from server.production.models import (
     Script,
     Shot,
     Slot,
+    SpeakerMark,
     Take,
     TakeInput,
     Track,
@@ -62,6 +63,7 @@ from server.production.models import (
     check_document_sizes,
 )
 from server.production.steps.base_step import Step, StepError
+from server.production.steps.keyframe_step import KeyframeStep
 from server.production.steps.order import order_steps, step_classes
 from server.production.steps.reference_image_step import (
     PICTURE_STEPS,
@@ -127,6 +129,9 @@ class SlotStatus:
     # The seed the next run uses and where it comes from (StepContext.seed); None for a new one each run.
     seed: int | None = None
     seed_from: SeedSource | None = None
+    # What the user has to do before it can run (Step.needs), such as marking the speaker's face; it isn't ready
+    # until then.
+    needs: str | None = None
 
 
 @dataclass(frozen=True)
@@ -159,6 +164,8 @@ class Readiness:
     model: Model | None
     # Whether its step is EXCLUSIVE.
     exclusive: bool
+    # What the user has to do before it can run (Step.needs), or None.
+    needs: str | None = None
 
     @property
     def waiting_on(self) -> list[Action]:
@@ -1032,6 +1039,7 @@ class Pipeline:
                 },
                 model=None if step.MODEL_TYPE is None else ctx.model(step),
                 exclusive=step.EXCLUSIVE,
+                needs=step.needs(ctx, action.target),
             )
         return readiness
 
@@ -1138,6 +1146,32 @@ class Pipeline:
         """
         ctx = self._context(project_id, scene)
         self._set_seed(ctx, _step(step_name), self._target(ctx, step_name, scene, shot, effect), seed)
+
+    @_logged
+    def mark_speaker(self, project_id: str, scene: int, step_name: str, mark: SpeakerMark, *, shot: str) -> None:
+        """Mark where the speaker's face is on the shot's keyframe, for a step that takes it (lip sync), which can't
+        run without it. mark.keyframe must be the keyframe take in use, the one the user marked. Moving the mark makes
+        a take made from another stale."""
+        ctx = self._context(project_id, scene)
+        step = _step(step_name)
+        if not step.MARKS_SPEAKER:
+            raise ValueError(f"{step_name} doesn't take a speaker")
+        target = self._target(ctx, step_name, scene, shot, None)
+        try:
+            skip_reason = ctx.plan(step, target).skip_reason
+        except StepError:
+            # What it's made from isn't done yet, which doesn't stop the speaker being marked.
+            skip_reason = None
+        if skip_reason is not None:
+            raise ValueError(f"{target.describe()} doesn't need a speaker: {skip_reason}")
+        keyframe = ctx.selected_take(KeyframeStep.NAME, target)
+        if keyframe is None:
+            raise StepNotReadyError(f"{target.describe()} has no keyframe to mark the speaker on yet")
+        if keyframe.number != mark.keyframe:
+            raise ValueError(f"Keyframe take {keyframe.number} is in use; mark the speaker on that one")
+        ctx.slot(step.NAME, target).speaker = mark
+        ctx.save()
+        _info("speaker marked", step=step.NAME, target=target.describe(), x=mark.x, y=mark.y, keyframe=mark.keyframe)
 
     @_logged
     def take_path(
@@ -1377,16 +1411,18 @@ class Pipeline:
         state, message = self._state(ctx, step, target)
         slot = ctx.slot(step.NAME, target)
         seed, seed_from = ctx.seed(step, target)
+        needs = step.needs(ctx, target)
         return SlotStatus(
             step=step.NAME,
             target=target,
             state=state,
-            ready=not self._waiting_on(ctx, step, target),
+            ready=not self._waiting_on(ctx, step, target) and needs is None,
             takes=len(slot.takes),
             selected=slot.selected,
             message=message,
             seed=seed,
             seed_from=seed_from,
+            needs=needs,
         )
 
     def _run(
@@ -1407,6 +1443,10 @@ class Pipeline:
         not_ready = {t: waiting for t in targets if (waiting := self._waiting_on(ctx, step, t))}
         if not_ready:
             details = "; ".join(f"{t.describe()} waits on {', '.join(w)}" for t, w in not_ready.items())
+            raise StepNotReadyError(f"{step_name} can't run yet: {details}")
+        needs = {t: need for t in targets if (need := step.needs(ctx, t))}
+        if needs:
+            details = "; ".join(f"{t.describe()}: {need}" for t, need in needs.items())
             raise StepNotReadyError(f"{step_name} can't run yet: {details}")
         for target in targets:
             action = Action(step_name, target)
@@ -1441,6 +1481,9 @@ class Pipeline:
         waiting = self._waiting_on(ctx, step, target)
         if waiting:
             raise StepNotReadyError(f"{step.NAME} for {target.describe()} waits on {', '.join(waiting)}")
+        needs = step.needs(ctx, target)
+        if needs is not None:
+            raise StepNotReadyError(f"{step.NAME} for {target.describe()} can't run yet: {needs}")
         slot = ctx.slot(step.NAME, target)
         started = time.perf_counter()
         _info("step started")

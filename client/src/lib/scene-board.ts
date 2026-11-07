@@ -231,6 +231,20 @@ export function runSummary(board: Board): { step: StepInfo; count: number }[] {
     .filter(({ count }) => count > 0);
 }
 
+/**
+ * The shots' outputs that wait for the user before they can be made (SlotStatus.needs), such as lip sync for a shot
+ * whose speaker isn't marked: what a run of the whole scene stops before, as "Lip sync · Shot 2", with what to do.
+ */
+export function waitingOnUser(board: Board): { output: string; needs: string }[] {
+  return board.shots.flatMap((row) =>
+    board.shotSteps.flatMap((step) =>
+      (row.cells[step.name] ?? [])
+        .filter((cell) => cell.status.needs !== null && cell.state !== "skipped")
+        .map((cell) => ({ output: `${step.label} · ${idLabel(row.id)}`, needs: cell.status.needs! })),
+    ),
+  );
+}
+
 /** A scene's outputs by how far along they are, for a progress bar: finished, out of date, failed, and the rest. */
 export function progressOf(states: Partial<Record<SlotState, number>>) {
   const count = (state: SlotState) => states[state] ?? 0;

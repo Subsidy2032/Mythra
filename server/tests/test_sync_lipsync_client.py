@@ -110,6 +110,23 @@ def test_each_model_is_asked_for_by_its_id_with_the_same_options(api, model, mod
     assert sent["options"][2] == json.dumps({"sync_mode": "silence"}).encode()
 
 
+def test_a_marked_speaker_is_sent_as_a_pixel_on_their_face_in_the_first_frame(api):
+    # VIDEO is 64x36.
+    SyncLipSyncClient(SYNC_3).generate(LipSyncInput(VIDEO, AUDIO, speaker=(0.5, 0.25)))
+
+    assert json.loads(form(api.requests[0])["options"][2]) == {
+        "sync_mode": "silence",
+        "active_speaker_detection": {"auto_detect": False, "frame_number": 0, "coordinates": [32, 9]},
+    }
+
+
+def test_a_speaker_on_the_frames_edge_is_its_last_pixel(api):
+    SyncLipSyncClient(SYNC_3).generate(LipSyncInput(VIDEO, AUDIO, speaker=(1.0, 1.0)))
+
+    coordinates = json.loads(form(api.requests[0])["options"][2])["active_speaker_detection"]["coordinates"]
+    assert coordinates == [63, 35]
+
+
 def test_a_failed_job_says_why(api):
     api.statuses = [status("FAILED", error="No face found in the video", errorCode="generation_no_face_detected")]
 

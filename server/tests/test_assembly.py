@@ -6,7 +6,16 @@ from fractions import Fraction
 import av
 import numpy as np
 import pytest
-from conftest import KIT_LIPSYNC_COLOR, KIT_VIDEO_COLOR, kit_mp3, script_dict, shot, states
+from conftest import (
+    KIT_LIPSYNC_COLOR,
+    KIT_VIDEO_COLOR,
+    kit_mp3,
+    mark_speakers,
+    run_all_marking_speakers,
+    script_dict,
+    shot,
+    states,
+)
 
 from server.clients.mock_client.mock_mp4 import mp4, mp4_shape, panning
 from server.clients.video_files import mp4_from_frames
@@ -323,7 +332,7 @@ SCENE = script_dict(
 def made_scene(pipeline, project_id, kit, script=SCENE):
     kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script)
     scene = pipeline.new_scene(project_id)
-    pipeline.run_all(project_id, scene)
+    run_all_marking_speakers(pipeline, project_id, scene)
     return scene
 
 
@@ -337,6 +346,8 @@ def test_the_scene_is_assembled_last_without_a_model(pipeline, project_id, kit):
     scene = pipeline.new_scene(project_id)
     for step in ("script", "reference_image", "voice", "keyframe", "video", "lipsync", "sound_effect", "ambience",
                  "music", "subtitles"):
+        if step == "lipsync":
+            mark_speakers(pipeline, project_id, scene)
         pipeline.run(project_id, scene, step)
     calls_before = len(kit.calls)
     pipeline.run(project_id, scene, "assembly")

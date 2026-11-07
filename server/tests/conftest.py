@@ -31,6 +31,7 @@ from server.paths import ALEMBIC_INI_FILE
 from server.production.jobs import JobQueue
 from server.production.limits import Limits
 from server.production.media import MediaStore
+from server.production.models import SpeakerMark
 from server.production.pipeline import STEPS, Pipeline
 from server.production.store import ProjectStore
 from server.production.worker import Worker
@@ -350,6 +351,25 @@ def kit_project(pipeline, title, premise="A traveller returns home.", **options)
 def project_id(pipeline, kit, kit_catalog):
     """A project whose every step uses the kit platform."""
     return kit_project(pipeline, "Test Movie", style="Muted film look")
+
+
+def mark_speakers(pipeline, project_id, scene):
+    """Mark the middle of the keyframe as the speaker's face in each shot whose lip sync needs it and has a keyframe,
+    as the user does before lip sync runs."""
+    for status in pipeline.status(project_id, scene):
+        if status.step == "lipsync" and status.needs is not None:
+            shot = status.target.shot
+            keyframe = pipeline.slot(project_id, scene, "keyframe", shot=shot).selected
+            if keyframe is not None:
+                mark = SpeakerMark(x=0.5, y=0.5, keyframe=keyframe)
+                pipeline.mark_speaker(project_id, scene, "lipsync", mark, shot=shot)
+
+
+def run_all_marking_speakers(pipeline, project_id, scene):
+    """Run the whole scene, which stops before lip sync, mark the speakers, and run the rest, as the user does."""
+    done = pipeline.run_all(project_id, scene)
+    mark_speakers(pipeline, project_id, scene)
+    return done + pipeline.run_all(project_id, scene)
 
 
 def states(pipeline, project_id, scene, step_name=None):

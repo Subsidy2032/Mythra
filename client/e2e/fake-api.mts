@@ -167,17 +167,17 @@ const PROJECT_RULES = {
     },
   ],
   steps: [
-    { name: "script", label: "Script", scope: "scene", model_type: "text", media: "script", uploadable: false },
-    { name: "reference_image", label: "Reference images", scope: "asset", model_type: "image", media: "image", uploadable: true },
-    { name: "voice", label: "Voice", scope: "shot", model_type: "speech", media: "audio", uploadable: true },
-    { name: "keyframe", label: "Keyframe", scope: "shot", model_type: "image", media: "image", uploadable: true },
-    { name: "video", label: "Video", scope: "shot", model_type: "video", media: "video", uploadable: true },
-    { name: "lipsync", label: "Lip sync", scope: "shot", model_type: "lipsync", media: "video", uploadable: true },
-    { name: "sound_effect", label: "Sound effects", scope: "effect", model_type: "sound", media: "audio", uploadable: true },
-    { name: "ambience", label: "Ambience", scope: "scene", model_type: "sound", media: "audio", uploadable: true },
-    { name: "music", label: "Music", scope: "scene", model_type: "music", media: "audio", uploadable: true },
-    { name: "subtitles", label: "Subtitles", scope: "scene", model_type: null, media: "captions", uploadable: true },
-    { name: "assembly", label: "Scene", scope: "scene", model_type: null, media: "video", uploadable: false },
+    { name: "script", label: "Script", scope: "scene", model_type: "text", media: "script", uploadable: false, marks_speaker: false },
+    { name: "reference_image", label: "Reference images", scope: "asset", model_type: "image", media: "image", uploadable: true, marks_speaker: false },
+    { name: "voice", label: "Voice", scope: "shot", model_type: "speech", media: "audio", uploadable: true, marks_speaker: false },
+    { name: "keyframe", label: "Keyframe", scope: "shot", model_type: "image", media: "image", uploadable: true, marks_speaker: false },
+    { name: "video", label: "Video", scope: "shot", model_type: "video", media: "video", uploadable: true, marks_speaker: false },
+    { name: "lipsync", label: "Lip sync", scope: "shot", model_type: "lipsync", media: "video", uploadable: true, marks_speaker: true },
+    { name: "sound_effect", label: "Sound effects", scope: "effect", model_type: "sound", media: "audio", uploadable: true, marks_speaker: false },
+    { name: "ambience", label: "Ambience", scope: "scene", model_type: "sound", media: "audio", uploadable: true, marks_speaker: false },
+    { name: "music", label: "Music", scope: "scene", model_type: "music", media: "audio", uploadable: true, marks_speaker: false },
+    { name: "subtitles", label: "Subtitles", scope: "scene", model_type: null, media: "captions", uploadable: true, marks_speaker: false },
+    { name: "assembly", label: "Scene", scope: "scene", model_type: null, media: "video", uploadable: false, marks_speaker: false },
   ],
 };
 // What fake-speech offers; "plain" is the platform's default voice.
@@ -327,7 +327,15 @@ type FakeTake = {
   left_out: { output: string; reason: string }[];
   created_at: string;
 };
-type FakeSlot = { takes: FakeTake[]; selected: number | null; error: string | null; seed: number | null; stale: boolean };
+type FakeSpeaker = { x: number; y: number; keyframe: number };
+type FakeSlot = {
+  takes: FakeTake[];
+  selected: number | null;
+  error: string | null;
+  seed: number | null;
+  speaker: FakeSpeaker | null;
+  stale: boolean;
+};
 type FakeEdge = { fade_seconds: number; black_seconds: number };
 type FakeEditing = { opening: FakeEdge; ending: FakeEdge; cuts: Record<string, { kind: string; seconds: number }> };
 type FakeScene = {
@@ -357,6 +365,7 @@ type FakeStatus = {
   message: string | null;
   seed: number | null;
   seed_from: string | null;
+  needs: string | null;
 };
 type FakeShot = {
   id?: string;
@@ -430,7 +439,7 @@ function markEdited(scene: FakeScene): void {
 }
 
 function slotOf(scene: FakeScene, key: string): FakeSlot {
-  return (scene.slots[key] ??= { takes: [], selected: null, error: null, seed: null, stale: false });
+  return (scene.slots[key] ??= { takes: [], selected: null, error: null, seed: null, speaker: null, stale: false });
 }
 
 function addTake(
@@ -523,18 +532,31 @@ function seedOf(project: Project, step: string, at: FakeTarget, pinned: number |
   return seed === undefined ? { seed: null, seed_from: null } : { seed, seed_from: "project" };
 }
 
+/** What a dialogue shot's lip sync needs before it runs, as LipSyncStep.needs says: its speaker marked on the keyframe in use. */
+function speakerNeeds(scene: FakeScene, at: FakeTarget): string | null {
+  const mark = scene.slots[slotKey("lipsync", at)]?.speaker;
+  if (!mark) return "Mark the speaker's face on the keyframe";
+  const keyframe = scene.slots[slotKey("keyframe", at)]?.selected;
+  if (keyframe && keyframe !== mark.keyframe) {
+    return `The speaker's face was marked on keyframe take ${mark.keyframe}, and take ${keyframe} is in use; mark it again`;
+  }
+  return null;
+}
+
 /** Where every output of the scene stands, in the order of the steps, as GET .../status returns it. */
 function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
   const rows: FakeStatus[] = [];
   const stateOf = (step: string, at: FakeTarget) => rows.find((row) => row.step === step && slotKey(step, row.target) === slotKey(step, at))?.state;
   const satisfied = (step: string, at: FakeTarget) => SATISFIED.includes(stateOf(step, at) ?? "");
-  // skip: why the output isn't needed, as the real steps say; it's skipped from the start.
-  const add = (step: string, at: FakeTarget, skip: string | false, ready: boolean) => {
+  // skip: why the output isn't needed, as the real steps say; it's skipped from the start. needs: what the user has
+  // to do first, which keeps it from being ready.
+  const add = (step: string, at: FakeTarget, skip: string | false, ready: boolean, needs: string | null = null) => {
     const slot = scene.slots[slotKey(step, at)];
     const state = skip ? "skipped" : slot?.error ? "failed" : slot?.stale ? "stale" : slot?.selected ? "done" : "pending";
     const message = skip || slot?.error || (slot?.stale ? "What it was made from changed" : null);
     const seed = seedOf(project, step, at, slot?.seed ?? null);
-    rows.push({ step, target: at, state, ready, takes: slot?.takes.length ?? 0, selected: slot?.selected ?? null, message, ...seed });
+    const row = { step, target: at, state, ready: ready && !needs, takes: slot?.takes.length ?? 0, selected: slot?.selected ?? null };
+    rows.push({ ...row, message, needs, ...seed });
   };
   const sceneTarget = target({ scene: scene.number });
   add("script", sceneTarget, false, true);
@@ -551,7 +573,7 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
     const made = project.images[key];
     const at = target({ asset_kind: kind, asset_id: id });
     rows.push({ step: "reference_image", target: at, state: made ? "done" : "pending", ready: true, takes: made ? 1 : 0,
-                selected: made ? 1 : null, message: null, ...seedOf(project, "reference_image", at, null) });
+                selected: made ? 1 : null, message: null, needs: null, ...seedOf(project, "reference_image", at, null) });
   }
   for (const shot of shots) {
     const at = target({ scene: scene.number, shot: shot.id });
@@ -559,7 +581,7 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
     add("keyframe", at, false, scripted);
     add("video", at, false, satisfied("voice", at) && satisfied("keyframe", at));
     const lipsync = (shot.line_kind !== "dialogue" || !shot.line) && "Only dialogue shots need lip sync";
-    add("lipsync", at, lipsync, satisfied("video", at) && satisfied("voice", at));
+    add("lipsync", at, lipsync, satisfied("video", at) && satisfied("voice", at), lipsync ? null : speakerNeeds(scene, at));
   }
   for (const shot of shots) {
     for (const sound of shot.sounds) {
@@ -1388,8 +1410,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)(?:\?(.*))?$/,
     async (_request, [projectId, number, step, query]) => {
       const slot = slotOf(sceneOf(projectId, Number(number)), slotKey(step, slotTarget(number, query)));
-      const { takes, selected, error, seed } = slot;
-      return [200, { takes, selected, error, seed, skipped_hash: null }];
+      const { takes, selected, error, seed, speaker } = slot;
+      return [200, { takes, selected, error, seed, speaker, skipped_hash: null }];
     },
     "active",
   ],
@@ -1449,6 +1471,27 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const slot = slotOf(scene, slotKey(step, slotTarget(number, query)));
       slot.seed = seed;
       if (slot.selected) slot.stale = true;
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)\/speaker(?:\?(.*))?$/,
+    async (request, [projectId, number, step, query]) => {
+      const scene = sceneOf(projectId, Number(number));
+      ensureIdle(projectId);
+      if (!stepOf(step)?.marks_speaker) throw new HttpError(400, `${step} doesn't take a speaker`);
+      const at = slotTarget(number, query);
+      const mark = (await readJson(request)) as FakeSpeaker;
+      if (![mark.x, mark.y].every((value) => value >= 0 && value <= 1)) throw new HttpError(422, "x and y are from 0 to 1");
+      const keyframe = scene.slots[slotKey("keyframe", at)]?.selected;
+      if (!keyframe) throw new HttpError(409, `${at.shot} has no keyframe to mark the speaker on yet`);
+      if (keyframe !== mark.keyframe) throw new HttpError(400, `Keyframe take ${keyframe} is in use; mark the speaker on that one`);
+      const slot = slotOf(scene, slotKey(step, at));
+      const moved = slot.speaker?.x !== mark.x || slot.speaker?.y !== mark.y;
+      slot.speaker = { x: mark.x, y: mark.y, keyframe: mark.keyframe };
+      if (moved && slot.selected) slot.stale = true;
       return [204];
     },
     "active",

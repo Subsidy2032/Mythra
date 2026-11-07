@@ -11,6 +11,7 @@ import {
   parseOutputKey,
   progressOf,
   runSummary,
+  waitingOnUser,
 } from "@/lib/scene-board";
 import { RULES } from "@/test/rules";
 
@@ -27,6 +28,7 @@ function status(step: string, target: Partial<Target> = {}, fields: Partial<Slot
     takes: 1,
     selected: 1,
     message: null,
+    needs: null,
     seed: null,
     seed_from: null,
     ...fields,
@@ -148,6 +150,21 @@ it("says what each step has done, what it can make now and what waits", () => {
   expect([progress.lipsync.done, progress.lipsync.state]).toEqual([1, "skipped"]);
   expect(progress.sound_effect.state).toBe("failed");
   expect([progress.music.state, progress.music.runnable]).toEqual(["waiting", []]);
+});
+
+it("names the shots' outputs a run stops before, since they need the user first", () => {
+  const needs = "Mark the speaker's face on the keyframe";
+  const statuses = [
+    ...STATUS,
+    status("lipsync", { shot: "shot_02" }, { state: "pending", selected: null, takes: 0, ready: false, needs }),
+  ];
+  const board = buildBoard(STEPS, statuses, SCRIPT, []);
+
+  expect(waitingOnUser(board)).toEqual([{ output: "Lip sync · Shot 2", needs }]);
+  // It isn't one a run of its step can make now.
+  const lipsync = board.progress.find((each) => each.step.name === "lipsync")!;
+  expect(lipsync.runnable).toEqual([]);
+  expect(waitingOnUser(buildBoard(STEPS, STATUS, SCRIPT, []))).toEqual([]);
 });
 
 it("counts what running the scene would make, by step", () => {

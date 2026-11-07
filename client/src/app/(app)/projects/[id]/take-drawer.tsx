@@ -8,11 +8,12 @@ import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { StateBadge } from "@/components/state-badge";
 import type { SaveState } from "@/lib/action-errors";
-import type { ApiModelChoice, Model, Script, Slot, StepInfo, Take } from "@/lib/api";
+import type { ApiModelChoice, Model, Script, Slot, SpeakerMark, StepInfo, Take } from "@/lib/api";
 import { modelKey, modelRef } from "@/lib/project-form";
 import { idLabel, type CellState } from "@/lib/scene-board";
+import { pointIn } from "@/lib/speaker";
 
-import { chooseModel, chooseTake, keepTake, makeTake, pinSeed, uploadOutputTake, type Output } from "./take-actions";
+import { chooseModel, chooseTake, keepTake, makeTake, pinSeed, saveSpeaker, uploadOutputTake, type Output } from "./take-actions";
 import styles from "./take-drawer.module.css";
 
 const DATE = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
@@ -41,6 +42,9 @@ const ACCEPT: Record<StepInfo["media"], string> = {
  * uploaded). models: those that can run of the step's model type (none for a step made without one); model: the one
  * the project's step uses. seedable: whether the step's model takes a seed; seed: the one the next run uses, if any,
  * with where it comes from (inherited, when it isn't the output's own). busy: a job of the project runs, so edits wait.
+ * needs: what the user has to do before it can be made (no take can be made until then). speakerKeyframe: for an
+ * output that takes the speaker's face marked on the shot's keyframe (lip sync), the keyframe in use, or null without
+ * one; undefined for other outputs.
  */
 export function TakeDrawer({
   projectId,
@@ -63,6 +67,8 @@ export function TakeDrawer({
   seedable,
   seed,
   maxSeed,
+  needs,
+  speakerKeyframe,
 }: {
   projectId: string;
   output: Output;
@@ -84,6 +90,8 @@ export function TakeDrawer({
   seedable: boolean;
   seed: SeedInUse;
   maxSeed: number;
+  needs: string | null;
+  speakerKeyframe?: SpeakerKeyframe;
 }) {
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -147,8 +155,19 @@ export function TakeDrawer({
         <div className={styles.state}>
           <StateBadge state={state} />
           {message && <p>{message}</p>}
-          {!message && state === "waiting" && <p>It waits for what it&apos;s made from to be done.</p>}
+          {needs && <p>{needs}.</p>}
+          {!message && !needs && state === "waiting" && <p>It waits for what it&apos;s made from to be done.</p>}
         </div>
+
+        {speakerKeyframe !== undefined && (
+          <SpeakerMarker
+            keyframe={speakerKeyframe}
+            mark={slot.speaker}
+            disabled={pending || busy}
+            title={busyTitle}
+            onMark={(mark) => run(() => saveSpeaker(projectId, output, mark))}
+          />
+        )}
 
         <div className={styles.preview}>
           {take ? <Preview take={take} step={step} url={urls[take.number]} poster={poster} /> : <p>No take yet.</p>}
@@ -214,8 +233,8 @@ export function TakeDrawer({
             <button
               type="button"
               className={slot.takes.length && !needed ? controls.secondary : controls.primary}
-              disabled={pending || making || (!ready && !slot.takes.length)}
-              title={!ready ? "What it's made from isn't done yet" : undefined}
+              disabled={pending || making || !!needs || (!ready && !slot.takes.length)}
+              title={needs ?? (!ready ? "What it's made from isn't done yet" : undefined)}
               onClick={() => run(() => makeTake(projectId, output, !needed))}
             >
               <Icon name={slot.takes.length ? "redo" : "play"} size={16} />
@@ -269,6 +288,68 @@ export function TakeDrawer({
         )}
       </div>
     </dialog>
+  );
+}
+
+/** The keyframe a speaker is marked on: its file, and which take it is. */
+export type SpeakerKeyframe = { url: string; take: number } | null;
+
+/**
+ * Who speaks in the shot: the keyframe in use, where a click marks the speaker's face (and saves it at once), with a
+ * dot on the face marked, unless it was marked on another keyframe take. A click from the keyboard has no position,
+ * so it marks nothing.
+ */
+function SpeakerMarker({
+  keyframe,
+  mark,
+  disabled,
+  title,
+  onMark,
+}: {
+  keyframe: SpeakerKeyframe;
+  mark: SpeakerMark | null;
+  disabled: boolean;
+  title?: string;
+  onMark: (mark: SpeakerMark) => void;
+}) {
+  const shown = mark && keyframe && mark.keyframe === keyframe.take ? mark : null;
+  return (
+    <section className={styles.speaker} aria-labelledby="speaker-title">
+      <h3 id="speaker-title">Who speaks</h3>
+      {keyframe ? (
+        <>
+          <button
+            type="button"
+            className={styles.speakerImage}
+            disabled={disabled}
+            title={title}
+            aria-label={shown ? "Move the mark on the speaker's face" : "Mark the speaker's face"}
+            onClick={(event) => {
+              if (event.detail === 0) return;
+              const image = event.currentTarget.querySelector("img")!;
+              onMark({ ...pointIn(image.getBoundingClientRect(), event.clientX, event.clientY), keyframe: keyframe.take });
+            }}
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it */}
+            <img src={keyframe.url} alt={`Keyframe take ${keyframe.take}`} />
+            {shown && (
+              <span
+                className={styles.speakerDot}
+                style={{ left: `${shown.x * 100}%`, top: `${shown.y * 100}%` }}
+                data-testid="speaker-dot"
+              />
+            )}
+          </button>
+          <p className={controls.hint}>
+            {shown
+              ? "Lip sync moves the mouth of the face under the dot. Click another face to move it."
+              : "Click the speaker's face, so lip sync moves their mouth and not someone else's."}
+          </p>
+        </>
+      ) : (
+        <p className={controls.hint}>The speaker&apos;s face is marked on the shot&apos;s keyframe, once it has one.</p>
+      )}
+    </section>
   );
 }
 

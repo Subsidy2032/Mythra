@@ -51,12 +51,26 @@ def test_worker_runs_a_scene_and_records_each_target(pipeline, queue, worker, pr
 
     assert (finished.id, finished.status, finished.error) == (job.id, "succeeded", None)
     assert finished.finished_at is not None
-    assert set(states(pipeline, project_id, scene).values()) <= {"done", "skipped"}
-    # Every slot of the scene that's needed ran once, the script first.
+    # Every slot of the scene that's needed ran once, the script first, except the dialogue shot's lip sync, which
+    # waits for its speaker to be marked, and the scene put together from it.
+    unfinished = {key for key, state in states(pipeline, project_id, scene).items() if state not in ("done", "skipped")}
+    assert unfinished == {("lipsync", "shot_02"), ("assembly", None)}
     assert finished.progress[0] == {"step": "script", "scene": scene}
     needed = [status for status in pipeline.status(project_id, scene) if status.state != "skipped"]
-    assert len(finished.progress) == len(needed)
+    assert len(finished.progress) == len(needed) - 2
     assert worker.run_once() is None
+
+
+def test_a_job_for_lipsync_without_its_speaker_fails_saying_so(pipeline, queue, worker, project_id):
+    scene = pipeline.new_scene(project_id)
+    queue.enqueue_run(project_id, scene, "run_all")
+    worker.run_once()
+    job = queue.enqueue_run(project_id, scene, "run", step="lipsync", shot="shot_02")
+
+    finished = worker.run_once()
+
+    assert (finished.id, finished.status) == (job.id, "failed")
+    assert finished.error == "lipsync can't run yet: scene 1 shot_02: Mark the speaker's face on the keyframe"
 
 
 def test_a_running_job_shows_the_target_it_works_on(pipeline, queue, worker, project_id, kit):

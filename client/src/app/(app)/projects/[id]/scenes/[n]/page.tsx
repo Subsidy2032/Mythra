@@ -15,7 +15,7 @@ import {
   type SceneLength,
   type Script,
 } from "@/lib/api";
-import { buildBoard, runSummary } from "@/lib/scene-board";
+import { buildBoard, runSummary, waitingOnUser } from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
 
 import { LiveJobs } from "../../live-jobs";
@@ -75,6 +75,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
         targetSeconds={scene.target_seconds}
         plannedSeconds={length?.seconds ?? null}
         summary={runSummary(board).map(({ step, count }) => ({ label: step.label, count }))}
+        waiting={waitingOnUser(board)}
         scripted={script !== null}
         running={jobs.some((job) => job.scene === number)}
       />

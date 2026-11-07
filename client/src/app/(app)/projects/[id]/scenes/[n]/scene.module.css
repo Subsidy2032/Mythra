@@ -112,6 +112,24 @@
   font-family: var(--font-mono);
 }
 
+/* What a run stops before, since it needs the user first, such as a speaker to mark. */
+.waitingOnYou {
+  display: grid;
+  gap: 4px;
+  padding: 10px 14px;
+  list-style: none;
+  font-size: 0.9rem;
+  color: var(--muted);
+  background: var(--accent-soft);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.waitingOnYou span {
+  font-weight: 600;
+  color: var(--text);
+}
+
 /* Cards: the script, and the board's parts. */
 
 .scriptCard {

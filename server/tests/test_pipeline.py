@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from conftest import DEFAULT_OUTPUTS, kit_mp3, script_dict, shot, states
+from conftest import DEFAULT_OUTPUTS, kit_mp3, mark_speakers, script_dict, shot, states
 
 from server.catalog import ModelNotFoundError, PlatformNotFoundError
 from server.clients.base_client import ClientNotFoundError
@@ -440,6 +440,16 @@ def test_run_all_finishes_the_scene_and_next_actions_empties(pipeline, project_i
     actions = pipeline.run_all(project_id, scene)
 
     assert actions[0].step == "script"
+    # The dialogue shot's lip sync, and the scene put together from it, wait for its speaker to be marked.
+    assert pipeline.next_actions(project_id, scene) == []
+    assert {key for key, state in states(pipeline, project_id, scene).items() if state == "pending"} == {
+        ("lipsync", "shot_02"),
+        ("assembly", None),
+    }
+
+    mark_speakers(pipeline, project_id, scene)
+    pipeline.run_all(project_id, scene)
+
     assert pipeline.next_actions(project_id, scene) == []
     assert set(states(pipeline, project_id, scene).values()) <= {"done", "skipped"}
 

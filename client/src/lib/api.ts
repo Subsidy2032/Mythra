@@ -117,7 +117,15 @@ export type Slot = {
   selected: number | null;
   error: string | null;
   seed: number | null;
+  // A lip sync output's speaker, marked on the shot's keyframe; null until it's marked, and for other outputs.
+  speaker: SpeakerMark | null;
 };
+
+/**
+ * Where the speaker's face is in a shot, so lip sync moves that face's mouth: fractions of the keyframe's width and
+ * height from its top left, and the keyframe take it was marked on.
+ */
+export type SpeakerMark = { x: number; y: number; keyframe: number };
 
 /** done and skipped are finished; pending, failed and stale need work. */
 export type SlotState = "pending" | "done" | "skipped" | "failed" | "stale";
@@ -149,6 +157,8 @@ export type SlotStatus = {
   // each run. A run of inputs this seed already made a take of gets a new one.
   seed: number | null;
   seed_from: SeedSource | null;
+  // What the user has to do before it can run, such as marking the speaker's face; it isn't ready until then.
+  needs: string | null;
 };
 
 /** Where an output's seed comes from: its own pinned one, its entry's, or the project's for its model's type. */
@@ -329,6 +339,8 @@ export type StepInfo = {
   model_type: ModelType | null;
   media: "script" | "image" | "audio" | "video" | "captions";
   uploadable: boolean;
+  // Whether each output takes the speaker's face marked on the shot's keyframe, and can't run without it.
+  marks_speaker: boolean;
 };
 
 /** What a project can hold, for the form to check before sending it; the API checks everything again. */
@@ -800,6 +812,11 @@ export function acceptTake(token: string, projectId: string, slot: SlotRef): Pro
 /** Pins the seed every run of the output uses, or with null, lets each run pick a new one. */
 export function setSlotSeed(token: string, projectId: string, slot: SlotRef, seed: number | null): Promise<void> {
   return request(`${slotPath(projectId, slot)}/seed${slotQuery(slot)}`, { method: "PUT", token, body: { seed } });
+}
+
+/** Marks where the speaker's face is on the shot's keyframe (the take in use), for an output that takes it. */
+export function markSpeaker(token: string, projectId: string, slot: SlotRef, mark: SpeakerMark): Promise<void> {
+  return request(`${slotPath(projectId, slot)}/speaker${slotQuery(slot)}`, { method: "PUT", token, body: mark });
 }
 
 /** Adds a file made elsewhere as a new take, in use from then on; a voice's length is read from it. */

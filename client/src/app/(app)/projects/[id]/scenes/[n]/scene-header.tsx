@@ -18,8 +18,9 @@ const BUSY = "Wait for the running job to finish, or stop it";
  * The scene's number and direction (what happens in it, which the script is written from) with about how long it
  * should run (targetSeconds) against how long its shots run as planned (plannedSeconds, null without a script), the
  * button that runs everything that can run, and deleting the scene. summary: what a run would make, by step.
- * scripted: the scene has a script, so the summary counts its shots' outputs. running: one of the scene's jobs hasn't
- * finished. busy: a job of the project runs, so edits wait.
+ * scripted: the scene has a script, so the summary counts its shots' outputs. waiting: the outputs a run stops before,
+ * since they need the user first. running: one of the scene's jobs hasn't finished. busy: a job of the project runs,
+ * so edits wait.
  */
 export function SceneHeader({
   projectId,
@@ -29,6 +30,7 @@ export function SceneHeader({
   targetSeconds,
   plannedSeconds,
   summary,
+  waiting,
   scripted,
   running,
 }: {
@@ -39,6 +41,7 @@ export function SceneHeader({
   targetSeconds: number | null;
   plannedSeconds: number | null;
   summary: { label: string; count: number }[];
+  waiting: { output: string; needs: string }[];
   scripted: boolean;
   running: boolean;
 }) {
@@ -159,6 +162,18 @@ export function SceneHeader({
               </li>
             ))}
           </ul>
+          {waiting.length > 0 && (
+            <>
+              <p>It stops before these, and what&apos;s made from them, until you do what they need:</p>
+              <ul className={styles.waitingOnYou}>
+                {waiting.map(({ output, needs }) => (
+                  <li key={output}>
+                    <span>{output}</span> {needs}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
           <p>
             {scripted
               ? "Videos cost the most. The run stops at the first step that fails."

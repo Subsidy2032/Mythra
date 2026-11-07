@@ -22,7 +22,7 @@ from server.api.schemas import (
     TakeChoice,
     TargetLength,
 )
-from server.production.models import Cut, SceneState, Script, Slot
+from server.production.models import Cut, SceneState, Script, Slot, SpeakerMark
 from server.production.pipeline import CaptionFormat
 
 router = APIRouter(tags=["scenes"])
@@ -165,6 +165,14 @@ def set_seed(
     """Pin the seed every run of the output uses (its model must take one), or with null, pick a new one each run.
     Changing it makes the output stale."""
     pipeline.set_seed(project_id, scene, step, body.seed, shot=shot, effect=effect)
+
+
+@router.put(SLOT + "/speaker", status_code=204, dependencies=[Idle])
+def mark_speaker(project_id: str, scene: int, step: str, shot: str, body: SpeakerMark, pipeline: PipelineDep) -> None:
+    """Mark where the speaker's face is on the shot's keyframe, for a step that takes it (lip sync, which can't run
+    without it): x and y as fractions of the image's width and height from its top left, on the keyframe take in use
+    (keyframe). Moving it makes a take made from another stale."""
+    pipeline.mark_speaker(project_id, scene, step, body, shot=shot)
 
 
 @router.get(SLOT + "/file", response_class=FileResponse)

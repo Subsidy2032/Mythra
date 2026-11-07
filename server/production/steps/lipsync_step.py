@@ -1,8 +1,14 @@
-"""Matches the speaker's mouth to the voice in dialogue shots; narration doesn't need it."""
+"""Matches the speaker's mouth to the voice in dialogue shots; narration doesn't need it.
+
+Models can't tell who speaks when a shot shows more than one face, so the user marks the speaker's face on the shot's
+keyframe first (Slot.speaker), and the model is pointed at it in the video's first frame, which the keyframe is.
+"""
 
 from server.clients.payloads import LipSyncInput
 from server.constants.ai_platforms import ModelType
+from server.production.models import Shot
 from server.production.steps.base_step import Plan, Step, StepOutput
+from server.production.steps.keyframe_step import KeyframeStep
 from server.production.target import Target
 
 
@@ -14,6 +20,7 @@ class LipSyncStep(Step):
     EXTENSION = ".mp4"
     AFTER = "video"
     BEFORE = None
+    MARKS_SPEAKER = True
 
     def targets(self, ctx):
         return [Target.for_shot(ctx.current_scene.number, shot.assigned_id) for shot in ctx.shots()]
@@ -21,19 +28,43 @@ class LipSyncStep(Step):
     def dependencies(self, ctx, target):
         return [("video", target), ("voice", target)]
 
+    def needs(self, ctx, target):
+        if not _spoken(ctx.shot(target)):
+            return None
+        mark = ctx.slot(self.NAME, target).speaker
+        if mark is None:
+            return "Mark the speaker's face on the keyframe"
+        keyframe = ctx.selected_take(KeyframeStep.NAME, target)
+        if keyframe is not None and keyframe.number != mark.keyframe:
+            return (
+                f"The speaker's face was marked on keyframe take {mark.keyframe}, and take {keyframe.number} is in "
+                "use; mark it again"
+            )
+        return None
+
     def plan(self, ctx, target):
-        shot = ctx.shot(target)
-        if shot.line_kind != "dialogue" or not shot.line:
+        if not _spoken(ctx.shot(target)):
             return Plan(skip_reason="Only dialogue shots need lip sync")
+        # A take made before the speaker was marked keeps its inputs, and marking it makes the take stale.
+        mark = ctx.slot(self.NAME, target).speaker
         return Plan(
+            params={} if mark is None else {"speaker": [mark.x, mark.y]},
             files={
                 "video": ctx.selected_media("video", target),
                 "audio": ctx.selected_media("voice", target),
-            }
+            },
         )
 
     def produce(self, ctx, target, plan):
+        speaker = plan.params.get("speaker")
         request = LipSyncInput(
-            video=ctx.read_media(plan.files["video"].take), audio=ctx.read_media(plan.files["audio"].take)
+            video=ctx.read_media(plan.files["video"].take),
+            audio=ctx.read_media(plan.files["audio"].take),
+            speaker=None if speaker is None else (speaker[0], speaker[1]),
         )
         return StepOutput(ctx.client(self, plan).generate(request))
+
+
+def _spoken(shot: Shot) -> bool:
+    """Whether someone in the shot says its line, so their mouth has to match it."""
+    return shot.line_kind == "dialogue" and bool(shot.line)

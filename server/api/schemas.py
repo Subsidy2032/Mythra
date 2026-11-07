@@ -239,6 +239,8 @@ class SlotStatusOut(BaseModel):
     # each run. A run of inputs this seed already made a take of gets a new one.
     seed: int | None
     seed_from: SeedSource | None
+    # What the user has to do before it can run, such as marking the speaker's face; it isn't ready until then.
+    needs: str | None
 
     @classmethod
     def of(cls, status: SlotStatus) -> "SlotStatusOut":
@@ -475,6 +477,9 @@ class StepOut(BaseModel):
     model_type: ModelType | None
     media: StepMedia
     uploadable: bool
+    # Whether each output takes the speaker's face marked on the shot's keyframe (PUT .../slots/{step}/speaker), and
+    # can't run without it.
+    marks_speaker: bool
 
     @classmethod
     def of(cls, step: Step) -> "StepOut":
@@ -485,6 +490,7 @@ class StepOut(BaseModel):
             model_type=step.MODEL_TYPE,
             media=MEDIA[step.EXTENSION],
             uploadable=step.UPLOADABLE,
+            marks_speaker=step.MARKS_SPEAKER,
         )
 
 

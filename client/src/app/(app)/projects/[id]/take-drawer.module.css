@@ -321,3 +321,53 @@ a.input:hover {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Who speaks: the keyframe, where a click marks the speaker's face with a dot. */
+.speaker {
+  display: grid;
+  gap: 8px;
+}
+
+.speaker h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.speakerImage {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  overflow: hidden;
+  background: #000;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  cursor: crosshair;
+}
+
+.speakerImage:disabled {
+  cursor: not-allowed;
+}
+
+.speakerImage:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.speakerImage img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.speakerDot {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  background: var(--accent);
+  border: 3px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6), 0 2px 8px rgb(0 0 0 / 0.5);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}

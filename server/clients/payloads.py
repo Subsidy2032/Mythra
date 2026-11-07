@@ -79,3 +79,6 @@ class SoundInput:
 class LipSyncInput:
     video: bytes
     audio: bytes
+    # Where the speaker's face is in the video's first frame, as fractions (x, y) of its width and height from the top
+    # left; None leaves the face to the model.
+    speaker: tuple[float, float] | None = None

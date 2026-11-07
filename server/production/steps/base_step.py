@@ -97,6 +97,8 @@ class Step(ABC):
     # project and scene whole, and nothing else in the project runs beside it. Other steps save only their output,
     # and runs of them overlap.
     EXCLUSIVE: ClassVar[bool] = False
+    # Whether its outputs take the speaker's face marked on the shot's keyframe (Slot.speaker), as lip sync's do.
+    MARKS_SPEAKER: ClassVar[bool] = False
 
     @classmethod
     def track_input(cls, description: str, seconds: float) -> MusicInput | SoundInput:
@@ -118,6 +120,12 @@ class Step(ABC):
     @abstractmethod
     def produce(self, ctx: "StepContext", target: Target, plan: Plan) -> StepOutput:
         """Call the model with the plan and return the output to save as a new take."""
+
+    def needs(self, ctx: "StepContext", target: Target) -> str | None:
+        """What the user has to do before the step can run for the target, such as marking the speaker's face; or
+        None. Until then, it isn't ready, like an output whose dependencies aren't done, but a take made before stays
+        as it is."""
+        return None
 
     def check_take(self, ctx: "StepContext", take: Take) -> str | None:
         """Return a problem with a saved take, or None if it's usable."""

@@ -148,6 +148,15 @@ export async function OutputDrawer({
       seedable={!!step.model_type && !!model?.supports_seed}
       seed={seedOf(project, status, step.model_type)}
       maxSeed={rules.max_seed}
+      needs={status.needs}
+      // The speaker is marked on the shot's keyframe in use, which poster is.
+      speakerKeyframe={
+        step.marks_speaker
+          ? poster && poster.selected !== null
+            ? { url: takeUrl(project.id, slotOf(poster.step, poster.target), poster.selected), take: poster.selected }
+            : null
+          : undefined
+      }
     />
   );
 }

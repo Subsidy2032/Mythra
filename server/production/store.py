@@ -53,6 +53,7 @@ from server.production.models import (
     Record,
     SceneState,
     Slot,
+    SpeakerMark,
     Take,
     TakeInput,
     TakeSource,
@@ -668,7 +669,8 @@ def _load_slots(session: Session, project_id: str, scene_number: int | None) -> 
         )
     return {
         _slot_key(row): Slot(takes=takes[row.id], selected=row.selected, skipped_hash=row.skipped_hash,
-                             error=row.error, seed=row.seed)
+                             error=row.error, seed=row.seed,
+                             speaker=None if row.speaker is None else SpeakerMark.model_validate(row.speaker))
         for row in rows
     }
 
@@ -736,6 +738,7 @@ def _save_slot(
     row.skipped_hash = slot.skipped_hash
     row.error = slot.error
     row.seed = slot.seed
+    row.speaker = None if slot.speaker is None else slot.speaker.model_dump()
     added = []
     for take in slot.takes:
         saved = saved_takes.get((row.id, take.number))

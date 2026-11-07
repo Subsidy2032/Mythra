@@ -107,3 +107,14 @@ A type is more than data: it needs code (a `ModelType` value in `server/constant
 | `notes` | Where and when the values were verified |
 
 Leave capabilities at their "not supported" defaults until they're checked against the provider's documentation, and record the source in `notes`.
+
+## Send a model something new
+
+What a step sends its model goes through four places, and only these need to change:
+
+1. **The step's plan** (`plan()` in `server/production/steps/`). Put the value in `Plan.params` (or `files`, for another output's take). The plan is hashed, so a take made without the value goes stale once it changes, and a take made before the value existed stays in use as long as the plan leaves it out.
+2. **The payload** (`server/clients/payloads.py`): a field on the step's input, such as `LipSyncInput.speaker`, with a default so other clients ignore it. `produce()` copies it from the plan.
+3. **The clients that can use it** send it in their provider's terms (`options()` in `sync_lipsync_client.py` turns the speaker into sync.so's pixel coordinates). A capability in the table above says which models can, when not all of a type's clients can.
+4. **The docs**: `docs/api.md`, for what users and clients see.
+
+When the user sets the value on each output, add it to the step's `SETTINGS` model (lip sync's `LipSyncSettings`), and refuse what doesn't fit in `check_settings()`. The slot keeps it (`Slot.settings`), one route sets it for every step (`PUT .../slots/{step}/settings`), and `GET /project-rules` lists it on the step, so none of that changes. When the step can't run without it, say so from `needs()`: one place (`Pipeline._blockers`) keeps the output from running and tells the status, runs and workers why. The client needs a control for the new setting in the take panel (`take-drawer.tsx`, shown when the step lists it).

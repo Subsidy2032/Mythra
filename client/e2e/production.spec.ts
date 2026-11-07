@@ -29,7 +29,8 @@ type Call = Awaited<ReturnType<typeof asAlice>>;
 async function produceScene(call: Call, request: APIRequestContext) {
   await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
   await moveJobs(request, "finish");
-  await call("PUT", "/projects/night-signal/scenes/1/slots/lipsync/speaker?shot=shot_02", { data: { x: 0.5, y: 0.4, keyframe: 1 } });
+  const speaker = { x: 0.5, y: 0.4, keyframe: 1 };
+  await call("PUT", "/projects/night-signal/scenes/1/slots/lipsync/settings?shot=shot_02", { data: { speaker } });
   await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
   await moveJobs(request, "finish");
 }
@@ -165,7 +166,7 @@ test("running the scene says what it will make, then makes it", async ({ page, r
   await expect(drawer(page).getByTestId("speaker-dot")).toBeVisible();
   await expect(drawer(page)).not.toContainText("Mark the speaker's face on the keyframe.");
   await expect(drawer(page).getByRole("button", { name: "Make it" })).toBeEnabled();
-  const speaker = (await apiState(request)).scenes["night-signal"]["1"].slots["lipsync/shot_02"].speaker;
+  const speaker = (await apiState(request)).scenes["night-signal"]["1"].slots["lipsync/shot_02"].settings.speaker;
   expect(speaker.keyframe).toBe(1);
   expect(speaker.x).toBeGreaterThan(0);
   expect(speaker.y).toBeGreaterThan(0);

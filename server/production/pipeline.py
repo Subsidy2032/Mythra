@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
-from typing import Literal, get_args
+from typing import Any, Literal, get_args
 
 from server.catalog import Catalog
 from server.clients.base_client import BaseClient
@@ -54,7 +54,6 @@ from server.production.models import (
     Script,
     Shot,
     Slot,
-    SpeakerMark,
     Take,
     TakeInput,
     Track,
@@ -63,7 +62,6 @@ from server.production.models import (
     check_document_sizes,
 )
 from server.production.steps.base_step import Step, StepError
-from server.production.steps.keyframe_step import KeyframeStep
 from server.production.steps.order import order_steps, step_classes
 from server.production.steps.reference_image_step import (
     PICTURE_STEPS,
@@ -154,23 +152,44 @@ class Action:
 
 
 @dataclass(frozen=True)
-class Readiness:
-    """Where an action stands, for a worker deciding whether to start it (Pipeline.readiness)."""
+class Blockers:
+    """What decides whether an output can run (Pipeline._blockers), for its status, runs and workers alike: its direct
+    dependencies, each with its state (one that isn't done or skipped holds it back), and what the user has to do
+    first (Step.needs). True while something holds it back."""
 
-    state: SlotState
-    # Its direct dependencies, each with its state.
     dependencies: dict[Action, SlotState]
-    # The model it calls, or None for a step that calls none.
-    model: Model | None
-    # Whether its step is EXCLUSIVE.
-    exclusive: bool
-    # What the user has to do before it can run (Step.needs), or None.
     needs: str | None = None
 
     @property
     def waiting_on(self) -> list[Action]:
         """The dependencies that aren't done or skipped."""
         return [action for action, state in self.dependencies.items() if state not in SATISFIED]
+
+    def __bool__(self) -> bool:
+        return bool(self.waiting_on) or self.needs is not None
+
+    def describe(self, target: Target) -> str:
+        """Why the target can't run, such as "scene 1 shot_02 waits on video for scene 1 shot_02 (pending)"."""
+        reasons = []
+        if self.waiting_on:
+            waiting = ", ".join(f"{dep.step} for {dep.target.describe()} ({self.dependencies[dep]})"
+                                for dep in self.waiting_on)
+            reasons.append(f"{target.describe()} waits on {waiting}")
+        if self.needs is not None:
+            reasons.append(f"{target.describe()}: {self.needs}")
+        return "; ".join(reasons)
+
+
+@dataclass(frozen=True)
+class Readiness:
+    """Where an action stands, for a worker deciding whether to start it (Pipeline.readiness)."""
+
+    state: SlotState
+    blockers: Blockers
+    # The model it calls, or None for a step that calls none.
+    model: Model | None
+    # Whether its step is EXCLUSIVE.
+    exclusive: bool
 
 
 @dataclass(frozen=True)
@@ -1033,13 +1052,9 @@ class Pipeline:
             step = _step(action.step)
             readiness[action] = Readiness(
                 state=self._state(ctx, step, action.target)[0],
-                dependencies={
-                    Action(name, target): self._state(ctx, _step(name), target)[0]
-                    for name, target in step.dependencies(ctx, action.target)
-                },
+                blockers=self._blockers(ctx, step, action.target),
                 model=None if step.MODEL_TYPE is None else ctx.model(step),
                 exclusive=step.EXCLUSIVE,
-                needs=step.needs(ctx, action.target),
             )
         return readiness
 
@@ -1148,30 +1163,39 @@ class Pipeline:
         self._set_seed(ctx, _step(step_name), self._target(ctx, step_name, scene, shot, effect), seed)
 
     @_logged
-    def mark_speaker(self, project_id: str, scene: int, step_name: str, mark: SpeakerMark, *, shot: str) -> None:
-        """Mark where the speaker's face is on the shot's keyframe, for a step that takes it (lip sync), which can't
-        run without it. mark.keyframe must be the keyframe take in use, the one the user marked. Moving the mark makes
-        a take made from another stale."""
+    def set_settings(
+        self,
+        project_id: str,
+        scene: int,
+        step_name: str,
+        settings: dict[str, Any],
+        *,
+        shot: str | None = None,
+        effect: str | None = None,
+    ) -> None:
+        """Set what the user sets on an output for its model, all of it at once, as its step's SETTINGS read it (such
+        as lip sync's speaker), raising ValueError for settings that don't fit and StepNotReadyError for ones that
+        can't be set yet. The plan reads them, so a change makes a take made from others stale."""
         ctx = self._context(project_id, scene)
         step = _step(step_name)
-        if not step.MARKS_SPEAKER:
-            raise ValueError(f"{step_name} doesn't take a speaker")
-        target = self._target(ctx, step_name, scene, shot, None)
+        if step.SETTINGS is None:
+            raise ValueError(f"{step_name} takes no settings")
+        target = self._target(ctx, step_name, scene, shot, effect)
+        checked = step.SETTINGS.model_validate(settings)
         try:
             skip_reason = ctx.plan(step, target).skip_reason
         except StepError:
-            # What it's made from isn't done yet, which doesn't stop the speaker being marked.
+            # What it's made from isn't done yet, which doesn't stop its settings being set.
             skip_reason = None
         if skip_reason is not None:
-            raise ValueError(f"{target.describe()} doesn't need a speaker: {skip_reason}")
-        keyframe = ctx.selected_take(KeyframeStep.NAME, target)
-        if keyframe is None:
-            raise StepNotReadyError(f"{target.describe()} has no keyframe to mark the speaker on yet")
-        if keyframe.number != mark.keyframe:
-            raise ValueError(f"Keyframe take {keyframe.number} is in use; mark the speaker on that one")
-        ctx.slot(step.NAME, target).speaker = mark
+            raise ValueError(f"{step_name} for {target.describe()} isn't needed: {skip_reason}")
+        try:
+            step.check_settings(ctx, target, checked)
+        except StepError as error:
+            raise StepNotReadyError(str(error)) from error
+        ctx.slot(step.NAME, target).settings = checked.model_dump()
         ctx.save()
-        _info("speaker marked", step=step.NAME, target=target.describe(), x=mark.x, y=mark.y, keyframe=mark.keyframe)
+        _info("settings set", step=step.NAME, target=target.describe(), settings=checked.model_dump())
 
     @_logged
     def take_path(
@@ -1394,14 +1418,15 @@ class Pipeline:
             return "stale", message or reason
         return ("done" if made_from_plan(take.input_hash) else "stale"), message
 
-    def _waiting_on(self, ctx: StepContext, step: Step, target: Target) -> list[str]:
-        """Dependencies of a target that aren't done or skipped, described for error messages."""
-        waiting = []
-        for dep_name, dep_target in step.dependencies(ctx, target):
-            state, _ = self._state(ctx, _step(dep_name), dep_target)
-            if state not in SATISFIED:
-                waiting.append(f"{dep_name} for {dep_target.describe()} ({state})")
-        return waiting
+    def _blockers(self, ctx: StepContext, step: Step, target: Target) -> Blockers:
+        """What holds a target back from running, the one place that decides it: see Blockers."""
+        return Blockers(
+            dependencies={
+                Action(dep_name, dep_target): self._state(ctx, _step(dep_name), dep_target)[0]
+                for dep_name, dep_target in step.dependencies(ctx, target)
+            },
+            needs=step.needs(ctx, target),
+        )
 
     def _statuses(self, ctx: StepContext) -> list[SlotStatus]:
         """The status of every output of the context's scene, in step order."""
@@ -1411,18 +1436,18 @@ class Pipeline:
         state, message = self._state(ctx, step, target)
         slot = ctx.slot(step.NAME, target)
         seed, seed_from = ctx.seed(step, target)
-        needs = step.needs(ctx, target)
+        blockers = self._blockers(ctx, step, target)
         return SlotStatus(
             step=step.NAME,
             target=target,
             state=state,
-            ready=not self._waiting_on(ctx, step, target) and needs is None,
+            ready=not blockers,
             takes=len(slot.takes),
             selected=slot.selected,
             message=message,
             seed=seed,
             seed_from=seed_from,
-            needs=needs,
+            needs=blockers.needs,
         )
 
     def _run(
@@ -1440,13 +1465,9 @@ class Pipeline:
         ctx = self._context(project_id, scene)
         step = _step(step_name)
         targets = self._targets(ctx, step, scene, shot, effect, redo=redo)
-        not_ready = {t: waiting for t in targets if (waiting := self._waiting_on(ctx, step, t))}
+        not_ready = {t: blockers for t in targets if (blockers := self._blockers(ctx, step, t))}
         if not_ready:
-            details = "; ".join(f"{t.describe()} waits on {', '.join(w)}" for t, w in not_ready.items())
-            raise StepNotReadyError(f"{step_name} can't run yet: {details}")
-        needs = {t: need for t in targets if (need := step.needs(ctx, t))}
-        if needs:
-            details = "; ".join(f"{t.describe()}: {need}" for t, need in needs.items())
+            details = "; ".join(blockers.describe(t) for t, blockers in not_ready.items())
             raise StepNotReadyError(f"{step_name} can't run yet: {details}")
         for target in targets:
             action = Action(step_name, target)
@@ -1478,12 +1499,9 @@ class Pipeline:
             self._run_target_logged(ctx, step, target)
 
     def _run_target_logged(self, ctx: StepContext, step: Step, target: Target) -> None:
-        waiting = self._waiting_on(ctx, step, target)
-        if waiting:
-            raise StepNotReadyError(f"{step.NAME} for {target.describe()} waits on {', '.join(waiting)}")
-        needs = step.needs(ctx, target)
-        if needs is not None:
-            raise StepNotReadyError(f"{step.NAME} for {target.describe()} can't run yet: {needs}")
+        blockers = self._blockers(ctx, step, target)
+        if blockers:
+            raise StepNotReadyError(f"{step.NAME} can't run yet: {blockers.describe(target)}")
         slot = ctx.slot(step.NAME, target)
         started = time.perf_counter()
         _info("step started")

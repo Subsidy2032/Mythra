@@ -258,9 +258,9 @@ class SlotRow(Base):
     error: Mapped[str | None] = mapped_column(Text)
     # A seed every run uses (a pinned seed), or null for a new one each run.
     seed: Mapped[int | None] = mapped_column(Integer)
-    # A lip sync output's speaker, marked on the shot's keyframe ({"x", "y", "keyframe"}, see SpeakerMark); null
-    # until it's marked, and for other outputs.
-    speaker: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    # What the user set on the output for its model, read with its step's SETTINGS (such as lip sync's
+    # {"speaker": {"x", "y", "keyframe"}}); empty until something is set.
+    settings: Mapped[dict] = mapped_column(JSONB, server_default="{}")
 
 
 class TakeRow(Base):

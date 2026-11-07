@@ -167,17 +167,17 @@ const PROJECT_RULES = {
     },
   ],
   steps: [
-    { name: "script", label: "Script", scope: "scene", model_type: "text", media: "script", uploadable: false, marks_speaker: false },
-    { name: "reference_image", label: "Reference images", scope: "asset", model_type: "image", media: "image", uploadable: true, marks_speaker: false },
-    { name: "voice", label: "Voice", scope: "shot", model_type: "speech", media: "audio", uploadable: true, marks_speaker: false },
-    { name: "keyframe", label: "Keyframe", scope: "shot", model_type: "image", media: "image", uploadable: true, marks_speaker: false },
-    { name: "video", label: "Video", scope: "shot", model_type: "video", media: "video", uploadable: true, marks_speaker: false },
-    { name: "lipsync", label: "Lip sync", scope: "shot", model_type: "lipsync", media: "video", uploadable: true, marks_speaker: true },
-    { name: "sound_effect", label: "Sound effects", scope: "effect", model_type: "sound", media: "audio", uploadable: true, marks_speaker: false },
-    { name: "ambience", label: "Ambience", scope: "scene", model_type: "sound", media: "audio", uploadable: true, marks_speaker: false },
-    { name: "music", label: "Music", scope: "scene", model_type: "music", media: "audio", uploadable: true, marks_speaker: false },
-    { name: "subtitles", label: "Subtitles", scope: "scene", model_type: null, media: "captions", uploadable: true, marks_speaker: false },
-    { name: "assembly", label: "Scene", scope: "scene", model_type: null, media: "video", uploadable: false, marks_speaker: false },
+    { name: "script", label: "Script", scope: "scene", model_type: "text", media: "script", uploadable: false, settings: [] },
+    { name: "reference_image", label: "Reference images", scope: "asset", model_type: "image", media: "image", uploadable: true, settings: [] },
+    { name: "voice", label: "Voice", scope: "shot", model_type: "speech", media: "audio", uploadable: true, settings: [] },
+    { name: "keyframe", label: "Keyframe", scope: "shot", model_type: "image", media: "image", uploadable: true, settings: [] },
+    { name: "video", label: "Video", scope: "shot", model_type: "video", media: "video", uploadable: true, settings: [] },
+    { name: "lipsync", label: "Lip sync", scope: "shot", model_type: "lipsync", media: "video", uploadable: true, settings: ["speaker"] },
+    { name: "sound_effect", label: "Sound effects", scope: "effect", model_type: "sound", media: "audio", uploadable: true, settings: [] },
+    { name: "ambience", label: "Ambience", scope: "scene", model_type: "sound", media: "audio", uploadable: true, settings: [] },
+    { name: "music", label: "Music", scope: "scene", model_type: "music", media: "audio", uploadable: true, settings: [] },
+    { name: "subtitles", label: "Subtitles", scope: "scene", model_type: null, media: "captions", uploadable: true, settings: [] },
+    { name: "assembly", label: "Scene", scope: "scene", model_type: null, media: "video", uploadable: false, settings: [] },
   ],
 };
 // What fake-speech offers; "plain" is the platform's default voice.
@@ -333,7 +333,7 @@ type FakeSlot = {
   selected: number | null;
   error: string | null;
   seed: number | null;
-  speaker: FakeSpeaker | null;
+  settings: { speaker?: FakeSpeaker | null };
   stale: boolean;
 };
 type FakeEdge = { fade_seconds: number; black_seconds: number };
@@ -439,7 +439,7 @@ function markEdited(scene: FakeScene): void {
 }
 
 function slotOf(scene: FakeScene, key: string): FakeSlot {
-  return (scene.slots[key] ??= { takes: [], selected: null, error: null, seed: null, speaker: null, stale: false });
+  return (scene.slots[key] ??= { takes: [], selected: null, error: null, seed: null, settings: {}, stale: false });
 }
 
 function addTake(
@@ -534,7 +534,7 @@ function seedOf(project: Project, step: string, at: FakeTarget, pinned: number |
 
 /** What a dialogue shot's lip sync needs before it runs, as LipSyncStep.needs says: its speaker marked on the keyframe in use. */
 function speakerNeeds(scene: FakeScene, at: FakeTarget): string | null {
-  const mark = scene.slots[slotKey("lipsync", at)]?.speaker;
+  const mark = scene.slots[slotKey("lipsync", at)]?.settings.speaker;
   if (!mark) return "Mark the speaker's face on the keyframe";
   const keyframe = scene.slots[slotKey("keyframe", at)]?.selected;
   if (keyframe && keyframe !== mark.keyframe) {
@@ -1410,8 +1410,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)(?:\?(.*))?$/,
     async (_request, [projectId, number, step, query]) => {
       const slot = slotOf(sceneOf(projectId, Number(number)), slotKey(step, slotTarget(number, query)));
-      const { takes, selected, error, seed, speaker } = slot;
-      return [200, { takes, selected, error, seed, speaker, skipped_hash: null }];
+      const { takes, selected, error, seed, settings } = slot;
+      return [200, { takes, selected, error, seed, settings, skipped_hash: null }];
     },
     "active",
   ],
@@ -1477,21 +1477,26 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   ],
   [
     "PUT",
-    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)\/speaker(?:\?(.*))?$/,
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)\/settings(?:\?(.*))?$/,
     async (request, [projectId, number, step, query]) => {
       const scene = sceneOf(projectId, Number(number));
       ensureIdle(projectId);
-      if (!stepOf(step)?.marks_speaker) throw new HttpError(400, `${step} doesn't take a speaker`);
+      if (!stepOf(step)?.settings.length) throw new HttpError(400, `${step} takes no settings`);
       const at = slotTarget(number, query);
-      const mark = (await readJson(request)) as FakeSpeaker;
-      if (![mark.x, mark.y].every((value) => value >= 0 && value <= 1)) throw new HttpError(422, "x and y are from 0 to 1");
-      const keyframe = scene.slots[slotKey("keyframe", at)]?.selected;
-      if (!keyframe) throw new HttpError(409, `${at.shot} has no keyframe to mark the speaker on yet`);
-      if (keyframe !== mark.keyframe) throw new HttpError(400, `Keyframe take ${keyframe} is in use; mark the speaker on that one`);
+      const settings = (await readJson(request)) as FakeSlot["settings"];
+      const unknown = Object.keys(settings).filter((name) => !(stepOf(step)!.settings as string[]).includes(name));
+      if (unknown.length) throw new HttpError(400, `Unknown settings: ${unknown.join(", ")}`);
+      const mark = settings.speaker;
+      if (mark) {
+        if (![mark.x, mark.y].every((value) => value >= 0 && value <= 1)) throw new HttpError(400, "x and y are from 0 to 1");
+        const keyframe = scene.slots[slotKey("keyframe", at)]?.selected;
+        if (!keyframe) throw new HttpError(409, `scene ${number} ${at.shot} has no keyframe to mark the speaker on yet`);
+        if (keyframe !== mark.keyframe) throw new HttpError(400, `Keyframe take ${keyframe} is in use; mark the speaker on that one`);
+      }
       const slot = slotOf(scene, slotKey(step, at));
-      const moved = slot.speaker?.x !== mark.x || slot.speaker?.y !== mark.y;
-      slot.speaker = { x: mark.x, y: mark.y, keyframe: mark.keyframe };
-      if (moved && slot.selected) slot.stale = true;
+      const changed = JSON.stringify(slot.settings) !== JSON.stringify(settings);
+      slot.settings = settings;
+      if (changed && slot.selected) slot.stale = true;
       return [204];
     },
     "active",

@@ -117,8 +117,16 @@ export type Slot = {
   selected: number | null;
   error: string | null;
   seed: number | null;
-  // A lip sync output's speaker, marked on the shot's keyframe; null until it's marked, and for other outputs.
-  speaker: SpeakerMark | null;
+  settings: SlotSettings;
+};
+
+/**
+ * What the user set on an output for its model, by the names its step's settings list (StepInfo.settings); empty until
+ * something is set. PUT .../settings replaces them all.
+ */
+export type SlotSettings = {
+  // Lip sync: the speaker's face, marked on the shot's keyframe; it can't be made without it.
+  speaker?: SpeakerMark | null;
 };
 
 /**
@@ -339,8 +347,8 @@ export type StepInfo = {
   model_type: ModelType | null;
   media: "script" | "image" | "audio" | "video" | "captions";
   uploadable: boolean;
-  // Whether each output takes the speaker's face marked on the shot's keyframe, and can't run without it.
-  marks_speaker: boolean;
+  // What the user sets on each output for its model (Slot.settings), by name, such as ["speaker"] for lip sync.
+  settings: (keyof SlotSettings)[];
 };
 
 /** What a project can hold, for the form to check before sending it; the API checks everything again. */
@@ -814,9 +822,9 @@ export function setSlotSeed(token: string, projectId: string, slot: SlotRef, see
   return request(`${slotPath(projectId, slot)}/seed${slotQuery(slot)}`, { method: "PUT", token, body: { seed } });
 }
 
-/** Marks where the speaker's face is on the shot's keyframe (the take in use), for an output that takes it. */
-export function markSpeaker(token: string, projectId: string, slot: SlotRef, mark: SpeakerMark): Promise<void> {
-  return request(`${slotPath(projectId, slot)}/speaker${slotQuery(slot)}`, { method: "PUT", token, body: mark });
+/** Sets what the user sets on the output for its model, all of it at once (see SlotSettings). */
+export function setSlotSettings(token: string, projectId: string, slot: SlotRef, settings: SlotSettings): Promise<void> {
+  return request(`${slotPath(projectId, slot)}/settings${slotQuery(slot)}`, { method: "PUT", token, body: settings });
 }
 
 /** Adds a file made elsewhere as a new take, in use from then on; a voice's length is read from it. */

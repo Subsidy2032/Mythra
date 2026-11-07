@@ -204,15 +204,6 @@ class Take(Record):
     created_at: datetime | None = None
 
 
-class SpeakerMark(Record):
-    """Where the speaker's face is in a shot, marked on its keyframe so lip sync moves that face's mouth: fractions of
-    the image's width and height from its top left, and the keyframe take it was marked on."""
-
-    x: float = Field(ge=0, le=1)
-    y: float = Field(ge=0, le=1)
-    keyframe: int
-
-
 class Slot(Record):
     """Every take of one output, which take is selected, and the outcome of the last run."""
 
@@ -222,8 +213,9 @@ class Slot(Record):
     error: str | None = None
     # A seed every run uses, so a result can be made again; without one, each run picks a new seed.
     seed: Seed | None = None
-    # A lip sync output's speaker, which it needs before it runs (LipSyncStep.needs).
-    speaker: SpeakerMark | None = None
+    # What the user set on the output for its model, by its step's SETTINGS (such as lip sync's speaker); empty
+    # until something is set, and for steps without settings.
+    settings: dict[str, Any] = {}
 
     def take(self, number: int) -> Take:
         for take in self.takes:

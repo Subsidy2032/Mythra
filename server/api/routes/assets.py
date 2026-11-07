@@ -8,9 +8,10 @@ from fastapi import APIRouter, UploadFile
 from fastapi.responses import FileResponse
 
 from server.api.deps import Idle, PipelineDep, QueueDep
-from server.api.schemas import AssetOut, ExtraImageCreate, ExtraImageUpdate, SeedChoice, SlotStatusOut, TakeChoice
+from server.api.schemas import AssetOut, ExtraImageCreate, ExtraImageUpdate, SeedChoice, TakeChoice
 from server.production.jobs import Job
 from server.production.models import AssetKind, ExtraImage, Slot
+from server.production.pipeline import SlotStatus
 
 router = APIRouter(tags=["assets"])
 ASSETS = "/projects/{project_id}/assets"
@@ -18,10 +19,10 @@ ASSET = ASSETS + "/{kind}/{asset_id}"
 
 
 @router.get(ASSETS)
-def list_assets(project_id: str, pipeline: PipelineDep) -> list[SlotStatusOut]:
+def list_assets(project_id: str, pipeline: PipelineDep) -> list[SlotStatus]:
     """The status of every reference image: each character's, then each location's and prop's, the main image before
     the extra ones."""
-    return [SlotStatusOut.of(status) for status in pipeline.references(project_id)]
+    return pipeline.references(project_id)
 
 
 @router.post(ASSET + "/images", status_code=201, dependencies=[Idle])
@@ -50,7 +51,7 @@ def get_asset(
     project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep, image: str | None = None
 ) -> AssetOut:
     return AssetOut(
-        status=SlotStatusOut.of(pipeline.asset_status(project_id, kind, asset_id, image=image)),
+        status=pipeline.asset_status(project_id, kind, asset_id, image=image),
         slot=pipeline.asset_slot(project_id, kind, asset_id, image=image),
     )
 

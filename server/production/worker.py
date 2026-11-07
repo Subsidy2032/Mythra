@@ -251,7 +251,7 @@ class Worker:
 
         def blocker(action: Action) -> str | None:
             """Why the action waits for a dependency being made, or one that an earlier job may still remake."""
-            for dep, state in readiness[action].dependencies.items():
+            for dep, state in readiness[action].blockers.dependencies.items():
                 if dep in in_flight:
                     return f"Waits for the {dep.step} of {dep.target.describe()}, which is being made"
                 other = next((other for other in earlier if other.covers(dep, state in NEEDS_WORK)), None)
@@ -272,12 +272,8 @@ class Worker:
             if reason is not None:
                 waits.append((action, reason))
                 continue
-            if state.waiting_on:
-                waiting = ", ".join(f"{dep.step} for {dep.target.describe()} ({state.dependencies[dep]})"
-                                    for dep in state.waiting_on)
-                raise StepNotReadyError(f"{action.step} can't run yet: {action.target.describe()} waits on {waiting}")
-            if state.needs is not None:
-                raise StepNotReadyError(f"{action.step} can't run yet: {action.target.describe()}: {state.needs}")
+            if state.blockers:
+                raise StepNotReadyError(f"{action.step} can't run yet: {state.blockers.describe(action.target)}")
             startable.append(action)
         free = self._free_threads()
         for action in startable:

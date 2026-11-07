@@ -22,8 +22,8 @@ def produced(client, project_id, worker):
         worker.run_once()
         assert client.get(f"/jobs/{job['id']}").json()["status"] == "succeeded"
         keyframe = client.get(SCENE_1 + "/slots/keyframe", params={"shot": "shot_02"}).json()["selected"]
-        marked = client.put(SCENE_1 + "/slots/lipsync/speaker", params={"shot": "shot_02"},
-                            json={"x": 0.5, "y": 0.4, "keyframe": keyframe})
+        marked = client.put(SCENE_1 + "/slots/lipsync/settings", params={"shot": "shot_02"},
+                            json={"speaker": {"x": 0.5, "y": 0.4, "keyframe": keyframe}})
         assert marked.status_code == 204
     return 1
 
@@ -161,9 +161,9 @@ def test_project_rules_steps(client):
         "model_type": "sound",
         "media": "audio",
         "uploadable": True,
-        "marks_speaker": False,
+        "settings": [],
     }
-    assert [step["name"] for step in steps if step["marks_speaker"]] == ["lipsync"]
+    assert {step["name"]: step["settings"] for step in steps if step["settings"]} == {"lipsync": ["speaker"]}
     assert [by_name[name]["media"] for name in ("script", "keyframe", "video", "subtitles")] == [
         "script", "image", "video", "captions",
     ]
@@ -411,20 +411,23 @@ def test_downloading_the_finished_scene(client, pipeline, project_id, produced):
     assert client.get(SCENE_1 + "/slots/subtitles/file", params={"format": "docx"}).status_code == 422
 
 
-def test_marking_a_speaker(client, project_id, produced):
-    path = SCENE_1 + "/slots/lipsync/speaker"
-    speaker = client.get(SCENE_1 + "/slots/lipsync", params={"shot": "shot_02"}).json()["speaker"]
-    assert speaker == {"x": 0.5, "y": 0.4, "keyframe": 1}
+def test_setting_an_outputs_settings(client, project_id, produced):
+    path = SCENE_1 + "/slots/lipsync/settings"
 
-    assert client.put(path, params={"shot": "shot_02"}, json={"x": 1.5, "y": 0.4, "keyframe": 1}).status_code == 422
-    wrong = client.put(path, params={"shot": "shot_02"}, json={"x": 0.5, "y": 0.4, "keyframe": 3})
+    def speaker(x, keyframe=1):
+        return client.put(path, params={"shot": "shot_02"}, json={"speaker": {"x": x, "y": 0.4, "keyframe": keyframe}})
+
+    settings = client.get(SCENE_1 + "/slots/lipsync", params={"shot": "shot_02"}).json()["settings"]
+    assert settings == {"speaker": {"x": 0.5, "y": 0.4, "keyframe": 1}}
+    assert speaker(1.5).status_code == 400
+    assert client.put(path, params={"shot": "shot_02"}, json={"mouth": "open"}).status_code == 400
+    wrong = speaker(0.5, keyframe=3)
     assert wrong.status_code == 400
     assert wrong.json()["detail"] == "Keyframe take 1 is in use; mark the speaker on that one"
-    video = client.put(SCENE_1 + "/slots/video/speaker", params={"shot": "shot_02"},
-                       json={"x": 0.5, "y": 0.4, "keyframe": 1})
-    assert (video.status_code, video.json()["detail"]) == (400, "video doesn't take a speaker")
+    video = client.put(SCENE_1 + "/slots/video/settings", params={"shot": "shot_02"}, json={})
+    assert (video.status_code, video.json()["detail"]) == (400, "video takes no settings")
     # Moving it makes the lip-synced clip out of date; the scene made from it follows once it's made again.
-    assert client.put(path, params={"shot": "shot_02"}, json={"x": 0.6, "y": 0.4, "keyframe": 1}).status_code == 204
+    assert speaker(0.6).status_code == 204
     stale = {(row["step"], row["target"]["shot"]) for row in client.get(SCENE_1 + "/status").json()
              if row["state"] == "stale"}
     assert stale == {("lipsync", "shot_02")}

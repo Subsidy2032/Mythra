@@ -8,12 +8,12 @@ import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { StateBadge } from "@/components/state-badge";
 import type { SaveState } from "@/lib/action-errors";
-import type { ApiModelChoice, Model, Script, Slot, SpeakerMark, StepInfo, Take } from "@/lib/api";
+import type { ApiModelChoice, Model, Script, Slot, SlotStatus, SpeakerMark, StepInfo, Take } from "@/lib/api";
 import { modelKey, modelRef } from "@/lib/project-form";
-import { idLabel, type CellState } from "@/lib/scene-board";
+import { idLabel, needsWork, type CellState } from "@/lib/scene-board";
 import { pointIn } from "@/lib/speaker";
 
-import { chooseModel, chooseTake, keepTake, makeTake, pinSeed, saveSpeaker, uploadOutputTake, type Output } from "./take-actions";
+import { chooseModel, chooseTake, keepTake, makeTake, pinSeed, saveSettings, uploadOutputTake, type Output } from "./take-actions";
 import styles from "./take-drawer.module.css";
 
 const DATE = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
@@ -35,26 +35,23 @@ const ACCEPT: Record<StepInfo["media"], string> = {
 /**
  * The takes of one output, beside the page (which the URL's ?output= opens): the take looked at, every take with how
  * it was made, and what can be done: use another take, make one (or another), upload one, keep an out-of-date one as
- * it is, and pin the seed. Closing it goes to closeHref, the page without it. madeFrom: by take, what the model made it
- * from, for the takes that recorded it. urls: each take's file; poster: the
- * image a video is shown by. needed: it isn't made, failed or is out of date; ready: what it's made from is done.
- * generates: whether the model can make it (a must-match prop's image can only be
+ * it is, and pin the seed. Closing it goes to closeHref, the page without it. status: where the output stands, as the
+ * API says (its message, whether it's ready, what it needs from the user, which stops a take being made); state: as
+ * the page shows it, with the jobs. madeFrom: by take, what the model made it from, for the takes that recorded it.
+ * urls: each take's file; poster: the image a video is shown by. generates: whether the model can make it (a must-match prop's image can only be
  * uploaded). models: those that can run of the step's model type (none for a step made without one); model: the one
  * the project's step uses. seedable: whether the step's model takes a seed; seed: the one the next run uses, if any,
  * with where it comes from (inherited, when it isn't the output's own). busy: a job of the project runs, so edits wait.
- * needs: what the user has to do before it can be made (no take can be made until then). speakerKeyframe: for an
- * output that takes the speaker's face marked on the shot's keyframe (lip sync), the keyframe in use, or null without
- * one; undefined for other outputs.
+ * speakerKeyframe: for an output whose step has the speaker setting (lip sync), the shot's keyframe in use, which the
+ * speaker is marked on, or null without one; undefined for other outputs.
  */
 export function TakeDrawer({
   projectId,
   output,
   step,
   title,
+  status,
   state,
-  message,
-  needed,
-  ready,
   slot,
   madeFrom,
   urls,
@@ -67,17 +64,14 @@ export function TakeDrawer({
   seedable,
   seed,
   maxSeed,
-  needs,
   speakerKeyframe,
 }: {
   projectId: string;
   output: Output;
   step: StepInfo;
   title: string;
+  status: SlotStatus;
   state: CellState;
-  message: string | null;
-  needed: boolean;
-  ready: boolean;
   slot: Slot;
   madeFrom: Record<number, MadeFrom | null>;
   urls: Record<number, string>;
@@ -90,9 +84,10 @@ export function TakeDrawer({
   seedable: boolean;
   seed: SeedInUse;
   maxSeed: number;
-  needs: string | null;
   speakerKeyframe?: SpeakerKeyframe;
 }) {
+  const { message, needs, ready } = status;
+  const needed = needsWork(status.state);
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const [pending, startTransition] = useTransition();
@@ -162,10 +157,10 @@ export function TakeDrawer({
         {speakerKeyframe !== undefined && (
           <SpeakerMarker
             keyframe={speakerKeyframe}
-            mark={slot.speaker}
+            mark={slot.settings.speaker ?? null}
             disabled={pending || busy}
             title={busyTitle}
-            onMark={(mark) => run(() => saveSpeaker(projectId, output, mark))}
+            onMark={(mark) => run(() => saveSettings(projectId, output, { ...slot.settings, speaker: mark }))}
           />
         )}
 

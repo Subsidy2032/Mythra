@@ -8,7 +8,7 @@ from conftest import DEFAULT_OUTPUTS, mark_speakers, run_all_marking_speakers, s
 from server.clients.mock_client.mock_mp4 import mp4_shape
 from server.clients.payloads import AudioOutput
 from server.constants.ai_platforms import Model, ModelType
-from server.production.models import LeftOutInput, SpeakerMark, TakeInput
+from server.production.models import LeftOutInput, TakeInput
 from server.production.pipeline import StepFailedError, StepNotReadyError
 
 # Shot 1: no line, hero + sidekick at the town. Shot 2: hero's dialogue at the town. Shot 3: narration, nobody.
@@ -382,6 +382,12 @@ def video_made(pipeline, project_id, scene):
     run_through(pipeline, project_id, scene, "voice", "keyframe", "video")
 
 
+def mark(pipeline, project_id, scene, x, keyframe=1, shot="shot_02", step="lipsync"):
+    """Mark the speaker's face in the shot at x (and y 0.4) on keyframe take keyframe."""
+    speaker = {"x": x, "y": 0.4, "keyframe": keyframe}
+    pipeline.set_settings(project_id, scene, step, {"speaker": speaker}, shot=shot)
+
+
 def test_lipsync_waits_for_its_speaker_to_be_marked(pipeline, project_id, scene, kit):
     video_made(pipeline, project_id, scene)
 
@@ -400,11 +406,13 @@ def test_lipsync_waits_for_its_speaker_to_be_marked(pipeline, project_id, scene,
 def test_the_marked_speaker_reaches_the_lipsync_model(pipeline, project_id, scene, kit):
     video_made(pipeline, project_id, scene)
 
-    pipeline.mark_speaker(project_id, scene, "lipsync", SpeakerMark(x=0.25, y=0.4, keyframe=1), shot="shot_02")
+    mark(pipeline, project_id, scene, 0.25)
 
     status = lipsync_status(pipeline, project_id, scene)
     assert (status.ready, status.needs) == (True, None)
-    assert pipeline.slot(project_id, scene, "lipsync", shot="shot_02").speaker == SpeakerMark(x=0.25, y=0.4, keyframe=1)
+    assert pipeline.slot(project_id, scene, "lipsync", shot="shot_02").settings == {
+        "speaker": {"x": 0.25, "y": 0.4, "keyframe": 1},
+    }
     pipeline.run(project_id, scene, "lipsync", shot="shot_02")
     [request] = kit.calls_of(ModelType.LIPSYNC)
     assert request.speaker == (0.25, 0.4)
@@ -412,19 +420,19 @@ def test_the_marked_speaker_reaches_the_lipsync_model(pipeline, project_id, scen
 
 def test_moving_the_speaker_makes_lipsync_stale(pipeline, project_id, scene, kit):
     video_made(pipeline, project_id, scene)
-    pipeline.mark_speaker(project_id, scene, "lipsync", SpeakerMark(x=0.25, y=0.4, keyframe=1), shot="shot_02")
+    mark(pipeline, project_id, scene, 0.25)
     pipeline.run(project_id, scene, "lipsync", shot="shot_02")
 
     # Marking the same place again changes nothing.
-    pipeline.mark_speaker(project_id, scene, "lipsync", SpeakerMark(x=0.25, y=0.4, keyframe=1), shot="shot_02")
+    mark(pipeline, project_id, scene, 0.25)
     assert lipsync_status(pipeline, project_id, scene).state == "done"
-    pipeline.mark_speaker(project_id, scene, "lipsync", SpeakerMark(x=0.7, y=0.4, keyframe=1), shot="shot_02")
+    mark(pipeline, project_id, scene, 0.7)
     assert lipsync_status(pipeline, project_id, scene).state == "stale"
 
 
 def test_another_keyframe_take_needs_the_speaker_marked_again(pipeline, project_id, scene, kit):
     video_made(pipeline, project_id, scene)
-    pipeline.mark_speaker(project_id, scene, "lipsync", SpeakerMark(x=0.25, y=0.4, keyframe=1), shot="shot_02")
+    mark(pipeline, project_id, scene, 0.25)
 
     pipeline.redo(project_id, scene, "keyframe", shot="shot_02")
 
@@ -432,22 +440,25 @@ def test_another_keyframe_take_needs_the_speaker_marked_again(pipeline, project_
         "The speaker's face was marked on keyframe take 1, and take 2 is in use; mark it again"
     )
     with pytest.raises(ValueError, match="Keyframe take 2 is in use; mark the speaker on that one"):
-        pipeline.mark_speaker(project_id, scene, "lipsync", SpeakerMark(x=0.25, y=0.4, keyframe=1), shot="shot_02")
-    pipeline.mark_speaker(project_id, scene, "lipsync", SpeakerMark(x=0.3, y=0.4, keyframe=2), shot="shot_02")
+        mark(pipeline, project_id, scene, 0.25)
+    mark(pipeline, project_id, scene, 0.3, keyframe=2)
     assert lipsync_status(pipeline, project_id, scene).needs is None
 
 
 def test_a_speaker_is_only_marked_where_lipsync_needs_one(pipeline, project_id, scene, kit):
-    mark = SpeakerMark(x=0.5, y=0.5, keyframe=1)
     with pytest.raises(StepNotReadyError, match="shot_02 has no keyframe to mark the speaker on yet"):
-        pipeline.mark_speaker(project_id, scene, "lipsync", mark, shot="shot_02")
+        mark(pipeline, project_id, scene, 0.5)
     video_made(pipeline, project_id, scene)
-    with pytest.raises(ValueError, match="shot_03 doesn't need a speaker: Only dialogue shots need lip sync"):
-        pipeline.mark_speaker(project_id, scene, "lipsync", mark, shot="shot_03")
-    with pytest.raises(ValueError, match="video doesn't take a speaker"):
-        pipeline.mark_speaker(project_id, scene, "video", mark, shot="shot_02")
+    with pytest.raises(ValueError, match="lipsync for scene 1 shot_03 isn't needed: Only dialogue shots need lip sync"):
+        mark(pipeline, project_id, scene, 0.5, shot="shot_03")
+    with pytest.raises(ValueError, match="video takes no settings"):
+        mark(pipeline, project_id, scene, 0.5, step="video")
+    # Settings are read with the step's model, which knows only its own and checks their values.
     with pytest.raises(pydantic.ValidationError):
-        SpeakerMark(x=1.2, y=0.5, keyframe=1)
+        mark(pipeline, project_id, scene, 1.2)
+    with pytest.raises(pydantic.ValidationError):
+        pipeline.set_settings(project_id, scene, "lipsync", {"mouth": "open"}, shot="shot_02")
+    assert pipeline.slot(project_id, scene, "lipsync", shot="shot_02").settings == {}
 
 
 # Music

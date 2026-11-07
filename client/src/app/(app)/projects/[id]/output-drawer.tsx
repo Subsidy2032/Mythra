@@ -12,7 +12,7 @@ import {
   type Target,
 } from "@/lib/api";
 import { referenceUrl, takeUrl } from "@/lib/files";
-import { cellState, idLabel, needsWork, outputKey, parseOutputKey, slotOf } from "@/lib/scene-board";
+import { cellState, idLabel, outputKey, parseOutputKey, slotOf } from "@/lib/scene-board";
 
 import { TakeDrawer, type MadeFrom, type SeedInUse } from "./take-drawer";
 
@@ -132,10 +132,8 @@ export async function OutputDrawer({
       output={{ step: step.name, target }}
       step={step}
       title={titleOf(project, status.target)}
+      status={status}
       state={cellState(status, jobs)}
-      message={status.message}
-      needed={needsWork(status.state)}
-      ready={status.ready}
       slot={slot}
       madeFrom={Object.fromEntries(slot.takes.map((take) => [take.number, madeFromOf(project, rules, statuses, scene, take)]))}
       urls={urls}
@@ -148,10 +146,9 @@ export async function OutputDrawer({
       seedable={!!step.model_type && !!model?.supports_seed}
       seed={seedOf(project, status, step.model_type)}
       maxSeed={rules.max_seed}
-      needs={status.needs}
       // The speaker is marked on the shot's keyframe in use, which poster is.
       speakerKeyframe={
-        step.marks_speaker
+        step.settings.includes("speaker")
           ? poster && poster.selected !== null
             ? { url: takeUrl(project.id, slotOf(poster.step, poster.target), poster.selected), take: poster.selected }
             : null

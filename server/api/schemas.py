@@ -10,7 +10,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from server.clients.payloads import AudioOutput, Voice
 from server.constants.ai_platforms import Model, ModelType
 from server.production.audio import EXTENSIONS as AUDIO_EXTENSIONS
-from server.production.context import SeedSource
 from server.production.loudness import STANDARDS
 from server.production.models import (
     MAX_BLACK_SECONDS,
@@ -33,7 +32,6 @@ from server.production.pipeline import (
     MAX_TRACK_BYTES,
     MAX_VOICE_SAMPLE_BYTES,
     STEPS,
-    Action,
     ClonedVoice,
     SceneLength,
     SceneSummary,
@@ -44,7 +42,6 @@ from server.production.pipeline import (
 from server.production.steps.base_step import Scope, Step
 from server.production.steps.tracks import track_kind, track_steps
 from server.production.suggestions import SuggestionField
-from server.production.target import Target
 
 
 class Body(BaseModel):
@@ -214,50 +211,12 @@ class PasswordChange(Body):
 # Responses
 
 
-class TargetOut(BaseModel):
-    scene: int | None = None
-    shot: str | None = None
-    effect: str | None = None
-    asset_kind: AssetKind | None = None
-    asset_id: str | None = None
-    image: str | None = None
-
-    @classmethod
-    def of(cls, target: Target) -> "TargetOut":
-        return cls(**dataclasses.asdict(target))
-
-
-class SlotStatusOut(BaseModel):
-    step: str
-    target: TargetOut
-    state: SlotState
-    ready: bool
-    takes: int
-    selected: int | None
-    message: str | None
-    # The seed the next run uses, and whether it's the output's own, its entry's or the project's; null for a new one
-    # each run. A run of inputs this seed already made a take of gets a new one.
-    seed: int | None
-    seed_from: SeedSource | None
-    # What the user has to do before it can run, such as marking the speaker's face; it isn't ready until then.
-    needs: str | None
-
-    @classmethod
-    def of(cls, status: SlotStatus) -> "SlotStatusOut":
-        return cls(**{**dataclasses.asdict(status), "target": TargetOut.of(status.target)})
-
-
-class ActionOut(BaseModel):
-    step: str
-    target: TargetOut
-
-    @classmethod
-    def of(cls, action: Action) -> "ActionOut":
-        return cls(step=action.step, target=TargetOut.of(action.target))
+# An output's status (SlotStatus), an action (Action) and their targets go out as the pipeline makes them, so a field
+# added there needs nothing here.
 
 
 class AssetOut(BaseModel):
-    status: SlotStatusOut
+    status: SlotStatus
     slot: Slot
 
 
@@ -477,9 +436,9 @@ class StepOut(BaseModel):
     model_type: ModelType | None
     media: StepMedia
     uploadable: bool
-    # Whether each output takes the speaker's face marked on the shot's keyframe (PUT .../slots/{step}/speaker), and
-    # can't run without it.
-    marks_speaker: bool
+    # What the user sets on each output for its model (PUT .../slots/{step}/settings), by name, such as ["speaker"]
+    # for lip sync; the client shows a control for each it knows.
+    settings: list[str]
 
     @classmethod
     def of(cls, step: Step) -> "StepOut":
@@ -490,7 +449,7 @@ class StepOut(BaseModel):
             model_type=step.MODEL_TYPE,
             media=MEDIA[step.EXTENSION],
             uploadable=step.UPLOADABLE,
-            marks_speaker=step.MARKS_SPEAKER,
+            settings=[] if step.SETTINGS is None else list(step.SETTINGS.model_fields),
         )
 
 

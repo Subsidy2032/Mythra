@@ -3,14 +3,13 @@
 A slot is one step's output for the scene, a shot (?shot=) or a sound effect in a shot (?shot=&effect=).
 """
 
-from typing import Annotated
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Form, UploadFile
+from fastapi import APIRouter, Body, Form, UploadFile
 from fastapi.responses import FileResponse, Response
 
 from server.api.deps import Idle, PipelineDep
 from server.api.schemas import (
-    ActionOut,
     Direction,
     Edges,
     SceneCreate,
@@ -18,12 +17,11 @@ from server.api.schemas import (
     SceneLengthOut,
     SceneSummaryOut,
     SeedChoice,
-    SlotStatusOut,
     TakeChoice,
     TargetLength,
 )
-from server.production.models import Cut, SceneState, Script, Slot, SpeakerMark
-from server.production.pipeline import CaptionFormat
+from server.production.models import Cut, SceneState, Script, Slot
+from server.production.pipeline import Action, CaptionFormat, SlotStatus
 
 router = APIRouter(tags=["scenes"])
 SCENES = "/projects/{project_id}/scenes"
@@ -84,14 +82,14 @@ def scene_length(project_id: str, scene: int, pipeline: PipelineDep) -> SceneLen
 
 
 @router.get(SCENE + "/status")
-def status(project_id: str, scene: int, pipeline: PipelineDep) -> list[SlotStatusOut]:
-    return [SlotStatusOut.of(slot_status) for slot_status in pipeline.status(project_id, scene)]
+def status(project_id: str, scene: int, pipeline: PipelineDep) -> list[SlotStatus]:
+    return pipeline.status(project_id, scene)
 
 
 @router.get(SCENE + "/next")
-def next_actions(project_id: str, scene: int, pipeline: PipelineDep) -> list[ActionOut]:
+def next_actions(project_id: str, scene: int, pipeline: PipelineDep) -> list[Action]:
     """Every step and target that needs work and can run now."""
-    return [ActionOut.of(action) for action in pipeline.next_actions(project_id, scene)]
+    return pipeline.next_actions(project_id, scene)
 
 
 @router.get(SCENE + "/script")
@@ -167,12 +165,19 @@ def set_seed(
     pipeline.set_seed(project_id, scene, step, body.seed, shot=shot, effect=effect)
 
 
-@router.put(SLOT + "/speaker", status_code=204, dependencies=[Idle])
-def mark_speaker(project_id: str, scene: int, step: str, shot: str, body: SpeakerMark, pipeline: PipelineDep) -> None:
-    """Mark where the speaker's face is on the shot's keyframe, for a step that takes it (lip sync, which can't run
-    without it): x and y as fractions of the image's width and height from its top left, on the keyframe take in use
-    (keyframe). Moving it makes a take made from another stale."""
-    pipeline.mark_speaker(project_id, scene, step, body, shot=shot)
+@router.put(SLOT + "/settings", status_code=204, dependencies=[Idle])
+def set_settings(
+    project_id: str,
+    scene: int,
+    step: str,
+    body: Annotated[dict[str, Any], Body()],
+    pipeline: PipelineDep,
+    shot: str | None = None,
+    effect: str | None = None,
+) -> None:
+    """Set what the user sets on the output for its model, all of it at once (the step's `settings` in
+    GET /project-rules), such as lip sync's speaker. A change makes a take made from others stale."""
+    pipeline.set_settings(project_id, scene, step, body, shot=shot, effect=effect)
 
 
 @router.get(SLOT + "/file", response_class=FileResponse)

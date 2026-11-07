@@ -122,3 +122,32 @@ def test_downgrading_project_sounds_takes_tracks_out_of_scripts_and_drops_effect
         }
         assert list(connection.scalars(text("SELECT id FROM tracks"))) == ["theme"]
         transaction.rollback()
+
+
+def test_a_marked_speaker_moves_into_the_slots_settings_and_back(db_engine):
+    mark = {"x": 0.5, "y": 0.32, "keyframe": 1}
+    with db_engine.connect() as connection, connection.begin() as transaction:
+        config = alembic_config(connection)
+        command.downgrade(config, "70cfc4e3a3e8")
+        connection.execute(text(
+            "INSERT INTO projects (id, title, premise, style, aspect_ratio, narrator_voices, version) "
+            "VALUES ('p', 'P', 'P', '', '16:9', '{}', 1)"
+        ))
+        connection.execute(text(
+            "INSERT INTO scenes (project_id, number, next_shot_number, version) VALUES ('p', 1, 3, 1)"
+        ))
+        connection.execute(
+            text("INSERT INTO slots (project_id, scene_number, step, shot, speaker) VALUES "
+                 "('p', 1, 'lipsync', 'shot_01', CAST(:mark AS jsonb)), ('p', 1, 'lipsync', 'shot_02', NULL)"),
+            {"mark": json.dumps(mark)},
+        )
+        settings = "SELECT shot, settings FROM slots ORDER BY shot"
+
+        command.upgrade(config, "22b6d1d46ce0")
+        assert list(connection.execute(text(settings))) == [("shot_01", {"speaker": mark}), ("shot_02", {})]
+
+        command.downgrade(config, "70cfc4e3a3e8")
+        assert list(connection.execute(text("SELECT shot, speaker FROM slots ORDER BY shot"))) == [
+            ("shot_01", mark), ("shot_02", None),
+        ]
+        transaction.rollback()

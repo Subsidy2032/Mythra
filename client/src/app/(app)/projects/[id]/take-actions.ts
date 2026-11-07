@@ -6,18 +6,18 @@ import { errorState, readablePng, type SaveState } from "@/lib/action-errors";
 import {
   acceptReference,
   acceptTake,
-  markSpeaker,
   queueReference,
   queueSceneJob,
   selectReferenceTake,
   selectTake,
   setReferenceSeed,
   setSlotSeed,
+  setSlotSettings,
   setStepModel,
   uploadReferenceImage,
   uploadTake,
   type ApiModelChoice,
-  type SpeakerMark,
+  type SlotSettings,
   type Target,
 } from "@/lib/api";
 import { slotOf } from "@/lib/scene-board";
@@ -69,9 +69,9 @@ export async function pinSeed(projectId: string, output: Output, seed: number | 
   );
 }
 
-/** Marks the speaker's face on the shot's keyframe, for an output that takes it (lip sync). */
-export async function saveSpeaker(projectId: string, output: Output, mark: SpeakerMark): Promise<SaveState> {
-  return act((token) => markSpeaker(token, projectId, slotOf(output.step, output.target), mark));
+/** Sets what the user sets on the output for its model, all of it at once, such as lip sync's speaker. */
+export async function saveSettings(projectId: string, output: Output, settings: SlotSettings): Promise<SaveState> {
+  return act((token) => setSlotSettings(token, projectId, slotOf(output.step, output.target), settings));
 }
 
 /** Makes model the one the step uses for every output of it in the project, from the next take on. */

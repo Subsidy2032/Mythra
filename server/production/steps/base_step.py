@@ -3,6 +3,10 @@
 A step first builds a Plan: everything it will send to its model. The plan's
 hash is stored with the output, so an output becomes stale exactly when
 something the step reads has changed. Then produce() makes the call.
+
+What the user sets on an output for its model (such as where the speaker's face is, for lip sync) is the step's
+SETTINGS, kept with the output (Slot.settings) and set through one route for every step; what the user has to do
+before it can run is its needs().
 """
 
 from abc import ABC, abstractmethod
@@ -11,7 +15,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from server.clients.payloads import MusicInput, SoundInput
 from server.constants.ai_platforms import ModelType
-from server.production.models import Take, TakeSource
+from server.production.models import Record, Take, TakeSource
 from server.production.target import Target
 
 if TYPE_CHECKING:
@@ -97,8 +101,10 @@ class Step(ABC):
     # project and scene whole, and nothing else in the project runs beside it. Other steps save only their output,
     # and runs of them overlap.
     EXCLUSIVE: ClassVar[bool] = False
-    # Whether its outputs take the speaker's face marked on the shot's keyframe (Slot.speaker), as lip sync's do.
-    MARKS_SPEAKER: ClassVar[bool] = False
+    # What the user sets on each of its outputs, as the model their settings (Slot.settings) are read and checked with:
+    # one route sets them for every step (Pipeline.set_settings), and the client shows a control for each field it
+    # knows. None for a step without any. The plan reads them, so changing one makes the output stale.
+    SETTINGS: ClassVar[type[Record] | None] = None
 
     @classmethod
     def track_input(cls, description: str, seconds: float) -> MusicInput | SoundInput:
@@ -120,6 +126,11 @@ class Step(ABC):
     @abstractmethod
     def produce(self, ctx: "StepContext", target: Target, plan: Plan) -> StepOutput:
         """Call the model with the plan and return the output to save as a new take."""
+
+    def check_settings(self, ctx: "StepContext", target: Target, settings: Record) -> None:
+        """Refuse settings (already read with SETTINGS) that don't fit the target as it is: ValueError for ones that
+        can't be set, StepError for ones that can't be set yet."""
+        return None
 
     def needs(self, ctx: "StepContext", target: Target) -> str | None:
         """What the user has to do before the step can run for the target, such as marking the speaker's face; or

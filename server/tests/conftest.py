@@ -31,7 +31,6 @@ from server.paths import ALEMBIC_INI_FILE
 from server.production.jobs import JobQueue
 from server.production.limits import Limits
 from server.production.media import MediaStore
-from server.production.models import SpeakerMark
 from server.production.pipeline import STEPS, Pipeline
 from server.production.store import ProjectStore
 from server.production.worker import Worker
@@ -361,8 +360,8 @@ def mark_speakers(pipeline, project_id, scene):
             shot = status.target.shot
             keyframe = pipeline.slot(project_id, scene, "keyframe", shot=shot).selected
             if keyframe is not None:
-                mark = SpeakerMark(x=0.5, y=0.5, keyframe=keyframe)
-                pipeline.mark_speaker(project_id, scene, "lipsync", mark, shot=shot)
+                speaker = {"x": 0.5, "y": 0.5, "keyframe": keyframe}
+                pipeline.set_settings(project_id, scene, "lipsync", {"speaker": speaker}, shot=shot)
 
 
 def run_all_marking_speakers(pipeline, project_id, scene):

@@ -30,7 +30,7 @@ export type ShotInput = {
 
 /** None, new music (or ambience), a project's track as it is, or (music only) new music based on a track. */
 export type CueMode = "none" | "new" | "track" | "variation";
-export type CueInput = { mode: CueMode; description: string; track: string };
+export type CueInput = { mode: CueMode; description: string; track: string; caption: string };
 
 export type ScriptInput = {
   summary: string;
@@ -52,11 +52,11 @@ export function blankShot(): ShotInput {
   };
 }
 
-function cueInput({ needed, description, track, variation_of }: Script["music"]): CueInput {
-  if (!needed) return { mode: "none", description, track: "" };
-  if (track) return { mode: "track", description, track };
-  if (variation_of) return { mode: "variation", description, track: variation_of };
-  return { mode: "new", description, track: "" };
+function cueInput({ needed, description, track, variation_of, caption = "" }: Script["music"]): CueInput {
+  if (!needed) return { mode: "none", description, track: "", caption };
+  if (track) return { mode: "track", description, track, caption };
+  if (variation_of) return { mode: "variation", description, track: variation_of, caption };
+  return { mode: "new", description, track: "", caption };
 }
 
 /**
@@ -67,8 +67,8 @@ export function toScriptInput(script: Script | null): ScriptInput {
   if (!script) {
     return {
       summary: "",
-      music: { mode: "none", description: "", track: "" },
-      ambience: { mode: "none", description: "", track: "" },
+      music: { mode: "none", description: "", track: "", caption: "" },
+      ambience: { mode: "none", description: "", track: "", caption: "" },
       shots: [{ ...blankShot(), key: -1 }],
       added: { new_characters: [], new_locations: [], new_props: [] },
     };
@@ -104,23 +104,24 @@ export function toScriptInput(script: Script | null): ScriptInput {
   };
 }
 
-function cue({ mode, description, track }: CueInput): Script["music"] {
+function cue({ mode, description, track, caption }: CueInput): Script["music"] {
   return {
     needed: mode !== "none",
     description: mode === "none" ? "" : description.trim(),
     track: mode === "track" ? track : null,
     variation_of: mode === "variation" ? track : null,
+    caption: mode === "none" ? "" : caption.trim(),
   };
 }
 
 /** The script to send, from valid fields (see validateScript). */
 export function fromScriptInput(input: ScriptInput): Script {
-  const { needed, description, track } = cue(input.ambience);
+  const { needed, description, track, caption } = cue(input.ambience);
   return {
     summary: input.summary.trim(),
     music: cue(input.music),
     // Ambience can't be a variation.
-    ambience: { needed, description, track },
+    ambience: { needed, description, track, caption },
     shots: input.shots.map((shot) => ({
       id: shot.id,
       visual: shot.visual.trim(),

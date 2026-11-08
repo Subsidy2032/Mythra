@@ -286,8 +286,8 @@ export type Shot = {
  */
 export type Script = {
   summary: string;
-  music: { needed: boolean; description: string; track?: string | null; variation_of?: string | null };
-  ambience: { needed: boolean; description: string; track?: string | null };
+  music: { needed: boolean; description: string; track?: string | null; variation_of?: string | null; caption?: string };
+  ambience: { needed: boolean; description: string; track?: string | null; caption?: string };
   shots: Shot[];
   new_characters: unknown[];
   new_locations: unknown[];

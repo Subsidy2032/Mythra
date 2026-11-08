@@ -512,7 +512,7 @@ def test_black_before_the_scene_moves_everything_later(pipeline, project_id, kit
     assert near(color_at(data, 10, 4, 4), (0, 0, 0))
     captions = pipeline.read_take(project_id, scene, "subtitles").decode()
     assert "shot_01\n00:00:01.000 --> 00:00:04.000" in captions
-    assert "ambience\n00:00:01.000 --> 00:00:04.000" in captions
+    assert "music\n00:00:01.000 --> 00:00:04.000" in captions
 
 
 def test_a_scene_ends_on_a_fade_to_black(pipeline, project_id, kit):

@@ -1,7 +1,8 @@
 """Captions for a scene as a WebVTT file, built from the script and voice timings without calling a model.
 
 They're captions for deaf and hard-of-hearing viewers: narration in italics, on-screen dialogue with the
-speaker's name, sound effects in brackets at their times, and the scene's ambience and music as it opens.
+speaker's name, sound effects in brackets at their times, and the scene's ambience and music as it opens, by the
+script's captions for them (their descriptions are prompts for a model, which viewers shouldn't read).
 Shots are timed as the scene is put together (see scene_timeline), and a line lasts as long as its voice take.
 """
 
@@ -51,15 +52,17 @@ class SubtitlesStep(Step):
             for effect in shot.sounds:
                 check_effect_fits(effect, shot, time.seconds)
                 start, end = offset + effect.start_seconds, offset + effect.start_seconds + effect.duration_seconds
-                cues.append(_cue(effect.assigned_id, start, end, _caption(effect.description)))
+                # An effect played from a track may have no description.
+                if effect.description.strip():
+                    cues.append(_cue(effect.assigned_id, start, end, _caption(effect.description)))
 
         # From when the picture starts, after any black held before it.
         start = timeline.picture_start
         opening = start + min(OPENING_CAPTION_SECONDS, timeline.picture_end - start)
-        if script.ambience.needed:
-            cues.append(_cue("ambience", start, opening, _caption(script.ambience.description)))
+        if script.ambience.needed and script.ambience.caption.strip():
+            cues.append(_cue("ambience", start, opening, _caption(script.ambience.caption)))
         if script.music.needed:
-            cues.append(_cue("music", start, opening, _caption(script.music.description, music=True)))
+            cues.append(_cue("music", start, opening, _caption(script.music.caption.strip() or "Music", music=True)))
         if not cues:
             return Plan(skip_reason="The scene has no lines or sounds to caption")
         cues.sort(key=lambda cue: (cue["start"], cue["id"]))
@@ -79,8 +82,8 @@ def _line_text(ctx, shot) -> str:
     return f"<i>{_wrap(shot.line)}</i>"
 
 
-def _caption(description: str, *, music: bool = False) -> str:
-    return _wrap(f"♪ {description} ♪" if music else f"[{description}]")
+def _caption(text: str, *, music: bool = False) -> str:
+    return _wrap(f"♪ {text} ♪" if music else f"[{text}]")
 
 
 def _wrap(text: str) -> str:

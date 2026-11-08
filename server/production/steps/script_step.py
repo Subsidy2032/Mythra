@@ -36,11 +36,13 @@ _EXAMPLE = {
         "description": "Style and mood of the score, or empty if not needed",
         "track": "the id of one of the project's music tracks to use as the score, or null to have music made",
         "variation_of": "the id of a music track the music made is a variation on, or null",
+        "caption": "What captions call the music, in a few words, e.g. upbeat acoustic music, or empty if not needed",
     },
     "ambience": {
         "needed": True,
         "description": "The scene's continuous background sound, e.g. heavy rain",
         "track": "the id of one of the project's ambience tracks to use, or null to have ambience made",
+        "caption": "What captions call it, in a few words, e.g. rain falling, or empty if viewers needn't be told",
     },
     "new_characters": [{"id": "lowercase_id", "name": "Name", "description": "Look and personality"}],
     "new_locations": [{"id": "lowercase_id", "name": "Name", "description": "What the place looks like"}],
@@ -440,7 +442,9 @@ the shot; keep them within the shot's few seconds. To play one of the project's 
 tracks, set the sound's track to its id; it lasts as long as the track. Use a track only as its
 kind: music tracks for music, ambience tracks for ambience, sound effect tracks for sounds. Reuse the project's audio
 rather than describing new sounds like it, and prefer the audio that belongs to a character,
-location or prop when it's in the scene or shot.
+location or prop when it's in the scene or shot. The music's and ambience's captions are read by
+deaf and hard-of-hearing viewers, so name the sound as a viewer would, without the direction in
+their descriptions.
 
 Reply with only a JSON object in this format:
 {json.dumps(_EXAMPLE, indent=2)}"""

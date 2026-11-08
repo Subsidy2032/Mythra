@@ -193,7 +193,10 @@ export function ScriptForm({
   );
 }
 
-/** The scene's music or ambience: none, new (described), a track as it is, or (variations) new music based on one. */
+/**
+ * The scene's music or ambience: none, new (described), a track as it is, or (variations) new music based on one, and
+ * what the captions call it.
+ */
 function CueField({
   label,
   cue,
@@ -240,6 +243,16 @@ function CueField({
             onChange={(event) => onChange({ ...cue, description: event.target.value })}
             rows={2}
             placeholder={label === "Music" ? "Low strings, slow and uneasy" : "Wind, surf on rocks, a distant foghorn"}
+          />
+        </label>
+      )}
+      {cue.mode !== "none" && (
+        <label>
+          In the captions <span className={controls.optional}>{label === "Music" ? "without it, “Music”" : "without it, not mentioned"}</span>
+          <input
+            value={cue.caption}
+            onChange={(event) => onChange({ ...cue, caption: event.target.value })}
+            placeholder={label === "Music" ? "Uneasy strings" : "Wind and surf"}
           />
         </label>
       )}

@@ -541,6 +541,7 @@ test("a scene's first script can be written by hand", async ({ page, request }) 
   await page.getByRole("textbox", { name: "Summary" }).fill("The lamp lights itself.");
   await page.getByRole("combobox", { name: /^Music/ }).selectOption({ label: "New music" });
   await page.getByLabel("What it sounds like").fill("A music box");
+  await page.getByLabel("In the captions").fill("Music box playing");
   const shot = page.getByRole("group", { name: "Shot 1" });
   await shot.getByLabel("What it shows").fill("The lamp flickers on");
   await shot.getByLabel("Location").selectOption({ label: "Lighthouse" });

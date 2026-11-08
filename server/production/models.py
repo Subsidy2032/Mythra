@@ -282,6 +282,8 @@ class MusicCue(Record):
     track: str | None = None
     # One of the project's music tracks that generated music is a variation on, such as a recurring theme.
     variation_of: str | None = None
+    # What the captions call it, in a few words. The description is written for the music model, not for viewers.
+    caption: str = ""
 
 
 class AmbienceCue(Record):
@@ -291,6 +293,8 @@ class AmbienceCue(Record):
     description: str = ""
     # One of the project's ambience tracks to use instead of generated ambience.
     track: str | None = None
+    # What the captions call it, in a few words; without it they don't mention it.
+    caption: str = ""
 
 
 class SoundEffect(Record):

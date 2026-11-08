@@ -14,8 +14,8 @@ import {
 
 const SCRIPT: Script = {
   summary: "Mara hears the signal.",
-  music: { needed: true, description: "", track: "theme", variation_of: null },
-  ambience: { needed: true, description: "Surf and wind" },
+  music: { needed: true, description: "", track: "theme", variation_of: null, caption: "The theme" },
+  ambience: { needed: true, description: "Surf and wind", caption: "Surf" },
   shots: [
     {
       id: "shot_01",
@@ -53,12 +53,12 @@ const SCRIPT: Script = {
 
 it("goes back to the script it came from, IDs and what the script added included", () => {
   const input = toScriptInput(SCRIPT);
-  expect(input.music).toEqual({ mode: "track", description: "", track: "theme" });
+  expect(input.music).toEqual({ mode: "track", description: "", track: "theme", caption: "The theme" });
   expect(input.ambience.mode).toBe("new");
   expect(input.shots.map((shot) => shot.key)).toEqual([-1, -3]);
   expect(input.shots[0].sounds[0]).toMatchObject({ key: -2, id: "sfx_01", start: "0.5", duration: "1.5", track: "" });
   expect(input.shots.map((shot) => shot.seconds)).toEqual(["6", ""]);
-  expect(fromScriptInput(input)).toEqual({ ...SCRIPT, ambience: { needed: true, description: "Surf and wind", track: null } });
+  expect(fromScriptInput(input)).toEqual({ ...SCRIPT, ambience: { ...SCRIPT.ambience, track: null } });
 });
 
 it("starts a new script with one empty shot, and no music or ambience", () => {
@@ -73,8 +73,8 @@ it("sends only what each choice uses", () => {
   const [first, second] = input.shots;
   const edited: ScriptInput = {
     ...input,
-    music: { mode: "variation", description: " Slower ", track: "theme" },
-    ambience: { mode: "none", description: "Surf", track: "" },
+    music: { mode: "variation", description: " Slower ", track: "theme", caption: " Slow theme " },
+    ambience: { mode: "none", description: "Surf", track: "", caption: "Surf" },
     shots: [
       // Narration has no speaker, even if one was chosen before; a track's effect lasts as long as the track.
       { ...first, speaker: "mara", sounds: [{ ...first.sounds[0], track: "creak", description: "" }] },
@@ -83,8 +83,8 @@ it("sends only what each choice uses", () => {
     ],
   };
   const script = fromScriptInput(edited);
-  expect(script.music).toEqual({ needed: true, description: "Slower", track: null, variation_of: "theme" });
-  expect(script.ambience).toEqual({ needed: false, description: "", track: null });
+  expect(script.music).toEqual({ needed: true, description: "Slower", track: null, variation_of: "theme", caption: "Slow theme" });
+  expect(script.ambience).toEqual({ needed: false, description: "", track: null, caption: "" });
   expect(script.shots[0].speaker).toBeNull();
   expect(script.shots[0].sounds[0]).toMatchObject({ track: "creak", duration_seconds: 1 });
   expect(script.shots[1].images).toEqual({});
@@ -99,8 +99,8 @@ it("says what's missing or wrong, by shot", () => {
   const check = (change: Partial<ScriptInput>) => validateScript({ ...input, ...change });
 
   expect(check({})).toBeNull();
-  expect(check({ music: { mode: "track", description: "", track: "" } })).toBe("Choose the track the music uses");
-  expect(check({ ambience: { mode: "new", description: " ", track: "" } })).toBe("Describe the ambience, or choose none");
+  expect(check({ music: { mode: "track", description: "", track: "", caption: "" } })).toBe("Choose the track the music uses");
+  expect(check({ ambience: { mode: "new", description: " ", track: "", caption: "" } })).toBe("Describe the ambience, or choose none");
   expect(check({ shots: [] })).toBe("A script needs at least one shot");
   expect(check({ shots: [first, { ...second, visual: "" }] })).toBe("Shot 2: describe what it shows");
   expect(check({ shots: [first, { ...second, seconds: "0" }] })).toBe("Shot 2: give its length in seconds, or leave it empty");

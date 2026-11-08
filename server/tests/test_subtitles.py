@@ -21,9 +21,11 @@ CAPTIONED = script_dict(
         shot("The hero looks up", characters=["hero"], location="town", line="I'm home.", speaker="hero",
              line_kind="dialogue", sounds=[effect("Footsteps on stone", 1.0, 1.5)]),
     ],
-    ambience="Heavy rain",
+    ambience="Heavy rain falling all night, with a cold wind",
     music_needed=True,
 )
+CAPTIONED["ambience"]["caption"] = "Heavy rain"
+CAPTIONED["music"]["caption"] = "Soft strings"
 
 EXPECTED = """WEBVTT
 
@@ -67,6 +69,47 @@ def test_captions_follow_the_voice_timings(pipeline, project_id, kit):
 
     assert pipeline.read_take(project_id, scene, "subtitles").decode() == EXPECTED
     assert pipeline.take_path(project_id, scene, "subtitles").suffix == ".vtt"
+
+
+def test_music_and_ambience_without_captions(pipeline, project_id, kit):
+    """Scripts written before they had captions: their descriptions are prompts, which viewers shouldn't read."""
+    script = script_dict(shots=[shot("Rain")], ambience="Heavy rain all night", music_needed=True)
+    scene = scene_with(pipeline, project_id, kit, script)
+    pipeline.run(project_id, scene, "subtitles")
+
+    assert pipeline.read_take(project_id, scene, "subtitles").decode() == """WEBVTT
+
+music
+00:00:00.000 --> 00:00:03.000
+♪ Music ♪
+"""
+
+
+def test_new_caption_only_remakes_the_subtitles(pipeline, project_id, kit):
+    scene = scene_with(pipeline, project_id, kit, CAPTIONED)
+    pipeline.run(project_id, scene, "music")
+    pipeline.run(project_id, scene, "ambience")
+    pipeline.run(project_id, scene, "subtitles")
+    calls_before = len(kit.calls)
+
+    edited = pipeline.script(project_id, scene).model_copy(deep=True)
+    edited.music.caption = "Sad strings"
+    pipeline.edit_script(project_id, scene, edited)
+
+    assert states(pipeline, project_id, scene, "subtitles") == {("subtitles", None): "stale"}
+    assert states(pipeline, project_id, scene, "music") == {("music", None): "done"}
+    assert states(pipeline, project_id, scene, "ambience") == {("ambience", None): "done"}
+    pipeline.run(project_id, scene, "subtitles")
+    assert "♪ Sad strings ♪" in pipeline.read_take(project_id, scene, "subtitles").decode()
+    assert len(kit.calls) == calls_before
+
+
+def test_effect_without_a_description_has_no_caption(pipeline, project_id, kit):
+    silent = script_dict(shots=[shot(line="Hello", sounds=[effect("", 0.5, 1.0)])])
+    scene = scene_with(pipeline, project_id, kit, silent)
+    pipeline.run(project_id, scene, "subtitles")
+
+    assert "[]" not in pipeline.read_take(project_id, scene, "subtitles").decode()
 
 
 def test_subtitles_use_no_model(pipeline, project_id, kit):

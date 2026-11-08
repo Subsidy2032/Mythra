@@ -70,8 +70,10 @@ class AssemblyStep(Step):
             clips.append([key, round(time.start, 3), time.seconds, fade_in, fade_out])
             if _needed(ctx, _VOICE, shot_target):
                 files[key := f"voice/{shot.assigned_id}"] = voice = ctx.selected_media("voice", shot_target)
-                sounds.append([key, time.start, VOICE_DB])
-                spoken.append([time.start, time.start + (voice.take.duration_seconds or time.seconds)])
+                line_start = time.start + shot.line_start_seconds
+                sounds.append([key, line_start, VOICE_DB])
+                duration = voice.take.duration_seconds
+                spoken.append([line_start, line_start + duration if duration else time.end])
             # Each effect's step checked that it starts within its shot.
             for effect in shot.sounds:
                 effect_target = Target.for_effect(scene, shot.assigned_id, effect.assigned_id)

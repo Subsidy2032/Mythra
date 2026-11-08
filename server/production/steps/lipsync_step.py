@@ -4,12 +4,16 @@ Models can't tell who speaks when a shot shows more than one face, so the user m
 keyframe first (the speaker setting), and the model is pointed at it in the video's first frame, which the keyframe is.
 A shot whose speaker's mouth isn't seen (a voice off screen, a speaker turned away) has nothing to sync, so the user
 can turn lip sync off for it (the needed setting), and its video is used as it is.
+
+A line that starts later in the shot reaches the model with silence before it, so the mouth moves when the line is
+heard, and the speaker's mark still falls on the video's first frame.
 """
 
 from pydantic import Field
 
 from server.clients.payloads import LipSyncInput
 from server.constants.ai_platforms import ModelType
+from server.production.audio import with_silence_before
 from server.production.models import Record, Shot
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.keyframe_step import KeyframeStep
@@ -82,8 +86,13 @@ class LipSyncStep(Step):
             return Plan(skip_reason="Turned off for this shot")
         # A take made before the speaker was marked keeps its inputs, and marking it makes the take stale.
         mark = settings.speaker
+        # Left out for a line that starts with the shot, so takes made before lines could start later stay in use.
+        line_start = ctx.shot(target).line_start_seconds
         return Plan(
-            params={} if mark is None else {"speaker": [mark.x, mark.y]},
+            params={
+                **({} if mark is None else {"speaker": [mark.x, mark.y]}),
+                **({"line_start_seconds": line_start} if line_start else {}),
+            },
             files={
                 "video": ctx.selected_media("video", target),
                 "audio": ctx.selected_media("voice", target),
@@ -92,9 +101,12 @@ class LipSyncStep(Step):
 
     def produce(self, ctx, target, plan):
         speaker = plan.params.get("speaker")
+        audio = ctx.read_media(plan.files["audio"].take)
+        if line_start := plan.params.get("line_start_seconds"):
+            audio = with_silence_before(audio, line_start)
         request = LipSyncInput(
             video=ctx.read_media(plan.files["video"].take),
-            audio=ctx.read_media(plan.files["audio"].take),
+            audio=audio,
             speaker=None if speaker is None else (speaker[0], speaker[1]),
         )
         return StepOutput(ctx.client(self, plan).generate(request))

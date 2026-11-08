@@ -410,6 +410,24 @@ function ShotCard({
             placeholder={shot.lineKind === "dialogue" ? "Who's there?" : "Nobody had lit the lamp in years."}
           />
         </label>
+        {shot.line.trim() && (
+          <label>
+            Starts at (s)
+            <input
+              inputMode="decimal"
+              value={shot.lineStart}
+              onChange={(event) => onChange({ lineStart: event.target.value })}
+              aria-describedby={`line-start-${shot.key}`}
+            />
+          </label>
+        )}
+        {shot.line.trim() && (
+          <p id={`line-start-${shot.key}`} className={`${controls.hint} ${styles.lineHint}`}>
+            {shot.lineKind === "dialogue"
+              ? "For action before the line, so the speaker's mouth is free when it starts. Changing it remakes the lip sync, and the video if the shot then needs a longer clip."
+              : "For action before the line. Changing it remakes the video if the shot then needs a longer clip."}
+          </p>
+        )}
       </div>
 
       <div className={styles.wide}>

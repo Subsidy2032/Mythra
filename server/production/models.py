@@ -326,6 +326,9 @@ class Shot(Record):
     # extra image IDs. An entry left out shows its main image.
     images: dict[str, list[Id]] = {}
     line: str = ""
+    # When the line starts, in seconds from the start of the shot, for action before it (she lowers the bottle, then
+    # speaks). The shot's clip is long enough for this and the line.
+    line_start_seconds: float = Field(default=0, ge=0)
     # A character ID, or None for the narrator.
     speaker: str | None = None
     line_kind: LineKind = "narration"

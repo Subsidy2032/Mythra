@@ -27,6 +27,7 @@ const SCRIPT: Script = {
       props: [],
       images: {},
       line: "Nobody had lit the lamp in years.",
+      line_start_seconds: 1.5,
       speaker: null,
       line_kind: "narration",
       sounds: [{ id: "sfx_01", description: "A gull cries", start_seconds: 0.5, duration_seconds: 1.5, track: null }],
@@ -41,6 +42,7 @@ const SCRIPT: Script = {
       props: [],
       images: { mara: ["side"] },
       line: "Who's there?",
+      line_start_seconds: 0,
       speaker: "mara",
       line_kind: "dialogue",
       sounds: [],
@@ -58,6 +60,7 @@ it("goes back to the script it came from, IDs and what the script added included
   expect(input.shots.map((shot) => shot.key)).toEqual([-1, -3]);
   expect(input.shots[0].sounds[0]).toMatchObject({ key: -2, id: "sfx_01", start: "0.5", duration: "1.5", track: "" });
   expect(input.shots.map((shot) => shot.seconds)).toEqual(["6", ""]);
+  expect(input.shots.map((shot) => shot.lineStart)).toEqual(["1.5", "0"]);
   expect(fromScriptInput(input)).toEqual({ ...SCRIPT, ambience: { ...SCRIPT.ambience, track: null } });
 });
 
@@ -102,6 +105,9 @@ it("says what's missing or wrong, by shot", () => {
   expect(check({ music: { mode: "track", description: "", track: "", caption: "" } })).toBe("Choose the track the music uses");
   expect(check({ ambience: { mode: "new", description: " ", track: "", caption: "" } })).toBe("Describe the ambience, or choose none");
   expect(check({ shots: [] })).toBe("A script needs at least one shot");
+  expect(check({ shots: [{ ...first, lineStart: "-1" }, second] })).toBe("Shot 1: start its line at 0 seconds or later");
+  expect(check({ shots: [{ ...first, lineStart: " " }, second] })).toBe("Shot 1: start its line at 0 seconds or later");
+  expect(check({ shots: [{ ...first, line: "", lineStart: "-1" }, second] })).toBeNull();
   expect(check({ shots: [first, { ...second, visual: "" }] })).toBe("Shot 2: describe what it shows");
   expect(check({ shots: [first, { ...second, seconds: "0" }] })).toBe("Shot 2: give its length in seconds, or leave it empty");
   expect(check({ shots: [first, { ...second, seconds: "soon" }] })).toBe("Shot 2: give its length in seconds, or leave it empty");

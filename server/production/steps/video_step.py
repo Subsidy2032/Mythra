@@ -1,4 +1,6 @@
-"""Animates each shot, starting from its keyframe, with a clip long enough for its spoken line."""
+"""Animates each shot, starting from its keyframe, with a clip long enough for its spoken line and what comes before
+it. When a line starts within its clip is left out of the video's request, so moving it never pays for a new video
+unless the clip has to get longer."""
 
 from dataclasses import dataclass
 
@@ -53,7 +55,7 @@ class VideoStep(Step):
         return Plan(
             prompt=describe_shot(ctx.project, shot, references),
             params={
-                "duration_seconds": clip_seconds(model, voice_seconds(ctx, target), shot.seconds),
+                "duration_seconds": clip_seconds(model, line_end(ctx, target), shot.seconds),
                 "aspect_ratio": aspect_ratio_for(model, ctx.project.aspect_ratio),
             },
             files=files,
@@ -80,7 +82,7 @@ def shot_seconds(ctx, scene: int, shot_id: str) -> int:
     """Length of a shot's clip: the shortest the chosen video model offers that fits the shot's spoken line and the
     length its script plans."""
     target = Target.for_shot(scene, shot_id)
-    return clip_seconds(ctx.model(_VIDEO_STEP), voice_seconds(ctx, target), ctx.shot(target).seconds)
+    return clip_seconds(ctx.model(_VIDEO_STEP), line_end(ctx, target), ctx.shot(target).seconds)
 
 
 def clips_seconds(ctx, scene: int) -> int:
@@ -165,7 +167,7 @@ def _check_cut(ctx, scene: int, before: ShotTime, shot: Shot, seconds: int, cut:
                 f"The {name} into {shot.id} is {cut.seconds:g}s, but a transition can take at most half of a shot, "
                 f"and {other.id}'s clip is {other_seconds}s"
             )
-    line = voice_seconds(ctx, Target.for_shot(scene, before.shot.assigned_id))
+    line = line_end(ctx, Target.for_shot(scene, before.shot.assigned_id))
     if cut.kind == "dissolve" and line is not None and line > before.seconds - cut.seconds:
         raise StepError(
             f"The dissolve into {shot.id} would start before {before.shot.id}'s line ends; shorten the dissolve to "
@@ -196,16 +198,24 @@ def voice_seconds(ctx, target: Target) -> float | None:
     return take.duration_seconds if take else None
 
 
-def clip_seconds(model: Model, voice_seconds: float | None, planned_seconds: float | None = None) -> int:
-    """The shortest clip length the model offers that fits the spoken line and the planned length. A planned length
-    beyond the model's longest clip gets the longest; a line can't be cut short, so one too long for it fails."""
+def line_end(ctx, target: Target) -> float | None:
+    """How far into the shot its spoken line ends, or None when the shot has no spoken line."""
+    seconds = voice_seconds(ctx, target)
+    return None if seconds is None else ctx.shot(target).line_start_seconds + seconds
+
+
+def clip_seconds(model: Model, line_end: float | None, planned_seconds: float | None = None) -> int:
+    """The shortest clip length the model offers that fits the spoken line, up to where it ends, and the planned
+    length. A planned length beyond the model's longest clip gets the longest; a line can't be cut short, so one too
+    long for it fails."""
     if not model.clip_seconds:
         raise StepError(f"{model.id} has no clip lengths set (clip_seconds), so a clip length can't be chosen")
     planned = min(planned_seconds or 0, model.clip_seconds[-1])
-    needed = max(voice_seconds or 0, planned)
+    needed = max(line_end or 0, planned)
     for seconds in model.clip_seconds:
         if seconds >= needed:
             return seconds
     raise StepError(
-        f"The line takes {needed:.1f}s but {model.id}'s longest clip is {model.clip_seconds[-1]}s; split the shot"
+        f"The line needs a {needed:.1f}s clip but {model.id}'s longest clip is {model.clip_seconds[-1]}s; "
+        "split the shot"
     )

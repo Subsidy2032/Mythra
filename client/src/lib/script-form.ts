@@ -10,7 +10,7 @@ export type SoundInput = { key: number; id: string | null; description: string; 
 
 /**
  * A shot. location and speaker are "" for none (the narrator, for speaker). images: by entry, the images to show.
- * seconds: how long it's planned to run, "" to leave it to its line.
+ * seconds: how long it's planned to run, "" to leave it to its line. lineStart: when its line starts, in seconds.
  */
 export type ShotInput = {
   key: number;
@@ -25,6 +25,7 @@ export type ShotInput = {
   lineKind: Shot["line_kind"];
   speaker: string;
   line: string;
+  lineStart: string;
   sounds: SoundInput[];
 };
 
@@ -48,7 +49,7 @@ export function blankSound(): SoundInput {
 export function blankShot(): ShotInput {
   return {
     ...{ key: newKey(), id: null, visual: "", camera: "", seconds: "", location: "", characters: [], props: [], images: {} },
-    ...{ lineKind: "narration", speaker: "", line: "", sounds: [] },
+    ...{ lineKind: "narration", speaker: "", line: "", lineStart: "0", sounds: [] },
   };
 }
 
@@ -91,6 +92,7 @@ export function toScriptInput(script: Script | null): ScriptInput {
       lineKind: shot.line_kind,
       speaker: shot.speaker ?? "",
       line: shot.line,
+      lineStart: String(shot.line_start_seconds ?? 0),
       sounds: shot.sounds.map((sound) => ({
         key: --key,
         id: sound.id ?? null,
@@ -129,6 +131,8 @@ export function fromScriptInput(input: ScriptInput): Script {
       seconds: shot.seconds.trim() ? Number(shot.seconds) : null,
       ...shotEntries(shot),
       line: shot.line.trim(),
+      // Nothing to start without a line, whatever was typed before it was removed.
+      line_start_seconds: shot.line.trim() ? Number(shot.lineStart) : 0,
       // The narrator speaks narration, whoever was chosen before.
       speaker: shot.lineKind === "dialogue" ? shot.speaker || null : null,
       line_kind: shot.lineKind,
@@ -207,6 +211,10 @@ export function validateScript(input: ScriptInput): string | null {
     }
     if (shot.lineKind === "dialogue" && !shot.speaker) return `${name}: choose who speaks the line`;
     if (shot.lineKind === "dialogue" && !shot.line.trim()) return `${name}: write the line, or make it narration`;
+    const lineStart = Number(shot.lineStart);
+    if (shot.line.trim() && (shot.lineStart.trim() === "" || !Number.isFinite(lineStart) || lineStart < 0)) {
+      return `${name}: start its line at 0 seconds or later`;
+    }
     for (const [number, sound] of shot.sounds.entries()) {
       const effect = `${name}, sound effect ${number + 1}`;
       if (!sound.track && !sound.description.trim()) return `${effect}: describe it, or choose a track`;

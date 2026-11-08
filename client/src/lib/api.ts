@@ -275,6 +275,8 @@ export type Shot = {
   props: string[];
   images: Record<string, string[]>;
   line: string;
+  // Seconds into the shot; a script saved before lines could start later may not have it.
+  line_start_seconds?: number;
   speaker: string | null;
   line_kind: "narration" | "dialogue";
   sounds: SoundEffect[];

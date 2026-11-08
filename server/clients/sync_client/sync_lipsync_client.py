@@ -1,7 +1,8 @@
 """Matches the speaker's mouth in a shot's video to its voice line with sync.so's lip sync models.
 
-The voice line is never longer than the clip (the clip is chosen to fit it), so the audio is padded with silence to
-the clip's length (sync_mode "silence"): the clip keeps its length, and the mouth rests once the line is said.
+The voice line is never longer than the clip (the clip is chosen to fit it, and any silence the step put before it), so
+the audio is padded with silence to the clip's length (sync_mode "silence"): the clip keeps its length, and the mouth
+rests once the line is said.
 
 With more than one face in the shot, sync.so picks one by itself (the leftmost or the most prominent), not the one
 speaking, so a speaker marked on the keyframe is sent as a point on their face in the first frame (active speaker

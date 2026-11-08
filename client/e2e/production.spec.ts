@@ -546,6 +546,12 @@ test("a scene's first script can be written by hand", async ({ page, request }) 
   await shot.getByLabel("What it shows").fill("The lamp flickers on");
   await shot.getByLabel("Location").selectOption({ label: "Lighthouse" });
   await shot.getByRole("checkbox", { name: "Mara" }).check();
+  await expect(shot.getByLabel("Starts at (s)")).toBeHidden();
+  await shot.getByLabel("Words").fill("It lit itself.");
+  await shot.getByLabel("Starts at (s)").fill("late");
+  await page.getByRole("button", { name: "Save script" }).click();
+  await expect(formError(page)).toHaveText("Shot 1: start its line at 0 seconds or later");
+  await shot.getByLabel("Starts at (s)").fill("1.5");
   await page.getByRole("button", { name: "Save script" }).click();
 
   await expect(page).toHaveURL("/projects/night-signal/scenes/1");

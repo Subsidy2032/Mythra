@@ -56,6 +56,7 @@ _EXAMPLE = {
             "props": ["prop ids visible in the shot"],
             "images": {"an id from characters, location or props": ["main", "or one of its other image ids"]},
             "line": "One spoken line, or empty",
+            "line_start_seconds": 0,
             "speaker": "a character id, or null for the narrator",
             "line_kind": "dialogue if spoken on screen, otherwise narration (also when there's no line)",
             "seconds": 4,
@@ -423,6 +424,9 @@ Story so far:
 Direction for this scene: {direction or "Continue the story naturally."}
 
 Break the scene into shots, with at most one spoken line per shot. {length}
+A line starts when its shot does, unless line_start_seconds says how many seconds later. Start it
+later when action comes first, always when the speaker's mouth is busy or hidden at first (drinking,
+eating, a hand over it), and make the shot long enough for that action and the line.
 In the fields that take ids (location, characters, props, images, speaker and the tracks), refer to
 characters, locations and props by their ids, and list the props visible in each shot. In the
 summary, visual, camera and line, call them by their names, as a viewer would.

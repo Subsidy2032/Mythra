@@ -48,7 +48,8 @@ class SubtitlesStep(Step):
                 duration = voice_seconds(ctx, Target.for_shot(target.scene_number, shot.assigned_id))
                 if duration is None:
                     raise StepError(f"{shot.id} has no voice take yet, so its line can't be timed")
-                cues.append(_cue(shot.assigned_id, offset, offset + duration, _line_text(ctx, shot)))
+                start = offset + shot.line_start_seconds
+                cues.append(_cue(shot.assigned_id, start, start + duration, _line_text(ctx, shot)))
             for effect in shot.sounds:
                 check_effect_fits(effect, shot, time.seconds)
                 start, end = offset + effect.start_seconds, offset + effect.start_seconds + effect.duration_seconds

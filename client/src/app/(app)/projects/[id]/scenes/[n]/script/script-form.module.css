@@ -117,8 +117,18 @@
 
 .lineRow {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 96px;
   gap: 16px 20px;
+}
+
+.lineRow input {
+  width: 100%;
+  min-width: 0;
+}
+
+.lineHint {
+  grid-column: 1 / -1;
+  font-size: 0.85rem;
 }
 
 .chips {

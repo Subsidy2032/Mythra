@@ -90,6 +90,13 @@ A shot's `line_start_seconds` says when its line starts, but it's chosen before 
 ### Sync effects to the finished video
 Sound effect times come from the script, written before any video exists, so they're estimates: a door may slam on screen at 2.8 s while its effect starts at 2.0 s. Fixing a time is a script edit and doesn't regenerate the effect. Later, times could be suggested from the finished video (for example by a model that watches the clip).
 
+### Describing a shot's first frame
+A shot's keyframe is the first frame of its video, but the script gives a shot one description, `visual`, for everything that happens in it, and both steps prompt from it (`describe_shot` in `server/production/steps/shot_prompt.py`). So the image model has to draw a sequence as one picture, and picks a moment. Tidewell's shot 4 says Noa lowers the bottle, wipes her mouth, grins and speaks, then closes the cap: its keyframe shows the bottle at her lips, so the video starts with a second drink (after shot 3's) and rushes the rest into 3 seconds, with her mouth covered during the line.
+- **A first frame of its own.** An optional `first_frame` on a shot that the keyframe uses instead of `visual`, with `visual` still what the video acts out. A shot without one keeps its prompt, so existing takes don't go stale. The script editor needs a field for it. Changing it remakes the keyframe and the video, and the speaker's face has to be marked again.
+- **What the script is told.** To write the frame the shot opens on, carrying on from the end of the shot before, so an action isn't repeated.
+- **Fewer actions per shot.** A first frame doesn't change how fast a video model plays what it's asked for, so the script should also keep to about one action every few seconds, and split shots that ask for more. For a shot like Tidewell's 4, this may matter as much as the new field.
+- **The video's prompt** could say it starts from the given frame, only for shots that have a `first_frame`.
+
 ### Visual continuity between shots
 Use the last frame of a shot's video as the first frame of the next shot, so consecutive shots flow into each other.
 
@@ -155,6 +162,15 @@ Characters, locations and props can have extra reference images besides the main
 - **Choosing without the script.** A shot's images are only chosen when the script is written or edited. Adding an image later doesn't reach existing shots unless their script is edited. A step could match images to shots by their description.
 - **Characters the script adds** have only a main image; the script could ask for more (a turnaround).
 - **Character looks** are extra images for now; what they still lack is in Characters that change over the story.
+
+### Changing an image by describing the change
+A take that's nearly right can only be made again from scratch, which loses what was right about it. Tidewell's "Hillside trail" reference has water droplets floating over the grass, and they carry into the shots that use it; the way to remove them should be to keep that take and tell the model "remove the water". The take panel of an image output (a reference image, including an extra image, or a keyframe) could offer this: choose any of its takes, generated, uploaded or itself made this way, type what to change, and get a new take, leaving the one it came from as it was.
+- **Sending it.** The chosen take goes to the image model as a reference image, with the user's words as the prompt, so it needs a model that takes references (`max_reference_images`, and the step should say so for one that doesn't). OpenAI's client already calls its edits route when given references (`server/clients/openai_client/openai_image_client.py`). Without a mask the model redraws the whole image, so the rest may shift too; try how well each model keeps it.
+- **Staleness.** A take is stale when its request differs from what the step plans (`plan_hash`), and this one's always would. It should stay in use as an uploaded take does, until what the step is made from changes.
+- **What it came from.** Record the take it was made from and the words on the new take, as other takes record their prompt and inputs, and show them in the panel, so a chain of changes can be followed back.
+- **What using it changes.** Choosing the new take makes what was made from the image stale, as choosing any take does: a reference image's keyframes and videos, a keyframe's video and lip sync, which is paid for again, and a keyframe needs the speaker's face marked again. The panel should say so before a change to an image many shots use.
+- **Must-match props.** A product's picture should stay what the user uploaded, so warn that a change may alter its label or logo.
+- **Video later.** The same idea could apply to a video take, with a model that takes a video and instructions, but that's another capability to add to the catalog.
 
 ### Seeds
 Models with `supports_seed` are given a seed: the output's pinned one, else its entry's (for reference images), else the project's for the model's type, recorded on the take; another take of the same inputs gets a new one (`docs/api.md`, Seeds). The project form sets the types' and entries' seeds, and its suggestions start from them. What's left:

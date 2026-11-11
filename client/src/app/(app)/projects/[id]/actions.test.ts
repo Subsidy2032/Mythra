@@ -5,6 +5,8 @@ import {
   acceptTake,
   ApiError,
   cancelJob,
+  changeReferenceTake,
+  changeTake,
   createScene,
   deleteScene,
   queueReference,
@@ -28,7 +30,7 @@ import { formData, jar, redirectOf } from "@/test/next";
 import { makeReferences, newScene, stopJobs } from "./actions";
 import { removeScene, runScene, runTargets, saveDirection } from "./scenes/[n]/actions";
 import { saveSceneScript } from "./scenes/[n]/script/actions";
-import { chooseTake, keepTake, makeTake, pinSeed, uploadOutputTake, type Output } from "./take-actions";
+import { changeOutputTake, chooseTake, keepTake, makeTake, pinSeed, uploadOutputTake, type Output } from "./take-actions";
 
 vi.mock("next/headers", async () => (await import("@/test/next")).headersMock);
 vi.mock("next/navigation", async () => (await import("@/test/next")).navigationMock);
@@ -126,6 +128,21 @@ it("acts on a scene's output by its slot, and on a reference image by its entry"
   expect(selectReferenceTake).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side", 2);
   expect(acceptReference).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side");
   expect(queueReference).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side");
+});
+
+it("queues a change of a take, of a scene's output or a reference image", async () => {
+  const keyframe: Output = { step: "keyframe", target: { ...NO_TARGET, shot: "shot_01" } };
+  expect(await changeOutputTake("night-signal", keyframe, 2, "  Remove the water ")).toBeUndefined();
+  expect(changeTake).toHaveBeenCalledWith("t1", "night-signal", { scene: 2, step: "keyframe", shot: "shot_01", effect: null }, 2, "Remove the water");
+  await changeOutputTake("night-signal", SIDE_VIEW, 1, "Give her a hat");
+  expect(changeReferenceTake).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side", 1, "Give her a hat");
+
+  // Words are needed, and the API's refusal comes back as the error.
+  expect(await changeOutputTake("night-signal", keyframe, 2, "   ")).toEqual({ error: "Describe the change to make" });
+  vi.mocked(changeTake).mockRejectedValue(new ApiError(400, "fake/plain can't take an image to change"));
+  expect(await changeOutputTake("night-signal", keyframe, 2, "More fog")).toEqual({
+    error: "fake/plain can't take an image to change",
+  });
 });
 
 it("uploads takes, images as PNG", async () => {

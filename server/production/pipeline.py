@@ -27,7 +27,7 @@ from typing import Any, Literal, get_args
 
 from server.catalog import Catalog
 from server.clients.base_client import BaseClient
-from server.clients.payloads import AudioOutput, SpeechInput, Voice
+from server.clients.payloads import AudioOutput, ImageInput, SpeechInput, Voice
 from server.clients.speech_client import SpeechVoices, VoiceCloning
 from server.constants.ai_platforms import Model, ModelType
 from server.logs import log_context, log_event
@@ -36,6 +36,7 @@ from server.production.captions import read_webvtt, render_srt
 from server.production.context import SeedSource, StepContext, client_for
 from server.production.models import (
     MAIN_IMAGE,
+    MAX_CHANGE_CHARS,
     MAX_SEED,
     AssetKind,
     Character,
@@ -89,6 +90,9 @@ MAX_TRACK_BYTES = 30 * 1024 * 1024
 MAX_VOICE_SAMPLE_BYTES = 10 * 1024 * 1024
 # What a voice says when it's played before being chosen (voice_sample).
 VOICE_SAMPLE_LINE = "Hello. This is how I sound when I read a line of your story."
+# What an image model is asked to change a take (change_take). Without a mask it draws the whole image again, so it's
+# asked to keep the rest.
+CHANGE_PROMPT = "{change}\n\nKeep everything else in the image as it is."
 
 # Every step in the steps package, in the order next_actions() offers them (each step's AFTER and BEFORE);
 # dependencies decide what can actually run.
@@ -1366,7 +1370,161 @@ class Pipeline:
         target = self._asset_target(ctx, kind, asset_id, image)
         return ctx.media_path(self._take(ctx, "reference_image", target, take))
 
+    # Changing a take by describing the change, and what another take puts out of date
+
+    @_logged
+    def change_action(
+        self,
+        project_id: str,
+        scene: int,
+        step_name: str,
+        take: int,
+        *,
+        shot: str | None = None,
+        effect: str | None = None,
+    ) -> Action:
+        """What changing a take of a scene's output runs (see change_take), raising ValueError for an output or a model
+        that can't change one, and LookupError for a take it doesn't have."""
+        ctx = self._context(project_id, scene)
+        step = _step(step_name)
+        target = self._target(ctx, step_name, scene, shot, effect)
+        self._change_source(ctx, step, target, take)
+        return Action(step.NAME, target)
+
+    @_logged
+    def asset_change_action(
+        self, project_id: str, kind: AssetKind, asset_id: str, take: int, *, image: str | None = None
+    ) -> Action:
+        """What changing a take of a reference image runs (see change_action). A must-match prop's image can be
+        changed too, though its label or logo may change with it."""
+        ctx = self._context(project_id)
+        step = _step("reference_image")
+        target = self._asset_target(ctx, kind, asset_id, image)
+        self._change_source(ctx, step, target, take)
+        return Action(step.NAME, target)
+
+    @_logged
+    def change_take(self, project_id: str, scene: int | None, action: Action, *, take: int, change: str) -> None:
+        """Make a new take of an image output (in the scene, or a bible asset's with None) from one of its takes,
+        changed as described, such as "remove the water": the step's model gets the take as its one reference image,
+        with the words, and the take stays as it was.
+
+        The new take is in use from then on. Like an uploaded take, it counts as made from what the step is made from
+        now, so it stays done until that changes. It records the take it was changed from as its input, so a chain of
+        changes can be followed back, and a new seed for a model that takes one. A failure doesn't mark the output
+        failed, since the take in use is still as it was.
+        """
+        ctx = self._context(project_id, scene)
+        step, target = _step(action.step), action.target
+        with log_context(step=step.NAME, target=target.describe()):
+            source = self._change_source(ctx, step, target, take)
+            change = change.strip()
+            if not change:
+                raise ValueError("Describe the change to make")
+            if len(change) > MAX_CHANGE_CHARS:
+                raise ValueError(f"A change can be described in at most {MAX_CHANGE_CHARS} characters")
+            try:
+                plan = ctx.plan(step, target)
+            except StepError as error:
+                raise StepNotReadyError(f"Can't change {step.NAME} for {target.describe()} yet: {error}") from error
+            model = ctx.model(step)
+            seed = _new_seed() if model.supports_seed else None
+            prompt = CHANGE_PROMPT.format(change=change)
+            request = ImageInput(
+                prompt=prompt,
+                reference_images=(ctx.read_media(source),),
+                aspect_ratio=plan.params.get("aspect_ratio"),
+            )
+            started = time.perf_counter()
+            _info("take change started", take=take)
+            try:
+                data = client_for(model, seed).generate(request)
+            except Exception as error:
+                expected = isinstance(error, StepError)
+                log_event(logger, logging.WARNING if expected else logging.ERROR, "take change failed",
+                          exc_info=not expected, seconds=_since(started), error=str(error) or type(error).__name__)
+                raise StepFailedError(
+                    f"Changing take {take} of {step.NAME} for {target.describe()} failed: "
+                    f"{str(error) or type(error).__name__}"
+                ) from error
+            slot = ctx.slot(step.NAME, target)
+            new = self.store.add_take(
+                ctx.project.id,
+                step.NAME,
+                target,
+                slot,
+                data=data,
+                extension=step.EXTENSION,
+                input_hash=ctx.plan_hash(plan),
+                prompt=prompt,
+                source="changed",
+                seed=seed,
+                model=str(model),
+                inputs=[TakeInput(output=target.slot_key(step.NAME), take=source.number)],
+            )
+            ctx.save_output(step, target)
+            _info("take changed", take=new.number, changed_from=source.number, seconds=_since(started))
+
+    @_logged
+    def dependents(
+        self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, effect: str | None = None
+    ) -> list[Action]:
+        """The scene's outputs made from this one's take in use, directly or through others, that have a take in use
+        themselves, in step order: what another take of it puts out of date, or asks something of the user for again
+        (marking the speaker on a keyframe; see Step.affected_by)."""
+        ctx = self._context(project_id, scene)
+        return self._dependents(ctx, Action(step_name, self._target(ctx, step_name, scene, shot, effect)))
+
+    @_logged
+    def asset_dependents(
+        self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None
+    ) -> list[Action]:
+        """What another take of a reference image puts out of date (see dependents), in every scene, in scene order."""
+        ctx = self._context(project_id)
+        action = Action("reference_image", self._asset_target(ctx, kind, asset_id, image))
+        found = []
+        for number in self.store.scene_numbers(project_id):
+            scene_ctx = StepContext(self.store, ctx.project, self.store.load_scene(project_id, number))
+            found += self._dependents(scene_ctx, action)
+        return found
+
     # Internals
+
+    def _change_source(self, ctx: StepContext, step: Step, target: Target, take: int) -> Take:
+        """The take a change is made from, raising ValueError when the output or its model can't change one, and
+        LookupError when the output has no such take."""
+        if not step.changeable:
+            raise ValueError(f"Only images can be changed by describing the change, not a {step.LABEL.lower()} take")
+        try:
+            source = ctx.slot(step.NAME, target).take(take)
+        except LookupError:
+            raise LookupError(f"{step.NAME} for {target.describe()} has no take {take}") from None
+        if source.media_key is None:
+            raise ValueError(f"Take {take} of {step.NAME} for {target.describe()} has no file to change")
+        model = ctx.model(step)
+        if model.max_reference_images < 1:
+            raise ValueError(f"{model} can't take an image to change; choose a model that takes reference images")
+        return source
+
+    def _dependents(self, ctx: StepContext, action: Action) -> list[Action]:
+        """The context's scene's outputs reached from action through what each is affected by (Step.affected_by), that
+        have a take in use, in step order."""
+        outputs = [Action(step.NAME, target) for step in STEPS for target in step.targets(ctx)]
+        made_from: dict[Action, list[Action]] = {}
+        for output in outputs:
+            for dep_name, dep_target in _step(output.step).affected_by(ctx, output.target):
+                made_from.setdefault(Action(dep_name, dep_target), []).append(output)
+        reached: set[Action] = set()
+        queue = [action]
+        while queue:
+            for output in made_from.get(queue.pop(), []):
+                if output not in reached:
+                    reached.add(output)
+                    queue.append(output)
+        return [
+            output for output in outputs
+            if output in reached and ctx.selected_take(output.step, output.target) is not None
+        ]
 
     def _asset_target(self, ctx: StepContext, kind: AssetKind, asset_id: str, image: str | None = None) -> Target:
         entry = ctx.project.asset(kind, asset_id)

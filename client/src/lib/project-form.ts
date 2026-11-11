@@ -175,6 +175,11 @@ export function orList(items: string[]): string {
   return items.length > 1 ? `${items.slice(0, -1).join(", ")} or ${items.at(-1)}` : (items[0] ?? "");
 }
 
+/** "a, b and c". */
+export function andList(items: string[]): string {
+  return items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : (items[0] ?? "");
+}
+
 function audioError(file: File, maxBytes: number, extensions: string[]): string | null {
   if (!extensions.some((extension) => file.name.toLowerCase().endsWith(extension))) {
     return `${file.name} isn't ${orList(extensions.map((extension) => extension.slice(1).toUpperCase()))} audio`;

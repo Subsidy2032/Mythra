@@ -17,7 +17,10 @@ AspectRatio = Annotated[str, Field(pattern=r"^[1-9][0-9]*:[1-9][0-9]*$")]
 AssetKind = Literal["character", "location", "prop"]
 _ASSET_KIND = TypeAdapter(AssetKind)
 # "track": one of the project's tracks used as it is, as a scene's music or ambience or as a sound effect.
-TakeSource = Literal["generated", "edited", "uploaded", "track"]
+# "changed": another take of the output, changed by its model as the user described (Pipeline.change_take).
+TakeSource = Literal["generated", "edited", "uploaded", "track", "changed"]
+# The longest description of a change to a take.
+MAX_CHANGE_CHARS = 2000
 # Seeds stay within a signed 32-bit integer, which every provider that takes one accepts.
 MAX_SEED = 2**31 - 1
 Seed = Annotated[int, Field(ge=0, le=MAX_SEED)]

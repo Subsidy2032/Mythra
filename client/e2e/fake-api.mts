@@ -96,8 +96,14 @@ let jobs: FakeJob[] = [];
 
 // The models that can run. Those that aren't the default of their type are there to be chosen instead.
 const MODELS = [
-  { platform: "fake", id: "fake-image", type: "image", aspect_ratios: ["1:1", "16:9"], is_default: true, supports_seed: true },
-  { platform: "fake", id: "fake-image-wide", type: "image", aspect_ratios: ["16:9", "21:9"], is_default: false },
+  {
+    platform: "fake", id: "fake-image", type: "image", aspect_ratios: ["1:1", "16:9"], is_default: true,
+    supports_seed: true, max_reference_images: 4,
+  },
+  {
+    platform: "fake", id: "fake-image-wide", type: "image", aspect_ratios: ["16:9", "21:9"], is_default: false,
+    max_reference_images: 2,
+  },
   { platform: "fake", id: "fake-video", type: "video", aspect_ratios: ["16:9", "9:16", "1:1"], is_default: true },
   {
     ...{ platform: "fake", id: "fake-speech", type: "speech", aspect_ratios: [], is_default: true },
@@ -117,6 +123,7 @@ const PROJECT_RULES = {
   max_total_document_chars: 60_000,
   max_track_bytes: 30 * 1024 * 1024,
   max_voice_sample_bytes: 10 * 1024 * 1024,
+  max_change_chars: 2000,
   max_transition_seconds: 3,
   max_black_seconds: 5,
   audio_extensions: [".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac"],
@@ -167,17 +174,17 @@ const PROJECT_RULES = {
     },
   ],
   steps: [
-    { name: "script", label: "Script", scope: "scene", model_type: "text", media: "script", uploadable: false, settings: [] },
-    { name: "reference_image", label: "Reference images", scope: "asset", model_type: "image", media: "image", uploadable: true, settings: [] },
-    { name: "voice", label: "Voice", scope: "shot", model_type: "speech", media: "audio", uploadable: true, settings: [] },
-    { name: "keyframe", label: "Keyframe", scope: "shot", model_type: "image", media: "image", uploadable: true, settings: [] },
-    { name: "video", label: "Video", scope: "shot", model_type: "video", media: "video", uploadable: true, settings: [] },
-    { name: "lipsync", label: "Lip sync", scope: "shot", model_type: "lipsync", media: "video", uploadable: true, settings: ["speaker", "needed"] },
-    { name: "sound_effect", label: "Sound effects", scope: "effect", model_type: "sound", media: "audio", uploadable: true, settings: [] },
-    { name: "ambience", label: "Ambience", scope: "scene", model_type: "sound", media: "audio", uploadable: true, settings: [] },
-    { name: "music", label: "Music", scope: "scene", model_type: "music", media: "audio", uploadable: true, settings: [] },
-    { name: "subtitles", label: "Subtitles", scope: "scene", model_type: null, media: "captions", uploadable: true, settings: [] },
-    { name: "assembly", label: "Scene", scope: "scene", model_type: null, media: "video", uploadable: false, settings: [] },
+    { name: "script", label: "Script", scope: "scene", model_type: "text", media: "script", uploadable: false, changeable: false, settings: [] },
+    { name: "reference_image", label: "Reference images", scope: "asset", model_type: "image", media: "image", uploadable: true, changeable: true, settings: [] },
+    { name: "voice", label: "Voice", scope: "shot", model_type: "speech", media: "audio", uploadable: true, changeable: false, settings: [] },
+    { name: "keyframe", label: "Keyframe", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, settings: [] },
+    { name: "video", label: "Video", scope: "shot", model_type: "video", media: "video", uploadable: true, changeable: false, settings: [] },
+    { name: "lipsync", label: "Lip sync", scope: "shot", model_type: "lipsync", media: "video", uploadable: true, changeable: false, settings: ["speaker", "needed"] },
+    { name: "sound_effect", label: "Sound effects", scope: "effect", model_type: "sound", media: "audio", uploadable: true, changeable: false, settings: [] },
+    { name: "ambience", label: "Ambience", scope: "scene", model_type: "sound", media: "audio", uploadable: true, changeable: false, settings: [] },
+    { name: "music", label: "Music", scope: "scene", model_type: "music", media: "audio", uploadable: true, changeable: false, settings: [] },
+    { name: "subtitles", label: "Subtitles", scope: "scene", model_type: null, media: "captions", uploadable: true, changeable: false, settings: [] },
+    { name: "assembly", label: "Scene", scope: "scene", model_type: null, media: "video", uploadable: false, changeable: false, settings: [] },
   ],
 };
 // What fake-speech offers; "plain" is the platform's default voice.
@@ -394,6 +401,8 @@ type FakeJob = {
   asset_kind: string | null;
   asset_id: string | null;
   asset_image: string | null;
+  take: number | null;
+  change: string | null;
   status: string;
   cancel_requested: boolean;
   progress: Record<string, unknown>[];
@@ -622,6 +631,38 @@ function make(project: Project, scene: FakeScene | null, step: string, at: FakeT
   if (step !== "assembly" && assembled?.selected) assembled.stale = true;
 }
 
+/**
+ * Makes a changed take of a job's take, in use, as Pipeline.change_take does, which puts what's made from it out of
+ * date; a reference image is made again (the fake keeps one take of each).
+ */
+function change(project: Project, scene: FakeScene | null, job: FakeJob, at: FakeTarget): void {
+  const step = job.step!;
+  if (!scene) return make(project, null, step, at);
+  const slot = slotOf(scene, slotKey(step, at));
+  addTake(slot, "changed", null, { inputs: [{ output: slotKey(step, at), take: job.take! }], left_out: [] });
+  slot.takes.at(-1)!.prompt = `${job.change}\n\nKeep everything else in the image as it is.`;
+  for (const each of dependentsOf(scene, step, at)) scene.slots[slotKey(each.step, each.target)].stale = true;
+}
+
+/**
+ * The scene's outputs made from one, with a take in use, in step order, as Pipeline.dependents finds them, as far as
+ * the fake pipeline goes: a keyframe's video and lip sync, a reference image's keyframes, videos and lip sync of the
+ * shots that show its entry, and the scene put together from them.
+ */
+function dependentsOf(scene: FakeScene, step: string, at: FakeTarget): { step: string; target: FakeTarget }[] {
+  const entries = (shot: FakeShot): (string | null)[] =>
+    ({ character: shot.characters, location: [shot.location], prop: shot.props })[at.asset_kind as "character" | "location" | "prop"];
+  const shows = (shot: FakeShot) =>
+    step === "reference_image" ? entries(shot).includes(at.asset_id) : step === "keyframe" && shot.id === at.shot;
+  const shots = (scriptOf(scene)?.shots ?? []).filter(shows);
+  const steps = step === "reference_image" ? ["keyframe", "video", "lipsync"] : step === "keyframe" ? ["video", "lipsync"] : [];
+  const found = [
+    ...steps.flatMap((name) => shots.map((shot) => ({ step: name, target: target({ scene: scene.number, shot: shot.id! }) }))),
+    ...(shots.length ? [{ step: "assembly", target: target({ scene: scene.number }) }] : []),
+  ];
+  return found.filter((each) => scene.slots[slotKey(each.step, each.target)]?.selected);
+}
+
 const fields = (step: string, at: FakeTarget) => ({
   step,
   ...Object.fromEntries(Object.entries(at).filter(([, value]) => value !== null)),
@@ -629,6 +670,11 @@ const fields = (step: string, at: FakeTarget) => ({
 
 /** The outputs a job makes, in order, given how the scene stands; run_all goes on until nothing is left. */
 function nextTarget(job: FakeJob, project: Project): FakeStatus | undefined {
+  if (job.kind === "change_take") {
+    const { scene, shot, effect, asset_kind, asset_id, asset_image: image } = job;
+    const at = target({ scene, shot, effect, asset_kind, asset_id, image });
+    return job.progress.length ? undefined : ({ step: job.step, target: at } as FakeStatus);
+  }
   if (job.kind === "generate_asset") {
     const at = target({ asset_kind: job.asset_kind, asset_id: job.asset_id, image: job.asset_image });
     return job.progress.length ? undefined : { step: "reference_image", target: at } as FakeStatus;
@@ -661,7 +707,8 @@ function startJob(): FakeJob {
 function enqueue(projectId: string, fieldsGiven: Partial<FakeJob>): FakeJob {
   const job: FakeJob = {
     ...{ id: jobs.length + 1, project_id: projectId, scene: null, kind: "run", step: null, shot: null, effect: null },
-    ...{ asset_kind: null, asset_id: null, asset_image: null, status: "queued", cancel_requested: false, progress: [] },
+    ...{ asset_kind: null, asset_id: null, asset_image: null, take: null, change: null },
+    ...{ status: "queued", cancel_requested: false, progress: [] },
     ...{ current: [], waiting: [], error: null },
     ...fieldsGiven,
   };
@@ -1212,7 +1259,9 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const job = startJob();
       const project = projectOf(job.project_id);
       for (let next = nextTarget(job, project); next; next = nextTarget(job, project)) {
-        make(project, job.scene === null ? null : sceneOf(project.id, job.scene), next.step, next.target);
+        const scene = job.scene === null ? null : sceneOf(project.id, job.scene);
+        if (job.kind === "change_take") change(project, scene, job, next.target);
+        else make(project, scene, next.step, next.target);
         job.progress.push(fields(next.step, next.target));
       }
       Object.assign(job, { status: "succeeded", current: [] });
@@ -1404,6 +1453,56 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         }
       }
       return [204];
+    },
+    "active",
+  ],
+  [
+    "POST",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)\/changes(?:\?(.*))?$/,
+    async (request, [projectId, number, step, query]) => {
+      const scene = sceneOf(projectId, Number(number));
+      const at = slotTarget(number, query);
+      const { take, change: words = "" } = (await readJson(request)) as { take: number; change?: string };
+      if (!words.trim()) throw new HttpError(422, "change: String should have at least 1 character");
+      const info = stepOf(step);
+      if (!info?.changeable) {
+        throw new HttpError(400, `Only images can be changed by describing the change, not a ${info?.label.toLowerCase() ?? step} take`);
+      }
+      if (!slotOf(scene, slotKey(step, at)).takes[take - 1]) throw new HttpError(404, `${step} has no take ${take}`);
+      const fieldsGiven = { scene: scene.number, kind: "change_take", step, shot: at.shot, effect: at.effect, take, change: words.trim() };
+      return [202, enqueue(projectId, fieldsGiven)];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)\/dependents(?:\?(.*))?$/,
+    async (_request, [projectId, number, step, query]) => [
+      200,
+      dependentsOf(sceneOf(projectId, Number(number)), step, slotTarget(number, query)),
+    ],
+    "active",
+  ],
+  [
+    "POST",
+    /^\/projects\/([\w-]+)\/assets\/(character|location|prop)\/([\w-]+)\/changes(?:\?image=([\w-]+))?$/,
+    async (request, [projectId, kind, id, image]) => {
+      entryOf(projectOf(projectId), kind, id);
+      const { take, change: words = "" } = (await readJson(request)) as { take: number; change?: string };
+      if (!words.trim()) throw new HttpError(422, "change: String should have at least 1 character");
+      const fieldsGiven = { kind: "change_take", step: "reference_image", asset_kind: kind, asset_id: id, asset_image: image ?? null };
+      return [202, enqueue(projectId, { ...fieldsGiven, take, change: words.trim() })];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/assets\/(character|location|prop)\/([\w-]+)\/dependents(?:\?image=([\w-]+))?$/,
+    async (_request, [projectId, kind, id, image]) => {
+      entryOf(projectOf(projectId), kind, id);
+      const at = target({ asset_kind: kind, asset_id: id, image: image ?? null });
+      const inOrder = [...(scenes.get(projectId)?.values() ?? [])].sort((a, b) => a.number - b.number);
+      return [200, inOrder.flatMap((scene) => dependentsOf(scene, "reference_image", at))];
     },
     "active",
   ],

@@ -163,13 +163,11 @@ Characters, locations and props can have extra reference images besides the main
 - **Characters the script adds** have only a main image; the script could ask for more (a turnaround).
 - **Character looks** are extra images for now; what they still lack is in Characters that change over the story.
 
-### Changing an image by describing the change
-A take that's nearly right can only be made again from scratch, which loses what was right about it. Tidewell's "Hillside trail" reference has water droplets floating over the grass, and they carry into the shots that use it; the way to remove them should be to keep that take and tell the model "remove the water". The take panel of an image output (a reference image, including an extra image, or a keyframe) could offer this: choose any of its takes, generated, uploaded or itself made this way, type what to change, and get a new take, leaving the one it came from as it was.
-- **Sending it.** The chosen take goes to the image model as a reference image, with the user's words as the prompt, so it needs a model that takes references (`max_reference_images`, and the step should say so for one that doesn't). OpenAI's client already calls its edits route when given references (`server/clients/openai_client/openai_image_client.py`). Without a mask the model redraws the whole image, so the rest may shift too; try how well each model keeps it.
-- **Staleness.** A take is stale when its request differs from what the step plans (`plan_hash`), and this one's always would. It should stay in use as an uploaded take does, until what the step is made from changes.
-- **What it came from.** Record the take it was made from and the words on the new take, as other takes record their prompt and inputs, and show them in the panel, so a chain of changes can be followed back.
-- **What using it changes.** Choosing the new take makes what was made from the image stale, as choosing any take does: a reference image's keyframes and videos, a keyframe's video and lip sync, which is paid for again, and a keyframe needs the speaker's face marked again. The panel should say so before a change to an image many shots use.
-- **Must-match props.** A product's picture should stay what the user uploaded, so warn that a change may alter its label or logo.
+### More for changing a take by describing the change
+An image's take (a keyframe, or a reference image) can be changed by describing the change: its model gets the take and the words, and makes a new take (`docs/api.md`, Takes). What's left:
+- **How well each model keeps the rest.** Without a mask the model draws the whole image again, so other things may shift too. Try it on the real models (Tidewell's "Hillside trail" reference, whose water droplets float over the grass, is the case that asked for it) and say in the panel which keep the rest best.
+- **Masks.** Marking the region to change (and sending it as a mask, where a model takes one) would keep the rest of the image exactly.
+- **The same warning before choosing a take.** The panel says what a changed take puts out of date before it's asked for (`GET .../dependents`); "Use take N" and "Make another take" put the same outputs out of date without saying so.
 - **Video later.** The same idea could apply to a video take, with a model that takes a video and instructions, but that's another capability to add to the catalog.
 
 ### Seeds

@@ -13,6 +13,7 @@ from server.production.audio import EXTENSIONS as AUDIO_EXTENSIONS
 from server.production.loudness import STANDARDS
 from server.production.models import (
     MAX_BLACK_SECONDS,
+    MAX_CHANGE_CHARS,
     MAX_DOCUMENT_CHARS,
     MAX_SEED,
     MAX_TOTAL_DOCUMENT_CHARS,
@@ -167,6 +168,13 @@ class SeedChoice(Body):
     """A seed every run uses, or null for the one it would use without it (or a new one each run)."""
 
     seed: Seed | None
+
+
+class ChangeRequest(Body):
+    """A new take of an image output, made from one of its takes changed as described ("Remove the water")."""
+
+    take: int
+    change: str = Field(min_length=1, max_length=MAX_CHANGE_CHARS)
 
 
 class RunRequest(Body):
@@ -436,6 +444,8 @@ class StepOut(BaseModel):
     model_type: ModelType | None
     media: StepMedia
     uploadable: bool
+    # Whether a take can be changed by describing the change (POST .../changes): images.
+    changeable: bool
     # What the user sets on each output for its model (PUT .../slots/{step}/settings), by name, such as ["speaker"]
     # for lip sync; the client shows a control for each it knows.
     settings: list[str]
@@ -449,6 +459,7 @@ class StepOut(BaseModel):
             model_type=step.MODEL_TYPE,
             media=MEDIA[step.EXTENSION],
             uploadable=step.UPLOADABLE,
+            changeable=step.changeable,
             settings=[] if step.SETTINGS is None else list(step.SETTINGS.model_fields),
         )
 
@@ -470,6 +481,8 @@ class ProjectRulesOut(BaseModel):
     max_total_document_chars: int
     max_track_bytes: int
     max_voice_sample_bytes: int
+    # The longest description of a change to a take (POST .../changes).
+    max_change_chars: int
     # The longest a transition between shots or a fade at a scene's start or end can be, and the longest black held
     # before or after a scene.
     max_transition_seconds: float
@@ -495,6 +508,7 @@ class ProjectRulesOut(BaseModel):
             max_total_document_chars=MAX_TOTAL_DOCUMENT_CHARS,
             max_track_bytes=MAX_TRACK_BYTES,
             max_voice_sample_bytes=MAX_VOICE_SAMPLE_BYTES,
+            max_change_chars=MAX_CHANGE_CHARS,
             max_transition_seconds=MAX_TRANSITION_SECONDS,
             max_black_seconds=MAX_BLACK_SECONDS,
             audio_extensions=list(AUDIO_EXTENSIONS.values()),

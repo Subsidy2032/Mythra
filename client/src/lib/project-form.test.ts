@@ -503,6 +503,7 @@ describe("models", () => {
     max_seconds: 0,
     supports_voice_cloning: false,
     supports_seed: false,
+    max_reference_images: 0,
     is_default: isDefault,
     default_voice: null,
   });

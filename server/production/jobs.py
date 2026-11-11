@@ -33,7 +33,7 @@ from server.db.tables import (
 )
 from server.logs import log_event
 from server.production.limits import Limit
-from server.production.models import AssetKind, Record, asset_kind
+from server.production.models import AssetKind, Record, asset_kind, required
 from server.production.pipeline import STEPS_BY_NAME, Action
 from server.production.steps.reference_image_step import must_match_message
 from server.production.store import ProjectNotFoundError, SceneNotFoundError, target_matches
@@ -41,7 +41,8 @@ from server.production.target import Target
 
 logger = logging.getLogger(__name__)
 
-JobKind = Literal["run", "redo", "run_all", "generate_asset"]
+# change_take: a new take of an image output, changed from one of its takes as the user described.
+JobKind = Literal["run", "redo", "run_all", "generate_asset", "change_take"]
 JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
 FINISHED: tuple[JobStatus, ...] = ("succeeded", "failed", "cancelled")
 
@@ -82,6 +83,9 @@ class Job(Record):
     asset_id: str | None
     # One of the asset's extra images; None for its main image.
     asset_image: str | None = None
+    # For a change_take job: the take it changes, and the change as the user described it.
+    take: int | None = None
+    change: str | None = None
     status: JobStatus
     cancel_requested: bool
     # Each finished target: its step and target fields, such as {"step": "video", "scene": 1, "shot": "s1"}.
@@ -104,6 +108,9 @@ class Job(Record):
         if _action_fields(action) in self.progress:
             return False
         target = action.target
+        if self.kind == "change_take":
+            # Its one output, whatever state it's in.
+            return action == self.change_action()
         if self.kind == "generate_asset":
             return (
                 action.step == self.step
@@ -122,6 +129,19 @@ class Job(Record):
             and self.effect in (None, target.effect)
             and (self.kind == "redo" or needs_work)
         )
+
+    def change_action(self) -> Action:
+        """The output a change_take job makes a new take of."""
+        step = required(self.step, f"{self.kind} job {self.id} has no step")
+        if self.scene is None:
+            target = Target.for_asset(
+                required(self.asset_kind, f"{self.kind} job {self.id} has no asset"),
+                required(self.asset_id, f"{self.kind} job {self.id} has no asset"),
+                self.asset_image,
+            )
+        else:
+            target = Target(scene=self.scene, shot=self.shot, effect=self.effect)
+        return Action(step, target)
 
 
 class JobQueue:
@@ -173,6 +193,31 @@ class JobQueue:
                 raise ValueError(f"{row.name} has no image {image!r}")
             row = JobRow(project_id=project_id, kind="generate_asset", step="reference_image", asset_kind=kind,
                          asset_id=asset_id, asset_image=image)
+            return self._add(session, row)
+
+    def enqueue_change(self, project_id: str, action: Action, take: int, change: str) -> Job:
+        """Queue a new take of an image output, changed from one of its takes as described. The pipeline checks the
+        output and the take first (Pipeline.change_action), and again when the job runs."""
+        if not change.strip():
+            raise ValueError("Describe the change to make")
+        target = action.target
+        with self.sessions.begin() as session:
+            _require_project(session, project_id)
+            if target.scene is not None and session.get(SceneRow, (project_id, target.scene)) is None:
+                raise SceneNotFoundError(f"Project {project_id!r} has no scene {target.scene}")
+            row = JobRow(
+                project_id=project_id,
+                scene_number=target.scene,
+                kind="change_take",
+                step=action.step,
+                shot=target.shot,
+                effect=target.effect,
+                asset_kind=target.asset_kind,
+                asset_id=target.asset_id,
+                asset_image=target.image,
+                take=take,
+                change=change.strip(),
+            )
             return self._add(session, row)
 
     # Reading
@@ -459,6 +504,8 @@ def _job(row: JobRow, current: list[dict]) -> Job:
         asset_kind=row.asset_kind,
         asset_id=row.asset_id,
         asset_image=row.asset_image,
+        take=row.take,
+        change=row.change,
         status=row.status,
         cancel_requested=row.cancel_requested,
         progress=row.progress,

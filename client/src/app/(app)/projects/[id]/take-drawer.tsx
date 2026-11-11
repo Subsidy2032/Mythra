@@ -13,7 +13,17 @@ import { modelKey, modelRef } from "@/lib/project-form";
 import { idLabel, needsWork, type CellState } from "@/lib/scene-board";
 import { pointIn } from "@/lib/speaker";
 
-import { chooseModel, chooseTake, keepTake, makeTake, pinSeed, saveSettings, uploadOutputTake, type Output } from "./take-actions";
+import {
+  changeOutputTake,
+  chooseModel,
+  chooseTake,
+  keepTake,
+  makeTake,
+  pinSeed,
+  saveSettings,
+  uploadOutputTake,
+  type Output,
+} from "./take-actions";
 import styles from "./take-drawer.module.css";
 
 const DATE = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
@@ -22,7 +32,14 @@ const SOURCES: Record<Take["source"], string> = {
   edited: "Edited",
   uploaded: "Uploaded",
   track: "The project's track",
+  changed: "Changed",
 };
+
+/** How a take was made, for the list: a changed take says which take it was changed from (its one input). */
+function sourceOf(take: Take): string {
+  const from = take.source === "changed" ? take.inputs?.[0]?.take : undefined;
+  return from === undefined ? SOURCES[take.source] : `Changed from take ${from}`;
+}
 // What an upload of each kind of output can be.
 const ACCEPT: Record<StepInfo["media"], string> = {
   script: "",
@@ -39,8 +56,9 @@ const ACCEPT: Record<StepInfo["media"], string> = {
  * API says (its message, whether it's ready, what it needs from the user, which stops a take being made); state: as
  * the page shows it, with the jobs. madeFrom: by take, what the model made it from, for the takes that recorded it.
  * urls: each take's file; poster: the image a video is shown by. generates: whether the model can make it (a must-match prop's image can only be
- * uploaded). models: those that can run of the step's model type (none for a step made without one); model: the one
- * the project's step uses. seedable: whether the step's model takes a seed; seed: the one the next run uses, if any,
+ * uploaded); mustMatch: whether it's a must-match prop's image. change: for an image, what changing a take by
+ * describing the change needs and does (see ChangeInfo); null for other outputs. models: those that can run of the
+ * step's model type (none for a step made without one); model: the one the project's step uses. seedable: whether the step's model takes a seed; seed: the one the next run uses, if any,
  * with where it comes from (inherited, when it isn't the output's own). busy: a job of the project runs, so edits wait.
  * speakerKeyframe: for an output whose step has the speaker setting (lip sync), the shot's keyframe in use, which the
  * speaker is marked on, or null without one; undefined for other outputs.
@@ -59,6 +77,8 @@ export function TakeDrawer({
   closeHref,
   busy,
   generates,
+  mustMatch,
+  change,
   models,
   model,
   seedable,
@@ -79,6 +99,8 @@ export function TakeDrawer({
   closeHref: string;
   busy: boolean;
   generates: boolean;
+  mustMatch: boolean;
+  change: ChangeInfo | null;
   models: Model[];
   model: ApiModelChoice | null;
   seedable: boolean;
@@ -195,7 +217,7 @@ export function TakeDrawer({
                     {each.number === slot.selected && <span className={styles.inUse}>In use</span>}
                   </span>
                   <span className={styles.takeMeta}>
-                    {SOURCES[each.source]}
+                    {sourceOf(each)}
                     {each.model && ` · ${each.model}`}
                     {each.seed !== null && ` · seed ${each.seed}`}
                     {each.created_at && ` · ${DATE.format(new Date(each.created_at))}`}
@@ -252,6 +274,25 @@ export function TakeDrawer({
           </div>
         )}
 
+        {change && take && !off && (
+          <ChangeForm
+            // A take looked at starts its own description.
+            key={take.number}
+            take={take.number}
+            change={change}
+            mustMatch={mustMatch}
+            disabled={pending || making}
+            title={making ? "Wait for the take being made" : undefined}
+            onChange={(form, words) =>
+              run(async () => {
+                const result = await changeOutputTake(projectId, output, take.number, words);
+                if (!result) form.reset();
+                return result;
+              })
+            }
+          />
+        )}
+
         {step.uploadable && !off && (
           <form className={`${styles.upload} ${controls.fields}`} onSubmit={upload}>
             <label>
@@ -287,7 +328,9 @@ export function TakeDrawer({
           />
         )}
 
-        {made && (made.used.length > 0 || made.leftOut.length > 0) && <MadeFromList madeFrom={made} />}
+        {made && (made.used.length > 0 || made.leftOut.length > 0) && (
+          <MadeFromList madeFrom={made} onLook={(number) => setLooked(number)} />
+        )}
 
         {take?.prompt && (
           <details className={styles.prompt}>
@@ -411,32 +454,124 @@ function SpeakerMarker({
 }
 
 /**
+ * What changing a take of an image by describing the change needs and does: possible, whether the step's model
+ * (model, "platform/id") takes an image to change; dependents, what the new take, in use once it's made, puts out of
+ * date, in words (null for nothing); speakerMarked, whether one of them is marked on the image (lip sync's speaker on
+ * the keyframe), so it's asked for again; maxChars, the longest description.
+ */
+export type ChangeInfo = {
+  possible: boolean;
+  model: string | null;
+  dependents: string | null;
+  speakerMarked: boolean;
+  maxChars: number;
+};
+
+/**
+ * Changing the take looked at by describing the change ("Remove the water"): its model gets the take with the words,
+ * and makes a new take, in use once it's made, so the form says first what that puts out of date. A must-match prop's
+ * label or logo may change with it. A model that takes no image can't do it, which the form says instead.
+ */
+function ChangeForm({
+  take,
+  change,
+  mustMatch,
+  disabled,
+  title,
+  onChange,
+}: {
+  take: number;
+  change: ChangeInfo;
+  mustMatch: boolean;
+  disabled: boolean;
+  title?: string;
+  onChange: (form: HTMLFormElement, words: string) => void;
+}) {
+  if (!change.possible) {
+    return (
+      <p className={`${styles.change} ${controls.hint}`}>
+        {change.model ?? "The model"} can&apos;t take an image to change. Choose a model that takes reference images to
+        change a take by describing the change.
+      </p>
+    );
+  }
+  return (
+    <form
+      className={`${styles.change} ${controls.fields}`}
+      onSubmit={(event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const words = String(new FormData(form).get("change") ?? "").trim();
+        if (words) onChange(form, words);
+      }}
+    >
+      <label>
+        Change take {take} <span className={controls.optional}>describe what to change</span>
+        <textarea name="change" rows={2} maxLength={change.maxChars} required placeholder="Remove the water drops" />
+      </label>
+      <p className={controls.hint}>
+        The model gets this take and your words, and makes a new take from it; this one stays as it is. It draws the
+        whole image again, so other things may shift a little.
+      </p>
+      {change.dependents && (
+        <p className={controls.hint} data-testid="change-dependents">
+          The new take is used once it&apos;s made, which puts out of date: {change.dependents}. Making them again calls
+          their models, at a cost.
+          {change.speakerMarked && " The speaker's face has to be marked again on the new keyframe."}
+        </p>
+      )}
+      {mustMatch && (
+        <p className={controls.hint}>
+          This is a real product: a change may alter its label or logo, which must match it exactly.
+        </p>
+      )}
+      <button type="submit" className={controls.secondary} disabled={disabled} title={title}>
+        <Icon name="redo" size={16} />
+        Change take {take}
+      </button>
+    </form>
+  );
+}
+
+/**
  * What the model made a take from: the takes of other outputs it was given, in order (image: the take's, if it's one),
- * and what it could have been given but left out, and why. href: opens that output's takes, when the page shows it.
+ * and what it could have been given but left out, and why. href: opens that output's takes, when the page shows it;
+ * own: a take of the drawer's own output, which a changed take was made from, looked at instead.
  */
 export type MadeFrom = {
-  used: { key: string; name: string; href: string | null; take: number; image: string | null }[];
+  used: { key: string; name: string; href: string | null; own: boolean; take: number; image: string | null }[];
   leftOut: { key: string; name: string; href: string | null; reason: string }[];
 };
 
-/** What the model was given for the take, and what it left out, by why. */
-function MadeFromList({ madeFrom }: { madeFrom: MadeFrom }) {
+/** What the model was given for the take, and what it left out, by why; onLook looks at another take of this output. */
+function MadeFromList({ madeFrom, onLook }: { madeFrom: MadeFrom; onLook: (take: number) => void }) {
   const reasons = [...new Set(madeFrom.leftOut.map((each) => each.reason))];
   return (
     <section className={styles.madeFrom} aria-labelledby="made-from-title">
       <h3 id="made-from-title">What the model used</h3>
       {madeFrom.used.length ? (
         <ul className={styles.inputs}>
-          {madeFrom.used.map((input) => (
-            <li key={input.key}>
-              <OutputLink href={input.href}>
+          {madeFrom.used.map((input) => {
+            const shown = (
+              <>
                 {/* eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it */}
                 {input.image && <img src={input.image} alt="" />}
-                {input.name}
+                {input.own ? "This output" : input.name}
                 <span className={styles.inputTake}>take {input.take}</span>
-              </OutputLink>
-            </li>
-          ))}
+              </>
+            );
+            return (
+              <li key={`${input.key}#${input.take}`}>
+                {input.own ? (
+                  <button type="button" className={styles.input} onClick={() => onLook(input.take)}>
+                    {shown}
+                  </button>
+                ) : (
+                  <OutputLink href={input.href}>{shown}</OutputLink>
+                )}
+              </li>
+            );
+          })}
         </ul>
       ) : (
         <p className={controls.hint}>Nothing but what it was asked.</p>
@@ -607,7 +742,8 @@ function SeedPin({
       : inUse.seed !== null
         ? `${inUse.seed}, ${inUse.inherited ?? "inherited"}`
         : "a new one each run";
-  const lookedSeed = looked?.seed ?? null;
+  // Only a take the step's run made says what its seed makes; a changed take's seed was for the change.
+  const lookedSeed = looked?.source === "generated" ? looked.seed : null;
   return (
     <form
       className={`${styles.seed} ${controls.fields}`}

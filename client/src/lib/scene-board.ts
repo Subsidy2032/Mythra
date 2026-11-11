@@ -1,5 +1,5 @@
-import type { Job, JobTarget, Script, Shot, SlotRef, SlotState, SlotStatus, StepInfo, Target } from "@/lib/api";
-import type { EntryKind } from "@/lib/project-form";
+import type { Job, JobTarget, Output, Script, Shot, SlotRef, SlotState, SlotStatus, StepInfo, Target } from "@/lib/api";
+import { andList, type EntryKind } from "@/lib/project-form";
 
 // A scene's outputs laid out as a storyboard: the script, the reference images it uses, a row of cells per shot (one
 // per step, or one per sound effect), and the scene's own sound. What the steps are and how their outputs look comes
@@ -88,13 +88,10 @@ function isTarget(jobTarget: JobTarget, status: SlotStatus): boolean {
 function covers(job: Job, status: SlotStatus): boolean {
   if (job.progress.some((done) => isTarget(done, status))) return false;
   const { target } = status;
-  if (job.kind === "generate_asset") {
-    return (
-      status.step === job.step &&
-      target.asset_kind === job.asset_kind &&
-      target.asset_id === job.asset_id &&
-      (target.image ?? null) === (job.asset_image ?? null)
-    );
+  // A reference image's new take, or a change of a take: its one output, whatever state it's in.
+  if (job.kind === "generate_asset" || job.kind === "change_take") {
+    const { scene, shot, effect, asset_kind, asset_id, asset_image: image } = job;
+    return isTarget({ step: job.step ?? "", scene, shot, effect, asset_kind, asset_id, image }, status);
   }
   if (job.scene !== target.scene) return false;
   // A scene run makes everything that needs work; a redo makes new takes even of what's done.
@@ -295,7 +292,24 @@ export function describeJob(job: Job, steps: StepInfo[]): string {
   });
   if (job.kind === "run_all") return `Everything in ${where}`;
   if (job.kind === "redo") return `New take of ${label(job.step).toLowerCase()} · ${where}`;
+  if (job.kind === "change_take") return `Change of ${label(job.step).toLowerCase()} take ${job.take} · ${where}`;
   return `${label(job.step)} · ${where}`;
+}
+
+/**
+ * Outputs (such as what another take of one puts out of date) in a few words, by step in the steps' order, with the
+ * scenes they're in: "Keyframe ×3, Video ×3 and Scene ×2, in scenes 1 and 2"; null for none.
+ */
+export function describeOutputs(outputs: Output[], steps: StepInfo[]): string | null {
+  if (!outputs.length) return null;
+  const counted = steps
+    .map((step) => ({ step, count: outputs.filter((each) => each.step === step.name).length }))
+    .filter(({ count }) => count > 0);
+  const names = counted.map(({ step, count }) => (count > 1 ? `${step.label} ×${count}` : step.label));
+  const scenes = [...new Set(outputs.flatMap(({ target }) => (target.scene === null ? [] : [target.scene])))];
+  scenes.sort((a, b) => a - b);
+  const where = scenes.length ? `, in scene${scenes.length > 1 ? "s" : ""} ${andList(scenes.map(String))}` : "";
+  return andList(names) + where;
 }
 
 /**

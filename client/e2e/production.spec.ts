@@ -391,6 +391,39 @@ test("a take says what the model used and what it left out, each opening its tak
   await expect(drawer(page).getByRole("region", { name: "What the model used" })).toHaveCount(0);
 });
 
+test("a keyframe take is changed by describing the change, saying first what that puts out of date", async ({
+  page,
+  request,
+}) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await openScene(page);
+
+  await shots(page).nth(2).getByRole("link", { name: "Keyframe: Done, take 1" }).click();
+  const warning = drawer(page).getByTestId("change-dependents");
+  await expect(warning).toContainText("puts out of date: Video, Lip sync and Scene, in scene 1");
+  await expect(warning).toContainText("The speaker's face has to be marked again on the new keyframe.");
+  await drawer(page).getByLabel(/Change take 1/).fill("Remove the water drops");
+  await drawer(page).getByRole("button", { name: "Change take 1" }).click();
+  await expect(drawer(page).getByRole("button", { name: "Change take 1" })).toBeDisabled();
+  const queued = (await apiState(request)).jobs.at(-1);
+  expect([queued.kind, queued.step, queued.shot, queued.take, queued.change]).toEqual([
+    "change_take", "keyframe", "shot_02", 1, "Remove the water drops",
+  ]);
+
+  await moveJobs(request, "finish");
+  const changed = drawer(page).getByRole("button", { name: /Take 2/ });
+  await expect(changed).toContainText("In use");
+  await expect(changed).toContainText("Changed from take 1");
+  // The take it came from is one click away, to follow a chain of changes back.
+  await drawer(page).getByRole("region", { name: "What the model used" }).getByRole("button", { name: "This output take 1" }).click();
+  await expect(drawer(page).getByRole("button", { name: /Take 1/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(drawer(page).getByRole("button", { name: "Use take 1" })).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await expect(shots(page).nth(2).getByRole("link", { name: /Video: Out of date/ })).toBeVisible();
+});
+
 test("an out-of-date script can be kept as it is", async ({ page, request }) => {
   await project(request, { scripted: true });
   await openScene(page);

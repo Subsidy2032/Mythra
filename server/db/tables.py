@@ -288,7 +288,7 @@ class TakeRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-JOB_KINDS = ("run", "redo", "run_all", "generate_asset")
+JOB_KINDS = ("run", "redo", "run_all", "generate_asset", "change_take")
 JOB_STATUSES = ("queued", "running", "succeeded", "failed", "cancelled")
 
 
@@ -320,6 +320,9 @@ class JobRow(Base):
     asset_id: Mapped[str | None] = mapped_column(Id)
     # One of the asset's extra images; NULL for its main image.
     asset_image: Mapped[str | None] = mapped_column(Id)
+    # For a change_take job: the take it changes, and the change as the user described it.
+    take: Mapped[int | None] = mapped_column(Integer)
+    change: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(16), server_default="queued")
     cancel_requested: Mapped[bool] = mapped_column(Boolean, server_default=false())
     # Targets finished so far, as Target fields.

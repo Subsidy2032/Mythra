@@ -83,8 +83,11 @@ export type ScriptUse = {
   scenes: number[];
 };
 
-/** How a take was made: by the step's model, edited (a script), uploaded, or a project track used as it is. */
-export type TakeSource = "generated" | "edited" | "uploaded" | "track";
+/**
+ * How a take was made: by the step's model, edited (a script), uploaded, a project track used as it is, or changed by
+ * the model from another take of the output as the user described (its one input is that take).
+ */
+export type TakeSource = "generated" | "edited" | "uploaded" | "track" | "changed";
 
 /** One version of an output. A script's is its content; the others' is a file, served by the slot's file route. */
 export type Take = {
@@ -151,6 +154,9 @@ export type Target = {
   // An extra image of the entry; null for its main one.
   image: string | null;
 };
+
+/** One output: a step's for a target (the API's Action). */
+export type Output = { step: string; target: Target };
 
 /**
  * Where one output of a step stands. ready: what it needs is done, so it can run. message: why it failed, why it's
@@ -223,21 +229,25 @@ export type JobTarget = { step: string } & Partial<Target>;
 export type JobWait = JobTarget & { reason: string };
 
 /**
- * A run queued for a worker: a scene's (run_all, or one step's run or redo, for one shot or effect or every one), or
- * a reference image's (generate_asset). Jobs run side by side, in one project too, and so do a job's targets, as many
- * at once as their models allow; a target waits while an earlier job may still remake what it needs.
+ * A run queued for a worker: a scene's (run_all, or one step's run or redo, for one shot or effect or every one), a
+ * reference image's (generate_asset), or a change of one image take (change_take, of a scene's output or a reference
+ * image). Jobs run side by side, in one project too, and so do a job's targets, as many at once as their models allow;
+ * a target waits while an earlier job may still remake what it needs.
  */
 export type Job = {
   id: number;
   project_id: string;
   scene: number | null;
-  kind: "run" | "redo" | "run_all" | "generate_asset";
+  kind: "run" | "redo" | "run_all" | "generate_asset" | "change_take";
   step: string | null;
   shot: string | null;
   effect: string | null;
   asset_kind: EntryKind | null;
   asset_id: string | null;
   asset_image: string | null;
+  // A change_take job's take, and the change as described.
+  take: number | null;
+  change: string | null;
   status: JobStatus;
   // A running job starts no more targets once cancelled, and stops when those it's working on finish.
   cancel_requested: boolean;
@@ -321,6 +331,8 @@ export type Model = {
   supports_voice_cloning: boolean;
   // Whether the model takes a seed, which makes a result repeatable.
   supports_seed: boolean;
+  // How many reference images it takes; an image model that takes none can't change a take.
+  max_reference_images: number;
   // Music and sound models: the longest audio they make, in seconds; 0 when it isn't known.
   max_seconds: number;
   is_default: boolean;
@@ -354,6 +366,8 @@ export type StepInfo = {
   model_type: ModelType | null;
   media: "script" | "image" | "audio" | "video" | "captions";
   uploadable: boolean;
+  // Whether a take can be changed by describing the change (images).
+  changeable: boolean;
   // What the user sets on each output for its model (Slot.settings), by name, such as ["speaker"] for lip sync.
   settings: (keyof SlotSettings)[];
 };
@@ -365,6 +379,8 @@ export type ProjectRules = {
   max_total_document_chars: number;
   max_track_bytes: number;
   max_voice_sample_bytes: number;
+  // The longest description of a change to a take.
+  max_change_chars: number;
   // The longest a transition or a scene's fade can be, and the longest black held before or after a scene.
   max_transition_seconds: number;
   max_black_seconds: number;
@@ -634,6 +650,31 @@ export function queueReference(
   return request(`${assetPath(projectId, kind, assetId)}/jobs${query({ image })}`, { method: "POST", token });
 }
 
+/** Queues a new take of an entry's reference image, made from its take changed as described; in use once made. */
+export function changeReferenceTake(
+  token: string,
+  projectId: string,
+  kind: EntryKind,
+  assetId: string,
+  image: string | null,
+  take: number,
+  change: string,
+): Promise<Job> {
+  const path = `${assetPath(projectId, kind, assetId)}/changes${query({ image })}`;
+  return request(path, { method: "POST", token, body: { take, change } });
+}
+
+/** The outputs of every scene made from the reference image, with a take in use: what another take puts out of date. */
+export function getReferenceDependents(
+  token: string,
+  projectId: string,
+  kind: EntryKind,
+  assetId: string,
+  image: string | null,
+): Promise<Output[]> {
+  return request(`${assetPath(projectId, kind, assetId)}/dependents${query({ image })}`, { token });
+}
+
 /** Relabels one of an entry's extra images; its ID stays. */
 export function updateExtraImage(
   token: string,
@@ -839,6 +880,16 @@ export function uploadTake(token: string, projectId: string, slot: SlotRef, file
   const body = new FormData();
   body.set("file", file, fileName);
   return request(`${slotPath(projectId, slot)}/takes${slotQuery(slot)}`, { method: "POST", token, body });
+}
+
+/** Queues a new take of an image output, made from its take changed as described; in use once made. */
+export function changeTake(token: string, projectId: string, slot: SlotRef, take: number, change: string): Promise<Job> {
+  return request(`${slotPath(projectId, slot)}/changes${slotQuery(slot)}`, { method: "POST", token, body: { take, change } });
+}
+
+/** The scene's outputs made from this one, with a take in use: what another take of it puts out of date. */
+export function getDependents(token: string, projectId: string, slot: SlotRef): Promise<Output[]> {
+  return request(`${slotPath(projectId, slot)}/dependents${slotQuery(slot)}`, { token });
 }
 
 /** Queues a run of the scene; poll the job, or the project's jobs, to follow it. */

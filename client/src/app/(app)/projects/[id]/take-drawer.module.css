@@ -204,6 +204,26 @@
   border-top: 1px solid var(--border);
 }
 
+/* Changing the take looked at by describing the change. */
+.change {
+  display: grid;
+  gap: 10px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.change > p {
+  font-size: 0.8rem;
+}
+
+.change > button {
+  justify-self: start;
+}
+
+.change textarea {
+  resize: vertical;
+}
+
 /* The model the step uses across the project. */
 .model {
   display: grid;
@@ -261,8 +281,15 @@
   padding-left: 4px;
 }
 
-a.input:hover {
+a.input:hover,
+button.input:hover {
   border-color: var(--accent);
+}
+
+button.input {
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
 }
 
 .input img {

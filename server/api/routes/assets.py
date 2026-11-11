@@ -8,10 +8,10 @@ from fastapi import APIRouter, UploadFile
 from fastapi.responses import FileResponse
 
 from server.api.deps import Idle, PipelineDep, QueueDep
-from server.api.schemas import AssetOut, ExtraImageCreate, ExtraImageUpdate, SeedChoice, TakeChoice
+from server.api.schemas import AssetOut, ChangeRequest, ExtraImageCreate, ExtraImageUpdate, SeedChoice, TakeChoice
 from server.production.jobs import Job
 from server.production.models import AssetKind, ExtraImage, Slot
-from server.production.pipeline import SlotStatus
+from server.production.pipeline import Action, SlotStatus
 
 router = APIRouter(tags=["assets"])
 ASSETS = "/projects/{project_id}/assets"
@@ -60,6 +60,31 @@ def get_asset(
 def generate(project_id: str, kind: AssetKind, asset_id: str, queue: QueueDep, image: str | None = None) -> Job:
     """Queue a new reference image take."""
     return queue.enqueue_asset(project_id, kind, asset_id, image)
+
+
+@router.post(ASSET + "/changes", status_code=202)
+def change_take(
+    project_id: str,
+    kind: AssetKind,
+    asset_id: str,
+    body: ChangeRequest,
+    pipeline: PipelineDep,
+    queue: QueueDep,
+    image: str | None = None,
+) -> Job:
+    """Queue a new take of the reference image, made from one of its takes changed as described. A must-match prop's
+    image can be changed too, though its label or logo may change with it."""
+    action = pipeline.asset_change_action(project_id, kind, asset_id, body.take, image=image)
+    return queue.enqueue_change(project_id, action, body.take, body.change)
+
+
+@router.get(ASSET + "/dependents")
+def dependents(
+    project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep, image: str | None = None
+) -> list[Action]:
+    """The outputs of every scene made from the reference image, directly or through others, that have a take in use:
+    what another take of it puts out of date."""
+    return pipeline.asset_dependents(project_id, kind, asset_id, image=image)
 
 
 @router.post(ASSET + "/takes", status_code=201, dependencies=[Idle])

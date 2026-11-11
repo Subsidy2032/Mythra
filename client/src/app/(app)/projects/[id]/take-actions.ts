@@ -6,6 +6,8 @@ import { errorState, readablePng, type SaveState } from "@/lib/action-errors";
 import {
   acceptReference,
   acceptTake,
+  changeReferenceTake,
+  changeTake,
   queueReference,
   queueSceneJob,
   selectReferenceTake,
@@ -17,8 +19,8 @@ import {
   uploadReferenceImage,
   uploadTake,
   type ApiModelChoice,
+  type Output,
   type SlotSettings,
-  type Target,
 } from "@/lib/api";
 import { slotOf } from "@/lib/scene-board";
 import { getSessionToken } from "@/lib/session";
@@ -26,8 +28,7 @@ import { getSessionToken } from "@/lib/session";
 // What the take panel does to one output: a scene's, a shot's or a sound effect's (by its scene slot), or an entry's
 // reference image (by its asset). Each returns why it failed, if it did; the panel refreshes the page after.
 
-/** One output: a step's for a target. */
-export type Output = { step: string; target: Target };
+export type { Output };
 
 /** Runs the call with the session's token, as an action's result. */
 async function act(call: (token: string) => Promise<unknown>): Promise<SaveState> {
@@ -91,6 +92,17 @@ export async function makeTake(projectId: string, output: Output, redo: boolean)
           shot: target.shot ?? undefined,
           effect: target.effect ?? undefined,
         }),
+  );
+}
+
+/** Queues a new take of an image output, made from take changed as described ("Remove the water"). */
+export async function changeOutputTake(projectId: string, output: Output, take: number, change: string): Promise<SaveState> {
+  const words = change.trim();
+  if (!words) return { error: "Describe the change to make" };
+  return act((token) =>
+    output.target.asset_kind
+      ? changeReferenceTake(token, projectId, ...asset(output), take, words)
+      : changeTake(token, projectId, slotOf(output.step, output.target), take, words),
   );
 }
 

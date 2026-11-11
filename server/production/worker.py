@@ -45,6 +45,9 @@ class _Run:
     job: Job
     # Whether its targets get a new take even when they're done.
     redo: bool
+    # Whether a target must be ready (its dependencies done, nothing asked of the user) to start. A change of a take
+    # needs only what the step is made from now, as an upload does, though it still waits while that's being made.
+    needs_ready: bool
     # What it still has to start; None for a scene run, which looks for what can run each time instead.
     pending: list[Action] | None
     running: dict[Action, Future] = field(default_factory=dict)
@@ -146,7 +149,12 @@ class Worker:
     def _hold(self, job: Job) -> _Run:
         with log_context(job=job.id, project=job.project_id, scene=job.scene):
             log_event(logger, logging.INFO, "job started", kind=job.kind, step=job.step)
-        run = _Run(job, redo=job.kind in ("redo", "generate_asset"), pending=[])
+        run = _Run(
+            job,
+            redo=job.kind in ("redo", "generate_asset", "change_take"),
+            needs_ready=job.kind != "change_take",
+            pending=[],
+        )
         try:
             run.pending = self._actions(job)
         except Exception as error:
@@ -172,6 +180,17 @@ class Worker:
             kind: AssetKind = required(job.asset_kind, f"{missing} asset")
             asset_id = required(job.asset_id, f"{missing} asset")
             return [self.pipeline.asset_action(job.project_id, kind, asset_id, image=job.asset_image)]
+        if job.kind == "change_take":
+            # Checked again, as when it was queued: the take, or the image it's of, may be gone since.
+            take = required(job.take, f"{missing} take")
+            action = job.change_action()
+            target = action.target
+            if target.is_asset:
+                kind, asset_id = target.asset_ref
+                return [self.pipeline.asset_change_action(job.project_id, kind, asset_id, take, image=target.image)]
+            return [self.pipeline.change_action(
+                job.project_id, target.scene_number, action.step, take, shot=target.shot, effect=target.effect
+            )]
         raise ValueError(f"Unknown job kind {job.kind!r}")
 
     def _refresh(self) -> None:
@@ -272,7 +291,7 @@ class Worker:
             if reason is not None:
                 waits.append((action, reason))
                 continue
-            if state.blockers:
+            if state.blockers and run.needs_ready:
                 raise StepNotReadyError(f"{action.step} can't run yet: {state.blockers.describe(action.target)}")
             startable.append(action)
         free = self._free_threads()
@@ -326,7 +345,11 @@ class Worker:
         done = False
         try:
             with log_context(job=job.id, project=job.project_id, scene=job.scene):
-                self.pipeline.run_target(job.project_id, job.scene, action, redo=redo)
+                if job.kind == "change_take":
+                    take, change = required(job.take, "A change has a take"), required(job.change, "A change has words")
+                    self.pipeline.change_take(job.project_id, job.scene, action, take=take, change=change)
+                else:
+                    self.pipeline.run_target(job.project_id, job.scene, action, redo=redo)
             done = True
         finally:
             try:

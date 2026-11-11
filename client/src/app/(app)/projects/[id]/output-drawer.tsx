@@ -2,6 +2,8 @@ import "server-only";
 
 import {
   getAssetSlot,
+  getDependents,
+  getReferenceDependents,
   getSlot,
   listModels,
   type Job,
@@ -12,7 +14,7 @@ import {
   type Target,
 } from "@/lib/api";
 import { referenceUrl, takeUrl } from "@/lib/files";
-import { cellState, idLabel, outputKey, parseOutputKey, slotOf, turnedOff } from "@/lib/scene-board";
+import { cellState, describeOutputs, idLabel, outputKey, parseOutputKey, slotOf, turnedOff } from "@/lib/scene-board";
 
 import { TakeDrawer, type MadeFrom, type SeedInUse } from "./take-drawer";
 
@@ -38,15 +40,23 @@ function titleOf(project: Project, target: Target): string {
 /**
  * What the model made a take from (see Take.inputs), for the drawer: each output's name (a reference image's, or the
  * step's for another of the shot's outputs), a take's image if it's one, and a link that opens its takes when the page
- * shows them. Null for a take that didn't record it.
+ * shows them. own: the drawer's output, whose take a changed take came from, which the drawer looks at instead. Null
+ * for a take that didn't record it.
  */
-function madeFromOf(project: Project, rules: ProjectRules, statuses: SlotStatus[], scene: number | null, take: Take): MadeFrom | null {
+function madeFromOf(
+  project: Project,
+  rules: ProjectRules,
+  statuses: SlotStatus[],
+  scene: number | null,
+  own: string,
+  take: Take,
+): MadeFrom | null {
   if (take.inputs === null) return null;
   const shown = new Set(statuses.map(outputKey));
   const named = (key: string) => {
     const parsed = parseOutputKey(key, rules.steps, scene);
     const name = !parsed ? key : parsed.target.asset_kind ? titleOf(project, parsed.target) : parsed.step.label;
-    return { key, name, href: shown.has(key) ? `?output=${key}` : null };
+    return { key, name, href: shown.has(key) && key !== own ? `?output=${key}` : null, own: key === own };
   };
   const imageOf = (key: string, number: number) => {
     const parsed = parseOutputKey(key, rules.steps, scene);
@@ -102,11 +112,17 @@ export async function OutputDrawer({
   // What isn't needed has nothing to show or do, unless the user turned it off, which can be undone.
   if (!parsed || !status || (status.state === "skipped" && !turnedOff(status))) return null;
   const { step, target } = parsed;
-  const [slot, models] = await Promise.all([
+  const [slot, models, dependents] = await Promise.all([
     target.asset_kind
       ? getAssetSlot(token, project.id, target.asset_kind, target.asset_id!, target.image ?? undefined)
       : getSlot(token, project.id, slotOf(step.name, target)),
     listModels(token),
+    // What a changed take, in use once it's made, puts out of date: said before a change is asked for.
+    !step.changeable
+      ? []
+      : target.asset_kind
+        ? getReferenceDependents(token, project.id, target.asset_kind, target.asset_id!, target.image)
+        : getDependents(token, project.id, slotOf(step.name, target)),
   ]);
   const urlOf = (take: number) =>
     target.asset_kind
@@ -135,12 +151,28 @@ export async function OutputDrawer({
       status={status}
       state={cellState(status, jobs)}
       slot={slot}
-      madeFrom={Object.fromEntries(slot.takes.map((take) => [take.number, madeFromOf(project, rules, statuses, scene, take)]))}
+      madeFrom={Object.fromEntries(
+        slot.takes.map((take) => [take.number, madeFromOf(project, rules, statuses, scene, output!, take)]),
+      )}
       urls={urls}
       poster={poster ? takeUrl(project.id, slotOf(poster.step, poster.target), poster.selected) : null}
       closeHref={closeHref}
       busy={jobs.some((job) => job.status === "running")}
       generates={!mustMatch}
+      mustMatch={mustMatch}
+      change={
+        step.changeable
+          ? {
+              possible: (model?.max_reference_images ?? 0) > 0,
+              model: model ? `${model.platform}/${model.id}` : null,
+              dependents: describeOutputs(dependents, rules.steps),
+              speakerMarked: dependents.some(
+                (each) => rules.steps.find((other) => other.name === each.step)?.settings.includes("speaker"),
+              ),
+              maxChars: rules.max_change_chars,
+            }
+          : null
+      }
       models={step.model_type ? models.filter((each) => each.type === step.model_type) : []}
       model={choice ?? (model ? { platform: model.platform, model_id: model.id } : null)}
       seedable={!!step.model_type && !!model?.supports_seed}

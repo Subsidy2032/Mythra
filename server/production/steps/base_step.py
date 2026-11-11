@@ -115,9 +115,21 @@ class Step(ABC):
     def targets(self, ctx: "StepContext") -> list[Target]:
         """What this step produces output for in the context's scene."""
 
+    @property
+    def changeable(self) -> bool:
+        """Whether a take can be changed by describing the change (Pipeline.change_take): an image, which the step's
+        model is given with the user's words."""
+        return self.MODEL_TYPE is ModelType.IMAGE
+
     def dependencies(self, ctx: "StepContext", target: Target) -> list[tuple[str, Target]]:
         """Slots, as (step name, target), that must be done or skipped before this step can run."""
         return []
+
+    def affected_by(self, ctx: "StepContext", target: Target) -> list[tuple[str, Target]]:
+        """Slots whose take in use the target's output is made from or checked against, so another take of them puts
+        it out of date or asks something of the user again: its dependencies, and any it reads without waiting for
+        them (Pipeline.dependents)."""
+        return self.dependencies(ctx, target)
 
     @abstractmethod
     def plan(self, ctx: "StepContext", target: Target) -> Plan:

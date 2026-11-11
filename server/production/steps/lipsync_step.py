@@ -52,6 +52,10 @@ class LipSyncStep(Step):
     def dependencies(self, ctx, target):
         return [("video", target), ("voice", target)]
 
+    def affected_by(self, ctx, target):
+        # The speaker is marked on the keyframe take in use, so another one asks for the mark again (needs()).
+        return [*self.dependencies(ctx, target), (KeyframeStep.NAME, target)]
+
     def check_settings(self, ctx, target, settings):
         assert isinstance(settings, LipSyncSettings)
         # A mark already set stays, though the keyframe changed since (needs() asks for it again).

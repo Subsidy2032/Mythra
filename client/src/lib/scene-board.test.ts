@@ -5,6 +5,7 @@ import {
   buildBoard,
   cellState,
   describeJob,
+  describeOutputs,
   describeWaits,
   idLabel,
   outputKey,
@@ -52,6 +53,8 @@ function job(fields: Partial<Job>): Job {
     asset_kind: null,
     asset_id: null,
     asset_image: null,
+    take: null,
+    change: null,
     status: "queued",
     cancel_requested: false,
     progress: [],
@@ -212,6 +215,14 @@ it("shows what a job is making, and what it will make", () => {
   const image = job({ kind: "generate_asset", scene: null, step: "reference_image", asset_kind: "character", asset_id: "mara" });
   expect(cellState(reference("mara"), [image])).toBe("queued");
   expect(cellState(reference("tom"), [image])).toBe("done");
+  // A change of a take makes a new take of its one output, though it's done.
+  const change = job({ kind: "change_take", step: "voice", shot: "shot_01", take: 1, change: "Softer" });
+  expect(cellState(done, [change])).toBe("queued");
+  expect(cellState(done, [{ ...change, shot: "shot_02" }])).toBe("done");
+  expect(cellState(done, [{ ...change, progress: [{ step: "voice", scene: 1, shot: "shot_01" }] }])).toBe("done");
+  const changeImage = { ...image, kind: "change_take" as const, take: 2, change: "A hat" };
+  expect(cellState(reference("mara"), [changeImage])).toBe("queued");
+  expect(cellState(reference("mara", { target: { ...NO_TARGET, scene: null, asset_kind: "character", asset_id: "mara", image: "side" } }), [changeImage])).toBe("done");
 });
 
 it("names each output by a key the URL can carry, and reads it back", () => {
@@ -247,6 +258,19 @@ it("describes jobs and targets in words", () => {
   expect(describeJob(job({ status: "running" }), STEPS)).toBe("Everything in Scene 1");
   const image = job({ kind: "generate_asset", scene: null, step: "reference_image", asset_id: "mara", asset_image: "side" });
   expect(describeJob(image, STEPS)).toBe("Reference images · mara, side");
+  const change = job({ kind: "change_take", step: "keyframe", shot: "shot_02", take: 3, change: "No water" });
+  expect(describeJob(change, STEPS)).toBe("Change of keyframe take 3 · Scene 1, Shot 2");
+});
+
+it("sums up outputs by step, with their scenes", () => {
+  const at = (step: string, scene: number | null, shot: string | null = null) => ({ step, target: { ...NO_TARGET, scene, shot } });
+  expect(describeOutputs([], STEPS)).toBeNull();
+  expect(describeOutputs([at("video", 1, "shot_02"), at("lipsync", 1, "shot_02"), at("assembly", 1)], STEPS)).toBe(
+    "Video, Lip sync and Scene, in scene 1",
+  );
+  // In the steps' order, whatever order they come in.
+  const twoScenes = [at("video", 3, "shot_01"), at("keyframe", 3, "shot_01"), at("keyframe", 1, "shot_02"), at("video", 1, "shot_02")];
+  expect(describeOutputs(twoScenes, STEPS)).toBe("Keyframe ×2 and Video ×2, in scenes 1 and 3");
 });
 
 it("says why running jobs wait to start something", () => {

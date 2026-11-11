@@ -8,8 +8,9 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Body, Form, UploadFile
 from fastapi.responses import FileResponse, Response
 
-from server.api.deps import Idle, PipelineDep
+from server.api.deps import Idle, PipelineDep, QueueDep
 from server.api.schemas import (
+    ChangeRequest,
     Direction,
     Edges,
     SceneCreate,
@@ -20,6 +21,7 @@ from server.api.schemas import (
     TakeChoice,
     TargetLength,
 )
+from server.production.jobs import Job
 from server.production.models import Cut, SceneState, Script, Slot
 from server.production.pipeline import Action, CaptionFormat, SlotStatus
 
@@ -127,6 +129,31 @@ def upload_take(
         project_id, scene, step, file.file.read(), shot=shot, effect=effect, duration_seconds=duration_seconds
     )
     return pipeline.slot(project_id, scene, step, shot=shot, effect=effect)
+
+
+@router.post(SLOT + "/changes", status_code=202)
+def change_take(
+    project_id: str,
+    scene: int,
+    step: str,
+    body: ChangeRequest,
+    pipeline: PipelineDep,
+    queue: QueueDep,
+    shot: str | None = None,
+    effect: str | None = None,
+) -> Job:
+    """Queue a new take of an image output, made from one of its takes changed as described; it's in use once made."""
+    action = pipeline.change_action(project_id, scene, step, body.take, shot=shot, effect=effect)
+    return queue.enqueue_change(project_id, action, body.take, body.change)
+
+
+@router.get(SLOT + "/dependents")
+def dependents(
+    project_id: str, scene: int, step: str, pipeline: PipelineDep, shot: str | None = None, effect: str | None = None
+) -> list[Action]:
+    """The scene's outputs made from this one, directly or through others, that have a take in use: what another take
+    of it puts out of date."""
+    return pipeline.dependents(project_id, scene, step, shot=shot, effect=effect)
 
 
 @router.put(SLOT + "/selected", status_code=204, dependencies=[Idle])

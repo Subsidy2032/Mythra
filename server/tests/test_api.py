@@ -128,6 +128,7 @@ def test_model_catalog(client, kit_catalog):
 def test_project_rules(client):
     rules = client.get("/project-rules").json()
     assert (rules["max_seed"], rules["max_document_chars"], rules["max_track_bytes"]) == (2**31 - 1, 20_000, 30 << 20)
+    assert rules["max_change_chars"] == 2000
     assert ".flac" in rules["audio_extensions"]
     assert rules["model_types"] == [model_type.value for model_type in ModelType]
     assert rules["model_steps"]["reference_image"] == rules["model_steps"]["keyframe"] == "image"
@@ -161,9 +162,12 @@ def test_project_rules_steps(client):
         "model_type": "sound",
         "media": "audio",
         "uploadable": True,
+        "changeable": False,
         "settings": [],
     }
     assert {step["name"]: step["settings"] for step in steps if step["settings"]} == {"lipsync": ["speaker", "needed"]}
+    # Images can be changed by describing the change.
+    assert [step["name"] for step in steps if step["changeable"]] == ["reference_image", "keyframe"]
     assert [by_name[name]["media"] for name in ("script", "keyframe", "video", "subtitles")] == [
         "script", "image", "video", "captions",
     ]
@@ -384,6 +388,51 @@ def test_uploading_takes(client, project_id, produced):
     voice = client.post(SCENE_1 + "/slots/voice/takes", params={"shot": "shot_02"}, data={"duration_seconds": "2.5"},
                         files={"file": ("line.mp3", b"audio", "audio/mpeg")})
     assert voice.json()["takes"][-1]["duration_seconds"] == 2.5
+
+
+def test_changing_a_take_by_describing_the_change(client, project_id, produced, worker):
+    keyframe = {"shot": "shot_02"}
+    dependents = client.get(SCENE_1 + "/slots/keyframe/dependents", params=keyframe).json()
+    assert [(row["step"], row["target"]["shot"]) for row in dependents] == [
+        ("video", "shot_02"), ("lipsync", "shot_02"), ("assembly", None),
+    ]
+
+    job = client.post(SCENE_1 + "/slots/keyframe/changes", params=keyframe,
+                      json={"take": 1, "change": "Remove the water"})
+    assert job.status_code == 202
+    assert {key: job.json()[key] for key in ("kind", "step", "shot", "take", "change")} == {
+        "kind": "change_take", "step": "keyframe", "shot": "shot_02", "take": 1, "change": "Remove the water",
+    }
+    worker.run_once()
+    assert client.get(f"/jobs/{job.json()['id']}").json()["status"] == "succeeded"
+    slot = client.get(SCENE_1 + "/slots/keyframe", params=keyframe).json()
+    assert slot["selected"] == 2
+    assert {key: slot["takes"][-1][key] for key in ("source", "inputs")} == {
+        "source": "changed", "inputs": [{"output": "keyframe/shot_02", "take": 1}],
+    }
+
+    voice = client.post(SCENE_1 + "/slots/voice/changes", params=keyframe, json={"take": 1, "change": "Louder"})
+    assert (voice.status_code, voice.json()["detail"]) == (
+        400, "Only images can be changed by describing the change, not a voice take",
+    )
+    missing = client.post(SCENE_1 + "/slots/keyframe/changes", params=keyframe, json={"take": 9, "change": "More"})
+    assert missing.status_code == 404
+    blank = client.post(SCENE_1 + "/slots/keyframe/changes", params=keyframe, json={"take": 1, "change": ""})
+    assert blank.status_code == 422
+
+
+def test_changing_a_reference_image(client, project_id, worker):
+    client.post(f"/projects/{project_id}/characters", json={"name": "Hero", "description": "Tired"})
+    asset = f"/projects/{project_id}/assets/character/hero"
+    client.post(asset + "/takes", files={"file": ("hero.png", b"drawn by hand", "image/png")})
+    assert client.get(asset + "/dependents").json() == []
+
+    job = client.post(asset + "/changes", json={"take": 1, "change": "Give him a hat"})
+    assert (job.status_code, job.json()["asset_id"], job.json()["take"]) == (202, "hero", 1)
+    worker.run_once()
+    slot = client.get(asset).json()["slot"]
+    assert [take["source"] for take in slot["takes"]] == ["uploaded", "changed"]
+    assert slot["takes"][-1]["inputs"] == [{"output": "reference_image/character/hero", "take": 1}]
 
 
 def test_downloading_the_finished_scene(client, pipeline, project_id, produced):

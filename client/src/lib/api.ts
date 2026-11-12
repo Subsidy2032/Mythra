@@ -277,7 +277,10 @@ export type SoundEffect = {
  */
 export type Shot = {
   id?: string | null;
+  // What happens in the shot, which its video acts out.
   visual: string;
+  // The picture it opens on, which its keyframe shows instead of visual; "" for none. Older scripts may not have it.
+  first_frame?: string;
   camera: string;
   seconds?: number | null;
   location: string | null;

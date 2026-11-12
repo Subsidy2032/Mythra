@@ -49,7 +49,8 @@ _EXAMPLE = {
     "new_props": [{"id": "lowercase_id", "name": "Name", "description": "What the object looks like"}],
     "shots": [
         {
-            "visual": "What the camera sees, with characters, places and props by name",
+            "visual": "What happens in the shot as the camera sees it, with characters, places and props by name",
+            "first_frame": "The still picture the shot opens on, carrying on from where the shot before ends",
             "camera": "Framing and movement, e.g. wide, slow push in",
             "location": "a location id",
             "characters": ["character ids visible in the shot"],
@@ -427,9 +428,14 @@ Break the scene into shots, with at most one spoken line per shot. {length}
 A line starts when its shot does, unless line_start_seconds says how many seconds later. Start it
 later when action comes first, always when the speaker's mouth is busy or hidden at first (drinking,
 eating, a hand over it), and make the shot long enough for that action and the line.
+A video model plays what it's asked at its own pace and rushes a crowded shot, so give each shot
+about one action for every two or three seconds of it, and split a shot that needs more.
+Each shot's video starts from a still picture of its first frame, drawn from first_frame: describe
+the moment the shot opens on, before its action, as one picture. Carry on from where the shot before
+ends, so an action already shown isn't shown again (after a drink, the bottle is already lowered).
 In the fields that take ids (location, characters, props, images, speaker and the tracks), refer to
 characters, locations and props by their ids, and list the props visible in each shot. In the
-summary, visual, camera and line, call them by their names, as a viewer would.
+summary, visual, first_frame, camera and line, call them by their names, as a viewer would.
 Some have other images besides their main one (listed with them, by id). In a shot's images, give
 the ids of the images of an entry that fit what the camera sees, such as a side view for a profile
 shot; an entry left out shows its main image. {_images_rule(reference_limit)}

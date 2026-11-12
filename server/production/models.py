@@ -320,7 +320,11 @@ class SoundEffect(Record):
 class Shot(Record):
     # Assigned by the pipeline when missing, and never reused within a scene.
     id: Id | None = None
+    # What happens in the shot, which its video acts out.
     visual: str
+    # The still picture the shot opens on, which its keyframe pictures instead of visual (a picture of a whole sequence
+    # shows whichever moment the image model picks); empty pictures visual.
+    first_frame: str = ""
     camera: str = ""
     location: str | None = None
     characters: list[str] = []

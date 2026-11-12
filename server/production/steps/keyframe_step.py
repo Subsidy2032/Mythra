@@ -5,7 +5,7 @@ from server.constants.ai_platforms import ModelType
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.formats import aspect_ratio_for
 from server.production.steps.shot_prompt import (
-    describe_shot,
+    describe_keyframe,
     left_out_references,
     reference_file_name,
     sent_references,
@@ -41,7 +41,7 @@ class KeyframeStep(Step):
             for reference in references
         }
         return Plan(
-            prompt=describe_shot(ctx.project, shot, references),
+            prompt=describe_keyframe(ctx.project, shot, references),
             params={"aspect_ratio": aspect_ratio_for(ctx.model(self), ctx.project.aspect_ratio)},
             files=files,
             left_out=left_out_references(ctx, self, shot),

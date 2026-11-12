@@ -10,7 +10,7 @@ from server.production.models import Cut, Edge, Shot, SoundEffect
 from server.production.steps.base_step import LeftOut, Plan, Step, StepError, StepOutput
 from server.production.steps.formats import aspect_ratio_for
 from server.production.steps.shot_prompt import (
-    describe_shot,
+    describe_video,
     left_out_references,
     reference_file_name,
     sent_references,
@@ -53,7 +53,7 @@ class VideoStep(Step):
         for reference in references:
             files[reference_file_name(reference)] = ctx.selected_media("reference_image", reference)
         return Plan(
-            prompt=describe_shot(ctx.project, shot, references),
+            prompt=describe_video(ctx.project, shot, references),
             params={
                 "duration_seconds": clip_seconds(model, line_end(ctx, target), shot.seconds),
                 "aspect_ratio": aspect_ratio_for(model, ctx.project.aspect_ratio),

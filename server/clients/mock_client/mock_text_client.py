@@ -71,6 +71,7 @@ _SCRIPTS = (
             },
             {
                 "visual": "Rhea lowers her hand, rain running off her coat",
+                "first_frame": "Rhea holds her hand out towards Kai, rain running off her sleeve",
                 "camera": "medium shot",
                 "location": "rooftop",
                 "characters": ["rhea"],

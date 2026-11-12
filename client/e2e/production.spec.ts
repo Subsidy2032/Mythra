@@ -175,6 +175,8 @@ test("running the scene says what it will make, then makes it", async ({ page, r
   await page.getByRole("button", { name: "Run scene" }).click();
   await expect(dialog.getByRole("list").first().getByRole("listitem")).toHaveText(["Lip sync1", "Scene1"]);
   await dialog.getByRole("button", { name: "Run" }).click();
+  // The click returns before the page queues the job, so it's only moved on once the page shows it.
+  await expect(jobsBar(page)).toContainText("Everything in Scene 1");
   await moveJobs(request, "finish");
   await expect(page.getByRole("button", { name: "All done" })).toBeDisabled();
   await expect(shots(page).nth(2).getByRole("link", { name: "Lip sync: Done, take 1" })).toBeVisible();
@@ -513,8 +515,9 @@ test("the script is edited shot by shot, and what changed goes out of date", asy
   await expect(page).toHaveURL("/projects/night-signal/scenes/1/script");
 
   const first = page.getByRole("group", { name: "Shot 1" });
-  await expect(first.getByLabel("What it shows")).toHaveValue("The lighthouse at dusk");
+  await expect(first.getByLabel("What happens")).toHaveValue("The lighthouse at dusk");
   await first.getByLabel(/^Words/).fill("Nobody had lit it since the wreck.");
+  await first.getByLabel(/^First frame/).fill("The lighthouse, its lamp dark");
   await first.getByRole("button", { name: "Add sound effect" }).click();
   const effect = first.getByRole("group", { name: "Shot 1, sound effect 2" });
   await effect.getByLabel("What it is").fill("Thunder");
@@ -524,13 +527,13 @@ test("the script is edited shot by shot, and what changed goes out of date", asy
   const third = page.getByRole("group", { name: "Shot 3" });
   await third.getByLabel("Line").selectOption({ label: "Said by Mara" });
   await page.getByRole("button", { name: "Save script" }).click();
-  await expect(page.getByRole("alert").filter({ hasText: "Shot 3" })).toHaveText("Shot 3: describe what it shows");
-  await third.getByLabel("What it shows").fill("Mara runs down the stairs");
+  await expect(page.getByRole("alert").filter({ hasText: "Shot 3" })).toHaveText("Shot 3: describe what happens in it");
+  await third.getByLabel("What happens").fill("Mara runs down the stairs");
   await page.getByRole("button", { name: "Save script" }).click();
   await expect(page.getByRole("alert").filter({ hasText: "Shot 3" })).toHaveText("Shot 3: write the line, or make it narration");
   await third.getByLabel(/^Words/).fill("It's them.");
   await page.getByRole("button", { name: "Move Shot 3 up" }).click();
-  await expect(page.getByRole("group", { name: "Shot 2" }).getByLabel("What it shows")).toHaveValue("Mara runs down the stairs");
+  await expect(page.getByRole("group", { name: "Shot 2" }).getByLabel("What happens")).toHaveValue("Mara runs down the stairs");
   await page.getByRole("button", { name: "Save script" }).click();
 
   await expect(page).toHaveURL("/projects/night-signal/scenes/1");
@@ -539,6 +542,7 @@ test("the script is edited shot by shot, and what changed goes out of date", asy
   await expect(shots(page).nth(3).getByRole("link", { name: "Voice: Done, take 1" })).toBeVisible();
   const script = (await apiState(request)).scenes["night-signal"]["1"].slots.script.takes[1].content;
   expect(script.shots.map((shot: { id: string }) => shot.id)).toEqual(["shot_01", "shot_03", "shot_02"]);
+  expect(script.shots[0].first_frame).toBe("The lighthouse, its lamp dark");
   expect(script.shots[0].sounds.map((sound: { description: string }) => sound.description)).toEqual(["A gull cries", "Thunder"]);
   expect(script.shots[1]).toMatchObject({ line_kind: "dialogue", speaker: "mara", line: "It's them." });
 });
@@ -576,7 +580,7 @@ test("a scene's first script can be written by hand", async ({ page, request }) 
   await page.getByLabel("What it sounds like").fill("A music box");
   await page.getByLabel("In the captions").fill("Music box playing");
   const shot = page.getByRole("group", { name: "Shot 1" });
-  await shot.getByLabel("What it shows").fill("The lamp flickers on");
+  await shot.getByLabel("What happens").fill("The lamp flickers on");
   await shot.getByLabel("Location").selectOption({ label: "Lighthouse" });
   await shot.getByRole("checkbox", { name: "Mara" }).check();
   await expect(shot.getByLabel("Starts at (s)")).toBeHidden();

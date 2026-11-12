@@ -321,7 +321,7 @@ function ShotCard({
       </div>
 
       <label className={styles.wide}>
-        What it shows
+        What happens
         <textarea
           value={shot.visual}
           onChange={(event) => onChange({ visual: event.target.value })}
@@ -329,6 +329,20 @@ function ShotCard({
           placeholder="Mara looks up at the lamp, rain on the glass"
         />
       </label>
+      <label className={styles.wide}>
+        First frame <span className={controls.optional}>optional</span>
+        <textarea
+          value={shot.firstFrame}
+          onChange={(event) => onChange({ firstFrame: event.target.value })}
+          rows={2}
+          placeholder="Mara at the window, eyes down, rain on the glass"
+          aria-describedby={`first-frame-${shot.key}`}
+        />
+      </label>
+      <p id={`first-frame-${shot.key}`} className={`${controls.hint} ${styles.lineHint}`}>
+        The picture the shot opens on, before what happens: its keyframe shows this, and its video starts from it. Empty, the
+        keyframe pictures what happens, and picks a moment of it.
+      </p>
       <label>
         Camera <span className={controls.optional}>optional</span>
         <input value={shot.camera} onChange={(event) => onChange({ camera: event.target.value })} placeholder="Slow push-in, low angle" />

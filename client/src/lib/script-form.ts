@@ -11,11 +11,13 @@ export type SoundInput = { key: number; id: string | null; description: string; 
 /**
  * A shot. location and speaker are "" for none (the narrator, for speaker). images: by entry, the images to show.
  * seconds: how long it's planned to run, "" to leave it to its line. lineStart: when its line starts, in seconds.
+ * firstFrame: the picture it opens on, which its keyframe shows instead of visual, "" for none.
  */
 export type ShotInput = {
   key: number;
   id: string | null;
   visual: string;
+  firstFrame: string;
   camera: string;
   seconds: string;
   location: string;
@@ -48,7 +50,7 @@ export function blankSound(): SoundInput {
 
 export function blankShot(): ShotInput {
   return {
-    ...{ key: newKey(), id: null, visual: "", camera: "", seconds: "", location: "", characters: [], props: [], images: {} },
+    ...{ key: newKey(), id: null, visual: "", firstFrame: "", camera: "", seconds: "", location: "", characters: [], props: [], images: {} },
     ...{ lineKind: "narration", speaker: "", line: "", lineStart: "0", sounds: [] },
   };
 }
@@ -83,6 +85,7 @@ export function toScriptInput(script: Script | null): ScriptInput {
       key: --key,
       id: shot.id ?? null,
       visual: shot.visual,
+      firstFrame: shot.first_frame ?? "",
       camera: shot.camera,
       seconds: shot.seconds == null ? "" : String(shot.seconds),
       location: shot.location ?? "",
@@ -127,6 +130,7 @@ export function fromScriptInput(input: ScriptInput): Script {
     shots: input.shots.map((shot) => ({
       id: shot.id,
       visual: shot.visual.trim(),
+      first_frame: shot.firstFrame.trim(),
       camera: shot.camera.trim(),
       seconds: shot.seconds.trim() ? Number(shot.seconds) : null,
       ...shotEntries(shot),
@@ -204,7 +208,7 @@ export function validateScript(input: ScriptInput): string | null {
   if (!input.shots.length) return "A script needs at least one shot";
   for (const [index, shot] of input.shots.entries()) {
     const name = `Shot ${index + 1}`;
-    if (!shot.visual.trim()) return `${name}: describe what it shows`;
+    if (!shot.visual.trim()) return `${name}: describe what happens in it`;
     const seconds = Number(shot.seconds);
     if (shot.seconds.trim() && !(Number.isFinite(seconds) && seconds > 0)) {
       return `${name}: give its length in seconds, or leave it empty`;

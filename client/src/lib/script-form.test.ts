@@ -20,6 +20,7 @@ const SCRIPT: Script = {
     {
       id: "shot_01",
       visual: "The lighthouse at dusk",
+      first_frame: "The lighthouse dark against the sky",
       camera: "Wide",
       seconds: 6,
       location: "lighthouse",
@@ -61,7 +62,14 @@ it("goes back to the script it came from, IDs and what the script added included
   expect(input.shots[0].sounds[0]).toMatchObject({ key: -2, id: "sfx_01", start: "0.5", duration: "1.5", track: "" });
   expect(input.shots.map((shot) => shot.seconds)).toEqual(["6", ""]);
   expect(input.shots.map((shot) => shot.lineStart)).toEqual(["1.5", "0"]);
-  expect(fromScriptInput(input)).toEqual({ ...SCRIPT, ambience: { ...SCRIPT.ambience, track: null } });
+  // The second shot is from before shots had first frames.
+  expect(input.shots.map((shot) => shot.firstFrame)).toEqual(["The lighthouse dark against the sky", ""]);
+  const [first, second] = SCRIPT.shots;
+  expect(fromScriptInput(input)).toEqual({
+    ...SCRIPT,
+    ambience: { ...SCRIPT.ambience, track: null },
+    shots: [first, { ...second, first_frame: "" }],
+  });
 });
 
 it("starts a new script with one empty shot, and no music or ambience", () => {
@@ -108,7 +116,7 @@ it("says what's missing or wrong, by shot", () => {
   expect(check({ shots: [{ ...first, lineStart: "-1" }, second] })).toBe("Shot 1: start its line at 0 seconds or later");
   expect(check({ shots: [{ ...first, lineStart: " " }, second] })).toBe("Shot 1: start its line at 0 seconds or later");
   expect(check({ shots: [{ ...first, line: "", lineStart: "-1" }, second] })).toBeNull();
-  expect(check({ shots: [first, { ...second, visual: "" }] })).toBe("Shot 2: describe what it shows");
+  expect(check({ shots: [first, { ...second, visual: "" }] })).toBe("Shot 2: describe what happens in it");
   expect(check({ shots: [first, { ...second, seconds: "0" }] })).toBe("Shot 2: give its length in seconds, or leave it empty");
   expect(check({ shots: [first, { ...second, seconds: "soon" }] })).toBe("Shot 2: give its length in seconds, or leave it empty");
   expect(fromScriptInput({ ...input, shots: [{ ...first, seconds: " 4.5 " }] }).shots[0].seconds).toBe(4.5);

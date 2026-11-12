@@ -13,9 +13,22 @@ if TYPE_CHECKING:
 MUST_MATCH = "must look exactly as in its reference image: same shape, colours, label and logo"
 
 
-def describe_shot(project: Project, shot: Shot, references: list[Target]) -> str:
-    """The prompt for a picture of the shot, ending with what each of the reference images sent with it shows."""
-    lines = [shot.visual]
+def describe_keyframe(project: Project, shot: Shot, references: list[Target]) -> str:
+    """The prompt for the shot's keyframe: the frame it opens on, or without one, what happens in it."""
+    return _describe(project, shot, references, [shot.first_frame or shot.visual])
+
+
+def describe_video(project: Project, shot: Shot, references: list[Target]) -> str:
+    """The prompt for the shot's video: what happens in it, and the frame it opens on when it has one. A shot without
+    one gets the prompt it had before shots had first frames, so its takes stay current."""
+    opening = [f"It opens on: {shot.first_frame}"] if shot.first_frame else []
+    return _describe(project, shot, references, [shot.visual, *opening])
+
+
+def _describe(project: Project, shot: Shot, references: list[Target], lines: list[str]) -> str:
+    """A prompt for a picture of the shot: lines, then what's in it, ending with what each of the reference images
+    sent with it shows."""
+    lines = list(lines)
     if shot.camera:
         lines.append(f"Camera: {shot.camera}")
     for character_id in shot.characters:

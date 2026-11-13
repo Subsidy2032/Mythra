@@ -34,6 +34,7 @@ from server.logs import log_context, log_event
 from server.production.audio import read_audio
 from server.production.captions import read_webvtt, render_srt
 from server.production.context import SeedSource, StepContext, client_for
+from server.production.editor import Timeline, edit_problems, move_sounds, timeline
 from server.production.models import (
     MAIN_IMAGE,
     MAX_CHANGE_CHARS,
@@ -43,6 +44,7 @@ from server.production.models import (
     Cut,
     Document,
     Edge,
+    Editing,
     ExtraImage,
     LeftOutInput,
     Location,
@@ -956,9 +958,39 @@ class Pipeline:
         """How long the scene runs as planned: each shot's clip length, from its voice take where there is one, else
         its planned seconds (see shot_seconds), put together with its transitions and black (see scene_timeline)."""
         ctx = self._context(project_id, scene)
-        timeline = scene_timeline(ctx, scene)
-        shots = {time.shot.assigned_id: time.seconds for time in timeline.shots}
-        return SceneLength(seconds=timeline.seconds, target_seconds=ctx.current_scene.target_seconds, shots=shots)
+        laid_out = scene_timeline(ctx, scene)
+        shots = {time.shot.assigned_id: time.clip_seconds for time in laid_out.shots}
+        return SceneLength(seconds=laid_out.seconds, target_seconds=ctx.current_scene.target_seconds, shots=shots)
+
+    @_logged
+    def timeline(self, project_id: str, scene: int) -> Timeline:
+        """The scene along its timeline, as its editor shows it: each shot's place, with the takes it plays, its line
+        and its effects; the music and the ambience; and what doesn't fit as it's edited now."""
+        return timeline(self._context(project_id, scene), scene)
+
+    @_logged
+    def edit_scene(
+        self,
+        project_id: str,
+        scene: int,
+        editing: Editing,
+        line_starts: dict[str, float] | None = None,
+        effect_starts: dict[str, float] | None = None,
+    ) -> None:
+        """Save how the scene is put together (its editing, whole), and when lines (by shot ID) and sound effects (by
+        effect ID) start, in seconds from the start of their shot's clip; those left out stay. A line or effect that
+        moves makes a new take of the script, with nothing else changed. Only the subtitles and the assembled scene
+        go out of date, and the lip sync of a lip-synced line that moves. Raises ValueError for an edit the scene
+        can't be put together with, and saves nothing then."""
+        ctx = self._context(project_id, scene)
+        moved = move_sounds(ctx, scene, line_starts or {}, effect_starts or {})
+        ctx.current_scene.editing = editing
+        take = None if moved is ctx.script() else self._add_script_take(ctx, moved)
+        problems = edit_problems(ctx, scene)
+        if problems:
+            raise ValueError(problems[0])
+        ctx.save()
+        _info("scene edited", script_take=take.number if take else None)
 
     @_logged
     def script(self, project_id: str, scene: int) -> Script:
@@ -1094,17 +1126,21 @@ class Pipeline:
     def edit_script(self, project_id: str, scene: int, script: Script) -> None:
         """Save an edited script as a new take. Shots keep their IDs; shots without one get a new ID."""
         ctx = self._context(project_id, scene)
+        take = self._add_script_take(ctx, script)
+        ctx.save()
+        _info("script edited", take=take.number)
+
+    def _add_script_take(self, ctx: StepContext, script: Script) -> Take:
+        """Add an edited script to the context's scene as a new take, in use, to be saved with the context."""
         step = _step("script")
-        target = Target.for_scene(scene)
+        target = Target.for_scene(ctx.current_scene.number)
         prepared = prepare_script(ctx.project, ctx.current_scene, script, keep_ids=True)
         input_hash = ctx.plan_hash(ctx.plan(step, target))
         slot = ctx.slot(step.NAME, target)
         content = prepared.model_dump(mode="json")
-        take = self.store.add_take(
-            project_id, step.NAME, target, slot, content=content, input_hash=input_hash, source="edited"
+        return self.store.add_take(
+            ctx.project.id, step.NAME, target, slot, content=content, input_hash=input_hash, source="edited"
         )
-        ctx.save()
-        _info("script edited", take=take.number)
 
     @_logged
     def upload(

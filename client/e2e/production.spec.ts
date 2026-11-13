@@ -1,47 +1,23 @@
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
-import { ALICE_PASSWORD, apiState, asAlice, formError, logIn, moveJobs, resetApi } from "./helpers";
+import {
+  ALICE_PASSWORD,
+  apiState,
+  asAlice,
+  formError,
+  jobsBar,
+  logIn,
+  moveJobs,
+  openScene,
+  produceScene,
+  project,
+  resetApi,
+} from "./helpers";
 
 test.beforeEach(async ({ request }) => {
   await resetApi(request);
 });
 
-/** Night Signal, with Mara and the lighthouse; with scripted, a scene whose script is written. */
-async function project(request: APIRequestContext, { scripted = false } = {}) {
-  const call = await asAlice(request);
-  await call("POST", "/projects", { data: { title: "Night Signal", premise: "A keeper hears from a sunken ship.", aspect_ratio: "16:9" } });
-  await call("POST", "/projects/night-signal/characters", { data: { name: "Mara", description: "A keeper" } });
-  await call("POST", "/projects/night-signal/locations", { data: { name: "Lighthouse", description: "A white tower" } });
-  if (scripted) {
-    await call("POST", "/projects/night-signal/scenes", { data: { direction: "Mara hears the signal" } });
-    await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "script" } });
-    await moveJobs(request, "finish");
-  }
-  return call;
-}
-
-type Call = Awaited<ReturnType<typeof asAlice>>;
-
-/**
- * Produces scene 1 whole, as the user does: a run, which stops before Mara's lip sync, marking her face on shot 2's
- * keyframe, and a run of the rest.
- */
-async function produceScene(call: Call, request: APIRequestContext) {
-  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
-  await moveJobs(request, "finish");
-  const speaker = { x: 0.5, y: 0.4, keyframe: 1 };
-  await call("PUT", "/projects/night-signal/scenes/1/slots/lipsync/settings?shot=shot_02", { data: { speaker } });
-  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
-  await moveJobs(request, "finish");
-}
-
-async function openScene(page: Page) {
-  await logIn(page, "alice", ALICE_PASSWORD);
-  await expect(page).toHaveURL("/");
-  await page.goto("/projects/night-signal/scenes/1");
-}
-
-const jobsBar = (page: Page) => page.getByRole("complementary", { name: "Jobs" });
 // The header row, then a row per shot, leaving out the rows between shots that say how each follows the one before.
 const shots = (page: Page) =>
   page.getByRole("table").getByRole("row").filter({ hasNot: page.getByLabel(/^Transition into/) });
@@ -282,7 +258,7 @@ test("shots dissolve into each other, and the scene opens from black, putting on
   await expect(player).toContainText("1 s of black, then cuts in · Fades out over 1 s");
 
   const { editing, slots } = (await apiState(request)).scenes["night-signal"]["1"];
-  expect(editing).toEqual({
+  expect(editing).toMatchObject({
     opening: { fade_seconds: 0, black_seconds: 1 },
     ending: { fade_seconds: 1, black_seconds: 0 },
     cuts: { shot_02: { kind: "dissolve", seconds: 1 } },

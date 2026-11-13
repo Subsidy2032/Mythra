@@ -20,6 +20,7 @@ import { getSessionToken, requireUser } from "@/lib/session";
 
 import { LiveJobs } from "../../live-jobs";
 import { OutputDrawer } from "../../output-drawer";
+import { EditorLoader } from "./_editor/editor-loader";
 import { SceneHeader } from "./scene-header";
 import styles from "./scene.module.css";
 import { ScenePlayer } from "./scene-player";
@@ -33,12 +34,12 @@ export const metadata: Metadata = {
 
 /**
  * The scene's storyboard: its script, the steps' progress, the whole scene put together, a row per shot with each step's
- * output, and its sound.
+ * output, and its sound. ?output= opens an output's takes beside it, and ?edit= the editor of the scene or of a shot.
  */
 export default async function ScenePage({ params, searchParams }: PageProps<"/projects/[id]/scenes/[n]">) {
   await requireUser();
   const { id, n } = await params;
-  const { output } = await searchParams;
+  const { output, edit } = await searchParams;
   const number = Number(n);
   if (!Number.isInteger(number) || number < 1) notFound();
   const token = (await getSessionToken())!;
@@ -64,6 +65,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
   // Edits wait while a job runs (the API refuses them); queuing more doesn't.
   const busy = jobs.some((job) => job.status === "running");
   const context = { projectId: project.id, scene: number, busy };
+  const here = `/projects/${encodeURIComponent(project.id)}/scenes/${number}`;
   return (
     <main className={styles.page} style={{ "--ratio": project.aspect_ratio.replace(":", " / ") } as CSSProperties}>
       <Link href={`/projects/${encodeURIComponent(project.id)}`} className={styles.back}>
@@ -102,7 +104,18 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
         jobs={jobs}
         output={typeof output === "string" ? output : undefined}
         scene={number}
-        closeHref={`/projects/${encodeURIComponent(project.id)}/scenes/${number}`}
+        closeHref={here}
+      />
+      <EditorLoader
+        token={token}
+        project={project}
+        rules={rules}
+        statuses={statuses}
+        script={script}
+        scene={number}
+        edit={typeof edit === "string" ? edit : undefined}
+        busy={busy}
+        closeHref={here}
       />
     </main>
   );

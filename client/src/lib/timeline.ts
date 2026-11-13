@@ -1,0 +1,724 @@
+// A scene's editor, without its window: the draft being edited, where everything falls on the timeline, what each drag
+// and field may change, what the preview plays, and what's saved. The API lays a scene out the same way when it's put
+// together (scene_timeline and bed_time in server/production/steps/video_step.py, assemble in
+// server/production/assembly.py) and checks every edit again when it's saved; this copy is what lets a drag show at
+// once.
+
+import type {
+  BedEdit,
+  BedName,
+  BedPlace,
+  Cut,
+  Edge,
+  Editing,
+  EffectEdit,
+  ProjectRules,
+  SceneEdit,
+  ShotEdit,
+  Timeline,
+  TimelineBed,
+  TimelineShot,
+} from "@/lib/api";
+
+/**
+ * What the editor changes: the scene's editing, and when each line (by shot ID) and sound effect (by effect ID)
+ * starts, in seconds from the start of its shot's clip.
+ */
+export type Draft = { editing: Editing; lineStarts: Record<string, number>; effectStarts: Record<string, number> };
+
+/** A shot and an effect nothing is changed about, and a bed left under the whole picture. */
+export const WHOLE: ShotEdit = { trim_start_seconds: 0, trim_end_seconds: 0, line_gain_db: 0 };
+export const UNCUT: EffectEdit = { trim_start_seconds: 0, trim_end_seconds: 0, fade_out_seconds: 0, gain_db: 0 };
+export const UNPLACED: BedEdit = {
+  start_seconds: null,
+  end_seconds: null,
+  offset_seconds: 0,
+  fade_in_seconds: null,
+  fade_out_seconds: null,
+  gain_db: 0,
+};
+
+// The shortest a bed can be made by dragging its edges, and the closest to its shot's end an effect can start.
+const MIN_BED_SECONDS = 0.1;
+const TICK = 0.001;
+
+/** Times are kept to the millisecond, as they're saved. */
+export function ms(seconds: number): number {
+  return Math.round(seconds * 1000) / 1000;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(Math.max(value, min), Math.max(min, max));
+}
+
+/** The scene as saved, as a draft. */
+export function draftOf(timeline: Timeline): Draft {
+  const lineStarts: Record<string, number> = {};
+  const effectStarts: Record<string, number> = {};
+  for (const shot of timeline.shots) {
+    if (shot.line) lineStarts[shot.id] = shot.line.start;
+    for (const effect of shot.effects) effectStarts[effect.id] = effect.start;
+  }
+  return { editing: timeline.editing, lineStarts, effectStarts };
+}
+
+export function shotEdit(editing: Editing, shotId: string): ShotEdit {
+  return editing.shots[shotId] ?? WHOLE;
+}
+
+export function effectEdit(editing: Editing, effectId: string): EffectEdit {
+  return editing.effects[effectId] ?? UNCUT;
+}
+
+// Layout
+
+/**
+ * Where a shot plays: from start for seconds (both in the scene), starting offset seconds into its clip, which is
+ * clipSeconds long; cut is how it begins after the shot before it, null for the first.
+ */
+export type ShotPlace = { id: string; start: number; seconds: number; offset: number; clipSeconds: number; cut: Cut | null };
+export type Layout = { shots: ShotPlace[]; pictureStart: number; pictureEnd: number; seconds: number };
+
+/**
+ * Each shot's place in the scene: after the black held before it, each plays its clip less what's trimmed off it, from
+ * where the shot before ends, or earlier by as much as it dissolves in.
+ */
+export function layOut(timeline: Timeline, editing: Editing, rules: Pick<ProjectRules, "min_shot_seconds">): Layout {
+  const shots: ShotPlace[] = [];
+  let start = editing.opening.black_seconds;
+  for (const shot of timeline.shots) {
+    const edit = shotEdit(editing, shot.id);
+    const trimmed = edit.trim_start_seconds + edit.trim_end_seconds;
+    const seconds = ms(Math.max(shot.clip_seconds - trimmed, rules.min_shot_seconds));
+    const cut = shots.length ? (editing.cuts[shot.id] ?? { kind: "cut", seconds: 0.5 }) : null;
+    if (cut?.kind === "dissolve") start -= cut.seconds;
+    shots.push({ id: shot.id, start: ms(start), seconds, offset: edit.trim_start_seconds, clipSeconds: shot.clip_seconds, cut });
+    start += seconds;
+  }
+  const pictureStart = editing.opening.black_seconds;
+  const pictureEnd = shots.length ? ms(start) : pictureStart;
+  return { shots, pictureStart, pictureEnd, seconds: ms(pictureEnd + editing.ending.black_seconds) };
+}
+
+/** When a moment of a shot's clip (seconds from the clip's start, as lines and effects are timed) plays in the scene. */
+export function sceneTime(place: ShotPlace, clipTime: number): number {
+  return ms(place.start + clipTime - place.offset);
+}
+
+/**
+ * Where a bed plays as it's edited: under the whole picture, fading with it, unless it's set otherwise; where it comes
+ * in or goes out at a time of its own, it fades over the rules' bed_fade_seconds unless that's set too.
+ */
+export function bedPlace(layout: Layout, editing: Editing, name: BedName, rules: Pick<ProjectRules, "bed_fade_seconds">): BedPlace {
+  const edit = editing[name];
+  return {
+    start: edit.start_seconds === null ? layout.pictureStart : Math.min(edit.start_seconds, layout.seconds),
+    end: edit.end_seconds === null ? layout.pictureEnd : Math.min(edit.end_seconds, layout.seconds),
+    offset: edit.offset_seconds,
+    fade_in: edit.fade_in_seconds ?? (edit.start_seconds === null ? editing.opening.fade_seconds : rules.bed_fade_seconds),
+    fade_out: edit.fade_out_seconds ?? (edit.end_seconds === null ? editing.ending.fade_seconds : rules.bed_fade_seconds),
+    gain_db: edit.gain_db,
+  };
+}
+
+/** How often a looped bed comes round: its length, less what each repeat overlaps the one before; null if unknown. */
+export function loopPeriod(seconds: number | null, crossfade: number): number | null {
+  if (!seconds) return null;
+  return seconds - Math.min(crossfade, seconds / 2);
+}
+
+// Edits. Each returns the draft changed, with the value kept to what the scene can be put together with; the API
+// checks the rest when it's saved (a transition longer than half of a trimmed shot, say) and says what doesn't fit.
+
+function withShot(draft: Draft, shotId: string, patch: Partial<ShotEdit>): Draft {
+  const edit = { ...shotEdit(draft.editing, shotId), ...patch };
+  return { ...draft, editing: { ...draft.editing, shots: { ...draft.editing.shots, [shotId]: edit } } };
+}
+
+function shotOfEffect(timeline: Timeline, effectId: string): TimelineShot | undefined {
+  return timeline.shots.find((shot) => shot.effects.some((effect) => effect.id === effectId));
+}
+
+/**
+ * Cuts seconds off the start or the end of a shot's clip. A trim stops at the shot's line and at its first or last
+ * effect, which have to stay in what's played, and leaves the shot at least the rules' shortest.
+ */
+export function trimShot(
+  timeline: Timeline,
+  draft: Draft,
+  rules: Pick<ProjectRules, "min_shot_seconds">,
+  shotId: string,
+  side: "start" | "end",
+  seconds: number,
+): Draft {
+  const shot = timeline.shots.find((each) => each.id === shotId);
+  if (!shot) return draft;
+  const edit = shotEdit(draft.editing, shotId);
+  const starts = shot.effects.map((effect) => draft.effectStarts[effect.id] ?? effect.start);
+  const lineStart = shot.line ? (draft.lineStarts[shotId] ?? shot.line.start) : null;
+  if (side === "start") {
+    const most = Math.min(shot.clip_seconds - edit.trim_end_seconds - rules.min_shot_seconds, lineStart ?? Infinity, ...starts);
+    return withShot(draft, shotId, { trim_start_seconds: ms(clamp(seconds, 0, most)) });
+  }
+  const lineEnd = lineStart === null ? 0 : lineStart + (shot.line?.seconds ?? 0);
+  const lastEffect = starts.length ? Math.max(...starts) + TICK : 0;
+  const kept = Math.max(edit.trim_start_seconds + rules.min_shot_seconds, lineEnd, lastEffect);
+  return withShot(draft, shotId, { trim_end_seconds: ms(clamp(seconds, 0, shot.clip_seconds - kept)) });
+}
+
+/** Moves a shot's line to start seconds into its clip, within what the shot plays of it. */
+export function moveLine(timeline: Timeline, draft: Draft, shotId: string, start: number): Draft {
+  const shot = timeline.shots.find((each) => each.id === shotId);
+  if (!shot?.line) return draft;
+  const edit = shotEdit(draft.editing, shotId);
+  const latest = shot.clip_seconds - edit.trim_end_seconds - (shot.line.seconds ?? 0);
+  return { ...draft, lineStarts: { ...draft.lineStarts, [shotId]: ms(clamp(start, edit.trim_start_seconds, latest)) } };
+}
+
+/** Moves a sound effect to start seconds into its shot's clip, within what the shot plays of it. */
+export function moveEffect(timeline: Timeline, draft: Draft, effectId: string, start: number): Draft {
+  const shot = shotOfEffect(timeline, effectId);
+  if (!shot) return draft;
+  const edit = shotEdit(draft.editing, shot.id);
+  const latest = shot.clip_seconds - edit.trim_end_seconds - TICK;
+  return { ...draft, effectStarts: { ...draft.effectStarts, [effectId]: ms(clamp(start, edit.trim_start_seconds, latest)) } };
+}
+
+type GainLimits = Pick<ProjectRules, "min_gain_db" | "max_gain_db">;
+
+function gain(rules: GainLimits, db: number): number {
+  return Math.round(clamp(db, rules.min_gain_db, rules.max_gain_db) * 10) / 10;
+}
+
+export function setLineGain(draft: Draft, rules: GainLimits, shotId: string, db: number): Draft {
+  return withShot(draft, shotId, { line_gain_db: gain(rules, db) });
+}
+
+type EffectLimits = GainLimits & Pick<ProjectRules, "min_effect_seconds" | "max_bed_fade_seconds">;
+
+/**
+ * Sets some of what's changed about a sound effect, as typed. length: how long its whole sound lasts, in seconds; the
+ * trim that's set gives way to the other, and leaves the effect at least the rules' shortest.
+ */
+export function setEffect(draft: Draft, rules: EffectLimits, effectId: string, patch: Partial<EffectEdit>, length: number): Draft {
+  const edit = { ...effectEdit(draft.editing, effectId), ...patch };
+  const room = Math.max(length - rules.min_effect_seconds, 0);
+  let [start, end] = [edit.trim_start_seconds, edit.trim_end_seconds];
+  if (patch.trim_end_seconds !== undefined) end = clamp(end, 0, room - clamp(start, 0, room));
+  start = clamp(start, 0, room - clamp(end, 0, room));
+  end = clamp(end, 0, room - start);
+  const kept: EffectEdit = {
+    trim_start_seconds: ms(start),
+    trim_end_seconds: ms(end),
+    fade_out_seconds: ms(clamp(edit.fade_out_seconds, 0, rules.max_bed_fade_seconds)),
+    gain_db: gain(rules, edit.gain_db),
+  };
+  return { ...draft, editing: { ...draft.editing, effects: { ...draft.editing.effects, [effectId]: kept } } };
+}
+
+export function setEffectGain(draft: Draft, rules: EffectLimits, effectId: string, db: number): Draft {
+  return setEffect(draft, rules, effectId, { gain_db: db }, Infinity);
+}
+
+/**
+ * Drags an effect's start or end by delta seconds (later when positive), cutting its sound there or giving it back.
+ * Its sound stays where it is against the picture, so a start dragged later starts later, further into its file, and
+ * still within what its shot plays. length: how long its whole sound lasts.
+ */
+export function trimEffect(
+  timeline: Timeline,
+  draft: Draft,
+  rules: EffectLimits,
+  effectId: string,
+  side: "start" | "end",
+  delta: number,
+  length: number,
+): Draft {
+  const shot = shotOfEffect(timeline, effectId);
+  const effect = shot?.effects.find((each) => each.id === effectId);
+  if (!shot || !effect) return draft;
+  const edit = effectEdit(draft.editing, effectId);
+  if (side === "end") return setEffect(draft, rules, effectId, { trim_end_seconds: edit.trim_end_seconds - delta }, length);
+  const start = draft.effectStarts[effectId] ?? effect.start;
+  const played = shotEdit(draft.editing, shot.id);
+  const room = Math.max(length - rules.min_effect_seconds - edit.trim_end_seconds, 0);
+  const moved = clamp(
+    delta,
+    Math.max(-edit.trim_start_seconds, played.trim_start_seconds - start),
+    Math.min(room - edit.trim_start_seconds, shot.clip_seconds - played.trim_end_seconds - TICK - start),
+  );
+  const trimmed = setEffect(draft, rules, effectId, { trim_start_seconds: edit.trim_start_seconds + moved }, length);
+  return { ...trimmed, effectStarts: { ...trimmed.effectStarts, [effectId]: ms(start + moved) } };
+}
+
+type BedLimits = GainLimits & Pick<ProjectRules, "max_bed_fade_seconds">;
+
+/** Sets some of a bed's place as typed: times from 0, fades up to the rules' longest, the level within its range. */
+export function setBed(draft: Draft, rules: BedLimits, name: BedName, patch: Partial<BedEdit>): Draft {
+  const edit = { ...draft.editing[name], ...patch };
+  const time = (value: number | null) => (value === null ? null : ms(Math.max(value, 0)));
+  const fade = (value: number | null) => (value === null ? null : ms(clamp(value, 0, rules.max_bed_fade_seconds)));
+  const placed: BedEdit = {
+    start_seconds: time(edit.start_seconds),
+    // The API takes no end at 0: a bed that would never play.
+    end_seconds: edit.end_seconds === null ? null : Math.max(ms(edit.end_seconds), TICK),
+    offset_seconds: ms(Math.max(edit.offset_seconds, 0)),
+    fade_in_seconds: fade(edit.fade_in_seconds),
+    fade_out_seconds: fade(edit.fade_out_seconds),
+    gain_db: gain(rules, edit.gain_db),
+  };
+  return { ...draft, editing: { ...draft.editing, [name]: placed } };
+}
+
+type BedRules = BedLimits & Pick<ProjectRules, "min_shot_seconds" | "bed_fade_seconds" | "mix">;
+
+function wrapped(value: number, period: number): number {
+  return ms(((value % period) + period) % period);
+}
+
+/**
+ * Drags a bed by delta seconds (later when positive); one dragged to the picture's start follows it again. A looped one fills its place whatever is done, so its sound
+ * slides under the picture instead. Another moves: earlier until it reaches the picture's start, and past that its
+ * start is left behind (it starts further into its file); later, what was left behind comes back first.
+ */
+export function moveBed(timeline: Timeline, draft: Draft, rules: BedRules, name: BedName, delta: number): Draft {
+  const bed = timeline[name];
+  if (!bed || !delta) return draft;
+  const edit = draft.editing[name];
+  if (bed.loop) {
+    const period = loopPeriod(bed.seconds, rules.mix.loop_crossfade_seconds);
+    const offset = period ? wrapped(edit.offset_seconds - delta, period) : Math.max(edit.offset_seconds - delta, 0);
+    return setBed(draft, rules, name, { offset_seconds: offset });
+  }
+  const layout = layOut(timeline, draft.editing, rules);
+  const place = bedPlace(layout, draft.editing, name, rules);
+  let slide: number;
+  let moved: number;
+  if (delta > 0) {
+    slide = Math.min(edit.offset_seconds, delta);
+    moved = Math.min(delta - slide, Math.max(layout.seconds - MIN_BED_SECONDS - place.start, 0));
+    slide = -slide;
+  } else {
+    moved = -Math.min(-delta, Math.max(place.start - layout.pictureStart, 0));
+    slide = -delta + moved;
+  }
+  const start = ms(place.start + moved);
+  return setBed(draft, rules, name, {
+    // At the picture's start, it follows it again.
+    start_seconds: start === layout.pictureStart ? null : start,
+    end_seconds: edit.end_seconds === null ? null : Math.min(ms(edit.end_seconds + moved), layout.seconds),
+    offset_seconds: edit.offset_seconds + slide,
+  });
+}
+
+/**
+ * Drags a bed's start or end to a time in the scene. Its sound stays where it is under the picture, so a later start
+ * also starts further into its file, and an earlier one can't go before the file's own start unless it loops.
+ */
+export function trimBed(timeline: Timeline, draft: Draft, rules: BedRules, name: BedName, side: "start" | "end", time: number): Draft {
+  const bed = timeline[name];
+  if (!bed) return draft;
+  const edit = draft.editing[name];
+  const layout = layOut(timeline, draft.editing, rules);
+  const place = bedPlace(layout, draft.editing, name, rules);
+  if (side === "end") {
+    const end = ms(clamp(time, place.start + MIN_BED_SECONDS, layout.seconds));
+    // At the picture's end, it follows it again.
+    return setBed(draft, rules, name, { end_seconds: end === layout.pictureEnd ? null : end });
+  }
+  const earliest = bed.loop ? 0 : Math.max(place.start - edit.offset_seconds, 0);
+  const start = ms(clamp(time, earliest, place.end - MIN_BED_SECONDS));
+  const period = bed.loop ? loopPeriod(bed.seconds, rules.mix.loop_crossfade_seconds) : null;
+  const offset = edit.offset_seconds + start - place.start;
+  return setBed(draft, rules, name, {
+    start_seconds: start === layout.pictureStart ? null : start,
+    offset_seconds: period ? wrapped(offset, period) : Math.max(offset, 0),
+  });
+}
+
+export function resetBed(draft: Draft, name: BedName): Draft {
+  return { ...draft, editing: { ...draft.editing, [name]: UNPLACED } };
+}
+
+/** Sets how a shot begins after the one before it; a straight cut removes the choice. */
+export function setCut(draft: Draft, rules: Pick<ProjectRules, "max_transition_seconds">, shotId: string, cut: Cut): Draft {
+  const cuts = Object.fromEntries(Object.entries(draft.editing.cuts).filter(([id]) => id !== shotId));
+  if (cut.kind !== "cut") cuts[shotId] = { kind: cut.kind, seconds: ms(clamp(cut.seconds, 0.1, rules.max_transition_seconds)) };
+  return { ...draft, editing: { ...draft.editing, cuts } };
+}
+
+/** Sets some of how the scene opens or ends: its fade, up to the longest transition, and the black held, up to its. */
+export function setEdge(
+  draft: Draft,
+  rules: Pick<ProjectRules, "max_transition_seconds" | "max_black_seconds">,
+  which: "opening" | "ending",
+  patch: Partial<Edge>,
+): Draft {
+  const edge = { ...draft.editing[which], ...patch };
+  const kept: Edge = {
+    fade_seconds: ms(clamp(edge.fade_seconds, 0, rules.max_transition_seconds)),
+    black_seconds: ms(clamp(edge.black_seconds, 0, rules.max_black_seconds)),
+  };
+  return { ...draft, editing: { ...draft.editing, [which]: kept } };
+}
+
+/** Something on the timeline that starts and ends: a shot, its line, a sound effect, or the music or ambience. */
+export type Item =
+  | { kind: "shot"; shot: string }
+  | { kind: "line"; shot: string }
+  | { kind: "effect"; effect: string }
+  | { kind: "bed"; bed: BedName };
+
+/**
+ * Makes something start, or end, at a time in the scene: where the preview stands. When the time is inside it, what's
+ * before (or after) is cut off, as dragging that edge there does, and its sound stays where it is; when it's outside,
+ * the whole thing moves so it starts (or ends) there. A line plays whole, so it always moves, and a shot can't move, so
+ * it's only cut. bedSeconds: how long the music's and ambience's files last, where that's known. The same draft comes
+ * back when nothing can change.
+ */
+export function edgeHere(
+  timeline: Timeline,
+  draft: Draft,
+  rules: ProjectRules,
+  item: Item,
+  side: "start" | "end",
+  time: number,
+  bedSeconds: Partial<Record<BedName, number | null>> = {},
+): Draft {
+  const layout = layOut(timeline, draft.editing, rules);
+  // The same draft when it would save the same: an edit held back to nothing may still leave an entry that says so.
+  const saved = JSON.stringify(toRequest(timeline, draft));
+  const changed = (next: Draft) => (JSON.stringify(toRequest(timeline, next)) === saved ? draft : next);
+  if (item.kind === "bed") {
+    const bed = timeline[item.bed];
+    if (!bed) return draft;
+    const place = bedPlace(layout, draft.editing, item.bed, rules);
+    const length = bedSeconds[item.bed] ?? bed.seconds;
+    // One that doesn't repeat is only heard until its file ends; one that does has sound wherever its place is put.
+    const end = bed.loop || length === null ? place.end : Math.min(place.end, place.start + Math.max(length - place.offset, 0));
+    const inside = time > place.start && time < end;
+    if (inside || bed.loop) return changed(trimBed(timeline, draft, rules, item.bed, side, time));
+    return changed(moveBed(timeline, draft, rules, item.bed, time - (side === "start" ? place.start : end)));
+  }
+  const shot = item.kind === "effect" ? shotOfEffect(timeline, item.effect) : timeline.shots.find((each) => each.id === item.shot);
+  const place = layout.shots.find((each) => each.id === shot?.id);
+  if (!shot || !place) return draft;
+  // The time as the shot's clip counts it, which is how its line and effects are timed.
+  const clipTime = time - place.start + place.offset;
+  if (item.kind === "shot") {
+    const edit = shotEdit(draft.editing, shot.id);
+    if (time <= place.start || time >= place.start + place.seconds) return draft;
+    const trim = side === "start" ? edit.trim_start_seconds + time - place.start : edit.trim_end_seconds + place.start + place.seconds - time;
+    return changed(trimShot(timeline, draft, rules, shot.id, side, trim));
+  }
+  if (item.kind === "line") {
+    if (!shot.line) return draft;
+    return changed(moveLine(timeline, draft, shot.id, side === "start" ? clipTime : clipTime - (shot.line.seconds ?? 0)));
+  }
+  const effect = shot.effects.find((each) => each.id === item.effect)!;
+  const edit = effectEdit(draft.editing, effect.id);
+  const start = draft.effectStarts[effect.id] ?? effect.start;
+  const end = start + Math.max(effect.seconds - edit.trim_start_seconds - edit.trim_end_seconds, 0);
+  const delta = clipTime - (side === "start" ? start : end);
+  if (clipTime > start && clipTime < end) return changed(trimEffect(timeline, draft, rules, effect.id, side, delta, effect.seconds));
+  return changed(moveEffect(timeline, draft, effect.id, start + delta));
+}
+
+// Saving
+
+/** What saving the draft sends: the editing without what changes nothing, and only the starts that moved. */
+export function toRequest(timeline: Timeline, draft: Draft): SceneEdit {
+  const known = new Set(timeline.shots.map((shot) => shot.id));
+  const effects = new Set(timeline.shots.flatMap((shot) => shot.effects.map((effect) => effect.id)));
+  const changed = (edit: ShotEdit) => edit.trim_start_seconds || edit.trim_end_seconds || edit.line_gain_db;
+  // What's said about shots and effects no longer in the script is kept as it is: the API ignores it.
+  const keep = <T,>(entries: Record<string, T>, ids: Set<string>, worth: (value: T) => unknown) =>
+    Object.fromEntries(Object.entries(entries).filter(([id, value]) => !ids.has(id) || worth(value)));
+  const line_starts: Record<string, number> = {};
+  const effect_starts: Record<string, number> = {};
+  for (const shot of timeline.shots) {
+    const line = draft.lineStarts[shot.id];
+    if (shot.line && line !== undefined && line !== shot.line.start) line_starts[shot.id] = line;
+    for (const effect of shot.effects) {
+      const start = draft.effectStarts[effect.id];
+      if (start !== undefined && start !== effect.start) effect_starts[effect.id] = start;
+    }
+  }
+  const editing: Editing = {
+    ...draft.editing,
+    shots: keep(draft.editing.shots, known, changed),
+    effects: keep(draft.editing.effects, effects, (each) => Object.values(each).some((value) => value)),
+  };
+  return { editing, line_starts, effect_starts };
+}
+
+/** Whether the draft differs from the scene as saved. */
+export function isChanged(timeline: Timeline, draft: Draft): boolean {
+  return JSON.stringify(toRequest(timeline, draft)) !== JSON.stringify(toRequest(timeline, draftOf(timeline)));
+}
+
+/** The shots whose lip-synced line the draft moves: saving makes their lip sync out of date. */
+export function lipSyncMoved(timeline: Timeline, draft: Draft): string[] {
+  return timeline.shots
+    .filter((shot) => shot.line?.lip_synced && (draft.lineStarts[shot.id] ?? shot.line.start) !== shot.line.start)
+    .map((shot) => shot.id);
+}
+
+// History
+
+/** The draft with what it was before each change, and after each one undone. gesture: what made the last change. */
+export type History = { past: Draft[]; present: Draft; future: Draft[]; gesture: string | null };
+export type HistoryAction =
+  // gesture names what's changing it (a drag, typing in a field): its changes in a row undo as one.
+  { type: "change"; draft: Draft; gesture?: string } | { type: "undo" } | { type: "redo" } | { type: "reset"; draft: Draft };
+
+export function historyOf(draft: Draft): History {
+  return { past: [], present: draft, future: [], gesture: null };
+}
+
+export function history(state: History, action: HistoryAction): History {
+  switch (action.type) {
+    case "reset":
+      return historyOf(action.draft);
+    case "change": {
+      if (action.draft === state.present) return state;
+      const gesture = action.gesture ?? null;
+      const same = gesture !== null && gesture === state.gesture;
+      return { past: same ? state.past : [...state.past, state.present], present: action.draft, future: [], gesture };
+    }
+    case "undo": {
+      const before = state.past.at(-1);
+      if (!before) return state;
+      return { past: state.past.slice(0, -1), present: before, future: [state.present, ...state.future], gesture: null };
+    }
+    case "redo": {
+      const [after, ...future] = state.future;
+      if (!after) return state;
+      return { past: [...state.past, state.present], present: after, future, gesture: null };
+    }
+  }
+}
+
+// What the preview plays
+
+export const lineKey = (shotId: string) => `line/${shotId}`;
+export const effectKey = (effectId: string) => `effect/${effectId}`;
+
+/**
+ * A sound the preview plays: from start (in the scene) until end (null for until its file ends), starting offset
+ * seconds into its file and leaving out its last cut seconds, at gain (as a factor), fading in and out over fadeIn and
+ * fadeOut, or over tail where its own end comes first. loop: it repeats to fill its place. ducked: it drops under
+ * spoken lines. key: which file (lineKey, effectKey, or the bed's name).
+ */
+export type PlannedSound = {
+  key: string;
+  start: number;
+  end: number | null;
+  offset: number;
+  cut: number;
+  gain: number;
+  loop: boolean;
+  fadeIn: number;
+  fadeOut: number;
+  tail: number;
+  ducked: boolean;
+};
+/** What's heard over the scene, and when lines are spoken, which ducked sounds drop under. */
+export type MixPlan = { sounds: PlannedSound[]; spoken: [number, number][] };
+
+const factor = (db: number) => 10 ** (db / 20);
+
+/**
+ * The scene's sound as the draft has it, the way assembly mixes it. only: just one shot's line and effects, with the
+ * beds if beds is set, for a shot looked at alone. Sounds not made yet are left out.
+ */
+export function mixPlan(
+  timeline: Timeline,
+  draft: Draft,
+  rules: Pick<ProjectRules, "mix" | "min_shot_seconds" | "bed_fade_seconds">,
+  only?: { shot: string; beds: boolean },
+): MixPlan {
+  const { mix } = rules;
+  const layout = layOut(timeline, draft.editing, rules);
+  const sounds: PlannedSound[] = [];
+  const spoken: [number, number][] = [];
+  const edge = mix.edge_fade_seconds;
+  const once = { end: null, offset: 0, cut: 0, loop: false, fadeIn: edge, fadeOut: edge, tail: edge, ducked: false };
+  timeline.shots.forEach((shot, index) => {
+    if (only && only.shot !== shot.id) return;
+    const place = layout.shots[index];
+    if (shot.line && shot.line.take !== null) {
+      const start = sceneTime(place, draft.lineStarts[shot.id] ?? shot.line.start);
+      const db = mix.voice_db + shotEdit(draft.editing, shot.id).line_gain_db;
+      sounds.push({ ...once, key: lineKey(shot.id), start, gain: factor(db) });
+      spoken.push([start, shot.line.seconds === null ? ms(place.start + place.seconds) : ms(start + shot.line.seconds)]);
+    }
+    for (const effect of shot.effects) {
+      if (effect.take === null) continue;
+      const start = sceneTime(place, draft.effectStarts[effect.id] ?? effect.start);
+      const edit = effectEdit(draft.editing, effect.id);
+      const cut = { offset: edit.trim_start_seconds, cut: edit.trim_end_seconds, tail: Math.max(edit.fade_out_seconds, edge) };
+      sounds.push({ ...once, ...cut, key: effectKey(effect.id), start, gain: factor(mix.effect_db + edit.gain_db) });
+    }
+  });
+  const bed = (item: TimelineBed | null, db: number, ducked: boolean) => {
+    if (!item || item.take === null || (only && !only.beds)) return;
+    const place = bedPlace(layout, draft.editing, item.step, rules);
+    if (place.end <= place.start) return;
+    const period = item.loop ? loopPeriod(item.seconds, mix.loop_crossfade_seconds) : null;
+    sounds.push({
+      key: item.step,
+      start: place.start,
+      end: place.end,
+      offset: period ? wrapped(place.offset, period) : place.offset,
+      cut: 0,
+      tail: edge,
+      gain: factor(db + place.gain_db),
+      loop: item.loop,
+      fadeIn: place.fade_in,
+      fadeOut: place.fade_out,
+      ducked,
+    });
+  };
+  bed(timeline.ambience, mix.ambience_db, false);
+  bed(timeline.music, mix.music_db, true);
+  return { sounds, spoken };
+}
+
+/** A level at a time: between two points the level moves from the one to the other. */
+export type Point = { time: number; value: number };
+
+/**
+ * How a sound's level moves as it fades in and out, and when it stops: in the scene's time, for a file that lasts
+ * duration seconds. One whose own end comes before its place's fades out over its tail there. edge: how quickly every
+ * sound fades at least, so it doesn't click.
+ */
+export function fadePoints(sound: PlannedSound, duration: number, edge: number): { end: number; points: Point[] } {
+  const own = sound.loop ? Infinity : ms(sound.start + Math.max(duration - sound.offset - sound.cut, 0));
+  const end = Math.min(sound.end ?? Infinity, own);
+  if (!Number.isFinite(end) || end <= sound.start) return { end: sound.start, points: [] };
+  const length = end - sound.start;
+  const fadeOut = own < (sound.end ?? Infinity) ? sound.tail : sound.fadeOut;
+  const rise = Math.min(Math.max(sound.fadeIn, edge), length / 2);
+  const fall = Math.min(Math.max(fadeOut, edge), length / 2);
+  return {
+    end,
+    points: [
+      { time: sound.start, value: 0 },
+      { time: sound.start + rise, value: 1 },
+      { time: end - fall, value: 1 },
+      { time: end, value: 0 },
+    ],
+  };
+}
+
+/**
+ * How far ducked sounds drop (to depth, a factor) under spoken lines, ramping down before each and back up after it;
+ * lines too close for the level to come back between them are ducked through.
+ */
+export function duckPoints(spoken: [number, number][], ramp: number, depth: number): Point[] {
+  const merged: [number, number][] = [];
+  for (const [start, end] of [...spoken].sort((a, b) => a[0] - b[0])) {
+    const last = merged.at(-1);
+    if (last && start - last[1] <= 2 * ramp) last[1] = Math.max(last[1], end);
+    else merged.push([start, end]);
+  }
+  return merged.flatMap(([start, end]) => [
+    { time: start - ramp, value: 1 },
+    { time: start, value: depth },
+    { time: end, value: depth },
+    { time: end + ramp, value: 1 },
+  ]);
+}
+
+/**
+ * The level at a time. curve: how it moves between points, evenly ("linear") or evenly in dB ("exponential", for
+ * levels that never reach 0). Before the first point it's that point's, and after the last, the last's.
+ */
+export function levelAt(points: Point[], time: number, curve: "linear" | "exponential" = "linear"): number {
+  if (!points.length) return 1;
+  if (time <= points[0].time) return points[0].value;
+  for (let index = 1; index < points.length; index += 1) {
+    const [from, to] = [points[index - 1], points[index]];
+    if (time > to.time) continue;
+    const share = to.time === from.time ? 1 : (time - from.time) / (to.time - from.time);
+    if (curve === "exponential") return from.value * (to.value / from.value) ** share;
+    return from.value + (to.value - from.value) * share;
+  }
+  return points[points.length - 1].value;
+}
+
+/**
+ * A clip in the picture at some time: which shot's, how far into the clip, and how opaque it is over the clips before
+ * it in the list and the black behind them all.
+ */
+export type PictureLayer = { id: string; clipTime: number; opacity: number };
+
+function blackHalf(cut: Cut | null | undefined): number {
+  return cut?.kind === "fade_black" ? cut.seconds / 2 : 0;
+}
+
+/**
+ * The picture at a time, bottom clip first: one clip, two while they dissolve, none in the black before and after the
+ * scene. only: that shot alone, as it is, without the scene's transitions and fades.
+ */
+export function pictureAt(layout: Layout, editing: Editing, time: number, only?: string): PictureLayer[] {
+  const { shots } = layout;
+  const weighed: { id: string; clipTime: number; weight: number }[] = [];
+  shots.forEach((shot, index) => {
+    const end = shot.start + shot.seconds;
+    if (time < shot.start || time >= end || (only && only !== shot.id)) return;
+    let weight = 1;
+    if (!only) {
+      const before = shots[index - 1];
+      const after = shots[index + 1];
+      // Over a dissolve, the earlier clip's share goes from 1 to 0 and the later one's from 0 to 1.
+      if (before && time < before.start + before.seconds) weight *= (time - shot.start) / (before.start + before.seconds - shot.start);
+      if (after && time >= after.start) weight *= (end - time) / (end - after.start);
+      const fadeIn = index === 0 ? editing.opening.fade_seconds : blackHalf(shot.cut);
+      const fadeOut = after ? blackHalf(after.cut) : editing.ending.fade_seconds;
+      if (fadeIn && time - shot.start < fadeIn) weight *= (time - shot.start) / fadeIn;
+      if (fadeOut && end - time <= fadeOut) weight *= (end - time) / fadeOut;
+    }
+    weighed.push({ id: shot.id, clipTime: ms(time - shot.start + shot.offset), weight: clamp(weight, 0, 1) });
+  });
+  // Each clip's share of the picture, as how opaque it has to be under the clips above it to come to that share.
+  let left = 1;
+  const layers: PictureLayer[] = [];
+  for (const { id, clipTime, weight } of weighed.reverse()) {
+    layers.unshift({ id, clipTime, opacity: left > 0 ? clamp(weight / left, 0, 1) : 0 });
+    left -= weight;
+  }
+  return layers;
+}
+
+// Showing
+
+/** A sound's loudest level in each of perSecond slices a second, from 0 to 1, to draw it by. */
+export function peaks(samples: Float32Array, sampleRate: number, perSecond: number): number[] {
+  const size = Math.max(Math.round(sampleRate / perSecond), 1);
+  const found: number[] = [];
+  for (let start = 0; start < samples.length; start += size) {
+    let peak = 0;
+    for (let index = start; index < Math.min(start + size, samples.length); index += 1) {
+      peak = Math.max(peak, Math.abs(samples[index]));
+    }
+    found.push(Math.min(peak, 1));
+  }
+  return found;
+}
+
+/** A time as a player shows it: "0:04.2". */
+export function clock(seconds: number): string {
+  const tenths = Math.max(Math.round(seconds * 10), 0);
+  const whole = Math.floor(tenths / 10);
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}.${tenths % 10}`;
+}
+
+/** Seconds as typed into a field: a number from 0, or undefined when it isn't one (empty included). */
+export function typedSeconds(text: string): number | undefined {
+  const trimmed = text.trim();
+  if (!trimmed) return undefined;
+  const value = Number(trimmed);
+  return Number.isFinite(value) && value >= 0 ? value : undefined;
+}

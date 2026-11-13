@@ -15,12 +15,14 @@ from server.api.schemas import (
     Edges,
     SceneCreate,
     SceneCreated,
+    SceneEdit,
     SceneLengthOut,
     SceneSummaryOut,
     SeedChoice,
     TakeChoice,
     TargetLength,
 )
+from server.production.editor import Timeline
 from server.production.jobs import Job
 from server.production.models import Cut, SceneState, Script, Slot
 from server.production.pipeline import Action, CaptionFormat, SlotStatus
@@ -75,6 +77,22 @@ def set_cut(project_id: str, scene: int, shot: str, body: Cut, pipeline: Pipelin
     """How a shot begins after the one before it: a cut, a dissolve or a fade through black. Only the subtitles and the
     assembled scene change."""
     pipeline.set_cut(project_id, scene, shot, body)
+
+
+@router.put(SCENE + "/editing", status_code=204, dependencies=[Idle])
+def edit_scene(project_id: str, scene: int, body: SceneEdit, pipeline: PipelineDep) -> None:
+    """How the scene is put together, all of it at once, as its editor saves it: its transitions, each shot's trims,
+    every sound's level and where the music and ambience play; and when lines and sound effects start, which makes a
+    new take of the script when one moves. Only the subtitles and the assembled scene change, and the lip sync of a
+    lip-synced line that moves. An edit that doesn't fit is refused (400) and nothing is saved."""
+    pipeline.edit_scene(project_id, scene, body.editing, body.line_starts, body.effect_starts)
+
+
+@router.get(SCENE + "/timeline")
+def scene_timeline(project_id: str, scene: int, pipeline: PipelineDep) -> Timeline:
+    """The scene along its timeline, for its editor: each shot's place and the takes it plays, its line and effects,
+    the music and ambience, and what doesn't fit as it's edited now."""
+    return pipeline.timeline(project_id, scene)
 
 
 @router.get(SCENE + "/length")

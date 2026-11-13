@@ -1,0 +1,555 @@
+import { describe, expect, it } from "vitest";
+
+import type { BedEdit, Editing, Timeline, TimelineShot } from "@/lib/api";
+import { RULES } from "@/test/rules";
+
+import {
+  bedPlace,
+  clock,
+  draftOf,
+  duckPoints,
+  edgeHere,
+  fadePoints,
+  history,
+  historyOf,
+  isChanged,
+  layOut,
+  levelAt,
+  lipSyncMoved,
+  mixPlan,
+  moveBed,
+  moveEffect,
+  moveLine,
+  peaks,
+  pictureAt,
+  resetBed,
+  sceneTime,
+  setBed,
+  setCut,
+  setEdge,
+  setEffect,
+  setEffectGain,
+  setLineGain,
+  toRequest,
+  trimBed,
+  trimEffect,
+  trimShot,
+  typedSeconds,
+  UNPLACED,
+  type Draft,
+  type PlannedSound,
+} from "./timeline";
+
+const EDITING: Editing = {
+  opening: { fade_seconds: 0, black_seconds: 0 },
+  ending: { fade_seconds: 1, black_seconds: 0 },
+  cuts: {},
+  shots: {},
+  effects: {},
+  music: UNPLACED,
+  ambience: UNPLACED,
+};
+
+const UNTRIMMED = { trim_start: 0, trim_end: 0, fade_out: 0, gain_db: 0 };
+
+function shot(id: string, fields: Partial<TimelineShot> = {}): TimelineShot {
+  return {
+    ...{ id, start: 0, seconds: 4, clip_seconds: 4, trim_start: 0, trim_end: 0, cut: null },
+    ...{ picture_step: "video", picture_take: 1, line: null, effects: [] },
+    ...fields,
+  };
+}
+
+// Three shots of 4 s: a narrated line from 0.5 s with thunder at 1 s, a door that slams at 3 s, and a lip-synced line.
+const SCENE: Timeline = {
+  seconds: 12,
+  picture_start: 0,
+  picture_end: 12,
+  shots: [
+    shot("shot_01", {
+      line: { start: 0.5, take: 1, seconds: 3, gain_db: 0, lip_synced: false },
+      effects: [{ id: "sfx_01", description: "Thunder", start: 1, take: 1, seconds: 2, ...UNTRIMMED }],
+    }),
+    shot("shot_02", { effects: [{ id: "sfx_02", description: "A door slams", start: 3, take: 1, seconds: 1, ...UNTRIMMED }] }),
+    shot("shot_03", { line: { start: 0, take: 1, seconds: 3, gain_db: 0, lip_synced: true } }),
+  ],
+  music: { step: "music", take: 1, seconds: 12, loop: false, place: { start: 0, end: 12, offset: 0, fade_in: 0, fade_out: 1, gain_db: 0 } },
+  ambience: { step: "ambience", take: 1, seconds: 4.5, loop: true, place: { start: 0, end: 12, offset: 0, fade_in: 0, fade_out: 1, gain_db: 0 } },
+  editing: EDITING,
+  problems: [],
+};
+
+const draft = draftOf(SCENE);
+const edited = (editing: Partial<Editing>): Draft => ({ ...draft, editing: { ...EDITING, ...editing } });
+const bed = (fields: Partial<BedEdit>): BedEdit => ({ ...UNPLACED, ...fields });
+const starts = (editing: Editing) => layOut(SCENE, editing, RULES).shots.map((each) => [each.start, each.seconds, each.offset]);
+
+describe("layOut", () => {
+  it("plays the shots back to back", () => {
+    expect(starts(EDITING)).toEqual([[0, 4, 0], [4, 4, 0], [8, 4, 0]]);
+    expect(layOut(SCENE, EDITING, RULES)).toMatchObject({ pictureStart: 0, pictureEnd: 12, seconds: 12 });
+  });
+
+  it("overlaps a dissolve, and adds the black held before and after", () => {
+    const editing: Editing = {
+      ...EDITING,
+      opening: { fade_seconds: 0, black_seconds: 1 },
+      ending: { fade_seconds: 1, black_seconds: 2 },
+      cuts: { shot_02: { kind: "dissolve", seconds: 1 }, shot_03: { kind: "fade_black", seconds: 1 } },
+    };
+    expect(starts(editing)).toEqual([[1, 4, 0], [4, 4, 0], [8, 4, 0]]);
+    expect(layOut(SCENE, editing, RULES)).toMatchObject({ pictureStart: 1, pictureEnd: 12, seconds: 14 });
+  });
+
+  it("plays a trimmed shot from its offset, for what's left of it", () => {
+    const editing: Editing = { ...EDITING, shots: { shot_01: { trim_start_seconds: 0.5, trim_end_seconds: 0, line_gain_db: 0 } } };
+    const layout = layOut(SCENE, editing, RULES);
+    expect(starts(editing)).toEqual([[0, 3.5, 0.5], [3.5, 4, 0], [7.5, 4, 0]]);
+    // The line, 0.5 s into the clip, is heard as the shot starts.
+    expect(sceneTime(layout.shots[0], 0.5)).toBe(0);
+  });
+});
+
+describe("trimShot", () => {
+  const trims = (changed: Draft, id: string) => [changed.editing.shots[id].trim_start_seconds, changed.editing.shots[id].trim_end_seconds];
+
+  it("stops at the shot's line", () => {
+    expect(trims(trimShot(SCENE, draft, RULES, "shot_01", "start", 2), "shot_01")).toEqual([0.5, 0]);
+    expect(trims(trimShot(SCENE, draft, RULES, "shot_01", "end", 2), "shot_01")).toEqual([0, 0.5]);
+  });
+
+  it("stops at an effect, which has to start in what's played", () => {
+    expect(trims(trimShot(SCENE, draft, RULES, "shot_02", "end", 2), "shot_02")).toEqual([0, 0.999]);
+    expect(trims(trimShot(SCENE, draft, RULES, "shot_02", "start", 3.9), "shot_02")).toEqual([3, 0]);
+  });
+
+  it("leaves a shot its shortest length", () => {
+    const silent: Timeline = { ...SCENE, shots: [shot("shot_01")] };
+    const once = trimShot(silent, draftOf(silent), RULES, "shot_01", "start", 9);
+    expect(trims(once, "shot_01")).toEqual([3.5, 0]);
+    expect(trims(trimShot(silent, once, RULES, "shot_01", "end", 2), "shot_01")).toEqual([3.5, 0]);
+    expect(trims(trimShot(silent, draftOf(silent), RULES, "shot_01", "start", -1), "shot_01")).toEqual([0, 0]);
+  });
+});
+
+describe("moving lines and effects", () => {
+  it("keeps a line within what its shot plays", () => {
+    expect(moveLine(SCENE, draft, "shot_01", 0.25).lineStarts.shot_01).toBe(0.25);
+    expect(moveLine(SCENE, draft, "shot_01", 3).lineStarts.shot_01).toBe(1);
+    expect(moveLine(SCENE, draft, "shot_01", -1).lineStarts.shot_01).toBe(0);
+    const trimmed = trimShot(SCENE, moveLine(SCENE, draft, "shot_01", 0), RULES, "shot_01", "end", 0.5);
+    expect(moveLine(SCENE, trimmed, "shot_01", 3).lineStarts.shot_01).toBe(0.5);
+    expect(moveLine(SCENE, draft, "shot_02", 1)).toBe(draft);
+  });
+
+  it("keeps an effect starting within what its shot plays", () => {
+    expect(moveEffect(SCENE, draft, "sfx_02", 1.2345).effectStarts.sfx_02).toBe(1.235);
+    expect(moveEffect(SCENE, draft, "sfx_02", 9).effectStarts.sfx_02).toBe(3.999);
+    const trimmed = trimShot(SCENE, moveEffect(SCENE, draft, "sfx_02", 2), RULES, "shot_02", "start", 1);
+    expect(moveEffect(SCENE, trimmed, "sfx_02", 0).effectStarts.sfx_02).toBe(1);
+  });
+
+  it("keeps levels within their range", () => {
+    expect(setLineGain(draft, RULES, "shot_01", -6.04).editing.shots.shot_01.line_gain_db).toBe(-6);
+    expect(setEffectGain(draft, RULES, "sfx_01", 50).editing.effects.sfx_01.gain_db).toBe(12);
+    expect(setBed(draft, RULES, "music", { gain_db: -90, fade_out_seconds: 30 }).editing.music).toMatchObject({
+      gain_db: -40,
+      fade_out_seconds: 10,
+    });
+  });
+});
+
+describe("shortening an effect", () => {
+  const cut = (changed: Draft, id: string) => {
+    const { trim_start_seconds, trim_end_seconds } = changed.editing.effects[id];
+    return [trim_start_seconds, trim_end_seconds, changed.effectStarts[id]];
+  };
+
+  it("cuts its end off by dragging it earlier, and gives it back", () => {
+    const shorter = trimEffect(SCENE, draft, RULES, "sfx_01", "end", -0.75, 2);
+    expect(cut(shorter, "sfx_01")).toEqual([0, 0.75, 1]);
+    expect(cut(trimEffect(SCENE, shorter, RULES, "sfx_01", "end", 3, 2), "sfx_01")).toEqual([0, 0, 1]);
+    // It keeps the least an effect can be.
+    expect(cut(trimEffect(SCENE, draft, RULES, "sfx_01", "end", -9, 2), "sfx_01")).toEqual([0, 1.9, 1]);
+  });
+
+  it("keeps its sound where it is when its start is cut off", () => {
+    const later = trimEffect(SCENE, draft, RULES, "sfx_01", "start", 0.5, 2);
+    expect(cut(later, "sfx_01")).toEqual([0.5, 0, 1.5]);
+    // Back out to where its sound starts, and no further.
+    expect(cut(trimEffect(SCENE, later, RULES, "sfx_01", "start", -2, 2), "sfx_01")).toEqual([0, 0, 1]);
+    // The door slams a second before its shot ends, so its start can't go past that.
+    expect(cut(trimEffect(SCENE, draft, RULES, "sfx_02", "start", 5, 4), "sfx_02")).toEqual([0.999, 0, 3.999]);
+  });
+
+  it("holds typed trims to what's left of it, and its fade to the longest", () => {
+    const typed = setEffect(draft, RULES, "sfx_01", { trim_start_seconds: 1.5, fade_out_seconds: 60 }, 2);
+    expect(typed.editing.effects.sfx_01).toEqual({ trim_start_seconds: 1.5, trim_end_seconds: 0, fade_out_seconds: 10, gain_db: 0 });
+    expect(setEffect(typed, RULES, "sfx_01", { trim_end_seconds: 1 }, 2).editing.effects.sfx_01).toMatchObject({
+      trim_start_seconds: 1.5,
+      trim_end_seconds: 0.4,
+    });
+    expect(setEffect(typed, RULES, "sfx_01", { trim_start_seconds: 5 }, 2).editing.effects.sfx_01.trim_start_seconds).toBe(1.9);
+  });
+
+  it("plays what's left of it, fading out", () => {
+    const changed = setEffect(draft, RULES, "sfx_01", { trim_start_seconds: 0.25, trim_end_seconds: 1, fade_out_seconds: 0.5 }, 2);
+    const thunder = mixPlan(SCENE, changed, RULES).sounds.find((sound) => sound.key === "effect/sfx_01");
+    expect(thunder).toMatchObject({ start: 1, offset: 0.25, cut: 1, tail: 0.5, end: null });
+    expect(toRequest(SCENE, changed).editing.effects).toEqual({
+      sfx_01: { trim_start_seconds: 0.25, trim_end_seconds: 1, fade_out_seconds: 0.5, gain_db: 0 },
+    });
+  });
+});
+
+describe("bedPlace", () => {
+  const layout = layOut(SCENE, EDITING, RULES);
+
+  it("is under the whole picture, fading with it, until it's placed", () => {
+    expect(bedPlace(layout, EDITING, "music", RULES)).toEqual({ start: 0, end: 12, offset: 0, fade_in: 0, fade_out: 1, gain_db: 0 });
+  });
+
+  it("fades over the default where it comes in or goes out at a time of its own", () => {
+    const editing = { ...EDITING, music: bed({ start_seconds: 2, end_seconds: 9, offset_seconds: 1.5, fade_out_seconds: 3 }) };
+    expect(bedPlace(layout, editing, "music", RULES)).toEqual({ start: 2, end: 9, offset: 1.5, fade_in: 1, fade_out: 3, gain_db: 0 });
+  });
+});
+
+describe("moveBed", () => {
+  it("moves music later, and brings it back to follow the picture", () => {
+    const later = moveBed(SCENE, draft, RULES, "music", 2);
+    expect(later.editing.music).toMatchObject({ start_seconds: 2, end_seconds: null, offset_seconds: 0 });
+    expect(moveBed(SCENE, later, RULES, "music", -2).editing.music).toEqual(UNPLACED);
+  });
+
+  it("leaves the start of music behind when it's moved before the picture, and brings it back first", () => {
+    const earlier = moveBed(SCENE, draft, RULES, "music", -1.5);
+    expect(earlier.editing.music).toMatchObject({ start_seconds: null, offset_seconds: 1.5 });
+    expect(moveBed(SCENE, earlier, RULES, "music", 2).editing.music).toMatchObject({ start_seconds: 0.5, offset_seconds: 0 });
+  });
+
+  it("moves both ends of music whose end is set", () => {
+    const placed = edited({ music: bed({ start_seconds: 2, end_seconds: 6 }) });
+    expect(moveBed(SCENE, placed, RULES, "music", 1).editing.music).toMatchObject({ start_seconds: 3, end_seconds: 7 });
+    // At the picture's start it follows it again, with a second of its start left behind.
+    expect(moveBed(SCENE, placed, RULES, "music", -3).editing.music).toMatchObject({ start_seconds: null, end_seconds: 4, offset_seconds: 1 });
+  });
+
+  it("slides a looped ambience under the picture, coming round with its loop", () => {
+    // 4.5 s with half a second of crossfade comes round every 4 s.
+    expect(moveBed(SCENE, draft, RULES, "ambience", -1).editing.ambience).toMatchObject({ start_seconds: null, offset_seconds: 1 });
+    expect(moveBed(SCENE, draft, RULES, "ambience", 1).editing.ambience.offset_seconds).toBe(3);
+    expect(moveBed(SCENE, draft, RULES, "ambience", -4).editing.ambience.offset_seconds).toBe(0);
+  });
+});
+
+describe("trimBed", () => {
+  it("shortens music from its end, and lets it follow the picture's end again", () => {
+    const shorter = trimBed(SCENE, draft, RULES, "music", "end", 9);
+    expect(shorter.editing.music).toMatchObject({ start_seconds: null, end_seconds: 9 });
+    expect(trimBed(SCENE, shorter, RULES, "music", "end", 30).editing.music).toEqual(UNPLACED);
+    expect(trimBed(SCENE, draft, RULES, "music", "end", -5).editing.music.end_seconds).toBe(0.1);
+  });
+
+  it("keeps the sound where it is when the start is trimmed", () => {
+    const later = trimBed(SCENE, draft, RULES, "music", "start", 3);
+    expect(later.editing.music).toMatchObject({ start_seconds: 3, offset_seconds: 3 });
+    // Back out to where its file starts, and no further.
+    expect(trimBed(SCENE, later, RULES, "music", "start", 1).editing.music).toMatchObject({ start_seconds: 1, offset_seconds: 1 });
+    const moved = moveBed(SCENE, draft, RULES, "music", 2);
+    expect(trimBed(SCENE, moved, RULES, "music", "start", 0).editing.music).toMatchObject({ start_seconds: 2, offset_seconds: 0 });
+  });
+
+  it("lets a looped ambience come in anywhere", () => {
+    const later = trimBed(SCENE, draft, RULES, "ambience", "start", 5);
+    expect(later.editing.ambience).toMatchObject({ start_seconds: 5, offset_seconds: 1 });
+    expect(resetBed(later, "ambience").editing.ambience).toEqual(UNPLACED);
+  });
+});
+
+describe("edgeHere", () => {
+  const here = (item: Parameters<typeof edgeHere>[3], side: "start" | "end", time: number, from = draft) =>
+    edgeHere(SCENE, from, RULES, item, side, time);
+
+  it("cuts a shot at the time inside it, and leaves it when the time is elsewhere", () => {
+    const silent: Timeline = { ...SCENE, shots: [shot("shot_01"), shot("shot_02")] };
+    const from = draftOf(silent);
+    const cut = (side: "start" | "end", time: number) => edgeHere(silent, from, RULES, { kind: "shot", shot: "shot_02" }, side, time).editing.shots.shot_02;
+    expect(cut("start", 5)).toMatchObject({ trim_start_seconds: 1, trim_end_seconds: 0 });
+    expect(cut("end", 7.5)).toMatchObject({ trim_start_seconds: 0, trim_end_seconds: 0.5 });
+    expect(edgeHere(silent, from, RULES, { kind: "shot", shot: "shot_02" }, "start", 3)).toBe(from);
+    expect(edgeHere(silent, from, RULES, { kind: "shot", shot: "shot_02" }, "end", 8)).toBe(from);
+    // A shot's line stops a cut, so nothing changes where it would run into it.
+    expect(here({ kind: "shot", shot: "shot_03" }, "start", 9)).toBe(draft);
+  });
+
+  it("moves a line, which plays whole, to start or to end at the time", () => {
+    // Shot 1's line lasts 3 s of its 4.
+    expect(here({ kind: "line", shot: "shot_01" }, "start", 0.75).lineStarts.shot_01).toBe(0.75);
+    expect(here({ kind: "line", shot: "shot_01" }, "end", 3.25).lineStarts.shot_01).toBe(0.25);
+    expect(here({ kind: "line", shot: "shot_01" }, "start", 0.5)).toBe(draft);
+    // In shot 3, which starts at 8 s.
+    expect(here({ kind: "line", shot: "shot_03" }, "start", 8.5).lineStarts.shot_03).toBe(0.5);
+  });
+
+  it("cuts an effect at a time inside it, keeping its sound where it is", () => {
+    // The thunder plays from 1 s to 3 s.
+    const later = here({ kind: "effect", effect: "sfx_01" }, "start", 1.5);
+    expect([later.effectStarts.sfx_01, later.editing.effects.sfx_01.trim_start_seconds]).toEqual([1.5, 0.5]);
+    const shorter = here({ kind: "effect", effect: "sfx_01" }, "end", 2.25);
+    expect([shorter.effectStarts.sfx_01, shorter.editing.effects.sfx_01.trim_end_seconds]).toEqual([1, 0.75]);
+  });
+
+  it("moves an effect to start or to end at a time outside it", () => {
+    expect(here({ kind: "effect", effect: "sfx_01" }, "start", 0.25).effectStarts.sfx_01).toBe(0.25);
+    expect(here({ kind: "effect", effect: "sfx_01" }, "end", 3.5).effectStarts.sfx_01).toBe(1.5);
+    expect(here({ kind: "effect", effect: "sfx_01" }, "start", 0.25).editing.effects).toEqual({});
+    // The door slams in shot 2, at 7 s of the scene; what's left of a shortened one is what ends there.
+    const shortened = setEffect(draft, RULES, "sfx_02", { trim_end_seconds: 0.5 }, 1);
+    expect(here({ kind: "effect", effect: "sfx_02" }, "end", 6, shortened).effectStarts.sfx_02).toBe(1.5);
+    expect(here({ kind: "effect", effect: "sfx_01" }, "start", 1)).toBe(draft);
+  });
+
+  it("cuts the music at a time inside it", () => {
+    expect(here({ kind: "bed", bed: "music" }, "start", 3).editing.music).toMatchObject({ start_seconds: 3, offset_seconds: 3 });
+    expect(here({ kind: "bed", bed: "music" }, "end", 9).editing.music).toMatchObject({ start_seconds: null, end_seconds: 9 });
+  });
+
+  it("moves the music to start or to end at a time outside it", () => {
+    const short = edited({ music: bed({ start_seconds: 4, end_seconds: 8 }) });
+    expect(here({ kind: "bed", bed: "music" }, "start", 2, short).editing.music).toMatchObject({ start_seconds: 2, end_seconds: 6 });
+    expect(here({ kind: "bed", bed: "music" }, "end", 10, short).editing.music).toMatchObject({ start_seconds: 6, end_seconds: 10 });
+    // Music whose file is shorter than its place ends where the file does: 5 s of it, here.
+    const ended = edgeHere(SCENE, draft, RULES, { kind: "bed", bed: "music" }, "end", 7, { music: 5 });
+    expect(ended.editing.music).toMatchObject({ start_seconds: 2, end_seconds: null });
+  });
+
+  it("brings a looped ambience in, or takes it out, at the time wherever that is", () => {
+    expect(here({ kind: "bed", bed: "ambience" }, "start", 5).editing.ambience).toMatchObject({ start_seconds: 5, offset_seconds: 1 });
+    expect(here({ kind: "bed", bed: "ambience" }, "end", 10).editing.ambience).toMatchObject({ start_seconds: null, end_seconds: 10 });
+  });
+});
+
+describe("transitions", () => {
+  it("sets a cut, and removes it for a straight one", () => {
+    const dissolved = setCut(draft, RULES, "shot_02", { kind: "dissolve", seconds: 9 });
+    expect(dissolved.editing.cuts).toEqual({ shot_02: { kind: "dissolve", seconds: 3 } });
+    expect(setCut(dissolved, RULES, "shot_02", { kind: "cut", seconds: 1 }).editing.cuts).toEqual({});
+  });
+
+  it("keeps the scene's fades and black within their limits", () => {
+    expect(setEdge(draft, RULES, "opening", { fade_seconds: 9, black_seconds: 9 }).editing.opening).toEqual({
+      fade_seconds: 3,
+      black_seconds: 5,
+    });
+    expect(setEdge(draft, RULES, "ending", { fade_seconds: -1 }).editing.ending).toEqual({ fade_seconds: 0, black_seconds: 0 });
+  });
+});
+
+describe("saving", () => {
+  it("sends nothing but the editing for a scene left as it is", () => {
+    expect(toRequest(SCENE, draft)).toEqual({ editing: EDITING, line_starts: {}, effect_starts: {} });
+    expect(isChanged(SCENE, draft)).toBe(false);
+  });
+
+  it("sends the starts that moved, and leaves out edits that change nothing", () => {
+    let changed = moveEffect(SCENE, moveLine(SCENE, draft, "shot_01", 0.25), "sfx_02", 2);
+    changed = trimShot(SCENE, changed, RULES, "shot_02", "end", 0.5);
+    changed = setEffectGain(setLineGain(changed, RULES, "shot_03", 0), RULES, "sfx_01", 0);
+    expect(toRequest(SCENE, changed)).toEqual({
+      editing: { ...EDITING, shots: { shot_02: { trim_start_seconds: 0, trim_end_seconds: 0.5, line_gain_db: 0 } } },
+      line_starts: { shot_01: 0.25 },
+      effect_starts: { sfx_02: 2 },
+    });
+    expect(isChanged(SCENE, changed)).toBe(true);
+    expect(isChanged(SCENE, moveLine(SCENE, changed, "shot_01", 0.5))).toBe(true);
+  });
+
+  it("keeps what's said about shots no longer in the script", () => {
+    const gone = edited({ shots: { shot_09: { trim_start_seconds: 0, trim_end_seconds: 0, line_gain_db: 0 } } });
+    expect(toRequest(SCENE, gone).editing.shots).toEqual(gone.editing.shots);
+  });
+
+  it("says whose lip sync a moved line puts out of date", () => {
+    expect(lipSyncMoved(SCENE, draft)).toEqual([]);
+    expect(lipSyncMoved(SCENE, moveLine(SCENE, draft, "shot_01", 0))).toEqual([]);
+    expect(lipSyncMoved(SCENE, moveLine(SCENE, draft, "shot_03", 0.5))).toEqual(["shot_03"]);
+  });
+});
+
+describe("history", () => {
+  const first = moveLine(SCENE, draft, "shot_01", 0);
+  const second = moveLine(SCENE, draft, "shot_01", 0.25);
+
+  it("undoes and redoes changes", () => {
+    let state = history(history(historyOf(draft), { type: "change", draft: first }), { type: "change", draft: second });
+    expect(state.past).toEqual([draft, first]);
+    state = history(state, { type: "undo" });
+    expect(state.present).toBe(first);
+    state = history(state, { type: "redo" });
+    expect(state.present).toBe(second);
+    expect(history(state, { type: "redo" })).toBe(state);
+    expect(history(historyOf(draft), { type: "undo" }).present).toBe(draft);
+  });
+
+  it("undoes a drag's changes as one", () => {
+    let state = history(historyOf(draft), { type: "change", draft: first, gesture: "drag-1" });
+    state = history(state, { type: "change", draft: second, gesture: "drag-1" });
+    expect(state.past).toEqual([draft]);
+    state = history(state, { type: "change", draft: first, gesture: "drag-2" });
+    expect(state.past).toEqual([draft, second]);
+    expect(history(state, { type: "change", draft: first })).toBe(state);
+  });
+
+  it("drops what was undone once something else changes", () => {
+    let state = history(history(historyOf(draft), { type: "change", draft: first }), { type: "undo" });
+    state = history(state, { type: "change", draft: second });
+    expect(state.future).toEqual([]);
+    expect(history(state, { type: "reset", draft }).past).toEqual([]);
+  });
+});
+
+describe("mixPlan", () => {
+  const byKey = (sounds: PlannedSound[]) => Object.fromEntries(sounds.map((sound) => [sound.key, sound]));
+
+  it("places every sound as assembly does", () => {
+    const { sounds, spoken } = mixPlan(SCENE, draft, RULES);
+    expect(sounds.map((sound) => [sound.key, sound.start])).toEqual([
+      ["line/shot_01", 0.5],
+      ["effect/sfx_01", 1],
+      ["effect/sfx_02", 7],
+      ["line/shot_03", 8],
+      ["ambience", 0],
+      ["music", 0],
+    ]);
+    expect(spoken).toEqual([[0.5, 3.5], [8, 11]]);
+    const { music, ambience, "effect/sfx_01": thunder } = byKey(sounds);
+    expect(music).toMatchObject({ end: 12, loop: false, ducked: true, fadeIn: 0, fadeOut: 1 });
+    expect(music.gain).toBeCloseTo(10 ** (-12 / 20));
+    expect(ambience).toMatchObject({ loop: true, ducked: false });
+    expect(thunder.gain).toBeCloseTo(10 ** (-3 / 20));
+    expect(thunder).toMatchObject({ end: null, fadeIn: 0.02, ducked: false });
+  });
+
+  it("follows trims, levels and the beds' places", () => {
+    let changed = trimShot(SCENE, moveLine(SCENE, draft, "shot_01", 1), RULES, "shot_01", "start", 1);
+    changed = setLineGain(changed, RULES, "shot_01", -6);
+    changed = setBed(changed, RULES, "music", { start_seconds: 2, end_seconds: 9, offset_seconds: 1.5, gain_db: 6 });
+    changed = setBed(changed, RULES, "ambience", { offset_seconds: 9 });
+    const { "line/shot_01": line, music, ambience, "effect/sfx_02": door } = byKey(mixPlan(SCENE, changed, RULES).sounds);
+    expect([line.start, door.start]).toEqual([0, 6]);
+    expect(line.gain).toBeCloseTo(10 ** (-6 / 20));
+    expect(music).toMatchObject({ start: 2, end: 9, offset: 1.5, fadeIn: 1, fadeOut: 1 });
+    expect(music.gain).toBeCloseTo(10 ** (-6 / 20));
+    // Once round its 4 s loop, twice, and a second in.
+    expect(ambience).toMatchObject({ offset: 1, end: 11 });
+  });
+
+  it("plays one shot's own sound for a shot looked at alone", () => {
+    const alone = mixPlan(SCENE, draft, RULES, { shot: "shot_02", beds: false });
+    expect(alone.sounds.map((sound) => sound.key)).toEqual(["effect/sfx_02"]);
+    expect(alone.spoken).toEqual([]);
+    const withBeds = mixPlan(SCENE, draft, RULES, { shot: "shot_02", beds: true });
+    expect(withBeds.sounds.map((sound) => sound.key)).toEqual(["effect/sfx_02", "ambience", "music"]);
+  });
+
+  it("leaves out what isn't made yet", () => {
+    const unmade: Timeline = {
+      ...SCENE,
+      shots: [shot("shot_01", { line: { start: 0, take: null, seconds: null, gain_db: 0, lip_synced: false } })],
+      music: { ...SCENE.music!, take: null },
+      ambience: null,
+    };
+    expect(mixPlan(unmade, draftOf(unmade), RULES)).toEqual({ sounds: [], spoken: [] });
+  });
+});
+
+describe("levels over time", () => {
+  const sound: PlannedSound = {
+    ...{ key: "music", start: 2, end: 9, offset: 1, cut: 0, gain: 1, loop: false },
+    ...{ fadeIn: 1, fadeOut: 2, tail: 0.02, ducked: true },
+  };
+
+  it("fades a bed in and out over its place", () => {
+    const { end, points } = fadePoints(sound, 20, 0.02);
+    expect(end).toBe(9);
+    expect(points).toEqual([{ time: 2, value: 0 }, { time: 3, value: 1 }, { time: 7, value: 1 }, { time: 9, value: 0 }]);
+    expect([1, 2.5, 5, 8, 10].map((time) => levelAt(points, time))).toEqual([0, 0.5, 1, 0.5, 0]);
+  });
+
+  it("only keeps a sound from clicking where its file ends first", () => {
+    const { end, points } = fadePoints(sound, 4, 0.02);
+    expect(end).toBe(5);
+    expect(points.slice(2)).toEqual([{ time: 4.98, value: 1 }, { time: 5, value: 0 }]);
+    const line: PlannedSound = { ...sound, end: null, offset: 0, fadeIn: 0.02, fadeOut: 0.02 };
+    expect(fadePoints(line, 3, 0.02).end).toBe(5);
+    // An effect cut short ends sooner, fading out over its own tail.
+    const effect = fadePoints({ ...line, offset: 0.5, cut: 1, tail: 0.5 }, 3, 0.02);
+    expect(effect).toEqual({
+      end: 3.5,
+      points: [{ time: 2, value: 0 }, { time: 2.02, value: 1 }, { time: 3, value: 1 }, { time: 3.5, value: 0 }],
+    });
+    expect(fadePoints({ ...sound, loop: true }, 1, 0.02).end).toBe(9);
+    expect(fadePoints({ ...sound, offset: 30 }, 4, 0.02)).toEqual({ end: 2, points: [] });
+  });
+
+  it("drops ducked sounds under each line, and through lines close together", () => {
+    const points = duckPoints([[8, 11], [0.5, 3.5], [3.8, 5]], 0.25, 0.5);
+    expect(points.map((point) => point.time)).toEqual([0.25, 0.5, 5, 5.25, 7.75, 8, 11, 11.25]);
+    expect([0, 1, 5.25, 9, 12].map((time) => levelAt(points, time, "exponential"))).toEqual([1, 0.5, 1, 0.5, 1]);
+    expect(levelAt(points, 0.375, "exponential")).toBeCloseTo(Math.SQRT1_2);
+    expect(levelAt([], 3)).toBe(1);
+  });
+});
+
+describe("pictureAt", () => {
+  const layers = (editing: Editing, time: number, only?: string) =>
+    pictureAt(layOut(SCENE, editing, RULES), editing, time, only).map((layer) => [layer.id, layer.clipTime, Number(layer.opacity.toFixed(3))]);
+
+  it("shows the shot playing, from its offset", () => {
+    expect(layers(EDITING, 5)).toEqual([["shot_02", 1, 1]]);
+    const trimmed = { ...EDITING, shots: { shot_02: { trim_start_seconds: 1.5, trim_end_seconds: 0, line_gain_db: 0 } } };
+    expect(layers(trimmed, 5)).toEqual([["shot_02", 2.5, 1]]);
+    expect(layers(EDITING, 12)).toEqual([]);
+  });
+
+  it("fades the scene out, and in from the black before it", () => {
+    expect(layers(EDITING, 11.5)).toEqual([["shot_03", 3.5, 0.5]]);
+    const opened = { ...EDITING, opening: { fade_seconds: 2, black_seconds: 1 } };
+    expect(layers(opened, 0.5)).toEqual([]);
+    expect(layers(opened, 1.5)).toEqual([["shot_01", 0.5, 0.25]]);
+  });
+
+  it("blends two shots over a dissolve", () => {
+    const dissolved = { ...EDITING, cuts: { shot_02: { kind: "dissolve" as const, seconds: 2 } } };
+    // Shot 2 starts at 2 s; a quarter of the way through, it's a quarter of the picture, over shot 1.
+    expect(layers(dissolved, 2.5)).toEqual([["shot_01", 2.5, 1], ["shot_02", 0.5, 0.25]]);
+  });
+
+  it("goes through black at a fade through black", () => {
+    const faded = { ...EDITING, cuts: { shot_02: { kind: "fade_black" as const, seconds: 2 } } };
+    expect(layers(faded, 3.5)).toEqual([["shot_01", 3.5, 0.5]]);
+    expect(layers(faded, 4.25)).toEqual([["shot_02", 0.25, 0.25]]);
+  });
+
+  it("shows a shot looked at alone as it is", () => {
+    const dissolved = { ...EDITING, cuts: { shot_02: { kind: "dissolve" as const, seconds: 2 } } };
+    expect(layers(dissolved, 2.5, "shot_02")).toEqual([["shot_02", 0.5, 1]]);
+    expect(layers(EDITING, 11.5, "shot_03")).toEqual([["shot_03", 3.5, 1]]);
+  });
+});
+
+describe("showing", () => {
+  it("finds a sound's loudest level in each slice", () => {
+    expect(peaks(new Float32Array([0, 0.5, -0.75, 0.1, 2, 0, 0.25]), 4, 2)).toEqual([0.5, 0.75, 1, 0.25]);
+    expect(peaks(new Float32Array(), 48000, 50)).toEqual([]);
+  });
+
+  it("writes times as a player does", () => {
+    expect([0, 4.24, 59.96, 75.5].map(clock)).toEqual(["0:00.0", "0:04.2", "1:00.0", "1:15.5"]);
+  });
+
+  it("reads typed seconds", () => {
+    expect(["1.5", " 2 ", "0", "", "-1", "abc"].map(typedSeconds)).toEqual([1.5, 2, 0, undefined, undefined, undefined]);
+  });
+});

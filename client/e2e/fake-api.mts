@@ -126,6 +126,16 @@ const PROJECT_RULES = {
   max_change_chars: 2000,
   max_transition_seconds: 3,
   max_black_seconds: 5,
+  min_shot_seconds: 0.5,
+  min_effect_seconds: 0.1,
+  min_gain_db: -40,
+  max_gain_db: 12,
+  max_bed_fade_seconds: 10,
+  bed_fade_seconds: 1,
+  mix: {
+    voice_db: 0, effect_db: -3, music_db: -12, ambience_db: -20, duck_db: -10, duck_ramp_seconds: 0.25,
+    edge_fade_seconds: 0.02, loop_crossfade_seconds: 0.5,
+  },
   audio_extensions: [".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac"],
   loudness_standards: [
     { name: "web", label: "Web and social", lufs: -14, true_peak_db: -1 },
@@ -344,7 +354,29 @@ type FakeSlot = {
   stale: boolean;
 };
 type FakeEdge = { fade_seconds: number; black_seconds: number };
-type FakeEditing = { opening: FakeEdge; ending: FakeEdge; cuts: Record<string, { kind: string; seconds: number }> };
+type FakeShotEdit = { trim_start_seconds: number; trim_end_seconds: number; line_gain_db: number };
+type FakeBedEdit = {
+  start_seconds: number | null;
+  end_seconds: number | null;
+  offset_seconds: number;
+  fade_in_seconds: number | null;
+  fade_out_seconds: number | null;
+  gain_db: number;
+};
+type FakeEditing = {
+  opening: FakeEdge;
+  ending: FakeEdge;
+  cuts: Record<string, { kind: string; seconds: number }>;
+  shots: Record<string, FakeShotEdit>;
+  effects: Record<string, { trim_start_seconds: number; trim_end_seconds: number; fade_out_seconds: number; gain_db: number }>;
+  music: FakeBedEdit;
+  ambience: FakeBedEdit;
+};
+const UNPLACED: FakeBedEdit = {
+  start_seconds: null, end_seconds: null, offset_seconds: 0, fade_in_seconds: null, fade_out_seconds: null, gain_db: 0,
+};
+// A fake voice take lasts this long.
+const VOICE_SECONDS = 2.5;
 type FakeScene = {
   number: number;
   direction: string | null;
@@ -380,6 +412,7 @@ type FakeShot = {
   visual: string;
   camera: string;
   line: string;
+  line_start_seconds?: number;
   speaker: string | null;
   line_kind: string;
   characters: string[];
@@ -490,6 +523,73 @@ const CLIP_SECONDS = [4, 6, 8];
 
 function shotSeconds(shot: FakeShot): number {
   return CLIP_SECONDS.find((seconds) => seconds >= (shot.seconds ?? 0)) ?? CLIP_SECONDS.at(-1)!;
+}
+
+/** Each shot's place in the scene, as scene_timeline lays it out: trims shorten shots, dissolves overlap them. */
+function layOut(scene: FakeScene, script: FakeScript) {
+  const { opening, ending, cuts, shots: edits } = scene.editing;
+  let start = opening.black_seconds;
+  const shots = script.shots.map((shot, index) => {
+    const edit = edits[shot.id!];
+    const seconds = shotSeconds(shot) - (edit?.trim_start_seconds ?? 0) - (edit?.trim_end_seconds ?? 0);
+    const cut = index ? (cuts[shot.id!] ?? { kind: "cut", seconds: 0.5 }) : null;
+    if (cut?.kind === "dissolve") start -= cut.seconds;
+    const placed = { shot, start, seconds, cut, trim_start: edit?.trim_start_seconds ?? 0, trim_end: edit?.trim_end_seconds ?? 0 };
+    start += seconds;
+    return placed;
+  });
+  return { shots, picture_start: opening.black_seconds, picture_end: start, seconds: start + ending.black_seconds };
+}
+
+/** The scene as its editor shows it (GET .../timeline). */
+function timelineOf(project: Project, scene: FakeScene, script: FakeScript) {
+  const laidOut = layOut(scene, script);
+  const { editing } = scene;
+  const taken = (key: string) => scene.slots[key]?.selected ?? null;
+  const statuses = sceneStatus(project, scene);
+  const bed = (step: "music" | "ambience", loop: boolean) => {
+    if (!script[step].needed) return null;
+    const edit = editing[step];
+    const place = {
+      start: edit.start_seconds ?? laidOut.picture_start,
+      end: edit.end_seconds ?? laidOut.picture_end,
+      offset: edit.offset_seconds,
+      fade_in: edit.fade_in_seconds ?? (edit.start_seconds === null ? editing.opening.fade_seconds : PROJECT_RULES.bed_fade_seconds),
+      fade_out: edit.fade_out_seconds ?? (edit.end_seconds === null ? editing.ending.fade_seconds : PROJECT_RULES.bed_fade_seconds),
+      gain_db: edit.gain_db,
+    };
+    return { step, take: taken(step), seconds: taken(step) ? 8 : null, loop, place };
+  };
+  return {
+    seconds: laidOut.seconds,
+    picture_start: laidOut.picture_start,
+    picture_end: laidOut.picture_end,
+    shots: laidOut.shots.map(({ shot, start, seconds, cut, trim_start, trim_end }) => {
+      const id = shot.id!;
+      const lipSynced = statuses.some((row) => row.step === "lipsync" && row.target.shot === id && row.state !== "skipped");
+      const voice = taken(`voice/${id}`);
+      return {
+        ...{ id, start, seconds, clip_seconds: shotSeconds(shot), trim_start, trim_end, cut },
+        picture_step: lipSynced ? "lipsync" : "video",
+        picture_take: taken(`${lipSynced ? "lipsync" : "video"}/${id}`),
+        line: shot.line
+          ? { start: shot.line_start_seconds ?? 0, take: voice, seconds: voice ? VOICE_SECONDS : null,
+              gain_db: editing.shots[id]?.line_gain_db ?? 0, lip_synced: lipSynced }
+          : null,
+        effects: shot.sounds.map((sound) => ({
+          ...{ id: sound.id!, description: sound.description, start: sound.start_seconds },
+          ...{ take: taken(`sound_effect/${id}/${sound.id}`), seconds: sound.duration_seconds },
+          ...{ trim_start: editing.effects[sound.id!]?.trim_start_seconds ?? 0 },
+          ...{ trim_end: editing.effects[sound.id!]?.trim_end_seconds ?? 0 },
+          ...{ fade_out: editing.effects[sound.id!]?.fade_out_seconds ?? 0, gain_db: editing.effects[sound.id!]?.gain_db ?? 0 },
+        })),
+      };
+    }),
+    music: bed("music", false),
+    ambience: bed("ambience", true),
+    editing,
+    problems: [],
+  };
 }
 
 /** Gives shots and sound effects without an ID the next one, as prepare_script does. */
@@ -1311,7 +1411,10 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const byNumber = scenes.get(projectId) ?? new Map<number, FakeScene>();
       scenes.set(projectId, byNumber);
       const number = Math.max(0, ...byNumber.keys()) + 1;
-      const editing = { opening: { fade_seconds: 0, black_seconds: 0 }, ending: { fade_seconds: 1, black_seconds: 0 }, cuts: {} };
+      const editing: FakeEditing = {
+        ...{ opening: { fade_seconds: 0, black_seconds: 0 }, ending: { fade_seconds: 1, black_seconds: 0 }, cuts: {} },
+        ...{ shots: {}, effects: {}, music: UNPLACED, ambience: UNPLACED },
+      };
       byNumber.set(number, { number, direction, target_seconds, editing, slots: {}, nextShot: 1, nextEffect: 1 });
       return [201, { number }];
     },
@@ -1406,12 +1509,74 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const script = scriptOf(scene);
       if (!script) throw new HttpError(409, `Scene ${number} has no script yet`);
       const shots = Object.fromEntries(script.shots.map((shot) => [shot.id!, shotSeconds(shot)]));
-      // As the API counts them: dissolves overlap shots, and black adds to the scene.
-      const { opening, ending, cuts } = scene.editing;
-      const overlap = Object.values(cuts).reduce((total, cut) => total + (cut.kind === "dissolve" ? cut.seconds : 0), 0);
-      const clips = Object.values(shots).reduce((total, each) => total + each, 0);
-      const seconds = clips - overlap + opening.black_seconds + ending.black_seconds;
-      return [200, { seconds, target_seconds: scene.target_seconds, shots }];
+      return [200, { seconds: layOut(scene, script).seconds, target_seconds: scene.target_seconds, shots }];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/timeline$/,
+    async (_request, [projectId, number]) => {
+      const scene = sceneOf(projectId, Number(number));
+      const script = scriptOf(scene);
+      if (!script) throw new HttpError(409, `Scene ${number} has no script yet`);
+      return [200, timelineOf(projectOf(projectId), scene, script)];
+    },
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/editing$/,
+    async (request, [projectId, number]) => {
+      const scene = sceneOf(projectId, Number(number));
+      ensureIdle(projectId);
+      const script = scriptOf(scene);
+      if (!script) throw new HttpError(409, `Scene ${number} has no script yet`);
+      const body = (await readJson(request)) as {
+        editing: FakeEditing;
+        line_starts?: Record<string, number>;
+        effect_starts?: Record<string, number>;
+      };
+      const { editing, line_starts = {}, effect_starts = {} } = body;
+      // One of the API's checks, as it words it: a transition takes at most half of each shot it touches.
+      script.shots.forEach((shot, index) => {
+        const cut = editing.cuts[shot.id!];
+        if (!cut || index === 0) return;
+        const used = cut.kind === "dissolve" ? cut.seconds : cut.seconds / 2;
+        const name = cut.kind === "dissolve" ? "dissolve" : "fade through black";
+        for (const other of [script.shots[index - 1], shot]) {
+          const edit = editing.shots[other.id!];
+          const plays = shotSeconds(other) - (edit?.trim_start_seconds ?? 0) - (edit?.trim_end_seconds ?? 0);
+          if (used > plays / 2) {
+            throw new HttpError(400, `The ${name} into ${shot.id} is ${cut.seconds}s, but a transition can take at most half ` +
+              `of a shot, and ${other.id}'s clip is ${plays}s`);
+          }
+        }
+      });
+      // A line or effect that moves makes a new take of the script, with nothing else changed.
+      const moved: FakeScript = JSON.parse(JSON.stringify(script));
+      let changed = false;
+      for (const shot of moved.shots) {
+        const line = line_starts[shot.id!];
+        if (line !== undefined && line !== (shot.line_start_seconds ?? 0)) {
+          shot.line_start_seconds = line;
+          changed = true;
+          // The mouth was synced to where the line was.
+          const lipsync = scene.slots[`lipsync/${shot.id}`];
+          if (lipsync?.selected) lipsync.stale = true;
+        }
+        for (const sound of shot.sounds) {
+          const start = effect_starts[sound.id!];
+          if (start !== undefined && start !== sound.start_seconds) {
+            sound.start_seconds = start;
+            changed = true;
+          }
+        }
+      }
+      if (changed) addTake(slotOf(scene, "script"), "edited", moved as unknown as Record<string, unknown>);
+      scene.editing = editing;
+      markEdited(scene);
+      return [204];
     },
     "active",
   ],

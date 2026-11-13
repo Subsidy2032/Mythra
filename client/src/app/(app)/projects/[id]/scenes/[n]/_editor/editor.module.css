@@ -1,0 +1,548 @@
+/* The editor of a scene or a shot: the whole window, over the page. */
+
+.editor {
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  color: var(--text);
+  background: var(--background);
+  border: none;
+}
+
+.window {
+  display: grid;
+  grid-template-rows: auto minmax(120px, 1fr) auto auto auto auto;
+  gap: 14px;
+  height: 100%;
+  padding: 18px 24px;
+  /* The lanes' names take this much beside the timeline. */
+  --names: 96px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.header h2 {
+  margin: 0;
+  font-size: 1.3rem;
+  line-height: 1.25;
+}
+
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  font: inherit;
+  font-size: 0.85rem;
+  color: var(--text);
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.tool:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.tool:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.close {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  margin-left: 8px;
+  font: inherit;
+  font-size: 1.4rem;
+  line-height: 1;
+  color: var(--muted);
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.close:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+/* The picture: every shot's clip over the others, on black, in the project's shape. */
+.stage {
+  position: relative;
+  justify-self: center;
+  height: 100%;
+  max-width: 100%;
+  aspect-ratio: var(--ratio, 16 / 9);
+  overflow: hidden;
+  background: #000;
+  border-radius: 10px;
+}
+
+.stage > * {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  opacity: 0;
+}
+
+.transport {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+}
+
+.play {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  color: var(--accent-text);
+  background: linear-gradient(180deg, var(--accent), var(--accent-strong));
+  border: none;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.play:hover {
+  filter: brightness(1.08);
+}
+
+.time {
+  min-width: 9.5em;
+  font-family: var(--font-mono);
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.check,
+.zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.zoom {
+  margin-left: auto;
+}
+
+.zoom input {
+  width: 140px;
+  accent-color: var(--accent);
+}
+
+.check input {
+  accent-color: var(--accent);
+}
+
+/* The timeline: the lanes' names, which stay put, beside the lanes, which scroll sideways together. */
+.tracks {
+  display: grid;
+  grid-template-columns: var(--names) minmax(0, 1fr);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  --lane: 44px;
+  --ruler: 24px;
+}
+
+.names {
+  display: grid;
+  grid-template-rows: var(--ruler);
+  grid-auto-rows: var(--lane);
+  align-items: center;
+  border-right: 1px solid var(--border);
+}
+
+.names span {
+  padding: 0 12px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.scroller {
+  overflow-x: auto;
+}
+
+.lanes {
+  position: relative;
+  min-width: 100%;
+}
+
+.ruler {
+  position: relative;
+  height: var(--ruler);
+  /* The last mark's label would reach past the timeline's end, and make it scroll when it all fits. */
+  overflow: hidden;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  touch-action: none;
+}
+
+.ruler:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.ruler span {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  padding-left: 5px;
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  line-height: var(--ruler);
+  color: var(--muted);
+  border-left: 1px solid var(--border-strong);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.lane {
+  position: relative;
+  height: var(--lane);
+  touch-action: none;
+}
+
+.lane + .lane {
+  border-top: 1px solid var(--border);
+}
+
+.playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 4;
+}
+
+/* Something on the timeline. Each kind has its color, which its drawing of the sound takes too. */
+.block {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  display: flex;
+  align-items: stretch;
+  overflow: hidden;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--block-text, var(--text));
+  background: var(--block, var(--surface-raised));
+  background-size: cover;
+  background-position: center;
+  border: 1px solid var(--block-border, var(--border-strong));
+  border-radius: 7px;
+  cursor: default;
+  user-select: none;
+  touch-action: none;
+}
+
+.block[data-moves] {
+  cursor: grab;
+}
+
+.block[data-moves]:active {
+  cursor: grabbing;
+}
+
+.block[data-kind="shot"] {
+  --block: light-dark(#3a3944, #2a2a33);
+  --block-text: #fff;
+}
+
+.block[data-kind="line"] {
+  --block: light-dark(#dbeafe, #1c2f4a);
+  --block-border: light-dark(#93b4e8, #36598c);
+  color: light-dark(#1e3a66, #b9d2f5);
+}
+
+.block[data-kind="effect"] {
+  --block: light-dark(#dcf3e3, #173326);
+  --block-border: light-dark(#8fcaa3, #2f6b4b);
+  color: light-dark(#1d4d32, #a9dfbf);
+}
+
+.block[data-kind="bed"] {
+  --block: var(--accent-soft);
+  --block-border: var(--accent);
+  color: var(--accent);
+}
+
+/* Fainter where it fades in and out. */
+.block:is([data-kind="bed"], [data-kind="effect"]) {
+  mask-image: linear-gradient(
+    to right,
+    rgb(0 0 0 / 0.35),
+    #000 var(--fade-in, 0px),
+    #000 calc(100% - var(--fade-out, 0px)),
+    rgb(0 0 0 / 0.35)
+  );
+}
+
+/* Nothing made for it yet: where it will be. */
+.block[data-unmade] {
+  background: none;
+  border-style: dashed;
+  opacity: 0.7;
+}
+
+.block[aria-pressed="true"] {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  z-index: 2;
+}
+
+.block:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+  z-index: 3;
+}
+
+.blockBody {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 8px;
+  pointer-events: none;
+}
+
+.blockBody > span,
+.blockBody > small {
+  position: relative;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.blockBody > small {
+  font-weight: 400;
+  opacity: 0.75;
+}
+
+/* The sound's drawing, behind its name. */
+.blockBody > canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  opacity: 0.45;
+}
+
+/* An edge that's dragged to trim. */
+.edge {
+  position: relative;
+  flex: none;
+  width: 9px;
+  background: var(--block-border, var(--border-strong));
+  cursor: ew-resize;
+  touch-action: none;
+  z-index: 1;
+}
+
+.block[data-kind="shot"] .edge {
+  background: rgb(255 255 255 / 0.55);
+}
+
+.edge:hover {
+  background: var(--accent);
+}
+
+/* What a trim cuts off a shot's clip, beside what's left of it. */
+.cutOff {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  background: repeating-linear-gradient(-45deg, transparent 0 5px, var(--border) 5px 7px);
+  border: 1px dashed var(--border-strong);
+  border-radius: 7px;
+  pointer-events: none;
+}
+
+/* How a shot begins after the one before it: a mark on the line between them. */
+.cut {
+  position: absolute;
+  top: 50%;
+  width: 16px;
+  height: 16px;
+  margin: -8px 0 0 -8px;
+  padding: 0;
+  background: var(--surface);
+  border: 2px solid var(--border-strong);
+  border-radius: 3px;
+  rotate: 45deg;
+  cursor: pointer;
+  z-index: 3;
+}
+
+.cut:not([data-kind="cut"]) {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.cut:hover,
+.cut[aria-pressed="true"] {
+  border-color: var(--text);
+}
+
+/* The values of what's selected. As tall whatever is selected, so the timeline above it doesn't move under the pointer
+   when a click on a block selects it. */
+.inspector {
+  display: grid;
+  gap: 8px;
+  height: 172px;
+  align-content: start;
+  overflow-y: auto;
+}
+
+.inspector h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.inspector > p {
+  margin: 0;
+  max-width: 900px;
+}
+
+.fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px 16px;
+}
+
+.fields > label {
+  display: grid;
+  gap: 4px;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.fields > label > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fields input[type="number"] {
+  width: 5.5em;
+}
+
+.fields small {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.fields > button,
+.here button {
+  padding: 8px 14px;
+}
+
+/* The buttons that start or end what's selected at the time the timeline stands at. */
+.here {
+  display: inline-flex;
+  gap: 8px;
+  padding-left: 16px;
+  border-left: 1px solid var(--border);
+}
+
+.kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.kinds legend {
+  padding: 0;
+  margin-bottom: 4px;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.kinds label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.88rem;
+}
+
+.warning {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--warning);
+}
+
+.footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 12px 24px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.notes {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 420px;
+  max-width: 820px;
+}
+
+.notes p {
+  margin: 0;
+}
+
+.footerActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.9rem;
+}
+
+@media (max-width: 700px) {
+  .window {
+    padding: 12px;
+    --names: 72px;
+  }
+
+  .zoom {
+    margin-left: 0;
+  }
+}

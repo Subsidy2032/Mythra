@@ -22,7 +22,7 @@ export function cutLabel(cut: Cut | undefined): string {
 }
 
 /** How the scene opens and ends, in a sentence: "Cuts in · Fades out over 1 s". */
-export function edgesLabel({ opening, ending }: Editing): string {
+export function edgesLabel({ opening, ending }: Pick<Editing, "opening" | "ending">): string {
   const open = opening.fade_seconds ? `Fades in over ${seconds(opening.fade_seconds)}` : "Cuts in";
   const close = ending.fade_seconds ? `Fades out over ${seconds(ending.fade_seconds)}` : "Cuts out";
   return [

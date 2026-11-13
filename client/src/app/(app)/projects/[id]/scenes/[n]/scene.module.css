@@ -784,3 +784,19 @@ a.notNeeded:focus-visible {
     color: var(--muted);
   }
 }
+
+/* Opens a shot's editor, beside its number. */
+.editShot {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  justify-self: start;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.editShot:hover {
+  color: var(--accent);
+}

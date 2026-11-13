@@ -210,8 +210,105 @@ export type CutKind = "cut" | "dissolve" | "fade_black";
 export type Cut = { kind: CutKind; seconds: number };
 /** How a scene opens or ends: a fade from or to black over its first or last shot, and black held before or after. */
 export type Edge = { fade_seconds: number; black_seconds: number };
-/** How a scene's shots are put together; cuts are by the ID of the shot each leads into, and shots without one cut. */
-export type Editing = { opening: Edge; ending: Edge; cuts: Record<string, Cut> };
+/**
+ * What's changed about a shot when the scene is put together: seconds cut off the start and the end of its clip, and
+ * its line's level, in dB over the mix's.
+ */
+export type ShotEdit = { trim_start_seconds: number; trim_end_seconds: number; line_gain_db: number };
+/**
+ * What's changed about a sound effect when the scene is put together: seconds cut off the start and the end of its
+ * sound (it still starts when the script says, further into its file), how long it fades out, and its level, in dB over
+ * the mix's.
+ */
+export type EffectEdit = { trim_start_seconds: number; trim_end_seconds: number; fade_out_seconds: number; gain_db: number };
+/**
+ * Where the scene's music, or its ambience, plays under it: when it comes in and goes out, in seconds from the scene's
+ * start (null for with the picture), how far into its file it starts, its fades (null for the picture's, or the
+ * rules' bed_fade_seconds where it comes in or goes out at a time of its own), and its level in dB over the mix's.
+ */
+export type BedEdit = {
+  start_seconds: number | null;
+  end_seconds: number | null;
+  offset_seconds: number;
+  fade_in_seconds: number | null;
+  fade_out_seconds: number | null;
+  gain_db: number;
+};
+/**
+ * How a scene's shots are put together. cuts and shots are by shot ID (cuts by the shot each leads into); shots
+ * without one cut, and play their whole clip. effects: by effect ID; effects without one play their whole sound.
+ */
+export type Editing = {
+  opening: Edge;
+  ending: Edge;
+  cuts: Record<string, Cut>;
+  shots: Record<string, ShotEdit>;
+  effects: Record<string, EffectEdit>;
+  music: BedEdit;
+  ambience: BedEdit;
+};
+
+/**
+ * A shot's line on the scene's timeline: when it starts, in seconds from the start of the shot's clip, and its voice
+ * take in use with how long it lasts (null until it's made). lip_synced: moving it needs lip sync again.
+ */
+export type TimelineLine = { start: number; take: number | null; seconds: number | null; gain_db: number; lip_synced: boolean };
+/**
+ * A sound effect on the timeline: when it starts in its shot's clip, its take (null until made) and how long its whole
+ * sound lasts; what's trimmed off its start and end, how long it fades out, and its level.
+ */
+export type TimelineEffect = {
+  id: string;
+  description: string;
+  start: number;
+  take: number | null;
+  seconds: number;
+  trim_start: number;
+  trim_end: number;
+  fade_out: number;
+  gain_db: number;
+};
+/**
+ * A shot on the timeline: when it starts in the scene and how long it plays, out of its whole clip, with what's
+ * trimmed off; how it begins (null for the first); and its picture, the take in use of picture_step (null until made).
+ */
+export type TimelineShot = {
+  id: string;
+  start: number;
+  seconds: number;
+  clip_seconds: number;
+  trim_start: number;
+  trim_end: number;
+  cut: Cut | null;
+  picture_step: string;
+  picture_take: number | null;
+  line: TimelineLine | null;
+  effects: TimelineEffect[];
+};
+/** Where a bed plays, as assembly will play it. */
+export type BedPlace = { start: number; end: number; offset: number; fade_in: number; fade_out: number; gain_db: number };
+/** The scene's music or ambience: its take (null until made), its file's length (null when unknown), whether it loops. */
+export type TimelineBed = { step: BedName; take: number | null; seconds: number | null; loop: boolean; place: BedPlace };
+export type BedName = "music" | "ambience";
+/**
+ * A scene along its timeline (GET …/scenes/{n}/timeline), as its editor shows it. music, ambience: null when the script
+ * asks for none. problems: what keeps it from being put together as it's edited now.
+ */
+export type Timeline = {
+  seconds: number;
+  picture_start: number;
+  picture_end: number;
+  shots: TimelineShot[];
+  music: TimelineBed | null;
+  ambience: TimelineBed | null;
+  editing: Editing;
+  problems: string[];
+};
+/**
+ * What the editor saves (PUT …/scenes/{n}/editing): the editing, whole, and when lines (by shot ID) and sound effects
+ * (by effect ID) start, in seconds from the start of their shot's clip; those left out stay.
+ */
+export type SceneEdit = { editing: Editing; line_starts: Record<string, number>; effect_starts: Record<string, number> };
 
 /** How long a scene's shots run as planned (GET …/scenes/{n}/length): in all, and each shot's clip, by shot ID. */
 export type SceneLength = {
@@ -387,6 +484,16 @@ export type ProjectRules = {
   // The longest a transition or a scene's fade can be, and the longest black held before or after a scene.
   max_transition_seconds: number;
   max_black_seconds: number;
+  // The shortest a shot and a sound effect can be trimmed to; how far a sound's level can be moved from the mix's, in
+  // dB; the longest the music or ambience can fade (and an effect fade out), and how long the music or ambience does
+  // where it comes in or goes out at a time of its own.
+  min_shot_seconds: number;
+  min_effect_seconds: number;
+  min_gain_db: number;
+  max_gain_db: number;
+  max_bed_fade_seconds: number;
+  bed_fade_seconds: number;
+  mix: Mix;
   // The extensions of the audio formats tracks and voice recordings can be in, such as ".mp3".
   audio_extensions: string[];
   // A model is chosen for each type, for every step of that type.
@@ -398,6 +505,22 @@ export type ProjectRules = {
   steps: StepInfo[];
   // The loudness standards a project's scenes can be mixed to, in the order to offer them.
   loudness_standards: LoudnessStandard[];
+};
+
+/**
+ * The levels a scene's sound is mixed at before its editing moves them, in dB, which the editor plays a scene by: how
+ * far music drops under lines and how long that takes, how quickly every sound fades in and out, and how much of a
+ * looped ambience's end and start overlap each time it comes round.
+ */
+export type Mix = {
+  voice_db: number;
+  effect_db: number;
+  music_db: number;
+  ambience_db: number;
+  duck_db: number;
+  duck_ramp_seconds: number;
+  edge_fade_seconds: number;
+  loop_crossfade_seconds: number;
 };
 
 /** Where a project's scenes will play, and the integrated loudness and true-peak ceiling their sound is mixed to. */
@@ -805,6 +928,16 @@ export function setSceneEdges(token: string, projectId: string, scene: number, e
 /** Sets how a shot begins after the one before it; a cut removes the transition. */
 export function setSceneCut(token: string, projectId: string, scene: number, shot: string, cut: Cut): Promise<void> {
   return request(`${scenesPath(projectId)}/${scene}/cuts/${encodeURIComponent(shot)}`, { method: "PUT", token, body: cut });
+}
+
+/** The scene along its timeline, for its editor; the API answers 409 while the scene has no script. */
+export function getSceneTimeline(token: string, projectId: string, scene: number): Promise<Timeline> {
+  return request(`${scenesPath(projectId)}/${scene}/timeline`, { token });
+}
+
+/** Saves how the scene is put together and when its lines and effects start; refused (400) when it doesn't fit. */
+export function setSceneEditing(token: string, projectId: string, scene: number, edit: SceneEdit): Promise<void> {
+  return request(`${scenesPath(projectId)}/${scene}/editing`, { method: "PUT", token, body: edit });
 }
 
 /** How long the scene's shots run as planned; the API answers 409 while the scene has no script. */

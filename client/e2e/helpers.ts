@@ -51,3 +51,40 @@ export async function moveJobs(request: APIRequestContext, how: "start" | "finis
   const response = await request.post(`${API_URL}/__jobs/${how}`, error ? { data: { error } } : {});
   expect(response.ok(), `${how} a job`).toBe(true);
 }
+
+/** Night Signal, with Mara and the lighthouse; with scripted, a scene whose script is written. */
+export async function project(request: APIRequestContext, { scripted = false } = {}) {
+  const call = await asAlice(request);
+  await call("POST", "/projects", { data: { title: "Night Signal", premise: "A keeper hears from a sunken ship.", aspect_ratio: "16:9" } });
+  await call("POST", "/projects/night-signal/characters", { data: { name: "Mara", description: "A keeper" } });
+  await call("POST", "/projects/night-signal/locations", { data: { name: "Lighthouse", description: "A white tower" } });
+  if (scripted) {
+    await call("POST", "/projects/night-signal/scenes", { data: { direction: "Mara hears the signal" } });
+    await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "script" } });
+    await moveJobs(request, "finish");
+  }
+  return call;
+}
+
+type Call = Awaited<ReturnType<typeof asAlice>>;
+
+/**
+ * Produces scene 1 whole, as the user does: a run, which stops before Mara's lip sync, marking her face on shot 2's
+ * keyframe, and a run of the rest.
+ */
+export async function produceScene(call: Call, request: APIRequestContext) {
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await moveJobs(request, "finish");
+  const speaker = { x: 0.5, y: 0.4, keyframe: 1 };
+  await call("PUT", "/projects/night-signal/scenes/1/slots/lipsync/settings?shot=shot_02", { data: { speaker } });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await moveJobs(request, "finish");
+}
+
+export async function openScene(page: Page) {
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+  await page.goto("/projects/night-signal/scenes/1");
+}
+
+export const jobsBar = (page: Page) => page.getByRole("complementary", { name: "Jobs" });

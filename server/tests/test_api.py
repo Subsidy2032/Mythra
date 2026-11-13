@@ -308,7 +308,8 @@ def test_transitions(client, pipeline, project_id, produced):
     edges = {"opening": {"fade_seconds": 0.5, "black_seconds": 1}, "ending": {"fade_seconds": 1, "black_seconds": 0}}
     assert client.put(SCENE_1 + "/edges", json=edges).status_code == 204
     assert client.put(SCENE_1 + "/cuts/shot_02", json={"kind": "dissolve", "seconds": 1}).status_code == 204
-    assert client.get(SCENE_1).json()["editing"] == {
+    editing = client.get(SCENE_1).json()["editing"]
+    assert {key: editing[key] for key in ("opening", "ending", "cuts")} == {
         **edges, "cuts": {"shot_02": {"kind": "dissolve", "seconds": 1}},
     }
     assert client.get(SCENE_1 + "/length").json()["seconds"] == 8
@@ -325,6 +326,68 @@ def test_transitions(client, pipeline, project_id, produced):
     assert client.put(SCENE_1 + "/edges", json={**edges, "ending": {"black_seconds": -1}}).status_code == 422
     rules = client.get("/project-rules").json()
     assert (rules["max_transition_seconds"], rules["max_black_seconds"]) == (3, 5)
+
+
+def test_editing_a_scene(client, pipeline, project_id, produced):
+    timeline = client.get(SCENE_1 + "/timeline").json()
+    assert (timeline["seconds"], timeline["problems"]) == (8, [])
+    first, second = timeline["shots"]
+    assert first == {
+        "id": "shot_01", "start": 0, "seconds": 4, "clip_seconds": 4, "trim_start": 0, "trim_end": 0, "cut": None,
+        "picture_step": "video", "picture_take": 1,
+        "line": {"start": 0, "take": 1, "seconds": 3, "gain_db": 0, "lip_synced": False},
+        "effects": [],
+    }
+    assert (second["picture_step"], second["cut"], second["line"]["lip_synced"]) == (
+        "lipsync", {"kind": "cut", "seconds": 0.5}, True
+    )
+    assert (timeline["music"], timeline["ambience"]) == (None, None)
+
+    editing = {
+        **timeline["editing"],
+        "shots": {"shot_01": {"trim_end_seconds": 0.5, "line_gain_db": -3}},
+        "cuts": {"shot_02": {"kind": "fade_black", "seconds": 1}},
+    }
+    saved = client.put(SCENE_1 + "/editing", json={"editing": editing, "line_starts": {"shot_01": 0.25}})
+    assert saved.status_code == 204
+    scene = client.get(SCENE_1).json()
+    assert scene["editing"]["shots"] == {
+        "shot_01": {"trim_start_seconds": 0, "trim_end_seconds": 0.5, "line_gain_db": -3}
+    }
+    assert client.get(SCENE_1 + "/script").json()["shots"][0]["line_start_seconds"] == 0.25
+    assert client.get(SCENE_1 + "/length").json() == {
+        "seconds": 7.5, "target_seconds": None, "shots": {"shot_01": 4, "shot_02": 4},
+    }
+    stale = {row["step"] for row in client.get(SCENE_1 + "/status").json() if row["state"] == "stale"}
+    assert stale == {"subtitles", "assembly"}
+
+    refused = client.put(SCENE_1 + "/editing", json={
+        "editing": {**editing, "shots": {"shot_01": {"trim_end_seconds": 2}}},
+    })
+    assert (refused.status_code, refused.json()["detail"]) == (
+        400, "shot_01's line ends 3.2s into its 4s clip, and 2s is trimmed off its end; trim less, or move the line"
+    )
+    assert client.get(SCENE_1).json()["editing"] == scene["editing"]
+    assert client.put(SCENE_1 + "/editing", json={"editing": editing, "line_starts": {"shot_07": 1}}).status_code == 404
+    negative = {"editing": editing, "line_starts": {"shot_01": -1}}
+    assert client.put(SCENE_1 + "/editing", json=negative).status_code == 422
+    too_loud = {**editing, "music": {"gain_db": 40}}
+    assert client.put(SCENE_1 + "/editing", json={"editing": too_loud}).status_code == 422
+
+    rules = client.get("/project-rules").json()
+    assert (rules["min_shot_seconds"], rules["min_gain_db"], rules["max_gain_db"]) == (0.5, -40, 12)
+    assert rules["min_effect_seconds"] == 0.1
+    assert (rules["max_bed_fade_seconds"], rules["bed_fade_seconds"]) == (10, 1)
+    assert rules["mix"] == {
+        "voice_db": 0, "effect_db": -3, "music_db": -12, "ambience_db": -20, "duck_db": -10,
+        "duck_ramp_seconds": 0.25, "edge_fade_seconds": 0.02, "loop_crossfade_seconds": 0.5,
+    }
+
+
+def test_a_scene_without_a_script_has_no_timeline(client, project_id):
+    client.post(f"/projects/{project_id}/scenes", json={})
+    response = client.get(SCENE_1 + "/timeline")
+    assert (response.status_code, response.json()["detail"]) == (409, "Scene 1 has no script yet")
 
 
 def test_script_before_it_exists_is_a_conflict(client, project_id):

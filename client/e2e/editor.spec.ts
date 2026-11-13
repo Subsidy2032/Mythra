@@ -1,0 +1,282 @@
+import { expect, test, type Page } from "@playwright/test";
+
+import { apiState, moveJobs, openScene, produceScene, project, resetApi } from "./helpers";
+
+test.beforeEach(async ({ request }) => {
+  await resetApi(request);
+});
+
+// Night Signal's scene: a narrated shot with a gull's cry half a second in, then Mara's line, lip-synced, each on a
+// clip of 4 s, with music under both.
+const editorOf = (page: Page, name: string) => page.getByRole("dialog", { name, exact: true });
+const sceneOf = async (request: Parameters<typeof apiState>[0]) => (await apiState(request)).scenes["night-signal"]["1"];
+const stale = (slots: Record<string, { stale: boolean }>) =>
+  Object.entries(slots)
+    .filter(([, slot]) => slot.stale)
+    .map(([key]) => key)
+    .sort();
+
+test("the scene's editor trims a shot, moves and shortens an effect, shortens the music, and puts the scene together again", async ({
+  page,
+  request,
+}) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await openScene(page);
+  await page.getByRole("link", { name: "Edit the scene" }).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1?edit=scene");
+  const editor = editorOf(page, "Scene 1");
+  const timeline = editor.getByRole("group", { name: "Timeline" });
+  await expect(timeline.getByRole("button", { name: /^Shot \d: plays/ })).toHaveCount(2);
+  await expect(editor.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  // Nothing is selected, so the scene's own opening and ending show.
+  await expect(editor.getByRole("region", { name: "How the scene opens and ends" }).getByLabel("Fade out")).toHaveValue("1");
+
+  // The music stops two seconds before the picture does.
+  // (Its block is as long as its file plays, and the fake API's is a moment of silence.)
+  await timeline.getByRole("button", { name: /^Music: from 0 s/ }).click();
+  const music = editor.getByRole("region", { name: "Music" });
+  // Left empty, it goes out with the picture, at 8 s.
+  await expect(music.getByLabel("Goes out at")).toHaveAttribute("placeholder", "8");
+  await music.getByLabel("Goes out at").fill("6");
+  // Where it goes out at a time of its own, it fades over a second unless that's set.
+  await expect(music.getByLabel("Fade out")).toHaveAttribute("placeholder", "1");
+
+  // The gull cries a little later against the picture: arrow keys nudge the block that has the focus.
+  const gull = timeline.getByRole("button", { name: /^Effect 1 of Shot 1/ });
+  await gull.focus();
+  await gull.press("ArrowRight");
+  await gull.press("ArrowRight");
+  await expect(gull).toHaveAccessibleName("Effect 1 of Shot 1: starts 0.7 s into the shot");
+  const effect = editor.getByRole("region", { name: "Effect 1 · Shot 1" });
+  await expect(effect.getByLabel("Starts, into the shot")).toHaveValue("0.7");
+  // And it's shortened: half a second off its end, which fades out rather than stopping short. It lasts 1.5 s, and
+  // can't be cut down to nothing.
+  await effect.getByLabel("Cut from its end").fill("9");
+  await effect.getByLabel("Cut from its end").blur();
+  await expect(effect.getByLabel("Cut from its end")).toHaveValue("1.4");
+  await effect.getByLabel("Cut from its end").fill("0.5");
+  await effect.getByLabel("Fade out").fill("0.3");
+  await expect(effect).toContainText("Plays 1 s of its 1.5 s");
+
+  // A second off the end of shot 2, which a trim can't take from its line: the line lasts 2.5 s of its 4.
+  await timeline.getByRole("button", { name: /^Shot 2: plays/ }).click();
+  const shot = editor.getByRole("region", { name: "Shot 2" });
+  await shot.getByLabel("Cut from its end").fill("3");
+  await shot.getByLabel("Cut from its end").blur();
+  await expect(shot.getByLabel("Cut from its end")).toHaveValue("1.5");
+  await shot.getByLabel("Cut from its end").fill("1");
+  await expect(timeline.getByRole("button", { name: "Shot 2: plays 3 s of its 4 s clip" })).toBeVisible();
+  await expect(editor.getByLabel("Time", { exact: true })).toHaveText("0:00.0 / 0:07.0");
+
+  await editor.getByRole("button", { name: "Undo" }).click();
+  await expect(timeline.getByRole("button", { name: "Shot 2: plays 4 s of its 4 s clip" })).toBeVisible();
+  await editor.getByRole("button", { name: "Redo" }).click();
+  await expect(timeline.getByRole("button", { name: "Shot 2: plays 3 s of its 4 s clip" })).toBeVisible();
+
+  // It plays what's there, from the scene's own files.
+  await editor.getByRole("button", { name: "Play", exact: true }).click();
+  await expect(editor.getByLabel("Time", { exact: true })).not.toHaveText("0:00.0 / 0:07.0");
+  await editor.getByRole("button", { name: "Pause", exact: true }).click();
+  await expect(editor.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+
+  await editor.getByRole("button", { name: "Save and put together" }).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  await expect(editor).toBeHidden();
+  const { editing, slots } = await sceneOf(request);
+  expect(editing.music).toMatchObject({ start_seconds: null, end_seconds: 6, offset_seconds: 0, gain_db: 0 });
+  expect(editing.shots).toEqual({ shot_02: { trim_start_seconds: 0, trim_end_seconds: 1, line_gain_db: 0 } });
+  expect(editing.effects).toEqual({ sfx_01: { trim_start_seconds: 0, trim_end_seconds: 0.5, fade_out_seconds: 0.3, gain_db: 0 } });
+  // The effect's new time is the script's: a new take of it, with nothing else changed.
+  expect(slots.script.takes).toHaveLength(2);
+  expect(slots.script.takes[1].content.shots[0].sounds[0].start_seconds).toBe(0.7);
+  expect(stale(slots)).toEqual(["assembly", "subtitles"]);
+  // The captions first, then the scene, which is made from them.
+  const jobs = (await apiState(request)).jobs.slice(-2);
+  expect(jobs.map((job: { kind: string; step: string }) => [job.kind, job.step])).toEqual([["run", "subtitles"], ["run", "assembly"]]);
+  await expect(page.getByRole("region", { name: "The whole scene", exact: true })).toContainText("Queued to be put together");
+});
+
+test("a shot's editor shows that shot alone, and says when moving its line needs lip sync again", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await openScene(page);
+  await page.getByRole("link", { name: "Edit Shot 2" }).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1?edit=shot_02");
+  const editor = editorOf(page, "Shot 2");
+  const timeline = editor.getByRole("group", { name: "Timeline" });
+  await expect(timeline.getByRole("button", { name: /^Shot \d: plays/ })).toHaveCount(1);
+  await expect(timeline.getByRole("button", { name: /^Music/ })).toHaveCount(0);
+  await expect(editor.getByLabel("With the scene's music and ambience")).not.toBeChecked();
+  await expect(editor.getByLabel("Time", { exact: true })).toHaveText("0:00.0 / 0:04.0");
+  // The shot itself is selected to start with.
+  await expect(editor.getByRole("region", { name: "Shot 2" }).getByLabel("Cut from its start")).toHaveValue("0");
+
+  await timeline.getByRole("button", { name: "Shot 2's line: starts 0 s into the shot" }).click();
+  const line = editor.getByRole("region", { name: "Shot 2's line" });
+  await expect(line).toContainText("The shot's mouth is synced to this line");
+  await line.getByLabel("Starts, into the shot").fill("0.5");
+  await line.getByLabel("Level").fill("-3");
+  await expect(line).toContainText("saving puts this shot's lip sync out of date");
+  await expect(editor.getByText("Saving moves the lip-synced line of Shot 2")).toBeVisible();
+  // The scene can't be put together until lip sync is made again, so it's only saved.
+  await expect(editor.getByRole("button", { name: "Save and put together" })).toHaveCount(0);
+
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(editor).toBeHidden();
+  const { editing, slots } = await sceneOf(request);
+  expect(editing.shots.shot_02).toEqual({ trim_start_seconds: 0, trim_end_seconds: 0, line_gain_db: -3 });
+  expect(slots.script.takes[1].content.shots[1].line_start_seconds).toBe(0.5);
+  expect(stale(slots)).toEqual(["assembly", "lipsync/shot_02", "subtitles"]);
+  await expect(page.getByRole("link", { name: /^Lip sync: Out of date/ })).toBeVisible();
+});
+
+test("what's selected starts or ends where the time stands", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await openScene(page);
+  await page.goto("/projects/night-signal/scenes/1?edit=scene");
+  const editor = editorOf(page, "Scene 1");
+  const playhead = editor.getByRole("slider", { name: "Playhead" });
+  const time = editor.getByLabel("Time", { exact: true });
+  const here = editor.getByRole("group", { name: "At the playhead" });
+
+  // The gull cries from 0.5 s to 2 s. With the time at 1 s, inside it, it ends there: its last second is cut off.
+  await editor.getByRole("button", { name: /^Effect 1 of Shot 1/ }).click();
+  const effect = editor.getByRole("region", { name: "Effect 1 · Shot 1" });
+  await playhead.focus();
+  await playhead.press("Shift+ArrowRight");
+  await expect(time).toHaveText("0:01.0 / 0:08.0");
+  await here.getByRole("button", { name: "End here" }).click();
+  await expect(effect.getByLabel("Cut from its end")).toHaveValue("1");
+  await expect(effect.getByLabel("Starts, into the shot")).toHaveValue("0.5");
+  // It ends where the time stands now, so there's nothing more to end there.
+  await expect(here.getByRole("button", { name: "End here" })).toBeDisabled();
+
+  // With the time at 2.5 s, past it, it's moved to start there, as long as it was.
+  await playhead.focus();
+  await playhead.press("Shift+ArrowRight");
+  for (let step = 0; step < 5; step += 1) await playhead.press("ArrowRight");
+  await expect(time).toHaveText("0:02.5 / 0:08.0");
+  await here.getByRole("button", { name: "Start here" }).click();
+  await expect(effect.getByLabel("Starts, into the shot")).toHaveValue("2.5");
+  await expect(effect.getByLabel("Cut from its end")).toHaveValue("1");
+
+  // A shot is only cut, at a time inside it: shot 2 plays from 4 s, so at 2.5 s neither button can do anything.
+  await editor.getByRole("button", { name: /^Shot 2: plays/ }).click();
+  await expect(here.getByRole("button", { name: "Start here" })).toBeDisabled();
+  await expect(here.getByRole("button", { name: "End here" })).toBeDisabled();
+  // At 7 s, its last second goes; the key for it is ].
+  await playhead.focus();
+  await playhead.press("End");
+  await playhead.press("Shift+ArrowLeft");
+  await expect(time).toHaveText("0:07.0 / 0:08.0");
+  await editor.getByRole("button", { name: /^Shot 2: plays/ }).press("]");
+  await expect(editor.getByRole("region", { name: "Shot 2" }).getByLabel("Cut from its end")).toHaveValue("1");
+  await expect(time).toHaveText("0:07.0 / 0:07.0");
+
+  // Its line plays whole, so it moves: to start a second into the shot, at 5 s.
+  await editor.getByRole("button", { name: /^Shot 2's line/ }).click();
+  await playhead.focus();
+  await playhead.press("Shift+ArrowLeft");
+  await playhead.press("Shift+ArrowLeft");
+  await expect(time).toHaveText("0:05.0 / 0:07.0");
+  await page.keyboard.press("[");
+  await expect(editor.getByRole("region", { name: "Shot 2's line" }).getByLabel("Starts, into the shot")).toHaveValue("0.5");
+
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(editor).toBeHidden();
+  const { editing, slots } = await sceneOf(request);
+  expect(editing.effects.sfx_01).toMatchObject({ trim_start_seconds: 0, trim_end_seconds: 1 });
+  expect(editing.shots.shot_02).toMatchObject({ trim_start_seconds: 0, trim_end_seconds: 1 });
+  const [first, second] = slots.script.takes[1].content.shots;
+  expect([first.sounds[0].start_seconds, second.line_start_seconds]).toEqual([2.5, 0.5]);
+});
+
+test("zoomed in, the timeline scrolls to keep the time in view", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await openScene(page);
+  await page.goto("/projects/night-signal/scenes/1?edit=scene");
+  const editor = editorOf(page, "Scene 1");
+  const playhead = editor.getByRole("slider", { name: "Playhead" });
+  // The ruler is as wide as the whole scene, inside the part of it that's in view.
+  const view = () =>
+    playhead.evaluate((ruler) => {
+      const scroller = ruler.parentElement!.parentElement!;
+      return { scrolled: scroller.scrollLeft, shown: scroller.clientWidth, whole: scroller.scrollWidth };
+    });
+  expect((await view()).whole).toBe((await view()).shown);
+
+  await editor.getByLabel("Zoom").fill("240");
+  const { shown, whole } = await view();
+  expect(whole).toBeGreaterThan(shown);
+  // The time moved out of view is scrolled to, and back.
+  await playhead.focus();
+  await playhead.press("End");
+  await expect.poll(async () => (await view()).scrolled).toBeGreaterThan(0);
+  await playhead.press("Home");
+  await expect.poll(async () => (await view()).scrolled).toBe(0);
+
+  // Played from just before the edge of what's in view, it's followed past it.
+  await playhead.click({ position: { x: shown - 24, y: 8 } });
+  expect((await view()).scrolled).toBe(0);
+  await editor.getByRole("button", { name: "Play", exact: true }).click();
+  await expect.poll(async () => (await view()).scrolled).toBeGreaterThan(0);
+  await editor.getByRole("button", { name: "Pause", exact: true }).click();
+});
+
+test("an edit that doesn't fit says why, and closing with changes asks first", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await openScene(page);
+  await page.goto("/projects/night-signal/scenes/1?edit=scene");
+  const editor = editorOf(page, "Scene 1");
+
+  await editor.getByRole("button", { name: "Transition into Shot 2: Cut" }).click();
+  const cut = editor.getByRole("region", { name: "Transition into Shot 2" });
+  await cut.getByLabel("Dissolve").check();
+  await cut.getByLabel("Over").fill("3");
+  await expect(editor.getByRole("button", { name: "Transition into Shot 2: Dissolve · 3 s" })).toBeVisible();
+  // A dissolve overlaps the shots, so the scene gets shorter.
+  await expect(editor.getByLabel("Time", { exact: true })).toHaveText("0:00.0 / 0:05.0");
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(editor.getByRole("alert")).toHaveText(
+    "The dissolve into shot_02 is 3s, but a transition can take at most half of a shot, and shot_01's clip is 4s",
+  );
+  expect((await sceneOf(request)).editing.cuts).toEqual({});
+
+  await page.keyboard.press("Escape");
+  const asked = editor.getByRole("alertdialog", { name: "Discard your changes?" });
+  await asked.getByRole("button", { name: "Keep editing" }).click();
+  await expect(cut.getByLabel("Over")).toHaveValue("3");
+  await editor.getByRole("button", { name: "Close" }).click();
+  await asked.getByRole("button", { name: "Discard" }).click();
+  await expect(editor).toBeHidden();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  expect((await sceneOf(request)).editing.cuts).toEqual({});
+});
+
+test("a scene still being made can be edited, and saving waits while a job runs", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await moveJobs(request, "start");
+  await openScene(page);
+  await page.getByRole("link", { name: "Edit the scene" }).click();
+  const editor = editorOf(page, "Scene 1");
+  // Nothing is made yet, so there's nothing to hear, and the scene can't be put together straight away.
+  await expect(editor.getByRole("button", { name: "Music: from 0 s to 8 s" })).toBeVisible();
+  await editor.getByRole("region", { name: "How the scene opens and ends" }).getByLabel("Black before").fill("1");
+  await expect(editor.getByLabel("Time", { exact: true })).toHaveText("0:00.0 / 0:09.0");
+  await expect(editor.getByRole("button", { name: "Save and put together" })).toHaveCount(0);
+  const save = editor.getByRole("button", { name: "Save", exact: true });
+  await expect(save).toBeDisabled();
+  await expect(save).toHaveAttribute("title", "Wait for the running job to finish, or stop it");
+
+  // The page behind follows the job, and the editor keeps what was changed.
+  await moveJobs(request, "finish");
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(editor).toBeHidden();
+  expect((await sceneOf(request)).editing.opening).toEqual({ fade_seconds: 0, black_seconds: 1 });
+});

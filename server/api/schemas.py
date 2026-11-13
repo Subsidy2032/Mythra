@@ -9,18 +9,26 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from server.clients.payloads import AudioOutput, Voice
 from server.constants.ai_platforms import Model, ModelType
+from server.production.assembly import DUCK_DB, DUCK_RAMP_SECONDS, EDGE_FADE_SECONDS, LOOP_CROSSFADE_SECONDS
 from server.production.audio import EXTENSIONS as AUDIO_EXTENSIONS
 from server.production.loudness import STANDARDS
 from server.production.models import (
+    BED_FADE_SECONDS,
+    MAX_BED_FADE_SECONDS,
     MAX_BLACK_SECONDS,
     MAX_CHANGE_CHARS,
     MAX_DOCUMENT_CHARS,
+    MAX_GAIN_DB,
     MAX_SEED,
     MAX_TOTAL_DOCUMENT_CHARS,
     MAX_TRANSITION_SECONDS,
+    MIN_EFFECT_SECONDS,
+    MIN_GAIN_DB,
+    MIN_SHOT_SECONDS,
     AspectRatio,
     AssetKind,
     Edge,
+    Editing,
     Id,
     LoudnessTarget,
     Owner,
@@ -40,6 +48,7 @@ from server.production.pipeline import (
     SlotState,
     SlotStatus,
 )
+from server.production.steps.assembly_step import AMBIENCE_DB, EFFECT_DB, MUSIC_DB, VOICE_DB
 from server.production.steps.base_step import Scope, Step
 from server.production.steps.tracks import track_kind, track_steps
 from server.production.suggestions import SuggestionField
@@ -152,6 +161,15 @@ class Edges(Body):
 
     opening: Edge
     ending: Edge
+
+
+class SceneEdit(Body):
+    """How a scene is put together (its editing, whole), and when lines (by shot ID) and sound effects (by effect ID)
+    start, in seconds from the start of their shot's clip; those left out stay where they are."""
+
+    editing: Editing
+    line_starts: dict[Id, Annotated[float, Field(ge=0)]] = {}
+    effect_starts: dict[Id, Annotated[float, Field(ge=0)]] = {}
 
 
 class TargetLength(Body):
@@ -473,6 +491,28 @@ class LoudnessStandardOut(BaseModel):
     true_peak_db: float
 
 
+class MixOut(BaseModel):
+    """The levels a scene's sound is mixed at before its editing moves them, in dB, so a client can play a scene as
+    it's being edited: lines, effects, music and ambience; how far music drops under lines and how long it takes to
+    get there and back; how quickly every sound fades in and out so it doesn't click; and how much of a looped
+    ambience's end and start overlap each time it comes round."""
+
+    voice_db: float
+    effect_db: float
+    music_db: float
+    ambience_db: float
+    duck_db: float
+    duck_ramp_seconds: float
+    edge_fade_seconds: float
+    loop_crossfade_seconds: float
+
+    @classmethod
+    def current(cls) -> "MixOut":
+        return cls(voice_db=VOICE_DB, effect_db=EFFECT_DB, music_db=MUSIC_DB, ambience_db=AMBIENCE_DB,
+                   duck_db=DUCK_DB, duck_ramp_seconds=DUCK_RAMP_SECONDS, edge_fade_seconds=EDGE_FADE_SECONDS,
+                   loop_crossfade_seconds=LOOP_CROSSFADE_SECONDS)
+
+
 class ProjectRulesOut(BaseModel):
     """What a project can hold, so a form can be checked before it's sent; the API checks everything again."""
 
@@ -487,6 +527,16 @@ class ProjectRulesOut(BaseModel):
     # before or after a scene.
     max_transition_seconds: float
     max_black_seconds: float
+    # The shortest a shot and a sound effect can be trimmed to; how far a sound's level can be moved from the mix's,
+    # in dB; the longest the music or ambience can take to fade in or out (and an effect to fade out), and how long
+    # the music or ambience takes where it comes in or goes out at a time of its own, unless that's set.
+    min_shot_seconds: float
+    min_effect_seconds: float
+    min_gain_db: float
+    max_gain_db: float
+    max_bed_fade_seconds: float
+    bed_fade_seconds: float
+    mix: MixOut
     # The extensions of the audio formats tracks and voice recordings can be in.
     audio_extensions: list[str]
     # A model is chosen for each type, for every step of that type.
@@ -511,6 +561,13 @@ class ProjectRulesOut(BaseModel):
             max_change_chars=MAX_CHANGE_CHARS,
             max_transition_seconds=MAX_TRANSITION_SECONDS,
             max_black_seconds=MAX_BLACK_SECONDS,
+            min_shot_seconds=MIN_SHOT_SECONDS,
+            min_effect_seconds=MIN_EFFECT_SECONDS,
+            min_gain_db=MIN_GAIN_DB,
+            max_gain_db=MAX_GAIN_DB,
+            max_bed_fade_seconds=MAX_BED_FADE_SECONDS,
+            bed_fade_seconds=BED_FADE_SECONDS,
+            mix=MixOut.current(),
             audio_extensions=list(AUDIO_EXTENSIONS.values()),
             model_types=list(ModelType),
             model_steps={step.NAME: step.MODEL_TYPE for step in STEPS if step.MODEL_TYPE},

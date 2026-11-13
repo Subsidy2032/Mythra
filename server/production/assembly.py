@@ -1,11 +1,13 @@
 """Joins a scene's clips and sounds into one MP4 that plays in a browser.
 
-The picture is each shot's clip from its start time, scaled to one size and frame rate (letterboxed when its shape
-differs), and cut or held on its last frame to last as long as its shot. Clips that overlap dissolve from one to the
+The picture is each shot's clip from its start time (from its offset into the clip, when its start is trimmed off),
+scaled to one size and frame rate (letterboxed when its shape differs), and cut or held on its last frame to last as
+long as its shot. Clips that overlap dissolve from one to the
 next, a clip can fade in from black and out to it, and where no clip plays the picture is black. The sound is mixed
 here from separate files rather than taken from the clips: voice lines and effects at their start times, and beds
 (ambience, music) under the whole picture, looped when they're short, ducked under spoken lines when they're music, and
-faded in and out with it; then the whole mix is brought to the project's loudness standard (see loudness.py). The
+faded in and out with it, unless a bed has a place of its own (when it comes in and goes out, how far into its file
+it starts, and its fades); then the whole mix is brought to the project's loudness standard (see loudness.py). The
 captions are a text track that players can turn on (browsers ignore it, so the scene page plays them from their WebVTT
 file).
 """
@@ -54,13 +56,15 @@ class AssemblyError(ValueError):
 @dataclass(frozen=True)
 class Clip:
     """A shot's picture, played for seconds from start (seconds into the scene), or without a start, from where the
-    clip before it ends. It fades in from black over fade_in seconds and out to black over fade_out."""
+    clip before it ends. It fades in from black over fade_in seconds and out to black over fade_out. It plays from
+    offset seconds into its file."""
 
     path: Path
     seconds: float
     start: float | None = None
     fade_in: float = 0
     fade_out: float = 0
+    offset: float = 0
 
     @property
     def end(self) -> float:
@@ -79,22 +83,34 @@ class Span:
 
 @dataclass(frozen=True)
 class Sound:
-    """A sound played once from start (seconds into the scene)."""
+    """A sound played once from start (seconds into the scene): its file from offset seconds in, without its last
+    trim_end seconds, fading out over fade_out (every sound fades quickly at its ends anyway, so it doesn't click)."""
 
     path: Path
     start: float
     gain_db: float
+    offset: float = 0
+    trim_end: float = 0
+    fade_out: float = 0
 
 
 @dataclass(frozen=True)
 class Bed:
-    """A sound under the whole scene from its start."""
+    """A sound under the picture: all of it, fading in and out with it, unless it has a place of its own."""
 
     path: Path
     gain_db: float
     loop: bool
     # Whether it drops under spoken lines.
     ducked: bool
+    # When it comes in and goes out (seconds into the scene) and how long it takes to fade in and out; None for
+    # the picture's.
+    start: float | None = None
+    end: float | None = None
+    fade_in: float | None = None
+    fade_out: float | None = None
+    # How far into its file it starts playing.
+    offset: float = 0
 
 
 def assemble(
@@ -223,12 +239,17 @@ def _weight(clip: Clip, spans: list[tuple[int, int]], number: int, index: int, f
 
 
 def _held_frames(clip: Clip, width: int, height: int, fps: Fraction, wanted: int) -> Iterator[av.VideoFrame]:
-    """wanted frames of the clip: cut when it's longer, and holding its last frame when it's shorter."""
+    """wanted frames of the clip from its offset: cut when it's longer, and holding its last frame when it's
+    shorter."""
     last = None
     count = 0
+    skip = round(clip.offset * fps)
     # Closed when the clip is cut short, rather than when it's garbage collected.
     with closing(_clip_frames(clip.path, width, height, fps)) as frames:
         for frame in frames:
+            if skip:
+                last, skip = frame, skip - 1
+                continue
             if count == wanted:
                 break
             yield frame
@@ -288,31 +309,38 @@ def _pull(graph: Graph) -> Iterator[av.VideoFrame]:
 def _mix(
     length: int, sounds: list[Sound], beds: list[Bed], spoken: list[tuple[float, float]], span: Span | None = None
 ) -> np.ndarray:
-    """The scene's sound: length stereo samples at SAMPLE_RATE, as floats from -1 to 1. Beds play over span, by
-    default the whole scene."""
+    """The scene's sound: length stereo samples at SAMPLE_RATE, as floats from -1 to 1. Beds without a place of their
+    own play over span, by default the whole scene."""
     mix = np.zeros((2, length), dtype=np.float32)
     for sound in sounds:
-        samples = _faded(_samples(sound.path)) * _gain(sound.gain_db)
+        samples = _samples(sound.path)
+        samples = samples[:, round(sound.offset * SAMPLE_RATE) : samples.shape[1] - round(sound.trim_end * SAMPLE_RATE)]
+        samples = _faded(samples) * _gain(sound.gain_db)
+        fade_out = min(round(sound.fade_out * SAMPLE_RATE), samples.shape[1])
+        if fade_out:
+            samples[:, -fade_out:] *= np.linspace(1, 0, fade_out, dtype=np.float32)
         start = round(sound.start * SAMPLE_RATE)
         end = min(length, start + samples.shape[1])
         if end > start:
             mix[:, start:end] += samples[:, : end - start]
     duck = _duck_envelope(length, spoken)
     span = span or Span(0, length / SAMPLE_RATE)
-    first, until = round(span.start * SAMPLE_RATE), min(length, round(span.end * SAMPLE_RATE))
     for bed in beds:
+        start, end = _or(bed.start, span.start), _or(bed.end, span.end)
+        first, until = round(start * SAMPLE_RATE), min(length, round(end * SAMPLE_RATE))
         samples = _samples(bed.path)
         if not samples.shape[1] or until <= first:
             continue
-        if bed.loop:
-            samples = _looped(samples, until - first)
+        skip = round(bed.offset * SAMPLE_RATE)
+        samples = _looped(samples, until - first, skip) if bed.loop else samples[:, skip:]
         samples = _faded(samples[:, : until - first]) * _gain(bed.gain_db)
         played = samples.shape[1]
-        # Faded in and out with the picture; one that ends sooner was faded at its own end above.
-        fade_in = min(round(span.fade_in * SAMPLE_RATE), played)
+        # Faded in and out with the picture, or as its own place says; one that ends sooner was faded at its own
+        # end above.
+        fade_in = min(round(_or(bed.fade_in, span.fade_in) * SAMPLE_RATE), played)
         if fade_in:
             samples[:, :fade_in] *= np.linspace(0, 1, fade_in, dtype=np.float32)
-        fade_out = min(round(span.fade_out * SAMPLE_RATE), played)
+        fade_out = min(round(_or(bed.fade_out, span.fade_out) * SAMPLE_RATE), played)
         if played == until - first and fade_out:
             samples[:, -fade_out:] *= np.linspace(1, 0, fade_out, dtype=np.float32)
         if bed.ducked:
@@ -336,15 +364,22 @@ def _samples(path: Path) -> np.ndarray:
     return np.concatenate(chunks, axis=1).astype(np.float32)
 
 
-def _looped(samples: np.ndarray, length: int) -> np.ndarray:
-    """The samples repeated to at least length, each repeat crossfaded into the one before."""
+def _looped(samples: np.ndarray, length: int, skip: int = 0) -> np.ndarray:
+    """The samples repeated to at least length, each repeat crossfaded into the one before, starting skip samples into
+    the loop."""
     overlap = min(round(LOOP_CROSSFADE_SECONDS * SAMPLE_RATE), samples.shape[1] // 2)
     fade_in = np.linspace(0, 1, overlap, dtype=np.float32)
+    # The loop comes round again every period: its length, less what each repeat overlaps the one before.
+    skip %= max(samples.shape[1] - overlap, 1)
     looped = samples
-    while looped.shape[1] < length:
+    while looped.shape[1] < skip + length:
         seam = looped[:, looped.shape[1] - overlap :] * (1 - fade_in) + samples[:, :overlap] * fade_in
         looped = np.concatenate([looped[:, : looped.shape[1] - overlap], seam, samples[:, overlap:]], axis=1)
-    return looped
+    return looped[:, skip:]
+
+
+def _or(value: float | None, default: float) -> float:
+    return default if value is None else value
 
 
 def _faded(samples: np.ndarray) -> np.ndarray:

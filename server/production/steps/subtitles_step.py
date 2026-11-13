@@ -10,8 +10,17 @@ import html
 import textwrap
 
 from server.production.captions import Cue, render_webvtt
+from server.production.models import MIN_EFFECT_SECONDS
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
-from server.production.steps.video_step import check_effect_fits, scene_timeline, voice_seconds
+from server.production.steps.video_step import (
+    BedTime,
+    bed_time,
+    check_effect_fits,
+    effect_edit,
+    scene_timeline,
+    shot_edit,
+    voice_seconds,
+)
 from server.production.target import Target
 
 # How long the scene's ambience and music are captioned for as it opens.
@@ -43,27 +52,33 @@ class SubtitlesStep(Step):
         cues = []
         timeline = scene_timeline(ctx, target.scene_number)
         for time in timeline.shots:
-            shot, offset = time.shot, time.start
+            shot = time.shot
             if shot.line:
                 duration = voice_seconds(ctx, Target.for_shot(target.scene_number, shot.assigned_id))
                 if duration is None:
                     raise StepError(f"{shot.id} has no voice take yet, so its line can't be timed")
-                start = offset + shot.line_start_seconds
+                start = time.at(shot.line_start_seconds)
                 cues.append(_cue(shot.assigned_id, start, start + duration, _line_text(ctx, shot)))
             for effect in shot.sounds:
-                check_effect_fits(effect, shot, time.seconds)
-                start, end = offset + effect.start_seconds, offset + effect.start_seconds + effect.duration_seconds
+                check_effect_fits(effect, shot, time.clip_seconds, shot_edit(ctx, shot))
+                start = time.at(effect.start_seconds)
+                # As long as it's planned to last, less what's trimmed off it.
+                edit = effect_edit(ctx, effect)
+                trimmed = edit.trim_start_seconds + edit.trim_end_seconds
+                end = start + (max(effect.duration_seconds - trimmed, MIN_EFFECT_SECONDS) if trimmed else
+                               effect.duration_seconds)
                 # An effect played from a track may have no description.
                 if effect.description.strip():
                     cues.append(_cue(effect.assigned_id, start, end, _caption(effect.description)))
 
-        # From when the picture starts, after any black held before it.
-        start = timeline.picture_start
-        opening = start + min(OPENING_CAPTION_SECONDS, timeline.picture_end - start)
+        # From when each comes in: with the picture, after any black held before it, unless it's edited to another time.
+        editing = ctx.current_scene.editing
         if script.ambience.needed and script.ambience.caption.strip():
-            cues.append(_cue("ambience", start, opening, _caption(script.ambience.caption)))
+            start, end = _opening(bed_time(timeline, editing.ambience))
+            cues.append(_cue("ambience", start, end, _caption(script.ambience.caption)))
         if script.music.needed:
-            cues.append(_cue("music", start, opening, _caption(script.music.caption.strip() or "Music", music=True)))
+            start, end = _opening(bed_time(timeline, editing.music))
+            cues.append(_cue("music", start, end, _caption(script.music.caption.strip() or "Music", music=True)))
         if not cues:
             return Plan(skip_reason="The scene has no lines or sounds to caption")
         cues.sort(key=lambda cue: (cue["start"], cue["id"]))
@@ -72,6 +87,11 @@ class SubtitlesStep(Step):
 
     def produce(self, ctx, target, plan):
         return StepOutput(render_webvtt([Cue(**cue) for cue in plan.params["cues"]]).encode())
+
+
+def _opening(bed: BedTime) -> tuple[float, float]:
+    """When a bed is captioned: as it comes in, for OPENING_CAPTION_SECONDS or as long as it plays."""
+    return bed.start, bed.start + max(min(OPENING_CAPTION_SECONDS, bed.end - bed.start), 0)
 
 
 def _line_text(ctx, shot) -> str:

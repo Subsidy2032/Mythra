@@ -9,9 +9,11 @@ import {
   setSceneCut,
   setSceneDirection,
   setSceneEdges,
+  setSceneEditing,
   setSceneTargetLength,
   type CutKind,
   type RunRequest,
+  type SceneEdit,
 } from "@/lib/api";
 import { parseTargetSeconds, TARGET_SECONDS_ERROR } from "@/lib/scene-length";
 import { getSessionToken } from "@/lib/session";
@@ -115,6 +117,22 @@ export async function saveEdges(
       opening: { fade_seconds: fadeIn, black_seconds: blackBefore },
       ending: { fade_seconds: fadeOut, black_seconds: blackAfter },
     });
+  } catch (error) {
+    return errorState(error);
+  }
+}
+
+/**
+ * Saves what the scene's editor changed: how the scene is put together, and when its lines and effects start. Then
+ * queues a run of each of steps, in order (the captions, then the scene), to put it together again; none just saves.
+ * The API refuses an edit the scene can't be put together with, and says why.
+ */
+export async function saveSceneEdit(projectId: string, scene: number, edit: SceneEdit, steps: string[]): Promise<SaveState> {
+  try {
+    const session = await token();
+    await setSceneEditing(session, projectId, scene, edit);
+    // Each waits for the one queued before it where it's made from it.
+    for (const step of steps) await queueSceneJob(session, projectId, scene, { action: "run", step });
   } catch (error) {
     return errorState(error);
   }

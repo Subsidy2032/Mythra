@@ -1,0 +1,129 @@
+# The scene editor's options
+
+What every field and button in the editor means: the window that "Edit the scene" (under a scene's player) and "Edit" (in a shot's row) open. How the editor is built is in `docs/client.md`, and what it saves is in `docs/api.md` (Editing by hand). This page is for someone using it.
+
+The editor changes how a scene is put together from what's already made. Nothing in it calls a model: saving only puts the captions and the assembled scene out of date. The one exception is moving a lip-synced line, which needs that shot's lip sync again.
+
+## A few things first
+
+- **Times are in seconds.** Fields keep them to the millisecond; a drag moves in hundredths of a second, and an arrow key by 0.1 s (1 s with Shift).
+- **Two clocks.** A time "in the scene" counts from the scene's first frame, including any black held before the picture. A time "into the shot" counts from the start of that shot's clip, so a line or an effect stays with its picture when the shot is trimmed or moves.
+- **Level is in dB, and it's relative.** 0 dB leaves a sound at the level the mix gives it: lines at full level, effects 3 dB under them, music 12 dB under, ambience 20 dB under. Each +6 dB doubles a sound's strength and each −6 dB halves it; about 10 dB sounds twice or half as loud. A level goes from −40 dB (close to silent) to +12 dB, kept to a tenth of a dB.
+- **Only the balance between sounds matters.** After mixing, the whole scene is brought to the project's loudness standard. Raising every sound by the same amount changes nothing; raising one against the others does.
+- **Music drops under lines by itself.** It goes down 10 dB while a line is spoken, taking a quarter of a second to get there and back. That isn't an option yet. Ambience and effects don't drop.
+- **An empty field** in the music's or ambience's panel means "follow the picture", and shows in gray the value that's in effect. Other fields are never empty.
+- **The preview** plays the draft from the scene's own files, mixed in the browser. It isn't brought to the project's loudness, so the finished scene can be louder or quieter overall; the balance and the timing are what to judge by.
+
+## The scene (nothing selected)
+
+How the scene opens and ends. These are the same values as "Change how it opens and ends" under the scene's player.
+
+| Option | What it does | Range |
+| --- | --- | --- |
+| Black before | Black held before the picture starts. It adds to the scene's length and is silent. | 0 to 5 s |
+| Fade in | The first shot fades in from black over this long. It doesn't add length. The music and ambience fade in with it, unless they have a fade of their own. | 0 to 3 s, and at most half of the first shot |
+| Fade out | The last shot fades out to black over this long, and the music and ambience with it. A new scene has 1 s. | 0 to 3 s, and at most half of the last shot |
+| Black after | Black held after the picture ends. It adds to the scene's length and is silent. | 0 to 5 s |
+
+## A shot
+
+Select a shot's block on the Shots lane, or open the shot's own editor, where its whole clip is shown with the cut-off parts hatched.
+
+| Option | What it does | Range |
+| --- | --- | --- |
+| Cut from its start | Seconds left out of the start of the shot's clip. The shot starts further into its clip and plays for less, so the scene gets shorter and later shots move earlier. | From 0. A shot keeps at least 0.5 s |
+| Cut from its end | Seconds left out of the end of the clip. | Same |
+
+A trim stops at the shot's line and at its effects, which have to stay in what's played: move them first to cut further. The clip itself isn't changed, so a trim can always be taken back. Dragging the block's edges does the same as the fields.
+
+## A line
+
+Select a line's block on the Lines lane. A line plays its whole recording; it can be moved but not shortened.
+
+| Option | What it does | Range |
+| --- | --- | --- |
+| Starts, into the shot | When the line starts, in seconds from the start of the shot's clip. | Within what the shot plays, with room for the whole line |
+| Level | How loud the line is against the mix's level for lines. | −40 to +12 dB |
+
+- **A lip-synced line.** On a dialogue shot with lip sync, the mouth was made to move when the line was heard. Moving the line puts that shot's lip sync out of date, and making it again calls its model. The editor says so before saving, and then offers only "Save".
+- **A line that needs another clip.** A shot's clip is the shortest the video model makes that fits its line. A line moved so far that the clip would have to be longer, or could be shorter, is refused when saving, since that would make the video again. The script editor can still move it there.
+
+## A sound effect
+
+Select an effect's block on the Effects lane.
+
+| Option | What it does | Range |
+| --- | --- | --- |
+| Starts, into the shot | When the effect starts, in seconds from the start of the shot's clip. | Within what the shot plays |
+| Cut from its start | Seconds left out of the start of the effect's sound. Typed here, the effect still starts when it did, further into its sound. | From 0. An effect keeps at least 0.1 s |
+| Cut from its end | Seconds left out of the end of its sound. | Same |
+| Fade out | How long the effect takes to fade to silence at its end. At 0 it only gets the very short fade every sound has so it doesn't click, which is right for a sound that ends by itself; a cut-off end usually needs more, or it stops short. | 0 to 10 s |
+| Level | How loud it is against the mix's level for effects. | −40 to +12 dB |
+
+Dragging the block moves the effect. Dragging its end edge cuts its end. Dragging its start edge cuts its start and moves "Starts" by the same amount, so the rest of the sound stays where it was against the picture; that's the difference from typing in "Cut from its start". An effect may ring on past the end of its shot; only its start has to be inside it.
+
+## The music and the ambience
+
+Select the Music or the Ambience block. The music plays once; the ambience repeats for as long as its place lasts.
+
+| Option | What it does | Left empty |
+| --- | --- | --- |
+| Comes in at | When it starts being heard, in seconds from the scene's start. | With the picture's first frame |
+| Goes out at | When it stops being heard, in seconds from the scene's start. This is how the music is shortened. | With the picture's last frame |
+| Starts, into its file | How far into its own sound it starts playing: skips an intro, or slides the sound under the picture so a moment in it lands on a moment in the picture. For the ambience it comes round with the loop. | (never empty; 0 is from its beginning) |
+| Fade in | How long it takes to come up to its level. | The scene's fade in, when it comes in with the picture; 1 s when "Comes in at" is set |
+| Fade out | How long it takes to fade to silence. | The scene's fade out, when it goes out with the picture; 1 s when "Goes out at" is set |
+| Level | How loud it is against the mix's level for music or ambience. | (never empty) |
+| Reset | Puts it back under the whole picture, at the mix's level. | |
+
+- **Fades go up to 10 s**, and a fade is never longer than what's heard.
+- **Music shorter than its place** stops where its file ends, with only the short fade every sound has: "Fade out" applies where "Goes out at" (or the picture) ends it, not where it runs out. Set "Goes out at" before the file's end to give it a real fade.
+- **Times you set stay put.** "Comes in at" and "Goes out at" are seconds from the scene's start, so trimming a shot afterwards doesn't move them. Left empty, they follow the picture whatever is trimmed.
+- **Dragging.** The music's block moves it; dragged back to the picture's start, it follows the picture again. Dragged before the picture's start, its beginning is left behind ("Starts, into its file" grows). Its edges change when it comes in and goes out, with its sound staying where it is. The ambience fills its place whatever is done, so dragging its block slides its sound instead.
+
+## A transition
+
+Select the mark between two shots on the Shots lane. These are the same values as the storyboard's rows between shots.
+
+| Option | What it does |
+| --- | --- |
+| Cut | Straight to the next shot. |
+| Dissolve | The two shots blend into each other. They overlap for that long, so the scene gets shorter by it. |
+| Fade through black | The shot fades out to black and the next fades in, half the time each. The length stays the same. |
+| Over | How long a dissolve or a fade through black takes: 0.1 to 3 s. |
+
+A transition takes at most half of each shot it touches, counting what a trimmed shot still plays, and a dissolve can't start before the line of the shot it leaves has ended. One that doesn't fit is refused when saving, with the reason.
+
+## Start here and End here
+
+Shown for a shot, a line, an effect, the music and the ambience. Each puts the start, or the end, of what's selected at the time the timeline stands at (the vertical line). The keys are `[` and `]`.
+
+| Selected | The time is inside it | The time is outside it |
+| --- | --- | --- |
+| Shot | What's before (or after) is cut off. After "Start here" the time moves to the shot's start, where that frame now is. | Nothing: a shot can't move. |
+| Line | It moves to start (or end) there. | The same. |
+| Effect | What's before (or after) is cut off; the rest stays where it is. | It moves to start (or end) there. |
+| Music | What's before (or after) is cut off; the rest stays where it is. | It moves to start (or end) there. |
+| Ambience | It comes in (or goes out) there. | The same. |
+
+A button that would change nothing can't be pressed.
+
+## Playing and looking
+
+| Control | What it does |
+| --- | --- |
+| Play / Pause | Plays the draft from the time the timeline stands at; at the end, from the start again. Space does the same. |
+| The ruler | A click or a drag moves the time. With the focus on it, the arrow keys step it by 0.1 s (1 s with Shift), and Home and End go to either end. |
+| Zoom | From the whole scene in view up to 240 pixels a second. Zoomed in, the timeline scrolls to keep the time in view. |
+| With the scene's music and ambience | Only in a shot's editor: also plays the scene's music and ambience under the shot. Off, the shot's own line and effects are heard alone. |
+| Undo / Redo | Ctrl+Z and Ctrl+Shift+Z. A whole drag, or everything typed into one field, is one step. |
+
+## Saving
+
+| Button | What it does |
+| --- | --- |
+| Save | Saves the edit and closes the editor. The captions and the assembled scene go out of date; "Put it together again" on the scene's page makes them. |
+| Save and put together | Saves, then queues the captions and the scene. Offered when everything else of the scene is made and no lip-synced line was moved. |
+| Cancel, ×, Escape | Closes the editor. With changes, it asks first. |
+
+Saving waits while one of the project's jobs runs. An edit the scene can't be put together with is refused with the reason, and the editor stays open with the draft as it was.

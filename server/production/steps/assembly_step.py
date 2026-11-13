@@ -1,21 +1,32 @@
 """Joins the scene's shots into one video with its sound mixed under it, without calling a model (see assembly.py).
 
-Each shot shows its lip-synced clip, or its video when it has none, for as long as its clip lasts, put together with the
-scene's transitions and black (see scene_timeline): the timeline the subtitles use, so the scene's captions fit it. The
-sound comes from the voice, effect, ambience and music takes rather than from the clips, so a lip-synced clip's voice
-isn't heard twice. The captions go in as a text track, so a downloaded scene carries them.
+Each shot shows its lip-synced clip, or its video when it has none, for as long as its clip lasts, less what's trimmed
+off it, put together with the scene's transitions and black (see scene_timeline): the timeline the subtitles use, so
+the scene's captions fit it. The sound comes from the voice, effect, ambience and music takes rather than from the
+clips, so a lip-synced clip's voice isn't heard twice; the scene's editing can move each one's level and place the
+ambience and the music (see Editing). The captions go in as a text track, so a downloaded scene carries them.
+
+What the editing leaves alone is planned exactly as before there was any (a trim, a level or a bed's place is only in
+the plan when it's set), so scenes put together before stay up to date.
 """
 
 from server.production.assembly import AssemblyError, Bed, Clip, Sound, assemble
 from server.production.captions import CaptionError, read_webvtt
 from server.production.loudness import STANDARDS, Loudness
-from server.production.models import Cut
+from server.production.models import BedEdit, Cut
 from server.production.steps.ambience_step import AmbienceStep
 from server.production.steps.base_step import InputFile, Plan, Step, StepError, StepOutput
 from server.production.steps.lipsync_step import LipSyncStep
 from server.production.steps.music_step import MusicStep
 from server.production.steps.subtitles_step import SubtitlesStep
-from server.production.steps.video_step import scene_timeline
+from server.production.steps.video_step import (
+    SceneTimeline,
+    bed_problems,
+    bed_time,
+    effect_edit,
+    scene_timeline,
+    shot_edit,
+)
 from server.production.steps.voice_step import VoiceStep
 from server.production.target import Target
 
@@ -61,17 +72,19 @@ class AssemblyStep(Step):
         for index, time in enumerate(timeline.shots):
             shot = time.shot
             shot_target = Target.for_shot(scene, shot.assigned_id)
-            picture = "lipsync" if _needed(ctx, _LIPSYNC, shot_target) else "video"
+            picture = picture_step(ctx, shot_target)
             files[key := f"picture/{shot.assigned_id}"] = ctx.selected_media(picture, shot_target)
             # A dissolve is the clips' overlap; fades are to and from black, at the scene's edges or through a cut.
             fade_in = timeline.opening.fade_seconds if index == 0 else _black_half(time.cut)
             last = index == len(timeline.shots) - 1
             fade_out = timeline.ending.fade_seconds if last else _black_half(timeline.cut_after(index))
-            clips.append([key, round(time.start, 3), time.seconds, fade_in, fade_out])
-            if _needed(ctx, _VOICE, shot_target):
+            # With where it starts in its clip, for a shot whose start is trimmed off.
+            offset = [time.offset] if time.offset else []
+            clips.append([key, round(time.start, 3), time.seconds, fade_in, fade_out, *offset])
+            if has_line(ctx, shot_target):
                 files[key := f"voice/{shot.assigned_id}"] = voice = ctx.selected_media("voice", shot_target)
-                line_start = time.start + shot.line_start_seconds
-                sounds.append([key, line_start, VOICE_DB])
+                line_start = time.at(shot.line_start_seconds)
+                sounds.append([key, line_start, VOICE_DB + shot_edit(ctx, shot).line_gain_db])
                 duration = voice.take.duration_seconds
                 spoken.append([line_start, line_start + duration if duration else time.end])
             # Each effect's step checked that it starts within its shot.
@@ -80,15 +93,22 @@ class AssemblyStep(Step):
                 files[key := f"effect/{shot.assigned_id}/{effect.assigned_id}"] = ctx.selected_media(
                     "sound_effect", effect_target
                 )
-                sounds.append([key, time.start + effect.start_seconds, EFFECT_DB])
+                edit = effect_edit(ctx, effect)
+                # With what's cut off its sound and its fade out (as Sound takes them), for one that's trimmed.
+                cut = [edit.trim_start_seconds, edit.trim_end_seconds, edit.fade_out_seconds]
+                cut = cut if any(cut) else []
+                sounds.append([key, time.at(effect.start_seconds), EFFECT_DB + edit.gain_db, *cut])
         # Ambience is made to loop, and plays under the whole picture; music is made as long as the clips, and drops
-        # under spoken lines.
+        # under spoken lines. The editing can give each a place of its own.
+        editing = ctx.current_scene.editing
         if _needed(ctx, _AMBIENCE, target):
             files["ambience"] = ctx.selected_media("ambience", target)
-            beds.append(["ambience", AMBIENCE_DB, True, False])
+            beds.append(["ambience", AMBIENCE_DB + editing.ambience.gain_db, True, False,
+                         *_place(timeline, "ambience", editing.ambience)])
         if _needed(ctx, _MUSIC, target):
             files["music"] = ctx.selected_media("music", target)
-            beds.append(["music", MUSIC_DB, False, True])
+            beds.append(["music", MUSIC_DB + editing.music.gain_db, False, True,
+                         *_place(timeline, "music", editing.music)])
         # The captions file rather than the subtitles' cues, since it can be an uploaded edit.
         if _needed(ctx, _SUBTITLES, target):
             files["captions"] = ctx.selected_media("subtitles", target)
@@ -109,11 +129,11 @@ class AssemblyStep(Step):
             captions = read_webvtt(path("captions").read_bytes()) if "captions" in plan.files else None
             data = assemble(
                 [
-                    Clip(path(key), seconds, start, fade_in, fade_out)
-                    for key, start, seconds, fade_in, fade_out in params["clips"]
+                    Clip(path(key), seconds, start, fade_in, fade_out, *offset)
+                    for key, start, seconds, fade_in, fade_out, *offset in params["clips"]
                 ],
-                [Sound(path(key), start, gain) for key, start, gain in params["sounds"]],
-                [Bed(path(key), gain, loop, ducked) for key, gain, loop, ducked in params["beds"]],
+                [Sound(path(key), start, gain, *cut) for key, start, gain, *cut in params["sounds"]],
+                [Bed(path(key), gain, loop, ducked, *place) for key, gain, loop, ducked, *place in params["beds"]],
                 [(start, end) for start, end in params["spoken"]],
                 captions,
                 Loudness(*params["loudness"]),
@@ -128,9 +148,40 @@ _LIPSYNC, _VOICE, _SUBTITLES = LipSyncStep(), VoiceStep(), SubtitlesStep()
 _AMBIENCE, _MUSIC = AmbienceStep(), MusicStep()
 
 
+def _place(timeline: SceneTimeline, name: str, edit: BedEdit) -> list[float]:
+    """A bed's place of its own, as Bed takes it after its level (start, end, fade_in, fade_out, offset); nothing for
+    one that's left under the whole picture, which assembly places itself. Raises StepError for a place it can't
+    play at."""
+    if edit == BedEdit(gain_db=edit.gain_db):
+        return []
+    problems = bed_problems(timeline, name, edit)
+    if problems:
+        raise StepError(problems[0])
+    time = bed_time(timeline, edit)
+    return [round(time.start, 3), round(time.end, 3), time.fade_in, time.fade_out, time.offset]
+
+
 def _black_half(cut: Cut | None) -> float:
     """How long a shot fades to or from black at a fade through black: half the transition."""
     return cut.seconds / 2 if cut and cut.kind == "fade_black" else 0
+
+
+def picture_step(ctx, shot_target: Target) -> str:
+    """The step whose take is a shot's picture: its lip sync, or its video when it needs none."""
+    return _LIPSYNC.NAME if _asked_for(ctx, _LIPSYNC, shot_target) else "video"
+
+
+def has_line(ctx, shot_target: Target) -> bool:
+    """Whether a shot has a line that's heard: one its voice step makes."""
+    return _asked_for(ctx, _VOICE, shot_target)
+
+
+def _asked_for(ctx, step: Step, target: Target) -> bool:
+    """Whether the step makes an output for the target, also while what it's made from isn't there yet."""
+    try:
+        return _needed(ctx, step, target)
+    except StepError:
+        return True
 
 
 def _needed(ctx, step: Step, target: Target) -> bool:

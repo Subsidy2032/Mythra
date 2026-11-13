@@ -39,10 +39,19 @@ from server.production.pipeline import StepFailedError, StepNotReadyError
 RED, GREEN = (200, 40, 40), (40, 200, 40)
 
 
+def samples_of(seconds: float, amplitude: float = 0.5, frequency: float = 440) -> np.ndarray:
+    """A sine tone's samples, as 16-bit integers."""
+    times = np.arange(round(seconds * SAMPLE_RATE)) / SAMPLE_RATE
+    return (amplitude * 32767 * np.sin(2 * np.pi * frequency * times)).astype(np.int16)
+
+
 def tone(seconds: float, amplitude: float = 0.5, frequency: float = 440) -> bytes:
     """A mono WAV of a sine tone."""
-    samples = np.arange(round(seconds * SAMPLE_RATE)) / SAMPLE_RATE
-    wave_data = (amplitude * 32767 * np.sin(2 * np.pi * frequency * samples)).astype(np.int16)
+    return wav_of(samples_of(seconds, amplitude, frequency))
+
+
+def wav_of(wave_data: np.ndarray) -> bytes:
+    """A mono WAV of 16-bit samples."""
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as file:
         file.setnchannels(1)
@@ -181,6 +190,20 @@ def test_black_is_held_before_and_after_the_picture(files):
     assert np.abs(sound[:, round(3.1 * SAMPLE_RATE) :]).max() < 0.01
 
 
+def test_a_clip_plays_from_its_offset(files):
+    # A second of red, then a second of green.
+    pictures = np.zeros((48, 90, 160, 3), dtype=np.uint8)
+    pictures[:24], pictures[24:] = RED, GREEN
+    clip = files("two.mp4", mp4_from_frames(pictures, 24))
+    scene = assemble([Clip(clip, 1.5, offset=0.75)], [], [], [])
+
+    assert mp4_shape(scene) == (1.5, 160, 90)
+    assert near(color_at(scene, 0.1, 80, 45), RED)
+    assert near(color_at(scene, 0.5, 80, 45), GREEN)
+    # Past the end of the clip, its last frame is held.
+    assert near(color_at(scene, 1.4, 80, 45), GREEN)
+
+
 def test_a_file_without_a_picture_fails(files):
     with pytest.raises(AssemblyError, match=r"voice\.wav has no video"):
         assemble([Clip(files("voice.wav", tone(1)), 1)], [], [], [])
@@ -222,6 +245,22 @@ def test_sounds_start_at_their_times(files):
     assert level(mix, 3.1, 4) == 0
 
 
+def test_a_sound_is_shortened_from_either_end_and_fades_out(files):
+    # Half a second quiet, a second loud, and half a second quiet again.
+    quiet = samples_of(0.5, 0.05)
+    sound = files("door.wav", wav_of(np.concatenate([quiet, samples_of(1, 0.5), quiet])))
+    whole = _mix(4 * SAMPLE_RATE, [Sound(sound, 1, 0)], [], [])
+    cut = _mix(4 * SAMPLE_RATE, [Sound(sound, 1, 0, offset=0.5, trim_end=0.5)], [], [])
+    faded = _mix(4 * SAMPLE_RATE, [Sound(sound, 1, 0, offset=0.5, trim_end=0.5, fade_out=0.5)], [], [])
+
+    # It starts when it did, with its loud part, and ends when that does.
+    assert level(cut, 1.1, 1.9) == pytest.approx(level(whole, 1.6, 2.4), rel=0.01)
+    assert level(cut, 2.01, 4) == 0
+    assert level(whole, 2.6, 2.9) > 0
+    assert level(faded, 1.1, 1.4) == pytest.approx(level(cut, 1.1, 1.4), rel=0.01)
+    assert level(faded, 1.9, 2) < level(cut, 1.9, 2) / 5
+
+
 def test_a_sound_is_cut_at_the_scenes_end(files):
     mix = _mix(2 * SAMPLE_RATE, [Sound(files("long.wav", tone(3)), 1.5, 0)], [], [])
     assert mix.shape == (2, 2 * SAMPLE_RATE)
@@ -254,6 +293,40 @@ def test_beds_play_and_fade_with_the_picture(files):
     assert level(mix, 4.01, 5) == 0
     assert level(mix, 1, 1.1) < level(mix, 2, 3) / 5
     assert level(mix, 3.9, 4) < level(mix, 2, 3) / 5
+
+
+def test_a_bed_with_a_place_of_its_own_plays_there(files):
+    bed = Bed(files("music.wav", tone(10)), 0, loop=False, ducked=False, start=1, end=4, fade_in=0, fade_out=1)
+    # The picture's span and fades are for the beds left under it.
+    mix = _mix(6 * SAMPLE_RATE, [], [bed], [], Span(0, 6, fade_in=2, fade_out=2))
+
+    assert level(mix, 0, 0.99) == 0
+    assert level(mix, 4.01, 6) == 0
+    assert level(mix, 1.1, 1.3) == pytest.approx(level(mix, 2, 3), rel=0.01)
+    assert level(mix, 3.9, 4) < level(mix, 2, 3) / 5
+
+
+def test_a_bed_starts_as_far_into_its_file_as_its_offset(files):
+    # A second of a quiet tone, then a loud one.
+    sound = files("music.wav", wav_of(np.concatenate([samples_of(1, 0.05), samples_of(3, 0.5)])))
+    late = _mix(3 * SAMPLE_RATE, [], [Bed(sound, 0, loop=False, ducked=False, offset=0.5)], [])
+    whole = _mix(3 * SAMPLE_RATE, [], [Bed(sound, 0, loop=False, ducked=False)], [])
+
+    assert level(late, 0.6, 0.9) == pytest.approx(level(whole, 1.1, 1.4), rel=0.01)
+    assert level(late, 0.1, 0.4) == pytest.approx(level(whole, 0.6, 0.9), rel=0.01)
+
+
+def test_a_looped_bed_comes_round_from_its_offset(files):
+    # Half a second quiet, then a second loud: with the loop's crossfade, it comes round every second.
+    sound = files("rain.wav", wav_of(np.concatenate([samples_of(0.5, 0.05), samples_of(1, 0.5)])))
+    looped = _mix(4 * SAMPLE_RATE, [], [Bed(sound, 0, loop=True, ducked=False)], [])
+    slid = _mix(4 * SAMPLE_RATE, [], [Bed(sound, 0, loop=True, ducked=False, offset=0.25)], [])
+    # A whole turn of the loop later, it's where it was.
+    turned = _mix(4 * SAMPLE_RATE, [], [Bed(sound, 0, loop=True, ducked=False, offset=1.25)], [])
+
+    assert level(slid, 1.0, 1.2) == pytest.approx(level(looped, 1.25, 1.45), rel=0.01)
+    assert level(turned, 0.5, 3.5) == pytest.approx(level(slid, 0.5, 3.5), rel=0.01)
+    assert level(slid, 3, 3.9) > 0
 
 
 def test_ducked_beds_drop_under_spoken_lines(files):

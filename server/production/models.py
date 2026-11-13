@@ -39,6 +39,18 @@ MAX_TRANSITION_SECONDS = 3.0
 MAX_BLACK_SECONDS = 5.0
 # How a shot follows the one before it: a straight cut, a dissolve that overlaps the two, or a fade out to black and in.
 CutKind = Literal["cut", "dissolve", "fade_black"]
+# The shortest a shot can be trimmed to.
+MIN_SHOT_SECONDS = 0.5
+# How far a sound's level can be moved from the mix's, in dB.
+MIN_GAIN_DB = -40.0
+MAX_GAIN_DB = 12.0
+Gain = Annotated[float, Field(ge=MIN_GAIN_DB, le=MAX_GAIN_DB)]
+# The longest the music or the ambience can take to fade in or out, or a sound effect to fade out; and how long the
+# music or ambience takes where it comes in or goes out away from the picture's own start or end, unless it's set.
+MAX_BED_FADE_SECONDS = 10.0
+BED_FADE_SECONDS = 1.0
+# The shortest a sound effect can be trimmed to.
+MIN_EFFECT_SECONDS = 0.1
 
 
 def required[T](value: T | None, message: str) -> T:
@@ -376,6 +388,43 @@ class Edge(Record):
     black_seconds: float = Field(default=0, ge=0, le=MAX_BLACK_SECONDS)
 
 
+class ShotEdit(Record):
+    """What's changed about a shot when the scene is put together: time cut off the start and the end of its clip
+    (its line and effects stay where they are against its picture), and its line's level."""
+
+    trim_start_seconds: float = Field(default=0, ge=0)
+    trim_end_seconds: float = Field(default=0, ge=0)
+    # In dB over the level lines are mixed at.
+    line_gain_db: Gain = 0
+
+
+class EffectEdit(Record):
+    """What's changed about a sound effect when the scene is put together: time cut off the start and the end of its
+    sound (it still starts when its script says, further into its file), how long it takes to fade out, for one whose
+    end would otherwise stop short, and its level."""
+
+    trim_start_seconds: float = Field(default=0, ge=0)
+    trim_end_seconds: float = Field(default=0, ge=0)
+    fade_out_seconds: float = Field(default=0, ge=0, le=MAX_BED_FADE_SECONDS)
+    # In dB over the level effects are mixed at.
+    gain_db: Gain = 0
+
+
+class BedEdit(Record):
+    """Where the scene's music, or its ambience, plays under it, and how loud."""
+
+    # When it comes in and goes out, in seconds from the scene's start; None for with the picture.
+    start_seconds: float | None = Field(default=None, ge=0)
+    end_seconds: float | None = Field(default=None, gt=0)
+    # How far into its file it starts playing: skips an intro, or slides the sound under the picture.
+    offset_seconds: float = Field(default=0, ge=0)
+    # None for the picture's own fade where it comes in or goes out with the picture, and BED_FADE_SECONDS elsewhere.
+    fade_in_seconds: float | None = Field(default=None, ge=0, le=MAX_BED_FADE_SECONDS)
+    fade_out_seconds: float | None = Field(default=None, ge=0, le=MAX_BED_FADE_SECONDS)
+    # In dB over the level it's mixed at.
+    gain_db: Gain = 0
+
+
 class Editing(Record):
     """How a scene's shots are put together: choices made after the script, which only change the assembled scene and
     its captions' timing, never what a model makes."""
@@ -385,6 +434,12 @@ class Editing(Record):
     ending: Edge = Edge(fade_seconds=1.0)
     # By the ID of the shot each leads into; shots without one are cut to, and IDs no longer in the script are ignored.
     cuts: dict[Id, Cut] = {}
+    # By shot ID; shots without one play their whole clip, and IDs no longer in the script are ignored.
+    shots: dict[Id, ShotEdit] = {}
+    # By effect ID; effects without one play their whole sound, and IDs no longer in the script are ignored.
+    effects: dict[Id, EffectEdit] = {}
+    music: BedEdit = BedEdit()
+    ambience: BedEdit = BedEdit()
 
 
 class SceneState(Record):

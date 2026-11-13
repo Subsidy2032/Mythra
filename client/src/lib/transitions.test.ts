@@ -15,16 +15,16 @@ describe("edgesLabel", () => {
   const none = { fade_seconds: 0, black_seconds: 0 };
 
   it("says how the scene opens and ends", () => {
-    expect(edgesLabel({ opening: none, ending: { fade_seconds: 1, black_seconds: 0 }, cuts: {} })).toBe(
+    expect(edgesLabel({ opening: none, ending: { fade_seconds: 1, black_seconds: 0 }})).toBe(
       "Cuts in · Fades out over 1 s",
     );
-    expect(edgesLabel({ opening: none, ending: none, cuts: {} })).toBe("Cuts in · Cuts out");
+    expect(edgesLabel({ opening: none, ending: none})).toBe("Cuts in · Cuts out");
   });
 
   it("puts black before and after", () => {
     const opening = { fade_seconds: 0.5, black_seconds: 1 };
     const ending = { fade_seconds: 0, black_seconds: 2 };
-    expect(edgesLabel({ opening, ending, cuts: {} })).toBe("1 s of black, then fades in over 0.5 s · Cuts out, then 2 s of black");
+    expect(edgesLabel({ opening, ending})).toBe("1 s of black, then fades in over 0.5 s · Cuts out, then 2 s of black");
   });
 });
 

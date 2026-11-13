@@ -128,7 +128,7 @@ function EffectList({ cells, shot }: { cells: Cell[]; shot: Shot | null }) {
   );
 }
 
-/** What the shot shows and says, from the script. */
+/** What the shot shows and says, from the script, with the way into the shot's editor. */
 function ShotInfo({ project, row }: { project: Project; row: ShotRow }) {
   const { shot } = row;
   const speaker = (id: string | null) =>
@@ -139,6 +139,10 @@ function ShotInfo({ project, row }: { project: Project; row: ShotRow }) {
       <p className={styles.shotNumber}>{idLabel(row.id)}</p>
       {shot ? (
         <>
+          <Link href={`?edit=${row.id}`} scroll={false} className={styles.editShot} aria-label={`Edit ${idLabel(row.id)}`}>
+            <Icon name="edit" size={13} />
+            Edit
+          </Link>
           <p className={styles.visual}>{shot.visual}</p>
           {(shot.camera || location) && (
             <p className={styles.camera}>{[location, shot.camera].filter(Boolean).join(" · ")}</p>

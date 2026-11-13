@@ -24,8 +24,9 @@ const NOTES: Record<Exclude<CellState, "done" | "skipped">, string> = {
 
 /**
  * The whole scene as one video, with its captions, once its shots are put together; until then, where that stands. An
- * out-of-date one still plays, with a way to put it together again. Its takes open from the badge, and the video and
- * its captions download from links under it.
+ * out-of-date one still plays, with a way to put it together again. Its takes open from the badge, the video and its
+ * captions download from links under it, and "Edit the scene" opens its editor, which works from the shots' own files,
+ * so also before the scene is put together.
  */
 export function ScenePlayer({
   projectId,
@@ -75,6 +76,13 @@ export function ScenePlayer({
           {captions && <track kind="captions" src={captions} label="Captions" />}
         </video>
       )}
+      <div className={styles.cardActions}>
+        <Link href="?edit=scene" scroll={false} className={controls.secondary}>
+          <Icon name="edit" size={16} />
+          Edit the scene
+        </Link>
+        <span className={controls.hint}>Trim shots, move sounds against the picture, and set the music and the levels.</span>
+      </div>
       {url && (
         <div className={styles.cardActions} role="group" aria-label="Download">
           <a href={selectedUrl(project, video, { download: true })!} download className={controls.secondary}>

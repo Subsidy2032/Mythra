@@ -328,7 +328,7 @@ def test_api_suggests_text(client, kit_defaults):
     assert response.status_code == 200
     assert response.json() == {"field": "description", "text": "A tired keeper", "image_base64": None,
                                "audio_base64": None, "audio_extension": None, "duration_seconds": None,
-                               "voice": None, "seed": None}
+                               "voice": None, "seed": None, "cost": None, "currency": "USD"}
 
 
 def test_api_suggests_images_base64_encoded(client, kit_defaults):
@@ -351,7 +351,7 @@ def test_api_suggests_voice_ids(client, kit_defaults):
         "audio_base64": None, "audio_extension": None, "duration_seconds": None,
         "voice": {"id": "kit-deep", "name": "Deep", "description": "A low older voice",
                   "sample_url": "https://voices.example/kit-deep.mp3"},
-        "seed": None,
+        "seed": None, "cost": None, "currency": "USD",
     }
 
 

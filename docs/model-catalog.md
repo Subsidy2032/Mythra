@@ -17,7 +17,7 @@ docker compose run --rm migrate && docker compose restart api worker
 ```
 
 ## Add a client
-A client needs nothing outside its own files. Put a platform's clients in a package of their own, such as `server/clients/google_client/` (every module under `server/clients/` is imported, so its classes register themselves):
+A client needs nothing outside its own files but its prices (see What a model costs). Put a platform's clients in a package of their own, such as `server/clients/google_client/` (every module under `server/clients/` is imported, so its classes register themselves):
 
 ```python
 # google_client.py: the platform's shared base
@@ -73,6 +73,15 @@ models = ["sync/lipsync-2-pro", "sync/lipsync-2"]
 - **Each deployment can override any group or model** with `MYTHRA_MODEL_LIMITS`, a JSON object by group or model name, for its accounts' plans. A number sets `at_once`; an object sets what it gives and keeps the file's others: `MYTHRA_MODEL_LIMITS={"sync": 3, "anthropic/claude-opus-5-5": {"per_minute": 5000}}`. A model in a group is set through its group.
 - **Why a job waits** is on the job while it runs (`waiting` in `docs/api.md`), such as "Waits for openai/gpt-image-2.5-flare, which starts 5 a minute", and the client's jobs bar says so.
 - A worker refuses to start with an invalid file or override (a limit below 1, an unknown kind of limit, a model listed twice, an unknown group), and a test checks the file names only models clients declare.
+
+## What a model costs
+Every call of a model is recorded with what it used and what it cost (`server/costs/`, and Costs in `docs/api.md`). The client measures; the prices are in `server/model_prices.toml`.
+
+- **What a client reports.** A call's usage is meters by name, in the units its provider charges by. By default they're its model type's (`DEFAULT_METERS` in `server/clients/usage.py`): seconds of video, music, sound or lip-synced video, characters spoken, images, or a text model's input and output tokens, worked out from the request. A client whose provider charges by something else lists its own `METERS` (OpenAI's tokens in and out, ElevenLabs' `credits`, sync.so's `frames`). A client whose provider says what a call used sets `self.usage` in `generate()`, before returning, and before raising when the provider bills a failure (Claude bills a refusal's tokens); otherwise a successful call used what its request asks for, and a failed one nothing.
+- **Estimates.** `expected_usage(size)` says what a call will use before it's made, from a `Size` (the prompt's or line's characters, how long what it makes is, how many images go with it); by default in the model type's units. Override it when the client charges otherwise (OpenAI's output tokens for the size and quality it asks for). Leave out what the request can't tell, such as a text model's reply: estimates then take it from the user's earlier calls.
+- **The price.** Give each model a rate per unit of every meter its client lists, under `[models."platform/id"]`, and say how its platform is billed under `[platforms.<name>]`: `per_use` (rates in dollars; a subscription paid as well isn't counted), `allowance` (rates in the plan's units, each worth the plan's price over what it allows), `free` or `fake`. An allowance needs `plan_prices` (by the plan name the provider reports, for a client that implements `SubscriptionInfo`, which is asked at most once an hour) or `plan_price`, and `allowance` for a client that can't say. Use the provider's list prices for its entry plan, with the source in a comment. A test checks every model of a priced platform has a rate for each of its client's meters.
+- **Each deployment** can override any platform or model with `MYTHRA_MODEL_PRICES`, a JSON object by platform or model name, setting what it gives: `MYTHRA_MODEL_PRICES={"elevenlabs": {"plan_price": 99}, "sync/sync-3": {"frames": 0.00508}}`. The API and workers refuse to start with an invalid file or override.
+- A call whose price isn't set is recorded without a cost, shown as unpriced. Changing a price doesn't change what earlier calls cost.
 
 ## Changing models
 - **Fix a model's capabilities**: change its entry in `MODELS`. The next sync updates the row.

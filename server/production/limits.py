@@ -9,16 +9,15 @@ A model the file doesn't list runs one request at a time, with no limit per minu
     limits.limit_for(model)   # Limit(key="sync", at_once=1)
 """
 
-import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated
 
-import pydantic
 from pydantic import Field
 
 from server.config import get_settings
+from server.config_files import read_toml, validate
 from server.constants.ai_platforms import Model
 from server.paths import MODEL_LIMITS_FILE
 from server.production.models import Id, Record
@@ -106,10 +105,7 @@ def load_limits(
     path: Path = MODEL_LIMITS_FILE, overrides: Mapping[str, int | Mapping[str, int]] | None = None
 ) -> Limits:
     """The limits in path, with overrides (the MYTHRA_MODEL_LIMITS setting by default) over them."""
-    try:
-        data = tomllib.loads(path.read_text())
-    except tomllib.TOMLDecodeError as error:
-        raise LimitsConfigError(f"{path.name}: {error}") from error
+    data = read_toml(path, LimitsConfigError)
     try:
         return Limits.parse(data, get_settings().mythra_model_limits if overrides is None else overrides)
     except LimitsConfigError as error:
@@ -121,11 +117,4 @@ def _limit(key: str, entry: _Entry) -> Limit:
 
 
 def _validate[T: Record](model: type[T], data: object, where: str = "") -> T:
-    try:
-        return model.model_validate(data)
-    except pydantic.ValidationError as error:
-        problems = "; ".join(
-            f"{'.'.join(map(str, (where, *each['loc']) if where else each['loc']))}: {each['msg']}"
-            for each in error.errors()
-        )
-        raise LimitsConfigError(problems) from error
+    return validate(model, data, LimitsConfigError, where)

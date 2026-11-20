@@ -26,7 +26,7 @@ class GoogleVideoClient(GoogleClient[VideoInput, bytes], model_type=ModelType.VI
             "https://ai.google.dev/api/interactions-api and calls to the API on 2026-10-27. Makes 3 to 10 s at 24 fps, "
             "any length in between (4.5 s gave 4.50 s), in 16:9 or 9:16. Takes a first frame and reference images: "
             "Google's guide shows 6, and a first frame with 12 was accepted. The same seed gave nearly the same clip. "
-            "Always makes a soundtrack; the client asks for silence and drops it. About $0.10/s at 720p, no free tier.",
+            "Always makes a soundtrack; the client asks for silence and drops it. No free tier.",
         ),
     )
 

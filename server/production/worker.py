@@ -347,9 +347,10 @@ class Worker:
             with log_context(job=job.id, project=job.project_id, scene=job.scene):
                 if job.kind == "change_take":
                     take, change = required(job.take, "A change has a take"), required(job.change, "A change has words")
-                    self.pipeline.change_take(job.project_id, job.scene, action, take=take, change=change)
+                    self.pipeline.change_take(job.project_id, job.scene, action, take=take, change=change,
+                                              user_id=job.user_id)
                 else:
-                    self.pipeline.run_target(job.project_id, job.scene, action, redo=redo)
+                    self.pipeline.run_target(job.project_id, job.scene, action, redo=redo, user_id=job.user_id)
             done = True
         finally:
             try:

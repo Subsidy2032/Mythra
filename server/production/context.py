@@ -11,7 +11,7 @@ import pydantic
 
 from server.catalog import Catalog
 from server.clients.base_client import BaseClient
-from server.clients.logged_client import LoggedClient
+from server.clients.logged_client import Call, LoggedClient, OnCall
 from server.constants.ai_platforms import Model
 from server.production.models import Project, SceneState, Script, Shot, Slot, Take
 from server.production.steps.base_step import InputFile, Plan, Step, StepError
@@ -23,10 +23,16 @@ SeedSource = Literal["output", "entry", "project"]
 
 
 class StepContext:
-    def __init__(self, store: ProjectStore, project: Project, scene: SceneState | None = None) -> None:
+    def __init__(
+        self, store: ProjectStore, project: Project, scene: SceneState | None = None, *, user_id: int | None = None
+    ) -> None:
         self.store = store
         self.project = project
         self.scene = scene
+        # Who the run is for, and the model calls made through the context's clients since they were last recorded
+        # (Pipeline records them with what they made, server/costs/ledger.py).
+        self.user_id = user_id
+        self.calls: list[Call] = []
         self._scripts: dict[str, Script] = {}
         self._saved_project = _snapshot(project)
         self._saved_scene = _snapshot(scene)
@@ -89,8 +95,14 @@ class StepContext:
         return self.catalog.model(choice.platform, choice.model_id)
 
     def client(self, step: Step, plan: Plan) -> LoggedClient:
-        """A client for the step's model, giving it the plan's seed; every call through it is logged."""
-        return client_for(self.model(step), plan.seed)
+        """A client for the step's model, giving it the plan's seed; every call through it is logged, and kept in calls
+        to be recorded."""
+        return client_for(self.model(step), plan.seed, self.calls.append)
+
+    def take_calls(self) -> list[Call]:
+        """The calls made since this was last asked, to record."""
+        calls, self.calls = self.calls, []
+        return calls
 
     def plan(self, step: Step, target: Target) -> Plan:
         """The step's plan for a target, with its seed (see seed) when there is one."""
@@ -227,9 +239,10 @@ class StepContext:
         return self.scene
 
 
-def client_for(model: Model, seed: int | None = None) -> LoggedClient:
-    """A client for a model, giving every call the seed (for a model that takes one); every call is logged."""
-    return LoggedClient(BaseClient.get_client_class(model.platform, model.type)(model), seed)
+def client_for(model: Model, seed: int | None = None, on_call: OnCall | None = None) -> LoggedClient:
+    """A client for a model, giving every call the seed (for a model that takes one); every call is logged, and told
+    to on_call."""
+    return LoggedClient(BaseClient.get_client_class(model.platform, model.type)(model), seed, on_call)
 
 
 _EMPTY_SLOT = Slot().model_dump()

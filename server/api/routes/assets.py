@@ -7,7 +7,7 @@ An asset has a main image and may have extra ones (a side view, an open box). Th
 from fastapi import APIRouter, UploadFile
 from fastapi.responses import FileResponse
 
-from server.api.deps import Idle, PipelineDep, QueueDep
+from server.api.deps import CurrentUserDep, Idle, PipelineDep, QueueDep
 from server.api.schemas import AssetOut, ChangeRequest, ExtraImageCreate, ExtraImageUpdate, SeedChoice, TakeChoice
 from server.production.jobs import Job
 from server.production.models import AssetKind, ExtraImage, Slot
@@ -57,9 +57,11 @@ def get_asset(
 
 
 @router.post(ASSET + "/jobs", status_code=202)
-def generate(project_id: str, kind: AssetKind, asset_id: str, queue: QueueDep, image: str | None = None) -> Job:
+def generate(
+    project_id: str, kind: AssetKind, asset_id: str, queue: QueueDep, user: CurrentUserDep, image: str | None = None
+) -> Job:
     """Queue a new reference image take."""
-    return queue.enqueue_asset(project_id, kind, asset_id, image)
+    return queue.enqueue_asset(project_id, kind, asset_id, image, user_id=user.id)
 
 
 @router.post(ASSET + "/changes", status_code=202)
@@ -70,12 +72,13 @@ def change_take(
     body: ChangeRequest,
     pipeline: PipelineDep,
     queue: QueueDep,
+    user: CurrentUserDep,
     image: str | None = None,
 ) -> Job:
     """Queue a new take of the reference image, made from one of its takes changed as described. A must-match prop's
     image can be changed too, though its label or logo may change with it."""
     action = pipeline.asset_change_action(project_id, kind, asset_id, body.take, image=image)
-    return queue.enqueue_change(project_id, action, body.take, body.change)
+    return queue.enqueue_change(project_id, action, body.take, body.change, user_id=user.id)
 
 
 @router.get(ASSET + "/dependents")

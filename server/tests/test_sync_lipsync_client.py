@@ -16,6 +16,8 @@ from server.clients.mock_client.mock_mp4 import mp4, panning
 from server.clients.payloads import LipSyncInput
 from server.clients.sync_client import sync_api
 from server.clients.sync_client.sync_lipsync_client import SyncLipSyncClient
+from server.clients.usage import Size
+from server.clients.video_files import video_length
 from server.constants.ai_platforms import ModelType
 
 SYNC_3, PRO, DRAFT = SyncLipSyncClient.MODELS
@@ -166,3 +168,16 @@ def test_without_a_key_says_where_to_set_it(api, monkeypatch):
     with pytest.raises(MissingApiKeyError, match=r"Set SYNC_API_KEY in \.env to use sync models"):
         SyncLipSyncClient(PRO).generate(LipSyncInput(VIDEO, AUDIO))
     assert not api.requests
+
+
+def test_a_finished_job_reports_the_frames_it_made(api):
+    client = SyncLipSyncClient(PRO)
+    client.generate(LipSyncInput(VIDEO, AUDIO))
+
+    length = video_length(VIDEO)
+    assert length is not None and length[1] > 0
+    assert client.usage == {"frames": length[1]}
+
+
+def test_estimates_frames_at_the_video_models_rate():
+    assert SyncLipSyncClient(PRO).expected_usage(Size(seconds=4)) == {"frames": 96}

@@ -21,15 +21,20 @@ from collections import Counter
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from enum import Enum
 from pathlib import Path
 from typing import Any, Literal, get_args
 
 from server.catalog import Catalog
 from server.clients.base_client import BaseClient
+from server.clients.logged_client import Call
 from server.clients.payloads import AudioOutput, ImageInput, SpeechInput, Voice
 from server.clients.speech_client import SpeechVoices, VoiceCloning
 from server.constants.ai_platforms import Model, ModelType
+from server.costs.estimates import Estimator, OutputCosts, ProjectCosts, SceneCosts, project_costs, scene_costs
+from server.costs.ledger import ChargeKind, Ledger
+from server.costs.prices import Priced, Prices, load_prices
 from server.logs import log_context, log_event
 from server.production.audio import read_audio
 from server.production.captions import read_webvtt, render_srt
@@ -266,8 +271,13 @@ def _info(message: str, **fields) -> None:
 
 
 class Pipeline:
-    def __init__(self, store: ProjectStore | None = None) -> None:
+    def __init__(
+        self, store: ProjectStore | None = None, *, prices: Prices | None = None, ledger: Ledger | None = None
+    ) -> None:
         self.store = store or ProjectStore.from_settings()
+        # What model calls cost, and the record of every call (server/costs/).
+        self.prices = prices or load_prices()
+        self.ledger = ledger or Ledger(self.store.sessions, self.prices)
 
     # Projects and the bible
 
@@ -756,8 +766,9 @@ class Pipeline:
         _info("project seed set" if seed is not None else "project seed unset", model_type=model_type.value,
               seed=seed)
 
-    def suggest(self, request: SuggestionRequest) -> Suggestion:
-        """Suggest a value for one field of a project being created or edited (see suggestions.py); saves nothing.
+    def suggest(self, request: SuggestionRequest, *, user_id: int | None = None) -> Suggestion:
+        """Suggest a value for one field of a project being created or edited (see suggestions.py); saves nothing but
+        the record of its model calls, for user_id. The suggestion says what they cost.
 
         An existing project's suggestions use the models its script, reference image, voice, music and sound steps
         use.
@@ -773,7 +784,12 @@ class Pipeline:
             voices = []
             if request.field == "voice":
                 voices = _voices(self._suggestion_model(request, VOICE_STEP))
-            suggestion = suggest(request, model, voices)
+            calls: list[Call] = []
+            try:
+                suggestion = suggest(request, model, voices, on_call=calls.append)
+            finally:
+                priced = self._record(calls, user_id=user_id, project_id=request.project_id, kind="suggestion")
+            suggestion = replace(suggestion, cost=_total(priced))
             entry = request.entry
             # The model call itself is logged with its model and time.
             _info("suggestion made", field=request.field, entry=entry and f"{entry.kind} {entry.index}",
@@ -805,15 +821,22 @@ class Pipeline:
         """The voices a speech model offers, for characters and the narrator to choose from."""
         return _voices(self.store.load_catalog().model(platform, model_id))
 
-    def voice_sample(self, platform: str, model_id: str, voice_id: str) -> AudioOutput:
-        """VOICE_SAMPLE_LINE spoken in one of a speech model's voices, to hear it before choosing it; saves nothing.
+    def voice_sample(
+        self, platform: str, model_id: str, voice_id: str, *, user_id: int | None = None
+    ) -> AudioOutput:
+        """VOICE_SAMPLE_LINE spoken in one of a speech model's voices, to hear it before choosing it; saves nothing but
+        the record of the call, for user_id.
 
         It runs the model, so for a voice with a recording from its provider (sample_url), play that instead.
         """
         model = _usable(self.store.load_catalog().model(platform, model_id), ModelType.SPEECH, "A voice sample")
         if voice_id not in {voice.id for voice in _voices(model)}:
             raise LookupError(f"{model} has no voice {voice_id!r}")
-        return client_for(model).generate(SpeechInput(VOICE_SAMPLE_LINE, voice_id))
+        calls: list[Call] = []
+        try:
+            return client_for(model, on_call=calls.append).generate(SpeechInput(VOICE_SAMPLE_LINE, voice_id))
+        finally:
+            self._record(calls, user_id=user_id, project_id=None, kind="voice_sample")
 
     def models_without_clients(self) -> list[Model]:
         """Catalog models (not retired) that can't run because no client is registered for them."""
@@ -1097,11 +1120,13 @@ class Pipeline:
         return readiness
 
     @_logged
-    def run_target(self, project_id: str, scene: int | None, action: Action, *, redo: bool = False) -> None:
+    def run_target(
+        self, project_id: str, scene: int | None, action: Action, *, redo: bool = False, user_id: int | None = None
+    ) -> None:
         """Run a step for one target (in the scene, or a bible asset's with None), from the project as it is now, so
         it sees what other runs saved. Unless it's a redo, an output that no longer needs work (another run made it)
-        is left as it is."""
-        ctx = self._context(project_id, scene)
+        is left as it is. Its model call is recorded for user_id."""
+        ctx = self._context(project_id, scene, user_id=user_id)
         step = _step(action.step)
         if not redo and self._state(ctx, step, action.target)[0] not in NEEDS_WORK:
             _info("step not needed", step=step.NAME, target=action.target.describe())
@@ -1386,12 +1411,7 @@ class Pipeline:
         main image before the extra ones."""
         ctx = self._context(project_id)
         step = _step("reference_image")
-        return [
-            self._status(ctx, step, Target.for_asset(kind, entry.id, image))
-            for kind in get_args(AssetKind)
-            for entry in ctx.project.entries(kind)
-            for image in [None, *(extra.id for extra in entry.extra_images)]
-        ]
+        return [self._status(ctx, step, target) for target in _reference_targets(ctx.project)]
 
     @_logged
     def asset_slot(self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None) -> Slot:
@@ -1440,7 +1460,9 @@ class Pipeline:
         return Action(step.NAME, target)
 
     @_logged
-    def change_take(self, project_id: str, scene: int | None, action: Action, *, take: int, change: str) -> None:
+    def change_take(
+        self, project_id: str, scene: int | None, action: Action, *, take: int, change: str, user_id: int | None = None
+    ) -> None:
         """Make a new take of an image output (in the scene, or a bible asset's with None) from one of its takes,
         changed as described, such as "remove the water": the step's model gets the take as its one reference image,
         with the words, and the take stays as it was.
@@ -1448,9 +1470,9 @@ class Pipeline:
         The new take is in use from then on. Like an uploaded take, it counts as made from what the step is made from
         now, so it stays done until that changes. It records the take it was changed from as its input, so a chain of
         changes can be followed back, and a new seed for a model that takes one. A failure doesn't mark the output
-        failed, since the take in use is still as it was.
+        failed, since the take in use is still as it was. Its model call is recorded for user_id.
         """
-        ctx = self._context(project_id, scene)
+        ctx = self._context(project_id, scene, user_id=user_id)
         step, target = _step(action.step), action.target
         with log_context(step=step.NAME, target=target.describe()):
             source = self._change_source(ctx, step, target, take)
@@ -1474,8 +1496,9 @@ class Pipeline:
             started = time.perf_counter()
             _info("take change started", take=take)
             try:
-                data = client_for(model, seed).generate(request)
+                data = client_for(model, seed, ctx.calls.append).generate(request)
             except Exception as error:
+                self._record_calls(ctx, step, target, None, kind="change")
                 expected = isinstance(error, StepError)
                 log_event(logger, logging.WARNING if expected else logging.ERROR, "take change failed",
                           exc_info=not expected, seconds=_since(started), error=str(error) or type(error).__name__)
@@ -1498,7 +1521,7 @@ class Pipeline:
                 model=str(model),
                 inputs=[TakeInput(output=target.slot_key(step.NAME), take=source.number)],
             )
-            ctx.save_output(step, target)
+            self._save_recording(ctx, step, target, new, kind="change")
             _info("take changed", take=new.number, changed_from=source.number, seconds=_since(started))
 
     @_logged
@@ -1570,10 +1593,10 @@ class Pipeline:
             raise LookupError(f"{entry.name} has no image {image!r}")
         return Target.for_asset(kind, asset_id, image)
 
-    def _context(self, project_id: str, scene: int | None = None) -> StepContext:
+    def _context(self, project_id: str, scene: int | None = None, *, user_id: int | None = None) -> StepContext:
         project = self.store.load_project(project_id)
         state = None if scene is None else self.store.load_scene(project_id, scene)
-        return StepContext(self.store, project, state)
+        return StepContext(self.store, project, state, user_id=user_id)
 
     def _target(
         self, ctx: StepContext, step_name: str, scene: int, shot: str | None, effect: str | None = None
@@ -1765,17 +1788,103 @@ class Pipeline:
         except Exception as error:
             # Provider errors are recorded too, so a failed shot shows up in status and can be retried.
             slot.error = str(error) or type(error).__name__
-            ctx.save_output(step, target)
+            try:
+                ctx.save_output(step, target)
+            finally:
+                self._record_calls(ctx, step, target, None)
             # A StepError is an expected problem (such as a missing voice); anything else gets a traceback.
             expected = isinstance(error, StepError)
             log_event(logger, logging.WARNING if expected else logging.ERROR, "step failed",
                       exc_info=not expected, seconds=_since(started), error=slot.error)
             raise StepFailedError(f"{step.NAME} failed for {target.describe()}: {slot.error}") from error
-        ctx.save_output(step, target)
+        self._save_recording(ctx, step, target, take)
         if take is None:
             _info("step skipped", reason=plan.skip_reason)
         else:
             _info("step finished", take=take.number, seconds=_since(started))
+
+    # Costs (server/costs/), estimated as user_id works
+
+    @_logged
+    def scene_costs(self, project_id: str, scene: int, *, user_id: int | None = None) -> SceneCosts:
+        """What a scene, its shots and each of its outputs have cost and are expected to cost."""
+        ctx = self._context(project_id, scene)
+        estimator = Estimator.for_user(self.ledger, user_id)
+        return scene_costs(ctx, STEPS, estimator, self.ledger.project_spending(project_id), self._needs_work)
+
+    @_logged
+    def project_costs(self, project_id: str, *, user_id: int | None = None) -> ProjectCosts:
+        """What a project, each of its scenes and its reference images have cost and are expected to cost. It
+        estimates every scene, so it reads about as much as scene_costs() for each."""
+        ctx = self._context(project_id)
+        scenes = [
+            StepContext(self.store, ctx.project, self.store.load_scene(project_id, number))
+            for number in self.store.scene_numbers(project_id)
+        ]
+        estimator = Estimator.for_user(self.ledger, user_id)
+        return project_costs(ctx, scenes, STEPS, _step("reference_image"), _reference_targets(ctx.project), estimator,
+                             self.ledger.project_spending(project_id), self._needs_work)
+
+    @_logged
+    def output_costs(
+        self,
+        project_id: str,
+        scene: int,
+        step_name: str,
+        shot: str | None = None,
+        *,
+        effect: str | None = None,
+        user_id: int | None = None,
+    ) -> OutputCosts:
+        """What one of a scene's outputs, and each of its takes, cost, and what another take costs."""
+        ctx = self._context(project_id, scene)
+        return self._output_costs(ctx, _step(step_name), self._target(ctx, step_name, scene, shot, effect), user_id)
+
+    @_logged
+    def asset_costs(
+        self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None, user_id: int | None = None
+    ) -> OutputCosts:
+        """What a reference image, and each of its takes, cost, and what another take costs."""
+        ctx = self._context(project_id)
+        return self._output_costs(ctx, _step("reference_image"), self._asset_target(ctx, kind, asset_id, image),
+                                  user_id)
+
+    def _output_costs(self, ctx: StepContext, step: Step, target: Target, user_id: int | None) -> OutputCosts:
+        project_id = ctx.project.id
+        key = (target.scene, target.slot_key(step.NAME))
+        spent = self.ledger.project_spending(project_id).by_output.get(key)
+        output = Estimator.for_user(self.ledger, user_id).output(ctx, step, target, spent,
+                                                                  self._needs_work(ctx, step, target))
+        return OutputCosts(output, self.ledger.take_costs(project_id, step.NAME, target))
+
+    def _needs_work(self, ctx: StepContext, step: Step, target: Target) -> bool:
+        return self._state(ctx, step, target)[0] in NEEDS_WORK
+
+    def _save_recording(
+        self, ctx: StepContext, step: Step, target: Target, take: Take | None, *, kind: ChargeKind = "take"
+    ) -> None:
+        """Save a run's output, then record its model calls with the take they made, or none if the save failed."""
+        saved = None
+        try:
+            ctx.save_output(step, target)
+            saved = take
+        finally:
+            self._record_calls(ctx, step, target, None if saved is None else saved.number, kind=kind)
+
+    def _record_calls(
+        self, ctx: StepContext, step: Step, target: Target, take: int | None, *, kind: ChargeKind = "take"
+    ) -> None:
+        self._record(ctx.take_calls(), user_id=ctx.user_id, project_id=ctx.project.id, kind=kind, step=step.NAME,
+                     target=target, take=take)
+
+    def _record(self, calls: list[Call], **charge: Any) -> list[Priced]:
+        """Record model calls in the ledger, returning their costs. The ledger failing leaves their costs unrecorded
+        rather than failing what they made."""
+        try:
+            return self.ledger.record(calls, **charge)
+        except Exception:
+            log_event(logger, logging.ERROR, "model calls not recorded", exc_info=True, calls=len(calls))
+            return []
 
     def _upload(
         self, ctx: StepContext, step: Step, target: Target, data: bytes, duration_seconds: float | None
@@ -1842,6 +1951,24 @@ class Pipeline:
         slot = ctx.slot(step_name, target)
         chosen = slot.selected_take() if take is None else slot.take(take)
         return _require(chosen, f"No {step_name} take is selected for {target.describe()}")
+
+
+def _reference_targets(project: Project) -> list[Target]:
+    """Every reference image in the bible: each character's, then each location's and prop's, the main image before
+    the extra ones."""
+    return [
+        Target.for_asset(kind, entry.id, image)
+        for kind in get_args(AssetKind)
+        for entry in project.entries(kind)
+        for image in [None, *(extra.id for extra in entry.extra_images)]
+    ]
+
+
+def _total(priced: list[Priced]) -> Decimal | None:
+    """What some calls cost in all, None when any's cost isn't known (or there were none)."""
+    if not priced or any(each.cost is None for each in priced):
+        return None
+    return sum((each.cost for each in priced if each.cost is not None), Decimal(0))
 
 
 def _new_seed() -> int:

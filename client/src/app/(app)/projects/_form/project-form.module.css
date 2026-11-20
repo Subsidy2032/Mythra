@@ -650,6 +650,14 @@ label.imageButton::before {
   color: var(--muted);
 }
 
+/* What a suggestion cost. */
+.suggestionCost {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
 /* A model's suggestion, in a card lit along its edge. */
 .suggestion {
   display: grid;

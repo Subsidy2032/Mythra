@@ -5,6 +5,7 @@ unless the clip has to get longer."""
 from dataclasses import dataclass
 
 from server.clients.payloads import VideoInput
+from server.clients.usage import Size
 from server.constants.ai_platforms import Model, ModelType
 from server.production.audio import InvalidAudioError, read_audio
 from server.production.models import (
@@ -50,6 +51,18 @@ class VideoStep(Step):
             return dependencies
         # Its own references, since the keyframe's model may take fewer.
         return dependencies + [("reference_image", reference) for reference in sent_references(ctx, self, shot)]
+
+    def size(self, ctx, target):
+        # Its plan needs the keyframe's and reference images' takes; the clip's length is known without them (from the
+        # voice once it's made, from the script's plan before).
+        shot = ctx.shot(target)
+        model = ctx.model(self)
+        references = sent_references(ctx, self, shot)
+        return Size(
+            chars=len(describe_video(ctx.project, shot, references)),
+            seconds=clip_seconds(model, line_end(ctx, target), shot.seconds),
+            images=len(references) + model.supports_first_frame,
+        )
 
     def plan(self, ctx, target):
         shot = ctx.shot(target)

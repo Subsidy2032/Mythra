@@ -7,15 +7,19 @@ can give different replies.
 
 A safety classifier can decline a request (a refusal). For Claude Opus 5.5 the API then retries it on the model
 Anthropic recommends for that kind of refusal (fallbacks "default"); Claude Haiku 5.5 has no such fallback.
+
+Each call reports the tokens the API billed (its usage): input and output tokens, the output including the thinking. A
+refused or cut-off reply is billed too, so it's reported before the error is raised.
 """
 
 from typing import Any
 
 import anthropic
-from anthropic.types.beta import BetaMessage
+from anthropic.types.beta import BetaMessage, BetaUsage
 
 from server.clients.anthropic_client.anthropic_client import AnthropicClient
 from server.clients.payloads import TextInput
+from server.clients.usage import Usage
 from server.constants.ai_platforms import Model, ModelType
 
 # Room for the thinking as well as the reply: a script with many shots is long. Streamed, so a long reply doesn't
@@ -41,14 +45,13 @@ class AnthropicTextClient(AnthropicClient[TextInput, str], model_type=ModelType.
     MODELS = (
         Model(
             "anthropic", "claude-opus-5-5", ModelType.TEXT,
-            notes=f"{_VERIFIED} $4 / $20 per million input / output tokens. Always thinks; effort sets how much "
+            notes=f"{_VERIFIED} Always thinks; effort sets how much "
             "(default medium). No seed: sampling settings are refused. Refusals are retried on Anthropic's "
             "recommended model (fallbacks default).",
         ),
         Model(
             "anthropic", "claude-haiku-5-5", ModelType.TEXT,
-            notes=f"{_VERIFIED} $0.10 / $0.50 per million input / output tokens for prompts up to 100K tokens "
-            "($0.50 / $2.50 above). Thinks by default; effort sets how much (default medium). No seed: sampling "
+            notes=f"{_VERIFIED} Thinks by default; effort sets how much (default medium). No seed: sampling "
             "settings are refused. No server-side fallback for refusals.",
         ),
     )
@@ -64,6 +67,7 @@ class AnthropicTextClient(AnthropicClient[TextInput, str], model_type=ModelType.
             ) from error
         except anthropic.APIConnectionError as error:
             raise ClaudeApiError(f"The Claude API isn't reachable: {error}") from error
+        self.usage = billed(message.usage)
         return reply_text(message)
 
 
@@ -78,6 +82,17 @@ def request_params(model_id: str, input_data: TextInput) -> dict[str, Any]:
         params["betas"] = [FALLBACK_BETA]
         params["fallbacks"] = "default"
     return params
+
+
+def billed(usage: BetaUsage) -> Usage:
+    """The tokens a reply was billed for. Prompt caching isn't used, so cache tokens are only reported when there are
+    any; they have no price yet (server/model_prices.toml), so such a call's cost shows as unknown rather than wrong."""
+    used: Usage = {"input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens}
+    if usage.cache_creation_input_tokens:
+        used["cache_write_tokens"] = usage.cache_creation_input_tokens
+    if usage.cache_read_input_tokens:
+        used["cache_read_tokens"] = usage.cache_read_input_tokens
+    return used
 
 
 def reply_text(message: BetaMessage) -> str:

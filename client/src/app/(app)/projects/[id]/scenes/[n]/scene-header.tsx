@@ -17,7 +17,9 @@ const BUSY = "Wait for the running job to finish, or stop it";
 /**
  * The scene's number and direction (what happens in it, which the script is written from) with about how long it
  * should run (targetSeconds) against how long its shots run as planned (plannedSeconds, null without a script), the
- * button that runs everything that can run, and deleting the scene. summary: what a run would make, by step.
+ * button that runs everything that can run, and deleting the scene. summary: what a run would make, by step, with
+ * what one take of each costs; runCost: the same for the whole run. costs: what the scene has cost and is expected to,
+ * and how that was worked out.
  * scripted: the scene has a script, so the summary counts its shots' outputs. waiting: the outputs a run stops before,
  * since they need the user first. running: one of the scene's jobs hasn't finished. busy: a job of the project runs,
  * so edits wait.
@@ -30,6 +32,8 @@ export function SceneHeader({
   targetSeconds,
   plannedSeconds,
   summary,
+  runCost,
+  costs,
   waiting,
   scripted,
   running,
@@ -40,7 +44,9 @@ export function SceneHeader({
   direction: string | null;
   targetSeconds: number | null;
   plannedSeconds: number | null;
-  summary: { label: string; count: number }[];
+  summary: { label: string; count: number; cost: string }[];
+  runCost: string | null;
+  costs: { text: string; note: string };
   waiting: { output: string; needs: string }[];
   scripted: boolean;
   running: boolean;
@@ -115,6 +121,9 @@ export function SceneHeader({
             </button>
           </>
         )}
+        <p className={styles.costs} title={costs.note}>
+          {costs.text}
+        </p>
         {error && (
           <p className={controls.error} role="alert">
             {error}
@@ -155,13 +164,15 @@ export function SceneHeader({
         >
           <p>This makes, step by step, everything that isn&apos;t made yet or is out of date:</p>
           <ul className={styles.summary}>
-            {summary.map(({ label, count }) => (
+            {summary.map(({ label, count, cost }) => (
               <li key={label}>
                 <span>{label}</span>
                 <span>{count}</span>
+                <span className={styles.summaryCost}>{cost}</span>
               </li>
             ))}
           </ul>
+          {runCost && <p>That&apos;s {runCost}, at one take of each.</p>}
           {waiting.length > 0 && (
             <>
               <p>It stops before these, and what&apos;s made from them, until you do what they need:</p>

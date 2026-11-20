@@ -130,6 +130,12 @@ export function SeedField({
   );
 }
 
+/** What a suggestion cost, when it's known. */
+export function SuggestionCost({ result }: { result: SuggestState | null }) {
+  const cost = result && !("error" in result) ? result.cost : undefined;
+  return cost === undefined ? null : <p className={styles.suggestionCost}>Cost {cost}</p>;
+}
+
 /** The seed a suggestion was made with, to keep for the field's next suggestions. */
 export function SeedUsed({ used, seed }: { used: number | undefined; seed: SeedState }) {
   if (used === undefined) return null;
@@ -183,6 +189,7 @@ export function SuggestText({
         <div className={styles.suggestion} role="group" aria-label={`Suggested ${label}`}>
           <p>{text}</p>
           <SeedUsed used={result && "text" in result ? result.seed : undefined} seed={seed} />
+          <SuggestionCost result={result} />
           <div className={styles.suggestionActions}>
             <button
               type="button"
@@ -241,6 +248,7 @@ export function SuggestImage({
         <div className={styles.suggestion} role="group" aria-label="Suggested image">
           <ZoomableImage src={`data:image/png;base64,${image.image}`} alt="Suggested image" />
           <SeedUsed used={image.seed} seed={seed} />
+          <SuggestionCost result={image} />
           <div className={styles.suggestionActions}>
             <button
               type="button"
@@ -311,6 +319,7 @@ export function SuggestAudio({
             aria-label="Preview of the generated audio"
           />
           <SeedUsed used={audio.seed} seed={seed} />
+          <SuggestionCost result={audio} />
           <div className={styles.suggestionActions}>
             <button
               type="button"

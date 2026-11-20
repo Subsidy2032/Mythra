@@ -232,6 +232,13 @@
   color: var(--muted);
 }
 
+/* What the scene has cost, and is expected to. */
+.sceneCost {
+  margin: 0;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
 /* The next scene: what should happen in it, then the button that adds it. */
 .newScene {
   gap: 12px;

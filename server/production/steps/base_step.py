@@ -4,6 +4,8 @@ A step first builds a Plan: everything it will send to its model. The plan's
 hash is stored with the output, so an output becomes stale exactly when
 something the step reads has changed. Then produce() makes the call.
 
+What a run asks of the model, for estimating its cost before it's made, is its size(): read from the plan by default.
+
 What the user sets on an output for its model (such as where the speaker's face is, for lip sync) is the step's
 SETTINGS, kept with the output (Slot.settings) and set through one route for every step; what the user has to do
 before it can run is its needs().
@@ -14,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from server.clients.payloads import MusicInput, SoundInput
+from server.clients.usage import Size
 from server.constants.ai_platforms import ModelType
 from server.production.models import Record, Take, TakeSource
 from server.production.target import Target
@@ -139,6 +142,17 @@ class Step(ABC):
     def produce(self, ctx: "StepContext", target: Target, plan: Plan) -> StepOutput:
         """Call the model with the plan and return the output to save as a new take."""
 
+    def size(self, ctx: "StepContext", target: Target) -> Size | None:
+        """How much a run for the target asks of the step's model, to estimate what it costs before it's made; None
+        when the run calls no model (a step without one, nothing to make, a project track used as it is). Raises
+        StepError when it can't be told yet.
+
+        By default it's read from the plan: its prompt, its duration_seconds and the files it sends. A step whose plan
+        needs other outputs' takes says how big a run will be without them."""
+        if self.MODEL_TYPE is None:
+            return None
+        return plan_size(ctx.plan(self, target))
+
     def check_settings(self, ctx: "StepContext", target: Target, settings: Record) -> None:
         """Refuse settings (already read with SETTINGS) that don't fit the target as it is: ValueError for ones that
         can't be set, StepError for ones that can't be set yet."""
@@ -158,3 +172,10 @@ class Step(ABC):
         """Why a usable take no longer fits the project, though it was made from the inputs it has now (such as a
         script that uses a character since deleted), which makes it stale; or None."""
         return None
+
+
+def plan_size(plan: Plan) -> Size | None:
+    """How much a plan asks of its model: None when it calls none (it's skipped, or copies a project track in)."""
+    if plan.skip_reason is not None or "track" in plan.params:
+        return None
+    return Size(chars=len(plan.prompt), seconds=plan.params.get("duration_seconds", 0), images=len(plan.files))

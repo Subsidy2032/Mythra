@@ -1,12 +1,14 @@
-"""Calls the ElevenLabs API over HTTP: text to speech, and the voices an account can use.
+"""Calls the ElevenLabs API over HTTP: text to speech, the voices an account can use, and its plan.
 
-See https://elevenlabs.io/docs/api-reference/text-to-speech/convert and .../voices/search.
+See https://elevenlabs.io/docs/api-reference/text-to-speech/convert, .../voices/search and .../user/subscription/get.
 """
 
 import json
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 API_URL = "https://api.elevenlabs.io"
@@ -21,10 +23,23 @@ class ElevenLabsApiError(RuntimeError):
     """The ElevenLabs API couldn't be reached, or refused the request."""
 
 
-def text_to_speech(key: str, voice_id: str, body: dict[str, Any]) -> bytes:
-    """The MP3 of body's text spoken in the voice."""
+@dataclass(frozen=True)
+class Speech:
+    audio: bytes
+    # The credits the request used, from its character-cost header; None when the answer doesn't say.
+    credits: float | None
+
+
+def text_to_speech(key: str, voice_id: str, body: dict[str, Any]) -> Speech:
+    """The MP3 of body's text spoken in the voice, with what it cost."""
     path = f"/v1/text-to-speech/{urllib.parse.quote(voice_id, safe='')}?output_format={OUTPUT_FORMAT}"
-    return _request(key, path, body)
+    audio, headers = _exchange(key, path, body)
+    return Speech(audio, _number(headers.get("character-cost")))
+
+
+def subscription(key: str) -> dict[str, Any]:
+    """The account's plan: its tier, and how many credits it allows a period (character_limit), among others."""
+    return json.loads(_request(key, "/v1/user/subscription"))
 
 
 def voices(key: str) -> list[dict[str, Any]]:
@@ -41,6 +56,11 @@ def voices(key: str) -> list[dict[str, Any]]:
 
 
 def _request(key: str, path: str, body: dict[str, Any] | None = None) -> bytes:
+    return _exchange(key, path, body)[0]
+
+
+def _exchange(key: str, path: str, body: dict[str, Any] | None = None) -> tuple[bytes, Mapping[str, str]]:
+    """The answer's body and headers."""
     request = urllib.request.Request(
         API_URL + path,
         data=None if body is None else json.dumps(body).encode(),
@@ -48,11 +68,18 @@ def _request(key: str, path: str, body: dict[str, Any] | None = None) -> bytes:
     )
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-            return response.read()
+            return response.read(), response.headers or {}
     except urllib.error.HTTPError as error:
         raise ElevenLabsApiError(f"ElevenLabs refused the request (HTTP {error.code}): {_error_text(error)}") from error
     except urllib.error.URLError as error:
         raise ElevenLabsApiError(f"ElevenLabs isn't reachable: {error.reason}") from error
+
+
+def _number(value: str | None) -> float | None:
+    try:
+        return None if value is None else float(value)
+    except ValueError:
+        return None
 
 
 def _error_text(error: urllib.error.HTTPError) -> str:

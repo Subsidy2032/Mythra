@@ -14,6 +14,7 @@ from server.clients.elevenlabs_client import elevenlabs_api
 from server.clients.elevenlabs_client.elevenlabs_speech_client import MAX_CHARACTERS, ElevenLabsSpeechClient
 from server.clients.mock_client.mock_client import silent_mp3
 from server.clients.payloads import AudioOutput, SpeechInput, Voice
+from server.clients.usage import Subscription
 from server.constants.ai_platforms import ModelType
 from server.production.audio import read_audio
 
@@ -23,6 +24,10 @@ SPEECH = silent_mp3(2.5)
 
 class Response(io.BytesIO):
     """An HTTP response, as urlopen returns it."""
+
+    def __init__(self, data: bytes, headers: dict[str, str] | None = None) -> None:
+        super().__init__(data)
+        self.headers = headers or {}
 
     def __enter__(self):
         return self
@@ -41,9 +46,9 @@ def api_key(monkeypatch, tmp_path):
 @pytest.fixture
 def api(monkeypatch):
     """Replaces ElevenLabs with recording each request and answering from answers: by path, bytes or a list of JSON
-    pages handed out in turn."""
+    pages handed out in turn, or (bytes, headers)."""
     sent = []
-    answers: dict[str, bytes | list[dict]] = {}
+    answers: dict[str, bytes | list[dict] | tuple[bytes, dict[str, str]]] = {}
 
     def fake_urlopen(request, timeout):
         url = urlsplit(request.full_url)
@@ -51,6 +56,8 @@ def api(monkeypatch):
         answer = answers[url.path]
         if isinstance(answer, list):
             return Response(json.dumps(answer.pop(0)).encode())
+        if isinstance(answer, tuple):
+            return Response(*answer)
         return Response(answer)
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
@@ -143,3 +150,25 @@ def test_without_a_key_says_where_to_set_it(api, monkeypatch):
     with pytest.raises(MissingApiKeyError, match=r"Set ELEVENLABS_API_KEY in \.env to use elevenlabs models"):
         ElevenLabsSpeechClient(MODEL).generate(SpeechInput("Hi", "voice"))
     assert not api.sent
+
+
+def test_reports_the_credits_elevenlabs_says_a_line_cost(api):
+    api.answers["/v1/text-to-speech/voice-1"] = (SPEECH.data, {"character-cost": "7"})
+    client = ElevenLabsSpeechClient(MODEL)
+    client.generate(SpeechInput("I'm home.", "voice-1"))
+
+    assert client.usage == {"credits": 7.0}
+
+
+def test_without_the_header_a_line_costs_a_credit_a_character(api):
+    api.answers["/v1/text-to-speech/voice-1"] = SPEECH.data
+    client = ElevenLabsSpeechClient(MODEL)
+    client.generate(SpeechInput("I'm home.", "voice-1"))
+
+    assert client.usage == {"credits": 9}
+
+
+def test_the_plan_is_the_accounts_tier_and_its_credits(api):
+    api.answers["/v1/user/subscription"] = [{"tier": "creator", "character_limit": 100000, "character_count": 5}]
+
+    assert ElevenLabsSpeechClient(MODEL).subscription() == Subscription("creator", 100000)

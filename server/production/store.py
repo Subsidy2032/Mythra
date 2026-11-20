@@ -631,7 +631,7 @@ def target_matches(table: type[SlotRow] | type[GenerationRow], project_id: str, 
     )
 
 
-def _slot_key(row: SlotRow) -> str:
+def slot_key_of(row: SlotRow) -> str:
     # The row holds the target's fields as save_scene wrote them.
     target = Target(
         scene=row.scene_number,
@@ -667,7 +667,7 @@ def _load_slots(session: Session, project_id: str, scene_number: int | None) -> 
             ))
         )
     return {
-        _slot_key(row): Slot(takes=takes[row.id], selected=row.selected, skipped_hash=row.skipped_hash,
+        slot_key_of(row): Slot(takes=takes[row.id], selected=row.selected, skipped_hash=row.skipped_hash,
                              error=row.error, seed=row.seed, settings=row.settings)
         for row in rows
     }
@@ -689,7 +689,7 @@ def _save_slots(
     saved whole, so a slot that isn't there any more (a deleted entry's reference images) is deleted with its takes.
     Saved takes only ever change input_hash (accept)."""
     added = []
-    rows = {_slot_key(row): row for row in session.scalars(_slots_query(project_id, scene_number))}
+    rows = {slot_key_of(row): row for row in session.scalars(_slots_query(project_id, scene_number))}
     saved_takes = {
         (take.slot_id, take.number): take
         for take in session.scalars(select(TakeRow).where(TakeRow.slot_id.in_([row.id for row in rows.values()])))

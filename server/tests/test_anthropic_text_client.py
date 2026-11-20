@@ -22,11 +22,11 @@ OPUS, HAIKU = AnthropicTextClient.MODELS
 REQUEST = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
 
 
-def message(*content, stop_reason="end_turn", stop_details=None, model="claude-opus-5-5"):
+def message(*content, stop_reason="end_turn", stop_details=None, model="claude-opus-5-5", usage=None):
     return BetaMessage.model_validate({
         "id": "msg_1", "type": "message", "role": "assistant", "model": model, "content": list(content),
         "stop_reason": stop_reason, "stop_sequence": None, "stop_details": stop_details,
-        "usage": {"input_tokens": 10, "output_tokens": 5},
+        "usage": usage or {"input_tokens": 10, "output_tokens": 5},
     })
 
 
@@ -171,3 +171,29 @@ def test_without_a_key_says_where_to_set_it(claude, monkeypatch):
     with pytest.raises(MissingApiKeyError, match=r"Set ANTHROPIC_API_KEY in \.env to use anthropic models"):
         AnthropicTextClient(OPUS).generate(TextInput("Write"))
     assert not claude.requests
+
+
+def test_reports_the_tokens_billed(claude):
+    client = AnthropicTextClient(OPUS)
+    client.generate(TextInput("Write"))
+
+    assert client.usage == {"input_tokens": 10, "output_tokens": 5}
+
+
+def test_a_refused_reply_still_reports_its_tokens(claude):
+    claude.answer = message(stop_reason="refusal", usage={"input_tokens": 900, "output_tokens": 40})
+    client = AnthropicTextClient(OPUS)
+
+    with pytest.raises(ClaudeRefusalError):
+        client.generate(TextInput("Write"))
+    assert client.usage == {"input_tokens": 900, "output_tokens": 40}
+
+
+def test_cache_tokens_are_reported_only_when_there_are_any(claude):
+    claude.answer = message(text("Hi"), usage={
+        "input_tokens": 10, "output_tokens": 5, "cache_creation_input_tokens": 300, "cache_read_input_tokens": 0,
+    })
+    client = AnthropicTextClient(OPUS)
+    client.generate(TextInput("Write"))
+
+    assert client.usage == {"input_tokens": 10, "output_tokens": 5, "cache_write_tokens": 300}

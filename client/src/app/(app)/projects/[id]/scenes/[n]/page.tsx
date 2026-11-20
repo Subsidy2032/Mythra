@@ -8,6 +8,7 @@ import {
   getProject,
   getProjectRules,
   getScene,
+  getSceneCosts,
   getSceneLength,
   getSceneStatus,
   getScript,
@@ -15,6 +16,7 @@ import {
   type SceneLength,
   type Script,
 } from "@/lib/api";
+import { costsByOutput, describeCosts, formatCost, habitsNote, runCost } from "@/lib/costs";
 import { buildBoard, runSummary, waitingOnUser } from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
 
@@ -48,7 +50,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
     if (error instanceof ApiError && error.status === 409) return null;
     throw error;
   };
-  const [project, rules, scene, statuses, jobs, script, length] = await Promise.all([
+  const [project, rules, scene, statuses, jobs, script, length, costs] = await Promise.all([
     getProject(token, id),
     getProjectRules(token),
     getScene(token, id, number),
@@ -57,11 +59,24 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
     getScript(token, id, number).catch(unlessConflict<Script>),
     // Also 409 when a shot's clip length can't be worked out, such as a line too long for any clip.
     getSceneLength(token, id, number).catch(unlessConflict<SceneLength>),
+    getSceneCosts(token, id, number),
   ]).catch((error) => {
     if (error instanceof ApiError && error.status === 404) notFound();
     throw error;
   });
   const board = buildBoard(rules.steps, statuses, script, jobs);
+  // A run makes one take of each output it makes, at what a take costs now.
+  const outputCosts = costsByOutput(costs);
+  const run = runSummary(board);
+  // Nothing for outputs made without a model (subtitles, the scene put together).
+  const priced = (keys: string[]) => {
+    const { cost, unknown } = runCost(outputCosts, keys);
+    if (!cost && !unknown) return "";
+    return `${unknown ? "at least " : "about "}${formatCost(cost, costs.currency)}`;
+  };
+  const shotCosts = Object.fromEntries(
+    costs.shots.map((each) => [each.shot, describeCosts(each, costs.currency)]),
+  );
   // Edits wait while a job runs (the API refuses them); queuing more doesn't.
   const busy = jobs.some((job) => job.status === "running");
   const context = { projectId: project.id, scene: number, busy };
@@ -76,7 +91,12 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
         direction={scene.direction}
         targetSeconds={scene.target_seconds}
         plannedSeconds={length?.seconds ?? null}
-        summary={runSummary(board).map(({ step, count }) => ({ label: step.label, count }))}
+        summary={run.map(({ step, count, keys }) => ({ label: step.label, count, cost: priced(keys) }))}
+        runCost={run.length ? priced(run.flatMap(({ keys }) => keys)) : null}
+        costs={{
+          text: describeCosts(costs.total, costs.currency),
+          note: [habitsNote(costs.takes_per_output, rules.steps), ...new Set(costs.total.gaps)].join(" "),
+        }}
         waiting={waitingOnUser(board)}
         scripted={script !== null}
         running={jobs.some((job) => job.scene === number)}
@@ -88,6 +108,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
       <Storyboard
         project={project}
         board={board}
+        shotCosts={shotCosts}
         steps={rules.steps}
         scene={number}
         busy={busy}

@@ -42,6 +42,12 @@ class ReferenceImageStep(Step):
                     targets.append(target)
         return targets
 
+    def size(self, ctx, target):
+        # A must-match prop's image is uploaded, never made.
+        if must_match(ctx.project.asset(*target.asset_ref)):
+            return None
+        return super().size(ctx, target)
+
     def plan(self, ctx, target):
         project = ctx.project
         kind, asset_id = target.asset_ref

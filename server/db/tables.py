@@ -4,6 +4,7 @@ Changing a table here needs a matching Alembic migration (server/db/migrations);
 """
 
 from datetime import datetime
+from decimal import Decimal
 
 from sqlalchemy import (
     Boolean,
@@ -15,6 +16,7 @@ from sqlalchemy import (
     Index,
     Integer,
     MetaData,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -323,6 +325,8 @@ class JobRow(Base):
     # For a change_take job: the take it changes, and the change as the user described it.
     take: Mapped[int | None] = mapped_column(Integer)
     change: Mapped[str | None] = mapped_column(Text)
+    # Who queued it; its generations' calls are charged to them (server/costs/).
+    user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
     status: Mapped[str] = mapped_column(String(16), server_default="queued")
     cancel_requested: Mapped[bool] = mapped_column(Boolean, server_default=false())
     # Targets finished so far, as Target fields.
@@ -414,3 +418,38 @@ class SessionRow(Base):
     user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+CHARGE_KINDS = ("take", "change", "suggestion", "voice_sample")
+
+
+class ChargeRow(Base):
+    """One call of a model: what it used and what it cost (server/costs/ledger.py). Kept when what it paid for is
+    deleted, so spending and how a user works outlive scenes and projects."""
+
+    __tablename__ = "charges"
+    __table_args__ = (
+        CheckConstraint(_one_of("kind", CHARGE_KINDS), name="kind"),
+        Index("ix_charges_user_id_step", "user_id", "step"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # Who the call was for; NULL when no one asked through the API (or the user was deleted).
+    user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+    # The project it was for; set to NULL when the project is deleted, so a new one with the same ID starts clean.
+    project_id: Mapped[str | None] = mapped_column(Id, ForeignKey("projects.id", ondelete="SET NULL"), index=True)
+    # The output (slot) it was made for. Deliberately not a foreign key, so the row outlives the slot; slot IDs aren't
+    # reused, so a new scene with an old one's number starts clean. NULL for suggestions and voice samples.
+    slot_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    step: Mapped[str | None] = mapped_column(Id)
+    # The take it made; NULL when the call failed, its take was lost, or it made none (a suggestion).
+    take: Mapped[int | None] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(16))
+    # "platform/id".
+    model: Mapped[str] = mapped_column(Text)
+    # Meters by name, in the provider's units ({"seconds": 5}).
+    usage: Mapped[dict] = mapped_column(JSONB, server_default="{}")
+    # In server/costs/prices.py's CURRENCY, at the prices when it was made; NULL when they didn't say.
+    cost: Mapped[Decimal | None] = mapped_column(Numeric)
+    succeeded: Mapped[bool] = mapped_column(Boolean)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -111,16 +111,17 @@ test("running the scene says what it will make, then makes it", async ({ page, r
   await page.getByRole("button", { name: "Run scene" }).click();
   const dialog = page.getByRole("dialog", { name: "Run scene 1?" });
   await expect(dialog.getByRole("list").first().getByRole("listitem")).toHaveText([
-    "Reference images2",
-    "Voice2",
-    "Keyframe2",
-    "Video2",
-    "Lip sync1",
-    "Sound effects1",
-    "Music1",
+    "Reference images2about $0.08",
+    "Voice2about $0.02",
+    "Keyframe2about $0.08",
+    "Video2about $1.60",
+    "Lip sync1about $0.30",
+    "Sound effects1about $0.02",
+    "Music1about $0.10",
     "Subtitles1",
     "Scene1",
   ]);
+  await expect(dialog).toContainText("That's about $2.20, at one take of each.");
   // Mara's lip sync needs her face marked first, so the run stops before it.
   await expect(dialog.getByRole("list").last()).toHaveText(["Lip sync · Shot 2 Mark the speaker's face on the keyframe"]);
   await dialog.getByRole("button", { name: "Run" }).click();
@@ -149,13 +150,40 @@ test("running the scene says what it will make, then makes it", async ({ page, r
   await page.keyboard.press("Escape");
 
   await page.getByRole("button", { name: "Run scene" }).click();
-  await expect(dialog.getByRole("list").first().getByRole("listitem")).toHaveText(["Lip sync1", "Scene1"]);
+  await expect(dialog.getByRole("list").first().getByRole("listitem")).toHaveText(["Lip sync1about $0.30", "Scene1"]);
   await dialog.getByRole("button", { name: "Run" }).click();
   // The click returns before the page queues the job, so it's only moved on once the page shows it.
   await expect(jobsBar(page)).toContainText("Everything in Scene 1");
   await moveJobs(request, "finish");
   await expect(page.getByRole("button", { name: "All done" })).toBeDisabled();
   await expect(shots(page).nth(2).getByRole("link", { name: "Lip sync: Done, take 1" })).toBeVisible();
+});
+
+test("costs show with each take, each shot, the scene and the project", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await openScene(page);
+
+  // All made, at the fake's prices, so they say only what they cost.
+  await expect(page.getByText("$2.17 spent", { exact: true })).toBeVisible();
+  await expect(shots(page).nth(1).getByText("$0.87 spent", { exact: true })).toBeVisible();
+
+  await shots(page).nth(1).getByRole("link", { name: "Video: Done, take 1" }).click();
+  await expect(drawer(page).getByRole("list", { name: "Takes" })).toContainText("$0.80");
+  await expect(drawer(page)).toContainText("Another take costs about $0.80.");
+  await expect(drawer(page)).toContainText("Spent on it in all: $0.80");
+  await page.keyboard.press("Escape");
+
+  // Another take of the video puts what's made from it out of date, so there's more to make.
+  await shots(page).nth(1).getByRole("link", { name: "Video: Done, take 1" }).click();
+  await drawer(page).getByRole("button", { name: "Make another take" }).click();
+  await expect(jobsBar(page)).toBeVisible();
+  await moveJobs(request, "finish");
+  await page.keyboard.press("Escape");
+  await expect(shots(page).nth(1).getByText("$1.67 spent", { exact: true })).toBeVisible();
+
+  await page.getByRole("link", { name: /Night Signal/ }).click();
+  await expect(page.getByText(/^\$[\d.]+ spent( · about \$[\d.]+ when done)?$/).first()).toBeVisible();
 });
 
 test("lip sync is turned off for a shot that doesn't need it, and back on, using its take again", async ({ page, request }) => {

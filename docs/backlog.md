@@ -41,8 +41,8 @@ The lip sync step runs on every dialogue shot unless the user turns it off for t
 ### Finding the speaker by itself
 The user marks the speaker's face on each dialogue shot's keyframe (`LipSyncStep.needs`), even when only one face is in it. Two ways to do without it: send sync.so the speaker's face cropped from their bible image as `face_image` in `active_speaker_detection` (128x128 WebP; its docs say little about how well it follows it, so try it first), or find the faces in the keyframe and ask the text model which is the speaker, given their reference image, and mark that one. Either way the user's mark stays as an override, and a shot with one face could be marked without asking.
 
-### Cost estimates and limits
-Video generation costs money. Show an estimated cost before a job is queued: the scene page's "Run scene" already asks first, listing how many of each output it will make, and could add each one's price from the catalog. Nothing limits cost yet either: a script with 40 shots would queue 40 videos. Add limits such as a maximum number of shots per scene and a spending cap per job.
+### Cost limits
+Every call's cost is recorded and scenes have expected costs (Costs in `docs/api.md`), and "Run scene" says what the run will cost, but nothing limits spending: a script with 40 shots queues 40 videos, and ▶ on a step or "Make another take" queue paid work without asking. Add limits such as a maximum number of shots per scene, a spending cap per job (charges would need the job's ID) or per project, and a warning when a scene goes well past its expected cost.
 
 ## Later
 
@@ -114,6 +114,20 @@ Scenes are ordered by their number, which never changes, so the story order can'
 
 ### Trash for deletions
 Deleting a project or scene is permanent, including generated media that was paid for. Move deleted projects and scenes to a trash first, restorable for a grace period (for example 30 days), and purge them, rows and media files together, after that.
+
+### More for costs
+Each call's cost is recorded in the charges table and priced from `server/model_prices.toml`; expected costs come from how many takes a user usually makes of each step's outputs (`server/costs/`). What's left:
+- **Kling packages.** With a resource package, Kling's units are worth the package's price over its units, given in the file. `GET /account/costs` lists the account's packages with their units (`total_quantity`, `remaining_quantity`), not their price, so a client could read the allowance itself, priced by package name as ElevenLabs' plans are.
+- **Checking against sync.so's own costs.** sync.so has an estimate endpoint (`POST /v2/generations/estimate`, from a duration and frame rate) and the recorded cost of each generation (`GET /v2/generate/{id}/costs`, which can be pending for a while). Comparing them with ours would catch a rate gone out of date, and a credit-billed account's.
+- **Claude's fallback.** A refused Opus request answered by Anthropic's fallback model is priced at Opus's rates; the response's `usage.iterations` has each hop's model and tokens.
+- **Rates that change with the request.** Haiku costs more for prompts over 100K tokens, and Kling and Gemini more at 1080p; the file only prices what the clients ask for now. Prompt caching (see Real provider clients) would need cache write and read rates; until then a call that reports cache tokens has no price.
+- **ElevenLabs overage.** Credits past the plan's allowance are billed at a rate per thousand; they're priced as the plan's own.
+- **Estimating a scene before its script.** Only the script is estimated until the shots exist; the target length and what earlier scenes cost could give a rough figure.
+- **Prices where models are chosen.** The model chooser could show each model's rate ("$0.157 a second") or what a scene would cost with it.
+- **Repricing.** Calls recorded without a price (their model wasn't priced yet) could be priced once it is, from their usage.
+- **Cloning.** Voice cloning calls the client directly, not through `LoggedClient`, so it isn't recorded; no real client clones yet.
+- **Finer averages.** Takes per output are per step, over all of a user's history and models. Users may redo free local takes more freely than paid ones, and get better over time: averages by model, or by free against paid, or over recent takes, would estimate closer.
+- **A page with your usage**: takes per output by step, and spending across projects.
 
 ### Editing during long runs
 Jobs (`server/production/jobs.py`) run side by side, each saving only the output it made (`ProjectStore.save_slot`), but the API refuses edits to a project while one of its jobs runs (409): an edit saves the project or scene whole, which would undo a job's take, and the job's next save would fail with `ConcurrentEditError`. What's left:

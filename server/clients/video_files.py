@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import av
+from av.error import FFmpegError
 
 # x264's quality setting for encoded frames: 18 is visually lossless for most footage.
 CRF = 18
@@ -39,6 +40,23 @@ def frame_size(mp4: bytes) -> tuple[int, int]:
     with av.open(io.BytesIO(mp4), "r") as source:
         video = source.streams.video[0]
         return video.width, video.height
+
+
+def video_length(mp4: bytes) -> tuple[float, int] | None:
+    """How long the video is, in seconds and in frames, or None if it can't be read."""
+    try:
+        with av.open(io.BytesIO(mp4), "r") as source:
+            video = source.streams.video[0]
+            if video.duration is not None and video.time_base is not None:
+                seconds = float(video.duration * video.time_base)
+            elif source.duration is not None:
+                seconds = source.duration / av.time_base
+            else:
+                return None
+            frames = video.frames or round(seconds * float(video.average_rate or 0))
+            return seconds, frames
+    except (FFmpegError, IndexError, ValueError):
+        return None
 
 
 def mp4_from_frames(frames: Any, fps: int) -> bytes:

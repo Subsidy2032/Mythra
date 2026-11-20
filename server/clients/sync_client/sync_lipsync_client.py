@@ -7,6 +7,9 @@ rests once the line is said.
 With more than one face in the shot, sync.so picks one by itself (the leftmost or the most prominent), not the one
 speaking, so a speaker marked on the keyframe is sent as a point on their face in the first frame (active speaker
 detection's frame_number and coordinates, in the video's pixels).
+
+sync.so charges by frames of output (its prices per second assume 25 fps), and the output has the input video's frames,
+so a finished generation reports those.
 """
 
 import json
@@ -15,7 +18,8 @@ from typing import Any
 from server.clients.payloads import LipSyncInput
 from server.clients.sync_client import sync_api
 from server.clients.sync_client.sync_client import SyncClient
-from server.clients.video_files import frame_size
+from server.clients.usage import Size, Usage
+from server.clients.video_files import frame_size, video_length
 from server.constants.ai_platforms import Model, ModelType
 from server.production.audio import read_audio
 
@@ -29,6 +33,9 @@ AUDIO_TYPES = {
     ".flac": "audio/flac",
 }
 
+# The frame rate the video models make clips at, for estimates before the video exists.
+ESTIMATED_FPS = 24
+
 _VERIFIED = (
     "Verified against https://sync.so/docs/api-reference/api/generate-api/create-with-files and "
     "https://sync.so/docs/product/billing on 2026-10-27."
@@ -36,6 +43,7 @@ _VERIFIED = (
 
 
 class SyncLipSyncClient(SyncClient[LipSyncInput, bytes], model_type=ModelType.LIPSYNC):
+    METERS = ("frames",)
     MODELS = (
         Model("sync", "sync-3", ModelType.LIPSYNC,
               notes="Verified against https://sync.so/docs/models/sync-3, https://sync.so/docs/models/lipsync and "
@@ -43,12 +51,9 @@ class SyncLipSyncClient(SyncClient[LipSyncInput, bytes], model_type=ModelType.LI
               "a 2 s line, in 128 s; sync_mode silence kept the clip's length). sync.so's best model: it reads the "
               "whole shot and "
               "makes every frame together (the lipsync-2 models work in 2-second pieces), with the face at up to 4K, "
-              "and copes with close-ups, extreme angles and faces partly hidden. $0.133/s of output (less on Growth "
-              "and Scale plans). No seed."),
-        Model("sync", "lipsync-2-pro", ModelType.LIPSYNC,
-              notes=f"{_VERIFIED} $0.083/s of output (less on Growth and Scale plans). No seed."),
-        Model("sync", "lipsync-2", ModelType.LIPSYNC,
-              notes=f"{_VERIFIED} $0.05/s of output, for drafts. No seed."),
+              "and copes with close-ups, extreme angles and faces partly hidden. No seed."),
+        Model("sync", "lipsync-2-pro", ModelType.LIPSYNC, notes=f"{_VERIFIED} No seed."),
+        Model("sync", "lipsync-2", ModelType.LIPSYNC, notes=f"{_VERIFIED} For drafts. No seed."),
     )
 
     def generate(self, input_data: LipSyncInput, seed: int | None = None) -> bytes:
@@ -68,7 +73,13 @@ class SyncLipSyncClient(SyncClient[LipSyncInput, bytes], model_type=ModelType.LI
             code = f" ({generation['errorCode']})" if generation.get("errorCode") else ""
             outcome = generation["status"].lower()
             raise sync_api.SyncApiError(f"sync.so job {generation['id']} {outcome}: {reason}{code}")
+        length = video_length(input_data.video)
+        if length is not None:
+            self.usage = {"frames": length[1]}
         return sync_api.download(generation["outputUrl"])
+
+    def expected_usage(self, size: Size) -> Usage:
+        return {"frames": round(size.seconds * ESTIMATED_FPS)}
 
 
 def options(input_data: LipSyncInput) -> dict[str, Any]:

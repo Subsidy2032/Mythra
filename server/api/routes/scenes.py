@@ -8,7 +8,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Body, Form, UploadFile
 from fastapi.responses import FileResponse, Response
 
-from server.api.deps import Idle, PipelineDep, QueueDep
+from server.api.deps import CurrentUserDep, Idle, PipelineDep, QueueDep
 from server.api.schemas import (
     ChangeRequest,
     Direction,
@@ -157,12 +157,13 @@ def change_take(
     body: ChangeRequest,
     pipeline: PipelineDep,
     queue: QueueDep,
+    user: CurrentUserDep,
     shot: str | None = None,
     effect: str | None = None,
 ) -> Job:
     """Queue a new take of an image output, made from one of its takes changed as described; it's in use once made."""
     action = pipeline.change_action(project_id, scene, step, body.take, shot=shot, effect=effect)
-    return queue.enqueue_change(project_id, action, body.take, body.change)
+    return queue.enqueue_change(project_id, action, body.take, body.change, user_id=user.id)
 
 
 @router.get(SLOT + "/dependents")

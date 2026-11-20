@@ -1,0 +1,94 @@
+# What models cost, for the costs Mythra records and estimates (server/costs/prices.py). Amounts are in US dollars.
+#
+# Each platform is billed one of four ways (billing):
+#   per_use    each call at its model's rates; a subscription the account pays as well isn't counted
+#   allowance  calls use up a plan's allowance (credits, characters, units): a unit costs the plan's price divided by its
+#              allowance, so the model's rates are in the plan's units. The plan and its allowance are read from the
+#              provider where its client can tell; plan_prices gives each plan's price by the name the provider reports
+#              (plan_price for one price), and allowance how many units a plan allows, for a client that can't tell.
+#   free       nothing: models that run on this machine
+#   fake       nothing, and their takes don't count toward how many takes you usually make (the mock)
+#
+# A model's rates are per unit of what its client reports it used (its METERS, see docs/model-catalog.md), such as
+# input_tokens, output_tokens, seconds, frames or credits. The numbers are each provider's list prices for its entry
+# plan, from its own pricing page. MYTHRA_MODEL_PRICES overrides any platform or model for this deployment's plans:
+# MYTHRA_MODEL_PRICES='{"elevenlabs": {"plan_price": 99}, "sync/sync-3": {"frames": 0.00508}}'.
+
+[platforms.local]
+billing = "free"
+
+[platforms.mock]
+billing = "fake"
+
+[platforms.anthropic]
+billing = "per_use"
+
+[platforms.openai]
+billing = "per_use"
+
+[platforms.google]
+billing = "per_use"
+
+[platforms.kling]
+# Paid from the account's balance. With a resource package instead, set billing = "allowance", plan_price (what the
+# package cost) and allowance (its units), and give kling-4.0 in units: 1 unit a second at 720p.
+billing = "per_use"
+
+[platforms.elevenlabs]
+# API calls use the plan's monthly credits (character_limit, read from GET /v1/user/subscription). Monthly prices by
+# tier, from https://elevenlabs.io/pricing (2026-11-20); the API doesn't give them. Overage beyond the credits isn't
+# counted.
+billing = "allowance"
+plan_prices = { free = 0, starter = 5, creator = 22, pro = 99, scale = 330, business = 1320 }
+
+[platforms.sync]
+# Hobbyist and Creator plans' rates, billed per output frame on top of the plan's monthly fee, which isn't counted
+# (https://sync.so/docs/product/billing, 2026-11-20). Prices per second assume 25 fps, so a frame is a 25th of one.
+# Growth is 5% less, Scale 20% less.
+billing = "per_use"
+
+[models."anthropic/claude-opus-5-5"]
+# $4 / $20 per million input / output tokens; output includes thinking (https://platform.claude.com/docs/en/about-claude/pricing).
+input_tokens = 0.000004
+output_tokens = 0.00002
+
+[models."anthropic/claude-haiku-5-5"]
+# $0.10 / $0.50 per million for prompts up to 100K tokens ($0.50 / $2.50 above, which isn't modelled).
+input_tokens = 0.0000001
+output_tokens = 0.0000005
+
+[models."openai/gpt-image-2.5-sunburst"]
+# $8 / $30 per million image tokens in / out (the model's page, 2026-10-28). The text input rate is GPT Image 1's $5 per
+# million; check it on OpenAI's pricing page.
+input_text_tokens = 0.000005
+input_image_tokens = 0.000008
+output_tokens = 0.00003
+
+[models."openai/gpt-image-2.5-flare"]
+input_text_tokens = 0.000005
+input_image_tokens = 0.000008
+output_tokens = 0.00003
+
+[models."google/gemini-omni-1.1-flash"]
+# About $0.10 a second at 720p (https://ai.google.dev/gemini-api/docs/omni, 2026-10-27).
+seconds = 0.10
+
+[models."kling/kling-4.0"]
+# $0.157 a second at 720p without an input video (https://kling.ai/document-api/pricing/base/video.md, 2026-11-20).
+seconds = 0.157
+
+[models."elevenlabs/eleven_v4"]
+# In the plan's credits: the character-cost ElevenLabs reports.
+credits = 1
+
+[models."sync/sync-3"]
+# $0.133 a second.
+frames = 0.00532
+
+[models."sync/lipsync-2-pro"]
+# $0.083 a second.
+frames = 0.00332
+
+[models."sync/lipsync-2"]
+# $0.05 a second.
+frames = 0.002

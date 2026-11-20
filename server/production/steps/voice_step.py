@@ -1,6 +1,7 @@
 """Speaks each shot's line in the speaker's voice (or the narrator's)."""
 
 from server.clients.payloads import SpeechInput
+from server.clients.usage import Size
 from server.constants.ai_platforms import ModelType
 from server.production.steps.base_step import Plan, Step, StepOutput
 from server.production.target import Target
@@ -20,6 +21,11 @@ class VoiceStep(Step):
 
     def dependencies(self, ctx, target):
         return [("script", Target.for_scene(target.scene_number))]
+
+    def size(self, ctx, target):
+        # Its plan needs the speaker's voice set, which doesn't change what the line costs.
+        line = ctx.shot(target).line
+        return Size(chars=len(line)) if line else None
 
     def plan(self, ctx, target):
         shot = ctx.shot(target)

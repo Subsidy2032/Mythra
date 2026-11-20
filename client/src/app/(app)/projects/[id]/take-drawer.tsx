@@ -8,7 +8,18 @@ import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { StateBadge } from "@/components/state-badge";
 import type { SaveState } from "@/lib/action-errors";
-import type { ApiModelChoice, Model, Script, Slot, SlotStatus, SpeakerMark, StepInfo, Take } from "@/lib/api";
+import type {
+  ApiModelChoice,
+  Model,
+  OutputCosts,
+  Script,
+  Slot,
+  SlotStatus,
+  SpeakerMark,
+  StepInfo,
+  Take,
+} from "@/lib/api";
+import { describeSpent, formatCost } from "@/lib/costs";
 import { modelKey, modelRef } from "@/lib/project-form";
 import { idLabel, needsWork, type CellState } from "@/lib/scene-board";
 import { pointIn } from "@/lib/speaker";
@@ -35,6 +46,17 @@ const SOURCES: Record<Take["source"], string> = {
   changed: "Changed",
 };
 
+/**
+ * What a take cost, for the list: its recorded calls' cost, or why it isn't known; nothing for a take no model made
+ * (uploaded, edited, a project's track).
+ */
+function costOf(take: Take, costs: OutputCosts): string | null {
+  if (!take.model || (take.source !== "generated" && take.source !== "changed")) return null;
+  const recorded = costs.takes.find((each) => each.take === take.number);
+  if (!recorded) return "cost not recorded";
+  return recorded.cost === null ? "price unknown" : formatCost(recorded.cost, costs.currency);
+}
+
 /** How a take was made, for the list: a changed take says which take it was changed from (its one input). */
 function sourceOf(take: Take): string {
   const from = take.source === "changed" ? take.inputs?.[0]?.take : undefined;
@@ -55,6 +77,7 @@ const ACCEPT: Record<StepInfo["media"], string> = {
  * it is, and pin the seed. Closing it goes to closeHref, the page without it. status: where the output stands, as the
  * API says (its message, whether it's ready, what it needs from the user, which stops a take being made); state: as
  * the page shows it, with the jobs. madeFrom: by take, what the model made it from, for the takes that recorded it.
+ * costs: what each take cost, what the output cost in all, and what another take costs.
  * urls: each take's file; poster: the image a video is shown by. generates: whether the model can make it (a must-match prop's image can only be
  * uploaded); mustMatch: whether it's a must-match prop's image. change: for an image, what changing a take by
  * describing the change needs and does (see ChangeInfo); null for other outputs. models: those that can run of the
@@ -71,6 +94,7 @@ export function TakeDrawer({
   status,
   state,
   slot,
+  costs,
   madeFrom,
   urls,
   poster,
@@ -93,6 +117,7 @@ export function TakeDrawer({
   status: SlotStatus;
   state: CellState;
   slot: Slot;
+  costs: OutputCosts;
   madeFrom: Record<number, MadeFrom | null>;
   urls: Record<number, string>;
   poster: string | null;
@@ -126,6 +151,7 @@ export function TakeDrawer({
   const take = slot.takes.find((each) => each.number === looked) ?? null;
   const made = take && madeFrom[take.number];
   const making = state === "queued" || state === "making";
+  const { per_take: perTake, spent } = costs.output;
 
   useEffect(() => {
     if (!dialog.current?.open) dialog.current?.showModal();
@@ -221,11 +247,16 @@ export function TakeDrawer({
                     {each.model && ` · ${each.model}`}
                     {each.seed !== null && ` · seed ${each.seed}`}
                     {each.created_at && ` · ${DATE.format(new Date(each.created_at))}`}
+                    {costOf(each, costs) && ` · ${costOf(each, costs)}`}
                   </span>
                 </button>
               </li>
             ))}
           </ol>
+        )}
+
+        {(spent.cost > 0 || spent.unpriced > 0 || spent.unrecorded > 0) && (
+          <p className={styles.costNote}>Spent on it in all: {describeSpent(spent, costs.currency)}</p>
         )}
 
         {error && (
@@ -271,6 +302,12 @@ export function TakeDrawer({
                 {making ? "Queued…" : slot.takes.length ? "Make another take" : "Make it"}
               </button>
             )}
+            {generates && perTake !== null && perTake > 0 && (
+              <p className={styles.costNote}>
+                {slot.takes.length ? "Another take" : "A take"} costs about {formatCost(perTake, costs.currency)}.
+              </p>
+            )}
+            {generates && perTake === null && costs.output.gap && <p className={styles.costNote}>{costs.output.gap}.</p>}
           </div>
         )}
 

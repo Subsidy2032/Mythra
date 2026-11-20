@@ -22,11 +22,17 @@ database is synced from them (server/catalog_sync.py):
     class GoogleClient(BaseClient[InputT, OutputT], platform="google", api_key_env="GEMINI_API_KEY"): ...
     class VeoClient(GoogleClient[str, bytes], model_type=ModelType.VIDEO):
         MODELS = (Model("google", "veo-4", ModelType.VIDEO, clip_seconds=(4, 6, 8), notes="Verified ..."),)
+
+What a call uses, in the units its provider charges by, is its usage (server/clients/usage.py): by default worked out
+from the request in its model type's units (seconds of video, characters spoken). A client whose provider charges by
+something else lists its METERS, and a client whose provider reports what a call used sets self.usage in generate(),
+before returning or raising.
 """
 
 from abc import ABC, abstractmethod
 from typing import Any, ClassVar, Generic, TypeVar
 
+from server.clients.usage import DEFAULT_METERS, Size, Usage, default_usage
 from server.config import env_secret
 from server.constants.ai_platforms import Model, ModelType, Platform
 
@@ -82,6 +88,8 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
     # The models a registered client runs, with their capabilities. Whether one is retired or the default is up to
     # the database, so neither is set here.
     MODELS: ClassVar[tuple[Model, ...]] = ()
+    # The units the provider charges by, which the model's prices are given in; None for the model type's.
+    METERS: ClassVar[tuple[str, ...] | None] = None
 
     def __init_subclass__(
         cls,
@@ -137,6 +145,18 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
         if model.platform != self.platform or model.type is not self.model_type:
             raise ModelMismatchError(f"{model} is not a {self.platform} {self.model_type.value} model")
         self.model = model
+        # What the last call used, when the provider reported it (set by generate()).
+        self.usage: Usage | None = None
+
+    @classmethod
+    def meters(cls) -> tuple[str, ...]:
+        """The units the provider charges by."""
+        return cls.METERS if cls.METERS is not None else DEFAULT_METERS[cls.model_type]
+
+    def expected_usage(self, size: Size) -> Usage:
+        """What a call asking for size uses, before it's made, in the provider's units. Units it can't know (a text
+        model's reply) are left out."""
+        return default_usage(self.model.type, size)
 
     def api_key(self) -> str:
         """The platform's API key, from the environment variable its clients name (api_key_env)."""

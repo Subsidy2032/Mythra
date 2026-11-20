@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from server.api.deps import PipelineDep
+from server.api.deps import CurrentUserDep, PipelineDep
 from server.api.schemas import ModelOut, VoiceOut, VoiceSampleOut
 from server.constants.ai_platforms import ModelType
 
@@ -34,6 +34,9 @@ def voices(platform: str, model_id: str, pipeline: PipelineDep) -> list[VoiceOut
 
 
 @router.post("/models/{platform}/{model_id}/voices/{voice_id}/sample")
-def voice_sample(platform: str, model_id: str, voice_id: str, pipeline: PipelineDep) -> VoiceSampleOut:
-    """A short line spoken in the voice, to hear it before choosing it. It runs the model; saves nothing."""
-    return VoiceSampleOut.of(pipeline.voice_sample(platform, model_id, voice_id))
+def voice_sample(
+    platform: str, model_id: str, voice_id: str, pipeline: PipelineDep, user: CurrentUserDep
+) -> VoiceSampleOut:
+    """A short line spoken in the voice, to hear it before choosing it. It runs the model; saves nothing but the record
+    of what it cost."""
+    return VoiceSampleOut.of(pipeline.voice_sample(platform, model_id, voice_id, user_id=user.id))

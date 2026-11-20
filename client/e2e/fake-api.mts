@@ -494,7 +494,9 @@ function addTake(
   const number = slot.takes.length + 1;
   const created_at = new Date(Date.UTC(2026, 9, 2) + number * 1000).toISOString();
   const prompt = content ? "" : "What the model was asked";
-  slot.takes.push({ number, content, prompt, source, duration_seconds: null, seed: null, model: null, inputs, left_out, created_at });
+  // Takes a model made say which; the fake's model has a price per take (TAKE_COSTS).
+  const model = source === "generated" || source === "changed" ? "fake/pretend" : null;
+  slot.takes.push({ number, content, prompt, source, duration_seconds: null, seed: null, model, inputs, left_out, created_at });
   Object.assign(slot, { selected: number, error: null, stale: false });
 }
 
@@ -714,6 +716,58 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
   // In step order, as the API lists them.
   const order = PROJECT_RULES.steps.map((step) => step.name);
   return rows.sort((a, b) => order.indexOf(a.step) - order.indexOf(b.step));
+}
+
+// What a take of each step costs, in dollars, as the server prices one with its model (server/costs/).
+const TAKE_COSTS: Record<string, number> = {
+  script: 0.05,
+  reference_image: 0.04,
+  voice: 0.01,
+  keyframe: 0.04,
+  video: 0.8,
+  lipsync: 0.3,
+  sound_effect: 0.02,
+  ambience: 0.05,
+  music: 0.1,
+  subtitles: 0,
+  assembly: 0,
+};
+const NOTHING_SPENT = { cost: 0, unpriced: 0, unrecorded: 0 };
+
+/** What an output's takes the model made cost each, and in all; skipped outputs cost nothing more. */
+function outputCost(scene: FakeScene | null, status: FakeStatus) {
+  const slot = scene?.slots[slotKey(status.step, status.target)];
+  const perTake = status.state === "skipped" ? 0 : TAKE_COSTS[status.step];
+  const takes = (slot?.takes ?? []).filter((take) => take.model).map((take) => ({ take: take.number, cost: TAKE_COSTS[status.step] }));
+  const spent = { ...NOTHING_SPENT, cost: takes.reduce((sum, take) => sum + take.cost, 0) };
+  // What it will have cost once made: what it did, and another take while it needs work.
+  const needsWork = ["pending", "failed", "stale"].includes(status.state);
+  const expected = spent.cost + (needsWork ? perTake : 0);
+  const output = { step: status.step, target: status.target, spent, per_take: perTake, takes_per_output: 1, expected,
+                   needs_work: needsWork, gap: null };
+  return { output, takes };
+}
+
+/** What a scene, its own outputs and each shot have cost and are expected to, as GET .../costs says. */
+function sceneCosts(project: Project, scene: FakeScene) {
+  const outputs = sceneStatus(project, scene).map((status) => outputCost(scene, status).output);
+  const sum = (of: typeof outputs) => ({
+    spent: { ...NOTHING_SPENT, cost: of.reduce((total, each) => total + each.spent.cost, 0) },
+    expected: of.reduce((total, each) => total + each.expected, 0),
+    complete: true,
+    gaps: [] as string[],
+    finished: !of.some((each) => each.needs_work && each.per_take !== 0),
+  });
+  const own = outputs.filter((each) => !each.target.asset_kind);
+  const shots = (scriptOf(scene)?.shots ?? []).map((shot) => ({ shot: shot.id, ...sum(own.filter((each) => each.target.shot === shot.id)) }));
+  return {
+    currency: "USD",
+    total: sum(own),
+    scene: sum(own.filter((each) => !each.target.shot)),
+    shots,
+    outputs,
+    takes_per_output: {},
+  };
 }
 
 /** Makes one output: a new take, selected; a reference image is the project's. */
@@ -1636,6 +1690,53 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       if (!slotOf(scene, slotKey(step, at)).takes[take - 1]) throw new HttpError(404, `${step} has no take ${take}`);
       const fieldsGiven = { scene: scene.number, kind: "change_take", step, shot: at.shot, effect: at.effect, take, change: words.trim() };
       return [202, enqueue(projectId, fieldsGiven)];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/costs$/,
+    async (_request, [projectId, number]) => [200, sceneCosts(projectOf(projectId), sceneOf(projectId, Number(number)))],
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/costs$/,
+    async (_request, [projectId]) => {
+      const project = projectOf(projectId);
+      const inOrder = [...(scenes.get(projectId)?.values() ?? [])].sort((a, b) => a.number - b.number);
+      const each = inOrder.map((scene) => ({ number: scene.number, ...sceneCosts(project, scene).total }));
+      const references = { spent: NOTHING_SPENT, expected: 0, complete: true, gaps: [], finished: true };
+      const spent = { ...NOTHING_SPENT, cost: each.reduce((total, scene) => total + scene.spent.cost, 0) };
+      const expected = each.reduce((total, scene) => total + scene.expected, 0);
+      const finished = each.every((scene) => scene.finished);
+      return [200, { currency: "USD", total: { spent, expected, complete: true, gaps: [], finished }, scenes: each,
+                     references, other: NOTHING_SPENT }];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)\/costs(?:\?(.*))?$/,
+    async (_request, [projectId, number, step, query]) => {
+      const project = projectOf(projectId);
+      const scene = sceneOf(projectId, Number(number));
+      const at = slotTarget(number, query);
+      const status = sceneStatus(project, scene).find((each) => each.step === step && slotKey(step, each.target) === slotKey(step, at));
+      if (!status) throw new HttpError(400, `Scene ${number} has no ${step} for that`);
+      return [200, { currency: "USD", ...outputCost(scene, status) }];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/assets\/(character|location|prop)\/([\w-]+)\/costs(?:\?image=([\w-]+))?$/,
+    async (_request, [projectId, kind, id]) => {
+      entryOf(projectOf(projectId), kind, id);
+      // The fake's reference images count as uploaded, so they cost nothing.
+      const output = { step: "reference_image", target: target({ asset_kind: kind, asset_id: id }), spent: NOTHING_SPENT,
+                       per_take: TAKE_COSTS.reference_image, takes_per_output: 1, expected: 0, needs_work: false, gap: null };
+      return [200, { currency: "USD", output, takes: [] }];
     },
     "active",
   ],

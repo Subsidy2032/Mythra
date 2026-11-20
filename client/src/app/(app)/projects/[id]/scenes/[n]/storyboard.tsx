@@ -128,8 +128,11 @@ function EffectList({ cells, shot }: { cells: Cell[]; shot: Shot | null }) {
   );
 }
 
-/** What the shot shows and says, from the script, with the way into the shot's editor. */
-function ShotInfo({ project, row }: { project: Project; row: ShotRow }) {
+/**
+ * What the shot shows and says, from the script, with the way into the shot's editor, and what it has cost and is
+ * expected to (cost, null for a shot no longer in the script).
+ */
+function ShotInfo({ project, row, cost }: { project: Project; row: ShotRow; cost: string | null }) {
   const { shot } = row;
   const speaker = (id: string | null) =>
     id === null ? "Narrator" : (project.characters.find((each) => each.id === id)?.name ?? id);
@@ -137,6 +140,7 @@ function ShotInfo({ project, row }: { project: Project; row: ShotRow }) {
   return (
     <div className={styles.shotInfo}>
       <p className={styles.shotNumber}>{idLabel(row.id)}</p>
+      {cost && <p className={styles.shotCost}>{cost}</p>}
       {shot ? (
         <>
           <Link href={`?edit=${row.id}`} scroll={false} className={styles.editShot} aria-label={`Edit ${idLabel(row.id)}`}>
@@ -162,11 +166,13 @@ function ShotInfo({ project, row }: { project: Project; row: ShotRow }) {
 
 /**
  * A row per shot, with a cell per step (its sound effects together), in the order the steps run, and between shots,
- * how each follows the one before it (editing.cuts), which can be changed unless busy.
+ * how each follows the one before it (editing.cuts), which can be changed unless busy. shotCosts: by shot, what it has
+ * cost and is expected to.
  */
 export function Storyboard({
   project,
   board,
+  shotCosts,
   scene,
   busy,
   editing,
@@ -174,6 +180,7 @@ export function Storyboard({
 }: {
   project: Project;
   board: Board;
+  shotCosts: Record<string, string>;
   steps: StepInfo[];
   scene: number;
   busy: boolean;
@@ -223,7 +230,7 @@ export function Storyboard({
                     )}
                     <tr>
                       <th scope="row">
-                        <ShotInfo project={project} row={row} />
+                        <ShotInfo project={project} row={row} cost={shotCosts[row.id] ?? null} />
                       </th>
                       {board.shotSteps.map((step) => (
                         <td key={step.name} data-label={step.label}>

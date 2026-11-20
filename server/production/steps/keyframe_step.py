@@ -1,6 +1,7 @@
 """Makes a still image of each shot from its description and reference images: a cheap check before video."""
 
 from server.clients.payloads import ImageInput
+from server.clients.usage import Size
 from server.constants.ai_platforms import ModelType
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.formats import aspect_ratio_for
@@ -32,6 +33,12 @@ class KeyframeStep(Step):
         except StepError:
             return dependencies
         return dependencies + [("reference_image", reference) for reference in sent_references(ctx, self, shot)]
+
+    def size(self, ctx, target):
+        # Its plan needs the reference images' takes, which only add to their count.
+        shot = ctx.shot(target)
+        references = sent_references(ctx, self, shot)
+        return Size(chars=len(describe_keyframe(ctx.project, shot, references)), images=len(references))
 
     def plan(self, ctx, target):
         shot = ctx.shot(target)

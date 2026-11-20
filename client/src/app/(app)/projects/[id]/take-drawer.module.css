@@ -182,6 +182,14 @@
   color: var(--muted);
 }
 
+/* What the output has cost, and what another take costs. */
+.costNote {
+  margin: 0;
+  align-self: center;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
 .actions,
 .seedButtons {
   display: flex;

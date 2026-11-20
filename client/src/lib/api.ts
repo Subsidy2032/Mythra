@@ -566,6 +566,68 @@ export type Suggestion = {
   audio_extension?: string | null;
   // The seed the model was given, if it takes one.
   seed?: number | null;
+  // What its model calls cost, in currency; null when that isn't known.
+  cost?: number | null;
+  currency?: string;
+};
+
+/**
+ * What's been spent on something: calls whose cost is known (cost), calls whose price wasn't set (unpriced), and takes
+ * made before costs were recorded (unrecorded), whose cost isn't in cost.
+ */
+export type Spent = { cost: number; unpriced: number; unrecorded: number };
+
+/**
+ * What something has cost, and is expected to cost in all once it's made: what's been spent, and for each output that
+ * still needs work, a take's cost times how many takes the user usually makes of its step's outputs. gaps: what
+ * expected leaves out (complete when none). finished: nothing is left to make, so it's expected to cost what it has
+ * (with takes made before costs were recorded counted at what a take costs now).
+ */
+export type Costs = { spent: Spent; expected: number; complete: boolean; gaps: string[]; finished: boolean };
+
+/**
+ * One output's costs. per_take: what another take costs with its step's model now (0 when it calls no model, null when
+ * it isn't known); expected: what it will have cost once made; needs_work: it isn't made, failed or is out of date;
+ * gap: why expected isn't known, or what it leaves out.
+ */
+export type OutputCost = {
+  step: string;
+  target: Target;
+  spent: Spent;
+  per_take: number | null;
+  takes_per_output: number;
+  expected: number | null;
+  needs_work: boolean;
+  gap: string | null;
+};
+
+/**
+ * A scene's costs: in all, its own outputs' (script, music, ambience), each shot's, and each output's (with the
+ * reference images its run makes). takes_per_output: by step, how many takes the user usually makes, where known.
+ */
+export type SceneCosts = {
+  currency: string;
+  total: Costs;
+  scene: Costs;
+  shots: (Costs & { shot: string })[];
+  outputs: OutputCost[];
+  takes_per_output: Record<string, number>;
+};
+
+/** A project's costs: in all, each scene's, its reference images', and the rest spent (suggestions). */
+export type ProjectCosts = {
+  currency: string;
+  total: Costs;
+  scenes: (Costs & { number: number })[];
+  references: Costs;
+  other: Spent;
+};
+
+/** One output's costs, with each take's whose calls were recorded (cost null when its price wasn't set). */
+export type OutputCosts = {
+  currency: string;
+  output: OutputCost;
+  takes: { take: number; cost: number | null }[];
 };
 
 /** An error response from the API, with its `detail` message. */
@@ -801,6 +863,17 @@ export function getReferenceDependents(
   return request(`${assetPath(projectId, kind, assetId)}/dependents${query({ image })}`, { token });
 }
 
+/** What a reference image and each of its takes cost, and what another take costs. */
+export function getReferenceCosts(
+  token: string,
+  projectId: string,
+  kind: EntryKind,
+  assetId: string,
+  image: string | null,
+): Promise<OutputCosts> {
+  return request(`${assetPath(projectId, kind, assetId)}/costs${query({ image })}`, { token });
+}
+
 /** Relabels one of an entry's extra images; its ID stays. */
 export function updateExtraImage(
   token: string,
@@ -1026,6 +1099,21 @@ export function changeTake(token: string, projectId: string, slot: SlotRef, take
 /** The scene's outputs made from this one, with a take in use: what another take of it puts out of date. */
 export function getDependents(token: string, projectId: string, slot: SlotRef): Promise<Output[]> {
   return request(`${slotPath(projectId, slot)}/dependents${slotQuery(slot)}`, { token });
+}
+
+/** What one of a scene's outputs and each of its takes cost, and what another take costs. */
+export function getOutputCosts(token: string, projectId: string, slot: SlotRef): Promise<OutputCosts> {
+  return request(`${slotPath(projectId, slot)}/costs${slotQuery(slot)}`, { token });
+}
+
+/** What a scene, its shots and each output have cost, and are expected to cost. */
+export function getSceneCosts(token: string, projectId: string, scene: number): Promise<SceneCosts> {
+  return request(`${scenesPath(projectId)}/${scene}/costs`, { token });
+}
+
+/** What a project, each scene and its reference images have cost, and are expected to cost. */
+export function getProjectCosts(token: string, projectId: string): Promise<ProjectCosts> {
+  return request(`/projects/${encodeURIComponent(projectId)}/costs`, { token });
 }
 
 /** Queues a run of the scene; poll the job, or the project's jobs, to follow it. */

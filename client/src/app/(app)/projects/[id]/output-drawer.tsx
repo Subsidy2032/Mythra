@@ -3,6 +3,8 @@ import "server-only";
 import {
   getAssetSlot,
   getDependents,
+  getOutputCosts,
+  getReferenceCosts,
   getReferenceDependents,
   getSlot,
   listModels,
@@ -112,7 +114,7 @@ export async function OutputDrawer({
   // What isn't needed has nothing to show or do, unless the user turned it off, which can be undone.
   if (!parsed || !status || (status.state === "skipped" && !turnedOff(status))) return null;
   const { step, target } = parsed;
-  const [slot, models, dependents] = await Promise.all([
+  const [slot, models, dependents, costs] = await Promise.all([
     target.asset_kind
       ? getAssetSlot(token, project.id, target.asset_kind, target.asset_id!, target.image ?? undefined)
       : getSlot(token, project.id, slotOf(step.name, target)),
@@ -123,6 +125,9 @@ export async function OutputDrawer({
       : target.asset_kind
         ? getReferenceDependents(token, project.id, target.asset_kind, target.asset_id!, target.image)
         : getDependents(token, project.id, slotOf(step.name, target)),
+    target.asset_kind
+      ? getReferenceCosts(token, project.id, target.asset_kind, target.asset_id!, target.image)
+      : getOutputCosts(token, project.id, slotOf(step.name, target)),
   ]);
   const urlOf = (take: number) =>
     target.asset_kind
@@ -151,6 +156,7 @@ export async function OutputDrawer({
       status={status}
       state={cellState(status, jobs)}
       slot={slot}
+      costs={costs}
       madeFrom={Object.fromEntries(
         slot.takes.map((take) => [take.number, madeFromOf(project, rules, statuses, scene, output!, take)]),
       )}

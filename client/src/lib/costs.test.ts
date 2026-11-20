@@ -1,0 +1,83 @@
+import { expect, it } from "vitest";
+
+import type { Costs, OutputCost, SceneCosts, Target } from "@/lib/api";
+import {
+  costsByOutput,
+  describeCosts,
+  describeExpected,
+  describeSpent,
+  formatCost,
+  habitsNote,
+  runCost,
+} from "@/lib/costs";
+import { RULES } from "@/test/rules";
+
+const NO_TARGET: Target = { scene: 1, shot: null, effect: null, asset_kind: null, asset_id: null, image: null };
+
+function output(step: string, shot: string | null, perTake: number | null): OutputCost {
+  return {
+    step,
+    target: { ...NO_TARGET, shot },
+    spent: { cost: 0, unpriced: 0, unrecorded: 0 },
+    per_take: perTake,
+    takes_per_output: 1,
+    expected: perTake,
+    needs_work: true,
+    gap: perTake === null ? "No price" : null,
+  };
+}
+
+function costs(spent: number, expected: number, fields: Partial<Costs> = {}): Costs {
+  const all = { complete: true, gaps: [], finished: false, ...fields };
+  return { spent: { cost: spent, unpriced: 0, unrecorded: 0 }, expected, ...all };
+}
+
+it("formats amounts to the cent, and tiny ones as under a cent", () => {
+  expect(formatCost(4.2, "USD")).toBe("$4.20");
+  expect(formatCost(0, "USD")).toBe("$0.00");
+  expect(formatCost(0.0004, "USD")).toBe("<$0.01");
+  expect(formatCost(1234.567, "USD")).toBe("$1,234.57");
+});
+
+it("says what spent leaves out", () => {
+  expect(describeSpent({ cost: 4.21, unpriced: 0, unrecorded: 0 }, "USD")).toBe("$4.21");
+  expect(describeSpent({ cost: 4.21, unpriced: 1, unrecorded: 3 }, "USD")).toBe(
+    "$4.21 + 1 call without a price + 3 earlier takes not recorded",
+  );
+});
+
+it("says expected is at least what's known when some of it isn't", () => {
+  expect(describeExpected(costs(0, 11.5), "USD")).toBe("about $11.50");
+  expect(describeExpected(costs(0, 11.5, { complete: false, gaps: ["No price"] }), "USD")).toBe("at least $11.50");
+  expect(describeCosts(costs(4.21, 11.5), "USD")).toBe("$4.21 spent · about $11.50 when done");
+});
+
+it("says only what something finished cost", () => {
+  expect(describeCosts(costs(2.17, 2.17, { finished: true }), "USD")).toBe("$2.17 spent");
+  const old = { ...costs(0.2, 0.87, { finished: true }), spent: { cost: 0.2, unpriced: 0, unrecorded: 3 } };
+  expect(describeCosts(old, "USD")).toBe("about $0.87 spent, counting 3 earlier takes at today's prices");
+});
+
+it("adds up what a run's outputs cost, counting those without a known cost", () => {
+  const scene: SceneCosts = {
+    currency: "USD",
+    total: costs(0, 0),
+    scene: costs(0, 0),
+    shots: [],
+    outputs: [output("video", "shot_01", 0.4), output("video", "shot_02", 0.8), output("lipsync", "shot_01", null)],
+    takes_per_output: {},
+  };
+  const outputs = costsByOutput(scene);
+
+  const both = runCost(outputs, ["video/shot_01", "video/shot_02"]);
+  expect(both.cost).toBeCloseTo(1.2);
+  expect(both.unknown).toBe(0);
+  expect(runCost(outputs, ["video/shot_01", "lipsync/shot_01", "keyframe/shot_01"])).toEqual({ cost: 0.4, unknown: 2 });
+});
+
+it("explains the estimate by the takes the user usually makes", () => {
+  expect(habitsNote({}, RULES.steps)).toBe("Expected as one take of each output, until you've made some.");
+  expect(habitsNote({ video: 2.5, keyframe: 1.25 }, RULES.steps)).toBe(
+    "Expected from how many takes you usually make of each: keyframe 1.3, video 2.5; one for the rest.",
+  );
+});

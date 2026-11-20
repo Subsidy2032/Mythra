@@ -12,11 +12,13 @@ heard, and the speaker's mark still falls on the video's first frame.
 from pydantic import Field
 
 from server.clients.payloads import LipSyncInput
+from server.clients.usage import Size
 from server.constants.ai_platforms import ModelType
 from server.production.audio import with_silence_before
 from server.production.models import Record, Shot
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.keyframe_step import KeyframeStep
+from server.production.steps.video_step import shot_seconds
 from server.production.target import Target
 
 
@@ -82,12 +84,17 @@ class LipSyncStep(Step):
             )
         return None
 
+    def size(self, ctx, target):
+        # Its plan needs the video's and voice's takes; the lip-synced clip is as long as the shot's.
+        if _skip_reason(ctx, target) is not None:
+            return None
+        return Size(seconds=shot_seconds(ctx, target.scene_number, ctx.shot(target).assigned_id))
+
     def plan(self, ctx, target):
-        if not _spoken(ctx.shot(target)):
-            return Plan(skip_reason="Only dialogue shots need lip sync")
+        skip = _skip_reason(ctx, target)
+        if skip is not None:
+            return Plan(skip_reason=skip)
         settings = _settings(ctx, target)
-        if not settings.needed:
-            return Plan(skip_reason="Turned off for this shot")
         # A take made before the speaker was marked keeps its inputs, and marking it makes the take stale.
         mark = settings.speaker
         # Left out for a line that starts with the shot, so takes made before lines could start later stay in use.
@@ -114,6 +121,15 @@ class LipSyncStep(Step):
             speaker=None if speaker is None else (speaker[0], speaker[1]),
         )
         return StepOutput(ctx.client(self, plan).generate(request))
+
+
+def _skip_reason(ctx, target: Target) -> str | None:
+    """Why the shot needs no lip sync, or None."""
+    if not _spoken(ctx.shot(target)):
+        return "Only dialogue shots need lip sync"
+    if not _settings(ctx, target).needed:
+        return "Turned off for this shot"
+    return None
 
 
 def _settings(ctx, target: Target) -> LipSyncSettings:

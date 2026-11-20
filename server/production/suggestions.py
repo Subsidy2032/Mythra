@@ -17,10 +17,12 @@ decides whether to use the suggestion, so it's made during the API request rathe
 
 import random
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import Field, model_validator
 
+from server.clients.logged_client import OnCall
 from server.clients.payloads import MusicInput, SoundInput, TextInput, Voice
 from server.constants.ai_platforms import Model, ModelType
 from server.production.audio import InvalidAudioError, read_audio
@@ -197,17 +199,21 @@ class Suggestion:
     audio_seconds: float | None = None
     # The seed the model was given, if it takes one.
     seed: int | None = None
+    # What its model calls cost, in server/costs/prices.py's CURRENCY; None when that isn't known.
+    cost: Decimal | None = None
 
 
-def suggest(request: SuggestionRequest, model: Model, voices: list[Voice] | None = None) -> Suggestion:
+def suggest(
+    request: SuggestionRequest, model: Model, voices: list[Voice] | None = None, *, on_call: OnCall | None = None
+) -> Suggestion:
     """Ask the model (a text model; an image model for images; a music or sound model for audio) for a suggestion; a
-    voice is one of voices."""
+    voice is one of voices. on_call is told of each model call."""
     if request.seed is not None and not model.supports_seed:
         raise ValueError(f"{model} doesn't take a seed")
     seed = None
     if model.supports_seed:
         seed = random.randint(0, MAX_SEED) if request.seed is None else request.seed
-    client = client_for(model, seed)
+    client = client_for(model, seed, on_call)
     if request.field == "voice":
         if not voices:
             raise ValueError("The speech model offers no voices to choose from")

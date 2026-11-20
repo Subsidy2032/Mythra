@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 
 import { errorState } from "@/lib/action-errors";
 import { ApiError, listVoices, speakVoiceSample, suggest, type SuggestedVoice, type Voice } from "@/lib/api";
+import { formatCost } from "@/lib/costs";
 import { InvalidImageError, toPng } from "@/lib/images";
 import type { ModelRef, SuggestionRequest } from "@/lib/project-form";
 import { getSessionToken } from "@/lib/session";
@@ -15,10 +16,11 @@ import { getSessionToken } from "@/lib/session";
  * base64 with its format (an extension such as ".mp3"), with the seed it was made with if its model takes one; or why
  * there's none.
  */
+/** A suggestion, with the seed it was made with and what it cost (formatted), when known; or why there's none. */
 export type SuggestState =
-  | { text: string; voice?: SuggestedVoice; seed?: number }
-  | { image: string; seed?: number }
-  | { audio: string; extension: string; seed?: number }
+  | { text: string; voice?: SuggestedVoice; seed?: number; cost?: string }
+  | { image: string; seed?: number; cost?: string }
+  | { audio: string; extension: string; seed?: number; cost?: string }
   | { error: string };
 
 /** A speech model's voices, or why they can't be listed. */
@@ -44,12 +46,16 @@ export async function suggestField(suggestion: SuggestionRequest): Promise<Sugge
     if (error.status >= 500) return { error: "The model couldn't make a suggestion. Try again in a moment." };
     return { error: `Couldn't get a suggestion: ${error.message}` };
   }
-  const seed = result.seed == null ? {} : { seed: result.seed };
-  if (result.text !== null) return { text: result.text, ...(result.voice && { voice: result.voice }), ...seed };
-  if (result.audio_base64) return { audio: result.audio_base64, extension: result.audio_extension ?? ".mp3", ...seed };
+  // The seed it was made with and what it cost, when known.
+  const made = {
+    ...(result.seed != null && { seed: result.seed }),
+    ...(result.cost != null && result.currency && { cost: formatCost(result.cost, result.currency) }),
+  };
+  if (result.text !== null) return { text: result.text, ...(result.voice && { voice: result.voice }), ...made };
+  if (result.audio_base64) return { audio: result.audio_base64, extension: result.audio_extension ?? ".mp3", ...made };
   try {
     const png = await toPng(new Blob([Buffer.from(result.image_base64 ?? "", "base64")]));
-    return { image: Buffer.from(png).toString("base64"), ...seed };
+    return { image: Buffer.from(png).toString("base64"), ...made };
   } catch (error) {
     if (!(error instanceof InvalidImageError)) throw error;
     return { error: "The suggested image can't be read" };

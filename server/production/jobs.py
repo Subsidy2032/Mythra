@@ -86,6 +86,8 @@ class Job(Record):
     # For a change_take job: the take it changes, and the change as the user described it.
     take: int | None = None
     change: str | None = None
+    # Who queued it, whose calls its generations are (server/costs/); None for a job no one queued through the API.
+    user_id: int | None = None
     status: JobStatus
     cancel_requested: bool
     # Each finished target: its step and target fields, such as {"step": "video", "scene": 1, "shot": "s1"}.
@@ -159,6 +161,7 @@ class JobQueue:
         step: str | None = None,
         shot: str | None = None,
         effect: str | None = None,
+        user_id: int | None = None,
     ) -> Job:
         """Queue a run of one step (all its targets, one shot or one effect), or of everything that can run.
 
@@ -173,10 +176,13 @@ class JobQueue:
             _require_project(session, project_id)
             if session.get(SceneRow, (project_id, scene)) is None:
                 raise SceneNotFoundError(f"Project {project_id!r} has no scene {scene}")
-            row = JobRow(project_id=project_id, scene_number=scene, kind=kind, step=step, shot=shot, effect=effect)
+            row = JobRow(project_id=project_id, scene_number=scene, kind=kind, step=step, shot=shot, effect=effect,
+                         user_id=user_id)
             return self._add(session, row)
 
-    def enqueue_asset(self, project_id: str, kind: AssetKind, asset_id: str, image: str | None = None) -> Job:
+    def enqueue_asset(
+        self, project_id: str, kind: AssetKind, asset_id: str, image: str | None = None, *, user_id: int | None = None
+    ) -> Job:
         """Queue a new reference image take for a character, location or prop: its main image, or an extra one."""
         table = {"character": CharacterRow, "location": LocationRow, "prop": PropRow}.get(kind)
         if table is None:
@@ -192,10 +198,12 @@ class JobQueue:
             if image is not None and image not in {extra["id"] for extra in row.extra_images}:
                 raise ValueError(f"{row.name} has no image {image!r}")
             row = JobRow(project_id=project_id, kind="generate_asset", step="reference_image", asset_kind=kind,
-                         asset_id=asset_id, asset_image=image)
+                         asset_id=asset_id, asset_image=image, user_id=user_id)
             return self._add(session, row)
 
-    def enqueue_change(self, project_id: str, action: Action, take: int, change: str) -> Job:
+    def enqueue_change(
+        self, project_id: str, action: Action, take: int, change: str, *, user_id: int | None = None
+    ) -> Job:
         """Queue a new take of an image output, changed from one of its takes as described. The pipeline checks the
         output and the take first (Pipeline.change_action), and again when the job runs."""
         if not change.strip():
@@ -217,6 +225,7 @@ class JobQueue:
                 asset_image=target.image,
                 take=take,
                 change=change.strip(),
+                user_id=user_id,
             )
             return self._add(session, row)
 
@@ -506,6 +515,7 @@ def _job(row: JobRow, current: list[dict]) -> Job:
         asset_image=row.asset_image,
         take=row.take,
         change=row.change,
+        user_id=row.user_id,
         status=row.status,
         cancel_requested=row.cancel_requested,
         progress=row.progress,

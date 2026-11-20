@@ -25,6 +25,7 @@ from server.clients.payloads import AudioOutput, LipSyncInput, TextInput, VideoI
 from server.clients.speech_client import SpeechVoices, VoiceCloning
 from server.config import get_settings
 from server.constants.ai_platforms import Model, ModelType, Platform
+from server.costs.prices import Prices
 from server.db.engine import make_engine, make_session_factory
 from server.logs import ROOT_LOGGER
 from server.paths import ALEMBIC_INI_FILE
@@ -293,9 +294,30 @@ def kit():
     KIT.reset()
 
 
+# Prices for the kit platform, for tests about costs: per use, at rates easy to add up.
+KIT_PRICES = {
+    "platforms": {"kit": {"billing": "per_use"}, "mock": {"billing": "fake"}},
+    "models": {
+        "kit/kit-text": {"input_tokens": 0.001, "output_tokens": 0.002},
+        "kit/kit-image": {"images": 0.04},
+        "kit/kit-video": {"seconds": 0.1},
+        "kit/kit-speech": {"characters": 0.001},
+        "kit/kit-music": {"seconds": 0.01},
+        "kit/kit-sound": {"seconds": 0.01},
+        "kit/kit-lipsync": {"seconds": 0.05},
+    },
+}
+
+
 @pytest.fixture
 def pipeline(store):
     return Pipeline(store)
+
+
+@pytest.fixture
+def priced(store):
+    """A pipeline whose kit models have prices (KIT_PRICES)."""
+    return Pipeline(store, prices=Prices.parse(KIT_PRICES))
 
 
 @pytest.fixture

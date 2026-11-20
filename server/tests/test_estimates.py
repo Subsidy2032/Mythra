@@ -1,0 +1,235 @@
+"""What outputs, shots, scenes and projects are expected to cost (server/costs/estimates.py), as the pipeline serves
+it."""
+
+import json
+import math
+from decimal import Decimal
+
+import pytest
+from conftest import KIT_MODELS, kit_project, run_all_marking_speakers, script_dict, shot
+from sqlalchemy import delete
+
+from server.clients.logged_client import Call
+from server.constants.ai_platforms import ModelType
+from server.costs.ledger import Spent
+from server.db.tables import ChargeRow
+from server.production.models import Cut
+from server.production.pipeline import Action
+from server.production.suggestions import SuggestionRequest
+from server.production.target import Target
+
+MODELS = {model.id: model for model in KIT_MODELS}
+# Each shot of the default script without history: a voice at a tenth of a cent a character, a keyframe at 4 cents, a
+# 4 s video at 10 cents a second, and lip sync at 5 cents a second for the one with dialogue.
+SHOT_1 = Decimal("0.025") + Decimal("0.04") + Decimal("0.4")
+SHOT_2 = Decimal("0.009") + Decimal("0.04") + Decimal("0.4") + Decimal("0.2")
+
+
+@pytest.fixture
+def user(users):
+    return users.create_user("maker", "a-long-password").id
+
+
+@pytest.fixture
+def pid(priced, kit, kit_catalog):
+    return kit_project(priced, "Costly")
+
+
+def script_take_cost(kit) -> Decimal:
+    prompt = kit.calls_of(ModelType.TEXT)[0]
+    return math.ceil(len(prompt) / 4) * Decimal("0.001")
+
+
+def outputs(costs):
+    return {(each.step, each.target.shot or each.target.asset_id): each for each in costs.outputs}
+
+
+def test_without_history_each_output_is_expected_to_take_one_take(priced, pid, kit, user):
+    scene = priced.new_scene(pid)
+    priced.run(pid, scene, "script")
+
+    costs = priced.scene_costs(pid, scene, user_id=user)
+
+    assert {shot: each.expected for shot, each in costs.shots.items()} == {"shot_01": SHOT_1, "shot_02": SHOT_2}
+    by_output = outputs(costs)
+    assert by_output[("video", "shot_01")].per_take == Decimal("0.4")
+    assert by_output[("lipsync", "shot_01")].per_take == 0
+    assert by_output[("lipsync", "shot_02")].per_take == Decimal("0.2")
+    assert by_output[("music", None)].per_take == 0
+    # The scene's run makes the reference images, but they're the project's.
+    assert by_output[("reference_image", "hero")].per_take == Decimal("0.04")
+    # The script is made, so the scene expects what it cost.
+    assert costs.scene.expected == script_take_cost(kit)
+    assert costs.total.expected == SHOT_1 + SHOT_2 + script_take_cost(kit)
+    # Voice, keyframe and video for both shots, and the dialogue shot's lip sync; subtitles and assembly cost nothing.
+    assert (costs.total.to_make, costs.total.finished) == (7, False)
+    assert costs.takes_per_output == {}
+
+
+def test_a_text_models_reply_is_left_out_until_one_has_been_made(priced, pid, kit, user):
+    scene = priced.new_scene(pid)
+
+    script = outputs(priced.scene_costs(pid, scene, user_id=user))[("script", None)]
+
+    without_reply = script.per_take
+    assert without_reply is not None and without_reply > 0
+    assert script.gap is not None
+    assert "leaves out its output tokens until a take has been made with kit/kit-text" in script.gap
+
+    priced.ledger.record([Call(MODELS["kit-text"], {"input_tokens": 100, "output_tokens": 2000}, True)],
+                         user_id=user, project_id=pid, kind="take", step="script")
+    script = outputs(priced.scene_costs(pid, scene, user_id=user))[("script", None)]
+
+    assert script.gap is None
+    assert script.per_take == without_reply + 2000 * Decimal("0.002")
+
+
+def test_what_still_needs_work_is_expected_to_take_as_many_takes_as_the_user_usually_makes(priced, pid, kit, user):
+    first = priced.new_scene(pid)
+    run_all_marking_speakers(priced, pid, first)
+    for _ in range(2):
+        priced.run_target(pid, first, Action("keyframe", Target.for_shot(first, "shot_01")), redo=True, user_id=user)
+    second = priced.new_scene(pid)
+    priced.run(pid, second, "script")
+
+    costs = priced.scene_costs(pid, second, user_id=user)
+
+    keyframe = outputs(costs)[("keyframe", "shot_02")]
+    assert (keyframe.takes_per_output, keyframe.expected, keyframe.needs_work) == (2.0, Decimal("0.08"), True)
+    assert costs.shots["shot_02"].expected == SHOT_2 + Decimal("0.04")
+    assert costs.takes_per_output == {"keyframe": 2.0}
+    # A made output expects nothing more, however many takes the user usually makes.
+    done = outputs(priced.scene_costs(pid, first, user_id=user))[("keyframe", "shot_02")]
+    assert (done.needs_work, done.expected) == (False, Decimal("0.04"))
+
+
+def test_an_out_of_date_output_expects_what_it_cost_and_another_round(priced, pid, kit, user):
+    scene = priced.new_scene(pid)
+    run_all_marking_speakers(priced, pid, scene)
+    # Another keyframe, which puts the shot's video out of date.
+    kit.handlers[ModelType.IMAGE] = lambda request: b"another keyframe"
+    priced.run_target(pid, scene, Action("keyframe", Target.for_shot(scene, "shot_01")), redo=True)
+
+    video = outputs(priced.scene_costs(pid, scene, user_id=user))[("video", "shot_01")]
+
+    assert (video.needs_work, video.spent.cost, video.expected) == (True, Decimal("0.4"), Decimal("0.8"))
+
+
+def test_spent_is_shown_next_to_expected_for_the_scene_and_its_shots(priced, pid, kit):
+    scene = priced.new_scene(pid)
+    run_all_marking_speakers(priced, pid, scene)
+
+    costs = priced.scene_costs(pid, scene)
+
+    # Made once each, so each shot cost what it was expected to.
+    assert costs.shots["shot_01"].spent == Spent(SHOT_1)
+    assert costs.shots["shot_02"].spent == Spent(SHOT_2)
+    assert costs.scene.spent == Spent(script_take_cost(kit))
+    assert costs.total.spent.cost == SHOT_1 + SHOT_2 + script_take_cost(kit)
+    # Captions out of date cost nothing to make again, so they don't keep it from being finished.
+    priced.set_cut(pid, scene, "shot_02", Cut(kind="dissolve", seconds=0.5))
+    costs = priced.scene_costs(pid, scene)
+    assert outputs(costs)[("subtitles", None)].needs_work
+    # Finished, so it's expected to cost what it did, and nothing more.
+    assert costs.total.finished and costs.shots["shot_01"].finished
+    assert costs.total.expected == costs.total.spent.cost
+    assert costs.shots["shot_02"].expected == SHOT_2
+
+
+def test_takes_made_before_costs_were_recorded_count_at_what_a_take_costs_now(priced, pid, kit, db_sessions):
+    scene = priced.new_scene(pid)
+    run_all_marking_speakers(priced, pid, scene)
+    with db_sessions.begin() as session:
+        session.execute(delete(ChargeRow))
+
+    costs = priced.scene_costs(pid, scene)
+
+    assert costs.shots["shot_01"].spent == Spent(Decimal(0), unrecorded=3)
+    assert costs.shots["shot_01"].expected == SHOT_1
+    assert costs.shots["shot_01"].finished
+
+
+def test_before_the_script_only_the_script_is_estimated(priced, pid, kit, user):
+    scene = priced.new_scene(pid)
+
+    costs = priced.scene_costs(pid, scene, user_id=user)
+
+    assert costs.shots == {}
+    assert "The shots are estimated once the script is written" in costs.total.gaps
+    assert not costs.total.complete
+
+
+def test_a_planned_length_sets_the_videos_cost(priced, pid, kit, user):
+    script = script_dict([shot("A long look", location="town", seconds=8)], new_characters=[])
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script)
+    scene = priced.new_scene(pid)
+    priced.run(pid, scene, "script")
+
+    assert outputs(priced.scene_costs(pid, scene, user_id=user))[("video", "shot_01")].per_take == Decimal("0.8")
+
+
+def test_a_model_without_a_price_leaves_a_gap(pipeline, project_id, kit, user):
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+
+    costs = pipeline.scene_costs(project_id, scene, user_id=user)
+
+    video = outputs(costs)[("video", "shot_01")]
+    assert video.per_take is None and video.expected is None and video.needs_work
+    assert "doesn't say how kit is billed" in (video.gap or "")
+    assert not costs.total.complete
+    # Said once, though every output of the scene has it.
+    assert costs.total.gaps.count("Video: model_prices.toml doesn't say how kit is billed") == 1
+
+
+def test_a_must_match_props_image_costs_nothing(priced, pid, kit, user):
+    priced.add_prop(pid, "Mug", "A red mug", must_match=True)
+
+    costs = priced.asset_costs(pid, "prop", "mug", user_id=user)
+
+    assert (costs.output.per_take, costs.output.expected, costs.takes) == (Decimal(0), Decimal(0), {})
+
+
+def test_an_outputs_costs_list_each_take(priced, pid, kit, user):
+    scene = priced.new_scene(pid)
+    run_all_marking_speakers(priced, pid, scene)
+    priced.run_target(pid, scene, Action("video", Target.for_shot(scene, "shot_01")), redo=True, user_id=user)
+
+    costs = priced.output_costs(pid, scene, "video", "shot_01", user_id=user)
+
+    assert costs.takes == {1: Decimal("0.4"), 2: Decimal("0.4")}
+    assert costs.output.spent == Spent(Decimal("0.8"))
+    assert costs.output.per_take == Decimal("0.4")
+
+
+def test_a_projects_costs_add_up_its_scenes_references_and_the_rest(priced, pid, kit, user):
+    scene = priced.new_scene(pid)
+    run_all_marking_speakers(priced, pid, scene)
+    kit.handlers[ModelType.TEXT] = lambda prompt: "A premise"
+    suggestion = priced.suggest(SuggestionRequest.model_validate({
+        "field": "premise", "project_id": pid,
+        "draft": {"title": "Costly", "premise": "", "style": "", "aspect_ratio": "16:9"},
+    }), user_id=user)
+
+    costs = priced.project_costs(pid, user_id=user)
+    scene_costs = priced.scene_costs(pid, scene, user_id=user)
+
+    assert costs.scenes[scene].expected == scene_costs.total.expected
+    assert costs.references.spent == Spent(Decimal("0.08"))
+    assert costs.references.expected == Decimal("0.08")
+    assert costs.other == Spent(suggestion.cost or Decimal(0))
+    assert costs.total.spent.cost == scene_costs.total.spent.cost + Decimal("0.08") + (suggestion.cost or 0)
+    # All made, so the project is expected to cost what it did, suggestion included.
+    assert costs.total.finished
+    assert costs.total.expected == costs.total.spent.cost
+
+
+def test_lip_sync_turned_off_costs_nothing(priced, pid, kit, user):
+    scene = priced.new_scene(pid)
+    priced.run(pid, scene, "script")
+    priced.set_settings(pid, scene, "lipsync", {"needed": False}, shot="shot_02")
+
+    costs = priced.scene_costs(pid, scene, user_id=user)
+
+    assert outputs(costs)[("lipsync", "shot_02")].per_take == 0
+    assert costs.shots["shot_02"].expected == SHOT_2 - Decimal("0.2")

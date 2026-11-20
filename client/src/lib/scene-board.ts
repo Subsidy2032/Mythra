@@ -216,10 +216,11 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
 }
 
 /**
- * What running the whole scene would make now: each step with outputs that need work, and how many. Steps after the
- * script only know their outputs once it exists, so before that it's the script and the scene's own outputs.
+ * What running the whole scene would make now: each step with outputs that need work, how many, and their keys (see
+ * outputKey). Steps after the script only know their outputs once it exists, so before that it's the script and the
+ * scene's own outputs.
  */
-export function runSummary(board: Board): { step: StepInfo; count: number }[] {
+export function runSummary(board: Board): { step: StepInfo; count: number; keys: string[] }[] {
   return board.progress
     .map(({ step }) => {
       const ofStep = (each: Cell) => each.status.step === step.name;
@@ -229,7 +230,8 @@ export function runSummary(board: Board): { step: StepInfo; count: number }[] {
         ...board.shots.flatMap((row) => row.cells[step.name] ?? []),
         ...board.sceneCells.filter(ofStep),
       ];
-      return { step, count: cells.filter((each) => needsWork(each.status.state)).length };
+      const keys = cells.filter((each) => needsWork(each.status.state)).map((each) => each.key);
+      return { step, count: keys.length, keys };
     })
     .filter(({ count }) => count > 0);
 }

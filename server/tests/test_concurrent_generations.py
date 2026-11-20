@@ -14,7 +14,7 @@ from sqlalchemy import delete, func, select, update
 
 from server.constants.ai_platforms import ModelType, Platform
 from server.db.engine import make_session_factory
-from server.db.tables import LimitUseRow, ModelRow, PlatformRow, ProjectRow
+from server.db.tables import ChargeRow, LimitUseRow, ModelRow, PlatformRow, ProjectRow
 from server.production.context import StepContext
 from server.production.jobs import DailyLimitError, JobFinishedError, JobQueue
 from server.production.limits import Limit, Limits
@@ -334,7 +334,8 @@ def test_what_an_unfinished_job_will_still_work_on(pipeline, queue, project_id):
 @pytest.fixture
 def live_sessions(db_engine):
     """Sessions that commit, so a worker's threads each have their own connection. What a test made is deleted
-    when it ends: its projects (with their jobs, scenes and takes), the kit catalog and the kit models' uses."""
+    when it ends: its projects (with their jobs, scenes and takes), the kit catalog, the kit models' uses and the
+    record of their calls, which outlives the projects."""
     sessions = make_session_factory(db_engine)
     kit_platforms = [KIT_PLATFORM, QUIET_PLATFORM]
 
@@ -344,6 +345,7 @@ def live_sessions(db_engine):
             session.execute(delete(ModelRow).where(ModelRow.platform.in_(kit_platforms)))
             session.execute(delete(PlatformRow).where(PlatformRow.name.in_(kit_platforms)))
             session.execute(delete(LimitUseRow).where(LimitUseRow.limit_key.startswith("kit/")))
+            session.execute(delete(ChargeRow).where(ChargeRow.model.startswith("kit/")))
 
     clean()
     yield sessions

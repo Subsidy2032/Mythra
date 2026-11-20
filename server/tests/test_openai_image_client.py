@@ -12,6 +12,7 @@ from server.clients.base_client import BaseClient, MissingApiKeyError
 from server.clients.openai_client import openai_api
 from server.clients.openai_client.openai_image_client import SIZES, OpenAIImageClient
 from server.clients.payloads import ImageInput
+from server.clients.usage import Size
 from server.constants.ai_platforms import ModelType
 
 SUNBURST, FLARE = OpenAIImageClient.MODELS
@@ -153,3 +154,33 @@ def test_without_a_key_says_where_to_set_it(requests, monkeypatch):
     with pytest.raises(MissingApiKeyError, match=r"Set OPENAI_API_KEY in \.env to use openai models"):
         OpenAIImageClient(SUNBURST).generate(ImageInput("A bottle"))
     assert not requests
+
+
+def test_reports_the_tokens_the_answer_says_it_used(monkeypatch):
+    def answer(request, timeout):
+        return Response({"data": [{"b64_json": b64(IMAGE)}], "usage": {
+            "input_tokens": 1300, "input_tokens_details": {"text_tokens": 40, "image_tokens": 1260},
+            "output_tokens": 5200, "total_tokens": 6500,
+        }})
+
+    monkeypatch.setattr(urllib.request, "urlopen", answer)
+    client = OpenAIImageClient(FLARE)
+    client.generate(ImageInput("A mug", reference_images=(PNG,)))
+
+    assert client.usage == {"input_text_tokens": 40, "input_image_tokens": 1260, "output_tokens": 5200}
+
+
+def test_an_answer_without_usage_reports_none(requests):
+    client = OpenAIImageClient(FLARE)
+    client.generate(ImageInput("A mug"))
+
+    assert client.usage is None
+
+
+def test_estimates_the_images_tokens_and_leaves_references_to_earlier_calls():
+    client = OpenAIImageClient(FLARE)
+
+    assert client.expected_usage(Size(chars=40)) == {
+        "input_text_tokens": 10, "output_tokens": 5265, "input_image_tokens": 0,
+    }
+    assert "input_image_tokens" not in client.expected_usage(Size(chars=40, images=2))

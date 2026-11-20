@@ -8,6 +8,7 @@ import { Icon } from "@/components/icon";
 import {
   ApiError,
   getProject,
+  getProjectCosts,
   getProjectRules,
   listJobs,
   listReferences,
@@ -16,6 +17,7 @@ import {
   type ProjectRules,
   type SceneSummary,
 } from "@/lib/api";
+import { describeCosts } from "@/lib/costs";
 import { takeUrl } from "@/lib/files";
 import { hueOf } from "@/lib/hue";
 import { progressOf } from "@/lib/scene-board";
@@ -37,20 +39,24 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   const { id } = await params;
   const { output } = await searchParams;
   const token = (await getSessionToken())!;
-  const [project, scenes, references, jobs, rules] = await Promise.all([
+  const [project, scenes, references, jobs, rules, costs] = await Promise.all([
     getProject(token, id),
     listScenes(token, id),
     listReferences(token, id),
     listJobs(token, id, ["queued", "running"]),
     getProjectRules(token),
+    getProjectCosts(token, id),
   ]).catch((error) => {
     if (error instanceof ApiError && error.status === 404) notFound();
     throw error;
   });
   const next = Math.max(0, ...scenes.map((scene) => scene.number)) + 1;
+  const sceneCosts = Object.fromEntries(
+    costs.scenes.map((each) => [each.number, describeCosts(each, costs.currency)]),
+  );
   return (
     <main className={styles.page}>
-      <Hero project={project} rules={rules} />
+      <Hero project={project} rules={rules} spent={describeCosts(costs.total, costs.currency)} />
 
       <section className={styles.part} aria-labelledby="scenes">
         <header className={styles.partHeader}>
@@ -62,7 +68,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
         <ol className={styles.scenes}>
           {scenes.map((scene) => (
             <li key={scene.number}>
-              <SceneCard project={project} scene={scene} />
+              <SceneCard project={project} scene={scene} cost={sceneCosts[scene.number] ?? null} />
             </li>
           ))}
           <li>
@@ -96,8 +102,11 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   );
 }
 
-/** The project's title over its poster color, with its premise, look, where it will play and a way to edit it. */
-function Hero({ project, rules }: { project: Project; rules: ProjectRules }) {
+/**
+ * The project's title over its poster color, with its premise, look, where it will play, what it has cost and will
+ * have cost once it's made (spent) and a way to edit it.
+ */
+function Hero({ project, rules, spent }: { project: Project; rules: ProjectRules; spent: string }) {
   const loudness = rules.loudness_standards.find((standard) => standard.name === project.loudness);
   const counts = [
     [project.characters.length, "character"],
@@ -120,6 +129,7 @@ function Hero({ project, rules }: { project: Project; rules: ProjectRules }) {
             </span>
           ))}
           {project.style && <span>{project.style}</span>}
+          <span>{spent}</span>
         </p>
       </div>
       <Link href={`/projects/${encodeURIComponent(project.id)}/edit`} className={styles.heroAction}>
@@ -130,8 +140,11 @@ function Hero({ project, rules }: { project: Project; rules: ProjectRules }) {
   );
 }
 
-/** A scene as a card: its cover (the first keyframe), what happens in it, its shots and how far along it is. */
-function SceneCard({ project, scene }: { project: Project; scene: SceneSummary }) {
+/**
+ * A scene as a card: its cover (the first keyframe), what happens in it, its shots, how far along it is, and what it
+ * has cost and is expected to (cost).
+ */
+function SceneCard({ project, scene, cost }: { project: Project; scene: SceneSummary; cost: string | null }) {
   const progress = progressOf(scene.states);
   const percent = (count: number) => `${(100 * count) / Math.max(progress.total, 1)}%`;
   const what = scene.summary ?? scene.direction;
@@ -169,6 +182,7 @@ function SceneCard({ project, scene }: { project: Project; scene: SceneSummary }
             {progress.failed > 0 && ` · ${progress.failed} failed`}
           </span>
         </p>
+        {cost && <p className={styles.sceneCost}>{cost}</p>}
       </div>
     </Link>
   );

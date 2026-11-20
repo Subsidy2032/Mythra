@@ -15,7 +15,7 @@ from server.clients.video_files import without_audio
 from server.constants.ai_platforms import Model, ModelType
 
 SILENCE = "Complete silence: no sound at all, no music, no ambience, no sound effects."
-# 1080p costs half as much again; 720p is what the other video models make.
+# 1080p costs half as much again (server/model_prices.toml prices 720p); 720p is what the other video models make.
 RESOLUTION = "720p"
 # The endpoint takes up to 10 images in all, and the first frame is one of them.
 MAX_IMAGES = 10
@@ -33,8 +33,7 @@ class KlingVideoClient(KlingClient[VideoInput, bytes], model_type=ModelType.VIDE
             "1280x720, 24 fps, in 64 and 85 s). Makes 3 to 30 s, in whole seconds, at 720p or 1080p (made at 720p). "
             "Takes up to 10 JPEG or PNG images: a first frame and reference images. In both calls, a keyframe of a "
             "runner bent over after stopping was the clip's last frame, not its first, with or without the prompt "
-            "naming it the first frame. No seed. Always makes a soundtrack; the client asks for silence and drops it. "
-            "$0.157/s at 720p.",
+            "naming it the first frame. No seed. Always makes a soundtrack; the client asks for silence and drops it.",
         ),
     )
 

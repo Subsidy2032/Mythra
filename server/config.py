@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     # accounts: a number for how many run at once, or any of at_once, per_minute and per_day, such as
     # {"sync": 3, "openai-images": {"per_minute": 50}}.
     mythra_model_limits: dict[str, PositiveInt | dict[str, PositiveInt]] = {}
+    # Prices of platforms or models ("platform/id") over server/model_prices.toml's, for this deployment's plans: a
+    # platform's billing and plan, or a model's rates, such as
+    # {"elevenlabs": {"plan_price": 99}, "sync/sync-3": {"frames": 0.00508}}.
+    mythra_model_prices: dict[str, dict[str, Any]] = {}
 
     mythra_log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     # "text" for reading in a terminal, "json" (one object per line) for a log collector.

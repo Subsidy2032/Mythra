@@ -8,7 +8,7 @@ import { voiceSampleError, type ModelRef, type SuggestionRequest } from "@/lib/p
 import { speechVoices, voiceSample } from "./actions";
 import styles from "./project-form.module.css";
 import { useRules } from "./rules";
-import { SeedInput, SeedToggle, SeedUsed, useSuggestion } from "./suggestions";
+import { SeedInput, SeedToggle, SeedUsed, SuggestionCost, useSuggestion } from "./suggestions";
 
 /**
  * The speech model chosen: a field lists its voices when asked to, never before, since listing them can call its
@@ -331,6 +331,7 @@ function SuggestVoice({
         <div className={styles.suggestion} role="group" aria-label="Suggested voice">
           <p>{voice.description ? `${voice.name}: ${voice.description}` : describe(voice.id)}</p>
           <SeedUsed used={result && "text" in result ? result.seed : undefined} seed={seed} />
+          <SuggestionCost result={result} />
           {voice.sample_url && (
             <audio controls preload="none" src={voice.sample_url} aria-label={`A sample of ${voice.name}`} />
           )}

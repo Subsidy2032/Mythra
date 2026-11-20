@@ -3,12 +3,16 @@
 import base64
 import dataclasses
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.clients.payloads import AudioOutput, Voice
 from server.constants.ai_platforms import Model, ModelType
+from server.costs.estimates import Costs, OutputCost, OutputCosts, ProjectCosts, SceneCosts
+from server.costs.ledger import Spent
+from server.costs.prices import CURRENCY
 from server.production.assembly import DUCK_DB, DUCK_RAMP_SECONDS, EDGE_FADE_SECONDS, LOOP_CROSSFADE_SECONDS
 from server.production.audio import EXTENSIONS as AUDIO_EXTENSIONS
 from server.production.loudness import STANDARDS
@@ -52,6 +56,7 @@ from server.production.steps.assembly_step import AMBIENCE_DB, EFFECT_DB, MUSIC_
 from server.production.steps.base_step import Scope, Step
 from server.production.steps.tracks import track_kind, track_steps
 from server.production.suggestions import SuggestionField
+from server.production.target import Target
 
 
 class Body(BaseModel):
@@ -246,6 +251,135 @@ class AssetOut(BaseModel):
     slot: Slot
 
 
+# Costs (server/costs/): amounts are numbers in the response's currency.
+
+
+class SpentOut(BaseModel):
+    # Calls whose cost is known, in all.
+    cost: float
+    # Calls whose cost isn't known (their prices weren't set), and takes made before costs were recorded.
+    unpriced: int
+    unrecorded: int
+
+    @classmethod
+    def of(cls, spent: Spent) -> "SpentOut":
+        return cls(cost=float(spent.cost), unpriced=spent.unpriced, unrecorded=spent.unrecorded)
+
+
+class CostsOut(BaseModel):
+    spent: SpentOut
+    # What it's expected to cost in all once it's made: what's been spent, and for each output that still needs work,
+    # one take's cost times how many takes the user usually makes.
+    expected: float
+    # Whether expected covers everything; gaps says what it leaves out.
+    complete: bool
+    gaps: list[str]
+    # Whether nothing that costs anything is left to make, so it's expected to cost what it has.
+    finished: bool
+
+    @classmethod
+    def of(cls, costs: Costs) -> "CostsOut":
+        return cls(spent=SpentOut.of(costs.spent), expected=float(costs.expected), complete=costs.complete,
+                   gaps=costs.gaps, finished=costs.finished)
+
+
+class ShotCostsOut(CostsOut):
+    shot: str
+
+
+class SceneCostsTotalOut(CostsOut):
+    number: int
+
+
+class OutputCostOut(BaseModel):
+    step: str
+    target: Target
+    spent: SpentOut
+    # What another take costs with the step's model now: 0 when it calls no model, null when it isn't known.
+    per_take: float | None
+    takes_per_output: float
+    # What it will have cost once it's made: spent, and per_take times takes_per_output while it needs work.
+    expected: float | None
+    needs_work: bool
+    # Why expected isn't known, or leaves something out.
+    gap: str | None
+
+    @classmethod
+    def of(cls, output: OutputCost) -> "OutputCostOut":
+        return cls(step=output.step, target=output.target, spent=SpentOut.of(output.spent),
+                   per_take=_money(output.per_take), takes_per_output=output.takes_per_output,
+                   expected=_money(output.expected), needs_work=output.needs_work, gap=output.gap)
+
+
+class SceneCostsOut(BaseModel):
+    currency: str
+    # The whole scene (its shots and its own outputs); its own outputs: the script, music and ambience; each shot.
+    total: CostsOut
+    scene: CostsOut
+    shots: list[ShotCostsOut]
+    # Every output of the scene, as its status lists them (reference images too, which count toward the project).
+    outputs: list[OutputCostOut]
+    # By step, how many takes the user usually makes of an output, where they've made any (1 is assumed elsewhere).
+    takes_per_output: dict[str, float]
+
+    @classmethod
+    def of(cls, costs: SceneCosts) -> "SceneCostsOut":
+        return cls(
+            currency=CURRENCY,
+            total=CostsOut.of(costs.total),
+            scene=CostsOut.of(costs.scene),
+            shots=[ShotCostsOut(shot=shot, **CostsOut.of(each).model_dump()) for shot, each in costs.shots.items()],
+            outputs=[OutputCostOut.of(output) for output in costs.outputs],
+            takes_per_output=costs.takes_per_output,
+        )
+
+
+class ProjectCostsOut(BaseModel):
+    currency: str
+    total: CostsOut
+    scenes: list[SceneCostsTotalOut]
+    references: CostsOut
+    # Spent outside the scenes and reference images: suggestions, and outputs since deleted.
+    other: SpentOut
+
+    @classmethod
+    def of(cls, costs: ProjectCosts) -> "ProjectCostsOut":
+        return cls(
+            currency=CURRENCY,
+            total=CostsOut.of(costs.total),
+            scenes=[SceneCostsTotalOut(number=number, **CostsOut.of(each).model_dump())
+                    for number, each in costs.scenes.items()],
+            references=CostsOut.of(costs.references),
+            other=SpentOut.of(costs.other),
+        )
+
+
+class TakeCostOut(BaseModel):
+    take: int
+    # Null when its price wasn't known.
+    cost: float | None
+
+
+class OutputCostsOut(BaseModel):
+    currency: str
+    output: OutputCostOut
+    # The takes whose calls were recorded; a take not listed was made before costs were recorded (or wasn't made by
+    # a model).
+    takes: list[TakeCostOut]
+
+    @classmethod
+    def of(cls, costs: OutputCosts) -> "OutputCostsOut":
+        return cls(
+            currency=CURRENCY,
+            output=OutputCostOut.of(costs.output),
+            takes=[TakeCostOut(take=take, cost=_money(cost)) for take, cost in sorted(costs.takes.items())],
+        )
+
+
+def _money(amount: Decimal | None) -> float | None:
+    return None if amount is None else float(amount)
+
+
 class ProjectSummary(BaseModel):
     id: str
     title: str
@@ -415,6 +549,9 @@ class SuggestionOut(BaseModel):
     duration_seconds: float | None = None
     # The seed the model was given, if it takes one: sent again, it makes the same suggestion from the same form.
     seed: int | None = None
+    # What its model calls cost, in currency; None when that isn't known.
+    cost: float | None = None
+    currency: str = CURRENCY
 
 
 class TrackKindOut(BaseModel):

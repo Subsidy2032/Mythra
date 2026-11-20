@@ -1,10 +1,15 @@
-"""Wraps a client so every model call is logged: which model, how long it took, and whether it failed."""
+"""Wraps a client so every model call is logged (which model, how long it took, whether it failed) and reported with
+what it used, for its cost (server/costs/)."""
 
 import logging
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from server.clients.base_client import BaseClient
+from server.clients.usage import Usage, size_of
+from server.constants.ai_platforms import Model
 from server.logs import log_event
 
 logger = logging.getLogger(__name__)
@@ -13,13 +18,31 @@ logger = logging.getLogger(__name__)
 PROMPT_PREVIEW_CHARS = 300
 
 
-class LoggedClient:
-    """seed: given to every call, for a model that takes one."""
+@dataclass(frozen=True)
+class Call:
+    """One call of a model: what it used, in its provider's units, and whether it succeeded."""
 
-    def __init__(self, client: BaseClient, seed: int | None = None) -> None:
+    model: Model
+    usage: Usage
+    ok: bool
+
+
+type OnCall = Callable[[Call], None]
+
+
+class LoggedClient:
+    """seed: given to every call, for a model that takes one. on_call: told of every call, successful or not.
+
+    A call's usage is what its provider reported (BaseClient.usage); without a report, a successful call used what its
+    request asks for (BaseClient.expected_usage), and a failed one nothing, since providers rarely charge for a failure
+    they don't report.
+    """
+
+    def __init__(self, client: BaseClient, seed: int | None = None, on_call: OnCall | None = None) -> None:
         self.client = client
         self.model = client.model
         self.seed = seed
+        self.on_call = on_call
 
     def generate(self, input_data: Any) -> Any:
         model = str(self.model)
@@ -27,6 +50,7 @@ class LoggedClient:
         if prompt is not None:
             log_event(logger, logging.DEBUG, "model call prompt", model=model, prompt=_shorten(prompt))
         started = time.perf_counter()
+        self.client.usage = None
         try:
             # Clients that don't take a seed are never given one, so they needn't accept it.
             if self.seed is None:
@@ -36,10 +60,20 @@ class LoggedClient:
         except Exception as error:
             log_event(logger, logging.WARNING, "model call failed", model=model, seconds=_since(started),
                       error=f"{type(error).__name__}: {error}")
+            self._report(input_data, ok=False)
             raise
+        usage = self._report(input_data, ok=True)
         log_event(logger, logging.INFO, "model call finished", model=model, seconds=_since(started),
-                  prompt_chars=None if prompt is None else len(prompt), seed=self.seed)
+                  prompt_chars=None if prompt is None else len(prompt), seed=self.seed, usage=usage)
         return output
+
+    def _report(self, input_data: Any, *, ok: bool) -> Usage:
+        usage = self.client.usage
+        if usage is None:
+            usage = self.client.expected_usage(size_of(input_data)) if ok else {}
+        if self.on_call is not None:
+            self.on_call(Call(self.model, dict(usage), ok))
+        return usage
 
 
 def _prompt_of(input_data: Any) -> str | None:

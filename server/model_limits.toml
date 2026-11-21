@@ -33,6 +33,12 @@ models = ["sync/sync-3", "sync/lipsync-2-pro", "sync/lipsync-2"]
 # Concurrent requests by plan: Free 2, Starter 3, Creator 5, Pro 10
 # (https://help.elevenlabs.io/hc/en-us/articles/19571824571921-API-Error-Code-429).
 "elevenlabs/eleven_v4" = 2
+# Music generations at once: Free 0 (no API access), Starter, Creator and Pro 2, Scale and Business 5
+# (https://elevenlabs.io/music-terms, Exhibit A).
+"elevenlabs/music_v2_5" = 2
+# Sound effect generations at once: Free and Starter 4, Creator and Pro 6, Scale and Business 8
+# (https://elevenlabs.io/docs/overview/models).
+"elevenlabs/eleven_text_to_sound_v3" = 4
 
 # 1,000 requests a minute on the Start tier, 5,000 on Build, 10,000 on Scale, each model on its own
 # (https://platform.claude.com/docs/en/api/rate-limits). No limit on how many run at once is documented; the script

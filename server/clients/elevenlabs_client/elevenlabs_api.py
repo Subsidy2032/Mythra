@@ -1,6 +1,7 @@
-"""Calls the ElevenLabs API over HTTP: text to speech, the voices an account can use, and its plan.
+"""Calls the ElevenLabs API over HTTP: speech, music, sound effects, the voices an account can use, and its plan.
 
-See https://elevenlabs.io/docs/api-reference/text-to-speech/convert, .../voices/search and .../user/subscription/get.
+See https://elevenlabs.io/docs/api-reference/text-to-speech/convert, .../music/compose,
+.../text-to-sound-effects/convert, .../voices/search and .../user/subscription/get.
 """
 
 import json
@@ -12,11 +13,13 @@ from dataclasses import dataclass
 from typing import Any
 
 API_URL = "https://api.elevenlabs.io"
-# MP3, which the voice step saves its takes as, at the best quality every plan gets.
+# MP3, which the voice, music and sound steps save their takes as, at the best quality every plan gets.
 OUTPUT_FORMAT = "mp3_44100_128"
 # The most voices one page of the list holds.
 PAGE_SIZE = 100
 TIMEOUT_SECONDS = 120
+# A track of several minutes takes longer to compose than a line takes to speak.
+MUSIC_TIMEOUT_SECONDS = 600
 
 
 class ElevenLabsApiError(RuntimeError):
@@ -24,17 +27,30 @@ class ElevenLabsApiError(RuntimeError):
 
 
 @dataclass(frozen=True)
-class Speech:
-    audio: bytes
+class Audio:
+    data: bytes
     # The credits the request used, from its character-cost header; None when the answer doesn't say.
     credits: float | None
 
 
-def text_to_speech(key: str, voice_id: str, body: dict[str, Any]) -> Speech:
+def text_to_speech(key: str, voice_id: str, body: dict[str, Any]) -> Audio:
     """The MP3 of body's text spoken in the voice, with what it cost."""
-    path = f"/v1/text-to-speech/{urllib.parse.quote(voice_id, safe='')}?output_format={OUTPUT_FORMAT}"
-    audio, headers = _exchange(key, path, body)
-    return Speech(audio, _number(headers.get("character-cost")))
+    return _audio(key, f"/v1/text-to-speech/{urllib.parse.quote(voice_id, safe='')}", body)
+
+
+def compose_music(key: str, body: dict[str, Any]) -> Audio:
+    """The MP3 of music composed from body's prompt, with what it cost."""
+    return _audio(key, "/v1/music", body, MUSIC_TIMEOUT_SECONDS)
+
+
+def sound_effect(key: str, body: dict[str, Any]) -> Audio:
+    """The MP3 of a sound effect made from body's text, with what it cost."""
+    return _audio(key, "/v1/sound-generation", body)
+
+
+def _audio(key: str, path: str, body: dict[str, Any], timeout: float = TIMEOUT_SECONDS) -> Audio:
+    data, headers = _exchange(key, f"{path}?output_format={OUTPUT_FORMAT}", body, timeout)
+    return Audio(data, _number(headers.get("character-cost")))
 
 
 def subscription(key: str) -> dict[str, Any]:
@@ -59,7 +75,9 @@ def _request(key: str, path: str, body: dict[str, Any] | None = None) -> bytes:
     return _exchange(key, path, body)[0]
 
 
-def _exchange(key: str, path: str, body: dict[str, Any] | None = None) -> tuple[bytes, Mapping[str, str]]:
+def _exchange(
+    key: str, path: str, body: dict[str, Any] | None = None, timeout: float = TIMEOUT_SECONDS
+) -> tuple[bytes, Mapping[str, str]]:
     """The answer's body and headers."""
     request = urllib.request.Request(
         API_URL + path,
@@ -67,7 +85,7 @@ def _exchange(key: str, path: str, body: dict[str, Any] | None = None) -> tuple[
         headers={"xi-api-key": key, "Content-Type": "application/json"},
     )
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.read(), response.headers or {}
     except urllib.error.HTTPError as error:
         raise ElevenLabsApiError(f"ElevenLabs refused the request (HTTP {error.code}): {_error_text(error)}") from error

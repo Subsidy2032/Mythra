@@ -1,14 +1,10 @@
-"""Speaks lines with ElevenLabs' Eleven v4, in the voices of the account (its own and ElevenLabs' default ones).
-
-Calls use up the plan's credits, so each reports the credits ElevenLabs says it cost, and the client tells which plan
-the account is on (SubscriptionInfo), for what a credit is worth (server/model_prices.toml).
-"""
+"""Speaks lines with ElevenLabs' Eleven v4, in the voices of the account (its own and ElevenLabs' default ones)."""
 
 from server.clients.elevenlabs_client import elevenlabs_api
 from server.clients.elevenlabs_client.elevenlabs_client import ElevenLabsClient
 from server.clients.payloads import AudioOutput, SpeechInput, Voice
 from server.clients.speech_client import SpeechVoices
-from server.clients.usage import Size, Subscription, SubscriptionInfo, Usage
+from server.clients.usage import Size, Usage
 from server.constants.ai_platforms import Model, ModelType
 from server.production.audio import read_audio
 
@@ -18,10 +14,7 @@ MAX_CHARACTERS = 10_000
 CREDITS_PER_CHARACTER = 1
 
 
-class ElevenLabsSpeechClient(
-    ElevenLabsClient[SpeechInput, AudioOutput], SpeechVoices, SubscriptionInfo, model_type=ModelType.SPEECH
-):
-    METERS = ("credits",)
+class ElevenLabsSpeechClient(ElevenLabsClient[SpeechInput, AudioOutput], SpeechVoices, model_type=ModelType.SPEECH):
     MODELS = (
         Model(
             "elevenlabs", "eleven_v4", ModelType.SPEECH,
@@ -38,17 +31,12 @@ class ElevenLabsSpeechClient(
             raise ValueError(f"{self.model.id} speaks at most {MAX_CHARACTERS} characters at a time")
         body = {"text": input_data.text, "model_id": self.model.id}
         speech = elevenlabs_api.text_to_speech(self.api_key(), input_data.voice, body)
-        self.usage = {"credits": len(input_data.text) * CREDITS_PER_CHARACTER if speech.credits is None
-                      else speech.credits}
-        _, seconds = read_audio(speech.audio)
-        return AudioOutput(speech.audio, seconds)
+        self.usage = self.credits(speech.credits, len(input_data.text) * CREDITS_PER_CHARACTER)
+        _, seconds = read_audio(speech.data)
+        return AudioOutput(speech.data, seconds)
 
     def expected_usage(self, size: Size) -> Usage:
         return {"credits": size.chars * CREDITS_PER_CHARACTER}
-
-    def subscription(self) -> Subscription:
-        plan = elevenlabs_api.subscription(self.api_key())
-        return Subscription(str(plan["tier"]), float(plan["character_limit"]))
 
     def voices(self) -> list[Voice]:
         return [_voice(voice) for voice in elevenlabs_api.voices(self.api_key())]

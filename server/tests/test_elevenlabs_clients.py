@@ -11,15 +11,21 @@ import pytest
 from server import config
 from server.clients.base_client import BaseClient, MissingApiKeyError
 from server.clients.elevenlabs_client import elevenlabs_api
+from server.clients.elevenlabs_client.elevenlabs_music_client import ElevenLabsMusicClient
+from server.clients.elevenlabs_client.elevenlabs_sound_client import ElevenLabsSoundClient
 from server.clients.elevenlabs_client.elevenlabs_speech_client import MAX_CHARACTERS, ElevenLabsSpeechClient
 from server.clients.mock_client.mock_client import silent_mp3
-from server.clients.payloads import AudioOutput, SpeechInput, Voice
-from server.clients.usage import Subscription
+from server.clients.payloads import AudioOutput, MusicInput, SoundInput, SpeechInput, Voice
+from server.clients.usage import Size, Subscription
 from server.constants.ai_platforms import ModelType
 from server.production.audio import read_audio
 
 [MODEL] = ElevenLabsSpeechClient.MODELS
+[MUSIC_MODEL] = ElevenLabsMusicClient.MODELS
+[SOUND_MODEL] = ElevenLabsSoundClient.MODELS
 SPEECH = silent_mp3(2.5)
+MUSIC = silent_mp3(30).data
+SOUND = silent_mp3(4).data
 
 
 class Response(io.BytesIO):
@@ -168,7 +174,111 @@ def test_without_the_header_a_line_costs_a_credit_a_character(api):
     assert client.usage == {"credits": 9}
 
 
-def test_the_plan_is_the_accounts_tier_and_its_credits(api):
+@pytest.mark.parametrize("client", [ElevenLabsSpeechClient(MODEL), ElevenLabsMusicClient(MUSIC_MODEL),
+                                    ElevenLabsSoundClient(SOUND_MODEL)], ids=["speech", "music", "sound"])
+def test_the_plan_is_the_accounts_tier_and_its_credits(api, client):
+    # Every model's calls are priced from the plan, whichever client is asked.
     api.answers["/v1/user/subscription"] = [{"tier": "creator", "character_limit": 100000, "character_count": 5}]
 
-    assert ElevenLabsSpeechClient(MODEL).subscription() == Subscription("creator", 100000)
+    assert client.subscription() == Subscription("creator", 100000)
+    assert client.meters() == ("credits",)
+
+
+# Music
+
+
+def test_registered_for_elevenlabs_music():
+    assert BaseClient.get_client_class("elevenlabs", ModelType.MUSIC) is ElevenLabsMusicClient
+    assert (MUSIC_MODEL.id, MUSIC_MODEL.max_seconds, MUSIC_MODEL.supports_seed,
+            MUSIC_MODEL.supports_audio_reference) == ("music_v2_5", 300, False, False)
+
+
+def test_composes_instrumental_music_as_long_as_asked(api):
+    api.answers["/v1/music"] = MUSIC
+
+    music = ElevenLabsMusicClient(MUSIC_MODEL).generate(MusicInput("Sparse piano, slow build", 12.5))
+
+    assert music == MUSIC
+    request, url, body, timeout = api.sent[0]
+    assert parse_qs(url.query) == {"output_format": [elevenlabs_api.OUTPUT_FORMAT]}
+    assert request.get_header("Xi-api-key") == "test-key"
+    assert body == {"prompt": "Sparse piano, slow build", "music_length_ms": 12500, "model_id": "music_v2_5",
+                    "force_instrumental": True}
+    assert timeout == elevenlabs_api.MUSIC_TIMEOUT_SECONDS
+
+
+def test_music_shorter_than_the_shortest_track_is_made_3_seconds_long(api):
+    api.answers["/v1/music"] = MUSIC
+    client = ElevenLabsMusicClient(MUSIC_MODEL)
+    client.generate(MusicInput("Sting", 1))
+
+    assert api.sent[0][2]["music_length_ms"] == 3000
+    assert client.usage == {"credits": 45}
+    assert client.expected_usage(Size(seconds=1)) == {"credits": 45}
+
+
+def test_music_reports_the_credits_elevenlabs_says_it_cost(api):
+    api.answers["/v1/music"] = (MUSIC, {"character-cost": "480"})
+    client = ElevenLabsMusicClient(MUSIC_MODEL)
+    client.generate(MusicInput("Piano", 30))
+
+    assert client.usage == {"credits": 480.0}
+
+
+def test_without_the_header_music_costs_15_credits_a_second(api):
+    api.answers["/v1/music"] = MUSIC
+    client = ElevenLabsMusicClient(MUSIC_MODEL)
+    client.generate(MusicInput("Piano", 30))
+
+    assert client.usage == {"credits": 450}
+    assert client.expected_usage(Size(chars=5, seconds=30)) == {"credits": 450}
+
+
+# Sound effects
+
+
+def test_registered_for_elevenlabs_sound():
+    assert BaseClient.get_client_class("elevenlabs", ModelType.SOUND) is ElevenLabsSoundClient
+    assert (SOUND_MODEL.id, SOUND_MODEL.max_seconds, SOUND_MODEL.supports_seed) == (
+        "eleven_text_to_sound_v3", 30, False)
+
+
+@pytest.mark.parametrize("loop", [False, True])
+def test_makes_a_sound_as_long_as_asked_looping_when_asked(api, loop):
+    api.answers["/v1/sound-generation"] = SOUND
+
+    sound = ElevenLabsSoundClient(SOUND_MODEL).generate(SoundInput("Rain on a tin roof", 4, loop=loop))
+
+    assert sound == SOUND
+    request, url, body, timeout = api.sent[0]
+    assert parse_qs(url.query) == {"output_format": [elevenlabs_api.OUTPUT_FORMAT]}
+    assert request.get_header("Xi-api-key") == "test-key"
+    assert body == {"text": "Rain on a tin roof", "duration_seconds": 4, "loop": loop,
+                    "model_id": "eleven_text_to_sound_v3"}
+    assert timeout == elevenlabs_api.TIMEOUT_SECONDS
+
+
+def test_a_sound_shorter_than_the_shortest_is_made_half_a_second_long(api):
+    api.answers["/v1/sound-generation"] = SOUND
+    client = ElevenLabsSoundClient(SOUND_MODEL)
+    client.generate(SoundInput("Click", 0.2))
+
+    assert api.sent[0][2]["duration_seconds"] == 0.5
+    assert client.usage == {"credits": 20}
+
+
+def test_a_sound_reports_the_credits_elevenlabs_says_it_cost(api):
+    api.answers["/v1/sound-generation"] = (SOUND, {"character-cost": "150"})
+    client = ElevenLabsSoundClient(SOUND_MODEL)
+    client.generate(SoundInput("Thunder", 4))
+
+    assert client.usage == {"credits": 150.0}
+
+
+def test_without_the_header_a_sound_costs_40_credits_a_second(api):
+    api.answers["/v1/sound-generation"] = SOUND
+    client = ElevenLabsSoundClient(SOUND_MODEL)
+    client.generate(SoundInput("Thunder", 4))
+
+    assert client.usage == {"credits": 160}
+    assert client.expected_usage(Size(chars=7, seconds=4)) == {"credits": 160}

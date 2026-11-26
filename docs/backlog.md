@@ -115,6 +115,14 @@ Scenes are ordered by their number, which never changes, so the story order can'
 ### Trash for deletions
 Deleting a project or scene is permanent, including generated media that was paid for. Move deleted projects and scenes to a trash first, restorable for a grace period (for example 30 days), and purge them, rows and media files together, after that.
 
+### Saving the project form as you go
+The project form (new and edit) keeps everything in React state (`useState` in `client/src/app/(app)/projects/_form/project-form.tsx`) until "Create" or "Save", so a refresh, a closed tab or a click away loses it all, with no warning. That includes what was paid for: suggestions come back as base64 files (`image_base64`, `audio_base64` on `Suggestion` in `client/src/lib/api.ts`) that the server doesn't keep, so suggested images, music and voices are lost along with the typing and uploads, and making them again costs as much again. Details:
+- **A warning first.** A `beforeunload` prompt while the form has unsaved changes is cheap and catches most accidents; it doesn't help when the browser or the machine crashes.
+- **Where a draft lives.** In the browser, uploads and suggestions are too large for local storage (images alone can reach 50 MB, `MAX_TOTAL_IMAGE_BYTES`), so IndexedDB. On the server, a draft would survive another browser or device, and its ID is what What making a project cost (in More for costs) needs to move the draft's charges to the project when it's created; suggestions made for it could be kept as its files rather than sent back only once.
+- **Restoring.** Opening `/projects/new` with a draft offers to carry on or start over; the edit page offers the unsaved changes over the saved project, and says so when the project changed since (another tab, or a script that added characters). Several drafts at once, and when an unused one is thrown away, are still to be decided.
+- **Saving an edit by itself** rather than keeping a draft of it: saving the project whole while one of its jobs runs gets 409 (see Editing during long runs), so an edit saved every few seconds would fail often, and each save can put outputs out of date before the user has finished. A draft that "Save" applies avoids both.
+- **Restored selects.** Restoring the form's own state would also fix the model select that shows a choice the form doesn't use after a refresh (in Found while building).
+
 ### More for costs
 Each call's cost is recorded in the charges table and priced from `server/model_prices.toml`; expected costs come from how many takes a user usually makes of each step's outputs (`server/costs/`). What's left:
 - **Kling packages.** With a resource package, Kling's units are worth the package's price over its units, given in the file. `GET /account/costs` lists the account's packages with their units (`total_quantity`, `remaining_quantity`), not their price, so a client could read the allowance itself, priced by package name as ElevenLabs' plans are.
@@ -157,6 +165,16 @@ A settings page in the client for what applies to every project, starting with:
 
 Once there are several users (see More users), only admins should be able to change these.
 
+### Workflows from a file
+Ideas only, with no scope yet and not decided whether to build them this way. Every project goes through the same steps in the same order: each step class finds its place with `AFTER` and `BEFORE` (`server/production/steps/order.py`), and `STEPS` in `server/production/pipeline.py` is one fixed list. Kinds of work that need another shape could each be a workflow described in a tracked file (YAML, or TOML like `model_prices.toml` and `model_limits.toml`), chosen when a project is created, so that adding one means writing a file rather than code. Things a workflow might set:
+- **Names.** What a project and a scene are called in the client and the API's messages: a campaign of commercials, a series of episodes, a film of scenes.
+- **Extra steps.** A step that ends on a still image, such as a logo card after a commercial (see End cards and logos), placed among the existing steps as `AFTER`/`BEFORE` place them now.
+- **Steps left out.** No lip sync, music or narration where a workflow never uses them, rather than turning them off each time.
+- **One video instead of shots.** Generating the scene as a single clip from its script, with no shots, keyframes or cuts. Clips are short (Veo up to 8 s, Gemini Omni Flash 10 s), so that suits a 6 s bumper rather than a 30 s spot, and the script step would write one prompt instead of a shot list.
+- **Choices on the project.** Some of these could be options the file offers rather than fixed in it ("end on a logo card: yes/no"), as step settings are now.
+
+Open questions: which parts are only data (names, which steps, their order and defaults) and which need code anyway (a step that makes a single video is a new step, not a setting); whether a project can change workflow once it has takes; and how the client's pages, which assume shots, show a workflow without them.
+
 ### Library of characters and locations
 Characters and locations only exist inside a project (their rows and reference image takes are keyed by the project), so a recurring actor or a set used in several films is created again each time. Add a library that isn't tied to any project: entries with a name, description, reference image and (for characters) voices per platform. Projects add entries from it, and a project's character or location can be saved to it.
 - **Copy, not link.** Adding an entry copies it, image file included, into the project. Editing the library then doesn't silently change projects whose scripts and shots were made from the old version, and deleting a library entry doesn't break them. The copy can remember which entry it came from, to offer updating it later.
@@ -187,6 +205,7 @@ Characters, locations and props can have extra reference images besides the main
 An image's take (a keyframe, or a reference image) can be changed by describing the change: its model gets the take and the words, and makes a new take (`docs/api.md`, Takes). What's left:
 - **How well each model keeps the rest.** Without a mask the model draws the whole image again, so other things may shift too. Try it on the real models (Tidewell's "Hillside trail" reference, whose water droplets float over the grass, is the case that asked for it) and say in the panel which keep the rest best.
 - **Masks.** Marking the region to change (and sending it as a mask, where a model takes one) would keep the rest of the image exactly.
+- **Reference images with the change.** The model gets only the take it changes, so "put Mara's red coat on her" or "make the lamp look like this one" relies on the words alone. The change could also send images chosen from the library (see Library of characters and locations), and until it exists from the project's own characters, locations and props (main or extra images), with the words saying what each one is for. They'd go after the take, up to the model's `max_reference_images`, and be recorded as the new take's inputs besides the take it came from, so a newer take of a chosen image puts it out of date like any other input.
 - **The same warning before choosing a take.** The panel says what a changed take puts out of date before it's asked for (`GET .../dependents`); "Use take N" and "Make another take" put the same outputs out of date without saying so.
 - **Video later.** The same idea could apply to a video take, with a model that takes a video and instructions, but that's another capability to add to the catalog.
 

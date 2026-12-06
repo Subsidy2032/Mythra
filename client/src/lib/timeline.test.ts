@@ -31,6 +31,7 @@ import {
   setCut,
   setEdge,
   setEffect,
+  setEffectRemoved,
   setEffectGain,
   setEndCard,
   setLineGain,
@@ -191,7 +192,13 @@ describe("shortening an effect", () => {
 
   it("holds typed trims to what's left of it, and its fade to the longest", () => {
     const typed = setEffect(draft, RULES, "sfx_01", { trim_start_seconds: 1.5, fade_out_seconds: 60 }, 2);
-    expect(typed.editing.effects.sfx_01).toEqual({ trim_start_seconds: 1.5, trim_end_seconds: 0, fade_out_seconds: 10, gain_db: 0 });
+    expect(typed.editing.effects.sfx_01).toEqual({
+      trim_start_seconds: 1.5,
+      trim_end_seconds: 0,
+      fade_out_seconds: 10,
+      gain_db: 0,
+      removed: false,
+    });
     expect(setEffect(typed, RULES, "sfx_01", { trim_end_seconds: 1 }, 2).editing.effects.sfx_01).toMatchObject({
       trim_start_seconds: 1.5,
       trim_end_seconds: 0.4,
@@ -204,8 +211,33 @@ describe("shortening an effect", () => {
     const thunder = mixPlan(SCENE, changed, RULES).sounds.find((sound) => sound.key === "effect/sfx_01");
     expect(thunder).toMatchObject({ start: 1, offset: 0.25, cut: 1, tail: 0.5, end: null });
     expect(toRequest(SCENE, changed).editing.effects).toEqual({
-      sfx_01: { trim_start_seconds: 0.25, trim_end_seconds: 1, fade_out_seconds: 0.5, gain_db: 0 },
+      sfx_01: { trim_start_seconds: 0.25, trim_end_seconds: 1, fade_out_seconds: 0.5, gain_db: 0, removed: false },
     });
+  });
+});
+
+describe("removing an effect", () => {
+  it("leaves it out of what's heard, keeping what's set about it to put it back", () => {
+    const louder = setEffectGain(draft, RULES, "sfx_02", 6);
+    const removed = setEffectRemoved(louder, "sfx_02", true);
+    expect(mixPlan(SCENE, removed, RULES).sounds.map((sound) => sound.key)).not.toContain("effect/sfx_02");
+    expect(toRequest(SCENE, removed).editing.effects.sfx_02).toMatchObject({ gain_db: 6, removed: true });
+    const back = setEffectRemoved(removed, "sfx_02", false);
+    expect(back.editing.effects).toEqual(louder.editing.effects);
+    // Typed values keep it removed.
+    expect(setEffectGain(removed, RULES, "sfx_02", 3).editing.effects.sfx_02.removed).toBe(true);
+  });
+
+  it("lets its shot be trimmed past it", () => {
+    // The door slams 3 s into shot_02's 4 s clip, which holds a trim of its end to 1 s, until it's removed.
+    const trim = (changed: Draft) => trimShot(SCENE, changed, RULES, "shot_02", "end", 2).editing.shots.shot_02.trim_end_seconds;
+    expect(trim(draft)).toBe(0.999);
+    expect(trim(setEffectRemoved(draft, "sfx_02", true))).toBe(2);
+  });
+
+  it("isn't asked for when put back as it was", () => {
+    const back = setEffectRemoved(setEffectRemoved(draft, "sfx_02", true), "sfx_02", false);
+    expect(toRequest(SCENE, back).editing.effects).toEqual({});
   });
 });
 

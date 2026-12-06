@@ -86,7 +86,9 @@ test("the scene's editor trims a shot, moves and shortens an effect, shortens th
   const { editing, slots } = await sceneOf(request);
   expect(editing.music).toMatchObject({ start_seconds: null, end_seconds: 6, offset_seconds: 0, gain_db: 0 });
   expect(editing.shots).toEqual({ shot_02: { trim_start_seconds: 0, trim_end_seconds: 1, line_gain_db: 0 } });
-  expect(editing.effects).toEqual({ sfx_01: { trim_start_seconds: 0, trim_end_seconds: 0.5, fade_out_seconds: 0.3, gain_db: 0 } });
+  expect(editing.effects).toEqual({
+    sfx_01: { trim_start_seconds: 0, trim_end_seconds: 0.5, fade_out_seconds: 0.3, gain_db: 0, removed: false },
+  });
   // The effect's new time is the script's: a new take of it, with nothing else changed.
   expect(slots.script.takes).toHaveLength(2);
   expect(slots.script.takes[1].content.shots[0].sounds[0].start_seconds).toBe(0.7);
@@ -224,6 +226,40 @@ test("zoomed in, the timeline scrolls to keep the time in view", async ({ page, 
   await editor.getByRole("button", { name: "Play", exact: true }).click();
   await expect.poll(async () => (await view()).scrolled).toBeGreaterThan(0);
   await editor.getByRole("button", { name: "Pause", exact: true }).click();
+});
+
+test("a sound effect is removed from the scene, and put back", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await openScene(page);
+  await page.goto("/projects/night-signal/scenes/1?edit=scene");
+  const editor = editorOf(page, "Scene 1");
+  const timeline = editor.getByRole("group", { name: "Timeline" });
+
+  // Delete removes the selected effect; it stays on the timeline, to be put back, and undo brings it back too.
+  await timeline.getByRole("button", { name: /^Effect 1 of Shot 1: starts/ }).click();
+  await page.keyboard.press("Delete");
+  const removed = timeline.getByRole("button", { name: "Effect 1 of Shot 1: removed" });
+  await expect(removed).toBeVisible();
+  const effect = editor.getByRole("region", { name: "Effect 1 · Shot 1" });
+  await expect(effect.getByLabel("Level")).toHaveCount(0);
+  await expect(effect.getByRole("group", { name: "At the playhead" })).toHaveCount(0);
+  await editor.getByRole("button", { name: "Undo" }).click();
+  await expect(timeline.getByRole("button", { name: /^Effect 1 of Shot 1: starts/ })).toBeVisible();
+
+  // Turned down first, then removed by its button and put back: it keeps its level.
+  await effect.getByLabel("Level").fill("-6");
+  await effect.getByRole("button", { name: "Remove from the scene" }).click();
+  await expect(removed).toBeVisible();
+  await page.screenshot({ path: "test-results/effect-removed.png" });
+  await effect.getByRole("button", { name: "Put it back" }).click();
+  await expect(effect.getByLabel("Level")).toHaveValue("-6");
+  await effect.getByRole("button", { name: "Remove from the scene" }).click();
+
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(editor).toBeHidden();
+  const { editing } = await sceneOf(request);
+  expect(editing.effects.sfx_01).toMatchObject({ gain_db: -6, removed: true });
 });
 
 test("the preview plays slower or faster, clips and time together", async ({ page, request }) => {

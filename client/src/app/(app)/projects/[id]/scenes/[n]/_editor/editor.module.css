@@ -335,6 +335,14 @@
   opacity: 0.7;
 }
 
+/* Removed from the scene: still there, to be put back. */
+.block[data-removed] {
+  opacity: 0.4;
+  border-style: dashed;
+  text-decoration: line-through;
+  cursor: default;
+}
+
 .block[aria-pressed="true"] {
   outline: 2px solid var(--accent);
   outline-offset: 1px;

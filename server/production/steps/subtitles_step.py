@@ -17,6 +17,7 @@ from server.production.steps.video_step import (
     bed_time,
     check_effect_fits,
     effect_edit,
+    kept_effects,
     scene_timeline,
     shot_edit,
     voice_seconds,
@@ -59,7 +60,7 @@ class SubtitlesStep(Step):
                     raise StepError(f"{shot.id} has no voice take yet, so its line can't be timed")
                 start = time.at(shot.line_start_seconds)
                 cues.append(_cue(shot.assigned_id, start, start + duration, _line_text(ctx, shot)))
-            for effect in shot.sounds:
+            for effect in kept_effects(ctx, shot):
                 check_effect_fits(effect, shot, time.clip_seconds, shot_edit(ctx, shot))
                 start = time.at(effect.start_seconds)
                 # As long as it's planned to last, less what's trimmed off it.

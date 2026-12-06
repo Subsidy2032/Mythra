@@ -219,9 +219,16 @@ export type ShotEdit = { trim_start_seconds: number; trim_end_seconds: number; l
 /**
  * What's changed about a sound effect when the scene is put together: seconds cut off the start and the end of its
  * sound (it still starts when the script says, further into its file), how long it fades out, and its level, in dB over
- * the mix's.
+ * the mix's. removed: left out of the scene and its captions (it stays in the script), with the rest kept for when
+ * it's put back.
  */
-export type EffectEdit = { trim_start_seconds: number; trim_end_seconds: number; fade_out_seconds: number; gain_db: number };
+export type EffectEdit = {
+  trim_start_seconds: number;
+  trim_end_seconds: number;
+  fade_out_seconds: number;
+  gain_db: number;
+  removed: boolean;
+};
 /**
  * Where the scene's music, or its ambience, plays under it: when it comes in and goes out, in seconds from the scene's
  * start (null for with the picture), how far into its file it starts, its fades (null for the picture's, or the

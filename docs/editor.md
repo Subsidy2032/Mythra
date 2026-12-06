@@ -57,7 +57,7 @@ Select a shot's block on the Shots lane, or open the shot's own editor, where it
 | Cut from its start | Seconds left out of the start of the shot's clip. The shot starts further into its clip and plays for less, so the scene gets shorter and later shots move earlier. | From 0. A shot keeps at least 0.5 s |
 | Cut from its end | Seconds left out of the end of the clip. | Same |
 
-A trim stops at the shot's line and at its effects, which have to stay in what's played: move them first to cut further. The clip itself isn't changed, so a trim can always be taken back. Dragging the block's edges does the same as the fields.
+A trim stops at the shot's line and at its effects, which have to stay in what's played: move them first (or remove them) to cut further. The clip itself isn't changed, so a trim can always be taken back. Dragging the block's edges does the same as the fields.
 
 ## A line
 
@@ -84,6 +84,8 @@ Select an effect's block on the Effects lane.
 | Level | How loud it is against the mix's level for effects. | −40 to +12 dB |
 
 Dragging the block moves the effect. Dragging its end edge cuts its end. Dragging its start edge cuts its start and moves "Starts" by the same amount, so the rest of the sound stays where it was against the picture; that's the difference from typing in "Cut from its start". An effect may ring on past the end of its shot; only its start has to be inside it.
+
+**Remove from the scene** (or Delete, or Backspace, with the effect selected) leaves the effect out of the scene and its captions. It stays on the Effects lane, faded and crossed out, and selecting it offers **Put it back**, which brings it back as it was set (its trims, fade and level are kept). It stays in the script with its sound, so the scene's page still shows it; to take it out of the script, delete it in the script editor. A removed effect doesn't hold back a trim of its shot, and the scene doesn't wait for its sound to be made before it's put together.
 
 ## The music and the ambience
 

@@ -377,7 +377,7 @@ type FakeEditing = {
   ending: FakeEdge;
   cuts: Record<string, { kind: string; seconds: number }>;
   shots: Record<string, FakeShotEdit>;
-  effects: Record<string, { trim_start_seconds: number; trim_end_seconds: number; fade_out_seconds: number; gain_db: number }>;
+  effects: Record<string, { trim_start_seconds: number; trim_end_seconds: number; fade_out_seconds: number; gain_db: number; removed?: boolean }>;
   music: FakeBedEdit;
   ambience: FakeBedEdit;
   end_card: FakeEndCard | null;

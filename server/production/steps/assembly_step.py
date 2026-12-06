@@ -26,6 +26,7 @@ from server.production.steps.video_step import (
     bed_problems,
     bed_time,
     effect_edit,
+    kept_effects,
     scene_timeline,
     shot_edit,
 )
@@ -62,7 +63,7 @@ class AssemblyStep(Step):
             dependencies += [("voice", shot_target), ("video", shot_target), ("lipsync", shot_target)]
             dependencies += [
                 ("sound_effect", Target.for_effect(scene, shot.assigned_id, effect.assigned_id))
-                for effect in shot.sounds
+                for effect in kept_effects(ctx, shot)
             ]
         return dependencies
 
@@ -90,7 +91,7 @@ class AssemblyStep(Step):
                 duration = voice.take.duration_seconds
                 spoken.append([line_start, line_start + duration if duration else time.end])
             # Each effect's step checked that it starts within its shot.
-            for effect in shot.sounds:
+            for effect in kept_effects(ctx, shot):
                 effect_target = Target.for_effect(scene, shot.assigned_id, effect.assigned_id)
                 files[key := f"effect/{shot.assigned_id}/{effect.assigned_id}"] = ctx.selected_media(
                     "sound_effect", effect_target

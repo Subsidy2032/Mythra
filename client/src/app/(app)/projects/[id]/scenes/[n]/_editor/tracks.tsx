@@ -309,22 +309,29 @@ export function Tracks({
                   const move = (delta: number) => moveEffect(timeline, draft, effect.id, start + delta);
                   const trim = (side: "start" | "end") => (delta: number) =>
                     trimEffect(timeline, draft, rules, effect.id, side, delta, length);
+                  // A removed effect stays where it was, to be selected and put back, and doesn't move.
+                  const kept = !cut.removed;
+                  const body = dragged(`effect-${effect.id}`, move);
+                  const nudge = nudged(`effect-${effect.id}`, move);
+                  const startEdge = dragged(`effect-start-${effect.id}`, trim("start"));
+                  const endEdge = dragged(`effect-end-${effect.id}`, trim("end"));
                   return (
                     <Block
                       key={effect.id}
                       kind="effect"
-                      label={`${idLabel(effect.id)} of ${idLabel(shot.id)}: starts ${mark(start)} into the shot`}
+                      label={`${idLabel(effect.id)} of ${idLabel(shot.id)}: ${kept ? `starts ${mark(start)} into the shot` : "removed"}`}
                       title={effect.description}
                       left={x(sceneTime(place, start))}
                       width={seconds * zoom}
                       selected={is({ kind: "effect", effect: effect.id })}
                       onSelect={() => onSelect({ kind: "effect", effect: effect.id })}
                       unmade={effect.take === null}
+                      removed={!kept}
                       style={{ "--fade-out": `${cut.fade_out_seconds * zoom}px` } as CSSProperties}
-                      body={dragged(`effect-${effect.id}`, move)}
-                      onKeyDown={nudged(`effect-${effect.id}`, move)}
-                      startEdge={dragged(`effect-start-${effect.id}`, trim("start"))}
-                      endEdge={dragged(`effect-end-${effect.id}`, trim("end"))}
+                      body={kept ? body : undefined}
+                      onKeyDown={kept ? nudge : undefined}
+                      startEdge={kept ? startEdge : undefined}
+                      endEdge={kept ? endEdge : undefined}
                     >
                       {sound && <Waveform peaks={sound.peaks} width={seconds * zoom} zoom={zoom} offset={cut.trim_start_seconds} />}
                       <span>{effect.description || idLabel(effect.id)}</span>
@@ -430,6 +437,7 @@ function Block({
   selected,
   onSelect,
   unmade,
+  removed,
   before = 0,
   after = 0,
   style,
@@ -447,6 +455,8 @@ function Block({
   selected: boolean;
   onSelect: () => void;
   unmade?: boolean;
+  // Left out of the scene, so drawn faded and crossed out.
+  removed?: boolean;
   before?: number;
   after?: number;
   style?: CSSProperties;
@@ -472,6 +482,7 @@ function Block({
         data-kind={kind}
         data-moves={body ? "" : undefined}
         data-unmade={unmade ? "" : undefined}
+        data-removed={removed ? "" : undefined}
         aria-pressed={selected}
         aria-label={label}
         title={title}

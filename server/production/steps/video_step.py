@@ -375,6 +375,11 @@ def effect_edit(ctx, effect: SoundEffect) -> EffectEdit:
     return ctx.current_scene.editing.effects.get(effect.assigned_id, _UNCUT)
 
 
+def kept_effects(ctx, shot: Shot) -> list[SoundEffect]:
+    """The shot's sound effects that the scene plays: all but those its editing removes."""
+    return [effect for effect in shot.sounds if not effect_edit(ctx, effect).removed]
+
+
 def effect_seconds(ctx, scene: int, shot: Shot, effect: SoundEffect) -> float:
     """How long a sound effect's whole sound lasts: its take in use, read from its file when the take doesn't say
     (models don't always make the length they're asked for), or as its script plans until there's one."""
@@ -396,16 +401,18 @@ def shot_edit(ctx, shot: Shot) -> ShotEdit:
 
 def effect_problems(ctx, timeline: SceneTimeline) -> list[str]:
     """Each sound effect that starts outside what its shot plays of its clip, as check_effect_fits says it, or that's
-    trimmed to less than MIN_EFFECT_SECONDS."""
+    trimmed to less than MIN_EFFECT_SECONDS; a removed one isn't played, so it can be anywhere."""
     scene = ctx.current_scene.number
     problems = []
     for time in timeline.shots:
         for effect in time.shot.sounds:
+            edit = effect_edit(ctx, effect)
+            if edit.removed:
+                continue
             try:
                 check_effect_fits(effect, time.shot, time.clip_seconds, shot_edit(ctx, time.shot))
             except StepError as error:
                 problems.append(str(error))
-            edit = effect_edit(ctx, effect)
             trimmed = edit.trim_start_seconds + edit.trim_end_seconds
             seconds = effect_seconds(ctx, scene, time.shot, effect)
             if trimmed and seconds - trimmed < MIN_EFFECT_SECONDS - _ROUNDING:

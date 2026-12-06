@@ -29,7 +29,7 @@ export type Draft = { editing: Editing; lineStarts: Record<string, number>; effe
 
 /** A shot and an effect nothing is changed about, and a bed left under the whole picture. */
 export const WHOLE: ShotEdit = { trim_start_seconds: 0, trim_end_seconds: 0, line_gain_db: 0 };
-export const UNCUT: EffectEdit = { trim_start_seconds: 0, trim_end_seconds: 0, fade_out_seconds: 0, gain_db: 0 };
+export const UNCUT: EffectEdit = { trim_start_seconds: 0, trim_end_seconds: 0, fade_out_seconds: 0, gain_db: 0, removed: false };
 export const UNPLACED: BedEdit = {
   start_seconds: null,
   end_seconds: null,
@@ -167,7 +167,8 @@ function shotOfEffect(timeline: Timeline, effectId: string): TimelineShot | unde
 
 /**
  * Cuts seconds off the start or the end of a shot's clip. A trim stops at the shot's line and at its first or last
- * effect, which have to stay in what's played, and leaves the shot at least the rules' shortest.
+ * effect (one that isn't removed), which have to stay in what's played, and leaves the shot at least the rules'
+ * shortest.
  */
 export function trimShot(
   timeline: Timeline,
@@ -180,7 +181,9 @@ export function trimShot(
   const shot = timeline.shots.find((each) => each.id === shotId);
   if (!shot) return draft;
   const edit = shotEdit(draft.editing, shotId);
-  const starts = shot.effects.map((effect) => draft.effectStarts[effect.id] ?? effect.start);
+  const starts = shot.effects
+    .filter((effect) => !effectEdit(draft.editing, effect.id).removed)
+    .map((effect) => draft.effectStarts[effect.id] ?? effect.start);
   const lineStart = shot.line ? (draft.lineStarts[shotId] ?? shot.line.start) : null;
   if (side === "start") {
     const most = Math.min(shot.clip_seconds - edit.trim_end_seconds - rules.min_shot_seconds, lineStart ?? Infinity, ...starts);
@@ -238,8 +241,15 @@ export function setEffect(draft: Draft, rules: EffectLimits, effectId: string, p
     trim_end_seconds: ms(end),
     fade_out_seconds: ms(clamp(edit.fade_out_seconds, 0, rules.max_bed_fade_seconds)),
     gain_db: gain(rules, edit.gain_db),
+    removed: edit.removed,
   };
   return { ...draft, editing: { ...draft.editing, effects: { ...draft.editing.effects, [effectId]: kept } } };
+}
+
+/** Removes a sound effect from the scene and its captions, or puts it back, keeping what else is set about it. */
+export function setEffectRemoved(draft: Draft, effectId: string, removed: boolean): Draft {
+  const edit = { ...effectEdit(draft.editing, effectId), removed };
+  return { ...draft, editing: { ...draft.editing, effects: { ...draft.editing.effects, [effectId]: edit } } };
 }
 
 export function setEffectGain(draft: Draft, rules: EffectLimits, effectId: string, db: number): Draft {
@@ -605,7 +615,7 @@ const factor = (db: number) => 10 ** (db / 20);
 
 /**
  * The scene's sound as the draft has it, the way assembly mixes it. only: just one shot's line and effects, with the
- * beds if beds is set, for a shot looked at alone. Sounds not made yet are left out.
+ * beds if beds is set, for a shot looked at alone. Sounds not made yet, and removed effects, are left out.
  */
 export function mixPlan(
   timeline: Timeline,
@@ -629,9 +639,9 @@ export function mixPlan(
       spoken.push([start, shot.line.seconds === null ? ms(place.start + place.seconds) : ms(start + shot.line.seconds)]);
     }
     for (const effect of shot.effects) {
-      if (effect.take === null) continue;
-      const start = sceneTime(place, draft.effectStarts[effect.id] ?? effect.start);
       const edit = effectEdit(draft.editing, effect.id);
+      if (effect.take === null || edit.removed) continue;
+      const start = sceneTime(place, draft.effectStarts[effect.id] ?? effect.start);
       const cut = { offset: edit.trim_start_seconds, cut: edit.trim_end_seconds, tail: Math.max(edit.fade_out_seconds, edge) };
       sounds.push({ ...once, ...cut, key: effectKey(effect.id), start, gain: factor(mix.effect_db + edit.gain_db) });
     }

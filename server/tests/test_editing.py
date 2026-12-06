@@ -242,6 +242,42 @@ def test_an_effect_cant_be_trimmed_away(pipeline, project_id, scene):
     assert str(error.value) == "sfx_02 lasts 0.99s and 0.95s is trimmed off it, but an effect keeps at least 0.1s"
 
 
+def test_a_removed_effect_is_left_out_of_the_scene_and_its_captions_and_put_back(pipeline, project_id, scene, kit):
+    calls_before = len(kit.calls)
+    before = assembly_params(pipeline, project_id, scene)
+    pipeline.edit_scene(project_id, scene, Editing(effects={"sfx_02": EffectEdit(removed=True, gain_db=3)}))
+
+    assert [sound[0] for sound in assembly_params(pipeline, project_id, scene)["sounds"]] == [
+        "voice/shot_01", "effect/shot_01/sfx_01", "voice/shot_03",
+    ]
+    assert stale(pipeline, project_id, scene) == {"subtitles", "assembly"}
+    pipeline.run_all(project_id, scene)
+    assert len(kit.calls) == calls_before
+    assert "sfx_02" not in pipeline.read_take(project_id, scene, "subtitles").decode()
+    # It stays in the script, with its sound as it was made.
+    assert states(pipeline, project_id, scene, "sound_effect")[("sound_effect", "sfx_02")] == "done"
+
+    # Put back, it plays as it did before it was removed, with what else was set about it.
+    pipeline.edit_scene(project_id, scene, Editing(effects={"sfx_02": EffectEdit(gain_db=3)}))
+    sounds = assembly_params(pipeline, project_id, scene)["sounds"]
+    assert sounds[2] == ["effect/shot_02/sfx_02", 7.0, 0.0]
+    assert len(sounds) == len(before["sounds"])
+
+
+def test_a_removed_effect_isnt_waited_for_and_can_be_trimmed_off_with_its_shot(pipeline, project_id, scene):
+    # The door slams 3 s into shot_02, so its shot can't end before it unless it's removed.
+    trimmed = {"shot_02": ShotEdit(trim_end_seconds=1.5)}
+    with pytest.raises(ValueError, match="sfx_02 starts 3s into shot_02's clip, in a part trimmed off it"):
+        pipeline.edit_scene(project_id, scene, Editing(shots=trimmed))
+    pipeline.edit_scene(project_id, scene, Editing(shots=trimmed, effects={"sfx_02": EffectEdit(removed=True)}))
+
+    assert pipeline.timeline(project_id, scene).problems == []
+    ctx = pipeline._context(project_id, scene)
+    effects = [target.effect for step, target in AssemblyStep().dependencies(ctx, Target.for_scene(scene))
+               if step == "sound_effect"]
+    assert effects == ["sfx_01"]
+
+
 def test_an_effects_length_is_its_files_not_its_plans(pipeline, project_id, kit):
     # The sound model makes every effect 3 s long, whatever it's asked for.
     kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(SCENE)

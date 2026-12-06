@@ -427,13 +427,17 @@ class ShotEdit(Record):
 class EffectEdit(Record):
     """What's changed about a sound effect when the scene is put together: time cut off the start and the end of its
     sound (it still starts when its script says, further into its file), how long it takes to fade out, for one whose
-    end would otherwise stop short, and its level."""
+    end would otherwise stop short, and its level; or that it's removed, left out of the scene and its captions while
+    it stays in the script."""
 
     trim_start_seconds: float = Field(default=0, ge=0)
     trim_end_seconds: float = Field(default=0, ge=0)
     fade_out_seconds: float = Field(default=0, ge=0, le=MAX_BED_FADE_SECONDS)
     # In dB over the level effects are mixed at.
     gain_db: Gain = 0
+    # Left out of the assembled scene and its captions, which then don't wait for its sound; what else is set is kept,
+    # for when it's put back.
+    removed: bool = False
 
 
 class BedEdit(Record):

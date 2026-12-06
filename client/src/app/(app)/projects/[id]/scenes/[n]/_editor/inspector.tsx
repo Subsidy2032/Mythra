@@ -18,6 +18,7 @@ import {
   setCut,
   setEdge,
   setEffect,
+  setEffectRemoved,
   setEndCard,
   setLineGain,
   shotEdit,
@@ -157,8 +158,22 @@ export function Inspector({
     const set = (field: keyof typeof cut) => (value: number | null) =>
       onChange(setEffect(draft, rules, effect.id, { [field]: value ?? 0 }, length), `effect-${field}-${effect.id}`);
     const plays = Math.round((length - cut.trim_start_seconds - cut.trim_end_seconds) * 100) / 100;
+    const title = `${idLabel(effect.id)} · ${idLabel(shot.id)}`;
+    const removing = (removed: boolean) => onChange(setEffectRemoved(draft, effect.id, removed), `effect-removed-${effect.id}`);
+    if (cut.removed) {
+      return panel(
+        title,
+        <button type="button" className={controls.secondary} onClick={() => removing(false)}>
+          Put it back
+        </button>,
+        <>
+          {effect.description ? `${effect.description}. ` : ""}Removed: the scene and its captions leave it out. It
+          stays in the script with its sound, and put back, it plays as it was set.
+        </>,
+      );
+    }
     return panel(
-      `${idLabel(effect.id)} · ${idLabel(shot.id)}`,
+      title,
       <>
         <NumberField
           label="Starts, into the shot"
@@ -170,11 +185,15 @@ export function Inspector({
         <NumberField label="Cut from its end" value={cut.trim_end_seconds} min={0} onChange={set("trim_end_seconds")} />
         <NumberField label="Fade out" value={cut.fade_out_seconds} min={0} max={rules.max_bed_fade_seconds} onChange={set("fade_out_seconds")} />
         <NumberField label="Level" value={cut.gain_db} {...level} onChange={set("gain_db")} />
+        <button type="button" className={controls.secondary} onClick={() => removing(true)}>
+          Remove from the scene
+        </button>
       </>,
       <>
         {effect.description ? `${effect.description}. ` : ""}Plays {plays} s of its {Math.round(length * 100) / 100} s. Drag
         its edges to shorten it, and give a cut-off end a fade out so it doesn&apos;t stop short; the sound itself
-        isn&apos;t made again.
+        isn&apos;t made again. Removed (or Delete), it&apos;s left out of the scene and its captions but stays in the
+        script.
       </>,
       { kind: "effect", effect: effect.id },
     );

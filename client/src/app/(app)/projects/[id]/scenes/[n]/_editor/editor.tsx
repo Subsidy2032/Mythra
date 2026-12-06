@@ -30,7 +30,7 @@ import {
 
 import styles from "./editor.module.css";
 import { Inspector } from "./inspector";
-import { Preview, type LoadedSound } from "./preview";
+import { Preview, SPEEDS, type LoadedSound, type Speed } from "./preview";
 import { Tracks, type Selection, type View } from "./tracks";
 
 /** One of the project's graphics, with the URL it's shown from. */
@@ -119,7 +119,7 @@ export function Editor({
     () => mixPlan(timeline, draft, rules, only ? { shot: only, beds: withBeds } : undefined),
     [timeline, draft, rules, only, withBeds],
   );
-  const { preview, loaded, failed, playing } = usePreview(media.sounds);
+  const { preview, loaded, failed, playing, speed, setSpeed } = usePreview(media.sounds);
   useEffect(() => preview.setScene(plan, rules.mix, range), [preview, plan, rules.mix, range]);
 
   const fit = Math.max(available / Math.max(view.seconds, 0.1), 8);
@@ -178,6 +178,10 @@ export function Editor({
     } else if ((event.key === "[" || event.key === "]") && !typing && selection && selection.kind !== "cut") {
       event.preventDefault();
       here(selection, event.key === "[" ? "start" : "end");
+    } else if ((event.key === "<" || event.key === ">") && !typing) {
+      event.preventDefault();
+      const next = SPEEDS[SPEEDS.indexOf(speed) + (event.key === "<" ? -1 : 1)];
+      if (next) setSpeed(next);
     }
   }
 
@@ -225,6 +229,16 @@ export function Editor({
             <Icon name={playing ? "pause" : "play"} size={18} />
           </button>
           <Time preview={preview} range={range} />
+          <label className={styles.speed}>
+            Speed
+            <select value={speed} onChange={(event) => setSpeed(Number(event.target.value) as Speed)}>
+              {SPEEDS.map((each) => (
+                <option key={each} value={each}>
+                  {each}×
+                </option>
+              ))}
+            </select>
+          </label>
           {only && (timeline.music || timeline.ambience) && (
             <label className={styles.check}>
               <input type="checkbox" checked={withBeds} onChange={(event) => setWithBeds(event.target.checked)} />
@@ -357,15 +371,22 @@ export function Editor({
   );
 }
 
-/** The preview of the editor's sounds, with which of them are loaded, which can't be played, and whether it plays. */
+/**
+ * The preview of the editor's sounds, with which of them are loaded, which can't be played, whether it plays, and the
+ * speed it plays at, with a way to change it.
+ */
 function usePreview(sounds: Record<string, string | null>) {
   const [preview] = useState(() => new Preview());
   const [loaded, setLoaded] = useState<Record<string, LoadedSound>>({});
   const [failed, setFailed] = useState<string[]>([]);
   const [playing, setPlaying] = useState(false);
+  const [speed, setSpeed] = useState<Speed>(1);
   useEffect(() => {
     preview.open();
-    const stop = preview.subscribe((_time, plays) => setPlaying(plays));
+    const stop = preview.subscribe((_time, plays) => {
+      setPlaying(plays);
+      setSpeed(preview.speed);
+    });
     return () => {
       stop();
       preview.close();
@@ -378,7 +399,7 @@ function usePreview(sounds: Record<string, string | null>) {
       (key) => setFailed((before) => (before.includes(key) ? before : [...before, key])),
     );
   }, [preview, sounds]);
-  return { preview, loaded, failed, playing };
+  return { preview, loaded, failed, playing, speed, setSpeed: (next: Speed) => preview.setSpeed(next) };
 }
 
 /** The time the preview stands at, out of how long it plays. */
@@ -454,12 +475,14 @@ function Stage({
           element.style.opacity = layer ? String(layer.opacity) : "0";
           element.style.zIndex = String(index + 1);
           if (!(element instanceof HTMLVideoElement)) continue;
+          if (element.playbackRate !== preview.speed) element.playbackRate = preview.speed;
           if (!layer) {
             if (!element.paused) element.pause();
             continue;
           }
           const off = Math.abs(element.currentTime - layer.clipTime);
-          if (off > (playing ? DRIFT_PLAYING : DRIFT_PAUSED)) element.currentTime = layer.clipTime;
+          // Played faster, a clip runs further off between ticks.
+          if (off > (playing ? DRIFT_PLAYING * Math.max(preview.speed, 1) : DRIFT_PAUSED)) element.currentTime = layer.clipTime;
           if (playing && element.paused) void element.play().catch(() => undefined);
           if (!playing && !element.paused) element.pause();
         }

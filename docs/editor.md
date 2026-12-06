@@ -136,6 +136,7 @@ A button that would change nothing can't be pressed.
 | Control | What it does |
 | --- | --- |
 | Play / Pause | Plays the draft from the time the timeline stands at; at the end, from the start again. Space does the same. |
+| Speed | Plays the preview at a quarter, half, the real speed, one and a half or twice, to look closely at a cut or a fade or to run through the scene. The sound plays at that speed too, so it's lower or higher. `<` and `>` step it down and up. It's only how the preview plays: the scene isn't changed. |
 | The ruler | A click or a drag moves the time. With the focus on it, the arrow keys step it by 0.1 s (1 s with Shift), and Home and End go to either end. |
 | Zoom | From the whole scene in view up to 240 pixels a second. Zoomed in, the timeline scrolls to keep the time in view. |
 | With the scene's music and ambience | Only in a shot's editor: also plays the scene's music and ambience under the shot. Off, the shot's own line and effects are heard alone. |

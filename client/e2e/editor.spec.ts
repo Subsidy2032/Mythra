@@ -226,6 +226,57 @@ test("zoomed in, the timeline scrolls to keep the time in view", async ({ page, 
   await editor.getByRole("button", { name: "Pause", exact: true }).click();
 });
 
+test("the preview plays slower or faster, clips and time together", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  // The page's clock is held still, so how far the time goes is exactly what the test lets pass.
+  const start = new Date("2026-12-06T10:00:00Z");
+  await page.clock.install({ time: start });
+  await openScene(page);
+  await page.goto("/projects/night-signal/scenes/1?edit=scene");
+  const editor = editorOf(page, "Scene 1");
+  const time = editor.getByLabel("Time", { exact: true });
+  const speed = editor.getByLabel("Speed");
+  await expect(speed).toHaveValue("1");
+  await page.clock.pauseAt(new Date(start.getTime() + 3_600_000));
+  const seconds = async () => {
+    const [minutes, rest] = ((await time.textContent()) ?? "").split(" / ")[0].split(":");
+    return Number(minutes) * 60 + Number(rest);
+  };
+  /** Plays for a second of the page's time, then gives how far the scene's time went. */
+  const playFor = async () => {
+    const before = await seconds();
+    await editor.getByRole("button", { name: "Play", exact: true }).click();
+    await page.clock.runFor(1000);
+    await editor.getByRole("button", { name: "Pause", exact: true }).click();
+    return (await seconds()) - before;
+  };
+
+  // Twice as fast: two seconds of the scene in one. (The sounds start a moment after Play, and the time waits for
+  // them; the time shown is to a tenth.)
+  await speed.selectOption("2");
+  const twice = await playFor();
+  expect(twice).toBeGreaterThanOrEqual(1.7);
+  expect(twice).toBeLessThanOrEqual(2.2);
+  const clips = editor.getByLabel("Picture", { exact: true }).locator("video");
+  expect(await clips.evaluateAll((videos) => videos.map((video) => (video as HTMLVideoElement).playbackRate))).toEqual([2, 2]);
+
+  // Half as fast, which < reaches from 2× in three steps.
+  await editor.getByRole("button", { name: "Play", exact: true }).focus();
+  for (let step = 0; step < 3; step += 1) await page.keyboard.press("<");
+  await expect(speed).toHaveValue("0.5");
+  const half = await playFor();
+  expect(half).toBeGreaterThanOrEqual(0.3);
+  expect(half).toBeLessThanOrEqual(0.6);
+  expect(await clips.evaluateAll((videos) => videos.map((video) => (video as HTMLVideoElement).playbackRate))).toEqual([0.5, 0.5]);
+  // At the slowest, < goes no further; > goes back up.
+  await page.keyboard.press("<");
+  await page.keyboard.press("<");
+  await expect(speed).toHaveValue("0.25");
+  await page.keyboard.press(">");
+  await expect(speed).toHaveValue("0.5");
+});
+
 test("an edit that doesn't fit says why, and closing with changes asks first", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await produceScene(call, request);

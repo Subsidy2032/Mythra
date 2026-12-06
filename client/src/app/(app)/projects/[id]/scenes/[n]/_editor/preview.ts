@@ -9,8 +9,11 @@ import { duckPoints, fadePoints, levelAt, peaks, type MixPlan, type PlannedSound
 export type LoadedSound = { seconds: number; peaks: number[] };
 /** How many slices a second a sound's drawing has. */
 export const PEAKS_PER_SECOND = 50;
-/** What the preview tells its listeners as it plays, and whenever its time or its sounds change. */
+/** What the preview tells its listeners as it plays, and whenever its time, its speed or its sounds change. */
 export type Listener = (time: number, playing: boolean) => void;
+/** The speeds the preview plays at, as a share of the real one. */
+export const SPEEDS = [0.25, 0.5, 1, 1.5, 2] as const;
+export type Speed = (typeof SPEEDS)[number];
 
 // Sounds start this long after they're asked to, so the first of them isn't late.
 const LEAD_SECONDS = 0.06;
@@ -35,13 +38,25 @@ export class Preview {
   private frame = 0;
   private closed = false;
   playing = false;
+  /** How fast it plays: scene seconds a real second. Sounds play faster or slower with it, so higher or lower. */
+  speed: Speed = 1;
 
   /** The time in the scene, in seconds. */
   now(): number {
     if (!this.playing) return this.position;
     // Sounds are asked for a moment ahead (see schedule), and the time waits for them.
     const elapsed = Math.max(performance.now() - this.startedAt, 0) / 1000;
-    return Math.min(this.position + elapsed, this.range[1]);
+    return Math.min(this.position + elapsed * this.speed, this.range[1]);
+  }
+
+  /** Plays at another speed from here on, going on from the time it stands at. */
+  setSpeed(speed: Speed): void {
+    if (speed === this.speed) return;
+    this.position = this.now();
+    this.startedAt = performance.now();
+    this.speed = speed;
+    if (this.playing) this.schedule();
+    this.tell();
   }
 
   subscribe(listener: Listener): () => void {
@@ -184,7 +199,8 @@ export class Preview {
     this.startedAt = performance.now() + LEAD_SECONDS * 1000;
     const from = this.position;
     const zero = context.currentTime + LEAD_SECONDS;
-    const at = (time: number) => zero + Math.max(time - from, 0);
+    // When a time in the scene comes round, in the context's time, at the speed it plays at.
+    const at = (time: number) => zero + Math.max(time - from, 0) / this.speed;
 
     const ducked = context.createGain();
     const duck = duckPoints(this.plan.spoken, mix.duck_ramp_seconds, 10 ** (mix.duck_db / 20));
@@ -199,6 +215,8 @@ export class Preview {
       const stop = Math.min(end, this.range[1]);
       if (stop <= from) continue;
       const source = context.createBufferSource();
+      // Where in the sound to start is in the sound's own seconds, which are the scene's at any speed.
+      source.playbackRate.value = this.speed;
       const elapsed = Math.max(from - sound.start, 0);
       if (sound.loop) {
         const loop = this.loopOf(context, sound, buffer, mix.loop_crossfade_seconds);

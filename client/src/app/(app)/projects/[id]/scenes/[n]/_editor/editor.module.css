@@ -136,6 +136,7 @@
 }
 
 .check,
+.speed,
 .zoom {
   display: inline-flex;
   align-items: center;
@@ -155,6 +156,15 @@
 
 .check input {
   accent-color: var(--accent);
+}
+
+.speed select {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 6px;
 }
 
 /* The timeline: the lanes' names, which stay put, beside the lanes, which scroll sideways together. */

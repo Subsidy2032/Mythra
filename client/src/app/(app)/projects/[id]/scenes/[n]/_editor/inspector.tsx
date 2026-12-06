@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import controls from "@/components/controls.module.css";
-import type { BedName, CardPosition, ProjectRules, Timeline } from "@/lib/api";
+import type { BedName, CardPosition, ProjectRules, Timeline, TimelineShot } from "@/lib/api";
 import { graphicName, isColor } from "@/lib/graphics";
 import { imageError } from "@/lib/project-form";
 import { idLabel } from "@/lib/scene-board";
@@ -91,23 +91,42 @@ export function Inspector({
     </section>
   );
 
+  // What's edited about a shot, its line and its effects belongs to the video take it plays, so not before there's one.
+  const ofTake = (shot: TimelineShot) =>
+    shot.video_take === null ? (
+      <>
+        {idLabel(shot.id)}&apos;s video isn&apos;t made yet. What&apos;s edited about a shot belongs to the video take
+        it&apos;s made on, so it can be edited once there&apos;s one.
+      </>
+    ) : (
+      <>
+        Set for video take {shot.video_take}: another take of the shot plays as the script plans it, and this one keeps
+        what&apos;s set here.
+      </>
+    );
+
   if (selection?.kind === "shot") {
     const shot = timeline.shots.find((each) => each.id === selection.shot);
     const place = layout.shots.find((each) => each.id === selection.shot);
     if (!shot || !place) return null;
     const edit = shotEdit(draft.editing, shot.id);
+    const unmade = shot.video_take === null;
     const trim = (side: "start" | "end") => (value: number | null) =>
       onChange(trimShot(timeline, draft, rules, shot.id, side, value ?? 0), `trim-${side}-${shot.id}`);
     return panel(
       idLabel(shot.id),
       <>
-        <NumberField label="Cut from its start" value={edit.trim_start_seconds} min={0} onChange={trim("start")} />
-        <NumberField label="Cut from its end" value={edit.trim_end_seconds} min={0} onChange={trim("end")} />
+        <NumberField label="Cut from its start" value={edit.trim_start_seconds} min={0} disabled={unmade} onChange={trim("start")} />
+        <NumberField label="Cut from its end" value={edit.trim_end_seconds} min={0} disabled={unmade} onChange={trim("end")} />
       </>,
-      <>
-        Plays {place.seconds} s of its {shot.clip_seconds} s clip. A trim stops at the shot&apos;s line and effects, which
-        stay where they are against the picture; the clip itself isn&apos;t made again.
-      </>,
+      unmade ? (
+        ofTake(shot)
+      ) : (
+        <>
+          Plays {place.seconds} s of its {shot.clip_seconds} s clip. A trim stops at the shot&apos;s line and effects, which
+          stay where they are against the picture; the clip itself isn&apos;t made again. {ofTake(shot)}
+        </>
+      ),
       { kind: "shot", shot: shot.id },
     );
   }
@@ -117,6 +136,7 @@ export function Inspector({
     if (!shot?.line) return null;
     const start = draft.lineStarts[shot.id] ?? shot.line.start;
     const moved = start !== shot.line.start;
+    const unmade = shot.video_take === null;
     return panel(
       `${idLabel(shot.id)}'s line`,
       <>
@@ -124,27 +144,32 @@ export function Inspector({
           label="Starts, into the shot"
           value={start}
           min={0}
+          disabled={unmade}
           onChange={(value) => onChange(moveLine(timeline, draft, shot.id, value ?? 0), `line-start-${shot.id}`)}
         />
         <NumberField
           label="Level"
           value={shotEdit(draft.editing, shot.id).line_gain_db}
           {...level}
+          disabled={unmade}
           onChange={(value) => onChange(setLineGain(draft, rules, shot.id, value ?? 0), `line-gain-${shot.id}`)}
         />
       </>,
-      shot.line.lip_synced ? (
-        moved ? (
-          <strong className={styles.warning}>
-            The mouth is synced to where the line was: saving puts this shot&apos;s lip sync out of date, and making it
-            again calls its model.
-          </strong>
+      <>
+        {shot.line.lip_synced ? (
+          moved ? (
+            <strong className={styles.warning}>
+              The mouth is synced to where the line was: saving puts this shot&apos;s lip sync out of date, and making it
+              again calls its model.
+            </strong>
+          ) : (
+            "The shot's mouth is synced to this line, so moving it needs lip sync again."
+          )
         ) : (
-          "The shot's mouth is synced to this line, so moving it needs lip sync again."
-        )
-      ) : (
-        "Seconds from the start of the shot's clip. A level of 0 dB is the mix's own."
-      ),
+          "Seconds from the start of the shot's clip. A level of 0 dB is the mix's own."
+        )}{" "}
+        {ofTake(shot)}
+      </>,
       { kind: "line", shot: shot.id },
     );
   }
@@ -154,6 +179,7 @@ export function Inspector({
     const effect = shot?.effects.find((each) => each.id === selection.effect);
     if (!shot || !effect) return null;
     const cut = effectEdit(draft.editing, effect.id);
+    const unmade = shot.video_take === null;
     const length = effect.seconds;
     const set = (field: keyof typeof cut) => (value: number | null) =>
       onChange(setEffect(draft, rules, effect.id, { [field]: value ?? 0 }, length), `effect-${field}-${effect.id}`);
@@ -168,7 +194,7 @@ export function Inspector({
         </button>,
         <>
           {effect.description ? `${effect.description}. ` : ""}Removed: the scene and its captions leave it out. It
-          stays in the script with its sound, and put back, it plays as it was set.
+          stays in the script with its sound, and put back, it plays as it was set. {ofTake(shot)}
         </>,
       );
     }
@@ -179,21 +205,34 @@ export function Inspector({
           label="Starts, into the shot"
           value={draft.effectStarts[effect.id] ?? effect.start}
           min={0}
+          disabled={unmade}
           onChange={(value) => onChange(moveEffect(timeline, draft, effect.id, value ?? 0), `effect-start-${effect.id}`)}
         />
-        <NumberField label="Cut from its start" value={cut.trim_start_seconds} min={0} onChange={set("trim_start_seconds")} />
-        <NumberField label="Cut from its end" value={cut.trim_end_seconds} min={0} onChange={set("trim_end_seconds")} />
-        <NumberField label="Fade out" value={cut.fade_out_seconds} min={0} max={rules.max_bed_fade_seconds} onChange={set("fade_out_seconds")} />
-        <NumberField label="Level" value={cut.gain_db} {...level} onChange={set("gain_db")} />
-        <button type="button" className={controls.secondary} onClick={() => removing(true)}>
+        <NumberField label="Cut from its start" value={cut.trim_start_seconds} min={0} disabled={unmade} onChange={set("trim_start_seconds")} />
+        <NumberField label="Cut from its end" value={cut.trim_end_seconds} min={0} disabled={unmade} onChange={set("trim_end_seconds")} />
+        <NumberField
+          label="Fade out"
+          value={cut.fade_out_seconds}
+          min={0}
+          max={rules.max_bed_fade_seconds}
+          disabled={unmade}
+          onChange={set("fade_out_seconds")}
+        />
+        <NumberField label="Level" value={cut.gain_db} {...level} disabled={unmade} onChange={set("gain_db")} />
+        <button type="button" className={controls.secondary} disabled={unmade} onClick={() => removing(true)}>
           Remove from the scene
         </button>
       </>,
       <>
-        {effect.description ? `${effect.description}. ` : ""}Plays {plays} s of its {Math.round(length * 100) / 100} s. Drag
-        its edges to shorten it, and give a cut-off end a fade out so it doesn&apos;t stop short; the sound itself
-        isn&apos;t made again. Removed (or Delete), it&apos;s left out of the scene and its captions but stays in the
-        script.
+        {effect.description ? `${effect.description}. ` : ""}
+        {!unmade && (
+          <>
+            Plays {plays} s of its {Math.round(length * 100) / 100} s. Drag its edges to shorten it, and give a cut-off end
+            a fade out so it doesn&apos;t stop short; the sound itself isn&apos;t made again. Removed (or Delete), it&apos;s
+            left out of the scene and its captions but stays in the script.{" "}
+          </>
+        )}
+        {ofTake(shot)}
       </>,
       { kind: "effect", effect: effect.id },
     );

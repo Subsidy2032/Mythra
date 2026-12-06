@@ -18,7 +18,7 @@ from server.production.audio import with_silence_before
 from server.production.models import Record, Shot
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.keyframe_step import KeyframeStep
-from server.production.steps.video_step import shot_seconds
+from server.production.steps.video_step import line_start, shot_seconds, take_edit
 from server.production.target import Target
 
 
@@ -97,15 +97,19 @@ class LipSyncStep(Step):
         settings = _settings(ctx, target)
         # A take made before the speaker was marked keeps its inputs, and marking it makes the take stale.
         mark = settings.speaker
-        # Left out for a line that starts with the shot, so takes made before lines could start later stay in use.
-        line_start = ctx.shot(target).line_start_seconds
+        video = ctx.selected_media("video", target)
+        # Where the line is heard against the video it's made from: as that take's edit moves it, or as the script
+        # plans it. Left out for a line that starts with the shot, so takes made before lines could start later stay
+        # in use.
+        shot = ctx.shot(target)
+        start = line_start(shot, take_edit(ctx, shot, video.take.number))
         return Plan(
             params={
                 **({} if mark is None else {"speaker": [mark.x, mark.y]}),
-                **({"line_start_seconds": line_start} if line_start else {}),
+                **({"line_start_seconds": start} if start else {}),
             },
             files={
-                "video": ctx.selected_media("video", target),
+                "video": video,
                 "audio": ctx.selected_media("voice", target),
             },
         )

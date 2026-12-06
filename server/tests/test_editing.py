@@ -41,6 +41,16 @@ def stale(pipeline, project_id, scene):
     return {step for (step, _), state in states(pipeline, project_id, scene).items() if state == "stale"}
 
 
+def shots(**edits: ShotEdit) -> dict[str, dict[int, ShotEdit]]:
+    """Edits of each shot's first video take, the one the scene's shots play."""
+    return {shot: {1: edit} for shot, edit in edits.items()}
+
+
+def effects(shot: str, **edits: EffectEdit) -> dict[str, dict[int, ShotEdit]]:
+    """Edits of a shot's effects, as its first video take plays them."""
+    return shots(**{shot: ShotEdit(effects=edits)})
+
+
 def assembly_params(pipeline, project_id, scene):
     ctx = pipeline._context(project_id, scene)
     return AssemblyStep().plan(ctx, Target.for_scene(scene)).params
@@ -65,7 +75,7 @@ def test_saving_the_editing_as_it_is_changes_nothing(pipeline, project_id, scene
     editing = pipeline.load_scene(project_id, scene).editing
     takes = len(pipeline.slot(project_id, scene, "script").takes)
 
-    pipeline.edit_scene(project_id, scene, editing, {"shot_01": 0.5}, {"sfx_01": 1.0})
+    pipeline.edit_scene(project_id, scene, editing)
 
     assert stale(pipeline, project_id, scene) == set()
     assert len(pipeline.slot(project_id, scene, "script").takes) == takes
@@ -73,7 +83,7 @@ def test_saving_the_editing_as_it_is_changes_nothing(pipeline, project_id, scene
 
 def test_trimming_a_shot_shortens_the_scene_and_keeps_its_sound_with_its_picture(pipeline, project_id, scene, kit):
     calls_before = len(kit.calls)
-    editing = Editing(shots={"shot_01": ShotEdit(trim_start_seconds=0.5), "shot_02": ShotEdit(trim_end_seconds=0.5)})
+    editing = Editing(shots=shots(shot_01=ShotEdit(trim_start_seconds=0.5), shot_02=ShotEdit(trim_end_seconds=0.5)))
     pipeline.edit_scene(project_id, scene, editing)
 
     assert stale(pipeline, project_id, scene) == {"subtitles", "assembly"}
@@ -100,7 +110,7 @@ def test_trimming_a_shot_shortens_the_scene_and_keeps_its_sound_with_its_picture
     assert "sfx_02\n00:00:06.500 --> 00:00:07.500" in captions
 
 
-@pytest.mark.parametrize(("shots", "problem"), [
+@pytest.mark.parametrize(("trims", "problem"), [
     ({"shot_01": ShotEdit(trim_start_seconds=1)},
      "shot_01's line starts 0.5s into its clip, and 1s is trimmed off its start; trim less, or move the line"),
     ({"shot_01": ShotEdit(trim_end_seconds=1)},
@@ -110,9 +120,9 @@ def test_trimming_a_shot_shortens_the_scene_and_keeps_its_sound_with_its_picture
     ({"shot_02": ShotEdit(trim_end_seconds=1)},
      "sfx_02 starts 3s into shot_02's clip, in a part trimmed off it; move it or trim less"),
 ])
-def test_a_trim_that_doesnt_fit_is_refused_and_nothing_is_saved(pipeline, project_id, scene, shots, problem):
+def test_a_trim_that_doesnt_fit_is_refused_and_nothing_is_saved(pipeline, project_id, scene, trims, problem):
     with pytest.raises(ValueError) as error:
-        pipeline.edit_scene(project_id, scene, Editing(shots=shots))
+        pipeline.edit_scene(project_id, scene, Editing(shots=shots(**trims)))
 
     assert str(error.value) == problem
     assert pipeline.load_scene(project_id, scene).editing.shots == {}
@@ -121,7 +131,7 @@ def test_a_trim_that_doesnt_fit_is_refused_and_nothing_is_saved(pipeline, projec
 
 def test_a_transition_takes_at_most_half_of_what_a_trimmed_shot_plays(pipeline, project_id, scene):
     editing = Editing(
-        shots={"shot_02": ShotEdit(trim_start_seconds=2)}, cuts={"shot_03": Cut(kind="fade_black", seconds=3)}
+        shots=shots(shot_02=ShotEdit(trim_start_seconds=2)), cuts={"shot_03": Cut(kind="fade_black", seconds=3)}
     )
     with pytest.raises(ValueError) as error:
         pipeline.edit_scene(project_id, scene, editing)
@@ -137,23 +147,17 @@ def test_a_dissolve_has_the_time_a_trim_leaves_after_the_line(pipeline, project_
     pipeline.edit_scene(project_id, scene, Editing(cuts={"shot_02": Cut(kind="dissolve", seconds=0.5)}))
     with pytest.raises(ValueError, match=re.escape("shorten the dissolve to 0.2s or less")):
         pipeline.edit_scene(project_id, scene, Editing(
-            shots={"shot_01": ShotEdit(trim_end_seconds=0.3)}, cuts={"shot_02": Cut(kind="dissolve", seconds=0.5)},
+            shots=shots(shot_01=ShotEdit(trim_end_seconds=0.3)), cuts={"shot_02": Cut(kind="dissolve", seconds=0.5)},
         ))
 
 
-def test_moving_an_effect_makes_a_script_take_and_only_the_scene_stale(pipeline, project_id, scene, kit):
+def test_moving_an_effect_leaves_the_script_as_it_is_and_only_the_scene_stale(pipeline, project_id, scene, kit):
     calls_before = len(kit.calls)
-    editing = pipeline.load_scene(project_id, scene).editing
-    pipeline.edit_scene(project_id, scene, editing, effect_starts={"sfx_02": 2.25})
+    pipeline.edit_scene(project_id, scene, Editing(shots=effects("shot_02", sfx_02=EffectEdit(start_seconds=2.25))))
 
-    slot = pipeline.slot(project_id, scene, "script")
-    assert (len(slot.takes), slot.selected_take().source) == (2, "edited")
-    script = pipeline.script(project_id, scene)
-    assert script.shots[1].sounds[0].start_seconds == 2.25
-    # Nothing else of the script changed.
-    before = slot.take(1).content
-    before["shots"][1]["sounds"][0]["start_seconds"] = 2.25
-    assert slot.selected_take().content == before
+    assert len(pipeline.slot(project_id, scene, "script").takes) == 1
+    assert pipeline.script(project_id, scene).shots[1].sounds[0].start_seconds == 3.0
+    assert pipeline.timeline(project_id, scene).shots[1].effects[0].start == 2.25
     assert stale(pipeline, project_id, scene) == {"subtitles", "assembly"}
     pipeline.run_all(project_id, scene)
     assert len(kit.calls) == calls_before
@@ -161,45 +165,36 @@ def test_moving_an_effect_makes_a_script_take_and_only_the_scene_stale(pipeline,
 
 
 def test_moving_a_narrated_line_leaves_its_video_alone(pipeline, project_id, scene):
-    pipeline.edit_scene(project_id, scene, Editing(), line_starts={"shot_01": 1.0})
+    pipeline.edit_scene(project_id, scene, Editing(shots=shots(shot_01=ShotEdit(line_start_seconds=1.0))))
 
-    assert pipeline.script(project_id, scene).shots[0].line_start_seconds == 1.0
+    assert pipeline.script(project_id, scene).shots[0].line_start_seconds == 0.5
+    assert assembly_params(pipeline, project_id, scene)["sounds"][0] == ["voice/shot_01", 1.0, 0.0]
     assert stale(pipeline, project_id, scene) == {"subtitles", "assembly"}
 
 
 def test_moving_a_lip_synced_line_needs_lip_sync_again(pipeline, project_id, scene):
-    pipeline.edit_scene(project_id, scene, Editing(), line_starts={"shot_03": 0.5})
+    pipeline.edit_scene(project_id, scene, Editing(shots=shots(shot_03=ShotEdit(line_start_seconds=0.5))))
 
     assert states(pipeline, project_id, scene, "video")[("video", "shot_03")] == "done"
     assert states(pipeline, project_id, scene, "lipsync")[("lipsync", "shot_03")] == "stale"
 
 
-def test_a_line_cant_move_to_where_its_clip_would_change(pipeline, project_id, scene):
+@pytest.mark.parametrize(("shot", "edit", "problem"), [
+    ("shot_03", ShotEdit(line_start_seconds=1.5),
+     "shot_03's line ends 4.5s into its 4s clip, after it ends; move the line earlier"),
+    ("shot_02", ShotEdit(effects={"sfx_02": EffectEdit(start_seconds=6)}),
+     "sfx_02 starts at 6s but shot_02's clip is 4s; move it or shorten the shot"),
+])
+def test_a_line_or_effect_cant_move_out_of_its_clip(pipeline, project_id, scene, shot, edit, problem):
     with pytest.raises(ValueError) as error:
-        pipeline.edit_scene(project_id, scene, Editing(), line_starts={"shot_03": 1.5})
+        pipeline.edit_scene(project_id, scene, Editing(shots=shots(**{shot: edit})))
 
-    assert str(error.value) == (
-        "shot_03's line can't start at 1.5s: its clip is 4s, and the line would need one of 8s, so its video would "
-        "be made again. Change it in the script editor if that's what you want"
-    )
-    assert pipeline.script(project_id, scene).shots[2].line_start_seconds == 0
-
-
-def test_only_what_the_script_has_can_move(pipeline, project_id, scene):
-    with pytest.raises(LookupError, match="no shot 'shot_09'"):
-        pipeline.edit_scene(project_id, scene, Editing(), line_starts={"shot_09": 1})
-    with pytest.raises(LookupError, match="no sound effect 'sfx_09'"):
-        pipeline.edit_scene(project_id, scene, Editing(), effect_starts={"sfx_09": 1})
-    with pytest.raises(ValueError, match="shot_02 has no line to move"):
-        pipeline.edit_scene(project_id, scene, Editing(), line_starts={"shot_02": 1})
-    with pytest.raises(ValueError, match="sfx_01 starts at 6s but shot_01's clip is 4s"):
-        pipeline.edit_scene(project_id, scene, Editing(), effect_starts={"sfx_01": 6})
+    assert str(error.value) == problem
 
 
 def test_levels_move_each_sound_from_the_mixs(pipeline, project_id, scene):
     pipeline.edit_scene(project_id, scene, Editing(
-        shots={"shot_01": ShotEdit(line_gain_db=-6)},
-        effects={"sfx_02": EffectEdit(gain_db=3)},
+        shots=shots(shot_01=ShotEdit(line_gain_db=-6), shot_02=ShotEdit(effects={"sfx_02": EffectEdit(gain_db=3)})),
         music=BedEdit(gain_db=6),
         ambience=BedEdit(gain_db=-10),
     ))
@@ -216,9 +211,9 @@ def test_levels_move_each_sound_from_the_mixs(pipeline, project_id, scene):
 
 def test_an_effect_is_shortened_from_either_end(pipeline, project_id, scene, kit):
     calls_before = len(kit.calls)
-    pipeline.edit_scene(project_id, scene, Editing(effects={
-        "sfx_01": EffectEdit(trim_start_seconds=0.25, trim_end_seconds=1, fade_out_seconds=0.5),
-    }))
+    pipeline.edit_scene(project_id, scene, Editing(shots=effects(
+        "shot_01", sfx_01=EffectEdit(trim_start_seconds=0.25, trim_end_seconds=1, fade_out_seconds=0.5),
+    )))
 
     # It starts when it did, a quarter of a second into its sound, and a second of its end is left out.
     assert assembly_params(pipeline, project_id, scene)["sounds"][1:3] == [
@@ -234,9 +229,9 @@ def test_an_effect_is_shortened_from_either_end(pipeline, project_id, scene, kit
 
 def test_an_effect_cant_be_trimmed_away(pipeline, project_id, scene):
     with pytest.raises(ValueError) as error:
-        pipeline.edit_scene(project_id, scene, Editing(effects={
-            "sfx_02": EffectEdit(trim_start_seconds=0.5, trim_end_seconds=0.45),
-        }))
+        pipeline.edit_scene(project_id, scene, Editing(shots=effects(
+            "shot_02", sfx_02=EffectEdit(trim_start_seconds=0.5, trim_end_seconds=0.45),
+        )))
 
     # As long as its file is, which is a little short of the second it was asked for.
     assert str(error.value) == "sfx_02 lasts 0.99s and 0.95s is trimmed off it, but an effect keeps at least 0.1s"
@@ -245,7 +240,8 @@ def test_an_effect_cant_be_trimmed_away(pipeline, project_id, scene):
 def test_a_removed_effect_is_left_out_of_the_scene_and_its_captions_and_put_back(pipeline, project_id, scene, kit):
     calls_before = len(kit.calls)
     before = assembly_params(pipeline, project_id, scene)
-    pipeline.edit_scene(project_id, scene, Editing(effects={"sfx_02": EffectEdit(removed=True, gain_db=3)}))
+    removed = effects("shot_02", sfx_02=EffectEdit(gain_db=3, removed=True))
+    pipeline.edit_scene(project_id, scene, Editing(shots=removed))
 
     assert [sound[0] for sound in assembly_params(pipeline, project_id, scene)["sounds"]] == [
         "voice/shot_01", "effect/shot_01/sfx_01", "voice/shot_03",
@@ -258,7 +254,7 @@ def test_a_removed_effect_is_left_out_of_the_scene_and_its_captions_and_put_back
     assert states(pipeline, project_id, scene, "sound_effect")[("sound_effect", "sfx_02")] == "done"
 
     # Put back, it plays as it did before it was removed, with what else was set about it.
-    pipeline.edit_scene(project_id, scene, Editing(effects={"sfx_02": EffectEdit(gain_db=3)}))
+    pipeline.edit_scene(project_id, scene, Editing(shots=effects("shot_02", sfx_02=EffectEdit(gain_db=3))))
     sounds = assembly_params(pipeline, project_id, scene)["sounds"]
     assert sounds[2] == ["effect/shot_02/sfx_02", 7.0, 0.0]
     assert len(sounds) == len(before["sounds"])
@@ -266,10 +262,11 @@ def test_a_removed_effect_is_left_out_of_the_scene_and_its_captions_and_put_back
 
 def test_a_removed_effect_isnt_waited_for_and_can_be_trimmed_off_with_its_shot(pipeline, project_id, scene):
     # The door slams 3 s into shot_02, so its shot can't end before it unless it's removed.
-    trimmed = {"shot_02": ShotEdit(trim_end_seconds=1.5)}
     with pytest.raises(ValueError, match="sfx_02 starts 3s into shot_02's clip, in a part trimmed off it"):
-        pipeline.edit_scene(project_id, scene, Editing(shots=trimmed))
-    pipeline.edit_scene(project_id, scene, Editing(shots=trimmed, effects={"sfx_02": EffectEdit(removed=True)}))
+        pipeline.edit_scene(project_id, scene, Editing(shots=shots(shot_02=ShotEdit(trim_end_seconds=1.5))))
+    pipeline.edit_scene(project_id, scene, Editing(shots=shots(
+        shot_02=ShotEdit(trim_end_seconds=1.5, effects={"sfx_02": EffectEdit(removed=True)}),
+    )))
 
     assert pipeline.timeline(project_id, scene).problems == []
     ctx = pipeline._context(project_id, scene)
@@ -288,7 +285,7 @@ def test_an_effects_length_is_its_files_not_its_plans(pipeline, project_id, kit)
     door = pipeline.timeline(project_id, number).shots[1].effects[0]
     assert door.seconds == pytest.approx(3.0, abs=0.05)
     # So 2 s can come off the door planned to last 1 s.
-    pipeline.edit_scene(project_id, number, Editing(effects={"sfx_02": EffectEdit(trim_end_seconds=2)}))
+    pipeline.edit_scene(project_id, number, Editing(shots=effects("shot_02", sfx_02=EffectEdit(trim_end_seconds=2))))
 
 
 def test_the_music_and_the_ambience_play_where_they_are_placed(pipeline, project_id, scene, kit):
@@ -318,17 +315,21 @@ def test_a_bed_cant_go_out_before_it_comes_in(pipeline, project_id, scene):
     assert str(error.value) == "The music goes out at 4s, before it comes in at 5s"
 
 
-def test_edits_of_shots_no_longer_in_the_script_are_ignored(pipeline, project_id, scene):
-    pipeline.edit_scene(project_id, scene, Editing(shots={"shot_08": ShotEdit(trim_start_seconds=9)}))
+def test_edits_of_shots_no_longer_in_the_script_and_of_takes_not_in_use_are_ignored(pipeline, project_id, scene):
+    pipeline.edit_scene(project_id, scene, Editing(shots={
+        "shot_08": {1: ShotEdit(trim_start_seconds=9)}, "shot_02": {7: ShotEdit(trim_start_seconds=9)},
+    }))
 
     assert pipeline.scene_length(project_id, scene).seconds == 12
 
 
 def test_the_timeline_lays_the_scene_out_for_its_editor(pipeline, project_id, scene):
     pipeline.edit_scene(project_id, scene, Editing(
-        shots={"shot_02": ShotEdit(trim_end_seconds=0.5, line_gain_db=0)},
+        shots=shots(
+            shot_01=ShotEdit(effects={"sfx_01": EffectEdit(trim_end_seconds=0.5, gain_db=-2)}),
+            shot_02=ShotEdit(trim_end_seconds=0.5),
+        ),
         cuts={"shot_03": Cut(kind="fade_black", seconds=1)},
-        effects={"sfx_01": EffectEdit(trim_end_seconds=0.5, gain_db=-2)},
         music=BedEdit(end_seconds=10),
     ))
     timeline = pipeline.timeline(project_id, scene)
@@ -336,7 +337,7 @@ def test_the_timeline_lays_the_scene_out_for_its_editor(pipeline, project_id, sc
     assert (timeline.seconds, timeline.picture_start, timeline.picture_end, timeline.problems) == (11.5, 0, 11.5, [])
     first, second, third = timeline.shots
     assert (first.id, first.start, first.seconds, first.clip_seconds, first.cut) == ("shot_01", 0, 4, 4, None)
-    assert (first.picture_step, first.picture_take) == ("video", 1)
+    assert (first.picture_step, first.picture_take, first.video_take) == ("video", 1, 1)
     assert (first.line.start, first.line.take, first.line.seconds, first.line.lip_synced) == (0.5, 1, 3.0, False)
     [thunder] = first.effects
     assert (thunder.id, thunder.description, thunder.start, thunder.take, thunder.gain_db) == (
@@ -345,7 +346,9 @@ def test_the_timeline_lays_the_scene_out_for_its_editor(pipeline, project_id, sc
     assert (thunder.trim_start, thunder.trim_end, thunder.fade_out) == (0, 0.5, 0)
     assert thunder.seconds == pytest.approx(2.0, abs=0.05)
     assert (second.start, second.seconds, second.trim_start, second.trim_end, second.line) == (4, 3.5, 0, 0.5, None)
-    assert (third.start, third.cut, third.picture_step) == (7.5, Cut(kind="fade_black", seconds=1), "lipsync")
+    assert (third.start, third.cut, third.picture_step, third.video_take) == (
+        7.5, Cut(kind="fade_black", seconds=1), "lipsync", 1
+    )
     assert third.line.lip_synced
     assert (timeline.music.step, timeline.music.take, timeline.music.loop) == ("music", 1, False)
     place = timeline.music.place
@@ -369,7 +372,79 @@ def test_a_scene_being_made_has_a_timeline_without_takes(pipeline, project_id, k
     timeline = pipeline.timeline(project_id, number)
 
     first = timeline.shots[0]
-    assert (first.picture_take, first.line.take, first.line.seconds) == (None, None, None)
+    assert (first.picture_take, first.video_take, first.line.take, first.line.seconds) == (None, None, None, None)
     # Planned, until its take says how long it lasts.
     assert (first.effects[0].take, first.effects[0].seconds) == (None, 2.0)
     assert (timeline.music.take, timeline.music.seconds) == (None, None)
+
+
+def shot_times(pipeline, project_id, scene, shot_id):
+    """What a shot plays as the timeline lays it out: its trims, and the video take they belong to."""
+    shot = next(each for each in pipeline.timeline(project_id, scene).shots if each.id == shot_id)
+    return shot.video_take, shot.trim_start, shot.trim_end
+
+
+def test_a_trim_belongs_to_the_video_take_it_was_made_on(pipeline, project_id, scene):
+    pipeline.edit_scene(project_id, scene, Editing(shots=shots(shot_02=ShotEdit(trim_end_seconds=0.5))))
+
+    # Another take plays whole, and the scene is as long as it was before the trim.
+    pipeline.redo(project_id, scene, "video", shot="shot_02")
+    assert shot_times(pipeline, project_id, scene, "shot_02") == (2, 0, 0)
+    assert pipeline.scene_length(project_id, scene).seconds == 12
+
+    # Chosen again, the first take plays as it was trimmed.
+    pipeline.select_take(project_id, scene, "video", 1, shot="shot_02")
+    assert shot_times(pipeline, project_id, scene, "shot_02") == (1, 0, 0.5)
+    assert pipeline.scene_length(project_id, scene).seconds == 11.5
+
+
+def test_a_lip_synced_shots_trim_belongs_to_the_video_its_lip_sync_was_made_from(pipeline, project_id, scene):
+    pipeline.edit_scene(project_id, scene, Editing(shots=shots(shot_03=ShotEdit(trim_end_seconds=0.5))))
+
+    # Lip sync made again from the same video keeps the trim.
+    pipeline.redo(project_id, scene, "lipsync", shot="shot_03")
+    assert shot_times(pipeline, project_id, scene, "shot_03") == (1, 0, 0.5)
+    # A new video doesn't change the picture until lip sync is made from it, and then plays whole.
+    pipeline.redo(project_id, scene, "video", shot="shot_03")
+    assert shot_times(pipeline, project_id, scene, "shot_03") == (1, 0, 0.5)
+    pipeline.redo(project_id, scene, "lipsync", shot="shot_03")
+    assert shot_times(pipeline, project_id, scene, "shot_03") == (2, 0, 0)
+
+
+def test_a_shots_line_and_effects_are_edited_for_its_video_take(pipeline, project_id, scene):
+    pipeline.edit_scene(project_id, scene, Editing(shots=shots(shot_01=ShotEdit(
+        line_start_seconds=0.75, line_gain_db=-6,
+        effects={"sfx_01": EffectEdit(start_seconds=2, trim_end_seconds=1, gain_db=-4)},
+    ))))
+
+    # Another video take plays the line and the thunder as the script plans them.
+    pipeline.redo(project_id, scene, "video", shot="shot_01")
+    first = pipeline.timeline(project_id, scene).shots[0]
+    [thunder] = first.effects
+    assert (first.video_take, first.line.start, first.line.planned_start, first.line.gain_db) == (2, 0.5, 0.5, 0)
+    assert (thunder.start, thunder.planned_start, thunder.trim_end, thunder.gain_db) == (1.0, 1.0, 0, 0)
+
+    pipeline.select_take(project_id, scene, "video", 1, shot="shot_01")
+    first = pipeline.timeline(project_id, scene).shots[0]
+    [thunder] = first.effects
+    assert (first.video_take, first.line.start, first.line.planned_start, first.line.gain_db) == (1, 0.75, 0.5, -6)
+    assert (thunder.start, thunder.planned_start, thunder.trim_end, thunder.gain_db) == (2, 1.0, 1, -4)
+
+
+def test_an_effect_is_removed_for_one_video_take(pipeline, project_id, scene):
+    def sounds():
+        return [sound[0] for sound in assembly_params(pipeline, project_id, scene)["sounds"]]
+
+    pipeline.edit_scene(project_id, scene, Editing(shots=effects("shot_02", sfx_02=EffectEdit(removed=True))))
+    assert "effect/shot_02/sfx_02" not in sounds()
+
+    pipeline.redo(project_id, scene, "video", shot="shot_02")
+    assert "effect/shot_02/sfx_02" in sounds()
+    assert not pipeline.timeline(project_id, scene).shots[1].effects[0].removed
+
+
+def test_a_new_sound_take_keeps_its_effects_edit(pipeline, project_id, scene):
+    pipeline.edit_scene(project_id, scene, Editing(shots=effects("shot_01", sfx_01=EffectEdit(trim_end_seconds=1))))
+
+    pipeline.redo(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_01")
+    assert pipeline.timeline(project_id, scene).shots[0].effects[0].trim_end == 1

@@ -81,11 +81,11 @@ def set_cut(project_id: str, scene: int, shot: str, body: Cut, pipeline: Pipelin
 
 @router.put(SCENE + "/editing", status_code=204, dependencies=[Idle])
 def edit_scene(project_id: str, scene: int, body: SceneEdit, pipeline: PipelineDep) -> None:
-    """How the scene is put together, all of it at once, as its editor saves it: its transitions, each shot's trims,
-    every sound's level and where the music and ambience play; and when lines and sound effects start, which makes a
-    new take of the script when one moves. Only the subtitles and the assembled scene change, and the lip sync of a
-    lip-synced line that moves. An edit that doesn't fit is refused (400) and nothing is saved."""
-    pipeline.edit_scene(project_id, scene, body.editing, body.line_starts, body.effect_starts)
+    """How the scene is put together, all of it at once, as its editor saves it: its transitions, where the music and
+    ambience play, and for each shot's video take its trims, when its line and sound effects start and their levels.
+    Only the subtitles and the assembled scene change, and the lip sync of a lip-synced line that moves. An edit that
+    doesn't fit is refused (400) and nothing is saved."""
+    pipeline.edit_scene(project_id, scene, body.editing)
 
 
 @router.get(SCENE + "/timeline")

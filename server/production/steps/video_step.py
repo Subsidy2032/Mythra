@@ -21,6 +21,7 @@ from server.production.models import (
     Shot,
     ShotEdit,
     SoundEffect,
+    Take,
 )
 from server.production.steps.base_step import LeftOut, Plan, Step, StepError, StepOutput
 from server.production.steps.formats import aspect_ratio_for
@@ -124,14 +125,33 @@ def clip_in_use_seconds(ctx, scene: int, shot: Shot) -> float:
     """How long a shot's clip is: the picture in use (its lip-synced clip, else its video), read from its file, or as
     it's planned (shot_seconds) until there's one, or when it can't be read. A video made before the shot's length
     changed keeps its own length until it's made again: the scene is laid out from what it shows."""
+    target = Target.for_shot(scene, shot.assigned_id)
+    take = _lip_sync_in_use(ctx, target) or ctx.selected_take(_VIDEO_STEP.NAME, target)
+    seconds = _file_seconds(ctx, take) if take is not None and take.media_key else None
+    return shot_seconds(ctx, scene, shot.assigned_id) if seconds is None else seconds
+
+
+def clip_take(ctx, scene: int, shot: Shot) -> int | None:
+    """The number of the video take a shot's picture in use is: the one its lip-synced clip was made from, when it
+    plays one that records it, else its video take in use; None until there's one. What's edited about the shot
+    belongs to it (see shot_edit)."""
+    target = Target.for_shot(scene, shot.assigned_id)
+    lip_sync = _lip_sync_in_use(ctx, target)
+    if lip_sync is not None:
+        video = target.slot_key(_VIDEO_STEP.NAME)
+        made_from = next((each.take for each in lip_sync.inputs or [] if each.output == video), None)
+        if made_from is not None:
+            return made_from
+    take = ctx.selected_take(_VIDEO_STEP.NAME, target)
+    return take.number if take else None
+
+
+def _lip_sync_in_use(ctx, target: Target) -> Take | None:
+    """The shot's lip-synced take in use, or None when it plays its video (or has no lip sync made yet)."""
     # Imported here: lip sync's step reads clip lengths from this one.
     from server.production.steps.lipsync_step import LipSyncStep, lip_synced
 
-    target = Target.for_shot(scene, shot.assigned_id)
-    take = ctx.selected_take(LipSyncStep.NAME, target) if lip_synced(ctx, target) else None
-    take = take or ctx.selected_take(_VIDEO_STEP.NAME, target)
-    seconds = _file_seconds(ctx, take) if take is not None and take.media_key else None
-    return shot_seconds(ctx, scene, shot.assigned_id) if seconds is None else seconds
+    return ctx.selected_take(LipSyncStep.NAME, target) if lip_synced(ctx, target) else None
 
 
 def _file_seconds(ctx, take) -> float | None:
@@ -145,14 +165,6 @@ def _file_seconds(ctx, take) -> float | None:
             seconds = whole if whole > 0 and abs(seconds - whole) <= _WHOLE_SECOND else round(seconds, 3)
         _file_lengths[take.content_hash] = seconds
     return _file_lengths[take.content_hash]
-
-
-def shot_seconds_with_line_at(ctx, scene: int, shot_id: str, line_start: float) -> int:
-    """Length the shot's clip would have if its line started line_start seconds into it (see shot_seconds). Raises
-    StepError when no clip would fit it."""
-    target = Target.for_shot(scene, shot_id)
-    voice = voice_seconds(ctx, target)
-    return clip_seconds(ctx.model(_VIDEO_STEP), None if voice is None else line_start + voice, ctx.shot(target).seconds)
 
 
 def clips_seconds(ctx, scene: int) -> int:
@@ -316,7 +328,8 @@ _UNCUT = EffectEdit()
 
 def _trim_problems(ctx, scene: int, shot: Shot, clip: float, edit: ShotEdit) -> list[str]:
     head, tail = edit.trim_start_seconds, edit.trim_end_seconds
-    if not head and not tail:
+    # A clip is made long enough for its line where the script plans it.
+    if not head and not tail and edit.line_start_seconds is None:
         return []
     if clip - head - tail < MIN_SHOT_SECONDS:
         return [
@@ -325,13 +338,16 @@ def _trim_problems(ctx, scene: int, shot: Shot, clip: float, edit: ShotEdit) -> 
         ]
     if not shot.line:
         return []
-    end = line_end(ctx, Target.for_shot(scene, shot.assigned_id))
-    if shot.line_start_seconds < head:
+    start = line_start(shot, edit)
+    end = played_line_end(ctx, scene, shot, edit)
+    if start < head:
         return [
-            f"{shot.id}'s line starts {shot.line_start_seconds:g}s into its clip, and {head:g}s is trimmed off its "
-            "start; trim less, or move the line"
+            f"{shot.id}'s line starts {start:g}s into its clip, and {head:g}s is trimmed off its start; trim less, or "
+            "move the line"
         ]
     if end is not None and end > clip - tail + _ROUNDING:
+        if not tail:
+            return [f"{shot.id}'s line ends {end:.1f}s into its {clip}s clip, after it ends; move the line earlier"]
         return [
             f"{shot.id}'s line ends {end:.1f}s into its {clip}s clip, and {tail:g}s is trimmed off its end; trim "
             "less, or move the line"
@@ -355,7 +371,7 @@ def _cut_problems(ctx, scene: int, before: ShotTime, shot: Shot, seconds: float,
                 f"The {name} into {shot.id} is {cut.seconds:g}s, but a transition can take at most half of a shot, "
                 f"and {other.id}'s clip is {other_seconds:g}s"
             ]
-    line = line_end(ctx, Target.for_shot(scene, before.shot.assigned_id))
+    line = played_line_end(ctx, scene, before.shot, shot_edit(ctx, before.shot))
     # How long the shot it leaves plays after its line.
     after_line = None if line is None else before.seconds - (line - before.offset)
     if cut.kind == "dissolve" and after_line is not None and cut.seconds > after_line:
@@ -394,27 +410,53 @@ def _card_problems(ctx, card: EndCard, last: ShotTime | None) -> list[str]:
 
 
 def check_effect_fits(effect: SoundEffect, shot: Shot, clip: float, edit: ShotEdit = _WHOLE) -> None:
-    """Raise StepError when the effect starts after the shot's clip has ended, or in a part trimmed off it (edit)."""
-    if effect.start_seconds >= clip:
+    """Raise StepError when the effect starts (as edit has it, or the script plans it) after the shot's clip has
+    ended, or in a part trimmed off it."""
+    start = effect_start(effect, edit)
+    if start >= clip:
         raise StepError(
-            f"{effect.id} starts at {effect.start_seconds:g}s but {shot.id}'s clip is {clip}s; "
-            "move it or shorten the shot"
+            f"{effect.id} starts at {start:g}s but {shot.id}'s clip is {clip}s; move it or shorten the shot"
         )
-    if effect.start_seconds < edit.trim_start_seconds or effect.start_seconds >= clip - edit.trim_end_seconds:
+    if start < edit.trim_start_seconds or start >= clip - edit.trim_end_seconds:
         raise StepError(
-            f"{effect.id} starts {effect.start_seconds:g}s into {shot.id}'s clip, in a part trimmed off it; move it "
-            "or trim less"
+            f"{effect.id} starts {start:g}s into {shot.id}'s clip, in a part trimmed off it; move it or trim less"
         )
 
 
-def effect_edit(ctx, effect: SoundEffect) -> EffectEdit:
-    """What the scene's editing changes about a sound effect; nothing, for one it doesn't mention."""
-    return ctx.current_scene.editing.effects.get(effect.assigned_id, _UNCUT)
+def shot_edit(ctx, shot: Shot) -> ShotEdit:
+    """What the scene's editing changes about a shot: that of its video take in use (see clip_take); nothing before
+    there's one, or for a take it doesn't mention."""
+    return take_edit(ctx, shot, clip_take(ctx, ctx.current_scene.number, shot))
+
+
+def take_edit(ctx, shot: Shot, video_take: int | None) -> ShotEdit:
+    """What the scene's editing changes about a shot as one of its video takes plays it."""
+    if video_take is None:
+        return _WHOLE
+    return ctx.current_scene.editing.shots.get(shot.assigned_id, {}).get(video_take, _WHOLE)
+
+
+def line_start(shot: Shot, edit: ShotEdit) -> float:
+    """When a shot's line starts, in seconds from the start of its clip: as edit moves it, or as the script plans it."""
+    return shot.line_start_seconds if edit.line_start_seconds is None else edit.line_start_seconds
+
+
+def effect_edit(edit: ShotEdit, effect: SoundEffect) -> EffectEdit:
+    """What a shot's edit changes about one of its sound effects; nothing, for one it doesn't mention."""
+    return edit.effects.get(effect.assigned_id, _UNCUT)
+
+
+def effect_start(effect: SoundEffect, edit: ShotEdit) -> float:
+    """When a sound effect starts, in seconds from the start of its shot's clip: as its shot's edit moves it, or as the
+    script plans it."""
+    start = effect_edit(edit, effect).start_seconds
+    return effect.start_seconds if start is None else start
 
 
 def kept_effects(ctx, shot: Shot) -> list[SoundEffect]:
-    """The shot's sound effects that the scene plays: all but those its editing removes."""
-    return [effect for effect in shot.sounds if not effect_edit(ctx, effect).removed]
+    """The shot's sound effects that the scene plays: all but those the edit of its video take removes."""
+    edit = shot_edit(ctx, shot)
+    return [effect for effect in shot.sounds if not effect_edit(edit, effect).removed]
 
 
 def effect_seconds(ctx, scene: int, shot: Shot, effect: SoundEffect) -> float:
@@ -431,23 +473,17 @@ def effect_seconds(ctx, scene: int, shot: Shot, effect: SoundEffect) -> float:
         return effect.duration_seconds
 
 
-def shot_edit(ctx, shot: Shot) -> ShotEdit:
-    """What the scene's editing changes about a shot; nothing, for a shot it doesn't mention."""
-    return ctx.current_scene.editing.shots.get(shot.assigned_id, _WHOLE)
-
-
 def effect_problems(ctx, timeline: SceneTimeline) -> list[str]:
     """Each sound effect that starts outside what its shot plays of its clip, as check_effect_fits says it, or that's
     trimmed to less than MIN_EFFECT_SECONDS; a removed one isn't played, so it can be anywhere."""
     scene = ctx.current_scene.number
     problems = []
     for time in timeline.shots:
-        for effect in time.shot.sounds:
-            edit = effect_edit(ctx, effect)
-            if edit.removed:
-                continue
+        played = shot_edit(ctx, time.shot)
+        for effect in kept_effects(ctx, time.shot):
+            edit = effect_edit(played, effect)
             try:
-                check_effect_fits(effect, time.shot, time.clip_seconds, shot_edit(ctx, time.shot))
+                check_effect_fits(effect, time.shot, time.clip_seconds, played)
             except StepError as error:
                 problems.append(str(error))
             trimmed = edit.trim_start_seconds + edit.trim_end_seconds
@@ -467,9 +503,16 @@ def voice_seconds(ctx, target: Target) -> float | None:
 
 
 def line_end(ctx, target: Target) -> float | None:
-    """How far into the shot its spoken line ends, or None when the shot has no spoken line."""
+    """How far into the shot its spoken line ends as the script plans it, which its clip is made long enough for, or
+    None when the shot has no spoken line."""
     seconds = voice_seconds(ctx, target)
     return None if seconds is None else ctx.shot(target).line_start_seconds + seconds
+
+
+def played_line_end(ctx, scene: int, shot: Shot, edit: ShotEdit) -> float | None:
+    """How far into the shot its spoken line ends as edit plays it (see line_start), or None without one."""
+    seconds = voice_seconds(ctx, Target.for_shot(scene, shot.assigned_id))
+    return None if seconds is None else line_start(shot, edit) + seconds
 
 
 def clip_seconds(model: Model, line_end: float | None, planned_seconds: float | None = None) -> int:

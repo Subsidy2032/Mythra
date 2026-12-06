@@ -151,3 +151,83 @@ def test_a_marked_speaker_moves_into_the_slots_settings_and_back(db_engine):
             ("shot_01", mark), ("shot_02", None),
         ]
         transaction.rollback()
+
+
+def test_edits_move_onto_the_video_takes_in_use_and_back(db_engine):
+    old = {
+        "shots": {
+            "shot_01": {"trim_start_seconds": 0.5, "trim_end_seconds": 0, "line_gain_db": -3},
+            # Lip-synced: its edit goes to the video take its lip sync was made from, not the video take selected.
+            "shot_02": {"trim_start_seconds": 0, "trim_end_seconds": 1, "line_gain_db": 0},
+            # No video yet, so nothing for its edit to belong to.
+            "shot_03": {"trim_start_seconds": 1, "trim_end_seconds": 0, "line_gain_db": 0},
+        },
+        "effects": {
+            "sfx_01": {"trim_start_seconds": 0, "trim_end_seconds": 0.5, "fade_out_seconds": 0, "gain_db": 2,
+                       "removed": False},
+            "sfx_02": {"trim_start_seconds": 0, "trim_end_seconds": 0, "fade_out_seconds": 0, "gain_db": 0,
+                       "removed": True},
+        },
+        "cuts": {"shot_02": {"kind": "dissolve", "seconds": 0.5}},
+    }
+    script = {"summary": "S", "music": {"needed": False}, "shots": [
+        {"id": "shot_01", "visual": "A", "sounds": [
+            {"id": "sfx_01", "description": "Thud", "start_seconds": 0, "duration_seconds": 1}]},
+        {"id": "shot_02", "visual": "B", "sounds": [
+            {"id": "sfx_02", "description": "Door", "start_seconds": 1, "duration_seconds": 1}]},
+        {"id": "shot_03", "visual": "C"},
+    ]}
+    with db_engine.connect() as connection, connection.begin() as transaction:
+        config = alembic_config(connection)
+        clear_catalog(connection)
+        command.downgrade(config, "8f3a61c2d4e7")
+        connection.execute(text(
+            "INSERT INTO projects (id, title, premise, style, aspect_ratio, narrator_voices, version) "
+            "VALUES ('p', 'P', 'P', '', '16:9', '{}', 1)"
+        ))
+        connection.execute(
+            text("INSERT INTO scenes (project_id, number, next_shot_number, version, editing) "
+                 "VALUES ('p', 1, 4, 1, CAST(:editing AS jsonb))"),
+            {"editing": json.dumps(old)},
+        )
+        # (step, shot, selected take, how many takes, what the selected take was made from)
+        slots = [
+            ("script", None, 1, 1, None),
+            ("video", "shot_01", 2, 2, None),
+            ("video", "shot_02", 3, 3, None),
+            ("lipsync", "shot_02", 1, 1, [{"output": "video/shot_02", "take": 2}]),
+        ]
+        for step, shot_id, selected, takes, inputs in slots:
+            slot = connection.scalar(
+                text("INSERT INTO slots (project_id, scene_number, step, shot, selected) "
+                     "VALUES ('p', 1, :step, :shot, :selected) RETURNING id"),
+                {"step": step, "shot": shot_id, "selected": selected},
+            )
+            for number in range(1, takes + 1):
+                connection.execute(
+                    text("INSERT INTO takes (slot_id, number, media_key, content, content_hash, input_hash, prompt, "
+                         "source, inputs) VALUES (:slot, :number, :media, CAST(:content AS jsonb), 'h', 'h', '', "
+                         "'generated', CAST(:inputs AS jsonb))"),
+                    {"slot": slot, "number": number, "media": None if step == "script" else "k",
+                     "content": json.dumps(script) if step == "script" else None,
+                     "inputs": json.dumps(inputs) if number == selected else None},
+                )
+        editing = "SELECT editing FROM scenes WHERE project_id = 'p'"
+
+        command.upgrade(config, "05a3a56f3fa9")
+        assert connection.scalar(text(editing)) == {
+            "cuts": {"shot_02": {"kind": "dissolve", "seconds": 0.5}},
+            "shots": {
+                "shot_01": {"2": {"trim_start_seconds": 0.5, "line_gain_db": -3,
+                                  "effects": {"sfx_01": {"trim_end_seconds": 0.5, "gain_db": 2}}}},
+                "shot_02": {"2": {"trim_end_seconds": 1, "effects": {"sfx_02": {"removed": True}}}},
+            },
+        }
+
+        command.downgrade(config, "8f3a61c2d4e7")
+        assert connection.scalar(text(editing)) == {
+            "cuts": {"shot_02": {"kind": "dissolve", "seconds": 0.5}},
+            "shots": {"shot_01": {"trim_start_seconds": 0.5, "line_gain_db": -3}, "shot_02": {"trim_end_seconds": 1}},
+            "effects": {"sfx_01": {"trim_end_seconds": 0.5, "gain_db": 2}, "sfx_02": {"removed": True}},
+        }
+        transaction.rollback()

@@ -26,7 +26,9 @@ from server.production.steps.video_step import (
     bed_problems,
     bed_time,
     effect_edit,
+    effect_start,
     kept_effects,
+    line_start,
     scene_timeline,
     shot_edit,
 )
@@ -84,23 +86,24 @@ class AssemblyStep(Step):
             # With where it starts in its clip, for a shot whose start is trimmed off.
             offset = [time.offset] if time.offset else []
             clips.append([key, round(time.start, 3), time.seconds, fade_in, fade_out, *offset])
+            played = shot_edit(ctx, shot)
             if has_line(ctx, shot_target):
                 files[key := f"voice/{shot.assigned_id}"] = voice = ctx.selected_media("voice", shot_target)
-                line_start = time.at(shot.line_start_seconds)
-                sounds.append([key, line_start, VOICE_DB + shot_edit(ctx, shot).line_gain_db])
+                said = time.at(line_start(shot, played))
+                sounds.append([key, said, VOICE_DB + played.line_gain_db])
                 duration = voice.take.duration_seconds
-                spoken.append([line_start, line_start + duration if duration else time.end])
+                spoken.append([said, said + duration if duration else time.end])
             # Each effect's step checked that it starts within its shot.
             for effect in kept_effects(ctx, shot):
                 effect_target = Target.for_effect(scene, shot.assigned_id, effect.assigned_id)
                 files[key := f"effect/{shot.assigned_id}/{effect.assigned_id}"] = ctx.selected_media(
                     "sound_effect", effect_target
                 )
-                edit = effect_edit(ctx, effect)
+                edit = effect_edit(played, effect)
                 # With what's cut off its sound and its fade out (as Sound takes them), for one that's trimmed.
                 cut = [edit.trim_start_seconds, edit.trim_end_seconds, edit.fade_out_seconds]
                 cut = cut if any(cut) else []
-                sounds.append([key, time.at(effect.start_seconds), EFFECT_DB + edit.gain_db, *cut])
+                sounds.append([key, time.at(effect_start(effect, played)), EFFECT_DB + edit.gain_db, *cut])
         # Ambience is made to loop, and plays under the whole picture; music is made as long as the clips, and drops
         # under spoken lines. The editing can give each a place of its own.
         editing = ctx.current_scene.editing

@@ -85,13 +85,15 @@ test("the scene's editor trims a shot, moves and shortens an effect, shortens th
   await expect(editor).toBeHidden();
   const { editing, slots } = await sceneOf(request);
   expect(editing.music).toMatchObject({ start_seconds: null, end_seconds: 6, offset_seconds: 0, gain_db: 0 });
-  expect(editing.shots).toEqual({ shot_02: { trim_start_seconds: 0, trim_end_seconds: 1, line_gain_db: 0 } });
-  expect(editing.effects).toEqual({
-    sfx_01: { trim_start_seconds: 0, trim_end_seconds: 0.5, fade_out_seconds: 0.3, gain_db: 0, removed: false },
+  // What's edited about each shot, its effects' times included, is kept for its video take; the script keeps its plan.
+  const unedited = { trim_start_seconds: 0, trim_end_seconds: 0, line_start_seconds: null, line_gain_db: 0, effects: {} };
+  expect(editing.shots).toEqual({
+    shot_01: { 1: { ...unedited, effects: {
+      sfx_01: { start_seconds: 0.7, trim_start_seconds: 0, trim_end_seconds: 0.5, fade_out_seconds: 0.3, gain_db: 0, removed: false },
+    } } },
+    shot_02: { 1: { ...unedited, trim_end_seconds: 1 } },
   });
-  // The effect's new time is the script's: a new take of it, with nothing else changed.
-  expect(slots.script.takes).toHaveLength(2);
-  expect(slots.script.takes[1].content.shots[0].sounds[0].start_seconds).toBe(0.7);
+  expect(slots.script.takes).toHaveLength(1);
   expect(stale(slots)).toEqual(["assembly", "subtitles"]);
   // The captions first, then the scene, which is made from them.
   const jobs = (await apiState(request)).jobs.slice(-2);
@@ -127,8 +129,8 @@ test("a shot's editor shows that shot alone, and says when moving its line needs
   await editor.getByRole("button", { name: "Save", exact: true }).click();
   await expect(editor).toBeHidden();
   const { editing, slots } = await sceneOf(request);
-  expect(editing.shots.shot_02).toEqual({ trim_start_seconds: 0, trim_end_seconds: 0, line_gain_db: -3 });
-  expect(slots.script.takes[1].content.shots[1].line_start_seconds).toBe(0.5);
+  expect(editing.shots.shot_02[1]).toMatchObject({ trim_start_seconds: 0, trim_end_seconds: 0, line_start_seconds: 0.5, line_gain_db: -3 });
+  expect(slots.script.takes).toHaveLength(1);
   expect(stale(slots)).toEqual(["assembly", "lipsync/shot_02", "subtitles"]);
   await expect(page.getByRole("link", { name: /^Lip sync: Out of date/ })).toBeVisible();
 });
@@ -189,10 +191,9 @@ test("what's selected starts or ends where the time stands", async ({ page, requ
   await editor.getByRole("button", { name: "Save", exact: true }).click();
   await expect(editor).toBeHidden();
   const { editing, slots } = await sceneOf(request);
-  expect(editing.effects.sfx_01).toMatchObject({ trim_start_seconds: 0, trim_end_seconds: 1 });
-  expect(editing.shots.shot_02).toMatchObject({ trim_start_seconds: 0, trim_end_seconds: 1 });
-  const [first, second] = slots.script.takes[1].content.shots;
-  expect([first.sounds[0].start_seconds, second.line_start_seconds]).toEqual([2.5, 0.5]);
+  expect(editing.shots.shot_01[1].effects.sfx_01).toMatchObject({ start_seconds: 2.5, trim_start_seconds: 0, trim_end_seconds: 1 });
+  expect(editing.shots.shot_02[1]).toMatchObject({ trim_start_seconds: 0, trim_end_seconds: 1, line_start_seconds: 0.5 });
+  expect(slots.script.takes).toHaveLength(1);
 });
 
 test("zoomed in, the timeline scrolls to keep the time in view", async ({ page, request }) => {
@@ -259,7 +260,46 @@ test("a sound effect is removed from the scene, and put back", async ({ page, re
   await editor.getByRole("button", { name: "Save", exact: true }).click();
   await expect(editor).toBeHidden();
   const { editing } = await sceneOf(request);
-  expect(editing.effects.sfx_01).toMatchObject({ gain_db: -6, removed: true });
+  expect(editing.shots.shot_01[1].effects.sfx_01).toMatchObject({ gain_db: -6, removed: true });
+});
+
+test("what's edited about a shot belongs to its video take: another take plays as the script plans it", async ({
+  page,
+  request,
+}) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await openScene(page);
+  const open = async () => {
+    await page.goto("/projects/night-signal/scenes/1?edit=shot_01");
+    const editor = editorOf(page, "Shot 1");
+    await editor.getByRole("group", { name: "Timeline" }).getByRole("button", { name: /^Effect 1 of Shot 1/ }).click();
+    return { editor, effect: editor.getByRole("region", { name: "Effect 1 · Shot 1" }) };
+  };
+
+  // The gull's cry moved and turned down on video take 1.
+  let { editor, effect } = await open();
+  await effect.getByLabel("Starts, into the shot").fill("1.5");
+  await effect.getByLabel("Level").fill("-6");
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(editor).toBeHidden();
+
+  // Another video take hears it where the script plans it, at its own level.
+  await call("POST", "/projects/night-signal/scenes/1/slots/video/takes?shot=shot_01");
+  ({ editor, effect } = await open());
+  await expect(effect.getByLabel("Starts, into the shot")).toHaveValue("0.5");
+  await expect(effect.getByLabel("Level")).toHaveValue("0");
+  await expect(effect).toContainText("Set for video take 2");
+  await editor.getByRole("button", { name: "Close" }).click();
+
+  // Take 1 chosen again brings its edit back.
+  await call("PUT", "/projects/night-signal/scenes/1/slots/video/selected?shot=shot_01", { data: { take: 1 } });
+  ({ editor, effect } = await open());
+  await expect(effect.getByLabel("Starts, into the shot")).toHaveValue("1.5");
+  await expect(effect.getByLabel("Level")).toHaveValue("-6");
+  const { editing, slots } = await sceneOf(request);
+  expect(Object.keys(editing.shots.shot_01)).toEqual(["1"]);
+  expect(slots.script.takes).toHaveLength(1);
 });
 
 test("the preview plays slower or faster, clips and time together", async ({ page, request }) => {

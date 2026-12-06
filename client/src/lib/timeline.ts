@@ -22,14 +22,33 @@ import type {
 } from "@/lib/api";
 
 /**
+ * What the editor changes about a shot: seconds cut off the start and the end of its clip, and its line's level, in
+ * dB over the mix's.
+ */
+export type ShotDraft = { trim_start_seconds: number; trim_end_seconds: number; line_gain_db: number };
+/**
+ * What the editor changes about a sound effect: seconds cut off its sound, its fade out and level, and whether it's
+ * left out of the scene and its captions, with the rest kept for when it's put back.
+ */
+export type EffectDraft = Omit<EffectEdit, "start_seconds">;
+/**
+ * The scene's editing as the editor changes it. What's set about each shot (shots) and effect (effects), by shot and
+ * effect ID, and where lines and effects start (lineStarts and effectStarts in Draft), are those of the video take
+ * each shot plays; toRequest saves them under that take.
+ */
+export type DraftEditing = Omit<Editing, "shots"> & {
+  shots: Record<string, ShotDraft>;
+  effects: Record<string, EffectDraft>;
+};
+/**
  * What the editor changes: the scene's editing, and when each line (by shot ID) and sound effect (by effect ID)
  * starts, in seconds from the start of its shot's clip.
  */
-export type Draft = { editing: Editing; lineStarts: Record<string, number>; effectStarts: Record<string, number> };
+export type Draft = { editing: DraftEditing; lineStarts: Record<string, number>; effectStarts: Record<string, number> };
 
 /** A shot and an effect nothing is changed about, and a bed left under the whole picture. */
-export const WHOLE: ShotEdit = { trim_start_seconds: 0, trim_end_seconds: 0, line_gain_db: 0 };
-export const UNCUT: EffectEdit = { trim_start_seconds: 0, trim_end_seconds: 0, fade_out_seconds: 0, gain_db: 0, removed: false };
+export const WHOLE: ShotDraft = { trim_start_seconds: 0, trim_end_seconds: 0, line_gain_db: 0 };
+export const UNCUT: EffectDraft = { trim_start_seconds: 0, trim_end_seconds: 0, fade_out_seconds: 0, gain_db: 0, removed: false };
 export const UNPLACED: BedEdit = {
   start_seconds: null,
   end_seconds: null,
@@ -52,22 +71,41 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), Math.max(min, max));
 }
 
-/** The scene as saved, as a draft. */
+/** The scene as saved, as a draft: what's set about each shot for the video take it plays. */
 export function draftOf(timeline: Timeline): Draft {
   const lineStarts: Record<string, number> = {};
   const effectStarts: Record<string, number> = {};
+  const shots: Record<string, ShotDraft> = {};
+  const effects: Record<string, EffectDraft> = {};
   for (const shot of timeline.shots) {
     if (shot.line) lineStarts[shot.id] = shot.line.start;
-    for (const effect of shot.effects) effectStarts[effect.id] = effect.start;
+    const edit = { trim_start_seconds: shot.trim_start, trim_end_seconds: shot.trim_end, line_gain_db: shot.line?.gain_db ?? 0 };
+    if (Object.values(edit).some((value) => value)) shots[shot.id] = edit;
+    for (const effect of shot.effects) {
+      effectStarts[effect.id] = effect.start;
+      const cut = {
+        trim_start_seconds: effect.trim_start,
+        trim_end_seconds: effect.trim_end,
+        fade_out_seconds: effect.fade_out,
+        gain_db: effect.gain_db,
+        removed: effect.removed,
+      };
+      if (Object.values(cut).some((value) => value)) effects[effect.id] = cut;
+    }
   }
-  return { editing: timeline.editing, lineStarts, effectStarts };
+  return { editing: { ...sceneWide(timeline.editing), shots, effects }, lineStarts, effectStarts };
 }
 
-export function shotEdit(editing: Editing, shotId: string): ShotEdit {
+/** What the editing sets for the whole scene, the same whether it's saved or being edited. */
+function sceneWide({ opening, ending, cuts, music, ambience, end_card }: Editing | DraftEditing) {
+  return { opening, ending, cuts, music, ambience, end_card };
+}
+
+export function shotEdit(editing: DraftEditing, shotId: string): ShotDraft {
   return editing.shots[shotId] ?? WHOLE;
 }
 
-export function effectEdit(editing: Editing, effectId: string): EffectEdit {
+export function effectEdit(editing: DraftEditing, effectId: string): EffectDraft {
   return editing.effects[effectId] ?? UNCUT;
 }
 
@@ -96,7 +134,7 @@ export type Layout = {
  * where the shot before ends, or earlier by as much as it dissolves in. The end card comes in over the end of the
  * picture and is held after it, before the black held after the scene.
  */
-export function layOut(timeline: Timeline, editing: Editing, rules: Pick<ProjectRules, "min_shot_seconds">): Layout {
+export function layOut(timeline: Timeline, editing: DraftEditing, rules: Pick<ProjectRules, "min_shot_seconds">): Layout {
   const shots: ShotPlace[] = [];
   let start = editing.opening.black_seconds;
   for (const shot of timeline.shots) {
@@ -120,7 +158,7 @@ export function layOut(timeline: Timeline, editing: Editing, rules: Pick<Project
  * How long the scene's end fades out, which the music and ambience fade over when they go out with it: the end card's
  * fade out when it's held after the picture and has one, or the scene's fade out.
  */
-export function endFadeOut(editing: Editing): number {
+export function endFadeOut(editing: DraftEditing): number {
   const card = editing.end_card;
   return card && card.after_seconds && card.fade_out_seconds ? card.fade_out_seconds : editing.ending.fade_seconds;
 }
@@ -135,7 +173,7 @@ export function sceneTime(place: ShotPlace, clipTime: number): number {
  * it's set otherwise; where it comes in or goes out at a time of its own, it fades over the rules' bed_fade_seconds
  * unless that's set too.
  */
-export function bedPlace(layout: Layout, editing: Editing, name: BedName, rules: Pick<ProjectRules, "bed_fade_seconds">): BedPlace {
+export function bedPlace(layout: Layout, editing: DraftEditing, name: BedName, rules: Pick<ProjectRules, "bed_fade_seconds">): BedPlace {
   const edit = editing[name];
   return {
     start: edit.start_seconds === null ? layout.pictureStart : Math.min(edit.start_seconds, layout.seconds),
@@ -156,13 +194,22 @@ export function loopPeriod(seconds: number | null, crossfade: number): number | 
 // Edits. Each returns the draft changed, with the value kept to what the scene can be put together with; the API
 // checks the rest when it's saved (a transition longer than half of a trimmed shot, say) and says what doesn't fit.
 
-function withShot(draft: Draft, shotId: string, patch: Partial<ShotEdit>): Draft {
+function withShot(draft: Draft, shotId: string, patch: Partial<ShotDraft>): Draft {
   const edit = { ...shotEdit(draft.editing, shotId), ...patch };
   return { ...draft, editing: { ...draft.editing, shots: { ...draft.editing.shots, [shotId]: edit } } };
 }
 
 function shotOfEffect(timeline: Timeline, effectId: string): TimelineShot | undefined {
   return timeline.shots.find((shot) => shot.effects.some((effect) => effect.id === effectId));
+}
+
+/**
+ * Whether what's changed about a shot, or about its line or one of its effects, can be: it belongs to the shot's video
+ * take, so not before there's one. The edits below that are given the timeline change nothing about such a shot.
+ */
+export function editable(timeline: Timeline, item: { shot: string } | { effect: string }): boolean {
+  const shot = "shot" in item ? timeline.shots.find((each) => each.id === item.shot) : shotOfEffect(timeline, item.effect);
+  return (shot?.video_take ?? null) !== null;
 }
 
 /**
@@ -179,7 +226,7 @@ export function trimShot(
   seconds: number,
 ): Draft {
   const shot = timeline.shots.find((each) => each.id === shotId);
-  if (!shot) return draft;
+  if (!shot || shot.video_take === null) return draft;
   const edit = shotEdit(draft.editing, shotId);
   const starts = shot.effects
     .filter((effect) => !effectEdit(draft.editing, effect.id).removed)
@@ -198,7 +245,7 @@ export function trimShot(
 /** Moves a shot's line to start seconds into its clip, within what the shot plays of it. */
 export function moveLine(timeline: Timeline, draft: Draft, shotId: string, start: number): Draft {
   const shot = timeline.shots.find((each) => each.id === shotId);
-  if (!shot?.line) return draft;
+  if (!shot?.line || shot.video_take === null) return draft;
   const edit = shotEdit(draft.editing, shotId);
   const latest = shot.clip_seconds - edit.trim_end_seconds - (shot.line.seconds ?? 0);
   return { ...draft, lineStarts: { ...draft.lineStarts, [shotId]: ms(clamp(start, edit.trim_start_seconds, latest)) } };
@@ -207,7 +254,7 @@ export function moveLine(timeline: Timeline, draft: Draft, shotId: string, start
 /** Moves a sound effect to start seconds into its shot's clip, within what the shot plays of it. */
 export function moveEffect(timeline: Timeline, draft: Draft, effectId: string, start: number): Draft {
   const shot = shotOfEffect(timeline, effectId);
-  if (!shot) return draft;
+  if (!shot || shot.video_take === null) return draft;
   const edit = shotEdit(draft.editing, shot.id);
   const latest = shot.clip_seconds - edit.trim_end_seconds - TICK;
   return { ...draft, effectStarts: { ...draft.effectStarts, [effectId]: ms(clamp(start, edit.trim_start_seconds, latest)) } };
@@ -236,7 +283,7 @@ export function setEffect(draft: Draft, rules: EffectLimits, effectId: string, p
   if (patch.trim_end_seconds !== undefined) end = clamp(end, 0, room - clamp(start, 0, room));
   start = clamp(start, 0, room - clamp(end, 0, room));
   end = clamp(end, 0, room - start);
-  const kept: EffectEdit = {
+  const kept: EffectDraft = {
     trim_start_seconds: ms(start),
     trim_end_seconds: ms(end),
     fade_out_seconds: ms(clamp(edit.fade_out_seconds, 0, rules.max_bed_fade_seconds)),
@@ -272,7 +319,7 @@ export function trimEffect(
 ): Draft {
   const shot = shotOfEffect(timeline, effectId);
   const effect = shot?.effects.find((each) => each.id === effectId);
-  if (!shot || !effect) return draft;
+  if (!shot || !effect || shot.video_take === null) return draft;
   const edit = effectEdit(draft.editing, effectId);
   if (side === "end") return setEffect(draft, rules, effectId, { trim_end_seconds: edit.trim_end_seconds - delta }, length);
   const start = draft.effectStarts[effectId] ?? effect.start;
@@ -511,30 +558,37 @@ export function edgeHere(
 
 // Saving
 
-/** What saving the draft sends: the editing without what changes nothing, and only the starts that moved. */
+/**
+ * What saving the draft sends: the editing, with what's set about each shot, its line and its effects put under the
+ * video take it plays (lines and effects where the script plans them, and what changes nothing, left out). Edits of
+ * other takes, and of shots no longer in the script, are kept as they are; a shot without a video take has nothing for
+ * an edit to belong to.
+ */
 export function toRequest(timeline: Timeline, draft: Draft): SceneEdit {
-  const known = new Set(timeline.shots.map((shot) => shot.id));
-  const effects = new Set(timeline.shots.flatMap((shot) => shot.effects.map((effect) => effect.id)));
-  const changed = (edit: ShotEdit) => edit.trim_start_seconds || edit.trim_end_seconds || edit.line_gain_db;
-  // What's said about shots and effects no longer in the script is kept as it is: the API ignores it.
-  const keep = <T,>(entries: Record<string, T>, ids: Set<string>, worth: (value: T) => unknown) =>
-    Object.fromEntries(Object.entries(entries).filter(([id, value]) => !ids.has(id) || worth(value)));
-  const line_starts: Record<string, number> = {};
-  const effect_starts: Record<string, number> = {};
+  const shots = { ...timeline.editing.shots };
   for (const shot of timeline.shots) {
-    const line = draft.lineStarts[shot.id];
-    if (shot.line && line !== undefined && line !== shot.line.start) line_starts[shot.id] = line;
+    if (shot.video_take === null) continue;
+    const { trim_start_seconds, trim_end_seconds, line_gain_db } = shotEdit(draft.editing, shot.id);
+    const moved = (start: number | undefined, planned: number) => (start === undefined || start === planned ? null : start);
+    const effects: Record<string, EffectEdit> = {};
     for (const effect of shot.effects) {
-      const start = draft.effectStarts[effect.id];
-      if (start !== undefined && start !== effect.start) effect_starts[effect.id] = start;
+      const cut = effectEdit(draft.editing, effect.id);
+      const start_seconds = moved(draft.effectStarts[effect.id], effect.planned_start);
+      // A start of 0 is a move, when the script plans it later.
+      if (start_seconds !== null || Object.values(cut).some((value) => value)) effects[effect.id] = { start_seconds, ...cut };
     }
+    const line_start_seconds = shot.line ? moved(draft.lineStarts[shot.id], shot.line.planned_start) : null;
+    const edit: ShotEdit = { trim_start_seconds, trim_end_seconds, line_start_seconds, line_gain_db, effects };
+    const takes = { ...shots[shot.id] };
+    if (trim_start_seconds || trim_end_seconds || line_start_seconds !== null || line_gain_db || Object.keys(effects).length) {
+      takes[shot.video_take] = edit;
+    } else {
+      delete takes[shot.video_take];
+    }
+    if (Object.keys(takes).length) shots[shot.id] = takes;
+    else delete shots[shot.id];
   }
-  const editing: Editing = {
-    ...draft.editing,
-    shots: keep(draft.editing.shots, known, changed),
-    effects: keep(draft.editing.effects, effects, (each) => Object.values(each).some((value) => value)),
-  };
-  return { editing, line_starts, effect_starts };
+  return { editing: { ...sceneWide(draft.editing), shots } };
 }
 
 /** Whether the draft differs from the scene as saved. */
@@ -747,7 +801,7 @@ function blackHalf(cut: Cut | null | undefined): number {
  * The picture at a time, bottom clip first: one clip, two while they dissolve, none in the black before and after the
  * scene. only: that shot alone, as it is, without the scene's transitions and fades.
  */
-export function pictureAt(layout: Layout, editing: Editing, time: number, only?: string): PictureLayer[] {
+export function pictureAt(layout: Layout, editing: DraftEditing, time: number, only?: string): PictureLayer[] {
   const { shots } = layout;
   const weighed: { id: string; clipTime: number; weight: number }[] = [];
   shots.forEach((shot, index) => {
@@ -784,7 +838,7 @@ export function pictureAt(layout: Layout, editing: Editing, time: number, only?:
  */
 export type CardLook = { background: boolean; opacity: number; darkness: number };
 
-export function cardAt(layout: Layout, editing: Editing, time: number): CardLook {
+export function cardAt(layout: Layout, editing: DraftEditing, time: number): CardLook {
   const card = editing.end_card;
   if (!card) return { background: false, opacity: 0, darkness: 0 };
   const held = layout.cardEnd > layout.pictureEnd;

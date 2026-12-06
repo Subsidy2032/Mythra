@@ -334,8 +334,8 @@ def test_editing_a_scene(client, pipeline, project_id, produced):
     first, second = timeline["shots"]
     assert first == {
         "id": "shot_01", "start": 0, "seconds": 4, "clip_seconds": 4, "trim_start": 0, "trim_end": 0, "cut": None,
-        "picture_step": "video", "picture_take": 1,
-        "line": {"start": 0, "take": 1, "seconds": 3, "gain_db": 0, "lip_synced": False},
+        "picture_step": "video", "picture_take": 1, "video_take": 1,
+        "line": {"start": 0, "planned_start": 0, "take": 1, "seconds": 3, "gain_db": 0, "lip_synced": False},
         "effects": [],
     }
     assert (second["picture_step"], second["cut"], second["line"]["lip_synced"]) == (
@@ -345,16 +345,18 @@ def test_editing_a_scene(client, pipeline, project_id, produced):
 
     editing = {
         **timeline["editing"],
-        "shots": {"shot_01": {"trim_end_seconds": 0.5, "line_gain_db": -3}},
+        "shots": {"shot_01": {"1": {"trim_end_seconds": 0.5, "line_start_seconds": 0.25, "line_gain_db": -3}}},
         "cuts": {"shot_02": {"kind": "fade_black", "seconds": 1}},
     }
-    saved = client.put(SCENE_1 + "/editing", json={"editing": editing, "line_starts": {"shot_01": 0.25}})
+    saved = client.put(SCENE_1 + "/editing", json={"editing": editing})
     assert saved.status_code == 204
     scene = client.get(SCENE_1).json()
-    assert scene["editing"]["shots"] == {
-        "shot_01": {"trim_start_seconds": 0, "trim_end_seconds": 0.5, "line_gain_db": -3}
-    }
-    assert client.get(SCENE_1 + "/script").json()["shots"][0]["line_start_seconds"] == 0.25
+    # By shot, then by the video take the edit belongs to; the script's plan stays as it is.
+    assert scene["editing"]["shots"] == {"shot_01": {"1": {
+        "trim_start_seconds": 0, "trim_end_seconds": 0.5, "line_start_seconds": 0.25, "line_gain_db": -3, "effects": {},
+    }}}
+    assert client.get(SCENE_1 + "/script").json()["shots"][0]["line_start_seconds"] == 0
+    assert client.get(SCENE_1 + "/timeline").json()["shots"][0]["line"]["start"] == 0.25
     assert client.get(SCENE_1 + "/length").json() == {
         "seconds": 7.5, "target_seconds": None, "shots": {"shot_01": 4, "shot_02": 4},
     }
@@ -362,14 +364,13 @@ def test_editing_a_scene(client, pipeline, project_id, produced):
     assert stale == {"subtitles", "assembly"}
 
     refused = client.put(SCENE_1 + "/editing", json={
-        "editing": {**editing, "shots": {"shot_01": {"trim_end_seconds": 2}}},
+        "editing": {**editing, "shots": {"shot_01": {"1": {"trim_end_seconds": 2}}}},
     })
     assert (refused.status_code, refused.json()["detail"]) == (
-        400, "shot_01's line ends 3.2s into its 4s clip, and 2s is trimmed off its end; trim less, or move the line"
+        400, "shot_01's line ends 3.0s into its 4s clip, and 2s is trimmed off its end; trim less, or move the line"
     )
     assert client.get(SCENE_1).json()["editing"] == scene["editing"]
-    assert client.put(SCENE_1 + "/editing", json={"editing": editing, "line_starts": {"shot_07": 1}}).status_code == 404
-    negative = {"editing": editing, "line_starts": {"shot_01": -1}}
+    negative = {"editing": {**editing, "shots": {"shot_01": {"1": {"line_start_seconds": -1}}}}}
     assert client.put(SCENE_1 + "/editing", json=negative).status_code == 422
     too_loud = {**editing, "music": {"gain_db": 40}}
     assert client.put(SCENE_1 + "/editing", json={"editing": too_loud}).status_code == 422

@@ -15,6 +15,7 @@ import {
   clock,
   draftOf,
   edgeHere,
+  editable,
   history,
   historyOf,
   isChanged,
@@ -179,7 +180,7 @@ export function Editor({
     } else if ((event.key === "[" || event.key === "]") && !typing && selection && selection.kind !== "cut") {
       event.preventDefault();
       here(selection, event.key === "[" ? "start" : "end");
-    } else if ((event.key === "Delete" || event.key === "Backspace") && !typing && selection?.kind === "effect") {
+    } else if ((event.key === "Delete" || event.key === "Backspace") && !typing && selection?.kind === "effect" && editable(timeline, selection)) {
       event.preventDefault();
       change(setEffectRemoved(draft, selection.effect, true));
     } else if ((event.key === "<" || event.key === ">") && !typing) {

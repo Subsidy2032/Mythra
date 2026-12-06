@@ -183,12 +183,9 @@ class Edges(Body):
 
 
 class SceneEdit(Body):
-    """How a scene is put together (its editing, whole), and when lines (by shot ID) and sound effects (by effect ID)
-    start, in seconds from the start of their shot's clip; those left out stay where they are."""
+    """How a scene is put together: its editing, whole."""
 
     editing: Editing
-    line_starts: dict[Id, Annotated[float, Field(ge=0)]] = {}
-    effect_starts: dict[Id, Annotated[float, Field(ge=0)]] = {}
 
 
 class TargetLength(Body):

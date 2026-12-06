@@ -12,6 +12,8 @@ The editor changes how a scene is put together from what's already made. Nothing
 - **Only the balance between sounds matters.** After mixing, the whole scene is brought to the project's loudness standard. Raising every sound by the same amount changes nothing; raising one against the others does.
 - **Music drops under lines by itself.** It goes down 10 dB while a line is spoken, taking a quarter of a second to get there and back. That isn't an option yet. Ambience and effects don't drop.
 - **An empty field** in the music's or ambience's panel means "follow the picture", and shows in gray the value that's in effect. Other fields are never empty.
+- **What's edited about a shot belongs to its video take.** Everything set for a shot (what's cut off it, where its line starts and how loud it is, and where each of its sound effects starts, what's cut off it, its fade, its level and whether it's removed) is kept for the video take on screen, since it's timed to that take's picture. Choosing or making another video take plays the shot as the script plans it, and choosing the first again brings its edit back. A lip-synced shot's edit belongs to the video its lip sync was made from, so making lip sync again from the same video keeps it. A new take of the voice or of an effect's sound keeps the shot's edit. Before a shot's video is made there's nothing for an edit to belong to, so its fields can't be changed yet. Transitions, how the scene opens and ends, the music, the ambience and the end card belong to the scene, whatever takes it plays.
+- **The script plans the times.** Where a line or an effect starts in the script is where every video take starts from. Moving it in the editor changes it for one take only and leaves the script as it is; the script editor changes the plan.
 - **The preview** plays the draft from the scene's own files, mixed in the browser. It isn't brought to the project's loudness, so the finished scene can be louder or quieter overall; the balance and the timing are what to judge by.
 
 ## The scene (nothing selected)
@@ -57,7 +59,7 @@ Select a shot's block on the Shots lane, or open the shot's own editor, where it
 | Cut from its start | Seconds left out of the start of the shot's clip. The shot starts further into its clip and plays for less, so the scene gets shorter and later shots move earlier. | From 0. A shot keeps at least 0.5 s |
 | Cut from its end | Seconds left out of the end of the clip. | Same |
 
-A trim stops at the shot's line and at its effects, which have to stay in what's played: move them first (or remove them) to cut further. The clip itself isn't changed, so a trim can always be taken back. Dragging the block's edges does the same as the fields.
+A trim stops at the shot's line and at its effects, which have to stay in what's played: move them first (or remove them) to cut further. The clip itself isn't changed, so a trim can always be taken back. Dragging the block's edges does the same as the fields. A trim belongs to the video take it's made on: another take of the shot plays whole.
 
 ## A line
 
@@ -69,7 +71,7 @@ Select a line's block on the Lines lane. A line plays its whole recording; it ca
 | Level | How loud the line is against the mix's level for lines. | −40 to +12 dB |
 
 - **A lip-synced line.** On a dialogue shot with lip sync, the mouth was made to move when the line was heard. Moving the line puts that shot's lip sync out of date, and making it again calls its model. The editor says so before saving, and then offers only "Save".
-- **A line that needs another clip.** A shot's clip is the shortest the video model makes that fits its line. A line moved so far that the clip would have to be longer, or could be shorter, is refused when saving, since that would make the video again. The script editor can still move it there.
+- **A line has to fit its clip.** A shot's clip is made long enough for its line where the script plans it. Moved here, the line has to end within the clip; moved further, it's refused when saving. To have a longer clip made, move it in the script editor.
 
 ## A sound effect
 

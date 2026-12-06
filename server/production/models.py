@@ -414,22 +414,14 @@ class Edge(Record):
     black_seconds: float = Field(default=0, ge=0, le=MAX_BLACK_SECONDS)
 
 
-class ShotEdit(Record):
-    """What's changed about a shot when the scene is put together: time cut off the start and the end of its clip
-    (its line and effects stay where they are against its picture), and its line's level."""
-
-    trim_start_seconds: float = Field(default=0, ge=0)
-    trim_end_seconds: float = Field(default=0, ge=0)
-    # In dB over the level lines are mixed at.
-    line_gain_db: Gain = 0
-
-
 class EffectEdit(Record):
-    """What's changed about a sound effect when the scene is put together: time cut off the start and the end of its
-    sound (it still starts when its script says, further into its file), how long it takes to fade out, for one whose
-    end would otherwise stop short, and its level; or that it's removed, left out of the scene and its captions while
-    it stays in the script."""
+    """What's changed about one of a shot's sound effects when the scene is put together: when it starts, time cut off
+    the start and the end of its sound (it still starts when it's set to, further into its file), how long it takes to
+    fade out, for one whose end would otherwise stop short, and its level; or that it's removed, left out of the scene
+    and its captions while it stays in the script."""
 
+    # In seconds from the start of the shot's clip; None for when the script plans it.
+    start_seconds: float | None = Field(default=None, ge=0)
     trim_start_seconds: float = Field(default=0, ge=0)
     trim_end_seconds: float = Field(default=0, ge=0)
     fade_out_seconds: float = Field(default=0, ge=0, le=MAX_BED_FADE_SECONDS)
@@ -438,6 +430,22 @@ class EffectEdit(Record):
     # Left out of the assembled scene and its captions, which then don't wait for its sound; what else is set is kept,
     # for when it's put back.
     removed: bool = False
+
+
+class ShotEdit(Record):
+    """What's changed about a shot, as one of its video takes plays it, when the scene is put together: time cut off
+    the start and the end of the clip (its line and effects stay where they are against its picture), when its line
+    starts and how loud it is, and its sound effects. The script plans when the line and the effects start; a take's
+    edit moves them against that take's picture."""
+
+    trim_start_seconds: float = Field(default=0, ge=0)
+    trim_end_seconds: float = Field(default=0, ge=0)
+    # In seconds from the start of the clip; None for when the script plans it.
+    line_start_seconds: float | None = Field(default=None, ge=0)
+    # In dB over the level lines are mixed at.
+    line_gain_db: Gain = 0
+    # By effect ID; effects without one play as the script plans them, and IDs not in the shot are ignored.
+    effects: dict[Id, EffectEdit] = {}
 
 
 class BedEdit(Record):
@@ -487,10 +495,11 @@ class Editing(Record):
     ending: Edge = Edge(fade_seconds=1.0)
     # By the ID of the shot each leads into; shots without one are cut to, and IDs no longer in the script are ignored.
     cuts: dict[Id, Cut] = {}
-    # By shot ID; shots without one play their whole clip, and IDs no longer in the script are ignored.
-    shots: dict[Id, ShotEdit] = {}
-    # By effect ID; effects without one play their whole sound, and IDs no longer in the script are ignored.
-    effects: dict[Id, EffectEdit] = {}
+    # What's changed about each shot belongs to the video take it was made on, so another take plays as the script
+    # plans it and the edit comes back with its take. By shot ID, then by the number of the video take (for a
+    # lip-synced shot, the one its lip sync was made from, so making lip sync again keeps the edit). Shots no longer in
+    # the script, and takes not in use, are ignored.
+    shots: dict[Id, dict[int, ShotEdit]] = {}
     music: BedEdit = BedEdit()
     ambience: BedEdit = BedEdit()
     # None for a scene that ends without one.

@@ -212,22 +212,31 @@ export type Cut = { kind: CutKind; seconds: number };
 /** How a scene opens or ends: a fade from or to black over its first or last shot, and black held before or after. */
 export type Edge = { fade_seconds: number; black_seconds: number };
 /**
- * What's changed about a shot when the scene is put together: seconds cut off the start and the end of its clip, and
- * its line's level, in dB over the mix's.
- */
-export type ShotEdit = { trim_start_seconds: number; trim_end_seconds: number; line_gain_db: number };
-/**
- * What's changed about a sound effect when the scene is put together: seconds cut off the start and the end of its
- * sound (it still starts when the script says, further into its file), how long it fades out, and its level, in dB over
- * the mix's. removed: left out of the scene and its captions (it stays in the script), with the rest kept for when
- * it's put back.
+ * What's changed about one of a shot's sound effects when the scene is put together: when it starts, in seconds from
+ * the start of the shot's clip (null for when the script plans it), seconds cut off the start and the end of its sound
+ * (it still starts when it's set to, further into its file), how long it fades out, and its level, in dB over the
+ * mix's. removed: left out of the scene and its captions (it stays in the script), with the rest kept for when it's
+ * put back.
  */
 export type EffectEdit = {
+  start_seconds: number | null;
   trim_start_seconds: number;
   trim_end_seconds: number;
   fade_out_seconds: number;
   gain_db: number;
   removed: boolean;
+};
+/**
+ * What's changed about a shot, as one of its video takes plays it: seconds cut off the start and the end of the clip,
+ * when its line starts (seconds into the clip; null for when the script plans it) and its level in dB over the mix's,
+ * and its sound effects, by effect ID.
+ */
+export type ShotEdit = {
+  trim_start_seconds: number;
+  trim_end_seconds: number;
+  line_start_seconds: number | null;
+  line_gain_db: number;
+  effects: Record<string, EffectEdit>;
 };
 /**
  * Where the scene's music, or its ambience, plays under it: when it comes in and goes out, in seconds from the scene's
@@ -243,15 +252,15 @@ export type BedEdit = {
   gain_db: number;
 };
 /**
- * How a scene's shots are put together. cuts and shots are by shot ID (cuts by the shot each leads into); shots
- * without one cut, and play their whole clip. effects: by effect ID; effects without one play their whole sound.
+ * How a scene's shots are put together. cuts: by the ID of the shot each leads into; shots without one cut. shots: what's
+ * changed about each shot, which belongs to the video take it was made on (for a lip-synced shot, the one its lip sync
+ * was made from), by shot ID and then by take number; another take plays as the script plans it.
  */
 export type Editing = {
   opening: Edge;
   ending: Edge;
   cuts: Record<string, Cut>;
-  shots: Record<string, ShotEdit>;
-  effects: Record<string, EffectEdit>;
+  shots: Record<string, Record<string, ShotEdit>>;
   music: BedEdit;
   ambience: BedEdit;
   // null for a scene that ends without one.
@@ -277,28 +286,40 @@ export type EndCard = {
 };
 
 /**
- * A shot's line on the scene's timeline: when it starts, in seconds from the start of the shot's clip, and its voice
- * take in use with how long it lasts (null until it's made). lip_synced: moving it needs lip sync again.
+ * A shot's line on the scene's timeline: when it starts, in seconds from the start of the shot's clip (as the shot's
+ * video take in use is edited, and as the script plans it), its voice take in use with how long it lasts (null until
+ * it's made), and its level. lip_synced: moving it needs lip sync again.
  */
-export type TimelineLine = { start: number; take: number | null; seconds: number | null; gain_db: number; lip_synced: boolean };
+export type TimelineLine = {
+  start: number;
+  planned_start: number;
+  take: number | null;
+  seconds: number | null;
+  gain_db: number;
+  lip_synced: boolean;
+};
 /**
- * A sound effect on the timeline: when it starts in its shot's clip, its take (null until made) and how long its whole
- * sound lasts; what's trimmed off its start and end, how long it fades out, and its level.
+ * A sound effect on the timeline: when it starts in its shot's clip (as the shot's video take in use is edited, and as
+ * the script plans it), its take (null until made) and how long its whole sound lasts; and, as the shot's video take in
+ * use is edited, what's trimmed off its start and end, how long it fades out, its level, and whether it's removed.
  */
 export type TimelineEffect = {
   id: string;
   description: string;
   start: number;
+  planned_start: number;
   take: number | null;
   seconds: number;
   trim_start: number;
   trim_end: number;
   fade_out: number;
   gain_db: number;
+  removed: boolean;
 };
 /**
  * A shot on the timeline: when it starts in the scene and how long it plays, out of its whole clip, with what's
- * trimmed off; how it begins (null for the first); and its picture, the take in use of picture_step (null until made).
+ * trimmed off; how it begins (null for the first); its picture, the take in use of picture_step (null until made); and
+ * video_take, the video take what's edited about it belongs to (null until there's one, when it can't be edited).
  */
 export type TimelineShot = {
   id: string;
@@ -310,6 +331,7 @@ export type TimelineShot = {
   cut: Cut | null;
   picture_step: string;
   picture_take: number | null;
+  video_take: number | null;
   line: TimelineLine | null;
   effects: TimelineEffect[];
 };
@@ -335,11 +357,8 @@ export type Timeline = {
   editing: Editing;
   problems: string[];
 };
-/**
- * What the editor saves (PUT …/scenes/{n}/editing): the editing, whole, and when lines (by shot ID) and sound effects
- * (by effect ID) start, in seconds from the start of their shot's clip; those left out stay.
- */
-export type SceneEdit = { editing: Editing; line_starts: Record<string, number>; effect_starts: Record<string, number> };
+/** What the editor saves (PUT …/scenes/{n}/editing): the editing, whole. */
+export type SceneEdit = { editing: Editing };
 
 /** How long a scene's shots run as planned (GET …/scenes/{n}/length): in all, and each shot's clip, by shot ID. */
 export type SceneLength = {

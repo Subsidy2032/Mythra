@@ -39,7 +39,7 @@ from server.logs import log_context, log_event
 from server.production.audio import read_audio
 from server.production.captions import read_webvtt, render_srt
 from server.production.context import SeedSource, StepContext, client_for
-from server.production.editor import Timeline, edit_problems, move_sounds, timeline
+from server.production.editor import Timeline, edit_problems, timeline
 from server.production.graphics import read_graphic
 from server.production.models import (
     MAIN_IMAGE,
@@ -1062,28 +1062,18 @@ class Pipeline:
         return timeline(self._context(project_id, scene), scene)
 
     @_logged
-    def edit_scene(
-        self,
-        project_id: str,
-        scene: int,
-        editing: Editing,
-        line_starts: dict[str, float] | None = None,
-        effect_starts: dict[str, float] | None = None,
-    ) -> None:
-        """Save how the scene is put together (its editing, whole), and when lines (by shot ID) and sound effects (by
-        effect ID) start, in seconds from the start of their shot's clip; those left out stay. A line or effect that
-        moves makes a new take of the script, with nothing else changed. Only the subtitles and the assembled scene
-        go out of date, and the lip sync of a lip-synced line that moves. Raises ValueError for an edit the scene
-        can't be put together with, and saves nothing then."""
+    def edit_scene(self, project_id: str, scene: int, editing: Editing) -> None:
+        """Save how the scene is put together (its editing, whole). The script stays as it is: what's edited about a
+        shot, its line and effects included, belongs to its video take. Only the subtitles and the assembled scene go
+        out of date, and the lip sync of a lip-synced line that moves. Raises ValueError for an edit the scene can't be
+        put together with, and saves nothing then."""
         ctx = self._context(project_id, scene)
-        moved = move_sounds(ctx, scene, line_starts or {}, effect_starts or {})
         ctx.current_scene.editing = editing
-        take = None if moved is ctx.script() else self._add_script_take(ctx, moved)
         problems = edit_problems(ctx, scene)
         if problems:
             raise ValueError(problems[0])
         ctx.save()
-        _info("scene edited", script_take=take.number if take else None)
+        _info("scene edited")
 
     @_logged
     def script(self, project_id: str, scene: int) -> Script:

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { BedEdit, Editing, EndCard, Timeline, TimelineShot } from "@/lib/api";
+import type { BedEdit, Editing, EffectEdit, EndCard, ShotEdit, Timeline, TimelineShot } from "@/lib/api";
 import { RULES } from "@/test/rules";
 
 import {
@@ -11,6 +11,7 @@ import {
   draftOf,
   duckPoints,
   edgeHere,
+  editable,
   fadePoints,
   history,
   historyOf,
@@ -42,12 +43,23 @@ import {
   typedSeconds,
   UNPLACED,
   type Draft,
+  type DraftEditing,
   type PlannedSound,
 } from "./timeline";
 
-const EDITING: Editing = {
+// The scene's editing as saved, by shot and video take, and as the editor changes it, by shot and effect.
+const SAVED: Editing = {
   opening: { fade_seconds: 0, black_seconds: 0 },
   ending: { fade_seconds: 1, black_seconds: 0 },
+  cuts: {},
+  shots: {},
+  music: UNPLACED,
+  ambience: UNPLACED,
+  end_card: null,
+};
+const EDITING: DraftEditing = {
+  opening: SAVED.opening,
+  ending: SAVED.ending,
   cuts: {},
   shots: {},
   effects: {},
@@ -56,12 +68,21 @@ const EDITING: Editing = {
   end_card: null,
 };
 
-const UNTRIMMED = { trim_start: 0, trim_end: 0, fade_out: 0, gain_db: 0 };
+const UNTRIMMED = { trim_start: 0, trim_end: 0, fade_out: 0, gain_db: 0, removed: false };
+// A shot's and an effect's edit as saved, changing nothing but what's given.
+const shotEdit = (fields: Partial<ShotEdit>): ShotEdit => ({
+  ...{ trim_start_seconds: 0, trim_end_seconds: 0, line_start_seconds: null, line_gain_db: 0, effects: {} },
+  ...fields,
+});
+const effectEdit = (fields: Partial<EffectEdit>): EffectEdit => ({
+  ...{ start_seconds: null, trim_start_seconds: 0, trim_end_seconds: 0, fade_out_seconds: 0, gain_db: 0, removed: false },
+  ...fields,
+});
 
 function shot(id: string, fields: Partial<TimelineShot> = {}): TimelineShot {
   return {
     ...{ id, start: 0, seconds: 4, clip_seconds: 4, trim_start: 0, trim_end: 0, cut: null },
-    ...{ picture_step: "video", picture_take: 1, line: null, effects: [] },
+    ...{ picture_step: "video", picture_take: 1, video_take: 1, line: null, effects: [] },
     ...fields,
   };
 }
@@ -75,22 +96,22 @@ const SCENE: Timeline = {
   card_end: 12,
   shots: [
     shot("shot_01", {
-      line: { start: 0.5, take: 1, seconds: 3, gain_db: 0, lip_synced: false },
-      effects: [{ id: "sfx_01", description: "Thunder", start: 1, take: 1, seconds: 2, ...UNTRIMMED }],
+      line: { start: 0.5, planned_start: 0.5, take: 1, seconds: 3, gain_db: 0, lip_synced: false },
+      effects: [{ id: "sfx_01", description: "Thunder", start: 1, planned_start: 1, take: 1, seconds: 2, ...UNTRIMMED }],
     }),
-    shot("shot_02", { effects: [{ id: "sfx_02", description: "A door slams", start: 3, take: 1, seconds: 1, ...UNTRIMMED }] }),
-    shot("shot_03", { line: { start: 0, take: 1, seconds: 3, gain_db: 0, lip_synced: true } }),
+    shot("shot_02", { effects: [{ id: "sfx_02", description: "A door slams", start: 3, planned_start: 3, take: 1, seconds: 1, ...UNTRIMMED }] }),
+    shot("shot_03", { line: { start: 0, planned_start: 0, take: 1, seconds: 3, gain_db: 0, lip_synced: true } }),
   ],
   music: { step: "music", take: 1, seconds: 12, loop: false, place: { start: 0, end: 12, offset: 0, fade_in: 0, fade_out: 1, gain_db: 0 } },
   ambience: { step: "ambience", take: 1, seconds: 4.5, loop: true, place: { start: 0, end: 12, offset: 0, fade_in: 0, fade_out: 1, gain_db: 0 } },
-  editing: EDITING,
+  editing: SAVED,
   problems: [],
 };
 
 const draft = draftOf(SCENE);
-const edited = (editing: Partial<Editing>): Draft => ({ ...draft, editing: { ...EDITING, ...editing } });
+const edited = (editing: Partial<DraftEditing>): Draft => ({ ...draft, editing: { ...EDITING, ...editing } });
 const bed = (fields: Partial<BedEdit>): BedEdit => ({ ...UNPLACED, ...fields });
-const starts = (editing: Editing) => layOut(SCENE, editing, RULES).shots.map((each) => [each.start, each.seconds, each.offset]);
+const starts = (editing: DraftEditing) => layOut(SCENE, editing, RULES).shots.map((each) => [each.start, each.seconds, each.offset]);
 
 describe("layOut", () => {
   it("plays the shots back to back", () => {
@@ -99,7 +120,7 @@ describe("layOut", () => {
   });
 
   it("overlaps a dissolve, and adds the black held before and after", () => {
-    const editing: Editing = {
+    const editing: DraftEditing = {
       ...EDITING,
       opening: { fade_seconds: 0, black_seconds: 1 },
       ending: { fade_seconds: 1, black_seconds: 2 },
@@ -110,11 +131,53 @@ describe("layOut", () => {
   });
 
   it("plays a trimmed shot from its offset, for what's left of it", () => {
-    const editing: Editing = { ...EDITING, shots: { shot_01: { trim_start_seconds: 0.5, trim_end_seconds: 0, line_gain_db: 0 } } };
+    const editing: DraftEditing = { ...EDITING, shots: { shot_01: { trim_start_seconds: 0.5, trim_end_seconds: 0, line_gain_db: 0 } } };
     const layout = layOut(SCENE, editing, RULES);
     expect(starts(editing)).toEqual([[0, 3.5, 0.5], [3.5, 4, 0], [7.5, 4, 0]]);
     // The line, 0.5 s into the clip, is heard as the shot starts.
     expect(sceneTime(layout.shots[0], 0.5)).toBe(0);
+  });
+});
+
+describe("draftOf", () => {
+  it("edits what's set for the video takes the scene plays", () => {
+    const scene: Timeline = {
+      ...SCENE,
+      shots: [
+        shot("shot_01", {
+          trim_end: 0.5,
+          line: { start: 0.5, planned_start: 0.5, take: 2, seconds: 3, gain_db: -3, lip_synced: false },
+          effects: [{ id: "sfx_01", description: "Thunder", start: 1, planned_start: 1, take: 1, seconds: 2, ...UNTRIMMED, gain_db: 4 }],
+        }),
+        shot("shot_02", {
+          effects: [{ id: "sfx_02", description: "A door slams", start: 3, planned_start: 3, take: 1, seconds: 1, ...UNTRIMMED, removed: true }],
+        }),
+      ],
+    };
+    expect(draftOf(scene).editing).toMatchObject({
+      shots: { shot_01: { trim_start_seconds: 0, trim_end_seconds: 0.5, line_gain_db: -3 } },
+      effects: {
+        sfx_01: { trim_start_seconds: 0, trim_end_seconds: 0, fade_out_seconds: 0, gain_db: 4, removed: false },
+        sfx_02: { trim_start_seconds: 0, trim_end_seconds: 0, fade_out_seconds: 0, gain_db: 0, removed: true },
+      },
+    });
+  });
+});
+
+describe("a shot without a video take", () => {
+  const unmade: Timeline = {
+    ...SCENE,
+    shots: [shot("shot_01", { video_take: null, effects: [{ id: "sfx_01", description: "Thunder", start: 1, planned_start: 1, take: null, seconds: 2, ...UNTRIMMED }] })],
+  };
+  const start = draftOf(unmade);
+
+  it("can't be edited, having nothing for an edit to belong to", () => {
+    expect(trimShot(unmade, start, RULES, "shot_01", "end", 1)).toBe(start);
+    expect(trimEffect(unmade, start, RULES, "sfx_01", "end", -1, 2)).toBe(start);
+    expect(moveEffect(unmade, start, "sfx_01", 2)).toBe(start);
+    expect(editable(unmade, { effect: "sfx_01" })).toBe(false);
+    expect(editable(SCENE, { shot: "shot_01" })).toBe(true);
+    expect(toRequest(unmade, setEffectRemoved(start, "sfx_01", true)).editing.shots).toEqual({});
   });
 });
 
@@ -210,8 +273,8 @@ describe("shortening an effect", () => {
     const changed = setEffect(draft, RULES, "sfx_01", { trim_start_seconds: 0.25, trim_end_seconds: 1, fade_out_seconds: 0.5 }, 2);
     const thunder = mixPlan(SCENE, changed, RULES).sounds.find((sound) => sound.key === "effect/sfx_01");
     expect(thunder).toMatchObject({ start: 1, offset: 0.25, cut: 1, tail: 0.5, end: null });
-    expect(toRequest(SCENE, changed).editing.effects).toEqual({
-      sfx_01: { trim_start_seconds: 0.25, trim_end_seconds: 1, fade_out_seconds: 0.5, gain_db: 0, removed: false },
+    expect(toRequest(SCENE, changed).editing.shots).toEqual({
+      shot_01: { 1: shotEdit({ effects: { sfx_01: effectEdit({ trim_start_seconds: 0.25, trim_end_seconds: 1, fade_out_seconds: 0.5 }) } }) },
     });
   });
 });
@@ -221,7 +284,9 @@ describe("removing an effect", () => {
     const louder = setEffectGain(draft, RULES, "sfx_02", 6);
     const removed = setEffectRemoved(louder, "sfx_02", true);
     expect(mixPlan(SCENE, removed, RULES).sounds.map((sound) => sound.key)).not.toContain("effect/sfx_02");
-    expect(toRequest(SCENE, removed).editing.effects.sfx_02).toMatchObject({ gain_db: 6, removed: true });
+    expect(toRequest(SCENE, removed).editing.shots).toEqual({
+      shot_02: { 1: shotEdit({ effects: { sfx_02: effectEdit({ gain_db: 6, removed: true }) } }) },
+    });
     const back = setEffectRemoved(removed, "sfx_02", false);
     expect(back.editing.effects).toEqual(louder.editing.effects);
     // Typed values keep it removed.
@@ -237,7 +302,7 @@ describe("removing an effect", () => {
 
   it("isn't asked for when put back as it was", () => {
     const back = setEffectRemoved(setEffectRemoved(draft, "sfx_02", true), "sfx_02", false);
-    expect(toRequest(SCENE, back).editing.effects).toEqual({});
+    expect(toRequest(SCENE, back).editing.shots).toEqual({});
   });
 });
 
@@ -387,26 +452,48 @@ describe("transitions", () => {
 
 describe("saving", () => {
   it("sends nothing but the editing for a scene left as it is", () => {
-    expect(toRequest(SCENE, draft)).toEqual({ editing: EDITING, line_starts: {}, effect_starts: {} });
+    expect(toRequest(SCENE, draft)).toEqual({ editing: SAVED });
     expect(isChanged(SCENE, draft)).toBe(false);
   });
 
-  it("sends the starts that moved, and leaves out edits that change nothing", () => {
+  it("puts what's edited about each shot under its video take, leaving out what changes nothing", () => {
     let changed = moveEffect(SCENE, moveLine(SCENE, draft, "shot_01", 0.25), "sfx_02", 2);
     changed = trimShot(SCENE, changed, RULES, "shot_02", "end", 0.5);
     changed = setEffectGain(setLineGain(changed, RULES, "shot_03", 0), RULES, "sfx_01", 0);
     expect(toRequest(SCENE, changed)).toEqual({
-      editing: { ...EDITING, shots: { shot_02: { trim_start_seconds: 0, trim_end_seconds: 0.5, line_gain_db: 0 } } },
-      line_starts: { shot_01: 0.25 },
-      effect_starts: { sfx_02: 2 },
+      editing: {
+        ...SAVED,
+        shots: {
+          shot_01: { 1: shotEdit({ line_start_seconds: 0.25 }) },
+          shot_02: { 1: shotEdit({ trim_end_seconds: 0.5, effects: { sfx_02: effectEdit({ start_seconds: 2 }) } }) },
+        },
+      },
     });
     expect(isChanged(SCENE, changed)).toBe(true);
     expect(isChanged(SCENE, moveLine(SCENE, changed, "shot_01", 0.5))).toBe(true);
   });
 
-  it("keeps what's said about shots no longer in the script", () => {
-    const gone = edited({ shots: { shot_09: { trim_start_seconds: 0, trim_end_seconds: 0, line_gain_db: 0 } } });
-    expect(toRequest(SCENE, gone).editing.shots).toEqual(gone.editing.shots);
+  it("keeps what's said about other video takes, and about shots no longer in the script", () => {
+    const other = shotEdit({ trim_start_seconds: 1, line_start_seconds: 0, effects: { sfx_02: effectEdit({ removed: true }) } });
+    const saved: Editing = { ...SAVED, shots: { shot_02: { 2: other }, shot_09: { 1: shotEdit({ trim_start_seconds: 1 }) } } };
+    const scene = { ...SCENE, editing: saved };
+    const changed = setLineGain(trimShot(scene, draftOf(scene), RULES, "shot_02", "end", 0.5), RULES, "shot_01", 2);
+    expect(toRequest(scene, changed).editing).toEqual({
+      ...saved,
+      shots: {
+        ...saved.shots,
+        shot_01: { 1: shotEdit({ line_gain_db: 2 }) },
+        shot_02: { 1: shotEdit({ trim_end_seconds: 0.5 }), 2: other },
+      },
+    });
+    expect(isChanged(scene, draftOf(scene))).toBe(false);
+  });
+
+  it("keeps a line or an effect moved to the clip's start, which the script plans later", () => {
+    const changed = moveEffect(SCENE, moveLine(SCENE, draft, "shot_01", 0), "sfx_01", 0);
+    expect(toRequest(SCENE, changed).editing.shots).toEqual({
+      shot_01: { 1: shotEdit({ line_start_seconds: 0, effects: { sfx_01: effectEdit({ start_seconds: 0 }) } }) },
+    });
   });
 
   it("says whose lip sync a moved line puts out of date", () => {
@@ -495,7 +582,7 @@ describe("mixPlan", () => {
   it("leaves out what isn't made yet", () => {
     const unmade: Timeline = {
       ...SCENE,
-      shots: [shot("shot_01", { line: { start: 0, take: null, seconds: null, gain_db: 0, lip_synced: false } })],
+      shots: [shot("shot_01", { line: { start: 0, planned_start: 0, take: null, seconds: null, gain_db: 0, lip_synced: false } })],
       music: { ...SCENE.music!, take: null },
       ambience: null,
     };
@@ -542,7 +629,7 @@ describe("levels over time", () => {
 });
 
 describe("pictureAt", () => {
-  const layers = (editing: Editing, time: number, only?: string) =>
+  const layers = (editing: DraftEditing, time: number, only?: string) =>
     pictureAt(layOut(SCENE, editing, RULES), editing, time, only).map((layer) => [layer.id, layer.clipTime, Number(layer.opacity.toFixed(3))]);
 
   it("shows the shot playing, from its offset", () => {
@@ -594,7 +681,7 @@ describe("showing", () => {
 });
 
 describe("the end card", () => {
-  const card = (fields: Partial<EndCard> = {}): Editing => ({ ...EDITING, end_card: { ...newEndCard("logo"), ...fields } });
+  const card = (fields: Partial<EndCard> = {}): DraftEditing => ({ ...EDITING, end_card: { ...newEndCard("logo"), ...fields } });
 
   it("comes in over the end of the picture, and is held after it before the black", () => {
     const editing = { ...card({ over_seconds: 1, after_seconds: 2 }), ending: { fade_seconds: 1, black_seconds: 1.5 } };

@@ -25,6 +25,9 @@ export type ProjectSummary = {
   aspect_ratio: string;
   // ISO 8601.
   created_at: string;
+  // Its workflow's ID, and the workflow's name.
+  workflow: string;
+  workflow_name: string;
 };
 
 /** A character, location or prop in the project's bible. */
@@ -54,6 +57,9 @@ export type Project = {
   aspect_ratio: string;
   // The name of the loudness standard its scenes are mixed to (one of ProjectRules' loudness_standards).
   loudness: string;
+  // The workflow it runs (GET /workflows), and the option it picked for each of the workflow's choices.
+  workflow: string;
+  workflow_choices: Record<string, string>;
   characters: BibleEntry[];
   locations: BibleEntry[];
   props: BibleEntry[];
@@ -236,6 +242,8 @@ export type ShotEdit = {
   trim_end_seconds: number;
   line_start_seconds: number | null;
   line_gain_db: number;
+  // The level of the clip's own sound (what the workflow makes with the picture), in dB over the mix's.
+  sound_gain_db: number;
   effects: Record<string, EffectEdit>;
 };
 /**
@@ -297,6 +305,9 @@ export type TimelineLine = {
   seconds: number | null;
   gain_db: number;
   lip_synced: boolean;
+  // Said by the clip itself (the workflow makes lines with the picture): where the script plans it, for as long as its
+  // words take; it can't be moved or leveled on its own.
+  in_picture: boolean;
 };
 /**
  * A sound effect on the timeline: when it starts in its shot's clip (as the shot's video take in use is edited, and as
@@ -315,7 +326,14 @@ export type TimelineEffect = {
   fade_out: number;
   gain_db: number;
   removed: boolean;
+  // Part of the clip's sound (the workflow makes effects with the picture): it plays where the clip has it, and can't
+  // be moved, trimmed, leveled or removed on its own.
+  in_picture: boolean;
 };
+/** The sound a shot's clip was made with: the kinds of the scene's sound it has, and its level in dB over the mix's. */
+export type ClipSound = { kinds: SoundKind[]; gain_db: number };
+/** The kinds of sound in a scene; a project's workflow says which step makes each. */
+export type SoundKind = "line" | "effect" | "ambience" | "music";
 /**
  * A shot on the timeline: when it starts in the scene and how long it plays, out of its whole clip, with what's
  * trimmed off; how it begins (null for the first); its picture, the take in use of picture_step (null until made); and
@@ -334,6 +352,8 @@ export type TimelineShot = {
   video_take: number | null;
   line: TimelineLine | null;
   effects: TimelineEffect[];
+  // null when the workflow makes all the scene's sound on its own, so the clip is silent.
+  sound: ClipSound | null;
 };
 /** Where a bed plays, as assembly will play it. */
 export type BedPlace = { start: number; end: number; offset: number; fade_in: number; fade_out: number; gain_db: number };
@@ -494,6 +514,53 @@ export type Model = {
   is_default: boolean;
   // Speech models: the voice speakers without one get on the model's platform; null means each needs one.
   default_voice: string | null;
+  // Video models: whether it can make its clip's sound (for workflows that make sound with the picture).
+  supports_sound: boolean;
+  // Whether speakers choose from its voices when it speaks their lines: a speech model, or a video model that takes
+  // voices.
+  has_voices: boolean;
+};
+
+/** What a project and a scene of a workflow are called, in lowercase. */
+export type Names = { project: string; projects: string; scene: string; scenes: string };
+
+/** One of a workflow choice's options. */
+export type WorkflowOption = { id: string; label: string; description: string };
+
+/** Something a project of a workflow chooses, such as how its lines are spoken. */
+export type WorkflowChoice = {
+  id: string;
+  label: string;
+  description: string;
+  default: string;
+  options: WorkflowOption[];
+};
+
+/** A workflow a project can run (GET /workflows): its names and the choices it offers. */
+export type Workflow = {
+  id: string;
+  name: string;
+  description: string;
+  names: Names;
+  choices: WorkflowChoice[];
+};
+
+/**
+ * A workflow as a project runs it with the options it picked: the steps it runs in order, the step that makes each kind
+ * of sound (null for none), the one that makes the picture, whose model speaks the lines (null without lines), and
+ * the types of model its steps use.
+ */
+export type ResolvedWorkflow = {
+  id: string;
+  name: string;
+  description: string;
+  names: Names;
+  choices: Record<string, string>;
+  steps: string[];
+  sounds: Record<SoundKind, string | null>;
+  picture: string;
+  speaking_step: string | null;
+  model_types: ModelType[];
 };
 
 /** A kind of track a project can have, as the step that makes it describes it. */
@@ -577,6 +644,8 @@ export type ProjectRules = {
  */
 export type Mix = {
   voice_db: number;
+  // The sound a clip was made with (what the workflow makes with the picture).
+  clip_db: number;
   effect_db: number;
   music_db: number;
   ambience_db: number;
@@ -755,9 +824,42 @@ export function createProject(
     models: Record<string, ApiModelChoice>;
     // The seed of every output made by a model of a type, by type; a type left out gets a new one each run.
     seeds: Partial<Record<ModelType, number>>;
+    // The workflow it runs, and the option picked for each of its choices (the defaults for the others).
+    workflow: string;
+    workflow_choices: Record<string, string>;
   },
 ): Promise<Project> {
   return request("/projects", { method: "POST", token, body: project });
+}
+
+/** Every workflow a project can run, the default first. */
+export function listWorkflows(token: string): Promise<Workflow[]> {
+  return request("/workflows", { token });
+}
+
+/** A workflow as a project would run it with the options chosen (the defaults for the others). */
+export function getResolvedWorkflow(token: string, workflow: string, choices: Record<string, string>): Promise<ResolvedWorkflow> {
+  const query = new URLSearchParams(choices).toString();
+  return request(`/workflows/${encodeURIComponent(workflow)}/resolved${query ? `?${query}` : ""}`, { token });
+}
+
+/** The workflow a project runs, with the options it picked. */
+export function getProjectWorkflow(token: string, projectId: string): Promise<ResolvedWorkflow> {
+  return request(`/projects/${encodeURIComponent(projectId)}/workflow`, { token });
+}
+
+/**
+ * Changes the workflow a project runs, or the options it picked. Nothing is deleted: outputs whose requests change go
+ * stale, and takes of steps it no longer runs come back if it runs them again.
+ */
+export function setProjectWorkflow(
+  token: string,
+  projectId: string,
+  workflow: string,
+  choices: Record<string, string>,
+): Promise<ResolvedWorkflow> {
+  const path = `/projects/${encodeURIComponent(projectId)}/workflow`;
+  return request(path, { method: "PUT", token, body: { workflow, choices } });
 }
 
 export function deleteProject(token: string, projectId: string): Promise<void> {

@@ -11,13 +11,22 @@ import {
   createProject,
   deleteProject,
   getProjectRules,
+  getResolvedWorkflow,
   setCharacterVoice,
   setEntrySeed,
   setNarratorVoice,
   uploadReferenceImage,
   uploadTrack,
 } from "@/lib/api";
-import { apiModels, ENTRY_LABELS, fromFormData, validateProject, type EntryInput, type EntryKind } from "@/lib/project-form";
+import {
+  apiModels,
+  ENTRY_LABELS,
+  fromFormData,
+  speakingType,
+  validateProject,
+  type EntryInput,
+  type EntryKind,
+} from "@/lib/project-form";
 import { getSessionToken } from "@/lib/session";
 
 /**
@@ -31,9 +40,15 @@ export async function createNewProject(_state: SaveState, formData: FormData): P
   if (!token) redirect("/login");
   const input = fromFormData(formData);
   // The voices offered aren't sent with the form; the browser checked them, and the API takes any voice ID.
-  const invalid = validateProject(input, await getProjectRules(token));
-  // Voices are only offered when there's a speech model.
-  const voicePlatform = input.models.speech?.platform ?? "";
+  const [rules, workflow] = await Promise.all([
+    getProjectRules(token),
+    getResolvedWorkflow(token, input.workflow, input.workflowChoices).catch(() => null),
+  ]);
+  if (!workflow) return { error: "Choose a workflow" };
+  const invalid = validateProject(input, rules);
+  // Voices belong to the platform of the model that speaks the lines; there are none without lines.
+  const speaking = speakingType(workflow, rules);
+  const voicePlatform = (speaking && input.models[speaking]?.platform) ?? "";
   if (invalid) return { error: invalid };
 
   // Converted before anything is created, so a bad file doesn't leave a project behind.
@@ -68,6 +83,8 @@ export async function createNewProject(_state: SaveState, formData: FormData): P
       loudness: input.loudness,
       models: apiModels(input.models),
       seeds: input.seeds,
+      workflow: input.workflow,
+      workflow_choices: input.workflowChoices,
     });
     projectId = project.id;
   } catch (error) {

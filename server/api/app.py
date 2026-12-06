@@ -17,6 +17,7 @@ from server.production.jobs import JobFinishedError, JobQueue, ProjectBusyError
 from server.production.pipeline import Pipeline, StepNotReadyError
 from server.production.steps.base_step import StepError
 from server.production.store import ConcurrentEditError
+from server.production.workflow import workflow_files
 
 # HTTP status for each error the pipeline raises. Handlers are matched by class hierarchy, so a
 # subclass listed here (ClientNotFoundError is a LookupError) wins over its base class.
@@ -53,9 +54,11 @@ def create_app(
 def app_from_settings() -> FastAPI:
     """The app uvicorn serves: logging set up from the settings, and the database and media folder from them.
 
-    On the first start it also creates the "mythra" user and logs its generated password.
+    On the first start it also creates the "mythra" user and logs its generated password. A workflow file that can't
+    run stops it from starting, saying why (server/production/workflow.py).
     """
     configure_logging()
+    workflow_files()
     app = create_app()
     app.state.users.ensure_admin()
     return app

@@ -12,10 +12,11 @@ import pytest
 from server import config
 from server.clients.base_client import BaseClient, MissingApiKeyError
 from server.clients.kling_client import kling_api
-from server.clients.kling_client.kling_video_client import SILENCE, KlingVideoClient
+from server.clients.kling_client.kling_video_client import KlingVideoClient
 from server.clients.mock_client.mock_client import silent_mp3
 from server.clients.mock_client.mock_mp4 import mp4, mp4_shape, panning
-from server.clients.payloads import VideoInput
+from server.clients.payloads import SpokenLine, TimedSound, VideoInput, VideoSound, Voice
+from server.clients.video_sound import SILENCE
 from server.constants.ai_platforms import ModelType
 
 [MODEL] = KlingVideoClient.MODELS
@@ -147,6 +148,62 @@ def test_returns_the_video_without_its_soundtrack(api):
     assert streams(CLIP) == ["video", "audio"]
     assert streams(video) == ["video"]
     assert mp4_shape(video) == (2.0, 64, 36)
+
+
+def test_a_soundtrack_is_described_and_kept_with_the_lines_voices(api):
+    sound = VideoSound(
+        lines=(SpokenLine("Mara", "Excuse me.", 1.5, voice="v-mara"),
+               SpokenLine("The narrator", "She never came back.", on_screen=False, voice="v-narrator")),
+        effects=(TimedSound("A door slams", 2, 1),),
+    )
+    video = KlingVideoClient(MODEL).generate(VideoInput("A mug", 3, sound=sound))
+
+    [prompt, *voices] = sent_body(api)["contents"]
+    assert prompt["text"] == (
+        'A mug\nSoundtrack: At 1.5s, Mara says using @voice_1: "Excuse me." The narrator, heard over the picture, '
+        'says using @voice_2: "She never came back." At 2s: A door slams (about 1s). No other sound: no background '
+        "ambience or music."
+    )
+    assert voices == [
+        {"type": "voice", "voice_id": "v-mara", "id": "voice_1"},
+        {"type": "voice", "voice_id": "v-narrator", "id": "voice_2"},
+    ]
+    assert streams(video) == ["video", "audio"]
+
+
+def test_more_voices_than_it_takes_are_refused_before_calling(api):
+    lines = tuple(SpokenLine(f"Speaker {n}", "Hi.", voice=f"v-{n}") for n in range(4))
+    with pytest.raises(ValueError, match="at most 3 voices"):
+        KlingVideoClient(MODEL).generate(VideoInput("A crowd", 3, sound=VideoSound(lines=lines)))
+    assert not api.requests
+
+
+def test_lists_the_preset_and_custom_voices(monkeypatch, api_key):
+    answers = {
+        "/v1/general/presets-voices": [
+            {"task_id": "1", "task_status": "succeed", "task_result": {"voices": [
+                {"voice_id": "v-laura", "voice_name": "Laura", "trial_url": "https://kling.example/laura.wav",
+                 "owned_by": "kling"},
+            ]}},
+        ],
+        "/v1/general/custom-voices": [
+            {"task_id": "2", "task_status": "succeed", "task_result": {"voices": [
+                {"voice_id": "v-mara", "voice_name": "Mara", "owned_by": "12345"},
+            ]}},
+        ],
+    }
+    asked = []
+
+    def get(key, path, query=None):
+        asked.append((path, query))
+        return answers[path]
+
+    monkeypatch.setattr(kling_api, "get", get)
+    assert KlingVideoClient(MODEL).voices() == [
+        Voice("v-laura", "Laura", "Preset", sample_url="https://kling.example/laura.wav"),
+        Voice("v-mara", "Mara", "Custom voice"),
+    ]
+    assert asked[0] == ("/v1/general/presets-voices", {"pageNum": 1, "pageSize": 1000})
 
 
 def test_the_model_takes_ten_images_with_the_first_frame():

@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from server.production.models import AssetKind, asset_kind, required
+from server.production.names import names
 
 
 @dataclass(frozen=True)
@@ -82,11 +83,13 @@ class Target:
         return step_name, cls.for_scene(scene)
 
     def describe(self) -> str:
+        """Such as "scene 1 shot_02", with what the current project's workflow calls a scene (see names.py)."""
         if self.is_asset:
             image = "" if self.image is None else f" image {self.image}"
             return f"{self.asset_kind} {self.asset_id}{image}"
+        scene = f"{names().scene} {self.scene}"
         if self.effect is not None:
-            return f"scene {self.scene} {self.shot} {self.effect}"
+            return f"{scene} {self.shot} {self.effect}"
         if self.shot is not None:
-            return f"scene {self.scene} {self.shot}"
-        return f"scene {self.scene}"
+            return f"{scene} {self.shot}"
+        return scene

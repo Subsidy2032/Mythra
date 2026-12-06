@@ -30,7 +30,7 @@ from server.catalog import Catalog
 from server.clients.base_client import BaseClient
 from server.clients.logged_client import Call
 from server.clients.payloads import AudioOutput, ImageInput, SpeechInput, Voice
-from server.clients.speech_client import SpeechVoices, VoiceCloning
+from server.clients.voices import VoiceCloning, Voices
 from server.constants.ai_platforms import Model, ModelType
 from server.costs.estimates import Estimator, OutputCosts, ProjectCosts, SceneCosts, project_costs, scene_costs
 from server.costs.ledger import ChargeKind, Ledger
@@ -42,6 +42,7 @@ from server.production.context import SeedSource, StepContext, client_for
 from server.production.editor import Timeline, edit_problems, timeline
 from server.production.graphics import read_graphic
 from server.production.models import (
+    DEFAULT_WORKFLOW,
     MAIN_IMAGE,
     MAX_CHANGE_CHARS,
     MAX_SEED,
@@ -71,27 +72,28 @@ from server.production.models import (
     VoiceSample,
     check_document_sizes,
 )
+from server.production.names import Names, names, with_names
 from server.production.steps.base_step import Plan, Step, StepError
-from server.production.steps.order import order_steps, step_classes
 from server.production.steps.reference_image_step import (
-    PICTURE_STEPS,
     must_match,
     must_match_message,
+    picture_steps,
     shot_references,
 )
-from server.production.steps.script_step import ScriptUse, prepare_script, script_uses
+from server.production.steps.registry import all_steps
+from server.production.steps.script_step import ScriptUse, prepare_script, script_uses, writes
 from server.production.steps.tracks import track_steps
-from server.production.steps.video_step import scene_timeline
 from server.production.store import ProjectStore
 from server.production.suggestions import (
     IMAGE_STEP,
     TEXT_STEP,
-    VOICE_STEP,
     Suggestion,
     SuggestionRequest,
     suggest,
 )
 from server.production.target import Target
+from server.production.timing import scene_timeline
+from server.production.workflow import Workflow, WorkflowError, WorkflowFile, workflow_file, workflow_files
 
 logger = logging.getLogger(__name__)
 
@@ -103,10 +105,8 @@ VOICE_SAMPLE_LINE = "Hello. This is how I sound when I read a line of your story
 # asked to keep the rest.
 CHANGE_PROMPT = "{change}\n\nKeep everything else in the image as it is."
 
-# Every step in the steps package, in the order next_actions() offers them (each step's AFTER and BEFORE);
-# dependencies decide what can actually run.
-STEPS: tuple[Step, ...] = tuple(step_class() for step_class in order_steps(step_classes()))
-STEPS_BY_NAME = {step.NAME: step for step in STEPS}
+# One of every step, by name. Which of them a project runs, in what order, is its workflow's (StepContext.workflow).
+STEPS_BY_NAME = all_steps()
 
 class Keep(Enum):
     """For an argument that can also be set to None: leave the value as it is."""
@@ -294,9 +294,14 @@ class Pipeline:
         project_id: str | None = None,
         models: dict[ModelType, ModelChoice] | None = None,
         seeds: dict[ModelType, int] | None = None,
+        workflow: str = DEFAULT_WORKFLOW,
+        workflow_choices: dict[str, str] | None = None,
     ) -> Project:
         """Create a project. Every step of a type in models uses the model chosen for it; the others, the catalog's
         default model of their type. A chosen model must be runnable (see set_model).
+
+        It runs the workflow, with the options picked in workflow_choices and the defaults of its other choices (see
+        set_workflow).
 
         Every output made by a model of a type in seeds uses its seed (see set_project_seed); without seeds, each type
         gets one at random, so a project's outputs are repeatable from the start.
@@ -308,11 +313,12 @@ class Pipeline:
             seeds = {model_type: _new_seed() for model_type in ModelType}
         for seed in seeds.values():
             _check_seed(seed)
+        picked = _picked(workflow, workflow_choices or {})
         catalog = self.store.load_catalog()
         chosen = {model_type: _chosen(catalog, model_type, choice) for model_type, choice in (models or {}).items()}
         defaults = {
             step.NAME: chosen.get(step.MODEL_TYPE) or catalog.default_model(step.MODEL_TYPE)
-            for step in STEPS
+            for step in STEPS_BY_NAME.values()
             if step.MODEL_TYPE
         }
         project = Project(
@@ -322,6 +328,8 @@ class Pipeline:
             style=style,
             aspect_ratio=aspect_ratio,
             loudness=loudness,
+            workflow=workflow,
+            workflow_choices=picked,
             model_choices={
                 step_name: ModelChoice(platform=model.platform, model_id=model.id)
                 for step_name, model in defaults.items()
@@ -357,6 +365,28 @@ class Pipeline:
         self.store.save_project(updated)
         _info("project updated")
         return updated
+
+    @_logged
+    def set_workflow(self, project_id: str, workflow: str, choices: dict[str, str] | None = None) -> Project:
+        """Change the project's workflow, or the options it picked: choices for the workflow's choices, the defaults
+        for the others. Nothing is deleted: the takes of steps it no longer runs are kept, and back in use if it runs
+        them again, and outputs whose requests change (such as a video that now makes the sound effects) go stale.
+        Raises ValueError for a workflow or an option that doesn't exist."""
+        project = self.store.load_project(project_id)
+        project.workflow_choices = _picked(workflow, choices or {})
+        project.workflow = workflow
+        self.store.save_project(project)
+        _info("workflow set", workflow=workflow, choices=project.workflow_choices)
+        return project
+
+    @_logged
+    def workflow(self, project_id: str) -> Workflow:
+        """The workflow the project runs, with the options it picked."""
+        return self._context(project_id).workflow
+
+    def workflows(self) -> list[WorkflowFile]:
+        """Every workflow a project can run, the default first."""
+        return list(workflow_files().values())
 
     @_logged
     def delete_project(self, project_id: str) -> None:
@@ -769,7 +799,7 @@ class Pipeline:
         character = None
         if character_id is not None:
             character = _require(project.character(character_id), f"No character {character_id!r}")
-        model = ctx.model(_step(VOICE_STEP))
+        model = ctx.model(_speaking_step(ctx.workflow))
         client = BaseClient.get_client_class(model.platform, model.type)(model)
         if not model.supports_voice_cloning or not isinstance(client, VoiceCloning):
             raise ValueError(f"{model} can't clone voices; choose one of its voices instead")
@@ -852,7 +882,8 @@ class Pipeline:
             # A voice is chosen from the voices of the model that will speak the lines.
             voices = []
             if request.field == "voice":
-                voices = _voices(self._suggestion_model(request, VOICE_STEP))
+                speaking = _speaking_step(self._suggestion_workflow(request))
+                voices = _voices(self._suggestion_model(request, speaking.NAME))
             calls: list[Call] = []
             try:
                 suggestion = suggest(request, model, voices, on_call=calls.append)
@@ -864,6 +895,12 @@ class Pipeline:
             _info("suggestion made", field=request.field, entry=entry and f"{entry.kind} {entry.index}",
                   track=request.track)
             return suggestion
+
+    def _suggestion_workflow(self, request: SuggestionRequest) -> Workflow:
+        """The project's workflow, or without a project, the draft's."""
+        if request.project_id is not None:
+            return self._context(request.project_id).workflow
+        return workflow_file(request.workflow).resolve(request.workflow_choices)
 
     def _suggestion_model(self, request: SuggestionRequest, step_name: str) -> Model:
         """The project's model for a step, or without a project, the draft's model of its type or the default one."""
@@ -887,7 +924,8 @@ class Pipeline:
         ]
 
     def voices(self, platform: str, model_id: str) -> list[Voice]:
-        """The voices a speech model offers, for characters and the narrator to choose from."""
+        """The voices a speech model, or a video model that takes voices, offers, for characters and the narrator to
+        choose from."""
         return _voices(self.store.load_catalog().model(platform, model_id))
 
     def voice_sample(
@@ -984,7 +1022,7 @@ class Pipeline:
         client can say which are left out when a model takes fewer."""
         ctx = self._context(project_id)
         return ShotReferences(
-            limits=[(step, ctx.model(step).max_reference_images) for step in PICTURE_STEPS],
+            limits=[(step, ctx.model(step).max_reference_images) for step in picture_steps(ctx)],
             shots=[shot_references(ctx, shot) for shot in shots],
         )
 
@@ -1032,7 +1070,7 @@ class Pipeline:
         ctx = self._context(project_id, scene)
         shot_ids = [each.assigned_id for each in ctx.script().shots]
         if shot not in shot_ids:
-            raise LookupError(f"Scene {scene}'s script has no shot {shot!r}")
+            raise LookupError(f"{names().capital_scene} {scene}'s script has no shot {shot!r}")
         if shot == shot_ids[0]:
             raise ValueError(
                 f"{shot} is the scene's first shot, so no shot comes before it; its fade in is the scene's"
@@ -1137,7 +1175,7 @@ class Pipeline:
         ctx = self._context(project_id, scene)
         if on_start is not None:
             on_start(action)
-        self._run_target(ctx, _step(action.step), action.target)
+        self._run_target(ctx, ctx.workflow.step(action.step), action.target)
         return action
 
     @_logged
@@ -1162,7 +1200,8 @@ class Pipeline:
         redo: bool = False,
     ) -> list[Target]:
         """What run (or redo, with redo) would run, without checking that it's ready."""
-        return self._targets(self._context(project_id, scene), _step(step_name), scene, shot, effect, redo=redo)
+        ctx = self._context(project_id, scene)
+        return self._targets(ctx, ctx.workflow.step(step_name), scene, shot, effect, redo=redo)
 
     @_logged
     def readiness(self, project_id: str, scene: int | None, actions: Collection[Action]) -> dict[Action, Readiness]:
@@ -1170,7 +1209,7 @@ class Pipeline:
         ctx = self._context(project_id, scene)
         readiness = {}
         for action in actions:
-            step = _step(action.step)
+            step = ctx.workflow.step(action.step)
             readiness[action] = Readiness(
                 state=self._state(ctx, step, action.target)[0],
                 blockers=self._blockers(ctx, step, action.target),
@@ -1187,7 +1226,7 @@ class Pipeline:
         it sees what other runs saved. Unless it's a redo, an output that no longer needs work (another run made it)
         is left as it is. Its model call is recorded for user_id."""
         ctx = self._context(project_id, scene, user_id=user_id)
-        step = _step(action.step)
+        step = ctx.workflow.step(action.step)
         if not redo and self._state(ctx, step, action.target)[0] not in NEEDS_WORK:
             _info("step not needed", step=step.NAME, target=action.target.describe())
             return
@@ -1217,9 +1256,9 @@ class Pipeline:
 
     def _add_script_take(self, ctx: StepContext, script: Script) -> Take:
         """Add an edited script to the context's scene as a new take, in use, to be saved with the context."""
-        step = _step("script")
+        step = ctx.workflow.step("script")
         target = Target.for_scene(ctx.current_scene.number)
-        prepared = prepare_script(ctx.project, ctx.current_scene, script, keep_ids=True)
+        prepared = prepare_script(ctx.project, ctx.current_scene, script, keep_ids=True, rules=writes(ctx.workflow))
         input_hash = ctx.plan_hash(ctx.plan(step, target))
         slot = ctx.slot(step.NAME, target)
         content = prepared.model_dump(mode="json")
@@ -1240,10 +1279,10 @@ class Pipeline:
         duration_seconds: float | None = None,
     ) -> None:
         """Save a file you made yourself as a new take of a step's output."""
-        step = _step(step_name)
+        ctx = self._context(project_id, scene)
+        step = ctx.workflow.step(step_name)
         if not step.UPLOADABLE:
             raise ValueError("Use edit_script for scripts")
-        ctx = self._context(project_id, scene)
         self._upload(ctx, step, self._target(ctx, step_name, scene, shot, effect), data, duration_seconds)
 
     @_logged
@@ -1266,7 +1305,7 @@ class Pipeline:
     ) -> None:
         """Keep the selected take as it is even though its inputs changed, so it's no longer stale."""
         ctx = self._context(project_id, scene)
-        self._accept(ctx, _step(step_name), self._target(ctx, step_name, scene, shot, effect))
+        self._accept(ctx, ctx.workflow.step(step_name), self._target(ctx, step_name, scene, shot, effect))
 
     @_logged
     def set_seed(
@@ -1287,7 +1326,7 @@ class Pipeline:
         seed already made a take of the same inputs gets a new seed instead, since it would make the same take.
         """
         ctx = self._context(project_id, scene)
-        self._set_seed(ctx, _step(step_name), self._target(ctx, step_name, scene, shot, effect), seed)
+        self._set_seed(ctx, ctx.workflow.step(step_name), self._target(ctx, step_name, scene, shot, effect), seed)
 
     @_logged
     def set_settings(
@@ -1309,7 +1348,7 @@ class Pipeline:
         now is back in use. Settings of an output that isn't needed whatever they are (lip sync for narration) are
         refused."""
         ctx = self._context(project_id, scene)
-        step = _step(step_name)
+        step = ctx.workflow.step(step_name)
         if step.SETTINGS is None:
             raise ValueError(f"{step_name} takes no settings")
         target = self._target(ctx, step_name, scene, shot, effect)
@@ -1375,7 +1414,7 @@ class Pipeline:
         captions are named after the scene, so they share a name; other outputs add their shot, effect and step.
         format="srt" converts a captions take to SubRip."""
         ctx = self._context(project_id, scene)
-        step = _step(step_name)
+        step = ctx.workflow.step(step_name)
         path = ctx.media_path(self._take(ctx, step_name, self._target(ctx, step_name, scene, shot, effect), take))
         parts = [project_id, f"scene-{scene}"]
         if not step.DELIVERABLE:
@@ -1502,7 +1541,7 @@ class Pipeline:
         """What changing a take of a scene's output runs (see change_take), raising ValueError for an output or a model
         that can't change one, and LookupError for a take it doesn't have."""
         ctx = self._context(project_id, scene)
-        step = _step(step_name)
+        step = ctx.workflow.step(step_name)
         target = self._target(ctx, step_name, scene, shot, effect)
         self._change_source(ctx, step, target, take)
         return Action(step.NAME, target)
@@ -1533,7 +1572,7 @@ class Pipeline:
         failed, since the take in use is still as it was. Its model call is recorded for user_id.
         """
         ctx = self._context(project_id, scene, user_id=user_id)
-        step, target = _step(action.step), action.target
+        step, target = ctx.workflow.step(action.step), action.target
         with log_context(step=step.NAME, target=target.describe()):
             source = self._change_source(ctx, step, target, take)
             change = change.strip()
@@ -1628,10 +1667,10 @@ class Pipeline:
     def _dependents(self, ctx: StepContext, action: Action) -> list[Action]:
         """The context's scene's outputs reached from action through what each is affected by (Step.affected_by), that
         have a take in use, in step order."""
-        outputs = [Action(step.NAME, target) for step in STEPS for target in step.targets(ctx)]
+        outputs = [Action(step.NAME, target) for step in ctx.workflow.steps for target in step.targets(ctx)]
         made_from: dict[Action, list[Action]] = {}
         for output in outputs:
-            for dep_name, dep_target in _step(output.step).affected_by(ctx, output.target):
+            for dep_name, dep_target in ctx.workflow.step(output.step).affected_by(ctx, output.target):
                 made_from.setdefault(Action(dep_name, dep_target), []).append(output)
         reached: set[Action] = set()
         queue = [action]
@@ -1654,14 +1693,22 @@ class Pipeline:
         return Target.for_asset(kind, asset_id, image)
 
     def _context(self, project_id: str, scene: int | None = None, *, user_id: int | None = None) -> StepContext:
+        """The project (and scene) as saved now. What its workflow calls a project and a scene is said from here on
+        (see names.py)."""
         project = self.store.load_project(project_id)
         state = None if scene is None else self.store.load_scene(project_id, scene)
-        return StepContext(self.store, project, state, user_id=user_id)
+        ctx = StepContext(self.store, project, state, user_id=user_id)
+        try:
+            with_names(ctx.workflow.names)
+        except WorkflowError:
+            # A project whose workflow is gone can still change workflow, and say why everything else fails.
+            with_names(Names())
+        return ctx
 
     def _target(
         self, ctx: StepContext, step_name: str, scene: int, shot: str | None, effect: str | None = None
     ) -> Target:
-        step = _step(step_name)
+        step = ctx.workflow.step(step_name)
         if step.SCOPE == "effect":
             if shot is None or effect is None:
                 raise ValueError(f"{step_name} is per sound effect, so a shot and an effect are needed")
@@ -1674,7 +1721,7 @@ class Pipeline:
             if shot is None:
                 raise ValueError(f"{step_name} is per shot, so a shot is needed")
             if shot not in {s.id for s in ctx.shots()}:
-                raise ValueError(f"Scene {scene} has no shot {shot!r}")
+                raise ValueError(f"{names().capital_scene} {scene} has no shot {shot!r}")
             return Target.for_shot(scene, shot)
         if shot is not None:
             raise ValueError(f"{step_name} isn't per shot")
@@ -1686,7 +1733,7 @@ class Pipeline:
         for candidate in ctx.shots():
             if candidate.id == shot:
                 return candidate
-        raise ValueError(f"Scene {scene} has no shot {shot!r}")
+        raise ValueError(f"{names().capital_scene} {scene} has no shot {shot!r}")
 
     def _state(self, ctx: StepContext, step: Step, target: Target) -> tuple[SlotState, str | None]:
         slot = ctx.slot(step.NAME, target)
@@ -1721,7 +1768,7 @@ class Pipeline:
         """What holds a target back from running, the one place that decides it: see Blockers."""
         return Blockers(
             dependencies={
-                Action(dep_name, dep_target): self._state(ctx, _step(dep_name), dep_target)[0]
+                Action(dep_name, dep_target): self._state(ctx, ctx.workflow.step(dep_name), dep_target)[0]
                 for dep_name, dep_target in step.dependencies(ctx, target)
             },
             needs=step.needs(ctx, target),
@@ -1729,7 +1776,7 @@ class Pipeline:
 
     def _statuses(self, ctx: StepContext) -> list[SlotStatus]:
         """The status of every output of the context's scene, in step order."""
-        return [self._status(ctx, step, target) for step in STEPS for target in step.targets(ctx)]
+        return [self._status(ctx, step, target) for step in ctx.workflow.steps for target in step.targets(ctx)]
 
     def _status(self, ctx: StepContext, step: Step, target: Target) -> SlotStatus:
         state, message = self._state(ctx, step, target)
@@ -1763,7 +1810,7 @@ class Pipeline:
         on_done: OnAction | None,
     ) -> list[Target]:
         ctx = self._context(project_id, scene)
-        step = _step(step_name)
+        step = ctx.workflow.step(step_name)
         targets = self._targets(ctx, step, scene, shot, effect, redo=redo)
         not_ready = {t: blockers for t in targets if (blockers := self._blockers(ctx, step, t))}
         if not_ready:
@@ -1870,7 +1917,8 @@ class Pipeline:
         """What a scene, its shots and each of its outputs have cost and are expected to cost."""
         ctx = self._context(project_id, scene)
         estimator = Estimator.for_user(self.ledger, user_id)
-        return scene_costs(ctx, STEPS, estimator, self.ledger.project_spending(project_id), self._needs_work)
+        spent = self.ledger.project_spending(project_id)
+        return scene_costs(ctx, ctx.workflow.steps, estimator, spent, self._needs_work)
 
     @_logged
     def project_costs(self, project_id: str, *, user_id: int | None = None) -> ProjectCosts:
@@ -1882,8 +1930,8 @@ class Pipeline:
             for number in self.store.scene_numbers(project_id)
         ]
         estimator = Estimator.for_user(self.ledger, user_id)
-        return project_costs(ctx, scenes, STEPS, _step("reference_image"), _reference_targets(ctx.project), estimator,
-                             self.ledger.project_spending(project_id), self._needs_work)
+        return project_costs(ctx, scenes, ctx.workflow.steps, _step("reference_image"), _reference_targets(ctx.project),
+                             estimator, self.ledger.project_spending(project_id), self._needs_work)
 
     @_logged
     def output_costs(
@@ -1898,7 +1946,8 @@ class Pipeline:
     ) -> OutputCosts:
         """What one of a scene's outputs, and each of its takes, cost, and what another take costs."""
         ctx = self._context(project_id, scene)
-        return self._output_costs(ctx, _step(step_name), self._target(ctx, step_name, scene, shot, effect), user_id)
+        return self._output_costs(ctx, ctx.workflow.step(step_name), self._target(ctx, step_name, scene, shot, effect),
+                                  user_id)
 
     @_logged
     def asset_costs(
@@ -2053,6 +2102,20 @@ def _since(started: float) -> float:
     return round(time.perf_counter() - started, 3)
 
 
+def _picked(workflow: str, choices: dict[str, str]) -> dict[str, str]:
+    """The option of each of the workflow's choices: those in choices, the defaults for the others. Raises
+    ValueError (a WorkflowError for the workflow) for a workflow, choice or option that doesn't exist."""
+    file = workflow_file(workflow)
+    for choice_id, option_id in choices.items():
+        choice = file.choices.get(choice_id)
+        if choice is None:
+            offered = ", ".join(file.choices) or "none"
+            raise ValueError(f"The {file.name} workflow has no choice {choice_id!r}; its choices are {offered}")
+        if option_id not in choice.options:
+            raise ValueError(f"{choice.label} has no option {option_id!r}; its options are {', '.join(choice.options)}")
+    return file.picked(choices)
+
+
 def _step(name: str) -> Step:
     try:
         return STEPS_BY_NAME[name]
@@ -2076,12 +2139,21 @@ def _chosen(catalog: Catalog, model_type: ModelType, choice: ModelChoice) -> Mod
 
 
 def _voices(model: Model) -> list[Voice]:
-    if model.type is not ModelType.SPEECH:
-        raise ValueError(f"{model} isn't a speech model, so it has no voices")
+    """The voices the model speaks in: a speech model's, or a video model's that takes voices (max_voices)."""
+    if model.type is not ModelType.SPEECH and not model.max_voices:
+        raise ValueError(f"{model} speaks in no voices of its own to choose from")
     client = BaseClient.get_client_class(model.platform, model.type)(model)
-    if not isinstance(client, SpeechVoices):
+    if not isinstance(client, Voices):
         raise ValueError(f"The client of {model} can't list its voices")
     return client.voices()
+
+
+def _speaking_step(workflow: Workflow) -> Step:
+    """The step whose model speaks the workflow's lines, raising ValueError for a workflow without lines."""
+    step = workflow.speaking_step
+    if step is None:
+        raise ValueError(f"The {workflow.name} workflow has no spoken lines, so there are no voices to choose")
+    return step
 
 
 def _drop_asset_slots(project: Project, kind: AssetKind, asset_id: str, image: str | None = None) -> None:

@@ -1,8 +1,9 @@
 """Writes a scene as a list of shots, from the premise, the bible, earlier scenes and the user's direction."""
 
+import copy
 import json
-from dataclasses import dataclass
-from typing import Literal, get_args
+from dataclasses import asdict, dataclass
+from typing import TYPE_CHECKING, Literal, get_args
 
 import pydantic
 
@@ -10,6 +11,7 @@ from server.clients.payloads import TextInput
 from server.constants.ai_platforms import ModelType
 from server.production.models import (
     MAIN_IMAGE,
+    WORDS_PER_SECOND,
     AssetKind,
     LineKind,
     Project,
@@ -20,14 +22,63 @@ from server.production.models import (
     Track,
     TrackKind,
 )
+from server.production.names import names
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
-from server.production.steps.reference_image_step import PICTURE_STEPS
+from server.production.steps.reference_image_step import picture_steps
 from server.production.steps.tracks import track_kind, track_steps
-from server.production.steps.video_step import VideoStep
 from server.production.target import Target
 
-# How fast a line is spoken, for the prompt's advice on how long a shot with a line has to be.
-WORDS_PER_SECOND = 2.5
+if TYPE_CHECKING:
+    from server.production.workflow import Workflow
+
+
+@dataclass(frozen=True)
+class Writes:
+    """What a scene's script is asked to write, from its project's workflow (see writes)."""
+
+    lines: bool = True
+    # Lines a narrator says over the picture, and lines said on screen by a character.
+    narration: bool = True
+    dialogue: bool = True
+    effects: bool = True
+    ambience: bool = True
+    music: bool = True
+    # The still picture each shot opens on, for its keyframe.
+    first_frames: bool = True
+    # The most shots a scene can have; None for as many as it needs.
+    max_shots: int | None = None
+    # The kinds of the project's tracks it can use: those made by their own step, which plays a track as it is.
+    tracks: tuple[TrackKind, ...] = ("music", "effect", "ambience")
+
+    def content(self) -> dict:
+        """What it asks the script to contain, which a script written for something else isn't up to date with
+        (the tracks it can use only change what it's told about)."""
+        content = {key: value for key, value in asdict(self).items() if key != "tracks"}
+        # Left out while it's allowed, as it was before it could be turned off, so those scripts keep their hash.
+        if self.dialogue:
+            del content["dialogue"]
+        return content
+
+
+# What a script writes in a workflow with everything: what scripts were asked before workflows.
+EVERYTHING = Writes()
+
+
+def writes(workflow: "Workflow") -> Writes:
+    """What the workflow's scripts write: the sounds it makes, a first frame where it makes keyframes, and its
+    script rules."""
+    tracks = tuple(kind for kind in get_args(TrackKind) if workflow.made_alone(kind) is not None)
+    return Writes(
+        lines=workflow.maker("line") is not None,
+        narration=workflow.script.narration,
+        dialogue=workflow.script.dialogue,
+        effects=workflow.maker("effect") is not None,
+        ambience=workflow.maker("ambience") is not None,
+        music=workflow.maker("music") is not None,
+        first_frames=workflow.uses("keyframe"),
+        max_shots=workflow.script.max_shots,
+        tracks=tracks,
+    )
 
 _EXAMPLE = {
     "summary": "One or two sentences describing what happens in this scene, naming who and what by name",
@@ -80,8 +131,6 @@ class ScriptStep(Step):
     MODEL_TYPE = ModelType.TEXT
     SCOPE = "scene"
     EXTENSION = ".json"
-    AFTER = None
-    BEFORE = None
     UPLOADABLE = False
     # It adds the characters, locations and props a script brings to the bible, and numbers new shots and effects.
     EXCLUSIVE = True
@@ -93,7 +142,8 @@ class ScriptStep(Step):
         project = ctx.project
         direction = ctx.current_scene.direction
         target_seconds = ctx.current_scene.target_seconds
-        length = _length_rule(target_seconds, ctx.model(VideoStep()).clip_seconds)
+        rules = writes(ctx.workflow)
+        length = _length_rule(target_seconds, ctx.model(ctx.workflow.picture).clip_seconds, rules)
         hash_basis = {
             "premise": project.premise,
             "style": project.style,
@@ -103,8 +153,12 @@ class ScriptStep(Step):
         # Left out without a target, so scripts written before scenes had one aren't outdated.
         if target_seconds is not None:
             hash_basis["target_seconds"] = target_seconds
+        # Left out when it writes everything, as scripts did before workflows; a workflow that asks for something
+        # else (no narration, one shot) makes scripts written for another out of date.
+        if rules.content() != EVERYTHING.content():
+            hash_basis["writes"] = rules.content()
         return Plan(
-            prompt=_prompt(project, ctx.previous_summaries(), direction, _reference_limit(ctx), length),
+            prompt=_prompt(project, ctx.previous_summaries(), direction, _reference_limit(ctx), length, rules),
             # The bible, earlier scenes and the video model are context; only these make a script outdated.
             # Documents are instructions, like the premise.
             hash_basis=hash_basis,
@@ -114,7 +168,7 @@ class ScriptStep(Step):
         # A script has many rules to keep (declared IDs, the bible's images, track kinds); reasoning keeps them.
         reply = ctx.client(self, plan).generate(TextInput(plan.prompt, reasoning=True))
         script = parse_script(reply)
-        script = prepare_script(ctx.project, ctx.current_scene, script, keep_ids=False)
+        script = prepare_script(ctx.project, ctx.current_scene, script, keep_ids=False, rules=writes(ctx.workflow))
         return StepOutput(content=script.model_dump(mode="json"))
 
     def check_take(self, ctx, take: Take):
@@ -215,13 +269,21 @@ def parse_script(reply: str) -> Script:
         raise StepError(f"The model's script isn't valid: {error}") from error
 
 
-def prepare_script(project: Project, scene: SceneState, script: Script, *, keep_ids: bool) -> Script:
-    """Give shots and sound effects IDs, check every reference, and add new characters and locations to the bible.
+def prepare_script(
+    project: Project, scene: SceneState, script: Script, *, keep_ids: bool, rules: Writes = EVERYTHING
+) -> Script:
+    """Give shots and sound effects IDs, check every reference and what the workflow's scripts write (rules), and add
+    new characters and locations to the bible.
 
     Generated scripts always get fresh IDs; edited scripts keep the IDs they have. IDs are never reused within a
     scene, so outputs of a removed shot or effect can't be mistaken for a new one's.
     """
     script = script.model_copy(deep=True)
+    if rules.max_shots is not None and len(script.shots) > rules.max_shots:
+        most = "one shot" if rules.max_shots == 1 else f"{rules.max_shots} shots"
+        raise StepError(
+            f"The script has {len(script.shots)} shots, and this workflow's {names().scenes} have at most {most}"
+        )
     used_shots, used_effects = set(), set()
     for key in scene.slots:
         parts = key.split("/")
@@ -250,6 +312,10 @@ def prepare_script(project: Project, scene: SceneState, script: Script, *, keep_
         _check_images(project, shot)
         if shot.line_kind == "dialogue" and (shot.speaker is None or not shot.line):
             raise StepError(f"{shot.id} is dialogue, so it needs a line and a speaker")
+        if shot.line and shot.line_kind == "narration" and not rules.narration:
+            raise StepError(f"{shot.id}'s line is narration, and this workflow has none; make it dialogue")
+        if shot.line_kind == "dialogue" and not rules.dialogue:
+            raise StepError(f"{shot.id}'s line is dialogue, and this workflow has only voice-over; make it narration")
 
     if script.music.track is not None and script.music.variation_of is not None:
         raise StepError("The music uses a track as it is or makes a variation on one, not both")
@@ -332,7 +398,7 @@ def _assign_ids(items: list, used: set[str], prefix: str, next_number: int, keep
 def _reference_limit(ctx) -> int:
     """How many reference images are sure to reach both a shot's keyframe and its video: the fewest that a model
     taking any takes, or 0 when neither takes any."""
-    return min((limit for step in PICTURE_STEPS if (limit := ctx.model(step).max_reference_images)), default=0)
+    return min((limit for step in picture_steps(ctx) if (limit := ctx.model(step).max_reference_images)), default=0)
 
 
 def _images_rule(reference_limit: int) -> str:
@@ -340,15 +406,18 @@ def _images_rule(reference_limit: int) -> str:
     if not reference_limit:
         return "The image and video models take no reference images, so leave images empty."
     images = "1 reference image" if reference_limit == 1 else f"{reference_limit} reference images"
-    return f"""Only {images} are sure to reach a shot's pictures, every entry's first image before any
-entry's second, so give an entry more than one image only when it matters and the shot shows few
-entries."""
+    return (
+        f"Only {images} are sure to reach a shot's pictures, every entry's first image before any entry's second, "
+        "so give an entry more than one image only when it matters and the shot shows few entries."
+    )
 
 
-def _length_rule(target_seconds: int | None, clip_seconds: tuple[int, ...]) -> str:
+def _length_rule(target_seconds: int | None, clip_seconds: tuple[int, ...], rules: Writes = EVERYTHING) -> str:
     """What the prompt says about the scene's length and its shots' seconds."""
     if target_seconds is None:
         rule = "Make the scene as long as the story needs."
+    elif rules.max_shots == 1:
+        rule = f"This scene should run about {target_seconds} seconds: its shot's seconds are about that."
     else:
         rule = f"This scene should run about {target_seconds} seconds: its shots' seconds add up to about that."
     if not clip_seconds:
@@ -358,9 +427,11 @@ def _length_rule(target_seconds: int | None, clip_seconds: tuple[int, ...]) -> s
     else:
         lengths = ", ".join(str(seconds) for seconds in clip_seconds[:-1]) + f" or {clip_seconds[-1]}"
         clips = f"The video model makes clips of {lengths} seconds, so give each shot one of those."
-    return f"""{rule} Give each shot its length in seconds. {clips}
-A spoken line takes about {WORDS_PER_SECOND:g} words a second plus a short pause, and its shot has to be
-long enough for it."""
+    lines = (
+        f" A spoken line takes about {WORDS_PER_SECOND:g} words a second plus a short pause, and its shot has to be "
+        "long enough for it."
+    ) if rules.lines else ""
+    return f"{rule} Give each shot its length in seconds. {clips}{lines}"
 
 
 def _images(entry) -> str:
@@ -381,8 +452,140 @@ def _track(project: Project, track: Track) -> str:
     return line
 
 
+def _shots_rule(rules: Writes) -> str:
+    if rules.max_shots == 1:
+        shots = "Tell the scene in a single shot, a continuous clip without cuts"
+    elif rules.max_shots is not None:
+        shots = f"Break the scene into at most {rules.max_shots} shots"
+    else:
+        shots = "Break the scene into shots"
+    if not rules.lines:
+        return f"{shots}, with no spoken lines."
+    if rules.max_shots == 1:
+        return f"{shots}, with at most one spoken line."
+    return f"{shots}, with at most one spoken line per shot."
+
+
+def _rules(rules: Writes, reference_limit: int, length: str) -> list[str]:
+    """The prompt's instructions, a paragraph each, for what the script writes."""
+    paragraphs = [f"{_shots_rule(rules)} {length}"]
+    if rules.lines:
+        paragraphs.append(
+            "A line starts when its shot does, unless line_start_seconds says how many seconds later. Start it "
+            "later when action comes first, always when the speaker's mouth is busy or hidden at first (drinking, "
+            "eating, a hand over it), and make the shot long enough for that action and the line."
+        )
+        if not rules.narration:
+            paragraphs.append(
+                "There's no narrator: every line is dialogue, said on screen by a character in the shot, so set "
+                "line_kind to dialogue and speaker to who says it."
+            )
+        if not rules.dialogue:
+            paragraphs.append(
+                "Every line is a voice-over, heard over the picture and never said on screen, so set line_kind to "
+                "narration; speaker is the character whose voice it is, or null for the narrator."
+            )
+    paragraphs.append(
+        "A video model plays what it's asked at its own pace and rushes a crowded shot, so give each shot about one "
+        "action for every two or three seconds of it, and split a shot that needs more."
+        if rules.max_shots != 1 else
+        "A video model plays what it's asked at its own pace and rushes a crowded clip, so give it about one action "
+        "for every two or three seconds of it."
+    )
+    if rules.first_frames:
+        paragraphs.append(
+            "Each shot's video starts from a still picture of its first frame, drawn from first_frame: describe the "
+            "moment the shot opens on, before its action, as one picture. Carry on from where the shot before ends, "
+            "so an action already shown isn't shown again (after a drink, the bottle is already lowered)."
+        )
+    id_fields = ["location", "characters", "props", "images"] + ["speaker"] * rules.lines
+    named_fields = ["summary", "visual"] + ["first_frame"] * rules.first_frames + ["camera"] + ["line"] * rules.lines
+    paragraphs += [
+        f"In the fields that take ids ({', '.join(id_fields)}{' and the tracks' if rules.tracks else ''}), refer to "
+        "characters, locations and props by their ids, and list the props visible in each shot. In the "
+        f"{', '.join(named_fields[:-1])} and {named_fields[-1]}, call them by their names, as a viewer would.",
+        "Some have other images besides their main one (listed with them, by id). In a shot's images, give the ids "
+        "of the images of an entry that fit what the camera sees, such as a side view for a profile shot; an entry "
+        f"left out shows its main image. {_images_rule(reference_limit)}",
+        "Add any character, location or prop not listed above to new_characters, new_locations or new_props with a "
+        "new lowercase id. Props marked \"must match exactly\" are real objects, such as the product being "
+        "advertised: show them as they are, never redesign, relabel or invent variants of them.",
+    ]
+    sound = []
+    if rules.music:
+        music = "Set music.needed to true only if the scene benefits from a score."
+        if "music" in rules.tracks:
+            music += (
+                " To score it with one of the project's music tracks as it is, set music.track to its id. To bring "
+                "back a recurring theme in a new form, set music.variation_of to its id instead and describe the "
+                "variation. Otherwise leave both null and describe the music to make."
+            )
+        else:
+            music += " Describe the music to make, and leave music.track and music.variation_of null."
+        sound.append(music)
+    if rules.ambience:
+        ambience = "Describe the background sound of the place in ambience"
+        sound.append(f"{ambience}; to use one of the project's ambience tracks, set ambience.track to its id."
+                     if "ambience" in rules.tracks else f"{ambience}, and leave ambience.track null.")
+    if rules.effects:
+        effects = (
+            "Give each shot the distinct sound events the audience should hear (none is fine), timed in seconds from "
+            "the start of the shot; keep them within the shot's few seconds."
+        )
+        sound.append(f"{effects} To play one of the project's sound effect tracks, set the sound's track to its id; "
+                     "it lasts as long as the track." if "effect" in rules.tracks else
+                     f"{effects} Leave each sound's track null.")
+    if rules.tracks:
+        sound.append(
+            "Use a track only as its kind: music tracks for music, ambience tracks for ambience, sound effect tracks "
+            "for sounds. Reuse the project's audio rather than describing new sounds like it, and prefer the audio "
+            "that belongs to a character, location or prop when it's in the scene or shot."
+        )
+    if rules.music or rules.ambience:
+        sound.append(
+            "The music's and ambience's captions are read by deaf and hard-of-hearing viewers, so name the sound as a "
+            "viewer would, without the direction in their descriptions."
+        )
+    if sound:
+        paragraphs.append(" ".join(sound))
+    return paragraphs
+
+
+def _example(rules: Writes) -> dict:
+    """The JSON the script is written in, with only the fields it writes."""
+    example = copy.deepcopy(_EXAMPLE)
+    for cue in ("music", "ambience"):
+        if not getattr(rules, cue):
+            del example[cue]
+        elif cue not in rules.tracks:
+            example[cue].pop("track")
+            example[cue].pop("variation_of", None)
+    [shot] = example["shots"]
+    if not rules.lines:
+        for field in ("line", "line_start_seconds", "speaker", "line_kind"):
+            del shot[field]
+    elif not rules.narration:
+        shot["speaker"] = "the id of the character who says the line"
+        shot["line_kind"] = "dialogue"
+    elif not rules.dialogue:
+        shot["speaker"] = "a character id whose voice it is, or null for the narrator"
+        shot["line_kind"] = "narration"
+    if not rules.first_frames:
+        del shot["first_frame"]
+    if not rules.effects:
+        del shot["sounds"]
+    elif "effect" not in rules.tracks:
+        shot["sounds"][0].pop("track")
+    return example
+
+
 def _prompt(
-    project: Project, summaries: list[tuple[int, str]], direction: str | None, reference_limit: int, length: str
+    project: Project,
+    summaries: list[tuple[int, str]],
+    direction: str | None,
+    reference_limit: int,
+    length: str,
+    rules: Writes = EVERYTHING,
 ) -> str:
     characters = "\n".join(f"- {c.id}: {c.name}, {c.description}{_images(c)}" for c in project.characters)
     locations = "\n".join(f"- {loc.id}: {loc.name}, {loc.description}{_images(loc)}" for loc in project.locations)
@@ -396,13 +599,18 @@ def _prompt(
         f"{track_kind(kind).heading}:\n"
         + ("\n".join(_track(project, t) for t in project.tracks if t.kind == kind) or "None.")
         for kind in track_steps()
+        if kind in rules.tracks
     )
+    audio = f"The project's own audio, by kind:\n{tracks}\n\n" if tracks else ""
     documents = "".join(
         f"\nProject document \"{document.name}\" (follow it):\n{document.text.strip()}\n"
         for document in project.documents
     )
-    story = "\n".join(f"Scene {number}: {summary}" for number, summary in summaries) or "This is the first scene."
-    return f"""You are writing the next scene of a movie.
+    called = names()
+    story = "\n".join(f"{called.capital_scene} {number}: {summary}" for number, summary in summaries)
+    story = story or f"This is the first {called.scene}."
+    instructions = "\n".join(_rules(rules, reference_limit, length))
+    return f"""You are writing the next {called.scene} of a {called.project}.
 
 Premise: {project.premise}
 Visual style: {project.style or "Not specified."}
@@ -416,45 +624,12 @@ Locations:
 Props (products, objects and logos):
 {props}
 
-The project's own audio, by kind:
-{tracks}
-
-Story so far:
+{audio}Story so far:
 {story}
 
-Direction for this scene: {direction or "Continue the story naturally."}
+Direction for this {called.scene}: {direction or "Continue the story naturally."}
 
-Break the scene into shots, with at most one spoken line per shot. {length}
-A line starts when its shot does, unless line_start_seconds says how many seconds later. Start it
-later when action comes first, always when the speaker's mouth is busy or hidden at first (drinking,
-eating, a hand over it), and make the shot long enough for that action and the line.
-A video model plays what it's asked at its own pace and rushes a crowded shot, so give each shot
-about one action for every two or three seconds of it, and split a shot that needs more.
-Each shot's video starts from a still picture of its first frame, drawn from first_frame: describe
-the moment the shot opens on, before its action, as one picture. Carry on from where the shot before
-ends, so an action already shown isn't shown again (after a drink, the bottle is already lowered).
-In the fields that take ids (location, characters, props, images, speaker and the tracks), refer to
-characters, locations and props by their ids, and list the props visible in each shot. In the
-summary, visual, first_frame, camera and line, call them by their names, as a viewer would.
-Some have other images besides their main one (listed with them, by id). In a shot's images, give
-the ids of the images of an entry that fit what the camera sees, such as a side view for a profile
-shot; an entry left out shows its main image. {_images_rule(reference_limit)}
-Add any character, location or prop not listed above to new_characters, new_locations or new_props
-with a new lowercase id. Props marked "must match exactly" are real objects, such as the product
-being advertised: show them as they are, never redesign, relabel or invent variants of them.
-Set music.needed to true only if the scene benefits from a score. To score it with one of the
-project's music tracks as it is, set music.track to its id. To bring back a recurring theme in a
-new form, set music.variation_of to its id instead and describe the variation. Otherwise leave
-both null and describe the music to make. Describe the background sound of the place in ambience;
-to use one of the project's ambience tracks, set ambience.track to its id. Give each shot the
-distinct sound events the audience should hear (none is fine), timed in seconds from the start of
-the shot; keep them within the shot's few seconds. To play one of the project's sound effect
-tracks, set the sound's track to its id; it lasts as long as the track. Use a track only as its
-kind: music tracks for music, ambience tracks for ambience, sound effect tracks for sounds. Reuse the project's audio
-rather than describing new sounds like it, and prefer the audio that belongs to a character,
-location or prop when it's in the scene or shot. The music's and ambience's captions are read by
-deaf and hard-of-hearing viewers, so name the sound as a viewer would, without the direction in
-their descriptions.
+{instructions}
 
 Reply with only a JSON object in this format:
-{json.dumps(_EXAMPLE, indent=2)}"""
+{json.dumps(_example(rules), indent=2)}"""

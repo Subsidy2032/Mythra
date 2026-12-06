@@ -11,20 +11,22 @@ import textwrap
 
 from server.production.captions import Cue, render_webvtt
 from server.production.models import MIN_EFFECT_SECONDS
+from server.production.names import names
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
-from server.production.steps.video_step import (
+from server.production.target import Target
+from server.production.timing import (
     BedTime,
     bed_time,
     check_effect_fits,
     effect_edit,
     effect_start,
     kept_effects,
+    line_dependencies,
+    line_seconds,
     line_start,
     scene_timeline,
     shot_edit,
-    voice_seconds,
 )
-from server.production.target import Target
 
 # How long the scene's ambience and music are captioned for as it opens.
 OPENING_CAPTION_SECONDS = 3.0
@@ -38,17 +40,20 @@ class SubtitlesStep(Step):
     MODEL_TYPE = None
     SCOPE = "scene"
     EXTENSION = ".vtt"
-    AFTER = "music"
-    BEFORE = None
+    REQUIRES = ("script",)
     DELIVERABLE = True
 
     def targets(self, ctx):
         return [Target.for_scene(ctx.current_scene.number)]
 
     def dependencies(self, ctx, target):
-        # Line timings come from the voice takes.
-        voices = [("voice", Target.for_shot(target.scene_number, shot.assigned_id)) for shot in ctx.shots()]
-        return [("script", target), *voices]
+        # Line timings come from the lines' takes.
+        lines = [
+            dependency
+            for shot in ctx.shots()
+            for dependency in line_dependencies(ctx, Target.for_shot(target.scene_number, shot.assigned_id))
+        ]
+        return [("script", target), *lines]
 
     def plan(self, ctx, target):
         script = ctx.script()
@@ -57,13 +62,14 @@ class SubtitlesStep(Step):
         for time in timeline.shots:
             shot = time.shot
             played = shot_edit(ctx, shot)
-            if shot.line:
-                duration = voice_seconds(ctx, Target.for_shot(target.scene_number, shot.assigned_id))
+            # A workflow without lines has nothing said, whatever the script has.
+            if shot.line and ctx.workflow.maker("line") is not None:
+                duration = line_seconds(ctx, Target.for_shot(target.scene_number, shot.assigned_id))
                 if duration is None:
                     raise StepError(f"{shot.id} has no voice take yet, so its line can't be timed")
                 start = time.at(line_start(shot, played))
                 cues.append(_cue(shot.assigned_id, start, start + duration, _line_text(ctx, shot)))
-            for effect in kept_effects(ctx, shot):
+            for effect in kept_effects(ctx, shot) if ctx.workflow.maker("effect") is not None else []:
                 check_effect_fits(effect, shot, time.clip_seconds, played)
                 start = time.at(effect_start(effect, played))
                 # As long as it's planned to last, less what's trimmed off it.
@@ -77,14 +83,14 @@ class SubtitlesStep(Step):
 
         # From when each comes in: with the picture, after any black held before it, unless it's edited to another time.
         editing = ctx.current_scene.editing
-        if script.ambience.needed and script.ambience.caption.strip():
+        if script.ambience.needed and script.ambience.caption.strip() and ctx.workflow.maker("ambience"):
             start, end = _opening(bed_time(timeline, editing.ambience))
             cues.append(_cue("ambience", start, end, _caption(script.ambience.caption)))
-        if script.music.needed:
+        if script.music.needed and ctx.workflow.maker("music"):
             start, end = _opening(bed_time(timeline, editing.music))
             cues.append(_cue("music", start, end, _caption(script.music.caption.strip() or "Music", music=True)))
         if not cues:
-            return Plan(skip_reason="The scene has no lines or sounds to caption")
+            return Plan(skip_reason=f"The {names().scene} has no lines or sounds to caption")
         cues.sort(key=lambda cue: (cue["start"], cue["id"]))
         # The cues are the whole output, so any change to a line or a timing makes the file stale.
         return Plan(params={"cues": cues})

@@ -4,7 +4,9 @@ import { useRouter } from "next/navigation";
 import { useRef, useState, useTransition } from "react";
 
 import controls from "@/components/controls.module.css";
+import { useNames } from "@/components/names";
 import type { Graphic, ProjectRules } from "@/lib/api";
+import { capitalized } from "@/lib/workflow";
 import { graphicUrl } from "@/lib/files";
 import { graphicName } from "@/lib/graphics";
 import { imageError } from "@/lib/project-form";
@@ -30,6 +32,7 @@ export function Graphics({
   rules: ProjectRules;
   busy: boolean;
 }) {
+  const names = useNames();
   const router = useRouter();
   const [pending, startPending] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -82,7 +85,7 @@ export function Graphics({
       ) : (
         <p className={styles.emptyPart}>
           No graphics yet. Upload a logo (a PNG with a transparent background shows the picture through it) or a whole
-          card, then end a scene on it from its editor.
+          card, then end a {names.scene} on it from its editor.
         </p>
       )}
       <div className={styles.graphicActions}>
@@ -129,6 +132,7 @@ function GraphicCard({
   onReplace: (file: File) => void;
   onDelete: () => void;
 }) {
+  const names = useNames();
   const file = useRef<HTMLInputElement>(null);
   const [naming, setNaming] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -174,7 +178,9 @@ function GraphicCard({
       />
       {deleting ? (
         <div className={styles.graphicButtons} role="alertdialog" aria-label={`Delete ${graphic.name}?`}>
-          <span>Scenes ending on it can&apos;t be put together until they&apos;re changed.</span>
+          <span>
+            {capitalized(names.scenes)} ending on it can&apos;t be put together until they&apos;re changed.
+          </span>
           <button type="button" className={controls.secondary} onClick={() => setDeleting(false)}>
             Keep it
           </button>

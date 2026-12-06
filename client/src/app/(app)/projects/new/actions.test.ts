@@ -9,6 +9,7 @@ import {
   createProject,
   deleteProject,
   getProjectRules,
+  getResolvedWorkflow,
   setCharacterVoice,
   setEntrySeed,
   setNarratorVoice,
@@ -21,6 +22,7 @@ import { imageFile, isPng } from "@/test/images";
 import { jar, redirectOf } from "@/test/next";
 import { apiEntry, apiProject } from "@/test/projects";
 import { RULES } from "@/test/rules";
+import { FILM, SPOKEN_FILM } from "@/test/workflows";
 
 import { createNewProject } from "./actions";
 
@@ -31,6 +33,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   createProject: vi.fn(),
   deleteProject: vi.fn(),
   getProjectRules: vi.fn(),
+  getResolvedWorkflow: vi.fn(),
   addBibleEntry: vi.fn(),
   addExtraImage: vi.fn(),
   uploadReferenceImage: vi.fn(),
@@ -58,6 +61,8 @@ const PROJECT: ProjectInput = {
   narratorVoiceConsent: false,
   models: { speech: { platform: "mock", modelId: "mock-speech" } },
   seeds: {},
+  workflow: "film",
+  workflowChoices: {},
 };
 
 beforeEach(() => {
@@ -72,6 +77,7 @@ beforeEach(() => {
   );
   vi.mocked(deleteProject).mockResolvedValue(undefined);
   vi.mocked(getProjectRules).mockResolvedValue(RULES);
+  vi.mocked(getResolvedWorkflow).mockResolvedValue(FILM);
 });
 
 const submit = (input: ProjectInput) => createNewProject(undefined, toFormData(input));
@@ -95,6 +101,8 @@ it("creates the project, then its bible in order with PNG images, then goes home
     loudness: "web",
     models: { speech: { platform: "mock", model_id: "mock-speech" } },
     seeds: {},
+    workflow: "film",
+    workflow_choices: {},
   });
   expect(setEntrySeed).not.toHaveBeenCalled();
   expect(vi.mocked(addBibleEntry).mock.calls).toEqual([
@@ -151,6 +159,22 @@ it("sets the chosen voices on the speech platform", async () => {
 
   expect(vi.mocked(setCharacterVoice).mock.calls).toEqual([["t1", "night-signal", "mara_voss", "mock", "deep"]]);
   expect(setNarratorVoice).toHaveBeenCalledWith("t1", "night-signal", "mock", "warm");
+});
+
+it("sets the voices on the video model's platform when the video speaks the lines", async () => {
+  vi.mocked(getResolvedWorkflow).mockResolvedValue(SPOKEN_FILM);
+  const input = {
+    ...PROJECT,
+    workflowChoices: { lines: "video" },
+    models: { ...PROJECT.models, video: { platform: "kling", modelId: "kling-4.0" } },
+    characters: [{ name: "Mara", description: "", image: null, voice: "v-mara" }],
+    narratorVoice: "v-narrator",
+  };
+  await redirectOf(submit(input));
+
+  expect(vi.mocked(createProject).mock.calls[0][1]).toMatchObject({ workflow: "film", workflow_choices: { lines: "video" } });
+  expect(vi.mocked(setCharacterVoice).mock.calls).toEqual([["t1", "night-signal", "mara", "kling", "v-mara"]]);
+  expect(vi.mocked(setNarratorVoice).mock.calls).toEqual([["t1", "night-signal", "kling", "v-narrator"]]);
 });
 
 it("clones voices from recordings instead of choosing them", async () => {

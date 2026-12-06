@@ -31,6 +31,8 @@ DECLARED_COLUMNS = (
     "supports_voice_cloning",
     "supports_seed",
     "supports_audio_reference",
+    "supports_sound",
+    "max_voices",
     "notes",
 )
 

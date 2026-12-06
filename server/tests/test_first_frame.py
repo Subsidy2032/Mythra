@@ -68,6 +68,6 @@ def test_the_script_is_asked_for_first_frames_and_few_actions_per_shot(pipeline,
     # The kit records a text call's prompt itself.
     [prompt] = kit.calls_of(ModelType.TEXT)
     assert '"first_frame"' in prompt
-    assert "Carry on from where the shot before\nends" in prompt
+    assert "Carry on from where the shot before ends" in prompt
     assert "about one action for every two or three seconds" in prompt
     assert pipeline.script(project_id, scene).shots[0].first_frame == OPENING

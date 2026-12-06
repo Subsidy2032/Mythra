@@ -4,19 +4,21 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import type { Theme } from "@/lib/theme";
+import { capitalized, DEFAULT_NAMES } from "@/lib/workflow";
 
 import { AppIcon } from "./app-icon";
 import styles from "./app-bar.module.css";
+import { useShownNames } from "./names";
 import { ThemeSwitch } from "./theme-switch";
 
-// Each page's name, shown after the app's, by its path (a scene's has its number); a page without one shows the
-// app's name alone.
-const TITLES: [RegExp, string][] = [
-  [/^\/projects\/new$/, "New project"],
-  [/^\/projects\/[^/]+$/, "Project"],
-  [/^\/projects\/[^/]+\/edit$/, "Edit project"],
-  [/^\/projects\/[^/]+\/scenes\/(\d+)$/, "Scene $1"],
-  [/^\/projects\/[^/]+\/scenes\/(\d+)\/script$/, "Scene $1 script"],
+// Each page's name, shown after the app's, by its path (a scene's has its number), with what the project's workflow
+// calls a project and a scene; a page without one shows the app's name alone.
+const TITLES: [RegExp, (project: string, scene: string) => string][] = [
+  [/^\/projects\/new$/, () => "New project"],
+  [/^\/projects\/[^/]+$/, (project) => capitalized(project)],
+  [/^\/projects\/[^/]+\/edit$/, (project) => `Edit ${project}`],
+  [/^\/projects\/[^/]+\/scenes\/(\d+)$/, (_, scene) => `${capitalized(scene)} $1`],
+  [/^\/projects\/[^/]+\/scenes\/(\d+)\/script$/, (_, scene) => `${capitalized(scene)} $1 script`],
 ];
 
 /**
@@ -25,8 +27,9 @@ const TITLES: [RegExp, string][] = [
  */
 export function AppBar({ theme }: { theme: Theme | null }) {
   const pathname = usePathname();
+  const names = useShownNames() ?? DEFAULT_NAMES;
   const [path, name] = TITLES.find(([path]) => path.test(pathname)) ?? [];
-  const title = path && name && pathname.replace(path, name);
+  const title = path && name && pathname.replace(path, name(names.project, names.scene));
   return (
     <header className={styles.appBar}>
       <Link href="/" className={styles.brand}>

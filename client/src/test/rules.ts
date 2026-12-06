@@ -24,6 +24,7 @@ export const RULES: ProjectRules = {
   max_graphic_bytes: 10 * 1024 * 1024,
   mix: {
     voice_db: 0,
+    clip_db: 0,
     effect_db: -3,
     music_db: -12,
     ambience_db: -20,

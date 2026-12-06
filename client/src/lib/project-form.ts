@@ -1,4 +1,4 @@
-import type { ApiModelChoice, Model, ProjectRules, TrackKindRule } from "@/lib/api";
+import type { ApiModelChoice, Model, ProjectRules, ResolvedWorkflow, TrackKindRule } from "@/lib/api";
 
 // The project form's fields (for a new project, or one being edited), how they travel as FormData to the Server
 // Action, and the checks both sides run: the browser before submitting, the action again on what it receives. What
@@ -100,9 +100,13 @@ export type ProjectInput = {
   narratorVoice: string;
   narratorVoiceSample: File | null;
   narratorVoiceConsent: boolean;
-  // Types left out use the default model of their type. Voice IDs belong to the speech model's platform.
+  // Types left out use the default model of their type. Voice IDs belong to the platform of the model that speaks
+  // the lines (see speakingType).
   models: ModelChoices;
   seeds: Seeds;
+  // The workflow it runs, and the option picked for each of its choices.
+  workflow: string;
+  workflowChoices: Record<string, string>;
 };
 
 export type SuggestionField = "title" | "premise" | "style" | "name" | "description" | "image" | "voice" | "audio";
@@ -127,6 +131,9 @@ export type SuggestionRequest = {
   };
   // The models chosen so far, by type; suggestions use them rather than the defaults.
   models: Record<string, { platform: string; model_id: string }>;
+  // The workflow chosen so far, which says whose voices a voice is chosen from.
+  workflow: string;
+  workflow_choices: Record<string, string>;
   // For a model that takes a seed: the same seed and form make the same suggestion.
   seed?: number;
   // For a character's, location's or prop's name, description or image, or a character's voice (without one, a
@@ -349,7 +356,7 @@ export function validateProject(
 
 /**
  * Fields: title, premise, style, aspect_ratio, loudness, narrator_voice, narrator_voice_sample, narrator_voice_consent,
- * model.<type> ("<platform>/<model ID>"), seed.<type>; character.<n>.name / .description / .image / .seed /
+ * model.<type> ("<platform>/<model ID>"), seed.<type>, workflow, choice.<choice ID> (the option); character.<n>.name / .description / .image / .seed /
  * .extra.<m>.label / .extra.<m>.image / .voice / .voice_sample / .voice_consent (and location, and prop with
  * .must_match, without .seed when it's set);
  * track.<n>.name / .description / .kind / .owner ("<kind>.<n>") / .seconds / .file; document.<n>.name / .text.
@@ -367,6 +374,8 @@ export function toFormData(input: ProjectInput): FormData {
   if (input.narratorVoiceConsent) data.set("narrator_voice_consent", "on");
   for (const [type, model] of Object.entries(input.models)) if (model) data.set(`model.${type}`, modelKey(model));
   for (const [type, seed] of Object.entries(input.seeds)) if (seed !== undefined) data.set(`seed.${type}`, String(seed));
+  data.set("workflow", input.workflow);
+  for (const [choice, option] of Object.entries(input.workflowChoices)) data.set(`choice.${choice}`, option);
   for (const kind of KINDS) {
     for (const [index, entry] of entriesOf(input, kind).entries()) {
       data.set(`${kind}.${index}.name`, entry.name);
@@ -494,6 +503,10 @@ export function fromFormData(data: FormData): ProjectInput {
     seeds: Object.fromEntries(
       [...data.keys()].filter((key) => key.startsWith("seed.")).map((key) => [key.slice("seed.".length), number(key)]),
     ),
+    workflow: text("workflow"),
+    workflowChoices: Object.fromEntries(
+      [...data.keys()].filter((key) => key.startsWith("choice.")).map((key) => [key.slice("choice.".length), text(key)]),
+    ),
   };
 }
 
@@ -534,6 +547,8 @@ export function suggestionRequest(
       narrator_voice: input.narratorVoice,
     },
     models: apiModels(input.models),
+    workflow: input.workflow,
+    workflow_choices: input.workflowChoices,
     ...(entry && { entry }),
     ...(imageLabel?.trim() && { image_label: imageLabel.trim() }),
     ...(track !== undefined && { track }),
@@ -628,3 +643,27 @@ export function changedStepModels(
     return [[step, { platform: model.platform, model_id: model.modelId }]];
   });
 }
+
+/**
+ * The type of the model that speaks a workflow's lines, whose voices speakers choose from (speech, or video when the
+ * video says them); null for a workflow without lines.
+ */
+export function speakingType(workflow: ResolvedWorkflow, rules: ProjectRules): ModelType | null {
+  return workflow.speaking_step ? (rules.model_steps[workflow.speaking_step] ?? null) : null;
+}
+
+/** Why the chosen video model can't run the workflow (it makes sound with the picture, and the model can't), or null. */
+export function pictureSoundProblem(workflow: ResolvedWorkflow, videoModel: Model | undefined): string | null {
+  const kinds = (Object.entries(workflow.sounds) as [string, string | null][])
+    .filter(([, maker]) => maker === workflow.picture)
+    .map(([kind]) => SOUND_NAMES[kind] ?? kind);
+  if (!kinds.length || !videoModel || videoModel.supports_sound) return null;
+  return `${videoModel.platform}/${videoModel.id} makes no sound, and the ${andList(kinds)} are made with the video; choose a video model that makes sound, or have them made on their own`;
+}
+
+const SOUND_NAMES: Record<string, string> = {
+  line: "lines",
+  effect: "sound effects",
+  ambience: "ambience",
+  music: "music",
+};

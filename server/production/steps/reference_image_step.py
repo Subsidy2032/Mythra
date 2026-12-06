@@ -11,16 +11,16 @@ from server.constants.ai_platforms import Model, ModelType
 from server.production.models import AssetKind, Prop, Shot
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.formats import aspect_ratio_for
-from server.production.steps.keyframe_step import KeyframeStep
 from server.production.steps.shot_prompt import reference_targets, sent_references
-from server.production.steps.video_step import VideoStep
 from server.production.target import Target
 
 if TYPE_CHECKING:
     from server.production.context import StepContext
 
-# The steps that send a shot's reference images to their models.
-PICTURE_STEPS = (KeyframeStep(), VideoStep())
+
+def picture_steps(ctx: "StepContext") -> list[Step]:
+    """The steps of the project's workflow that send a shot's reference images to their models."""
+    return [step for step in ctx.workflow.steps if step.SENDS_REFERENCES]
 
 
 class ReferenceImageStep(Step):
@@ -29,8 +29,7 @@ class ReferenceImageStep(Step):
     MODEL_TYPE = ModelType.IMAGE
     SCOPE = "asset"
     EXTENSION = ".png"
-    AFTER = "script"
-    BEFORE = None
+    REQUIRES = ("script",)
 
     def targets(self, ctx):
         """The reference images the scene's keyframes and videos send, each listed once: one that no model takes
@@ -79,7 +78,7 @@ class ReferenceImageStep(Step):
 def shot_references(ctx: "StepContext", shot: Shot) -> list[tuple[Target, list[str]]]:
     """Every reference image of what the shot shows, most important first, with the names of the steps whose models
     take it (none when there are more than they take)."""
-    sent = {step.NAME: sent_references(ctx, step, shot) for step in PICTURE_STEPS}
+    sent = {step.NAME: sent_references(ctx, step, shot) for step in picture_steps(ctx)}
     return [
         (target, [name for name, references in sent.items() if target in references])
         for target in reference_targets(ctx.project, shot)

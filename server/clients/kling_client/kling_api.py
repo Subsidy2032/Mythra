@@ -40,6 +40,12 @@ def wait_for(key: str, task: dict[str, Any]) -> dict[str, Any]:
     return task
 
 
+def get(key: str, path: str, query: dict[str, Any] | None = None) -> Any:
+    """The data in the answer to a GET of path (such as "/v1/general/presets-voices")."""
+    url = API_URL + path + (f"?{urllib.parse.urlencode(query)}" if query else "")
+    return _request(key, url)
+
+
 def download(url: str) -> bytes:
     """A finished task's output, from the URL it gives (no key needed)."""
     try:

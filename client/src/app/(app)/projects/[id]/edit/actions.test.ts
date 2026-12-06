@@ -11,6 +11,7 @@ import {
   deleteTrack,
   getProject,
   getProjectRules,
+  getResolvedWorkflow,
   listModels,
   replaceTrackFile,
   setCharacterVoice,
@@ -34,6 +35,7 @@ import { imageFile, isPng } from "@/test/images";
 import { jar, redirectOf } from "@/test/next";
 import { apiEntry, apiProject } from "@/test/projects";
 import { RULES } from "@/test/rules";
+import { FILM } from "@/test/workflows";
 
 import { saveProject } from "./actions";
 
@@ -109,6 +111,8 @@ const UNCHANGED: ProjectInput = {
   narratorVoiceConsent: false,
   models: { image: { platform: "fake", modelId: "old-image" }, speech: SPEECH },
   seeds: {},
+  workflow: "film",
+  workflowChoices: {},
 };
 
 beforeEach(() => {
@@ -116,6 +120,7 @@ beforeEach(() => {
   jar.clear();
   jar.set(SESSION_COOKIE, "t1");
   vi.mocked(getProjectRules).mockResolvedValue(RULES);
+  vi.mocked(getResolvedWorkflow).mockResolvedValue(FILM);
   vi.mocked(getProject).mockResolvedValue(SAVED);
   vi.mocked(addBibleEntry).mockImplementation(async (_token, _project, _kind, entry) =>
     apiEntry({ id: entry.name.toLowerCase().replace(/ /g, "_"), ...entry }),

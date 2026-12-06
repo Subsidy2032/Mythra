@@ -15,6 +15,7 @@ import {
   type Take,
   type Target,
 } from "@/lib/api";
+import { capitalized } from "@/lib/workflow";
 import { referenceUrl, takeUrl } from "@/lib/files";
 import { cellState, describeOutputs, idLabel, outputKey, parseOutputKey, slotOf, turnedOff } from "@/lib/scene-board";
 
@@ -28,15 +29,15 @@ function entryOf(project: Project, { asset_kind, asset_id }: Target) {
 }
 
 /** What the drawer calls an output: a reference image by its entry (and image), a shot's by the shot, or the scene. */
-function titleOf(project: Project, target: Target): string {
-  const { scene, shot, effect, asset_kind, asset_id, image } = target;
+function titleOf(project: Project, target: Target, scene = "scene"): string {
+  const { shot, effect, asset_kind, asset_id, image } = target;
   if (asset_kind) {
     const entry = entryOf(project, target);
     const extra = image && entry?.extra_images.find((each) => each.id === image);
     return [entry?.name ?? asset_id, extra ? extra.label : image ? image : "Main image"].join(" · ");
   }
   if (shot) return [idLabel(shot), effect && idLabel(effect)].filter(Boolean).join(" · ");
-  return `Scene ${scene}`;
+  return `${capitalized(scene)} ${target.scene}`;
 }
 
 /**
@@ -99,6 +100,7 @@ export async function OutputDrawer({
   output,
   scene,
   closeHref,
+  sceneName = "scene",
 }: {
   token: string;
   project: Project;
@@ -108,6 +110,8 @@ export async function OutputDrawer({
   output: string | undefined;
   scene: number | null;
   closeHref: string;
+  // What the project's workflow calls a scene.
+  sceneName?: string;
 }) {
   const parsed = output ? parseOutputKey(output, rules.steps, scene) : null;
   const status = parsed && statuses.find((each) => outputKey(each) === output);
@@ -152,7 +156,7 @@ export async function OutputDrawer({
       projectId={project.id}
       output={{ step: step.name, target }}
       step={step}
-      title={titleOf(project, status.target)}
+      title={titleOf(project, status.target, sceneName)}
       status={status}
       state={cellState(status, jobs)}
       slot={slot}

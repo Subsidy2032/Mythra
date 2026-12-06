@@ -3,15 +3,18 @@ checks an edit has to pass before it's kept.
 
 The edits are the scene's Editing: transitions, where the music and ambience play, and, for each shot's video take,
 its trims and when its line and sound effects start and how loud they are. The script plans when lines and effects
-start; an edit moves them against one take's picture and leaves the script as it is. None of it is something a model
-is asked, except a lip-synced line's start: the mouth moves when the line is heard, so moving it needs lip sync again.
+start; an edit moves them against one take's picture and leaves the script as it is. Sounds the workflow makes with
+the picture are in its clip: they're shown where the clip has them, and only the clip sound's level is edited. None
+of it is something a model is asked, except a lip-synced line's start: the mouth moves when the line is heard, so
+moving it needs lip sync again.
 """
 
 from dataclasses import dataclass
 
-from server.production.models import Cut, Editing
+from server.production.models import Cut, Editing, required
 from server.production.steps.assembly_step import has_line, picture_step
-from server.production.steps.video_step import (
+from server.production.target import Target
+from server.production.timing import (
     BedTime,
     bed_problems,
     bed_time,
@@ -20,11 +23,11 @@ from server.production.steps.video_step import (
     effect_problems,
     effect_seconds,
     effect_start,
+    estimated_line_seconds,
     lay_out,
     line_start,
     take_edit,
 )
-from server.production.target import Target
 
 
 @dataclass(frozen=True)
@@ -41,6 +44,9 @@ class LineItem:
     gain_db: float
     # Whether the shot's picture is lip-synced to it, so moving it needs lip sync again.
     lip_synced: bool
+    # Whether the clip says it (the workflow makes lines with the picture): it plays where the script plans it, for as
+    # long as its words take, and can't be moved or leveled on its own (the clip sound's level is its).
+    in_picture: bool = False
 
 
 @dataclass(frozen=True)
@@ -61,6 +67,18 @@ class EffectItem:
     fade_out: float
     gain_db: float
     removed: bool
+    # Whether it's part of the clip's sound (the workflow makes effects with the picture): it plays where the clip
+    # has it, so it can't be moved, trimmed, leveled or removed on its own.
+    in_picture: bool = False
+
+
+@dataclass(frozen=True)
+class ClipSoundItem:
+    """The sound a shot's clip was made with: what kinds of the scene's sound it has (lines, effects, ambience,
+    music) and its level in dB over the mix's, as the shot's video take in use is edited."""
+
+    kinds: list[str]
+    gain_db: float
 
 
 @dataclass(frozen=True)
@@ -82,6 +100,8 @@ class ShotItem:
     video_take: int | None
     line: LineItem | None
     effects: list[EffectItem]
+    # None when the workflow makes all the scene's sound on its own, so the clip is silent.
+    sound: ClipSoundItem | None = None
 
 
 @dataclass(frozen=True)
@@ -129,7 +149,7 @@ def timeline(ctx, scene: int) -> Timeline:
         picture = picture_step(ctx, target)
         line = None
         if has_line(ctx, target):
-            voice = ctx.selected_take("voice", target)
+            voice = ctx.selected_take(required(ctx.workflow.made_alone("line"), "No lines").NAME, target)
             line = LineItem(
                 start=line_start(shot, edit),
                 planned_start=shot.line_start_seconds,
@@ -138,9 +158,23 @@ def timeline(ctx, scene: int) -> Timeline:
                 gain_db=edit.line_gain_db,
                 lip_synced=picture == "lipsync",
             )
+        elif ctx.workflow.in_picture("line") and shot.line:
+            line = LineItem(
+                start=shot.line_start_seconds,
+                planned_start=shot.line_start_seconds,
+                take=None,
+                seconds=estimated_line_seconds(shot.line),
+                gain_db=0,
+                lip_synced=False,
+                in_picture=True,
+            )
         effects = []
-        for effect in shot.sounds:
-            take = ctx.selected_take("sound_effect", Target.for_effect(scene, shot.assigned_id, effect.assigned_id))
+        effect_step = ctx.workflow.made_alone("effect")
+        in_picture = ctx.workflow.in_picture("effect")
+        for effect in shot.sounds if effect_step is not None or in_picture else []:
+            take = None if effect_step is None else ctx.selected_take(
+                effect_step.NAME, Target.for_effect(scene, shot.assigned_id, effect.assigned_id)
+            )
             cut = effect_edit(edit, effect)
             effects.append(EffectItem(
                 id=effect.assigned_id,
@@ -154,6 +188,7 @@ def timeline(ctx, scene: int) -> Timeline:
                 fade_out=cut.fade_out_seconds,
                 gain_db=cut.gain_db,
                 removed=cut.removed,
+                in_picture=in_picture,
             ))
         picture_take = ctx.selected_take(picture, target)
         shots.append(ShotItem(
@@ -169,14 +204,16 @@ def timeline(ctx, scene: int) -> Timeline:
             video_take=video_take,
             line=line,
             effects=effects,
+            sound=ClipSoundItem(list(kinds), edit.sound_gain_db) if (kinds := ctx.workflow.picture_sounds()) else None,
         ))
 
-    def bed(step: str, needed: bool, loop: bool) -> BedItem | None:
-        if not needed:
+    def bed(kind: str, needed: bool, loop: bool) -> BedItem | None:
+        step = ctx.workflow.made_alone(kind)
+        if not needed or step is None:
             return None
-        take = ctx.selected_take(step, Target.for_scene(scene))
-        place = bed_time(laid_out, getattr(editing, step))
-        return BedItem(step, take.number if take else None, take.duration_seconds if take else None, loop, place)
+        take = ctx.selected_take(step.NAME, Target.for_scene(scene))
+        place = bed_time(laid_out, getattr(editing, kind))
+        return BedItem(step.NAME, take.number if take else None, take.duration_seconds if take else None, loop, place)
 
     return Timeline(
         seconds=round(laid_out.seconds, 3),
@@ -202,8 +239,8 @@ def edit_problems(ctx, scene: int) -> list[str]:
 
 def _sound_problems(ctx, laid_out) -> list[str]:
     editing = ctx.current_scene.editing
+    beds = [kind for kind in ("music", "ambience") if ctx.workflow.made_alone(kind) is not None]
     return [
         *effect_problems(ctx, laid_out),
-        *bed_problems(laid_out, "music", editing.music),
-        *bed_problems(laid_out, "ambience", editing.ambience),
+        *[problem for kind in beds for problem in bed_problems(laid_out, kind, getattr(editing, kind))],
     ]

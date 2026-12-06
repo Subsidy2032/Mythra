@@ -48,6 +48,8 @@ type Project = {
   style: string;
   aspect_ratio: string;
   loudness: string;
+  workflow: string;
+  workflowChoices: Record<string, string>;
   characters: Entry[];
   locations: Entry[];
   props: Entry[];
@@ -90,6 +92,8 @@ let failUploads = false;
 let suggestions: Suggestion[] = [];
 // The speech models whose voices were listed, as "<platform>/<id>", in order.
 let voiceLists: string[] = [];
+// Every PUT /projects/{id}/workflow, in order.
+let workflowChanges: { project: string; workflow: string; choices: Record<string, string> }[] = [];
 // The voices whose sample lines were spoken, as "<platform>/<id>/<voice>", in order.
 let spokenSamples: string[] = [];
 // Each project's scenes, by number.
@@ -107,18 +111,72 @@ const MODELS = [
     platform: "fake", id: "fake-image-wide", type: "image", aspect_ratios: ["16:9", "21:9"], is_default: false,
     max_reference_images: 2,
   },
-  { platform: "fake", id: "fake-video", type: "video", aspect_ratios: ["16:9", "9:16", "1:1"], is_default: true },
+  {
+    ...{ platform: "fake", id: "fake-video", type: "video", aspect_ratios: ["16:9", "9:16", "1:1"], is_default: true },
+    supports_sound: true,
+  },
   {
     ...{ platform: "fake", id: "fake-speech", type: "speech", aspect_ratios: [], is_default: true },
-    ...{ supports_voice_cloning: true, default_voice: "plain" },
+    ...{ supports_voice_cloning: true, default_voice: "plain", has_voices: true },
   },
   {
     ...{ platform: "other", id: "basic-speech", type: "speech", aspect_ratios: [], is_default: false },
-    ...{ supports_voice_cloning: false, default_voice: null },
+    ...{ supports_voice_cloning: false, default_voice: null, has_voices: true },
   },
   { platform: "fake", id: "fake-music", type: "music", aspect_ratios: [], is_default: true, max_seconds: 120 },
   { platform: "fake", id: "fake-sound", type: "sound", aspect_ratios: [], is_default: true, max_seconds: 30 },
 ];
+// The steps a film runs, and which makes each kind of sound.
+const FILM_STEPS = [
+  "script", "reference_image", "voice", "keyframe", "video", "lipsync", "sound_effect", "ambience", "music",
+  "subtitles", "assembly",
+];
+const FILM_SOUNDS = { line: "voice", effect: "sound_effect", ambience: "ambience", music: "music" };
+// As the real GET /workflows returns them: the film, with a choice of how its sound effects are made.
+const WORKFLOWS = [
+  {
+    id: "film",
+    name: "Film",
+    description: "A film told in scenes, each cut together from shots.",
+    names: { project: "film", projects: "films", scene: "scene", scenes: "scenes" },
+    choices: [
+      {
+        id: "effects",
+        label: "Sound effects",
+        description: "",
+        default: "separate",
+        options: [
+          { id: "separate", label: "Made on their own", description: "Each can be redone and edited on its own." },
+          { id: "video", label: "Made with the video", description: "Part of the clip's sound." },
+        ],
+      },
+    ],
+  },
+  {
+    id: "clip",
+    name: "Single clip",
+    description: "Short clips, each a single shot without cuts.",
+    names: { project: "series", projects: "series", scene: "clip", scenes: "clips" },
+    choices: [],
+  },
+];
+
+/** A workflow as GET /workflows/{id}/resolved returns it, with the options chosen (the defaults for the others). */
+function resolvedWorkflow(id: string, choices: Record<string, string>) {
+  const workflow = WORKFLOWS.find((each) => each.id === id);
+  if (!workflow) throw new HttpError(400, `No workflow '${id}'`);
+  const picked = Object.fromEntries(workflow.choices.map((choice) => [choice.id, choices[choice.id] ?? choice.default]));
+  const effectsInVideo = picked.effects === "video";
+  const steps = FILM_STEPS.filter((step) => !(effectsInVideo && step === "sound_effect"));
+  return {
+    ...{ id, name: workflow.name, description: workflow.description, names: workflow.names, choices: picked, steps },
+    sounds: { ...FILM_SOUNDS, ...(effectsInVideo && { effect: "video" }) },
+    picture: "video",
+    speaking_step: "voice",
+    model_types: ["text", "image", "video", "speech", "music", "lipsync", "sound"],
+  };
+}
+
 // As the real GET /project-rules returns them.
 const PROJECT_RULES = {
   max_seed: 2 ** 31 - 1,
@@ -141,7 +199,7 @@ const PROJECT_RULES = {
   card_margin: 0.05,
   max_graphic_bytes: 10 * 1024 * 1024,
   mix: {
-    voice_db: 0, effect_db: -3, music_db: -12, ambience_db: -20, duck_db: -10, duck_ramp_seconds: 0.25,
+    voice_db: 0, clip_db: 0, effect_db: -3, music_db: -12, ambience_db: -20, duck_db: -10, duck_ramp_seconds: 0.25,
     edge_fade_seconds: 0.02, loop_crossfade_seconds: 0.5,
   },
   audio_extensions: [".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac"],
@@ -235,13 +293,14 @@ const publicUser = ({ id, username, must_change_password }: User) => ({ id, user
 
 /** The project as GET /projects/{id} returns it. */
 function publicProject(project: Project) {
-  const { id, title, premise, style, aspect_ratio, loudness } = project;
+  const { id, title, premise, style, aspect_ratio, loudness, workflow, workflowChoices } = project;
   const { version, steps } = kept.get(id)!;
   const sample = (speaker: string) => (project.voiceSamples[speaker] ? { consent_by: "alice" } : null);
   const entries = (kind: string, list: Entry[]) =>
     list.map((entry) => ({ ...entry, extra_images: project.extraImages[`${kind}/${entry.id}`] ?? [] }));
   return {
     ...{ id, title, premise, style, aspect_ratio, loudness, version, model_choices: steps, seeds: project.seeds },
+    ...{ workflow, workflow_choices: resolvedWorkflow(workflow, workflowChoices).choices },
     characters: entries("character", project.characters).map((character) => ({
       ...character,
       voices: project.voices[`character/${character.id}`] ?? {},
@@ -966,7 +1025,10 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/__state$/,
     async () => [
       200,
-      { projects: [...projects.values()], deletedProjects, suggestions, voiceLists, spokenSamples, jobs, scenes: sceneState() },
+      {
+        ...{ projects: [...projects.values()], deletedProjects, suggestions, voiceLists, spokenSamples, jobs },
+        ...{ scenes: sceneState(), workflowChanges },
+      },
     ],
     "public",
   ],
@@ -984,6 +1046,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       deletedProjects = [];
       suggestions = [];
       voiceLists = [];
+      workflowChanges = [];
       spokenSamples = [];
       scenes = new Map();
       jobs = [];
@@ -1059,6 +1122,35 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   ["GET", /^\/models\?type=(\w+)$/, async (_request, [type]) => [200, MODELS.filter((model) => model.type === type)], "active"],
   ["GET", /^\/models$/, async () => [200, MODELS], "active"],
   ["GET", /^\/project-rules$/, async () => [200, PROJECT_RULES], "active"],
+  ["GET", /^\/workflows$/, async () => [200, WORKFLOWS], "active"],
+  [
+    "GET",
+    /^\/workflows\/([\w-]+)\/resolved(?:\?(.*))?$/,
+    async (_request, [id, query = ""]) => [200, resolvedWorkflow(id, Object.fromEntries(new URLSearchParams(query)))],
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/workflow$/,
+    async (_request, [id]) => {
+      const project = projectOf(id);
+      return [200, resolvedWorkflow(project.workflow, project.workflowChoices)];
+    },
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/projects\/([\w-]+)\/workflow$/,
+    async (request, [id]) => {
+      const project = projectOf(id);
+      const { workflow, choices = {} } = (await readJson(request)) as { workflow: string; choices?: Record<string, string> };
+      const resolved = resolvedWorkflow(workflow, choices);
+      Object.assign(project, { workflow, workflowChoices: resolved.choices });
+      workflowChanges.push({ project: id, workflow, choices: resolved.choices });
+      return [200, resolved];
+    },
+    "active",
+  ],
   [
     "GET",
     /^\/models\/([\w-]+)\/([\w-]+)\/voices$/,
@@ -1091,10 +1183,13 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const models = (body.models ?? {}) as Project["models"];
       // Left out, none (the real API picks one at random for every type), so the tests that don't send them have none.
       const seeds = (body.seeds ?? {}) as Project["seeds"];
+      const workflow = (body.workflow as string | undefined) ?? "film";
+      const workflowChoices = (body.workflow_choices ?? {}) as Record<string, string>;
+      resolvedWorkflow(workflow, workflowChoices);
       const id = slug(title, "-");
       if (projects.has(id)) throw new HttpError(400, `Project '${id}' already exists`);
       const project = {
-        ...{ id, title, premise, style, aspect_ratio, loudness, models, seeds },
+        ...{ id, title, premise, style, aspect_ratio, loudness, models, seeds, workflow, workflowChoices },
         ...{ characters: [], locations: [], props: [], tracks: [], graphics: [], documents: [], voices: {}, voiceSamples: {}, extraImages: {}, images: {} },
       };
       projects.set(id, project);
@@ -1253,8 +1348,9 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     "GET",
     /^\/projects$/,
     async () => {
-      const summaries = [...projects.values()].map(({ id, title, premise, aspect_ratio }) => ({
+      const summaries = [...projects.values()].map(({ id, title, premise, aspect_ratio, workflow }) => ({
         ...{ id, title, premise, aspect_ratio, created_at: kept.get(id)!.created },
+        ...{ workflow, workflow_name: WORKFLOWS.find((each) => each.id === workflow)?.name ?? workflow },
       }));
       return [200, summaries.sort((a, b) => b.created_at.localeCompare(a.created_at))];
     },

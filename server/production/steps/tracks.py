@@ -10,8 +10,9 @@ from pathlib import PurePosixPath
 from typing import get_args
 
 from server.production.models import Track, TrackKind, required
+from server.production.names import names
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
-from server.production.steps.order import step_classes
+from server.production.steps.registry import step_classes
 
 
 @dataclass(frozen=True)
@@ -57,7 +58,7 @@ def project_track(ctx, track_id: str, kind: TrackKind) -> Track:
     """The project's track of that kind, raising StepError if there's none."""
     track = ctx.project.track(track_id)
     if track is None:
-        raise StepError(f"The script's track {track_id!r} isn't in the project")
+        raise StepError(f"The script's track {track_id!r} isn't in the {names().project}")
     if track.kind != kind:
         raise StepError(
             f"The script uses track {track_id!r} as {track_kind(kind).phrase}, but it's "

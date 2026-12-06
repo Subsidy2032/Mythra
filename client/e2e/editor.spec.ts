@@ -86,7 +86,10 @@ test("the scene's editor trims a shot, moves and shortens an effect, shortens th
   const { editing, slots } = await sceneOf(request);
   expect(editing.music).toMatchObject({ start_seconds: null, end_seconds: 6, offset_seconds: 0, gain_db: 0 });
   // What's edited about each shot, its effects' times included, is kept for its video take; the script keeps its plan.
-  const unedited = { trim_start_seconds: 0, trim_end_seconds: 0, line_start_seconds: null, line_gain_db: 0, effects: {} };
+  const unedited = {
+    ...{ trim_start_seconds: 0, trim_end_seconds: 0, line_start_seconds: null, line_gain_db: 0, sound_gain_db: 0 },
+    effects: {},
+  };
   expect(editing.shots).toEqual({
     shot_01: { 1: { ...unedited, effects: {
       sfx_01: { start_seconds: 0.7, trim_start_seconds: 0, trim_end_seconds: 0.5, fade_out_seconds: 0.3, gain_db: 0, removed: false },

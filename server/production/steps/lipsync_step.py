@@ -15,11 +15,11 @@ from server.clients.payloads import LipSyncInput
 from server.clients.usage import Size
 from server.constants.ai_platforms import ModelType
 from server.production.audio import with_silence_before
-from server.production.models import Record, Shot
+from server.production.models import Record, Shot, required
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.keyframe_step import KeyframeStep
-from server.production.steps.video_step import line_start, shot_seconds, take_edit
 from server.production.target import Target
+from server.production.timing import line_start, shot_seconds, take_edit
 
 
 class SpeakerMark(Record):
@@ -44,15 +44,21 @@ class LipSyncStep(Step):
     MODEL_TYPE = ModelType.LIPSYNC
     SCOPE = "shot"
     EXTENSION = ".mp4"
-    AFTER = "video"
-    BEFORE = None
+    REQUIRES = ("keyframe", "video")
     SETTINGS = LipSyncSettings
 
     def targets(self, ctx):
         return [Target.for_shot(ctx.current_scene.number, shot.assigned_id) for shot in ctx.shots()]
 
+    def check_workflow(self, workflow):
+        if workflow.made_alone("line") is None:
+            return "it matches mouths to lines made on their own, and this workflow has none"
+        if not workflow.script.dialogue:
+            return "it matches mouths to dialogue, and this workflow's lines are all voice-over"
+        return None
+
     def dependencies(self, ctx, target):
-        return [("video", target), ("voice", target)]
+        return [(ctx.workflow.picture.NAME, target), (_voice(ctx).NAME, target)]
 
     def affected_by(self, ctx, target):
         # The speaker is marked on the keyframe take in use, so another one asks for the mark again (needs()).
@@ -97,7 +103,7 @@ class LipSyncStep(Step):
         settings = _settings(ctx, target)
         # A take made before the speaker was marked keeps its inputs, and marking it makes the take stale.
         mark = settings.speaker
-        video = ctx.selected_media("video", target)
+        video = ctx.selected_media(ctx.workflow.picture.NAME, target)
         # Where the line is heard against the video it's made from: as that take's edit moves it, or as the script
         # plans it. Left out for a line that starts with the shot, so takes made before lines could start later stay
         # in use.
@@ -110,7 +116,7 @@ class LipSyncStep(Step):
             },
             files={
                 "video": video,
-                "audio": ctx.selected_media("voice", target),
+                "audio": ctx.selected_media(_voice(ctx).NAME, target),
             },
         )
 
@@ -125,6 +131,11 @@ class LipSyncStep(Step):
             speaker=None if speaker is None else (speaker[0], speaker[1]),
         )
         return StepOutput(ctx.client(self, plan).generate(request))
+
+
+def _voice(ctx) -> Step:
+    """The step that makes the lines the mouths are matched to (check_workflow made sure there is one)."""
+    return required(ctx.workflow.made_alone("line"), "No step makes the lines on their own")
 
 
 def lip_synced(ctx, target: Target) -> bool:

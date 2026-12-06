@@ -80,6 +80,8 @@ class ProjectSummary(NamedTuple):
     premise: str
     aspect_ratio: str
     created_at: datetime
+    # Its workflow's ID.
+    workflow: str
 
 class ProjectNotFoundError(LookupError):
     pass
@@ -141,6 +143,8 @@ class ProjectStore:
                     supports_voice_cloning=model.supports_voice_cloning,
                     supports_seed=model.supports_seed,
                     supports_audio_reference=model.supports_audio_reference,
+                    supports_sound=model.supports_sound,
+                    max_voices=model.max_voices,
                     retired=model.retired,
                     is_default=model.is_default,
                     notes=model.notes,
@@ -219,6 +223,8 @@ class ProjectStore:
                 style=row.style,
                 aspect_ratio=row.aspect_ratio,
                 loudness=loudness_target(row.loudness),
+                workflow=row.workflow,
+                workflow_choices=row.workflow_choices,
                 narrator_voices=row.narrator_voices,
                 narrator_voice_sample=_voice_sample(row.narrator_voice_sample),
                 characters=[
@@ -275,6 +281,8 @@ class ProjectStore:
                 row.style = project.style
                 row.aspect_ratio = project.aspect_ratio
                 row.loudness = project.loudness
+                row.workflow = project.workflow
+                row.workflow_choices = project.workflow_choices
                 row.narrator_voices = project.narrator_voices
                 row.narrator_voice_sample = _json(project.narrator_voice_sample)
                 row.seeds = {model_type.value: seed for model_type, seed in project.seeds.items()}
@@ -591,6 +599,8 @@ def _model(row: ModelRow) -> Model:
         supports_voice_cloning=row.supports_voice_cloning,
         supports_seed=row.supports_seed,
         supports_audio_reference=row.supports_audio_reference,
+        supports_sound=row.supports_sound,
+        max_voices=row.max_voices,
         retired=row.retired,
         is_default=row.is_default,
         notes=row.notes,

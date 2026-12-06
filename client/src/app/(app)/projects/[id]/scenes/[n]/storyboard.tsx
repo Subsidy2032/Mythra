@@ -256,12 +256,23 @@ export function Storyboard({
 }
 
 /** The scene's own outputs after its shots: its ambience, music and captions. */
-export function SceneSound({ project, cells, steps }: { project: Project; cells: Cell[]; steps: StepInfo[] }) {
+export function SceneSound({
+  project,
+  cells,
+  steps,
+  scene = "scene",
+}: {
+  project: Project;
+  cells: Cell[];
+  steps: StepInfo[];
+  // What the workflow calls a scene.
+  scene?: string;
+}) {
   if (!cells.length) return null;
   return (
     <section className={styles.board} aria-labelledby="scene-sound">
       <h2 id="scene-sound" className={styles.boardTitle}>
-        Under the whole scene
+        Under the whole {scene}
       </h2>
       <ul className={styles.sceneCells}>
         {cells.map((cell) => {

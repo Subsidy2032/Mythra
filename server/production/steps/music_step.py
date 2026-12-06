@@ -7,11 +7,12 @@ description, and from the track itself on models that take a reference.
 
 from server.clients.payloads import MusicInput
 from server.constants.ai_platforms import ModelType
+from server.production.names import names
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.formats import max_seconds
 from server.production.steps.tracks import TrackKindInfo, copy_track, project_track, track_plan
-from server.production.steps.video_step import clips_seconds
 from server.production.target import Target
+from server.production.timing import clips_seconds, line_dependencies
 
 
 class MusicStep(Step):
@@ -20,8 +21,8 @@ class MusicStep(Step):
     MODEL_TYPE = ModelType.MUSIC
     SCOPE = "scene"
     EXTENSION = ".mp3"
-    AFTER = "ambience"
-    BEFORE = None
+    MAKES = frozenset({"music"})
+    REQUIRES = ("script",)
     TRACK = TrackKindInfo(
         kind="music",
         name="music",
@@ -45,21 +46,25 @@ class MusicStep(Step):
         return [Target.for_scene(ctx.current_scene.number)]
 
     def dependencies(self, ctx, target):
-        # The scene's length comes from its voice lines.
-        voices = [("voice", Target.for_shot(target.scene_number, shot.assigned_id)) for shot in ctx.shots()]
-        return [("script", target), *voices]
+        # The scene's length comes from its lines.
+        lines = [
+            dependency
+            for shot in ctx.shots()
+            for dependency in line_dependencies(ctx, Target.for_shot(target.scene_number, shot.assigned_id))
+        ]
+        return [("script", target), *lines]
 
     def plan(self, ctx, target):
         script = ctx.script()
         if not script.music.needed:
-            return Plan(skip_reason="The script says this scene doesn't need music")
+            return Plan(skip_reason=f"The script says this {names().scene} doesn't need music")
         if script.music.track is not None:
             return track_plan(ctx, script.music.track, "music")
         model = ctx.model(self)
         duration = clips_seconds(ctx, target.scene_number)
         longest = max_seconds(model)
         if duration > longest:
-            raise StepError(f"The scene is {duration}s but {model} makes at most {longest}s of music")
+            raise StepError(f"The {names().scene} is {duration}s but {model} makes at most {longest}s of music")
         prompt = f"{script.music.description}. The scene: {script.summary}"
         params = {"duration_seconds": duration}
         if script.music.variation_of is not None:

@@ -5,14 +5,17 @@ import { notFound } from "next/navigation";
 
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
+import { NamesProvider } from "@/components/names";
 import {
   ApiError,
   getProject,
   getProjectCosts,
   getProjectRules,
+  getProjectWorkflow,
   listJobs,
   listReferences,
   listScenes,
+  type Names,
   type Project,
   type ProjectRules,
   type SceneSummary,
@@ -22,6 +25,7 @@ import { takeUrl } from "@/lib/files";
 import { hueOf } from "@/lib/hue";
 import { progressOf } from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
+import { capitalized, rulesFor } from "@/lib/workflow";
 
 import { Graphics } from "./graphics";
 import { LiveJobs } from "./live-jobs";
@@ -43,77 +47,85 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   const { id } = await params;
   const { output } = await searchParams;
   const token = (await getSessionToken())!;
-  const [project, scenes, references, jobs, rules, costs] = await Promise.all([
+  const [project, scenes, references, jobs, allRules, workflow, costs] = await Promise.all([
     getProject(token, id),
     listScenes(token, id),
     listReferences(token, id),
     listJobs(token, id, ["queued", "running"]),
     getProjectRules(token),
+    getProjectWorkflow(token, id),
     getProjectCosts(token, id),
   ]).catch((error) => {
     if (error instanceof ApiError && error.status === 404) notFound();
     throw error;
   });
+  const rules = rulesFor(allRules, workflow);
   const next = Math.max(0, ...scenes.map((scene) => scene.number)) + 1;
   const sceneCosts = Object.fromEntries(
     costs.scenes.map((each) => [each.number, describeCosts(each, costs.currency)]),
   );
+  const { names } = workflow;
   return (
-    <main className={styles.page}>
-      <Hero project={project} rules={rules} spent={describeCosts(costs.total, costs.currency)} />
+    <NamesProvider names={names}>
+      <main className={styles.page}>
+        <Hero project={project} rules={rules} names={names} spent={describeCosts(costs.total, costs.currency)} />
 
-      <section className={styles.part} aria-labelledby="scenes">
-        <header className={styles.partHeader}>
-          <h2 id="scenes">Scenes</h2>
-          <p className={controls.hint}>
-            Each scene is written, voiced, drawn and filmed step by step. Open one to run it and choose its takes.
-          </p>
-        </header>
-        <ol className={styles.scenes}>
-          {scenes.map((scene) => (
-            <li key={scene.number}>
-              <SceneCard project={project} scene={scene} cost={sceneCosts[scene.number] ?? null} />
+        <section className={styles.part} aria-labelledby="scenes">
+          <header className={styles.partHeader}>
+            <h2 id="scenes">{capitalized(names.scenes)}</h2>
+            <p className={controls.hint}>
+              Each {names.scene} is made step by step, as the {workflow.name.toLowerCase()} workflow has it. Open one to
+              run it and choose its takes.
+            </p>
+          </header>
+          <ol className={styles.scenes}>
+            {scenes.map((scene) => (
+              <li key={scene.number}>
+                <SceneCard project={project} scene={scene} names={names} cost={sceneCosts[scene.number] ?? null} />
+              </li>
+            ))}
+            <li>
+              <NewScene projectId={project.id} number={next} />
             </li>
-          ))}
-          <li>
-            <NewScene projectId={project.id} number={next} />
-          </li>
-        </ol>
-      </section>
+          </ol>
+        </section>
 
-      <section className={styles.part} aria-labelledby="references">
-        <header className={styles.partHeader}>
-          <h2 id="references">References</h2>
-          <p className={controls.hint}>
-            How each character, place and object looks. Every scene&apos;s keyframes and videos are drawn from these.
-          </p>
-        </header>
-        <References project={project} references={references} jobs={jobs} />
-      </section>
+        <section className={styles.part} aria-labelledby="references">
+          <header className={styles.partHeader}>
+            <h2 id="references">References</h2>
+            <p className={controls.hint}>
+              How each character, place and object looks. Every {names.scene}&apos;s keyframes and videos are drawn from
+              these.
+            </p>
+          </header>
+          <References project={project} references={references} jobs={jobs} />
+        </section>
 
-      <section className={styles.part} aria-labelledby="graphics">
-        <header className={styles.partHeader}>
-          <h2 id="graphics">Graphics</h2>
-          <p className={controls.hint}>
-            Logos and cards a scene can end on. They&apos;re drawn over the scene as they are, since models garble
-            lettering.
-          </p>
-        </header>
-        <Graphics projectId={project.id} graphics={project.graphics} rules={rules} busy={jobs.length > 0} />
-      </section>
+        <section className={styles.part} aria-labelledby="graphics">
+          <header className={styles.partHeader}>
+            <h2 id="graphics">Graphics</h2>
+            <p className={controls.hint}>
+              Logos and cards a {names.scene} can end on. They&apos;re drawn over the {names.scene} as they are, since
+              models garble lettering.
+            </p>
+          </header>
+          <Graphics projectId={project.id} graphics={project.graphics} rules={rules} busy={jobs.length > 0} />
+        </section>
 
-      <LiveJobs projectId={project.id} jobs={jobs} steps={rules.steps} />
-      <OutputDrawer
-        token={token}
-        project={project}
-        rules={rules}
-        statuses={references}
-        jobs={jobs}
-        output={typeof output === "string" ? output : undefined}
-        scene={null}
-        closeHref={`/projects/${encodeURIComponent(project.id)}`}
-      />
-    </main>
+        <LiveJobs projectId={project.id} jobs={jobs} steps={rules.steps} />
+        <OutputDrawer
+          token={token}
+          project={project}
+          rules={rules}
+          statuses={references}
+          jobs={jobs}
+          output={typeof output === "string" ? output : undefined}
+          scene={null}
+          closeHref={`/projects/${encodeURIComponent(project.id)}`}
+          sceneName={names.scene}
+        />
+      </main>
+    </NamesProvider>
   );
 }
 
@@ -121,7 +133,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
  * The project's title over its poster color, with its premise, look, where it will play, what it has cost and will
  * have cost once it's made (spent) and a way to edit it.
  */
-function Hero({ project, rules, spent }: { project: Project; rules: ProjectRules; spent: string }) {
+function Hero({ project, rules, names, spent }: { project: Project; rules: ProjectRules; names: Names; spent: string }) {
   const loudness = rules.loudness_standards.find((standard) => standard.name === project.loudness);
   const counts = [
     [project.characters.length, "character"],
@@ -149,7 +161,7 @@ function Hero({ project, rules, spent }: { project: Project; rules: ProjectRules
       </div>
       <Link href={`/projects/${encodeURIComponent(project.id)}/edit`} className={styles.heroAction}>
         <Icon name="story" size={16} />
-        Edit project
+        Edit {names.project}
       </Link>
     </header>
   );
@@ -159,7 +171,17 @@ function Hero({ project, rules, spent }: { project: Project; rules: ProjectRules
  * A scene as a card: its cover (the first keyframe), what happens in it, its shots, how far along it is, and what it
  * has cost and is expected to (cost).
  */
-function SceneCard({ project, scene, cost }: { project: Project; scene: SceneSummary; cost: string | null }) {
+function SceneCard({
+  project,
+  scene,
+  names,
+  cost,
+}: {
+  project: Project;
+  scene: SceneSummary;
+  names: Names;
+  cost: string | null;
+}) {
   const progress = progressOf(scene.states);
   const percent = (count: number) => `${(100 * count) / Math.max(progress.total, 1)}%`;
   const what = scene.summary ?? scene.direction;
@@ -177,9 +199,11 @@ function SceneCard({ project, scene, cost }: { project: Project; scene: SceneSum
         {cover ? <img src={cover} alt="" /> : <span aria-hidden>{scene.number}</span>}
       </div>
       <div className={styles.sceneBody}>
-        <p className={styles.sceneNumber}>Scene {String(scene.number).padStart(2, "0")}</p>
+        <p className={styles.sceneNumber}>
+          {capitalized(names.scene)} {String(scene.number).padStart(2, "0")}
+        </p>
         <p className={what ? styles.sceneText : `${styles.sceneText} ${styles.muted}`}>
-          {what ?? "The story goes on from the scenes before."}
+          {what ?? `The story goes on from the ${names.scenes} before.`}
         </p>
         <div
           className={styles.progress}

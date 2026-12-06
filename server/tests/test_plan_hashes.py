@@ -1,0 +1,99 @@
+"""Every output's plan hash for a scene made with everything a film uses, pinned: a change to how steps plan that
+would put existing projects' outputs out of date (they compare these hashes) fails here first.
+
+If a plan is meant to change, check that takes made before stay done some other way (as hash_basis or leaving a new
+param out when it has its old value do), and only then update PINNED.
+"""
+
+import json
+
+import pytest
+from conftest import run_all_marking_speakers, script_dict, shot, wav
+from test_end_cards import half_logo
+
+from server.constants.ai_platforms import ModelType
+from server.production.models import Cut, Editing, EffectEdit, EndCard, ShotEdit
+from server.production.pipeline import STEPS_BY_NAME
+from server.production.target import Target
+
+
+def effect(description, start, duration, track=None):
+    return {"description": description, "start_seconds": start, "duration_seconds": duration, "track": track}
+
+
+SCRIPT = script_dict(
+    shots=[
+        shot("Rain hits the square", location="town", line="It never stops.", first_frame="Rain on stones",
+             sounds=[effect("Thunder", 0.5, 2.0), effect("", 2.0, 1.0, track="whisper")]),
+        shot("The hero looks up", characters=["hero"], location="town", line="I'm home.", speaker="hero",
+             line_kind="dialogue", line_start_seconds=0.5, sounds=[effect("Footsteps on stone", 1.0, 1.5)]),
+        shot("An empty street", location="town", seconds=4),
+    ],
+    music_needed=True,
+    ambience="Heavy rain on a stone square",
+)
+
+PINNED = {
+    "script": "aa8ff82fd67f451b3db15b403034650d9367f096ef222bbc454e42e962ce02de",
+    "reference_image/location/town": "f3ca3e7e0a29fd30e571b97f18ab20d2f4685684c2467338bb49370bce47b738",
+    "reference_image/character/hero": "4a7f8fb3dd668ff65d00d8ba5a99cf028191630d6f040898b6905d4e67a15972",
+    "voice/shot_01": "7515995ddd4691fb98db31084741d8c12d3272498c2703a5450dd0b15e9a5919",
+    "voice/shot_02": "3872a56c7121ac369daeeebff60a6ae3628d2dc182b4c93c1adb4e368c1be992",
+    "voice/shot_03": "757bf16d4feabc89295c4b5d86676807c19a321806279a2dba56dc9d32ba985c",
+    "keyframe/shot_01": "7949e09773d42ac933a28ddeb53c6eadf016db6037b979015167b024ff43a3ce",
+    "keyframe/shot_02": "4dd3dd0d204f4c913a79270207e31eb4c8581d46354543fd53ad3c78cf5e629c",
+    "keyframe/shot_03": "6a2deaf3ddb42a21413117259f12af767a7b8be80aa121d4085cc62743561cd1",
+    "video/shot_01": "94f2bb2610ba94975c350705b6e7a8f854492b932084a592af2ce7f0c5c2a860",
+    "video/shot_02": "b19606c0c3f6e3e3509ecb98e083e8a6f5e8bc149d6a1fd47621afbe6a5f88e2",
+    "video/shot_03": "b61ec9df0a34a011976e3ea867f968c5ee56eb2e17613923bf5b99f46b33ad58",
+    "lipsync/shot_01": "757bf16d4feabc89295c4b5d86676807c19a321806279a2dba56dc9d32ba985c",
+    "lipsync/shot_02": "4ef72db6045ef686f05eb2226f1617181870c7c73f9982bf0e1beeef552fe94b",
+    "lipsync/shot_03": "757bf16d4feabc89295c4b5d86676807c19a321806279a2dba56dc9d32ba985c",
+    "sound_effect/shot_01/sfx_01": "c0b7a7f849f30388a364f82d2144a4a8e943fa90e66151332c3c04eda1f713b2",
+    "sound_effect/shot_01/sfx_02": "dff023b4659575beaadb721615f6e451980011e5fda213587088806f39284623",
+    "sound_effect/shot_02/sfx_03": "39abc4a16a6e925382e0b50c02e53af5696751b7facbefa9ee7207293aa74f51",
+    "ambience": "91bb7b5748416490acc5bae529b70628b579e3b2f62af730afa55cd4d01ffccb",
+    "music": "275abb28a9d03ccfc0142708a16864acfc41b968bbe2d2adc78870345685ac4c",
+    "subtitles": "c8799ab1154765312c3075bcfabff12e4870eb5075a193139add99790c779092",
+    "assembly": "fe623e29204a3cfe1b70ed1868324e14fbc1405f1ddd7e71567e3550e209ba96",
+}
+
+
+@pytest.fixture
+def scene(pipeline, project_id, kit):
+    pipeline.add_track(project_id, "Whisper", wav(1.5), description="A dry rasping whisper", kind="effect",
+                       track_id="whisper")
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(SCRIPT)
+    number = pipeline.new_scene(project_id)
+    run_all_marking_speakers(pipeline, project_id, number)
+    pipeline.add_graphic(project_id, "Logo", half_logo(), graphic_id="logo")
+    video_take = pipeline.slot(project_id, number, "video", shot="shot_01").selected
+    pipeline.edit_scene(project_id, number, Editing(
+        cuts={"shot_02": Cut(kind="dissolve", seconds=0.5)},
+        shots={"shot_01": {video_take: ShotEdit(trim_end_seconds=0.2, line_gain_db=-2,
+                                                effects={"sfx_01": EffectEdit(start_seconds=0.7, gain_db=1)})}},
+        end_card=EndCard(graphic="logo", after_seconds=2),
+    ))
+    pipeline.run_all(project_id, number)
+    return number
+
+
+def plan_hashes(pipeline, project_id, scene) -> dict[str, str]:
+    """Every output's plan hash, by its slot key: the scene's, then the reference images'."""
+    ctx = pipeline._context(project_id, scene)
+    hashes = {}
+    statuses = pipeline.status(project_id, scene) + pipeline.references(project_id)
+    for status in statuses:
+        step = STEPS_BY_NAME[status.step]
+        target = Target(**{**status.target.__dict__})
+        hashes[target.slot_key(step.NAME)] = ctx.plan_hash(ctx.plan(step, target))
+    return hashes
+
+
+def test_every_output_is_done(pipeline, project_id, scene):
+    statuses = pipeline.status(project_id, scene) + pipeline.references(project_id)
+    assert {status.state for status in statuses} <= {"done", "skipped"}
+
+
+def test_plans_are_as_pinned(pipeline, project_id, scene):
+    assert plan_hashes(pipeline, project_id, scene) == PINNED

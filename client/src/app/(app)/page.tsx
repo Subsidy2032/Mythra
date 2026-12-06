@@ -54,7 +54,7 @@ function NewProjectLink() {
   );
 }
 
-/** A project as a poster, which opens it: its title over its color, its premise, ratio and date. */
+/** A project as a poster, which opens it: its title over its color, its premise, kind (workflow), ratio and date. */
 function Poster({ project }: { project: ProjectSummary }) {
   return (
     <Link
@@ -68,6 +68,7 @@ function Poster({ project }: { project: ProjectSummary }) {
       <div className={styles.details}>
         <p className={styles.premise}>{project.premise}</p>
         <p className={styles.meta}>
+          <span>{project.workflow_name}</span>
           <span>{project.aspect_ratio}</span>
           <span>{DATE.format(new Date(project.created_at))}</span>
         </p>

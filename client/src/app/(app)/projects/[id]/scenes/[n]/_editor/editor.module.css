@@ -335,6 +335,18 @@
   opacity: 0.7;
 }
 
+.block[data-kind="sound"] {
+  --block: light-dark(#ece6f7, #2a2338);
+  --block-border: light-dark(#b9a7dd, #5a4a80);
+  color: light-dark(#40306a, #cbbcf0);
+}
+
+/* Part of a clip's sound: where the clip has it, so it doesn't move. */
+.block[data-in-picture] {
+  border-style: dotted;
+  cursor: default;
+}
+
 /* Removed from the scene: still there, to be put back. */
 .block[data-removed] {
   opacity: 0.4;

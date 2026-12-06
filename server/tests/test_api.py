@@ -7,7 +7,7 @@ from conftest import kit_mp3, script_dict, wav
 
 from server.clients.payloads import SpeechInput
 from server.constants.ai_platforms import ModelType
-from server.production.pipeline import STEPS, VOICE_SAMPLE_LINE
+from server.production.pipeline import VOICE_SAMPLE_LINE
 
 SCENE_1 = "/projects/test-movie/scenes/1"
 
@@ -40,6 +40,7 @@ def test_project_lifecycle(client, kit_catalog):
         "id": "api-movie", "title": "API Movie", "premise": "A premise", "aspect_ratio": "16:9",
     }
     assert summary["created_at"]
+    assert (summary["workflow"], summary["workflow_name"]) == ("film", "Film")
 
     updated = client.patch("/projects/api-movie", json={"title": "Better Title"})
     assert (updated.json()["title"], updated.json()["style"], updated.json()["loudness"]) == (
@@ -112,6 +113,42 @@ def test_creating_a_project_with_chosen_models(client, pipeline, kit_catalog):
     assert client.post("/projects", json={"title": "Odd", "premise": "x", "models": {"smell": {}}}).status_code == 422
 
 
+def test_workflows(client):
+    workflows = client.get("/workflows").json()
+    assert [workflow["id"] for workflow in workflows] == ["film", "commercial", "clip"]
+    film = workflows[0]
+    assert film["names"] == {"project": "film", "projects": "films", "scene": "scene", "scenes": "scenes"}
+    lines = next(choice for choice in film["choices"] if choice["id"] == "lines")
+    assert (lines["default"], [option["id"] for option in lines["options"]]) == ("voice", ["voice", "video"])
+
+    resolved = client.get("/workflows/film/resolved", params={"lines": "video", "effects": "video"}).json()
+    assert resolved["choices"] == {"lines": "video", "effects": "video", "ambience": "separate", "narration": "yes"}
+    assert "voice" not in resolved["steps"] and "sound_effect" not in resolved["steps"]
+    assert resolved["sounds"] == {"line": "video", "effect": "video", "ambience": "ambience", "music": "music"}
+    assert (resolved["picture"], resolved["speaking_step"]) == ("video", "video")
+    assert resolved["model_types"] == ["text", "image", "video", "music", "sound"]
+    assert client.get("/workflows/nothing/resolved").status_code == 400
+
+
+def test_a_projects_workflow(client, pipeline, kit_catalog):
+    created = client.post("/projects", json={
+        "title": "Spots", "premise": "Ads", "workflow": "clip", "workflow_choices": {"sound": "video"},
+    })
+    assert created.status_code == 201
+    assert (created.json()["workflow"], created.json()["workflow_choices"]) == ("clip", {"sound": "video"})
+    workflow = client.get("/projects/spots/workflow").json()
+    assert (workflow["names"]["scene"], workflow["steps"]) == (
+        "clip", ["script", "reference_image", "keyframe", "video", "subtitles", "assembly"],
+    )
+
+    changed = client.put("/projects/spots/workflow", json={"workflow": "film", "choices": {"lines": "video"}})
+    assert (changed.status_code, changed.json()["id"], changed.json()["choices"]["lines"]) == (200, "film", "video")
+    wrong = client.put("/projects/spots/workflow", json={"workflow": "film", "choices": {"lines": "mime"}})
+    assert (wrong.status_code, wrong.json()["detail"]) == (
+        400, "Spoken lines has no option 'mime'; its options are voice, video",
+    )
+
+
 def test_model_catalog(client, kit_catalog):
     videos = client.get("/models", params={"type": "video"}).json()
     assert {"kit-video", "kit-video-basic"} <= {model["id"] for model in videos}
@@ -121,6 +158,10 @@ def test_model_catalog(client, kit_catalog):
     speech = {model["id"]: model["default_voice"] for model in client.get("/models?type=speech").json()}
     assert (speech["kit-speech"], speech["kit-quiet-speech"]) == ("kit-voice", None)
     assert kit_video["default_voice"] is None
+    # Its lines can be said in its platform's voices; the basic one's can't.
+    assert {model["id"]: model["has_voices"] for model in videos if model["platform"] == "kit"} == {
+        "kit-video": True, "kit-video-basic": False, "kit-video-unknown": False,
+    }
     # Every kit model has a client.
     assert not {model["platform"] for model in client.get("/models/unavailable").json()} & {"kit", "kit-quiet"}
 
@@ -152,8 +193,11 @@ def test_project_rules(client):
 
 def test_project_rules_steps(client):
     steps = client.get("/project-rules").json()["steps"]
-    # In the order a scene runs them.
-    assert [step["name"] for step in steps] == [step.NAME for step in STEPS]
+    # Every step, the default workflow's first, in its order.
+    assert [step["name"] for step in steps] == [
+        "script", "reference_image", "voice", "keyframe", "video", "lipsync", "sound_effect", "ambience", "music",
+        "subtitles", "assembly",
+    ]
     by_name = {step["name"]: step for step in steps}
     assert by_name["sound_effect"] == {
         "name": "sound_effect",
@@ -188,7 +232,7 @@ def test_speech_model_voices(client, kit_catalog):
 
     not_speech = client.get("/models/kit/kit-text/voices")
     assert not_speech.status_code == 400
-    assert not_speech.json()["detail"] == "kit/kit-text isn't a speech model, so it has no voices"
+    assert not_speech.json()["detail"] == "kit/kit-text speaks in no voices of its own to choose from"
     assert client.get("/models/kit/nope/voices").status_code == 404
     assert client.get("/models/nowhere/kit-speech/voices").status_code == 404
 
@@ -335,8 +379,9 @@ def test_editing_a_scene(client, pipeline, project_id, produced):
     assert first == {
         "id": "shot_01", "start": 0, "seconds": 4, "clip_seconds": 4, "trim_start": 0, "trim_end": 0, "cut": None,
         "picture_step": "video", "picture_take": 1, "video_take": 1,
-        "line": {"start": 0, "planned_start": 0, "take": 1, "seconds": 3, "gain_db": 0, "lip_synced": False},
-        "effects": [],
+        "line": {"start": 0, "planned_start": 0, "take": 1, "seconds": 3, "gain_db": 0, "lip_synced": False,
+                 "in_picture": False},
+        "effects": [], "sound": None,
     }
     assert (second["picture_step"], second["cut"], second["line"]["lip_synced"]) == (
         "lipsync", {"kind": "cut", "seconds": 0.5}, True
@@ -353,7 +398,8 @@ def test_editing_a_scene(client, pipeline, project_id, produced):
     scene = client.get(SCENE_1).json()
     # By shot, then by the video take the edit belongs to; the script's plan stays as it is.
     assert scene["editing"]["shots"] == {"shot_01": {"1": {
-        "trim_start_seconds": 0, "trim_end_seconds": 0.5, "line_start_seconds": 0.25, "line_gain_db": -3, "effects": {},
+        "trim_start_seconds": 0, "trim_end_seconds": 0.5, "line_start_seconds": 0.25, "line_gain_db": -3,
+        "sound_gain_db": 0, "effects": {},
     }}}
     assert client.get(SCENE_1 + "/script").json()["shots"][0]["line_start_seconds"] == 0
     assert client.get(SCENE_1 + "/timeline").json()["shots"][0]["line"]["start"] == 0.25
@@ -380,7 +426,7 @@ def test_editing_a_scene(client, pipeline, project_id, produced):
     assert rules["min_effect_seconds"] == 0.1
     assert (rules["max_bed_fade_seconds"], rules["bed_fade_seconds"]) == (10, 1)
     assert rules["mix"] == {
-        "voice_db": 0, "effect_db": -3, "music_db": -12, "ambience_db": -20, "duck_db": -10,
+        "voice_db": 0, "clip_db": 0, "effect_db": -3, "music_db": -12, "ambience_db": -20, "duck_db": -10,
         "duck_ramp_seconds": 0.25, "edge_fade_seconds": 0.02, "loop_crossfade_seconds": 0.5,
     }
 

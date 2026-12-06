@@ -9,6 +9,8 @@ export function apiProject(fields: Partial<Project> = {}): Project {
     style: "",
     aspect_ratio: "16:9",
     loudness: "web",
+    workflow: "film",
+    workflow_choices: {},
     characters: [],
     locations: [],
     props: [],

@@ -9,8 +9,8 @@ from server.constants.ai_platforms import ModelType
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.formats import max_seconds
 from server.production.steps.tracks import TrackKindInfo, copy_track, track_plan
-from server.production.steps.video_step import check_effect_fits, shot_seconds
 from server.production.target import Target
+from server.production.timing import check_effect_fits, line_dependencies, shot_seconds
 
 
 class SoundEffectStep(Step):
@@ -19,8 +19,8 @@ class SoundEffectStep(Step):
     MODEL_TYPE = ModelType.SOUND
     SCOPE = "effect"
     EXTENSION = ".mp3"
-    AFTER = "lipsync"
-    BEFORE = None
+    MAKES = frozenset({"effect"})
+    REQUIRES = ("script",)
     TRACK = TrackKindInfo(
         kind="effect",
         name="sound effect",
@@ -49,9 +49,9 @@ class SoundEffectStep(Step):
         ]
 
     def dependencies(self, ctx, target):
-        # The effect has to start within the shot's clip, whose length comes from the shot's voice line.
+        # The effect has to start within the shot's clip, whose length comes from the shot's line.
         scene = target.scene_number
-        return [("script", Target.for_scene(scene)), ("voice", Target.for_shot(scene, target.shot_id))]
+        return [("script", Target.for_scene(scene)), *line_dependencies(ctx, Target.for_shot(scene, target.shot_id))]
 
     def plan(self, ctx, target):
         shot = ctx.shot(target)

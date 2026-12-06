@@ -43,7 +43,7 @@ def _selected(connection, project_id: str, scene: int) -> dict[tuple[str, str | 
 
 
 def _video_take(selected: dict, shot: str) -> int | None:
-    """As clip_take in server/production/steps/video_step.py, for a shot whose lip sync isn't turned off."""
+    """As clip_take in server/production/timing.py, for a shot whose lip sync isn't turned off."""
     lip_sync = selected.get(("lipsync", shot))
     if lip_sync and lip_sync["settings"].get("needed", True):
         made_from = next((each["take"] for each in lip_sync["inputs"] if each["output"] == f"video/{shot}"), None)

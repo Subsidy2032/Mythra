@@ -2,7 +2,7 @@ import "server-only";
 
 import { ApiError, getSceneTimeline, type Project, type ProjectRules, type Script, type SlotStatus } from "@/lib/api";
 import { graphicUrl, takeUrl } from "@/lib/files";
-import { effectKey, lineKey } from "@/lib/timeline";
+import { clipSoundKey, effectKey, lineKey } from "@/lib/timeline";
 
 import { addGraphic } from "../../../actions";
 import { saveSceneEdit } from "../actions";
@@ -50,6 +50,9 @@ export async function EditorLoader({
   const posterStep = step("shot", "image");
   // The steps that make a line's and an effect's sound: the audio a shot has, and the one an effect is.
   const [voiceStep, effectStep] = [step("shot", "audio"), step("effect", "audio")];
+  // The step that makes a shot's clip (the first that makes video, before its lip sync), whose take has the sound the
+  // clip was made with.
+  const videoStep = step("shot", "video");
   const graphics = project.graphics.map((graphic) => ({ ...graphic, url: graphicUrl(project.id, graphic) }));
   const media: EditorMedia = { pictures: {}, posters: {}, sounds: {}, lines: {}, graphics };
   for (const shot of timeline.shots) {
@@ -57,6 +60,7 @@ export async function EditorLoader({
     const poster = statuses.find((each) => each.step === posterStep?.name && each.target.shot === shot.id);
     media.posters[shot.id] = posterStep && poster ? url(posterStep.name, poster.selected, shot.id) : null;
     if (shot.line && voiceStep) media.sounds[lineKey(shot.id)] = url(voiceStep.name, shot.line.take, shot.id);
+    if (shot.sound && videoStep) media.sounds[clipSoundKey(shot.id)] = url(videoStep.name, shot.video_take, shot.id);
     for (const effect of shot.effects) {
       if (effectStep) media.sounds[effectKey(effect.id)] = url(effectStep.name, effect.take, shot.id, effect.id);
     }

@@ -59,7 +59,13 @@ Select a shot's block on the Shots lane, or open the shot's own editor, where it
 | Cut from its start | Seconds left out of the start of the shot's clip. The shot starts further into its clip and plays for less, so the scene gets shorter and later shots move earlier. | From 0. A shot keeps at least 0.5 s |
 | Cut from its end | Seconds left out of the end of the clip. | Same |
 
+| Clip sound level | How loud the sound the clip was made with is, against the mix's: whatever the project's workflow makes with the picture (lines, sound effects, ambience). Only on shots whose clips have sound. | −40 to +12 dB |
+
 A trim stops at the shot's line and at its effects, which have to stay in what's played: move them first (or remove them) to cut further. The clip itself isn't changed, so a trim can always be taken back. Dragging the block's edges does the same as the fields. A trim belongs to the video take it's made on: another take of the shot plays whole.
+
+## Sound made with the clip
+
+In a project whose workflow makes some of its sound with the picture (`docs/workflows.md`), each shot's clip has its own sound, shown on the Clip sound lane under the shot; selecting it selects the shot, whose panel has its level. Lines and effects the clip makes are on their lanes with a dotted border, where the script plans them: they're part of the clip's sound, so they can't be moved, trimmed, leveled or removed on their own. To change one, change the script and make the video again. A line the clip says lasts as long as its words take to say. Edits such a line or effect had before are kept, unused, for when it's made on its own again.
 
 ## A line
 

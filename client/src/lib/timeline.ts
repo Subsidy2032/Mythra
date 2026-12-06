@@ -22,10 +22,15 @@ import type {
 } from "@/lib/api";
 
 /**
- * What the editor changes about a shot: seconds cut off the start and the end of its clip, and its line's level, in
- * dB over the mix's.
+ * What the editor changes about a shot: seconds cut off the start and the end of its clip, its line's level, and the
+ * level of the sound its clip was made with (what the workflow makes with the picture), in dB over the mix's.
  */
-export type ShotDraft = { trim_start_seconds: number; trim_end_seconds: number; line_gain_db: number };
+export type ShotDraft = {
+  trim_start_seconds: number;
+  trim_end_seconds: number;
+  line_gain_db: number;
+  sound_gain_db: number;
+};
 /**
  * What the editor changes about a sound effect: seconds cut off its sound, its fade out and level, and whether it's
  * left out of the scene and its captions, with the rest kept for when it's put back.
@@ -47,7 +52,7 @@ export type DraftEditing = Omit<Editing, "shots"> & {
 export type Draft = { editing: DraftEditing; lineStarts: Record<string, number>; effectStarts: Record<string, number> };
 
 /** A shot and an effect nothing is changed about, and a bed left under the whole picture. */
-export const WHOLE: ShotDraft = { trim_start_seconds: 0, trim_end_seconds: 0, line_gain_db: 0 };
+export const WHOLE: ShotDraft = { trim_start_seconds: 0, trim_end_seconds: 0, line_gain_db: 0, sound_gain_db: 0 };
 export const UNCUT: EffectDraft = { trim_start_seconds: 0, trim_end_seconds: 0, fade_out_seconds: 0, gain_db: 0, removed: false };
 export const UNPLACED: BedEdit = {
   start_seconds: null,
@@ -79,7 +84,12 @@ export function draftOf(timeline: Timeline): Draft {
   const effects: Record<string, EffectDraft> = {};
   for (const shot of timeline.shots) {
     if (shot.line) lineStarts[shot.id] = shot.line.start;
-    const edit = { trim_start_seconds: shot.trim_start, trim_end_seconds: shot.trim_end, line_gain_db: shot.line?.gain_db ?? 0 };
+    const edit = {
+      trim_start_seconds: shot.trim_start,
+      trim_end_seconds: shot.trim_end,
+      line_gain_db: shot.line?.gain_db ?? 0,
+      sound_gain_db: shot.sound?.gain_db ?? 0,
+    };
     if (Object.values(edit).some((value) => value)) shots[shot.id] = edit;
     for (const effect of shot.effects) {
       effectStarts[effect.id] = effect.start;
@@ -209,7 +219,17 @@ function shotOfEffect(timeline: Timeline, effectId: string): TimelineShot | unde
  */
 export function editable(timeline: Timeline, item: { shot: string } | { effect: string }): boolean {
   const shot = "shot" in item ? timeline.shots.find((each) => each.id === item.shot) : shotOfEffect(timeline, item.effect);
+  if ("effect" in item && shot?.effects.find((effect) => effect.id === item.effect)?.in_picture) return false;
   return (shot?.video_take ?? null) !== null;
+}
+
+/**
+ * Whether a shot's line can be moved and leveled on its own: not when the clip says it (the workflow makes lines with
+ * the picture), or before there's a video take for the edit to belong to.
+ */
+export function lineEditable(timeline: Timeline, shotId: string): boolean {
+  const shot = timeline.shots.find((each) => each.id === shotId);
+  return !!shot?.line && !shot.line.in_picture && shot.video_take !== null;
 }
 
 /**
@@ -245,7 +265,7 @@ export function trimShot(
 /** Moves a shot's line to start seconds into its clip, within what the shot plays of it. */
 export function moveLine(timeline: Timeline, draft: Draft, shotId: string, start: number): Draft {
   const shot = timeline.shots.find((each) => each.id === shotId);
-  if (!shot?.line || shot.video_take === null) return draft;
+  if (!shot?.line || !lineEditable(timeline, shotId)) return draft;
   const edit = shotEdit(draft.editing, shotId);
   const latest = shot.clip_seconds - edit.trim_end_seconds - (shot.line.seconds ?? 0);
   return { ...draft, lineStarts: { ...draft.lineStarts, [shotId]: ms(clamp(start, edit.trim_start_seconds, latest)) } };
@@ -254,7 +274,7 @@ export function moveLine(timeline: Timeline, draft: Draft, shotId: string, start
 /** Moves a sound effect to start seconds into its shot's clip, within what the shot plays of it. */
 export function moveEffect(timeline: Timeline, draft: Draft, effectId: string, start: number): Draft {
   const shot = shotOfEffect(timeline, effectId);
-  if (!shot || shot.video_take === null) return draft;
+  if (!shot || !editable(timeline, { effect: effectId })) return draft;
   const edit = shotEdit(draft.editing, shot.id);
   const latest = shot.clip_seconds - edit.trim_end_seconds - TICK;
   return { ...draft, effectStarts: { ...draft.effectStarts, [effectId]: ms(clamp(start, edit.trim_start_seconds, latest)) } };
@@ -268,6 +288,11 @@ function gain(rules: GainLimits, db: number): number {
 
 export function setLineGain(draft: Draft, rules: GainLimits, shotId: string, db: number): Draft {
   return withShot(draft, shotId, { line_gain_db: gain(rules, db) });
+}
+
+/** Sets the level of the sound a shot's clip was made with. */
+export function setSoundGain(draft: Draft, rules: GainLimits, shotId: string, db: number): Draft {
+  return withShot(draft, shotId, { sound_gain_db: gain(rules, db) });
 }
 
 type EffectLimits = GainLimits & Pick<ProjectRules, "min_effect_seconds" | "max_bed_fade_seconds">;
@@ -568,19 +593,32 @@ export function toRequest(timeline: Timeline, draft: Draft): SceneEdit {
   const shots = { ...timeline.editing.shots };
   for (const shot of timeline.shots) {
     if (shot.video_take === null) continue;
-    const { trim_start_seconds, trim_end_seconds, line_gain_db } = shotEdit(draft.editing, shot.id);
+    const { trim_start_seconds, trim_end_seconds, sound_gain_db, ...line } = shotEdit(draft.editing, shot.id);
+    let line_gain_db = line.line_gain_db;
+    // What's kept of a line or effect the clip makes, for when it's made on its own again: it isn't edited here.
+    const stored = timeline.editing.shots[shot.id]?.[shot.video_take];
     const moved = (start: number | undefined, planned: number) => (start === undefined || start === planned ? null : start);
     const effects: Record<string, EffectEdit> = {};
     for (const effect of shot.effects) {
+      if (effect.in_picture) {
+        const kept = stored?.effects[effect.id];
+        if (kept) effects[effect.id] = kept;
+        continue;
+      }
       const cut = effectEdit(draft.editing, effect.id);
       const start_seconds = moved(draft.effectStarts[effect.id], effect.planned_start);
       // A start of 0 is a move, when the script plans it later.
       if (start_seconds !== null || Object.values(cut).some((value) => value)) effects[effect.id] = { start_seconds, ...cut };
     }
-    const line_start_seconds = shot.line ? moved(draft.lineStarts[shot.id], shot.line.planned_start) : null;
-    const edit: ShotEdit = { trim_start_seconds, trim_end_seconds, line_start_seconds, line_gain_db, effects };
+    let line_start_seconds = shot.line ? moved(draft.lineStarts[shot.id], shot.line.planned_start) : null;
+    if (shot.line?.in_picture) {
+      line_start_seconds = stored?.line_start_seconds ?? null;
+      line_gain_db = stored?.line_gain_db ?? 0;
+    }
+    const edit: ShotEdit = { trim_start_seconds, trim_end_seconds, line_start_seconds, line_gain_db, sound_gain_db, effects };
     const takes = { ...shots[shot.id] };
-    if (trim_start_seconds || trim_end_seconds || line_start_seconds !== null || line_gain_db || Object.keys(effects).length) {
+    const changed = trim_start_seconds || trim_end_seconds || line_start_seconds !== null || line_gain_db || sound_gain_db;
+    if (changed || Object.keys(effects).length) {
       takes[shot.video_take] = edit;
     } else {
       delete takes[shot.video_take];
@@ -642,6 +680,8 @@ export function history(state: History, action: HistoryAction): History {
 
 export const lineKey = (shotId: string) => `line/${shotId}`;
 export const effectKey = (effectId: string) => `effect/${effectId}`;
+/** The sound a shot's clip was made with: its video take's soundtrack. */
+export const clipSoundKey = (shotId: string) => `sound/${shotId}`;
 
 /**
  * A sound the preview plays: from start (in the scene) until end (null for until its file ends), starting offset
@@ -686,6 +726,16 @@ export function mixPlan(
   timeline.shots.forEach((shot, index) => {
     if (only && only.shot !== shot.id) return;
     const place = layout.shots[index];
+    if (shot.sound && shot.video_take !== null) {
+      // As long as the shot plays, from as far into its clip as it starts.
+      const db = mix.clip_db + shotEdit(draft.editing, shot.id).sound_gain_db;
+      const end = ms(place.start + place.seconds);
+      sounds.push({ ...once, key: clipSoundKey(shot.id), start: place.start, end, offset: place.offset, gain: factor(db) });
+      if (shot.line?.in_picture && shot.line.seconds !== null) {
+        const start = sceneTime(place, shot.line.start);
+        spoken.push([start, ms(start + shot.line.seconds)]);
+      }
+    }
     if (shot.line && shot.line.take !== null) {
       const start = sceneTime(place, draft.lineStarts[shot.id] ?? shot.line.start);
       const db = mix.voice_db + shotEdit(draft.editing, shot.id).line_gain_db;

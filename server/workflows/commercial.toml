@@ -1,0 +1,94 @@
+# A campaign of commercials: spots of a few seconds to a minute, each cut from a few shots around a product, often told
+# in voice-over and ending on a logo or packshot (the spot's end card, set in its editor). The product's reference
+# images are its props marked "must match exactly", and a jingle or brand sound is one of the campaign's tracks.
+# See docs/workflows.md for what a workflow file can set.
+
+name = "Commercial campaign"
+description = "A campaign of commercials: short spots, each cut from a few shots, often told in voice-over and ending on a logo."
+steps = [
+    "script",
+    "reference_image",
+    "voice",
+    "keyframe",
+    "video",
+    "lipsync",
+    "sound_effect",
+    "ambience",
+    "music",
+    "subtitles",
+    "assembly",
+]
+
+[names]
+project = "campaign"
+projects = "campaigns"
+scene = "spot"
+scenes = "spots"
+
+[sounds]
+line = "voice"
+effect = "sound_effect"
+ambience = "ambience"
+music = "music"
+
+[script]
+narration = true
+dialogue = true
+
+# Music isn't offered in the video: each clip would make its own, which breaks at every cut.
+
+[choices.speech]
+label = "What's said"
+default = "both"
+
+[choices.speech.options.both]
+label = "Voice-over and dialogue"
+description = "A voice-over can speak over the picture, and characters can speak on screen, lip-synced."
+
+[choices.speech.options.voice_over]
+label = "Voice-over only"
+description = "Every line is heard over the picture, never said on screen, so no mouth needs matching (no lip sync). A character can still be the voice."
+script.dialogue = false
+leave_out = ["lipsync"]
+
+[choices.lines]
+label = "Spoken lines"
+default = "voice"
+
+[choices.lines.options.voice]
+label = "Voiced on their own"
+description = "The speech model speaks each line in its speaker's voice (a brand voice can be cloned from a recording), and it can be redone, moved and leveled on its own."
+
+[choices.lines.options.video]
+label = "Spoken in the video"
+description = "The video model speaks each line, in the speaker's voice on its platform when it takes voices; otherwise a voice can change from shot to shot. Changing a line means making the video again, and its timing and captions are estimated from its words."
+sounds.line = "video"
+leave_out = ["voice", "lipsync"]
+
+[choices.effects]
+label = "Sound effects"
+default = "separate"
+
+[choices.effects.options.separate]
+label = "Made on their own"
+description = "Each sound effect (a can opening, a pour) is made by the sound model, so it can be redone, moved, trimmed, leveled and removed in the editor."
+
+[choices.effects.options.video]
+label = "Made with the video"
+description = "The video model makes each shot's sound effects with its picture, so they match what's seen. They're part of the clip's sound: only its level can change, and redoing one means making the video again."
+sounds.effect = "video"
+leave_out = ["sound_effect"]
+
+[choices.ambience]
+label = "Ambience"
+default = "separate"
+
+[choices.ambience.options.separate]
+label = "Made on its own"
+description = "The spot's background sound is one bed, made by the sound model, that plays on under every shot."
+
+[choices.ambience.options.video]
+label = "Made with the video"
+description = "Each shot's clip makes its own background sound, which can change at every cut."
+sounds.ambience = "video"
+leave_out = ["ambience"]

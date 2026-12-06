@@ -36,18 +36,23 @@ const MODEL_LABELS: Record<ModelType, { name: string; makes: string; icon: IconN
  */
 export function ModelChooser({
   models,
+  types: used,
   chosen,
   onChoose,
   seeds,
   onSeed,
 }: {
   models: Model[];
+  // The types of model the project's workflow uses; only those are offered.
+  types: ModelType[];
   chosen: ModelChoices;
   onChoose: (type: ModelType, model: ModelRef) => void;
   seeds: Seeds;
   onSeed: (type: ModelType, seed: number | null) => void;
 }) {
-  const types = useRules().model_types.filter((type) => models.some((model) => model.type === type));
+  const types = useRules().model_types.filter(
+    (type) => used.includes(type) && models.some((model) => model.type === type),
+  );
   return (
     <Section
       id="models"

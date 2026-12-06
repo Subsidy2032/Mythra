@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 
 import controls from "@/components/controls.module.css";
+import { useNames } from "@/components/names";
 import type { SaveState } from "@/lib/action-errors";
 import type { Cut, CutKind, Editing } from "@/lib/api";
 import { idLabel } from "@/lib/scene-board";
@@ -13,7 +14,8 @@ import { saveCut, saveEdges } from "./actions";
 import styles from "./scene.module.css";
 
 const BUSY = "Wait for the running job to finish, or stop it";
-const CHANGES = "Only the captions and the whole scene change; nothing is made again.";
+/** What changing a transition or an edge makes again, with what the workflow calls a scene. */
+const changes = (scene: string) => `Only the captions and the whole ${scene} change; nothing is made again.`;
 
 /** Runs a save, then shows its error or closes the form; the page refreshes to show what changed. */
 function useSave() {
@@ -55,6 +57,7 @@ export function CutRow({
   columns: number;
   maxSeconds: number;
 }) {
+  const names = useNames();
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<CutKind>(cut?.kind ?? "cut");
   const [seconds, setSeconds] = useState(String(cut?.seconds ?? 0.5));
@@ -96,7 +99,7 @@ export function CutRow({
               </label>
             )}
             <p className={controls.hint}>
-              {CUT_KINDS.find((each) => each.kind === kind)?.hint} {CHANGES}
+              {CUT_KINDS.find((each) => each.kind === kind)?.hint} {changes(names.scene)}
             </p>
             <div className={styles.directionActions}>
               <button type="button" className={controls.secondary} onClick={() => setOpen(false)}>
@@ -151,6 +154,7 @@ export function EdgesForm({
   maxFade: number;
   maxBlack: number;
 }) {
+  const names = useNames();
   const [open, setOpen] = useState(false);
   const starting = () => {
     const [opening, ending] = [edgeDraft(editing.opening), edgeDraft(editing.ending)];
@@ -193,7 +197,7 @@ export function EdgesForm({
   return (
     <form
       className={`${styles.edgesForm} ${controls.fields}`}
-      aria-label="How the scene opens and ends"
+      aria-label={`How the ${names.scene} opens and ends`}
       noValidate
       onSubmit={(event) => {
         event.preventDefault();
@@ -207,8 +211,8 @@ export function EdgesForm({
         {field("blackAfter", "Black after, seconds", maxBlack)}
       </div>
       <p className={controls.hint}>
-        Fades go over the first and last shot; black adds to the scene&apos;s length. A commercial usually ends on a fade
-        to black. {CHANGES}
+        Fades go over the first and last shot; black adds to the {names.scene}&apos;s length. A commercial usually ends on a fade
+        to black. {changes(names.scene)}
       </p>
       <div className={styles.directionActions}>
         <button type="button" className={controls.secondary} onClick={() => setOpen(false)}>

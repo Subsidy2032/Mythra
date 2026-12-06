@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
-import { ApiError, getProject, getScript, listJobs, type BibleEntry, type Script } from "@/lib/api";
+import { NamesProvider } from "@/components/names";
+import { ApiError, getProject, getProjectWorkflow, getScript, listJobs, type BibleEntry, type Script } from "@/lib/api";
 import { getSessionToken, requireUser } from "@/lib/session";
 
 import { saveSceneScript } from "./actions";
@@ -21,8 +22,9 @@ export default async function ScriptPage({ params }: PageProps<"/projects/[id]/s
   const scene = Number(n);
   if (!Number.isInteger(scene) || scene < 1) notFound();
   const token = (await getSessionToken())!;
-  const [project, script, jobs] = await Promise.all([
+  const [project, workflow, script, jobs] = await Promise.all([
     getProject(token, id),
+    getProjectWorkflow(token, id),
     // 409 while the scene has no script.
     getScript(token, id, scene).catch((error): Script | null => {
       if (error instanceof ApiError && error.status === 409) return null;
@@ -34,19 +36,21 @@ export default async function ScriptPage({ params }: PageProps<"/projects/[id]/s
     throw error;
   });
   return (
-    <ScriptForm
-      projectId={project.id}
-      projectTitle={project.title}
-      scene={scene}
-      script={script}
-      bible={{
-        characters: choices(project.characters),
-        locations: choices(project.locations),
-        props: choices(project.props),
-        tracks: project.tracks.map(({ id: trackId, name, kind }) => ({ id: trackId, name, kind })),
-      }}
-      busy={jobs.length > 0}
-      action={saveSceneScript.bind(null, project.id, scene)}
-    />
+    <NamesProvider names={workflow.names}>
+      <ScriptForm
+        projectId={project.id}
+        projectTitle={project.title}
+        scene={scene}
+        script={script}
+        bible={{
+          characters: choices(project.characters),
+          locations: choices(project.locations),
+          props: choices(project.props),
+          tracks: project.tracks.map(({ id: trackId, name, kind }) => ({ id: trackId, name, kind })),
+        }}
+        busy={jobs.length > 0}
+        action={saveSceneScript.bind(null, project.id, scene)}
+      />
+    </NamesProvider>
   );
 }

@@ -25,6 +25,7 @@ from server.api.schemas import (
 )
 from server.constants.ai_platforms import ModelType
 from server.production.models import Character, Location, ModelChoice, Project, Prop, Shot
+from server.production.workflow import workflow_files
 
 router = APIRouter(tags=["projects"])
 PROJECT = "/projects/{project_id}"
@@ -40,7 +41,12 @@ def project_rules() -> ProjectRulesOut:
 @router.get("/projects")
 def list_projects(pipeline: PipelineDep) -> list[ProjectSummary]:
     """Every project, newest first."""
-    return [ProjectSummary(**summary._asdict()) for summary in pipeline.store.project_summaries()]
+    files = workflow_files()
+    return [
+        ProjectSummary(**summary._asdict(), workflow_name=files[summary.workflow].name if summary.workflow in files
+                       else summary.workflow)
+        for summary in pipeline.store.project_summaries()
+    ]
 
 
 @router.post("/projects", status_code=201)
@@ -55,6 +61,8 @@ def create_project(body: ProjectCreate, pipeline: PipelineDep) -> Project:
         project_id=body.id,
         models=models,
         seeds=body.seeds,
+        workflow=body.workflow,
+        workflow_choices=body.workflow_choices,
     )
 
 

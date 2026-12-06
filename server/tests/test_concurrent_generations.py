@@ -172,13 +172,13 @@ def test_an_exclusive_generation_runs_alone_in_its_project(pipeline, queue, proj
 
     assert queue.start_generation(first, VOICE_1, None, exclusive=False) is None
     assert queue.start_generation(second, SCRIPT, None, exclusive=True) == (
-        "The script runs alone in the project, so it waits for what's being made there"
+        "The script runs alone in the film, so it waits for what's being made there"
     )
 
     queue.finish_generation(first, VOICE_1, done=True)
     assert queue.start_generation(second, SCRIPT, None, exclusive=True) is None
     assert queue.start_generation(first, VOICE_2, None, exclusive=False) == (
-        "Waits while the script is made, since nothing else in the project runs beside it"
+        "Waits while the script is made, since nothing else in the film runs beside it"
     )
     assert queue.start_generation(elsewhere, VOICE_1, None, exclusive=False) is None
 

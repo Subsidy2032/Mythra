@@ -13,7 +13,7 @@ before it can run is its needs().
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, get_args
 
 from server.clients.payloads import MusicInput, SoundInput
 from server.clients.usage import Size
@@ -24,8 +24,13 @@ from server.production.target import Target
 if TYPE_CHECKING:
     from server.production.context import StepContext
     from server.production.steps.tracks import TrackKindInfo
+    from server.production.workflow import Workflow
 
 Scope = Literal["scene", "shot", "effect", "asset"]
+# The kinds of sound in a scene: a shot's spoken line, and the kinds of the project's tracks (TrackKind). A project's
+# workflow says which step makes each (server/production/workflow.py).
+SoundKind = Literal["line", "effect", "ambience", "music"]
+SOUND_KINDS: tuple[SoundKind, ...] = get_args(SoundKind)
 
 
 class StepError(Exception):
@@ -89,10 +94,17 @@ class Step(ABC):
     MODEL_TYPE: ClassVar[ModelType | None]
     SCOPE: ClassVar[Scope]
     EXTENSION: ClassVar[str]
-    # Where next_actions() offers the step: the name of a step it comes after and of one it comes before, or None for
-    # no step on that side. Every step sets both, and together they must give exactly one order (see order.py).
-    AFTER: ClassVar[str | None]
-    BEFORE: ClassVar[str | None]
+    # Which steps a project runs, and in what order, is its workflow's (server/workflows/). What a step says about
+    # its place in one:
+    # The kinds of sound it can make; a workflow's [sounds] says which step makes each. One that makes lines is a
+    # LineMaker too.
+    MAKES: ClassVar[frozenset[SoundKind]] = frozenset()
+    # Whether its output is a shot's picture, so any sound it makes is part of the shot's clip; every workflow has one.
+    PICTURE: ClassVar[bool] = False
+    # Steps that must come before it in every workflow that runs it.
+    REQUIRES: ClassVar[tuple[str, ...]] = ()
+    # Whether it sends a shot's reference images to its model.
+    SENDS_REFERENCES: ClassVar[bool] = False
     # For the step that makes one kind of the project's tracks, and can use one of them as its output: that kind.
     TRACK: ClassVar["TrackKindInfo | None"] = None
     # Whether a file made elsewhere can be uploaded as a take (the script is edited instead).
@@ -117,6 +129,11 @@ class Step(ABC):
     @abstractmethod
     def targets(self, ctx: "StepContext") -> list[Target]:
         """What this step produces output for in the context's scene."""
+
+    def check_workflow(self, workflow: "Workflow") -> str | None:
+        """What keeps the step from running in a workflow, beyond its REQUIRES (such as lip sync, which needs lines
+        made on their own), or None. Checked whenever workflows are loaded."""
+        return None
 
     @property
     def changeable(self) -> bool:
@@ -172,6 +189,19 @@ class Step(ABC):
         """Why a usable take no longer fits the project, though it was made from the inputs it has now (such as a
         script that uses a character since deleted), which makes it stale; or None."""
         return None
+
+
+class LineMaker(ABC):
+    """A step that can make a shot's spoken line: other steps learn how long it is, and wait for it, through the one
+    the project's workflow names (server/production/timing.py), never by its name."""
+
+    @abstractmethod
+    def line_seconds(self, ctx: "StepContext", target: Target) -> float | None:
+        """How long the shot's line lasts, in seconds, or None for a shot without one, or while it isn't known."""
+
+    def line_dependencies(self, ctx: "StepContext", target: Target) -> list[tuple[str, Target]]:
+        """The slots that have to be done or skipped before line_seconds() knows the line's length."""
+        return []
 
 
 def plan_size(plan: Plan) -> Size | None:

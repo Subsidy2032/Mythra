@@ -25,7 +25,8 @@ def test_create_project_defaults_every_step_to_mock(pipeline):
     project = pipeline.create_project("My Movie", "A premise")
     assert project.id == "my-movie"
     assert {choice.platform for choice in project.model_choices.values()} == {"mock"}
-    assert set(project.model_choices) == {step.NAME for step in pipeline_module.STEPS if step.MODEL_TYPE}
+    every_step = pipeline_module.STEPS_BY_NAME.values()
+    assert set(project.model_choices) == {step.NAME for step in every_step if step.MODEL_TYPE}
     assert "subtitles" not in project.model_choices
 
 

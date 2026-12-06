@@ -86,6 +86,8 @@ class ModelRow(Base):
     supports_voice_cloning: Mapped[bool] = mapped_column(Boolean, server_default=false())
     supports_seed: Mapped[bool] = mapped_column(Boolean, server_default=false())
     supports_audio_reference: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    supports_sound: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    max_voices: Mapped[int] = mapped_column(Integer, server_default="0")
     retired: Mapped[bool] = mapped_column(Boolean)
     is_default: Mapped[bool] = mapped_column(Boolean, server_default=false())
     notes: Mapped[str] = mapped_column(Text)
@@ -101,6 +103,9 @@ class ProjectRow(Base):
     aspect_ratio: Mapped[str] = mapped_column(String(16))
     # A LoudnessTarget (server/production/models.py).
     loudness: Mapped[str] = mapped_column(String(16), server_default="web")
+    # Its workflow's ID (server/workflows/), and the option it picked for each of the workflow's choices.
+    workflow: Mapped[str] = mapped_column(String(64), server_default="film")
+    workflow_choices: Mapped[dict] = mapped_column(JSONB, server_default="{}")
     narrator_voices: Mapped[dict] = mapped_column(JSONB)
     # A VoiceSample (server/production/models.py), or null.
     narrator_voice_sample: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))

@@ -28,6 +28,7 @@ from server.constants.ai_platforms import Model, ModelType
 from server.production.audio import InvalidAudioError, read_audio
 from server.production.context import client_for
 from server.production.models import (
+    DEFAULT_WORKFLOW,
     MAX_DOCUMENT_CHARS,
     MAX_SEED,
     AspectRatio,
@@ -48,11 +49,10 @@ from server.production.steps.tracks import track_kind, track_steps
 SuggestionField = Literal["title", "premise", "style", "name", "description", "image", "voice", "audio"]
 PROJECT_FIELDS = ("title", "premise", "style")
 # The step whose chosen model makes each kind of suggestion in an existing project; a track's audio is made by the
-# step that makes its kind of track (track_steps).
+# step that makes its kind of track (track_steps), and the voices offered are those of the model that speaks the
+# lines (the workflow's speaking_step).
 TEXT_STEP = "script"
 IMAGE_STEP = "reference_image"
-# The voices offered are those of this step's model.
-VOICE_STEP = "voice"
 # Every text suggestion prompt starts with this; the mock text client looks for it to reply with text, not a script.
 PROMPT_OPENING = "You are helping to set up a movie project."
 # Heads the list of voices in a voice prompt, one "- <id>: <name>, <description>" per line; the mock text client
@@ -132,6 +132,10 @@ class SuggestionRequest(Record):
     # catalog's default models.
     project_id: Id | None = None
     models: dict[ModelType, ModelChoice] = {}
+    # A draft's workflow and the options picked, which say whose voices a voice is chosen from (the model that speaks
+    # the lines); an existing project's own are used.
+    workflow: Id = DEFAULT_WORKFLOW
+    workflow_choices: dict[Id, Id] = {}
     # For a model that takes one (supports_seed): the same seed and form make the same suggestion. Without it, such a
     # model gets a new seed, returned with the suggestion.
     seed: Seed | None = None

@@ -22,7 +22,7 @@ from server.clients.base_client import BaseClient
 from server.clients.mock_client.mock_client import silent_mp3
 from server.clients.mock_client.mock_mp4 import frame_size, mp3_seconds, mp4, mp4_shape, panning, talking
 from server.clients.payloads import AudioOutput, LipSyncInput, TextInput, VideoInput, Voice
-from server.clients.speech_client import SpeechVoices, VoiceCloning
+from server.clients.voices import VoiceCloning, Voices
 from server.config import get_settings
 from server.constants.ai_platforms import Model, ModelType, Platform
 from server.costs.prices import Prices
@@ -32,7 +32,7 @@ from server.paths import ALEMBIC_INI_FILE
 from server.production.jobs import JobQueue
 from server.production.limits import Limits
 from server.production.media import MediaStore
-from server.production.pipeline import STEPS, Pipeline
+from server.production.pipeline import STEPS_BY_NAME, Pipeline
 from server.production.store import ProjectStore
 from server.production.worker import Worker
 
@@ -99,7 +99,7 @@ KIT_MODELS = [
     Model(KIT_PLATFORM, "kit-image", ModelType.IMAGE, max_reference_images=4, aspect_ratios=("16:9", "1:1"),
           supports_seed=True),
     Model(KIT_PLATFORM, "kit-video", ModelType.VIDEO, max_reference_images=2, supports_first_frame=True,
-          clip_seconds=(4, 8), aspect_ratios=("16:9", "1:1")),
+          clip_seconds=(4, 8), aspect_ratios=("16:9", "1:1"), supports_sound=True, max_voices=2),
     Model(KIT_PLATFORM, "kit-video-basic", ModelType.VIDEO, clip_seconds=(10,), aspect_ratios=("16:9",)),
     Model(KIT_PLATFORM, "kit-video-unknown", ModelType.VIDEO, aspect_ratios=("16:9",)),
     Model(KIT_PLATFORM, "kit-speech", ModelType.SPEECH, supports_voice_cloning=True),
@@ -166,9 +166,11 @@ def kit_mp3(label: str, seconds: float) -> bytes:
 
 
 def kit_video(request: VideoInput) -> bytes:
-    """A real MP4 as long as asked for, so a scene made on the kit platform can be assembled."""
+    """A real MP4 as long as asked for, so a scene made on the kit platform can be assembled; with a (silent)
+    soundtrack when it's asked for one."""
     width, height = frame_size(request.aspect_ratio)
-    return mp4(width, height, KIT_VIDEO_COLOR, panning(width, height, request.duration_seconds))
+    sound = silent_mp3(request.duration_seconds).data if request.sound is not None else None
+    return mp4(width, height, KIT_VIDEO_COLOR, panning(width, height, request.duration_seconds), sound)
 
 
 def kit_lipsync(request: LipSyncInput) -> bytes:
@@ -244,7 +246,7 @@ QUIET_SPEECH = Model(QUIET_PLATFORM, "kit-quiet-speech", ModelType.SPEECH)
 
 
 class QuietSpeechClient(
-    Recording, BaseClient[Any, Any], SpeechVoices, platform=QUIET_PLATFORM, model_type=ModelType.SPEECH
+    Recording, BaseClient[Any, Any], Voices, platform=QUIET_PLATFORM, model_type=ModelType.SPEECH
 ):
     def voices(self) -> list[Voice]:
         return [Voice("hush", "Hush", "A whisper")]
@@ -262,11 +264,14 @@ class KitImageClient(KitClient, model_type=ModelType.IMAGE):
     pass
 
 
-class KitVideoClient(KitClient, model_type=ModelType.VIDEO):
-    pass
+class KitVideoClient(KitClient, Voices, model_type=ModelType.VIDEO):
+    """The kit's voices are its platform's, which its video model speaks in too."""
+
+    def voices(self) -> list[Voice]:
+        return KIT_VOICES
 
 
-class KitSpeechClient(KitClient, SpeechVoices, VoiceCloning, model_type=ModelType.SPEECH):
+class KitSpeechClient(KitClient, Voices, VoiceCloning, model_type=ModelType.SPEECH):
     def voices(self) -> list[Voice]:
         return KIT_VOICES
 
@@ -362,7 +367,7 @@ def kit_project(pipeline, title, premise="A traveller returns home.", **options)
     It has no seeds unless given some, so each run picks a new one: tests about seeds set them.
     """
     project = pipeline.create_project(title, premise, **{"seeds": {}, **options})
-    for step in (step for step in STEPS if step.MODEL_TYPE):
+    for step in (step for step in STEPS_BY_NAME.values() if step.MODEL_TYPE):
         model = next(model for model in KIT_MODELS if model.type is step.MODEL_TYPE)
         pipeline.set_model(project.id, step.NAME, model.platform, model.id)
     return project.id

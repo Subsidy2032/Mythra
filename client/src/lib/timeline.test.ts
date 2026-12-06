@@ -36,6 +36,7 @@ import {
   setEffectGain,
   setEndCard,
   setLineGain,
+  setSoundGain,
   toRequest,
   trimBed,
   trimEffect,
@@ -68,10 +69,10 @@ const EDITING: DraftEditing = {
   end_card: null,
 };
 
-const UNTRIMMED = { trim_start: 0, trim_end: 0, fade_out: 0, gain_db: 0, removed: false };
+const UNTRIMMED = { trim_start: 0, trim_end: 0, fade_out: 0, gain_db: 0, removed: false, in_picture: false };
 // A shot's and an effect's edit as saved, changing nothing but what's given.
 const shotEdit = (fields: Partial<ShotEdit>): ShotEdit => ({
-  ...{ trim_start_seconds: 0, trim_end_seconds: 0, line_start_seconds: null, line_gain_db: 0, effects: {} },
+  ...{ trim_start_seconds: 0, trim_end_seconds: 0, line_start_seconds: null, line_gain_db: 0, sound_gain_db: 0, effects: {} },
   ...fields,
 });
 const effectEdit = (fields: Partial<EffectEdit>): EffectEdit => ({
@@ -82,7 +83,7 @@ const effectEdit = (fields: Partial<EffectEdit>): EffectEdit => ({
 function shot(id: string, fields: Partial<TimelineShot> = {}): TimelineShot {
   return {
     ...{ id, start: 0, seconds: 4, clip_seconds: 4, trim_start: 0, trim_end: 0, cut: null },
-    ...{ picture_step: "video", picture_take: 1, video_take: 1, line: null, effects: [] },
+    ...{ picture_step: "video", picture_take: 1, video_take: 1, line: null, effects: [], sound: null },
     ...fields,
   };
 }
@@ -96,11 +97,11 @@ const SCENE: Timeline = {
   card_end: 12,
   shots: [
     shot("shot_01", {
-      line: { start: 0.5, planned_start: 0.5, take: 1, seconds: 3, gain_db: 0, lip_synced: false },
+      line: { start: 0.5, planned_start: 0.5, take: 1, seconds: 3, gain_db: 0, lip_synced: false, in_picture: false },
       effects: [{ id: "sfx_01", description: "Thunder", start: 1, planned_start: 1, take: 1, seconds: 2, ...UNTRIMMED }],
     }),
     shot("shot_02", { effects: [{ id: "sfx_02", description: "A door slams", start: 3, planned_start: 3, take: 1, seconds: 1, ...UNTRIMMED }] }),
-    shot("shot_03", { line: { start: 0, planned_start: 0, take: 1, seconds: 3, gain_db: 0, lip_synced: true } }),
+    shot("shot_03", { line: { start: 0, planned_start: 0, take: 1, seconds: 3, gain_db: 0, lip_synced: true, in_picture: false } }),
   ],
   music: { step: "music", take: 1, seconds: 12, loop: false, place: { start: 0, end: 12, offset: 0, fade_in: 0, fade_out: 1, gain_db: 0 } },
   ambience: { step: "ambience", take: 1, seconds: 4.5, loop: true, place: { start: 0, end: 12, offset: 0, fade_in: 0, fade_out: 1, gain_db: 0 } },
@@ -131,7 +132,7 @@ describe("layOut", () => {
   });
 
   it("plays a trimmed shot from its offset, for what's left of it", () => {
-    const editing: DraftEditing = { ...EDITING, shots: { shot_01: { trim_start_seconds: 0.5, trim_end_seconds: 0, line_gain_db: 0 } } };
+    const editing: DraftEditing = { ...EDITING, shots: { shot_01: { trim_start_seconds: 0.5, trim_end_seconds: 0, line_gain_db: 0, sound_gain_db: 0 } } };
     const layout = layOut(SCENE, editing, RULES);
     expect(starts(editing)).toEqual([[0, 3.5, 0.5], [3.5, 4, 0], [7.5, 4, 0]]);
     // The line, 0.5 s into the clip, is heard as the shot starts.
@@ -146,7 +147,7 @@ describe("draftOf", () => {
       shots: [
         shot("shot_01", {
           trim_end: 0.5,
-          line: { start: 0.5, planned_start: 0.5, take: 2, seconds: 3, gain_db: -3, lip_synced: false },
+          line: { start: 0.5, planned_start: 0.5, take: 2, seconds: 3, gain_db: -3, lip_synced: false, in_picture: false },
           effects: [{ id: "sfx_01", description: "Thunder", start: 1, planned_start: 1, take: 1, seconds: 2, ...UNTRIMMED, gain_db: 4 }],
         }),
         shot("shot_02", {
@@ -535,6 +536,54 @@ describe("history", () => {
   });
 });
 
+// The scene with the clips making their own sound: shot_01's line and both shots' effects are in the clips, with a
+// move of the thunder kept from when it was made on its own.
+const KEPT = effectEdit({ start_seconds: 2, gain_db: -6 });
+const IN_PICTURE: Timeline = {
+  ...SCENE,
+  shots: SCENE.shots.slice(0, 2).map((each) => ({
+    ...each,
+    line: each.line && { ...each.line, take: null, seconds: 1.7, in_picture: true },
+    effects: each.effects.map((effect) => ({ ...effect, take: null, in_picture: true })),
+    sound: { kinds: ["line", "effect"], gain_db: 0 },
+  })),
+  editing: { ...SAVED, shots: { shot_01: { 1: shotEdit({ effects: { sfx_01: KEPT } }) } } },
+};
+
+describe("sound made with the picture", () => {
+  const draft = draftOf(IN_PICTURE);
+
+  it("can't be moved, trimmed or leveled on its own", () => {
+    expect(editable(IN_PICTURE, { effect: "sfx_01" })).toBe(false);
+    expect(moveEffect(IN_PICTURE, draft, "sfx_01", 2)).toBe(draft);
+    expect(moveLine(IN_PICTURE, draft, "shot_01", 1)).toBe(draft);
+    // The shot itself still can be.
+    expect(editable(IN_PICTURE, { shot: "shot_01" })).toBe(true);
+  });
+
+  it("keeps edits of what the clip makes, and saves the clip sound's level", () => {
+    const changed = setSoundGain(draft, RULES, "shot_02", -4);
+    expect(toRequest(IN_PICTURE, changed).editing.shots).toEqual({
+      shot_01: { 1: shotEdit({ effects: { sfx_01: KEPT } }) },
+      shot_02: { 1: shotEdit({ sound_gain_db: -4 }) },
+    });
+    expect(isChanged(IN_PICTURE, draft)).toBe(false);
+  });
+
+  it("plays each clip's sound under its shot, and ducks under the lines it says", () => {
+    const { sounds, spoken } = mixPlan(IN_PICTURE, setSoundGain(draft, RULES, "shot_02", -6), RULES);
+    expect(sounds.filter((sound) => sound.key.startsWith("sound/")).map(({ key, start, end, offset, gain }) => (
+      [key, start, end, offset, Math.round(gain * 1000) / 1000]
+    ))).toEqual([
+      ["sound/shot_01", 0, 4, 0, 1],
+      ["sound/shot_02", 4, 8, 0, Math.round(10 ** (-6 / 20) * 1000) / 1000],
+    ]);
+    // Nothing of what the clips make plays on its own.
+    expect(sounds.some((sound) => sound.key.startsWith("effect/") || sound.key.startsWith("line/"))).toBe(false);
+    expect(spoken).toEqual([[0.5, 2.2]]);
+  });
+});
+
 describe("mixPlan", () => {
   const byKey = (sounds: PlannedSound[]) => Object.fromEntries(sounds.map((sound) => [sound.key, sound]));
 
@@ -582,7 +631,7 @@ describe("mixPlan", () => {
   it("leaves out what isn't made yet", () => {
     const unmade: Timeline = {
       ...SCENE,
-      shots: [shot("shot_01", { line: { start: 0, planned_start: 0, take: null, seconds: null, gain_db: 0, lip_synced: false } })],
+      shots: [shot("shot_01", { line: { start: 0, planned_start: 0, take: null, seconds: null, gain_db: 0, lip_synced: false, in_picture: false } })],
       music: { ...SCENE.music!, take: null },
       ambience: null,
     };
@@ -634,7 +683,7 @@ describe("pictureAt", () => {
 
   it("shows the shot playing, from its offset", () => {
     expect(layers(EDITING, 5)).toEqual([["shot_02", 1, 1]]);
-    const trimmed = { ...EDITING, shots: { shot_02: { trim_start_seconds: 1.5, trim_end_seconds: 0, line_gain_db: 0 } } };
+    const trimmed = { ...EDITING, shots: { shot_02: { trim_start_seconds: 1.5, trim_end_seconds: 0, line_gain_db: 0, sound_gain_db: 0 } } };
     expect(layers(trimmed, 5)).toEqual([["shot_02", 2.5, 1]]);
     expect(layers(EDITING, 12)).toEqual([]);
   });

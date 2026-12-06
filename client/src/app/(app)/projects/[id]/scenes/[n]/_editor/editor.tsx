@@ -5,9 +5,11 @@ import { useEffect, useMemo, useReducer, useRef, useState, useTransition, type K
 
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
+import { useNames } from "@/components/names";
 import type { Graphic, ProjectRules, SceneEdit, Timeline } from "@/lib/api";
 import type { SaveState } from "@/lib/action-errors";
 import { andList } from "@/lib/project-form";
+import { capitalized } from "@/lib/workflow";
 import { idLabel } from "@/lib/scene-board";
 import {
   cardAt,
@@ -94,6 +96,7 @@ export function Editor({
   save: (edit: SceneEdit, steps: string[]) => Promise<SaveState>;
   addGraphic: AddGraphic;
 }) {
+  const names = useNames();
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const room = useRef<HTMLDivElement>(null);
@@ -190,7 +193,7 @@ export function Editor({
     }
   }
 
-  const title = only ? idLabel(only) : `Scene ${scene}`;
+  const title = only ? idLabel(only) : `${capitalized(names.scene)} ${scene}`;
   const busyTitle = busy ? BUSY : undefined;
   return (
     <dialog
@@ -247,7 +250,7 @@ export function Editor({
           {only && (timeline.music || timeline.ambience) && (
             <label className={styles.check}>
               <input type="checkbox" checked={withBeds} onChange={(event) => setWithBeds(event.target.checked)} />
-              With the scene&apos;s music and ambience
+              With the {names.scene}&apos;s music and ambience
             </label>
           )}
           <label className={styles.zoom}>
@@ -307,8 +310,9 @@ export function Editor({
         <footer className={styles.footer}>
           <div className={styles.notes}>
             <p className={controls.hint}>
-              The preview plays the scene&apos;s own files as they&apos;re mixed here; the finished scene is also brought to
-              the project&apos;s loudness. Saving only puts the captions and the whole scene out of date.
+              The preview plays the {names.scene}&apos;s own files as they&apos;re mixed here; the finished {names.scene} is
+              also brought to the {names.project}&apos;s loudness. Saving only puts the captions and the whole{" "}
+              {names.scene} out of date.
             </p>
             {failed.length > 0 && (
               <p className={controls.hint}>
@@ -318,13 +322,13 @@ export function Editor({
             )}
             {timeline.problems.map((problem) => (
               <p key={problem} className={styles.warning}>
-                As saved, the scene can&apos;t be put together: {problem}
+                As saved, the {names.scene} can&apos;t be put together: {problem}
               </p>
             ))}
             {resynced.length > 0 && (
               <p className={styles.warning}>
                 Saving moves the lip-synced line of {andList(resynced.map(idLabel))}, so lip sync has to be made again
-                before the scene can be put together.
+                before the {names.scene} can be put together.
               </p>
             )}
             {error && (

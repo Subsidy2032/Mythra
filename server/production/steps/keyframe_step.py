@@ -20,8 +20,8 @@ class KeyframeStep(Step):
     MODEL_TYPE = ModelType.IMAGE
     SCOPE = "shot"
     EXTENSION = ".png"
-    AFTER = "voice"
-    BEFORE = None
+    REQUIRES = ("script", "reference_image")
+    SENDS_REFERENCES = True
 
     def targets(self, ctx):
         return [Target.for_shot(ctx.current_scene.number, shot.assigned_id) for shot in ctx.shots()]

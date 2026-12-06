@@ -2,9 +2,11 @@
 
 Each shot shows its lip-synced clip, or its video when it has none, for as long as its clip lasts, less what's trimmed
 off it, put together with the scene's transitions and black (see scene_timeline): the timeline the subtitles use, so
-the scene's captions fit it. The sound comes from the voice, effect, ambience and music takes rather than from the
-clips, so a lip-synced clip's voice isn't heard twice; the scene's editing can move each one's level and place the
-ambience and the music (see Editing). The captions go in as a text track, so a downloaded scene carries them. The
+the scene's captions fit it. The sound comes from the takes of the steps the workflow has make each kind on its own
+(voice, effects, ambience, music) rather than from the clips, so a lip-synced clip's voice isn't heard twice; the
+scene's editing can move each one's level and place the ambience and the music (see Editing). What the workflow makes
+with the picture is each shot's clip sound: the soundtrack of the video its picture was made from, under the shot as
+it's trimmed, at a level of its own. The captions go in as a text track, so a downloaded scene carries them. The
 editing can end the scene on a card: one of the project's graphics, drawn over the end of the picture and held after
 it.
 
@@ -16,26 +18,29 @@ from server.production.assembly import AssemblyError, Bed, Card, Clip, Sound, as
 from server.production.captions import CaptionError, read_webvtt
 from server.production.loudness import STANDARDS, Loudness
 from server.production.models import BedEdit, Cut, required
-from server.production.steps.ambience_step import AmbienceStep
+from server.production.names import names
 from server.production.steps.base_step import InputFile, Plan, Step, StepError, StepOutput
 from server.production.steps.lipsync_step import LipSyncStep
-from server.production.steps.music_step import MusicStep
 from server.production.steps.subtitles_step import SubtitlesStep
-from server.production.steps.video_step import (
+from server.production.target import Target
+from server.production.timing import (
     SceneTimeline,
     bed_problems,
     bed_time,
+    clip_take,
     effect_edit,
     effect_start,
+    estimated_line_seconds,
     kept_effects,
+    line_dependencies,
     line_start,
     scene_timeline,
     shot_edit,
 )
-from server.production.steps.voice_step import VoiceStep
-from server.production.target import Target
 
-# Levels in the mix, in dB: lines and effects in front, music and ambience under them.
+# Levels in the mix, in dB: lines and effects in front, music and ambience under them; the sound a clip was made
+# with (whatever of these the workflow makes with the picture) as it comes.
+CLIP_DB = 0.0
 VOICE_DB = 0.0
 EFFECT_DB = -3.0
 MUSIC_DB = -12.0
@@ -48,8 +53,7 @@ class AssemblyStep(Step):
     MODEL_TYPE = None
     SCOPE = "scene"
     EXTENSION = ".mp4"
-    AFTER = "subtitles"
-    BEFORE = None
+    REQUIRES = ("script", "video")
     # It's made from the takes it shows, so a scene edited elsewhere would go stale as soon as it's uploaded.
     UPLOADABLE = False
     DELIVERABLE = True
@@ -59,20 +63,26 @@ class AssemblyStep(Step):
 
     def dependencies(self, ctx, target):
         scene = target.scene_number
-        dependencies = [("script", target), ("ambience", target), ("music", target), ("subtitles", target)]
+        workflow = ctx.workflow
+        dependencies = [("script", target)]
+        dependencies += [(step.NAME, target) for step in (*_beds(ctx), _subtitles(ctx)) if step is not None]
+        effects = workflow.made_alone("effect")
         for shot in ctx.shots():
             shot_target = Target.for_shot(scene, shot.assigned_id)
-            dependencies += [("voice", shot_target), ("video", shot_target), ("lipsync", shot_target)]
-            dependencies += [
-                ("sound_effect", Target.for_effect(scene, shot.assigned_id, effect.assigned_id))
-                for effect in kept_effects(ctx, shot)
-            ]
+            dependencies += [*line_dependencies(ctx, shot_target), (workflow.picture.NAME, shot_target)]
+            if workflow.uses(_LIPSYNC.NAME):
+                dependencies.append((_LIPSYNC.NAME, shot_target))
+            if effects is not None:
+                dependencies += [
+                    (effects.NAME, Target.for_effect(scene, shot.assigned_id, effect.assigned_id))
+                    for effect in kept_effects(ctx, shot)
+                ]
         return dependencies
 
     def plan(self, ctx, target):
         scene = target.scene_number
         files: dict[str, InputFile] = {}
-        clips, sounds, beds, spoken = [], [], [], []
+        clips, sounds, beds, spoken, clip_sounds = [], [], [], [], []
         timeline = scene_timeline(ctx, scene)
         for index, time in enumerate(timeline.shots):
             shot = time.shot
@@ -88,36 +98,49 @@ class AssemblyStep(Step):
             clips.append([key, round(time.start, 3), time.seconds, fade_in, fade_out, *offset])
             played = shot_edit(ctx, shot)
             if has_line(ctx, shot_target):
-                files[key := f"voice/{shot.assigned_id}"] = voice = ctx.selected_media("voice", shot_target)
+                voice_step = required(ctx.workflow.made_alone("line"), "No step makes the lines")
+                files[key := f"voice/{shot.assigned_id}"] = voice = ctx.selected_media(voice_step.NAME, shot_target)
                 said = time.at(line_start(shot, played))
                 sounds.append([key, said, VOICE_DB + played.line_gain_db])
                 duration = voice.take.duration_seconds
                 spoken.append([said, said + duration if duration else time.end])
             # Each effect's step checked that it starts within its shot.
-            for effect in kept_effects(ctx, shot):
+            effects = ctx.workflow.made_alone("effect")
+            for effect in kept_effects(ctx, shot) if effects is not None else []:
                 effect_target = Target.for_effect(scene, shot.assigned_id, effect.assigned_id)
+                effect_step = required(effects, "No step makes the effects").NAME
                 files[key := f"effect/{shot.assigned_id}/{effect.assigned_id}"] = ctx.selected_media(
-                    "sound_effect", effect_target
+                    effect_step, effect_target
                 )
                 edit = effect_edit(played, effect)
                 # With what's cut off its sound and its fade out (as Sound takes them), for one that's trimmed.
                 cut = [edit.trim_start_seconds, edit.trim_end_seconds, edit.fade_out_seconds]
                 cut = cut if any(cut) else []
                 sounds.append([key, time.at(effect_start(effect, played)), EFFECT_DB + edit.gain_db, *cut])
+            if ctx.workflow.picture_sounds():
+                files[key := f"sound/{shot.assigned_id}"] = _clip_sound(ctx, shot_target, shot)
+                clip_sounds.append([key, round(time.start, 3), CLIP_DB + played.sound_gain_db, _number(time.offset),
+                                    _number(time.seconds)])
+                if ctx.workflow.in_picture("line") and shot.line:
+                    # When the clip says its line, as the script plans it, for as long as its words take.
+                    said = time.at(shot.line_start_seconds)
+                    spoken.append([said, said + estimated_line_seconds(shot.line)])
         # Ambience is made to loop, and plays under the whole picture; music is made as long as the clips, and drops
         # under spoken lines. The editing can give each a place of its own.
         editing = ctx.current_scene.editing
-        if _needed(ctx, _AMBIENCE, target):
-            files["ambience"] = ctx.selected_media("ambience", target)
+        ambience, music = _beds(ctx)
+        if ambience is not None and _needed(ctx, ambience, target):
+            files["ambience"] = ctx.selected_media(ambience.NAME, target)
             beds.append(["ambience", AMBIENCE_DB + editing.ambience.gain_db, True, False,
                          *_place(timeline, "ambience", editing.ambience)])
-        if _needed(ctx, _MUSIC, target):
-            files["music"] = ctx.selected_media("music", target)
+        if music is not None and _needed(ctx, music, target):
+            files["music"] = ctx.selected_media(music.NAME, target)
             beds.append(["music", MUSIC_DB + editing.music.gain_db, False, True,
                          *_place(timeline, "music", editing.music)])
         # The captions file rather than the subtitles' cues, since it can be an uploaded edit.
-        if _needed(ctx, _SUBTITLES, target):
-            files["captions"] = ctx.selected_media("subtitles", target)
+        subtitles = _subtitles(ctx)
+        if subtitles is not None and _needed(ctx, subtitles, target):
+            files["captions"] = ctx.selected_media(subtitles.NAME, target)
         # The project's loudness standard, by its levels, so changing it (or its levels changing) makes the scene stale.
         loudness = STANDARDS[ctx.project.loudness].loudness
         # The timing and the mix are part of the output, so moving an effect or changing a level makes it stale.
@@ -125,6 +148,9 @@ class AssemblyStep(Step):
                   "loudness": [loudness.lufs, loudness.true_peak_db], "seconds": round(timeline.seconds, 3)}
         if editing.end_card:
             params["end_card"] = _card_params(ctx, timeline)
+        # Only where the workflow makes sound with the picture, so other scenes keep the plans they had.
+        if clip_sounds:
+            params["clip_sounds"] = clip_sounds
         return Plan(params=params, files=files)
 
     def produce(self, ctx, target, plan):
@@ -140,7 +166,10 @@ class AssemblyStep(Step):
                     Clip(path(key), seconds, start, fade_in, fade_out, *offset)
                     for key, start, seconds, fade_in, fade_out, *offset in params["clips"]
                 ],
-                [Sound(path(key), start, gain, *cut) for key, start, gain, *cut in params["sounds"]],
+                [Sound(path(key), start, gain, *cut) for key, start, gain, *cut in params["sounds"]] + [
+                    Sound(path(key), start, gain, offset, seconds=seconds, silent_without_audio=True)
+                    for key, start, gain, offset, seconds in params.get("clip_sounds", [])
+                ],
                 [Bed(path(key), gain, loop, ducked, *place) for key, gain, loop, ducked, *place in params["beds"]],
                 [(start, end) for start, end in params["spoken"]],
                 captions,
@@ -153,8 +182,32 @@ class AssemblyStep(Step):
         return StepOutput(data, duration_seconds=params["seconds"])
 
 
-_LIPSYNC, _VOICE, _SUBTITLES = LipSyncStep(), VoiceStep(), SubtitlesStep()
-_AMBIENCE, _MUSIC = AmbienceStep(), MusicStep()
+_LIPSYNC, _SUBTITLES = LipSyncStep(), SubtitlesStep()
+
+
+def _number(seconds: float) -> float:
+    """A time as plans hold it, the same however it was worked out (a whole 4 and 4.0 hash differently)."""
+    return int(seconds) if float(seconds).is_integer() else round(seconds, 3)
+
+
+def _clip_sound(ctx, shot_target: Target, shot) -> InputFile:
+    """The video take whose soundtrack is the shot's clip sound: the one its picture in use was made from (see
+    clip_take), so a lip-synced clip has the sound of the video it was made from."""
+    picture = ctx.workflow.picture.NAME
+    number = clip_take(ctx, shot_target.scene_number, shot)
+    if number is None:
+        raise StepError(f"No {picture} selected for {shot_target.describe()}")
+    return InputFile(picture, shot_target, ctx.slot(picture, shot_target).take(number))
+
+
+def _beds(ctx) -> tuple[Step | None, Step | None]:
+    """The steps that make the scene's ambience and music on their own, as beds under the picture; None for each
+    that the workflow makes with the picture, or not at all."""
+    return ctx.workflow.made_alone("ambience"), ctx.workflow.made_alone("music")
+
+
+def _subtitles(ctx) -> Step | None:
+    return ctx.workflow.step(_SUBTITLES.NAME) if ctx.workflow.uses(_SUBTITLES.NAME) else None
 
 
 def _place(timeline: SceneTimeline, name: str, edit: BedEdit) -> list[float]:
@@ -191,7 +244,7 @@ def _card_params(ctx, timeline: SceneTimeline) -> dict:
 def _card(ctx, params: dict) -> Card:
     graphic = ctx.project.graphic(params["graphic"])
     if graphic is None:
-        raise StepError(f"The end card's graphic {params['graphic']!r} isn't in the project")
+        raise StepError(f"The end card's graphic {params['graphic']!r} isn't in the {names().project}")
     background = params["background"]
     return Card(
         ctx.store.media.path(graphic.media_key),
@@ -211,13 +264,17 @@ def _black_half(cut: Cut | None) -> float:
 
 
 def picture_step(ctx, shot_target: Target) -> str:
-    """The step whose take is a shot's picture: its lip sync, or its video when it needs none."""
-    return _LIPSYNC.NAME if _asked_for(ctx, _LIPSYNC, shot_target) else "video"
+    """The step whose take is a shot's picture: its lip sync, or its video when it needs none (or the workflow has
+    no lip sync)."""
+    if ctx.workflow.uses(_LIPSYNC.NAME) and _asked_for(ctx, _LIPSYNC, shot_target):
+        return _LIPSYNC.NAME
+    return ctx.workflow.picture.NAME
 
 
 def has_line(ctx, shot_target: Target) -> bool:
-    """Whether a shot has a line that's heard: one its voice step makes."""
-    return _asked_for(ctx, _VOICE, shot_target)
+    """Whether a shot has a line that's heard on its own: one the step that makes lines alone makes for it."""
+    voice = ctx.workflow.made_alone("line")
+    return voice is not None and _asked_for(ctx, voice, shot_target)
 
 
 def _asked_for(ctx, step: Step, target: Target) -> bool:

@@ -2,7 +2,7 @@
 
     TEXT     TextInput    -> str
     IMAGE    ImageInput   -> bytes
-    VIDEO    VideoInput   -> bytes
+    VIDEO    VideoInput   -> bytes          (with a soundtrack when it's given a VideoSound)
     SPEECH   SpeechInput  -> AudioOutput   (speech clients also list their voices: Voice)
     MUSIC    MusicInput   -> bytes
     LIPSYNC  LipSyncInput -> bytes
@@ -28,12 +28,48 @@ class ImageInput:
 
 
 @dataclass(frozen=True)
+class SpokenLine:
+    """A line a video model speaks: who says it (as the prompt names them), the words, when (seconds into the clip),
+    whether the speaker is seen saying it, and the voice they say it in (one of the model's platform's voices, for
+    models with max_voices; None for the model's pick)."""
+
+    speaker: str
+    text: str
+    start_seconds: float = 0
+    on_screen: bool = True
+    voice: str | None = None
+
+
+@dataclass(frozen=True)
+class TimedSound:
+    """A sound effect in a clip: what it is, when it starts (seconds into the clip) and about how long it lasts."""
+
+    description: str
+    start_seconds: float
+    duration_seconds: float
+
+
+@dataclass(frozen=True)
+class VideoSound:
+    """What a clip's soundtrack has, for models with supports_sound; it has nothing else (see
+    server/clients/video_sound.py), so an empty one is silence."""
+
+    lines: tuple[SpokenLine, ...] = ()
+    effects: tuple[TimedSound, ...] = ()
+    ambience: str = ""
+    music: str = ""
+
+
+@dataclass(frozen=True)
 class VideoInput:
     prompt: str
     duration_seconds: int
     first_frame: bytes | None = None
     reference_images: tuple[bytes, ...] = ()
     aspect_ratio: str | None = None
+    # The clip's soundtrack; None for a silent clip, whose model is asked for silence and whose sound is dropped
+    # (the workflow makes every sound on its own).
+    sound: VideoSound | None = None
 
 
 @dataclass(frozen=True)

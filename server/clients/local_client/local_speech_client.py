@@ -1,7 +1,7 @@
 from server.clients.local_client import kokoro_speech
 from server.clients.local_client.local_client import LocalClient
 from server.clients.payloads import AudioOutput, SpeechInput, Voice
-from server.clients.speech_client import SpeechVoices
+from server.clients.voices import Voices
 from server.constants.ai_platforms import Model, ModelType
 
 _ACCENTS = {"a": "American English", "b": "British English"}
@@ -28,7 +28,7 @@ VOICES = tuple(
 )
 
 
-class LocalSpeechClient(LocalClient[SpeechInput, AudioOutput], SpeechVoices, model_type=ModelType.SPEECH):
+class LocalSpeechClient(LocalClient[SpeechInput, AudioOutput], Voices, model_type=ModelType.SPEECH):
     MODELS = (
         Model(
             "local", "kokoro-82m", ModelType.SPEECH,

@@ -3,7 +3,16 @@
 import { redirect } from "next/navigation";
 
 import { errorState } from "@/lib/action-errors";
-import { ApiError, listVoices, speakVoiceSample, suggest, type SuggestedVoice, type Voice } from "@/lib/api";
+import {
+  ApiError,
+  getResolvedWorkflow,
+  listVoices,
+  speakVoiceSample,
+  suggest,
+  type ResolvedWorkflow,
+  type SuggestedVoice,
+  type Voice,
+} from "@/lib/api";
 import { formatCost } from "@/lib/costs";
 import { InvalidImageError, toPng } from "@/lib/images";
 import type { ModelRef, SuggestionRequest } from "@/lib/project-form";
@@ -62,7 +71,24 @@ export async function suggestField(suggestion: SuggestionRequest): Promise<Sugge
   }
 }
 
-/** Lists one speech model's voices, when a field asks for them: listing them can call the model's provider. */
+/** A workflow as the project would run it with the options chosen, or why it can't be read. */
+export async function resolveWorkflow(
+  workflow: string,
+  choices: Record<string, string>,
+): Promise<{ workflow: ResolvedWorkflow } | { error: string }> {
+  const token = await getSessionToken();
+  if (!token) redirect("/login");
+  try {
+    return { workflow: await getResolvedWorkflow(token, workflow, choices) };
+  } catch (error) {
+    return errorState(error);
+  }
+}
+
+/**
+ * Lists the voices of the model that speaks the lines (a speech model, or a video model that takes voices), when a
+ * field asks for them: listing them can call the model's provider.
+ */
 export async function speechVoices(model: ModelRef): Promise<VoicesState> {
   const token = await getSessionToken();
   if (!token) redirect("/login");

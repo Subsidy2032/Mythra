@@ -1,0 +1,52 @@
+# Short clips, each a single shot with no cuts, such as a bumper or a social clip: a scene is one video. Its lines,
+# music and ambience are made on their own and mixed under it, unless the clip makes all its sound itself.
+# See docs/workflows.md for what a workflow file can set.
+
+name = "Single clip"
+description = "Short clips, each a single shot without cuts, such as a 6 to 10 second bumper or a social clip."
+steps = [
+    "script",
+    "reference_image",
+    "voice",
+    "keyframe",
+    "video",
+    "lipsync",
+    "sound_effect",
+    "ambience",
+    "music",
+    "subtitles",
+    "assembly",
+]
+
+[names]
+project = "series"
+projects = "series"
+scene = "clip"
+scenes = "clips"
+
+[sounds]
+line = "voice"
+effect = "sound_effect"
+ambience = "ambience"
+music = "music"
+
+[script]
+narration = true
+max_shots = 1
+
+[choices.sound]
+label = "Sound"
+default = "separate"
+
+[choices.sound.options.separate]
+label = "Made on its own"
+description = "The line is voiced and lip-synced, and the sound effects, ambience and music are made by their own models, so each can be redone and edited on its own."
+
+[choices.sound.options.video]
+label = "Made with the video"
+description = "The video model makes the whole soundtrack with the picture, its line included (in the speaker's voice, on models that take voices). Changing any of it means making the video again."
+sounds.line = "video"
+sounds.effect = "video"
+sounds.ambience = "video"
+sounds.music = "video"
+leave_out = ["voice", "lipsync", "sound_effect", "ambience", "music"]

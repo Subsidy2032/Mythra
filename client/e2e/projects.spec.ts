@@ -41,7 +41,7 @@ async function openEditor(page: Page) {
   await expect(page).toHaveURL("/");
   await page.getByRole("link", { name: /Night Signal/ }).click();
   await expect(page).toHaveURL("/projects/night-signal");
-  await page.getByRole("link", { name: "Edit project" }).click();
+  await page.getByRole("link", { name: "Edit film" }).click();
   await expect(page).toHaveURL("/projects/night-signal/edit");
 }
 
@@ -181,7 +181,7 @@ test("deletes what was removed, and gives a track another kind and new audio", a
   ]);
 
   // Removing Mara makes her theme the whole project's.
-  await page.getByRole("link", { name: "Edit project" }).click();
+  await page.getByRole("link", { name: "Edit film" }).click();
   await page.getByRole("group", { name: "Character 1" }).getByRole("button", { name: "Remove character" }).click();
   await page.getByRole("dialog", { name: "Remove Mara?" }).getByRole("button", { name: "Remove" }).click();
   await expect(page.getByRole("group", { name: "Track 1" }).getByLabel("Belongs to")).toHaveValue("");

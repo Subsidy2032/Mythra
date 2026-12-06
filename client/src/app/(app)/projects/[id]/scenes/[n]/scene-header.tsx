@@ -6,8 +6,10 @@ import { useState, useTransition } from "react";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
+import { useNames } from "@/components/names";
 import type { SaveState } from "@/lib/action-errors";
 import { lengthNote } from "@/lib/scene-length";
+import { capitalized } from "@/lib/workflow";
 
 import { removeScene, runScene, saveDirection } from "./actions";
 import styles from "./scene.module.css";
@@ -51,6 +53,7 @@ export function SceneHeader({
   scripted: boolean;
   running: boolean;
 }) {
+  const names = useNames();
   const router = useRouter();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(direction ?? "");
@@ -72,7 +75,7 @@ export function SceneHeader({
   return (
     <header className={styles.header}>
       <div className={styles.heading}>
-        <p className={controls.eyebrow}>Scene {String(scene).padStart(2, "0")}</p>
+        <p className={controls.eyebrow}>{capitalized(names.scene)} {String(scene).padStart(2, "0")}</p>
         {editing ? (
           <form
             className={`${styles.directionForm} ${controls.fields}`}
@@ -82,7 +85,7 @@ export function SceneHeader({
             }}
           >
             <label>
-              What happens in this scene? <span className={controls.optional}>optional</span>
+              What happens in this {names.scene}? <span className={controls.optional}>optional</span>
               <textarea value={draft} onChange={(event) => setDraft(event.target.value)} rows={3} autoFocus />
             </label>
             <label>
@@ -101,7 +104,7 @@ export function SceneHeader({
           </form>
         ) : (
           <>
-            <h1 className={direction ? undefined : styles.muted}>{direction ?? "The story goes on from the scenes before."}</h1>
+            <h1 className={direction ? undefined : styles.muted}>{direction ?? `The story goes on from the ${names.scenes} before.`}</h1>
             {length && (
               <p className={length.offTarget ? `${styles.length} ${styles.offTarget}` : styles.length}>
                 {length.text}
@@ -133,7 +136,7 @@ export function SceneHeader({
 
       <div className={styles.headerActions}>
         <ConfirmDialog
-          title={`Delete scene ${scene}?`}
+          title={`Delete ${names.scene} ${scene}?`}
           confirm="Delete"
           onConfirm={() => act(() => removeScene(projectId, scene))}
           trigger={(open) => (
@@ -142,7 +145,7 @@ export function SceneHeader({
             </button>
           )}
         >
-          <p>Its script, shots and every take made for it are deleted for good, including paid ones. Other scenes keep their numbers.</p>
+          <p>Its script, shots and every take made for it are deleted for good, including paid ones. Other {names.scenes} keep their numbers.</p>
         </ConfirmDialog>
         <ConfirmDialog
           title={`Run scene ${scene}?`}
@@ -158,7 +161,7 @@ export function SceneHeader({
               disabled={running || !summary.length || pending}
             >
               <Icon name="play" size={16} />
-              {running ? "Running…" : summary.length ? "Run scene" : "All done"}
+              {running ? "Running…" : summary.length ? `Run ${names.scene}` : "All done"}
             </button>
           )}
         >

@@ -1,7 +1,9 @@
 """Makes videos with Gemini Omni Flash, through the Interactions API.
 
-The model always makes a soundtrack, and the API has no setting to leave it out. Mythra makes the voice, music and
-sound itself, so the prompt asks for silence (which gives a silent track) and the audio track is dropped from the file.
+The model always makes a soundtrack, and the API has no setting to leave it out. Where the workflow makes the sound
+on its own, the prompt asks for silence (which gives a silent track) and the audio track is dropped from the file;
+where it makes sound with the picture, the prompt describes it (server/clients/video_sound.py) and the track is kept.
+It takes no voices.
 """
 
 import base64
@@ -12,27 +14,28 @@ from server.clients.google_client.google_client import GoogleClient
 from server.clients.image_files import image_type
 from server.clients.payloads import VideoInput
 from server.clients.video_files import without_audio
+from server.clients.video_sound import describe_sound
 from server.constants.ai_platforms import Model, ModelType
-
-SILENCE = "Complete silence: no sound at all, no music, no ambience, no sound effects."
 
 
 class GoogleVideoClient(GoogleClient[VideoInput, bytes], model_type=ModelType.VIDEO):
     MODELS = (
         Model(
             "google", "gemini-omni-1.1-flash", ModelType.VIDEO, max_reference_images=6, supports_first_frame=True,
-            clip_seconds=tuple(range(3, 11)), aspect_ratios=("16:9", "9:16"), supports_seed=True,
+            clip_seconds=tuple(range(3, 11)), aspect_ratios=("16:9", "9:16"), supports_seed=True, supports_sound=True,
             notes="Verified against https://ai.google.dev/gemini-api/docs/omni, "
             "https://ai.google.dev/api/interactions-api and calls to the API on 2026-10-27. Makes 3 to 10 s at 24 fps, "
             "any length in between (4.5 s gave 4.50 s), in 16:9 or 9:16. Takes a first frame and reference images: "
             "Google's guide shows 6, and a first frame with 12 was accepted. The same seed gave nearly the same clip. "
-            "Always makes a soundtrack; the client asks for silence and drops it. No free tier.",
+            "Always makes a soundtrack, described in the prompt; the client asks for silence and drops it where the "
+            "workflow makes sound on its own. Takes no voices or audio. No free tier.",
         ),
     )
 
     def generate(self, input_data: VideoInput, seed: int | None = None) -> bytes:
         interaction = gemini_api.create_interaction(request_body(self.model.id, input_data, seed), self.api_key())
-        return without_audio(output_video(interaction))
+        video = output_video(interaction)
+        return video if input_data.sound is not None else without_audio(video)
 
 
 def request_body(model_id: str, input_data: VideoInput, seed: int | None) -> dict[str, Any]:
@@ -76,7 +79,7 @@ def prompt(input_data: VideoInput) -> str:
     # The shot's prompt lists what the reference images show, numbered from 1 in the order they're sent.
     if references:
         lines.append(" ".join(f"Reference image {index + 1} is <IMAGE_REF_{index}>." for index in references))
-    lines.append(SILENCE)
+    lines.append(describe_sound(input_data.sound))
     return "\n".join(lines)
 
 

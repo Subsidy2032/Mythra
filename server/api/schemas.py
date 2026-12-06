@@ -25,6 +25,7 @@ from server.production.graphics import MAX_GRAPHIC_BYTES
 from server.production.loudness import STANDARDS
 from server.production.models import (
     BED_FADE_SECONDS,
+    DEFAULT_WORKFLOW,
     MAX_BED_FADE_SECONDS,
     MAX_BLACK_SECONDS,
     MAX_CHANGE_CHARS,
@@ -54,7 +55,7 @@ from server.production.models import (
 from server.production.pipeline import (
     MAX_TRACK_BYTES,
     MAX_VOICE_SAMPLE_BYTES,
-    STEPS,
+    STEPS_BY_NAME,
     ClonedVoice,
     SceneLength,
     SceneSummary,
@@ -62,11 +63,12 @@ from server.production.pipeline import (
     SlotState,
     SlotStatus,
 )
-from server.production.steps.assembly_step import AMBIENCE_DB, EFFECT_DB, MUSIC_DB, VOICE_DB
+from server.production.steps.assembly_step import AMBIENCE_DB, CLIP_DB, EFFECT_DB, MUSIC_DB, VOICE_DB
 from server.production.steps.base_step import Scope, Step
 from server.production.steps.tracks import track_kind, track_steps
 from server.production.suggestions import SuggestionField
 from server.production.target import Target
+from server.production.workflow import Workflow, WorkflowFile, workflow_file
 
 
 class Body(BaseModel):
@@ -96,6 +98,108 @@ class ProjectCreate(Body):
     # The seed of every output made by a model of a type, by type (a type left out has none, for a new one each run).
     # Left out: a random one for every type.
     seeds: dict[ModelType, Seed] | None = None
+    # The workflow it runs (GET /workflows), and the option picked for each of its choices; the defaults for the
+    # others.
+    workflow: Id = DEFAULT_WORKFLOW
+    workflow_choices: dict[Id, Id] = {}
+
+
+class WorkflowChoiceIn(Body):
+    workflow: Id
+    # The option picked for each of its choices; the defaults for the others.
+    choices: dict[Id, Id] = {}
+
+
+class NamesOut(BaseModel):
+    """What a project and a scene of a workflow are called, in lowercase."""
+
+    project: str
+    projects: str
+    scene: str
+    scenes: str
+
+
+class OptionOut(BaseModel):
+    id: str
+    label: str
+    description: str
+
+
+class ChoiceOut(BaseModel):
+    """Something a project of a workflow chooses, with its options in the order to offer them."""
+
+    id: str
+    label: str
+    description: str
+    default: str
+    options: list[OptionOut]
+
+
+class WorkflowOut(BaseModel):
+    """A workflow a project can run (server/workflows/), and the choices it offers."""
+
+    id: str
+    name: str
+    description: str
+    names: NamesOut
+    choices: list[ChoiceOut]
+
+    @classmethod
+    def of(cls, file: WorkflowFile) -> "WorkflowOut":
+        return cls(
+            id=file.id,
+            name=file.name,
+            description=file.description,
+            names=NamesOut(**file.names.model_dump()),
+            choices=[
+                ChoiceOut(
+                    id=choice_id, label=choice.label, description=choice.description, default=choice.default,
+                    options=[
+                        OptionOut(id=option_id, label=option.label, description=option.description)
+                        for option_id, option in choice.options.items()
+                    ],
+                )
+                for choice_id, choice in file.choices.items()
+            ],
+        )
+
+
+class ResolvedWorkflowOut(BaseModel):
+    """A workflow as a project runs it with the options it picked: the steps it runs, in order, and what makes each
+    kind of sound."""
+
+    id: str
+    name: str
+    description: str
+    names: NamesOut
+    # The option of each choice.
+    choices: dict[str, str]
+    # The steps it runs, in the order a scene runs them.
+    steps: list[str]
+    # The step that makes each kind of sound (line, effect, ambience, music), or None for a kind it doesn't have.
+    sounds: dict[str, str | None]
+    # The step that makes each shot's picture; sounds it makes are part of the shot's clip.
+    picture: str
+    # The step whose model speaks the lines, whose voices speakers choose from; None without lines.
+    speaking_step: str | None
+    # The types of model its steps use, in ModelType's order.
+    model_types: list[ModelType]
+
+    @classmethod
+    def of(cls, workflow: Workflow) -> "ResolvedWorkflowOut":
+        used = {step.MODEL_TYPE for step in workflow.steps if step.MODEL_TYPE}
+        return cls(
+            id=workflow.id,
+            name=workflow.name,
+            description=workflow.description,
+            names=NamesOut(**workflow.names.model_dump()),
+            choices=dict(workflow.choices),
+            steps=[step.NAME for step in workflow.steps],
+            sounds={kind: maker.NAME if maker else None for kind, maker in workflow.makers.items()},
+            picture=workflow.picture.NAME,
+            speaking_step=workflow.speaking_step.NAME if workflow.speaking_step else None,
+            model_types=[model_type for model_type in ModelType if model_type in used],
+        )
 
 
 class ProjectUpdate(Body):
@@ -397,6 +501,9 @@ class ProjectSummary(BaseModel):
     premise: str
     aspect_ratio: str
     created_at: datetime
+    # Its workflow's ID (GET /workflows), and the workflow's name; the ID when its file is gone.
+    workflow: str
+    workflow_name: str
 
 
 class ScriptUseOut(BaseModel):
@@ -491,15 +598,21 @@ class ModelOut(BaseModel):
     supports_voice_cloning: bool
     supports_seed: bool
     supports_audio_reference: bool
+    supports_sound: bool
+    max_voices: int
     retired: bool
     is_default: bool
     notes: str
     # Speech models: the voice speakers without one get on the model's platform; None means each needs one.
     default_voice: str | None
+    # Whether speakers choose from its voices when it speaks their lines (GET .../voices): a speech model's, or a
+    # video model's that takes voices.
+    has_voices: bool
 
     @classmethod
     def of(cls, model: Model, default_voice: str | None = None) -> "ModelOut":
-        return cls(**dataclasses.asdict(model), default_voice=default_voice)
+        has_voices = model.type is ModelType.SPEECH or model.max_voices > 0
+        return cls(**dataclasses.asdict(model), default_voice=default_voice, has_voices=has_voices)
 
 
 class VoiceOut(BaseModel):
@@ -630,6 +743,13 @@ class StepOut(BaseModel):
         )
 
 
+def _steps() -> list[Step]:
+    """Every step: the default workflow's in its order, then any others. Which a project runs, and in what order, is
+    its workflow's."""
+    order = workflow_file(DEFAULT_WORKFLOW).steps
+    return sorted(STEPS_BY_NAME.values(), key=lambda step: order.index(step.NAME) if step.NAME in order else len(order))
+
+
 class LoudnessStandardOut(BaseModel):
     """A loudness standard a project's scenes can be mixed to: its integrated loudness and its true-peak ceiling."""
 
@@ -643,9 +763,11 @@ class MixOut(BaseModel):
     """The levels a scene's sound is mixed at before its editing moves them, in dB, so a client can play a scene as
     it's being edited: lines, effects, music and ambience; how far music drops under lines and how long it takes to
     get there and back; how quickly every sound fades in and out so it doesn't click; and how much of a looped
-    ambience's end and start overlap each time it comes round."""
+    ambience's end and start overlap each time it comes round. clip_db: the level of the sound a clip was made with
+    (what the workflow makes with the picture)."""
 
     voice_db: float
+    clip_db: float
     effect_db: float
     music_db: float
     ambience_db: float
@@ -656,7 +778,7 @@ class MixOut(BaseModel):
 
     @classmethod
     def current(cls) -> "MixOut":
-        return cls(voice_db=VOICE_DB, effect_db=EFFECT_DB, music_db=MUSIC_DB, ambience_db=AMBIENCE_DB,
+        return cls(voice_db=VOICE_DB, clip_db=CLIP_DB, effect_db=EFFECT_DB, music_db=MUSIC_DB, ambience_db=AMBIENCE_DB,
                    duck_db=DUCK_DB, duck_ramp_seconds=DUCK_RAMP_SECONDS, edge_fade_seconds=EDGE_FADE_SECONDS,
                    loop_crossfade_seconds=LOOP_CROSSFADE_SECONDS)
 
@@ -701,7 +823,7 @@ class ProjectRulesOut(BaseModel):
     # (PUT /projects/{id}/models/{step}), so a type's model is changed for each of its steps.
     model_steps: dict[str, ModelType]
     track_kinds: list[TrackKindOut]
-    # Every step, in the order a scene runs them.
+    # Every step: the default workflow's in its order, then any others (a project runs its workflow's).
     steps: list[StepOut]
     # The loudness standards a project can choose (its loudness), in the order to offer them.
     loudness_standards: list[LoudnessStandardOut]
@@ -731,9 +853,9 @@ class ProjectRulesOut(BaseModel):
             mix=MixOut.current(),
             audio_extensions=list(AUDIO_EXTENSIONS.values()),
             model_types=list(ModelType),
-            model_steps={step.NAME: step.MODEL_TYPE for step in STEPS if step.MODEL_TYPE},
+            model_steps={step.NAME: step.MODEL_TYPE for step in _steps() if step.MODEL_TYPE},
             track_kinds=[TrackKindOut.of(kind) for kind in track_steps()],
-            steps=[StepOut.of(step) for step in STEPS],
+            steps=[StepOut.of(step) for step in _steps()],
             loudness_standards=[
                 LoudnessStandardOut(name=name, label=standard.label, lufs=standard.loudness.lufs,
                                     true_peak_db=standard.loudness.true_peak_db)

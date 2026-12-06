@@ -50,6 +50,12 @@ class Model:
     supports_seed: bool = False
     # Whether a music model can take a track to make a variation on, besides its prompt.
     supports_audio_reference: bool = False
+    # Whether a video model can make its clip's soundtrack from a description (lines, sound effects, ambience,
+    # music), for workflows that make sound with the picture.
+    supports_sound: bool = False
+    # How many speakers' voices a video model that speaks lines takes, each a voice of its platform (as a speech
+    # model's voices are), so a character sounds the same in every clip; 0 when it takes none.
+    max_voices: int = 0
     retired: bool = False
     # The model new projects use for steps of its type; one per type.
     is_default: bool = False

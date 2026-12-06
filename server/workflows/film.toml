@@ -1,0 +1,95 @@
+# A film told in scenes, each cut together from shots: the workflow new projects use unless they choose another, and
+# the one projects made before workflows run. See docs/workflows.md for what a workflow file can set.
+
+name = "Film"
+description = "A film told in scenes, each cut together from shots."
+# Every step this workflow runs, in the order the scene page offers them; a step's REQUIRES come before it.
+steps = [
+    "script",
+    "reference_image",
+    "voice",
+    "keyframe",
+    "video",
+    "lipsync",
+    "sound_effect",
+    "ambience",
+    "music",
+    "subtitles",
+    "assembly",
+]
+
+# What the client and the API's messages call a project and a scene.
+[names]
+project = "film"
+projects = "films"
+scene = "scene"
+scenes = "scenes"
+
+# The step that makes each kind of sound (one whose MAKES has it), or "none".
+[sounds]
+line = "voice"
+effect = "sound_effect"
+ambience = "ambience"
+music = "music"
+
+# What the script writes.
+[script]
+narration = true
+
+# Options a film offers; each changes the fields it sets (sounds.*, script.*) and can leave steps out (leave_out).
+# Music isn't offered in the video: each clip would make its own, which breaks at every cut.
+
+[choices.lines]
+label = "Spoken lines"
+default = "voice"
+
+[choices.lines.options.voice]
+label = "Voiced on their own"
+description = "The speech model speaks each line in its speaker's voice, and lip sync matches the mouth to it. A line can be redone, moved and leveled on its own."
+
+[choices.lines.options.video]
+label = "Spoken in the video"
+description = "The video model speaks each line, in the speaker's voice on its platform when it takes voices; otherwise a character can sound different from shot to shot. Mouths match without lip sync, but changing a line means making the video again, and its timing and captions are estimated from its words."
+sounds.line = "video"
+leave_out = ["voice", "lipsync"]
+
+[choices.effects]
+label = "Sound effects"
+default = "separate"
+
+[choices.effects.options.separate]
+label = "Made on their own"
+description = "Each sound effect is made by the sound model, so it can be redone, moved, trimmed, leveled and removed in the editor."
+
+[choices.effects.options.video]
+label = "Made with the video"
+description = "The video model makes each shot's sound effects with its picture, so they match what's seen. They're part of the clip's sound: only its level can change, and redoing one means making the video again."
+sounds.effect = "video"
+leave_out = ["sound_effect"]
+
+[choices.ambience]
+label = "Ambience"
+default = "separate"
+
+[choices.ambience.options.separate]
+label = "Made on its own"
+description = "The scene's background sound is one bed, made by the sound model, that plays on under every shot."
+
+[choices.ambience.options.video]
+label = "Made with the video"
+description = "Each shot's clip makes its own background sound, which can change at every cut."
+sounds.ambience = "video"
+leave_out = ["ambience"]
+
+[choices.narration]
+label = "Narration"
+default = "yes"
+
+[choices.narration.options.yes]
+label = "With narration"
+description = "Lines can be a narrator's, heard over the picture, as well as said on screen."
+
+[choices.narration.options.no]
+label = "Dialogue only"
+description = "Every line is said on screen by someone in the shot."
+script.narration = false

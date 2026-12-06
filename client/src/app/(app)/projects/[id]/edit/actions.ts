@@ -14,11 +14,13 @@ import {
   deleteTrack,
   getProject,
   getProjectRules,
+  getResolvedWorkflow,
   listModels,
   setCharacterVoice,
   setEntrySeed,
   setNarratorVoice,
   setProjectSeed,
+  setProjectWorkflow,
   setStepModel,
   updateBibleEntry,
   updateDocument,
@@ -36,6 +38,7 @@ import {
   changedStepModels,
   ENTRY_LABELS,
   fromFormData,
+  speakingType,
   validateProject,
   type EntryInput,
   type EntryKind,
@@ -64,7 +67,11 @@ export async function saveProject(projectId: string, _state: SaveState, formData
   const token = await getSessionToken();
   if (!token) redirect("/login");
   const input = fromFormData(formData);
-  const rules = await getProjectRules(token);
+  const [rules, workflow] = await Promise.all([
+    getProjectRules(token),
+    getResolvedWorkflow(token, input.workflow, input.workflowChoices).catch(() => null),
+  ]);
+  if (!workflow) return { error: "Choose a workflow" };
   const invalid = validateProject(input, rules);
   if (invalid) return { error: invalid };
 
@@ -92,7 +99,7 @@ export async function saveProject(projectId: string, _state: SaveState, formData
     return errorState(error);
   }
   try {
-    await saveChanges(token, project, input, rules.model_steps, pngs);
+    await saveChanges(token, project, input, rules.model_steps, speakingType(workflow, rules), pngs);
   } catch (error) {
     const state = errorState(error);
     // Every change saves the project, which counts its versions.
@@ -119,6 +126,7 @@ async function saveChanges(
   project: Project,
   input: ProjectInput,
   modelSteps: Record<string, string>,
+  speaking: string | null,
   pngs: Map<File, Uint8Array>,
 ) {
   const projectId = project.id;
@@ -161,6 +169,11 @@ async function saveChanges(
     project,
   );
   if (!isEmpty(fields)) await updateProject(token, projectId, fields);
+  const choices = input.workflowChoices;
+  const sameChoices = Object.entries(choices).every(([choice, option]) => project.workflow_choices[choice] === option);
+  if (input.workflow !== project.workflow || !sameChoices) {
+    await setProjectWorkflow(token, projectId, input.workflow, choices);
+  }
   for (const [step, model] of changedStepModels(project.model_choices, modelSteps, input.models)) {
     await setStepModel(token, projectId, step, model);
   }
@@ -168,14 +181,14 @@ async function saveChanges(
     await setProjectSeed(token, projectId, type, seed);
   }
 
-  // Voices belong to the chosen speech model's platform. Choosing its default voice for a speaker who has another
-  // sets the default's ID, since a voice can't be unset.
-  const speech = input.models.speech;
+  // Voices belong to the platform of the model that speaks the lines (speech, or video when the video says them).
+  // Choosing its default voice for a speaker who has another sets the default's ID, since a voice can't be unset.
+  const speech = speaking ? input.models[speaking] : undefined;
   let defaultVoice: string | null | undefined;
   const voiceToSet = async (voice: string, current: Record<string, string>) => {
-    if (!speech || voice === (current[speech.platform] ?? "")) return null;
+    if (!speech || !speaking || voice === (current[speech.platform] ?? "")) return null;
     if (voice) return voice;
-    defaultVoice ??= (await listModels(token, "speech")).find(
+    defaultVoice ??= (await listModels(token, speaking)).find(
       (model) => model.platform === speech.platform && model.id === speech.modelId,
     )?.default_voice;
     return defaultVoice ?? null;

@@ -176,7 +176,7 @@ def test_music_goes_stale_when_its_track_is_deleted(pipeline, project_id, kit):
 
     [status] = [s for s in pipeline.status(project_id, scene) if s.step == "music"]
     assert status.state == "stale"
-    assert "isn't in the project" in status.message
+    assert "isn't in the film" in status.message
     # The scene keeps its copy.
     assert pipeline.take_path(project_id, scene, "music").read_bytes() == wav()
 

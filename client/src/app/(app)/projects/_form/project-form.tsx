@@ -9,7 +9,7 @@ import { Icon } from "@/components/icon";
 import { RailLayout, type RailItem } from "@/components/rail";
 import { Section } from "@/components/section";
 import type { SaveState } from "@/lib/action-errors";
-import type { Model, ProjectRules, Voice } from "@/lib/api";
+import type { Model, ProjectRules, ResolvedWorkflow, Voice, Workflow } from "@/lib/api";
 import { newKey } from "@/lib/keys";
 import {
   chosenModel,
@@ -19,6 +19,8 @@ import {
   imageError,
   initialModels,
   modelKey,
+  pictureSoundProblem,
+  speakingType,
   suggestionRequest,
   toFormData,
   trackKindRule,
@@ -37,6 +39,7 @@ import {
 } from "@/lib/project-form";
 import type { SavedEntry, SavedProject } from "@/lib/saved-project";
 
+import { resolveWorkflow } from "./actions";
 import { ModelChooser } from "./models";
 import styles from "./project-form.module.css";
 import { RemoveButton } from "./remove-button";
@@ -52,6 +55,7 @@ import {
   type TrackMaking,
 } from "./tracks-and-documents";
 import { VoicePicker, type SpeechModel, type VoiceValue, type Voicing } from "./voices";
+import { WorkflowChooser } from "./workflow";
 import { ZoomableImage } from "./zoomable-image";
 
 // Saved: imageUrl, its image's URL, which a chosen file replaces; savedVoices, a character's voice by speech platform;
@@ -103,10 +107,13 @@ function ratiosFor(models: Model[], choices: ModelChoices): string[] {
   return commonAspectRatios(ratiosOf("image"), ratiosOf("video"));
 }
 
-/** The chosen speech model, if one can run; its voices are listed by the fields that ask for them. */
+/**
+ * The chosen model that speaks the lines (a speech model, or a video model that takes voices), if one can run and has
+ * voices to choose from; its voices are listed by the fields that ask for them.
+ */
 function speechFor(models: Model[], choice: ModelRef | undefined): SpeechModel | null {
   const model = chosenModel(models, choice);
-  if (!model) return null;
+  if (!model?.has_voices) return null;
   return {
     platform: model.platform,
     modelId: model.id,
@@ -192,6 +199,7 @@ function startingLists(saved: SavedProject | undefined, speech: SpeechModel | nu
 /**
  * The project form: a new project's, or with saved, one being edited. action: the Server Action that saves it.
  * models: those that can run, of every type. seeds: a new project's, to start with (a saved one has its own).
+ * workflows: every workflow; workflow: the one it starts with, as it runs with the options it starts with.
  */
 export default function ProjectForm({
   models,
@@ -199,12 +207,16 @@ export default function ProjectForm({
   action,
   saved,
   seeds: newSeeds = {},
+  workflows,
+  workflow: startingWorkflow,
 }: {
   models: Model[];
   rules: ProjectRules;
   action: (state: SaveState, data: FormData) => Promise<SaveState>;
   saved?: SavedProject;
   seeds?: Seeds;
+  workflows: Workflow[];
+  workflow: ResolvedWorkflow;
 }) {
   const [state, dispatch, pending] = useActionState(action, undefined);
   const [title, setTitle] = useState(saved?.title ?? "");
@@ -212,7 +224,11 @@ export default function ProjectForm({
   const [style, setStyle] = useState(saved?.style ?? "");
   const [chosenModels, setChosenModels] = useState(() => startingModels(models, rules, saved));
   const [seeds, setSeeds] = useState<Seeds>(saved?.seeds ?? newSeeds);
-  const speech = speechFor(models, chosenModels.speech);
+  // The workflow as it runs with the options chosen, which says what makes the lines and which models are used.
+  const [workflow, setWorkflow] = useState(startingWorkflow);
+  const [workflowProblem, setWorkflowProblem] = useState<string | null>(null);
+  const speaking = speakingType(workflow, rules);
+  const speech = speaking ? speechFor(models, chosenModels[speaking]) : null;
   const [aspectRatio, setAspectRatio] = useState(() => saved?.aspectRatio ?? ratiosFor(models, chosenModels)[0]);
   // A saved project's ratio stays on offer until another model is chosen, even if its models can't make it.
   const offeredRatios = ratiosFor(models, chosenModels);
@@ -265,6 +281,8 @@ export default function ProjectForm({
     narratorVoiceConsent: narrator.consent,
     models: chosenModels,
     seeds,
+    workflow: workflow.id,
+    workflowChoices: workflow.choices,
   };
   const requestFor: RequestFor = (field, entry, imageLabel) => suggestionRequest(input, field, { entry, imageLabel });
   // Each kind of track is made by the chosen model of its type.
@@ -294,8 +312,12 @@ export default function ProjectForm({
     setChosenModels(next);
     const ratios = ratiosFor(models, next);
     if (!ratios.includes(aspectRatio)) setAspectRatio(ratios[0]);
-    if (type !== "speech") return;
-    const nextSpeech = speechFor(models, model);
+    if (type !== speaking) return;
+    keepVoices(speechFor(models, model));
+  }
+
+  /** Speakers' voices as far as the model that now speaks the lines can keep them (see keptVoice). */
+  function keepVoices(nextSpeech: SpeechModel | null) {
     setNarrator(keptVoice(narrator, speech, nextSpeech, saved?.narratorVoices));
     setCharacters(
       characters.map((character) => {
@@ -305,6 +327,19 @@ export default function ProjectForm({
         return { ...character, voice: kept.voice, voiceSample: kept.sample, voiceConsent: kept.consent };
       }),
     );
+  }
+
+  // Another workflow, or other options, can have another model speak the lines, which offers other voices.
+  async function chooseWorkflow(id: string, choices: Record<string, string>) {
+    const result = await resolveWorkflow(id, choices);
+    if ("error" in result) {
+      setWorkflowProblem(result.error);
+      return;
+    }
+    setWorkflowProblem(null);
+    setWorkflow(result.workflow);
+    const nextSpeaking = speakingType(result.workflow, rules);
+    if (nextSpeaking !== speaking) keepVoices(nextSpeaking ? speechFor(models, chosenModels[nextSpeaking]) : null);
   }
 
   // A type without a seed gets a new one each time.
@@ -320,7 +355,10 @@ export default function ProjectForm({
   // Sent by hand rather than through <form action>, which would clear the fields (and chosen files) on an error.
   function submit(event: FormEvent) {
     event.preventDefault();
-    const problem = validateProject(input, rules, { voiceRequired: !!speech && !speech.defaultVoice });
+    const problem =
+      workflowProblem ??
+      pictureSoundProblem(workflow, chosenModel(models, chosenModels.video)) ??
+      validateProject(input, rules, { voiceRequired: !!speech && !speech.defaultVoice && speaking === "speech" });
     setInvalid(problem);
     if (problem) return;
     startTransition(() => dispatch(toFormData(input)));
@@ -331,6 +369,7 @@ export default function ProjectForm({
   const cancelHref = saved ? `/projects/${encodeURIComponent(saved.id)}` : "/";
   const rail: RailItem[] = [
     { id: "story", label: "Story", icon: "story" },
+    { id: "workflow", label: "Workflow", icon: "workflow" },
     { id: "models", label: "Models", icon: "models" },
     { id: "characters", label: "Characters", icon: "character", count: characters.length },
     ...(voicing ? [{ id: "narrator", label: "Narrator", icon: "narrator" as const }] : []),
@@ -462,8 +501,16 @@ export default function ProjectForm({
             </label>
           </Section>
 
+          <WorkflowChooser
+            workflows={workflows}
+            workflow={workflow.id}
+            choices={workflow.choices}
+            onChoose={(id, choices) => void chooseWorkflow(id, choices)}
+            saved={!!saved}
+          />
           <ModelChooser
             models={models}
+            types={workflow.model_types}
             chosen={chosenModels}
             onChoose={chooseModel}
             seeds={seeds}

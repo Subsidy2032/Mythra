@@ -53,6 +53,8 @@ const PROJECT: ProjectInput = {
   narratorVoiceConsent: false,
   models: {},
   seeds: {},
+  workflow: "film",
+  workflowChoices: {},
 };
 
 const file = (name: string, type: string, size = 10) => new File([new Uint8Array(size)], name, { type });
@@ -230,7 +232,11 @@ describe("suggestion requests", () => {
   };
 
   it("sends the form's text without images", () => {
-    expect(suggestionRequest(input, "premise")).toEqual({ field: "premise", draft, models: {} });
+    expect(suggestionRequest(input, "premise")).toEqual({
+      ...{ field: "premise", draft, models: {} },
+      // Whose voices a voice is chosen from.
+      ...{ workflow: "film", workflow_choices: {} },
+    });
   });
 
   it("says which character or location the field belongs to", () => {
@@ -239,6 +245,7 @@ describe("suggestion requests", () => {
       draft,
       entry: { kind: "location", index: 0 },
       models: {},
+      ...{ workflow: "film", workflow_choices: {} },
     });
   });
 
@@ -506,6 +513,8 @@ describe("models", () => {
     max_reference_images: 0,
     is_default: isDefault,
     default_voice: null,
+    supports_sound: false,
+    has_voices: false,
   });
   const models = [model("image", "small"), model("image", "large", true), model("video", "clip"), model("text", "a")];
 

@@ -3,8 +3,8 @@
 from server.clients.elevenlabs_client import elevenlabs_api
 from server.clients.elevenlabs_client.elevenlabs_client import ElevenLabsClient
 from server.clients.payloads import AudioOutput, SpeechInput, Voice
-from server.clients.speech_client import SpeechVoices
 from server.clients.usage import Size, Usage
+from server.clients.voices import Voices
 from server.constants.ai_platforms import Model, ModelType
 from server.production.audio import read_audio
 
@@ -14,7 +14,7 @@ MAX_CHARACTERS = 10_000
 CREDITS_PER_CHARACTER = 1
 
 
-class ElevenLabsSpeechClient(ElevenLabsClient[SpeechInput, AudioOutput], SpeechVoices, model_type=ModelType.SPEECH):
+class ElevenLabsSpeechClient(ElevenLabsClient[SpeechInput, AudioOutput], Voices, model_type=ModelType.SPEECH):
     MODELS = (
         Model(
             "elevenlabs", "eleven_v4", ModelType.SPEECH,

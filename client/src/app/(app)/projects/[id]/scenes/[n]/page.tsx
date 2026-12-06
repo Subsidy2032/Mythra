@@ -3,10 +3,12 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { NamesProvider } from "@/components/names";
 import {
   ApiError,
   getProject,
   getProjectRules,
+  getProjectWorkflow,
   getScene,
   getSceneCosts,
   getSceneLength,
@@ -19,6 +21,7 @@ import {
 import { costsByOutput, describeCosts, formatCost, habitsNote, runCost } from "@/lib/costs";
 import { buildBoard, runSummary, waitingOnUser } from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
+import { rulesFor } from "@/lib/workflow";
 
 import { LiveJobs } from "../../live-jobs";
 import { OutputDrawer } from "../../output-drawer";
@@ -50,9 +53,10 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
     if (error instanceof ApiError && error.status === 409) return null;
     throw error;
   };
-  const [project, rules, scene, statuses, jobs, script, length, costs] = await Promise.all([
+  const [project, allRules, workflow, scene, statuses, jobs, script, length, costs] = await Promise.all([
     getProject(token, id),
     getProjectRules(token),
+    getProjectWorkflow(token, id),
     getScene(token, id, number),
     getSceneStatus(token, id, number),
     listJobs(token, id, ["queued", "running"]),
@@ -64,6 +68,8 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
     if (error instanceof ApiError && error.status === 404) notFound();
     throw error;
   });
+  // The steps the project's workflow runs, in its order.
+  const rules = rulesFor(allRules, workflow);
   const board = buildBoard(rules.steps, statuses, script, jobs);
   // A run makes one take of each output it makes, at what a take costs now.
   const outputCosts = costsByOutput(costs);
@@ -82,62 +88,65 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
   const context = { projectId: project.id, scene: number, busy };
   const here = `/projects/${encodeURIComponent(project.id)}/scenes/${number}`;
   return (
-    <main className={styles.page} style={{ "--ratio": project.aspect_ratio.replace(":", " / ") } as CSSProperties}>
-      <Link href={`/projects/${encodeURIComponent(project.id)}`} className={styles.back}>
-        ← {project.title}
-      </Link>
-      <SceneHeader
-        {...context}
-        direction={scene.direction}
-        targetSeconds={scene.target_seconds}
-        plannedSeconds={length?.seconds ?? null}
-        summary={run.map(({ step, count, keys }) => ({ label: step.label, count, cost: priced(keys) }))}
-        runCost={run.length ? priced(run.flatMap(({ keys }) => keys)) : null}
-        costs={{
-          text: describeCosts(costs.total, costs.currency),
-          note: [habitsNote(costs.takes_per_output, rules.steps), ...new Set(costs.total.gaps)].join(" "),
-        }}
-        waiting={waitingOnUser(board)}
-        scripted={script !== null}
-        running={jobs.some((job) => job.scene === number)}
-      />
-      <ScriptCard {...context} project={project} script={script} cell={board.script} />
-      <StepStrip {...context} progress={board.progress} />
-      <ScenePlayer {...context} project={project} board={board} editing={scene.editing} rules={rules} />
-      <ReferenceStrip project={project} cells={board.references} />
-      <Storyboard
-        project={project}
-        board={board}
-        shotCosts={shotCosts}
-        steps={rules.steps}
-        scene={number}
-        busy={busy}
-        editing={scene.editing}
-        maxTransitionSeconds={rules.max_transition_seconds}
-      />
-      <SceneSound project={project} cells={board.sceneCells} steps={rules.steps} />
-      <LiveJobs projectId={project.id} jobs={jobs} steps={rules.steps} />
-      <OutputDrawer
-        token={token}
-        project={project}
-        rules={rules}
-        statuses={statuses}
-        jobs={jobs}
-        output={typeof output === "string" ? output : undefined}
-        scene={number}
-        closeHref={here}
-      />
-      <EditorLoader
-        token={token}
-        project={project}
-        rules={rules}
-        statuses={statuses}
-        script={script}
-        scene={number}
-        edit={typeof edit === "string" ? edit : undefined}
-        busy={busy}
-        closeHref={here}
-      />
-    </main>
+    <NamesProvider names={workflow.names}>
+      <main className={styles.page} style={{ "--ratio": project.aspect_ratio.replace(":", " / ") } as CSSProperties}>
+        <Link href={`/projects/${encodeURIComponent(project.id)}`} className={styles.back}>
+          ← {project.title}
+        </Link>
+        <SceneHeader
+          {...context}
+          direction={scene.direction}
+          targetSeconds={scene.target_seconds}
+          plannedSeconds={length?.seconds ?? null}
+          summary={run.map(({ step, count, keys }) => ({ label: step.label, count, cost: priced(keys) }))}
+          runCost={run.length ? priced(run.flatMap(({ keys }) => keys)) : null}
+          costs={{
+            text: describeCosts(costs.total, costs.currency),
+            note: [habitsNote(costs.takes_per_output, rules.steps), ...new Set(costs.total.gaps)].join(" "),
+          }}
+          waiting={waitingOnUser(board)}
+          scripted={script !== null}
+          running={jobs.some((job) => job.scene === number)}
+        />
+        <ScriptCard {...context} project={project} script={script} cell={board.script} />
+        <StepStrip {...context} progress={board.progress} />
+        <ScenePlayer {...context} project={project} board={board} editing={scene.editing} rules={rules} names={workflow.names} />
+        <ReferenceStrip project={project} cells={board.references} />
+        <Storyboard
+          project={project}
+          board={board}
+          shotCosts={shotCosts}
+          steps={rules.steps}
+          scene={number}
+          busy={busy}
+          editing={scene.editing}
+          maxTransitionSeconds={rules.max_transition_seconds}
+        />
+        <SceneSound project={project} cells={board.sceneCells} steps={rules.steps} scene={workflow.names.scene} />
+        <LiveJobs projectId={project.id} jobs={jobs} steps={rules.steps} />
+        <OutputDrawer
+          token={token}
+          project={project}
+          rules={rules}
+          statuses={statuses}
+          jobs={jobs}
+          output={typeof output === "string" ? output : undefined}
+          scene={number}
+          closeHref={here}
+          sceneName={workflow.names.scene}
+        />
+        <EditorLoader
+          token={token}
+          project={project}
+          rules={rules}
+          statuses={statuses}
+          script={script}
+          scene={number}
+          edit={typeof edit === "string" ? edit : undefined}
+          busy={busy}
+          closeHref={here}
+        />
+      </main>
+    </NamesProvider>
   );
 }

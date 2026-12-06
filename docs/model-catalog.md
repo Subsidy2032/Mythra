@@ -110,8 +110,10 @@ A type is more than data: it needs code (a `ModelType` value in `server/constant
 | `aspect_ratios` | Shapes an image or video model can produce, such as `16:9`; image and video steps check the project's ratio against it before calling the provider |
 | `max_seconds` | Longest clip a sound or music model can make; a sound effect, or music for a scene, longer than this fails before the provider is called, and ambience is made at most this long and looped. Generating a project's track in the new project form can't ask for more either |
 | `supports_audio_reference` | Whether a music model can be given a track to make a variation on (`MusicInput.reference_audio`), for music a script asks for as a variation on a project track; without it, the variation is made from the track's description only |
+| `supports_sound` | Whether a video model can make its clip's soundtrack from a description (`VideoInput.sound`), for workflows that make lines, sound effects, ambience or music with the picture (`docs/workflows.md`); without it, such a workflow's video step fails before the provider is called. A client given a sound keeps the clip's audio, and given none, asks for silence and drops it |
+| `max_voices` | How many speakers' voices a video model that speaks lines takes, each a voice of its platform (`SpokenLine.voice`), so a character sounds the same in every clip; its client lists them by implementing `Voices` (`server/clients/voices.py`) |
 | `supports_seed` | Whether the model takes a seed, which makes a result repeatable: runs give it the output's, entry's or project's seed (see Seeds in `docs/api.md`) or a new one, recorded on the take; its client's `generate()` must pass `seed` on |
-| `supports_voice_cloning` | Whether a speech model can make a new voice from a recording of a speaker; its client must also implement `VoiceCloning` (`server/clients/speech_client.py`) |
+| `supports_voice_cloning` | Whether a speech model can make a new voice from a recording of a speaker; its client must also implement `VoiceCloning` (`server/clients/voices.py`) |
 | `is_default` | The model new projects use for its type (set in the database, not in `MODELS`) |
 | `notes` | Where and when the values were verified |
 

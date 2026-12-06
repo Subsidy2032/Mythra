@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import controls from "@/components/controls.module.css";
+import { useNames } from "@/components/names";
 import type { BedName, CardPosition, ProjectRules, Timeline, TimelineShot } from "@/lib/api";
 import { graphicName, isColor } from "@/lib/graphics";
 import { imageError } from "@/lib/project-form";
@@ -21,6 +22,7 @@ import {
   setEffectRemoved,
   setEndCard,
   setLineGain,
+  setSoundGain,
   shotEdit,
   trimShot,
   UNPLACED,
@@ -75,6 +77,7 @@ export function Inspector({
   busy: boolean;
   onAddGraphic: AddGraphic;
 }) {
+  const names = useNames();
   const level = { unit: "dB", step: 1, min: rules.min_gain_db, max: rules.max_gain_db };
   // What's selected can be let go of, to come back to the scene's own values (a shot's editor has none).
   const back = only || !selection ? undefined : () => onSelect(null);
@@ -118,13 +121,24 @@ export function Inspector({
       <>
         <NumberField label="Cut from its start" value={edit.trim_start_seconds} min={0} disabled={unmade} onChange={trim("start")} />
         <NumberField label="Cut from its end" value={edit.trim_end_seconds} min={0} disabled={unmade} onChange={trim("end")} />
+        {shot.sound && (
+          <NumberField
+            label="Clip sound level"
+            value={edit.sound_gain_db}
+            {...level}
+            disabled={unmade}
+            onChange={(value) => onChange(setSoundGain(draft, rules, shot.id, value ?? 0), `sound-gain-${shot.id}`)}
+          />
+        )}
       </>,
       unmade ? (
         ofTake(shot)
       ) : (
         <>
           Plays {place.seconds} s of its {shot.clip_seconds} s clip. A trim stops at the shot&apos;s line and effects, which
-          stay where they are against the picture; the clip itself isn&apos;t made again. {ofTake(shot)}
+          stay where they are against the picture; the clip itself isn&apos;t made again.{" "}
+          {shot.sound && <>Its clip was made with its {soundKinds(shot.sound.kinds)}, which play at the clip sound level. </>}
+          {ofTake(shot)}
         </>
       ),
       { kind: "shot", shot: shot.id },
@@ -134,6 +148,18 @@ export function Inspector({
   if (selection?.kind === "line") {
     const shot = timeline.shots.find((each) => each.id === selection.shot);
     if (!shot?.line) return null;
+    if (shot.line.in_picture) {
+      return panel(
+        `${idLabel(shot.id)}'s line`,
+        null,
+        <>
+          The clip says it, about {shot.line.start} s in and for about {shot.line.seconds} s: it&apos;s part of the
+          clip&apos;s sound, so it can&apos;t be moved or leveled on its own. Change it in the script, and make the
+          video again.
+        </>,
+        { kind: "line", shot: shot.id },
+      );
+    }
     const start = draft.lineStarts[shot.id] ?? shot.line.start;
     const moved = start !== shot.line.start;
     const unmade = shot.video_take === null;
@@ -178,6 +204,17 @@ export function Inspector({
     const shot = timeline.shots.find((each) => each.effects.some((effect) => effect.id === selection.effect));
     const effect = shot?.effects.find((each) => each.id === selection.effect);
     if (!shot || !effect) return null;
+    if (effect.in_picture) {
+      return panel(
+        `${idLabel(effect.id)} · ${idLabel(shot.id)}`,
+        null,
+        <>
+          {effect.description ? `${effect.description}. ` : ""}Part of the clip&apos;s sound, about {effect.start} s in:
+          it can&apos;t be moved, trimmed, leveled or removed on its own. Change it in the script, and make the video
+          again; the shot&apos;s clip sound level sets how loud it is.
+        </>,
+      );
+    }
     const cut = effectEdit(draft.editing, effect.id);
     const unmade = shot.video_take === null;
     const length = effect.seconds;
@@ -193,7 +230,7 @@ export function Inspector({
           Put it back
         </button>,
         <>
-          {effect.description ? `${effect.description}. ` : ""}Removed: the scene and its captions leave it out. It
+          {effect.description ? `${effect.description}. ` : ""}Removed: the {names.scene} and its captions leave it out. It
           stays in the script with its sound, and put back, it plays as it was set. {ofTake(shot)}
         </>,
       );
@@ -220,7 +257,7 @@ export function Inspector({
         />
         <NumberField label="Level" value={cut.gain_db} {...level} disabled={unmade} onChange={set("gain_db")} />
         <button type="button" className={controls.secondary} disabled={unmade} onClick={() => removing(true)}>
-          Remove from the scene
+          Remove from the {names.scene}
         </button>
       </>,
       <>
@@ -229,7 +266,7 @@ export function Inspector({
           <>
             Plays {plays} s of its {Math.round(length * 100) / 100} s. Drag its edges to shorten it, and give a cut-off end
             a fade out so it doesn&apos;t stop short; the sound itself isn&apos;t made again. Removed (or Delete), it&apos;s
-            left out of the scene and its captions but stays in the script.{" "}
+            left out of the {names.scene} and its captions but stays in the script.{" "}
           </>
         )}
         {ofTake(shot)}
@@ -280,8 +317,8 @@ export function Inspector({
         </button>
       </>,
       <>
-        Times are from the scene&apos;s start. Left empty, it comes in and goes out with the picture and fades as the
-        scene does.{" "}
+        Times are from the {names.scene}&apos;s start. Left empty, it comes in and goes out with the picture and fades
+        as the {names.scene} does.{" "}
         {bed.loop
           ? "It repeats to fill its place, so dragging it slides its sound under the picture."
           : "Drag it to move it, or its edges to shorten it."}
@@ -357,7 +394,7 @@ export function Inspector({
   const edge = (which: "opening" | "ending", field: "fade_seconds" | "black_seconds") => (value: number | null) =>
     onChange(setEdge(draft, rules, which, { [field]: value ?? 0 }), `edge-${which}-${field}`);
   return panel(
-    "How the scene opens and ends",
+    `How the ${names.scene} opens and ends`,
     <>
       <NumberField label="Black before" value={opening.black_seconds} min={0} max={rules.max_black_seconds} onChange={edge("opening", "black_seconds")} />
       <NumberField label="Fade in" value={opening.fade_seconds} min={0} max={rules.max_transition_seconds} onChange={edge("opening", "fade_seconds")} />
@@ -367,18 +404,32 @@ export function Inspector({
         {draft.editing.end_card ? "End card…" : "Add an end card…"}
       </button>
     </>,
-    "Select a block on the timeline for its own values. Fades go over the first and last shot; black adds to the scene's length.",
+    `Select a block on the timeline for its own values. Fades go over the first and last shot; black adds to the ${names.scene}'s length.`,
   );
+}
+
+const SOUND_NAMES: Record<string, string> = {
+  line: "line",
+  effect: "sound effects",
+  ambience: "ambience",
+  music: "music",
+};
+
+/** "line and sound effects": the kinds of sound a clip was made with. */
+function soundKinds(kinds: string[]): string {
+  const names = kinds.map((kind) => SOUND_NAMES[kind] ?? kind);
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : (names[0] ?? "");
 }
 
 /** A panel's title, with a way back to the scene's own values (onBack) when there is one. */
 function PanelHeading({ title, onBack }: { title: string; onBack: (() => void) | undefined }) {
+  const names = useNames();
   return (
     <div className={styles.panelHeading}>
       <h3>{title}</h3>
       {onBack && (
         <button type="button" className={styles.back} onClick={onBack}>
-          ← How the scene opens and ends
+          ← How the {names.scene} opens and ends
         </button>
       )}
     </div>
@@ -426,6 +477,7 @@ function EndCardPanel({
   onBack: (() => void) | undefined;
   here: ReactNode;
 }) {
+  const names = useNames();
   const file = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -497,7 +549,7 @@ function EndCardPanel({
         <div className={styles.fields}>{picker}</div>
         {error && <p className={controls.error} role="alert">{error}</p>}
         <p className={controls.hint}>
-          A logo or a card shown at the end of the scene, drawn over it as it is: choose one of the project&apos;s graphics,
+          A logo or a card shown at the end of the {names.scene}, drawn over it as it is: choose one of the {names.project}&apos;s graphics,
           or upload an image. A PNG with a transparent background shows the picture, or the card&apos;s colour, through
           it.
         </p>

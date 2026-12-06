@@ -3,6 +3,7 @@ export const ICONS = {
   logo: "M3 4h18v16H3zM7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4",
   story: "M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 11l-.6-2.3a2 2 0 0 1 1.4-2.5L17 2.6a2 2 0 0 1 2.4 1.4L20 6 3 11M7 5.3l3 3.8M13 3.6l3 3.9",
   models: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6",
+  workflow: "M3 4h7v6H3zM14 14h7v6h-7zM6.5 10v3.5a2 2 0 0 0 2 2H14",
   character: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0",
   narrator: "M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM19 10v1a7 7 0 0 1-14 0v-1M12 18v4",
   location: "M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 0 1 16 0zM12 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",

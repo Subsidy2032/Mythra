@@ -2,8 +2,10 @@
 
 import { startTransition, useActionState, type FormEvent } from "react";
 
+import { capitalized } from "@/lib/workflow";
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
+import { useNames } from "@/components/names";
 
 import { newScene } from "./actions";
 import styles from "./project.module.css";
@@ -13,6 +15,7 @@ import styles from "./project.module.css";
  * scenes before it. Sent by hand rather than through <form action>, which would clear the direction on an error.
  */
 export function NewScene({ projectId, number }: { projectId: string; number: number }) {
+  const names = useNames();
   const [state, dispatch, pending] = useActionState(newScene.bind(null, projectId), undefined);
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -21,7 +24,7 @@ export function NewScene({ projectId, number }: { projectId: string; number: num
   }
   return (
     <form className={`${styles.newScene} ${controls.fields}`} onSubmit={submit}>
-      <p className={styles.sceneNumber}>Scene {String(number).padStart(2, "0")}</p>
+      <p className={styles.sceneNumber}>{capitalized(names.scene)} {String(number).padStart(2, "0")}</p>
       <label>
         What happens in this scene? <span className={controls.optional}>optional</span>
         <textarea

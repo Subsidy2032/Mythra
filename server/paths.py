@@ -14,6 +14,8 @@ SERVER_DIR = Path(__file__).resolve().parent
 CLIENTS_DIR = SERVER_DIR / "clients"
 MEDIA_DIR = SERVER_DIR / "data" / "media"
 MIGRATIONS_DIR = SERVER_DIR / "db" / "migrations"
+# Workflow files (server/production/workflow.py), one per workflow.
+WORKFLOWS_DIR = SERVER_DIR / "workflows"
 
 # Files
 ENV_FILE = SERVER_DIR.parent / ".env"

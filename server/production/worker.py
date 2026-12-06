@@ -27,6 +27,7 @@ from server.production.jobs import HEARTBEAT_SECONDS, DailyLimitError, Job, JobQ
 from server.production.limits import Limits, load_limits
 from server.production.models import AssetKind, required
 from server.production.pipeline import NEEDS_WORK, Action, Pipeline, StepFailedError, StepNotReadyError
+from server.production.workflow import workflow_files
 
 # Named explicitly: run with -m, __name__ is "__main__", which isn't under the server logger.
 logger = logging.getLogger("server.production.worker")
@@ -396,6 +397,8 @@ class Worker:
 
 def main() -> None:
     configure_logging()
+    # A workflow file that can't run stops the worker from starting, saying why.
+    workflow_files()
     pipeline = Pipeline()
     settings = get_settings()
     worker = Worker(pipeline, JobQueue(pipeline.store.sessions), threads=settings.mythra_worker_threads,

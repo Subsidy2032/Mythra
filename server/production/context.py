@@ -14,9 +14,11 @@ from server.clients.base_client import BaseClient
 from server.clients.logged_client import Call, LoggedClient, OnCall
 from server.constants.ai_platforms import Model
 from server.production.models import Project, SceneState, Script, Shot, Slot, Take
+from server.production.names import names
 from server.production.steps.base_step import InputFile, Plan, Step, StepError
 from server.production.store import ProjectStore
 from server.production.target import Target
+from server.production.workflow import Workflow, workflow_file
 
 # Where a target's seed comes from: its own pinned one, its bible entry's, or the project's for the model's type.
 SeedSource = Literal["output", "entry", "project"]
@@ -41,7 +43,7 @@ class StepContext:
     def current_scene(self) -> SceneState:
         """The loaded scene, which every context a scene's steps run in has."""
         if self.scene is None:
-            raise StepError("No scene is loaded")
+            raise StepError(f"No {names().scene} is loaded")
         return self.scene
 
     # Saving
@@ -77,6 +79,14 @@ class StepContext:
             raise RuntimeError(f"{step.NAME} changed more than its output for {target.describe()}; make it EXCLUSIVE")
         self.store.save_slot(self.project.id, step.NAME, target, self.slot(step.NAME, target))
         self._saved_project, self._saved_scene = project, scene
+
+    # The workflow
+
+    @cached_property
+    def workflow(self) -> Workflow:
+        """The project's workflow, with the options it picked: the steps it runs, and which makes each sound. Raises
+        WorkflowError when its file is gone."""
+        return workflow_file(self.project.workflow).resolve(self.project.workflow_choices)
 
     # Models
 
@@ -178,14 +188,14 @@ class StepContext:
         scene = scene or self.current_scene
         take = self.script_take(scene)
         if take is None:
-            raise StepError(f"Scene {scene.number} has no script yet")
+            raise StepError(f"{names().capital_scene} {scene.number} has no script yet")
         cached = self._scripts.get(take.content_hash)
         if cached is not None:
             return cached
         try:
             script = Script.model_validate(take.content)
         except pydantic.ValidationError as error:
-            raise StepError(f"Script of scene {scene.number} is invalid: {error}") from error
+            raise StepError(f"Script of {names().scene} {scene.number} is invalid: {error}") from error
         self._scripts[take.content_hash] = script
         return script
 
@@ -200,7 +210,7 @@ class StepContext:
         for shot in self.script().shots:
             if shot.id == target.shot:
                 return shot
-        raise StepError(f"Scene {target.scene} has no shot {target.shot}")
+        raise StepError(f"{names().capital_scene} {target.scene} has no shot {target.shot}")
 
     def previous_summaries(self) -> list[tuple[int, str]]:
         """Summaries of earlier scenes that have a usable script."""
@@ -235,7 +245,7 @@ class StepContext:
 
     def _scene_for(self, target: Target) -> SceneState:
         if self.scene is None or self.scene.number != target.scene:
-            raise StepError(f"{target.describe()} isn't in the loaded scene")
+            raise StepError(f"{target.describe()} isn't in the loaded {names().scene}")
         return self.scene
 
 

@@ -96,7 +96,9 @@ class Span:
 @dataclass(frozen=True)
 class Sound:
     """A sound played once from start (seconds into the scene): its file from offset seconds in, without its last
-    trim_end seconds, fading out over fade_out (every sound fades quickly at its ends anyway, so it doesn't click)."""
+    trim_end seconds, fading out over fade_out (every sound fades quickly at its ends anyway, so it doesn't click).
+    With seconds, it plays at most that long; a clip's sound (silent_without_audio) is a video file, which is silence
+    when it has no soundtrack."""
 
     path: Path
     start: float
@@ -104,6 +106,8 @@ class Sound:
     offset: float = 0
     trim_end: float = 0
     fade_out: float = 0
+    seconds: float | None = None
+    silent_without_audio: bool = False
 
 
 @dataclass(frozen=True)
@@ -446,8 +450,10 @@ def _mix(
     own play over span, by default the whole scene."""
     mix = np.zeros((2, length), dtype=np.float32)
     for sound in sounds:
-        samples = _samples(sound.path)
+        samples = _samples(sound.path, silent_without_audio=sound.silent_without_audio)
         samples = samples[:, round(sound.offset * SAMPLE_RATE) : samples.shape[1] - round(sound.trim_end * SAMPLE_RATE)]
+        if sound.seconds is not None:
+            samples = samples[:, : round(sound.seconds * SAMPLE_RATE)]
         samples = _faded(samples) * _gain(sound.gain_db)
         fade_out = min(round(sound.fade_out * SAMPLE_RATE), samples.shape[1])
         if fade_out:
@@ -483,11 +489,14 @@ def _mix(
     return _faded(mix)
 
 
-def _samples(path: Path) -> np.ndarray:
-    """The file's sound as stereo samples at SAMPLE_RATE, shape (2, samples)."""
+def _samples(path: Path, *, silent_without_audio: bool = False) -> np.ndarray:
+    """The file's sound as stereo samples at SAMPLE_RATE, shape (2, samples); none for a file without sound, with
+    silent_without_audio."""
     resampler = av.AudioResampler(format="fltp", layout="stereo", rate=SAMPLE_RATE)
     chunks = []
     with _open(path) as source:
+        if silent_without_audio and not source.streams.audio:
+            return np.zeros((2, 0), dtype=np.float32)
         stream = _audio_stream(source, path)
         for frame in source.decode(stream):
             chunks.extend(resampled.to_ndarray() for resampled in resampler.resample(frame))

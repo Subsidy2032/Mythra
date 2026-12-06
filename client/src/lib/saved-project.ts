@@ -55,6 +55,9 @@ export type SavedProject = {
   // By type, as the form chooses them.
   models: ModelChoices;
   seeds: Seeds;
+  // The workflow it runs, and the option it picked for each choice.
+  workflow: string;
+  workflowChoices: Record<string, string>;
   narratorVoices: Record<string, string>;
   narratorRecording: string | null;
   characters: SavedEntry[];
@@ -121,6 +124,8 @@ export async function loadSavedProject(token: string, projectId: string, rules: 
     loudness: project.loudness,
     models: modelsByType(project.model_choices, rules.model_steps),
     seeds: project.seeds,
+    workflow: project.workflow,
+    workflowChoices: project.workflow_choices,
     narratorVoices: project.narrator_voices,
     narratorRecording: project.narrator_voice_sample ? fileUrl(project.id, "narrator", "voice-sample", "file") : null,
     characters,

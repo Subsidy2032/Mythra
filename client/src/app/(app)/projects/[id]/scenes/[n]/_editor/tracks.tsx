@@ -8,6 +8,7 @@ import {
   bedPlace,
   clock,
   effectEdit,
+  clipSoundKey,
   effectKey,
   lineKey,
   loopPeriod,
@@ -177,6 +178,8 @@ export function Tracks({
   const shown = timeline.shots.map((shot, index) => ({ shot, place: layout.shots[index] })).filter(({ shot }) => !only || shot.id === only);
   const hasLines = shown.some(({ shot }) => shot.line);
   const hasEffects = shown.some(({ shot }) => shot.effects.length > 0);
+  // Clips made with sound: what the workflow makes with the picture.
+  const hasClipSound = shown.some(({ shot }) => shot.sound);
   const beds = only ? [] : (["ambience", "music"] as const).filter((name) => timeline[name]);
   // Like the beds, a list: none, or the scene's one.
   const cards = only || !draft.editing.end_card ? [] : [draft.editing.end_card];
@@ -192,6 +195,7 @@ export function Tracks({
         <span>{only ? "Shot" : "Shots"}</span>
         {hasLines && <span>{only ? "Line" : "Lines"}</span>}
         {hasEffects && <span>Effects</span>}
+        {hasClipSound && <span>Clip sound</span>}
         {beds.map((name) => (
           <span key={name}>{BED_LABELS[name]}</span>
         ))}
@@ -273,19 +277,22 @@ export function Tracks({
                 const sound = loaded[lineKey(shot.id)];
                 const seconds = shot.line.seconds ?? sound?.seconds ?? 1;
                 const move = (delta: number) => moveLine(timeline, draft, shot.id, start + delta);
+                // One the clip says is where the clip has it, and is made with the clip.
+                const fixed = shot.line.in_picture;
                 return (
                   <Block
                     key={shot.id}
                     kind="line"
-                    label={`${idLabel(shot.id)}'s line: starts ${mark(start)} into the shot`}
+                    label={`${idLabel(shot.id)}'s line: ${fixed ? "said by the clip" : "starts"} ${mark(start)} into the shot`}
                     title={lines[shot.id]}
                     left={x(sceneTime(place, start))}
                     width={seconds * zoom}
                     selected={is({ kind: "line", shot: shot.id })}
                     onSelect={() => onSelect({ kind: "line", shot: shot.id })}
-                    unmade={shot.line.take === null}
-                    body={dragged(`line-${shot.id}`, move)}
-                    onKeyDown={nudged(`line-${shot.id}`, move)}
+                    unmade={fixed ? shot.video_take === null : shot.line.take === null}
+                    inPicture={fixed}
+                    body={fixed ? undefined : dragged(`line-${shot.id}`, move)}
+                    onKeyDown={fixed ? undefined : nudged(`line-${shot.id}`, move)}
                   >
                     {sound && <Waveform peaks={sound.peaks} width={seconds * zoom} zoom={zoom} offset={0} />}
                     <span>{lines[shot.id] || "Line"}</span>
@@ -309,8 +316,9 @@ export function Tracks({
                   const move = (delta: number) => moveEffect(timeline, draft, effect.id, start + delta);
                   const trim = (side: "start" | "end") => (delta: number) =>
                     trimEffect(timeline, draft, rules, effect.id, side, delta, length);
-                  // A removed effect stays where it was, to be selected and put back, and doesn't move.
-                  const kept = !cut.removed;
+                  // A removed effect stays where it was, to be selected and put back, and doesn't move; one the clip
+                  // makes is where the clip has it.
+                  const kept = !cut.removed && !effect.in_picture;
                   const body = dragged(`effect-${effect.id}`, move);
                   const nudge = nudged(`effect-${effect.id}`, move);
                   const startEdge = dragged(`effect-start-${effect.id}`, trim("start"));
@@ -319,14 +327,17 @@ export function Tracks({
                     <Block
                       key={effect.id}
                       kind="effect"
-                      label={`${idLabel(effect.id)} of ${idLabel(shot.id)}: ${kept ? `starts ${mark(start)} into the shot` : "removed"}`}
+                      label={`${idLabel(effect.id)} of ${idLabel(shot.id)}: ${
+                        effect.in_picture ? `in the clip, ${mark(start)} into the shot` : kept ? `starts ${mark(start)} into the shot` : "removed"
+                      }`}
                       title={effect.description}
                       left={x(sceneTime(place, start))}
                       width={seconds * zoom}
                       selected={is({ kind: "effect", effect: effect.id })}
                       onSelect={() => onSelect({ kind: "effect", effect: effect.id })}
-                      unmade={effect.take === null}
-                      removed={!kept}
+                      unmade={effect.in_picture ? shot.video_take === null : effect.take === null}
+                      removed={cut.removed && !effect.in_picture}
+                      inPicture={effect.in_picture}
                       style={{ "--fade-out": `${cut.fade_out_seconds * zoom}px` } as CSSProperties}
                       body={kept ? body : undefined}
                       onKeyDown={kept ? nudge : undefined}
@@ -339,6 +350,30 @@ export function Tracks({
                   );
                 }),
               )}
+            </div>
+          )}
+
+          {hasClipSound && (
+            <div className={styles.lane} {...seeking}>
+              {shown.map(({ shot, place }) => {
+                if (!shot.sound) return null;
+                const sound = loaded[clipSoundKey(shot.id)];
+                return (
+                  <Block
+                    key={shot.id}
+                    kind="sound"
+                    label={`${idLabel(shot.id)}'s clip sound`}
+                    left={x(place.start)}
+                    width={place.seconds * zoom}
+                    selected={is({ kind: "shot", shot: shot.id })}
+                    onSelect={() => onSelect({ kind: "shot", shot: shot.id })}
+                    unmade={shot.video_take === null}
+                  >
+                    {sound && <Waveform peaks={sound.peaks} width={place.seconds * zoom} zoom={zoom} offset={place.offset} />}
+                    <span>Clip sound</span>
+                  </Block>
+                );
+              })}
             </div>
           )}
 
@@ -438,6 +473,7 @@ function Block({
   onSelect,
   unmade,
   removed,
+  inPicture,
   before = 0,
   after = 0,
   style,
@@ -447,7 +483,7 @@ function Block({
   onKeyDown,
   children,
 }: {
-  kind: "shot" | "line" | "effect" | "bed" | "end_card";
+  kind: "shot" | "line" | "effect" | "sound" | "bed" | "end_card";
   label: string;
   title?: string;
   left: number;
@@ -457,6 +493,8 @@ function Block({
   unmade?: boolean;
   // Left out of the scene, so drawn faded and crossed out.
   removed?: boolean;
+  // Part of the clip's sound, so it's where the clip has it and doesn't move.
+  inPicture?: boolean;
   before?: number;
   after?: number;
   style?: CSSProperties;
@@ -483,6 +521,7 @@ function Block({
         data-moves={body ? "" : undefined}
         data-unmade={unmade ? "" : undefined}
         data-removed={removed ? "" : undefined}
+        data-in-picture={inPicture ? "" : undefined}
         aria-pressed={selected}
         aria-label={label}
         title={title}

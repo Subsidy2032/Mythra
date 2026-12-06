@@ -61,6 +61,12 @@ CardPosition = Literal[
 ]
 # A colour as #rrggbb.
 Color = Annotated[str, Field(pattern=r"^#[0-9a-f]{6}$")]
+# The workflow new projects use unless they choose one (server/workflows/), and projects made before workflows run.
+DEFAULT_WORKFLOW = "film"
+# How fast a line is spoken: for the script's advice on how long a shot with a line has to be, and to estimate how long
+# a line lasts where no voice take says (one the video speaks), with a short pause after it.
+WORDS_PER_SECOND = 2.5
+LINE_PAUSE_SECONDS = 0.5
 
 
 def required[T](value: T | None, message: str) -> T:
@@ -272,6 +278,10 @@ class Project(Record):
     aspect_ratio: AspectRatio = "16:9"
     # The loudness its scenes are mixed to, for where they'll play.
     loudness: LoudnessTarget = "web"
+    # Its workflow (server/workflows/), and the option it picked for each of the workflow's choices; one it didn't
+    # pick uses the choice's default.
+    workflow: Id = DEFAULT_WORKFLOW
+    workflow_choices: dict[Id, Id] = {}
     narrator_voices: dict[str, str] = {}
     narrator_voice_sample: VoiceSample | None = None
     characters: list[Character] = []
@@ -390,7 +400,8 @@ class Shot(Record):
 
 class Script(Record):
     summary: str
-    music: MusicCue
+    # Left out by scripts of workflows without music.
+    music: MusicCue = MusicCue(needed=False)
     ambience: AmbienceCue = AmbienceCue()
     shots: list[Shot]
     new_characters: list[Character] = []
@@ -444,6 +455,8 @@ class ShotEdit(Record):
     line_start_seconds: float | None = Field(default=None, ge=0)
     # In dB over the level lines are mixed at.
     line_gain_db: Gain = 0
+    # The level of the clip's own sound, in dB over the mix's: what the workflow makes with the picture.
+    sound_gain_db: Gain = 0
     # By effect ID; effects without one play as the script plans them, and IDs not in the shot are ignored.
     effects: dict[Id, EffectEdit] = {}
 

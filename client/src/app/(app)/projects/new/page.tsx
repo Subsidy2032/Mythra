@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 
-import { getProjectRules, listModels } from "@/lib/api";
+import { getProjectRules, getResolvedWorkflow, listModels, listWorkflows } from "@/lib/api";
 import { initialSeeds } from "@/lib/project-form";
 import { getSessionToken, requireUser } from "@/lib/session";
 
@@ -15,8 +15,19 @@ export default async function NewProjectPage() {
   await requireUser();
   // Only models that can run: their platform has a client for their type. Voices are listed by the fields that ask.
   const token = (await getSessionToken())!;
-  const [models, rules] = await Promise.all([listModels(token), getProjectRules(token)]);
+  const [models, rules, workflows] = await Promise.all([listModels(token), getProjectRules(token), listWorkflows(token)]);
+  // The default workflow, with its choices' defaults.
+  const workflow = await getResolvedWorkflow(token, workflows[0].id, {});
   // Picked here rather than in the form, which would pick others in the browser than it rendered with.
   const seeds = initialSeeds(rules.model_types, rules.max_seed);
-  return <ProjectForm models={models} rules={rules} action={createNewProject} seeds={seeds} />;
+  return (
+    <ProjectForm
+      models={models}
+      rules={rules}
+      action={createNewProject}
+      seeds={seeds}
+      workflows={workflows}
+      workflow={workflow}
+    />
+  );
 }

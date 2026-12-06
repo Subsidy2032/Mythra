@@ -6,11 +6,12 @@ instead (see tracks.py).
 
 from server.clients.payloads import SoundInput
 from server.constants.ai_platforms import ModelType
+from server.production.names import names
 from server.production.steps.base_step import Plan, Step, StepOutput
 from server.production.steps.formats import max_seconds
 from server.production.steps.tracks import TrackKindInfo, copy_track, track_plan
-from server.production.steps.video_step import clips_seconds
 from server.production.target import Target
+from server.production.timing import clips_seconds, line_dependencies
 
 # Ends every ambience prompt, the scene's and a project track's (track_input).
 AMBIENCE_PROMPT_ENDING = "Continuous background ambience with no music or speech."
@@ -22,8 +23,8 @@ class AmbienceStep(Step):
     MODEL_TYPE = ModelType.SOUND
     SCOPE = "scene"
     EXTENSION = ".mp3"
-    AFTER = "sound_effect"
-    BEFORE = None
+    MAKES = frozenset({"ambience"})
+    REQUIRES = ("script",)
     TRACK = TrackKindInfo(
         kind="ambience",
         name="ambience",
@@ -48,14 +49,18 @@ class AmbienceStep(Step):
         return [Target.for_scene(ctx.current_scene.number)]
 
     def dependencies(self, ctx, target):
-        # The scene's length comes from its voice lines.
-        voices = [("voice", Target.for_shot(target.scene_number, shot.assigned_id)) for shot in ctx.shots()]
-        return [("script", target), *voices]
+        # The scene's length comes from its lines.
+        lines = [
+            dependency
+            for shot in ctx.shots()
+            for dependency in line_dependencies(ctx, Target.for_shot(target.scene_number, shot.assigned_id))
+        ]
+        return [("script", target), *lines]
 
     def plan(self, ctx, target):
         script = ctx.script()
         if not script.ambience.needed:
-            return Plan(skip_reason="The script says this scene has no background ambience")
+            return Plan(skip_reason=f"The script says this {names().scene} has no background ambience")
         if script.ambience.track is not None:
             return track_plan(ctx, script.ambience.track, "ambience")
         # Scenes longer than the model's longest clip repeat it, so it's made to loop seamlessly.

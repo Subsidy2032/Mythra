@@ -3,7 +3,7 @@ import Link from "next/link";
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { StateBadge } from "@/components/state-badge";
-import type { Editing, Project, ProjectRules } from "@/lib/api";
+import type { Editing, Names, Project, ProjectRules } from "@/lib/api";
 import { needsWork, type Board, type CellState } from "@/lib/scene-board";
 import { endCardLabel } from "@/lib/transitions";
 
@@ -13,15 +13,15 @@ import styles from "./scene.module.css";
 import { selectedUrl } from "./storyboard";
 import { EdgesForm } from "./transitions";
 
-/** What the player says about the scene's video, by where it stands; done needs nothing said. */
-const NOTES: Record<Exclude<CellState, "done" | "skipped">, string> = {
-  waiting: "Once every shot's video and sound is made, they're put together here so you can watch the whole scene.",
-  pending: "Every shot is ready: put them together to watch the whole scene.",
-  stale: "Out of date: a shot or sound has changed since the scene was put together.",
-  failed: "Putting the scene together failed.",
+/** What the player says about the scene's video, by where it stands, with what the workflow calls a scene. */
+const notes = ({ scene }: Names): Record<Exclude<CellState, "done" | "skipped">, string> => ({
+  waiting: `Once every shot's video and sound is made, they're put together here so you can watch the whole ${scene}.`,
+  pending: `Every shot is ready: put them together to watch the whole ${scene}.`,
+  stale: `Out of date: a shot or sound has changed since the ${scene} was put together.`,
+  failed: `Putting the ${scene} together failed.`,
   queued: "Queued to be put together.",
-  making: "Putting the scene together…",
-};
+  making: `Putting the ${scene} together…`,
+});
 
 /**
  * The whole scene as one video, with its captions, once its shots are put together; until then, where that stands. An
@@ -37,6 +37,7 @@ export function ScenePlayer({
   busy,
   editing,
   rules,
+  names,
 }: {
   projectId: string;
   scene: number;
@@ -45,6 +46,7 @@ export function ScenePlayer({
   busy: boolean;
   editing: Editing;
   rules: ProjectRules;
+  names: Names;
 }) {
   const video = board.sceneVideo;
   // Before the script, there are no shots to put together.
@@ -57,13 +59,14 @@ export function ScenePlayer({
   const posterCell = posterStep && board.shots[0].cells[posterStep.name]?.[0];
   const poster = posterCell ? selectedUrl(project, posterCell) : null;
   const queued = state === "queued" || state === "making";
-  const note = state === "done" || state === "skipped" ? null : NOTES[state];
+  const note = state === "done" || state === "skipped" ? null : notes(names)[state];
+  const whole = `The whole ${names.scene}`;
   return (
     <section className={styles.scriptCard} aria-labelledby="scene-video">
       <header className={styles.cardHeader}>
         <h2 id="scene-video">
           <Icon name="video" size={18} />
-          The whole scene
+          {whole}
         </h2>
         {status.takes > 0 && (
           <Link href={`?output=${video.key}`} scroll={false} className={styles.takesLink}>
@@ -73,14 +76,14 @@ export function ScenePlayer({
         )}
       </header>
       {url && (
-        <video key={url} className={styles.sceneVideo} src={url} poster={poster ?? undefined} controls preload="metadata" aria-label="The whole scene">
+        <video key={url} className={styles.sceneVideo} src={url} poster={poster ?? undefined} controls preload="metadata" aria-label={whole}>
           {captions && <track kind="captions" src={captions} label="Captions" />}
         </video>
       )}
       <div className={styles.cardActions}>
         <Link href="?edit=scene" scroll={false} className={controls.secondary}>
           <Icon name="edit" size={16} />
-          Edit the scene
+          Edit the {names.scene}
         </Link>
         <span className={controls.hint}>Trim shots, move sounds against the picture, and set the music and the levels.</span>
       </div>
@@ -142,7 +145,7 @@ export function ScenePlayer({
             disabled={queued}
           >
             <Icon name="play" size={16} />
-            {status.state === "stale" ? "Put it together again" : "Put the scene together"}
+            {status.state === "stale" ? "Put it together again" : `Put the ${names.scene} together`}
           </ActionButton>
         </div>
       )}

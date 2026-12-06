@@ -33,6 +33,8 @@ const PROJECT: ProjectInput = {
   narratorVoiceConsent: false,
   models: { speech: { platform: "mock", modelId: "mock-speech" } },
   seeds: {},
+  workflow: "film",
+  workflowChoices: {},
 };
 
 beforeEach(() => {

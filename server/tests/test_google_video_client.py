@@ -11,11 +11,12 @@ import pytest
 from server import config
 from server.clients.base_client import BaseClient, MissingApiKeyError
 from server.clients.google_client import gemini_api
-from server.clients.google_client.google_video_client import SILENCE, GoogleVideoClient
+from server.clients.google_client.google_video_client import GoogleVideoClient
 from server.clients.mock_client.mock_client import silent_mp3
 from server.clients.mock_client.mock_mp4 import mp4, mp4_shape, panning
-from server.clients.payloads import VideoInput
+from server.clients.payloads import TimedSound, VideoInput, VideoSound
 from server.clients.video_files import without_audio
+from server.clients.video_sound import SILENCE
 from server.constants.ai_platforms import Model, ModelType
 
 MODEL = Model("google", "gemini-omni-1.1-flash", ModelType.VIDEO)
@@ -130,6 +131,18 @@ def test_returns_the_video_without_its_soundtrack(requests):
     assert streams(video) == ["video"]
     # The clip's soundtrack ran a little past its 2 s of frames.
     assert mp4_shape(video) == (2.0, 64, 36)
+
+
+def test_a_soundtrack_is_described_and_kept(requests):
+    sound = VideoSound(effects=(TimedSound("Rain on a tin roof", 0, 4),), ambience="A quiet street")
+    video = GoogleVideoClient(MODEL).generate(VideoInput("A mug", 4, sound=sound))
+
+    text = requests[0][1]["input"][-1]["text"]
+    assert text == (
+        "A mug\nSoundtrack: At 0s: Rain on a tin roof (about 4s). Background ambience throughout: A quiet street. "
+        "No other sound: no speech or music."
+    )
+    assert streams(video) == ["video", "audio"]
 
 
 def test_without_audio_copies_the_frames_unchanged():

@@ -8,8 +8,10 @@ import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { RailLayout, type RailItem } from "@/components/rail";
 import { Section } from "@/components/section";
+import { useNames } from "@/components/names";
 import type { SaveState } from "@/lib/action-errors";
 import type { ExtraImage, ReferenceLimit, Script, ShotReference, Track } from "@/lib/api";
+import { capitalized } from "@/lib/workflow";
 import { idLabel } from "@/lib/scene-board";
 import {
   blankShot,
@@ -72,6 +74,7 @@ export function ScriptForm({
   busy: boolean;
   action: (state: SaveState, script: Script) => Promise<SaveState>;
 }) {
+  const names = useNames();
   const [state, dispatch, pending] = useActionState(action, undefined);
   const [input, setInput] = useState(() => toScriptInput(script));
   const [invalid, setInvalid] = useState<string | null>(null);
@@ -113,13 +116,15 @@ export function ScriptForm({
   ];
   const tracksOf = (kind: Track["kind"]) => bible.tracks.filter((track) => track.kind === kind);
   return (
-    <RailLayout title={`Scene ${scene} script`} items={rail}>
+    <RailLayout title={`${capitalized(names.scene)} ${scene} script`} items={rail}>
       <form className={`${styles.form} ${controls.fields}`} onSubmit={submit} noValidate>
         <header>
           <Link href={back} className={styles.back}>
-            ← {projectTitle}, scene {scene}
+            ← {projectTitle}, {names.scene} {scene}
           </Link>
-          <p className={controls.eyebrow}>Scene {String(scene).padStart(2, "0")}</p>
+          <p className={controls.eyebrow}>
+            {capitalized(names.scene)} {String(scene).padStart(2, "0")}
+          </p>
           <h1>{script ? "Edit the script" : "Write the script"}</h1>
           <p className={controls.hint}>
             Saving makes a new take of the script; what the changed shots made goes out of date until it&apos;s made
@@ -127,7 +132,7 @@ export function ScriptForm({
           </p>
         </header>
 
-        <Section id="summary" icon="story" title="Summary" hint="What happens, in a few sentences. Later scenes are written from it.">
+        <Section id="summary" icon="story" title="Summary" hint={`What happens, in a few sentences. Later ${names.scenes} are written from it.`}>
           <label>
             Summary
             <textarea

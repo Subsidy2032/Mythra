@@ -16,6 +16,7 @@ from server.production.models import (
     Cut,
     Edge,
     EffectEdit,
+    EndCard,
     Shot,
     ShotEdit,
     SoundEffect,
@@ -148,11 +149,13 @@ class ShotTime:
 
 @dataclass(frozen=True)
 class SceneTimeline:
-    """Where each shot's clip plays in the scene, with its transitions, and the black before and after it."""
+    """Where each shot's clip plays in the scene, with its transitions, its end card, and the black before and after
+    it."""
 
     shots: list[ShotTime]
     opening: Edge
     ending: Edge
+    end_card: EndCard | None = None
 
     @property
     def picture_start(self) -> float:
@@ -163,9 +166,19 @@ class SceneTimeline:
         return self.shots[-1].end if self.shots else self.picture_start
 
     @property
+    def card_start(self) -> float:
+        """When the end card comes in (the picture's end without one)."""
+        return self.picture_end - (self.end_card.over_seconds if self.end_card else 0)
+
+    @property
+    def card_end(self) -> float:
+        """When the end card goes, after it's held past the picture (the picture's end without one)."""
+        return self.picture_end + (self.end_card.after_seconds if self.end_card else 0)
+
+    @property
     def seconds(self) -> float:
-        """How long the whole scene runs, black included."""
-        return self.picture_end + self.ending.black_seconds
+        """How long the whole scene runs, its end card and black included."""
+        return self.card_end + self.ending.black_seconds
 
     def cut_after(self, index: int) -> Cut | None:
         """How the shot at index ends into the next one; None for the last shot."""
@@ -186,16 +199,26 @@ class BedTime:
 
 
 def bed_time(timeline: SceneTimeline, edit: BedEdit) -> BedTime:
-    """Where a bed plays, as it's edited: under the whole picture, fading with it, unless it's set otherwise; where
-    it comes in or goes out at a time of its own, it fades over BED_FADE_SECONDS unless that's set too."""
+    """Where a bed plays, as it's edited: under the whole picture and the end card held after it, fading with them,
+    unless it's set otherwise; where it comes in or goes out at a time of its own, it fades over BED_FADE_SECONDS
+    unless that's set too."""
     start = timeline.picture_start if edit.start_seconds is None else min(edit.start_seconds, timeline.seconds)
-    end = timeline.picture_end if edit.end_seconds is None else min(edit.end_seconds, timeline.seconds)
+    end = timeline.card_end if edit.end_seconds is None else min(edit.end_seconds, timeline.seconds)
     fade_in, fade_out = edit.fade_in_seconds, edit.fade_out_seconds
     if fade_in is None:
         fade_in = timeline.opening.fade_seconds if edit.start_seconds is None else BED_FADE_SECONDS
     if fade_out is None:
-        fade_out = timeline.ending.fade_seconds if edit.end_seconds is None else BED_FADE_SECONDS
+        fade_out = picture_fade_out(timeline) if edit.end_seconds is None else BED_FADE_SECONDS
     return BedTime(start, end, edit.offset_seconds, fade_in, fade_out, edit.gain_db)
+
+
+def picture_fade_out(timeline: SceneTimeline) -> float:
+    """How long the scene's end fades out, which beds that go out with it fade over: the end card's fade out when
+    it's held after the picture and has one, or the scene's fade out."""
+    card = timeline.end_card
+    if card and card.after_seconds and card.fade_out_seconds:
+        return card.fade_out_seconds
+    return timeline.ending.fade_seconds
 
 
 def bed_problems(timeline: SceneTimeline, name: str, edit: BedEdit) -> list[str]:
@@ -245,7 +268,9 @@ def lay_out(ctx, scene: int) -> tuple[SceneTimeline, list[str]]:
     if timeline:
         problems += _fade_problems(editing.opening, "fade in", timeline[0])
         problems += _fade_problems(editing.ending, "fade out", timeline[-1])
-    return SceneTimeline(timeline, editing.opening, editing.ending), problems
+    if editing.end_card:
+        problems += _card_problems(ctx, editing.end_card, timeline[-1] if timeline else None)
+    return SceneTimeline(timeline, editing.opening, editing.ending, editing.end_card), problems
 
 
 _WHOLE = ShotEdit()
@@ -309,6 +334,24 @@ def _fade_problems(edge: Edge, name: str, time: ShotTime) -> list[str]:
         return [
             f"The scene's {name} is {edge.fade_seconds:g}s, but a fade can take at most half of a shot, and "
             f"{time.shot.id}'s clip is {time.seconds:g}s"
+        ]
+    return []
+
+
+def _card_problems(ctx, card: EndCard, last: ShotTime | None) -> list[str]:
+    if ctx.project.graphic(card.graphic) is None:
+        return [f"The end card's graphic {card.graphic!r} isn't in the project; choose another, or remove the card"]
+    if not card.seconds:
+        return ["The end card isn't shown: give it time over the end of the picture, after it, or both"]
+    if last and card.over_seconds > last.seconds:
+        return [
+            f"The end card comes in {card.over_seconds:g}s before the picture ends, but {last.shot.id}, the last "
+            f"shot, plays {last.seconds:g}s"
+        ]
+    if card.fade_in_seconds + card.fade_out_seconds > card.seconds + _ROUNDING:
+        return [
+            f"The end card fades in over {card.fade_in_seconds:g}s and out over {card.fade_out_seconds:g}s, but it's "
+            f"shown for {card.seconds:g}s"
         ]
     return []
 

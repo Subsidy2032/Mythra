@@ -1,9 +1,10 @@
 import "server-only";
 
 import { ApiError, getSceneTimeline, type Project, type ProjectRules, type Script, type SlotStatus } from "@/lib/api";
-import { takeUrl } from "@/lib/files";
+import { graphicUrl, takeUrl } from "@/lib/files";
 import { effectKey, lineKey } from "@/lib/timeline";
 
+import { addGraphic } from "../../../actions";
 import { saveSceneEdit } from "../actions";
 import { Editor, type EditorMedia } from "./editor";
 
@@ -49,7 +50,8 @@ export async function EditorLoader({
   const posterStep = step("shot", "image");
   // The steps that make a line's and an effect's sound: the audio a shot has, and the one an effect is.
   const [voiceStep, effectStep] = [step("shot", "audio"), step("effect", "audio")];
-  const media: EditorMedia = { pictures: {}, posters: {}, sounds: {}, lines: {} };
+  const graphics = project.graphics.map((graphic) => ({ ...graphic, url: graphicUrl(project.id, graphic) }));
+  const media: EditorMedia = { pictures: {}, posters: {}, sounds: {}, lines: {}, graphics };
   for (const shot of timeline.shots) {
     media.pictures[shot.id] = url(shot.picture_step, shot.picture_take, shot.id);
     const poster = statuses.find((each) => each.step === posterStep?.name && each.target.shot === shot.id);
@@ -82,6 +84,7 @@ export async function EditorLoader({
       busy={busy}
       assemble={assemble}
       save={saveSceneEdit.bind(null, project.id, scene)}
+      addGraphic={addGraphic.bind(null, project.id)}
     />
   );
 }

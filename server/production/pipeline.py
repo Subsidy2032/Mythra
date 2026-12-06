@@ -40,6 +40,7 @@ from server.production.audio import read_audio
 from server.production.captions import read_webvtt, render_srt
 from server.production.context import SeedSource, StepContext, client_for
 from server.production.editor import Timeline, edit_problems, move_sounds, timeline
+from server.production.graphics import read_graphic
 from server.production.models import (
     MAIN_IMAGE,
     MAX_CHANGE_CHARS,
@@ -51,6 +52,7 @@ from server.production.models import (
     Edge,
     Editing,
     ExtraImage,
+    Graphic,
     LeftOutInput,
     Location,
     LoudnessTarget,
@@ -668,6 +670,73 @@ class Pipeline:
     def track_path(self, project_id: str, track_id: str) -> Path:
         project = self.store.load_project(project_id)
         return self.store.media.path(_require(project.track(track_id), f"No track {track_id!r}").media_key)
+
+    # Graphics
+
+    @_logged
+    def add_graphic(self, project_id: str, name: str, data: bytes, *, graphic_id: str | None = None) -> Graphic:
+        """Add an image of the project's own (PNG, JPEG or WebP, kept as a PNG) that scenes' end cards show: a logo
+        or a card, with transparency where it's a PNG with any."""
+        png, width, height = read_graphic(data)
+        project = self.store.load_project(project_id)
+        graphic_id = graphic_id or _slug(name, "_")
+        if project.graphic(graphic_id):
+            raise ValueError(f"Graphic {graphic_id!r} already exists")
+        key, digest = self.store.write_graphic_file(project_id, graphic_id, png)
+        graphic = Graphic(id=graphic_id, name=name, media_key=key, content_hash=digest, width=width, height=height)
+        project.graphics.append(graphic)
+        try:
+            self.store.save_project(project)
+        except Exception:
+            self.store.delete_media_file(key)
+            raise
+        _info("graphic added", graphic=graphic.id, width=width, height=height)
+        return graphic
+
+    @_logged
+    def rename_graphic(self, project_id: str, graphic_id: str, name: str) -> Graphic:
+        project = self.store.load_project(project_id)
+        graphic = _require(project.graphic(graphic_id), f"No graphic {graphic_id!r}")
+        graphic.name = name
+        self.store.save_project(project)
+        _info("graphic renamed", graphic=graphic_id)
+        return graphic
+
+    @_logged
+    def replace_graphic_file(self, project_id: str, graphic_id: str, data: bytes) -> Graphic:
+        """Give a graphic another image, keeping its ID, which end cards refer to. Scenes that show it go stale,
+        since their plans hold the file's hash."""
+        png, width, height = read_graphic(data)
+        project = self.store.load_project(project_id)
+        graphic = _require(project.graphic(graphic_id), f"No graphic {graphic_id!r}")
+        old_key = graphic.media_key
+        key, digest = self.store.write_graphic_file(project_id, graphic_id, png)
+        graphic.media_key, graphic.content_hash, graphic.width, graphic.height = key, digest, width, height
+        try:
+            self.store.save_project(project)
+        except Exception:
+            if key != old_key:
+                self.store.delete_media_file(key)
+            raise
+        if key != old_key:
+            self.store.delete_media_file(old_key)
+        _info("graphic replaced", graphic=graphic_id, width=width, height=height)
+        return graphic
+
+    @_logged
+    def delete_graphic(self, project_id: str, graphic_id: str) -> None:
+        """Delete a graphic and its file. Scenes whose end card shows it can't be put together until it's changed."""
+        project = self.store.load_project(project_id)
+        graphic = _require(project.graphic(graphic_id), f"No graphic {graphic_id!r}")
+        project.graphics.remove(graphic)
+        self.store.save_project(project)
+        self.store.delete_media_file(graphic.media_key)
+        _info("graphic deleted", graphic=graphic_id)
+
+    @_logged
+    def graphic_path(self, project_id: str, graphic_id: str) -> Path:
+        project = self.store.load_project(project_id)
+        return self.store.media.path(_require(project.graphic(graphic_id), f"No graphic {graphic_id!r}").media_key)
 
     @_logged
     def set_voice(self, project_id: str, character_id: str | None, platform: str, voice_id: str) -> None:

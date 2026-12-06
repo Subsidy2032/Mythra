@@ -13,6 +13,7 @@
 // one (starting it first if none runs), making everything it covers, and /__jobs/fail {"error"} fails it. Nothing
 // happens by time, so the tests are the same every run.
 // Run with: PORT=4010 node e2e/fake-api.mts
+import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
 type User = { id: number; username: string; password: string; must_change_password: boolean };
@@ -39,6 +40,7 @@ type Suggestion = {
   models?: Record<string, { platform: string; model_id: string }>;
   seed?: number;
 };
+type FakeGraphic = { id: string; name: string; width: number; height: number; content_hash: string };
 type Project = {
   id: string;
   title: string;
@@ -50,6 +52,7 @@ type Project = {
   locations: Entry[];
   props: Entry[];
   tracks: Track[];
+  graphics: FakeGraphic[];
   documents: Document[];
   // Model type -> the model chosen for it.
   models: Record<string, { platform: string; model_id: string }>;
@@ -132,6 +135,11 @@ const PROJECT_RULES = {
   max_gain_db: 12,
   max_bed_fade_seconds: 10,
   bed_fade_seconds: 1,
+  max_end_card_seconds: 10,
+  min_end_card_size: 0.1,
+  card_positions: ["top_left", "top", "top_right", "left", "center", "right", "bottom_left", "bottom", "bottom_right"],
+  card_margin: 0.05,
+  max_graphic_bytes: 10 * 1024 * 1024,
   mix: {
     voice_db: 0, effect_db: -3, music_db: -12, ambience_db: -20, duck_db: -10, duck_ramp_seconds: 0.25,
     edge_fade_seconds: 0.02, loop_crossfade_seconds: 0.5,
@@ -244,6 +252,7 @@ function publicProject(project: Project) {
     tracks: project.tracks.map(({ id, name, description, kind, owner }) => ({
       ...{ id, name, description, kind, owner, duration_seconds: 1 },
     })),
+    graphics: project.graphics.map((graphic) => ({ ...graphic, media_key: `${id}/graphics/${graphic.id}/graphic.png` })),
     documents: project.documents,
     narrator_voices: project.voices.narrator ?? {},
     narrator_voice_sample: sample("narrator"),
@@ -371,6 +380,17 @@ type FakeEditing = {
   effects: Record<string, { trim_start_seconds: number; trim_end_seconds: number; fade_out_seconds: number; gain_db: number }>;
   music: FakeBedEdit;
   ambience: FakeBedEdit;
+  end_card: FakeEndCard | null;
+};
+type FakeEndCard = {
+  graphic: string;
+  over_seconds: number;
+  after_seconds: number;
+  fade_in_seconds: number;
+  fade_out_seconds: number;
+  size: number;
+  position: string;
+  background: string;
 };
 const UNPLACED: FakeBedEdit = {
   start_seconds: null, end_seconds: null, offset_seconds: 0, fade_in_seconds: null, fade_out_seconds: null, gain_db: 0,
@@ -540,7 +560,24 @@ function layOut(scene: FakeScene, script: FakeScript) {
     start += seconds;
     return placed;
   });
-  return { shots, picture_start: opening.black_seconds, picture_end: start, seconds: start + ending.black_seconds };
+  const card = scene.editing.end_card;
+  const [cardStart, cardEnd] = [start - (card?.over_seconds ?? 0), start + (card?.after_seconds ?? 0)];
+  return {
+    ...{ shots, picture_start: opening.black_seconds, picture_end: start, card_start: cardStart, card_end: cardEnd },
+    seconds: cardEnd + ending.black_seconds,
+  };
+}
+
+/** What music going out with the picture fades over: the end card's fade out when it's held and has one (bed_time). */
+function endFadeOut(editing: FakeEditing): number {
+  const card = editing.end_card;
+  return card && card.after_seconds && card.fade_out_seconds ? card.fade_out_seconds : editing.ending.fade_seconds;
+}
+
+/** A PNG's width and height, from its header. */
+function pngSize(data: Buffer): { width: number; height: number } {
+  if (data.subarray(1, 4).toString() !== "PNG") throw new HttpError(400, "A graphic has to be a PNG, JPEG or WebP image");
+  return { width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
 }
 
 /** The scene as its editor shows it (GET .../timeline). */
@@ -554,10 +591,10 @@ function timelineOf(project: Project, scene: FakeScene, script: FakeScript) {
     const edit = editing[step];
     const place = {
       start: edit.start_seconds ?? laidOut.picture_start,
-      end: edit.end_seconds ?? laidOut.picture_end,
+      end: edit.end_seconds ?? laidOut.card_end,
       offset: edit.offset_seconds,
       fade_in: edit.fade_in_seconds ?? (edit.start_seconds === null ? editing.opening.fade_seconds : PROJECT_RULES.bed_fade_seconds),
-      fade_out: edit.fade_out_seconds ?? (edit.end_seconds === null ? editing.ending.fade_seconds : PROJECT_RULES.bed_fade_seconds),
+      fade_out: edit.fade_out_seconds ?? (edit.end_seconds === null ? endFadeOut(editing) : PROJECT_RULES.bed_fade_seconds),
       gain_db: edit.gain_db,
     };
     return { step, take: taken(step), seconds: taken(step) ? 8 : null, loop, place };
@@ -566,6 +603,8 @@ function timelineOf(project: Project, scene: FakeScene, script: FakeScript) {
     seconds: laidOut.seconds,
     picture_start: laidOut.picture_start,
     picture_end: laidOut.picture_end,
+    card_start: laidOut.card_start,
+    card_end: laidOut.card_end,
     shots: laidOut.shots.map(({ shot, start, seconds, cut, trim_start, trim_end }) => {
       const id = shot.id!;
       const lipSynced = statuses.some((row) => row.step === "lipsync" && row.target.shot === id && row.state !== "skipped");
@@ -1023,7 +1062,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       if (projects.has(id)) throw new HttpError(400, `Project '${id}' already exists`);
       const project = {
         ...{ id, title, premise, style, aspect_ratio, loudness, models, seeds },
-        ...{ characters: [], locations: [], props: [], tracks: [], documents: [], voices: {}, voiceSamples: {}, extraImages: {}, images: {} },
+        ...{ characters: [], locations: [], props: [], tracks: [], graphics: [], documents: [], voices: {}, voiceSamples: {}, extraImages: {}, images: {} },
       };
       projects.set(id, project);
       // Created a second apart, so the newest is first whatever the clock.
@@ -1395,6 +1434,46 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   ],
   ["GET", /^\/projects\/([\w-]+)\/tracks\/(\w+)\/file$/, async (_request, [id, track]) => fileOf(id, `track/${track}`), "active"],
   [
+    "POST",
+    /^\/projects\/([\w-]+)\/graphics$/,
+    async (request, [projectId]) => {
+      const project = projectOf(projectId);
+      ensureIdle(projectId);
+      const form = await new Response(new Uint8Array(await readBody(request)), {
+        headers: { "Content-Type": request.headers["content-type"]! },
+      }).formData();
+      const [name, file] = [form.get("name"), form.get("file")];
+      if (typeof name !== "string" || !(file instanceof File)) return [422, { detail: [{ msg: "Field required" }] }];
+      const data = Buffer.from(await file.arrayBuffer());
+      const id = slug(name, "_");
+      if (project.graphics.some((other) => other.id === id)) throw new HttpError(400, `Graphic '${id}' already exists`);
+      const graphic = { id, name, ...pngSize(data), content_hash: createHash("sha256").update(data).digest("hex") };
+      project.graphics.push(graphic);
+      kept.get(projectId)!.files[`graphic/${id}`] = { data, type: "image/png" };
+      return [201, { ...graphic, media_key: `${projectId}/graphics/${id}/graphic.png` }];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/graphics\/(\w+)\/file$/,
+    async (_request, [id, graphic]) => fileOf(id, `graphic/${graphic}`),
+    "active",
+  ],
+  [
+    "DELETE",
+    /^\/projects\/([\w-]+)\/graphics\/(\w+)$/,
+    async (_request, [projectId, id]) => {
+      const project = projectOf(projectId);
+      ensureIdle(projectId);
+      const index = project.graphics.findIndex((other) => other.id === id);
+      if (index < 0) throw new HttpError(404, `No graphic '${id}'`);
+      project.graphics.splice(index, 1);
+      return [204];
+    },
+    "active",
+  ],
+  [
     "GET",
     /^\/projects\/([\w-]+)\/(?:characters\/(\w+)|narrator)\/voice-sample\/file$/,
     async (_request, [id, character]) => fileOf(id, `voice/${character ? `character/${character}` : "narrator"}`),
@@ -1467,7 +1546,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const number = Math.max(0, ...byNumber.keys()) + 1;
       const editing: FakeEditing = {
         ...{ opening: { fade_seconds: 0, black_seconds: 0 }, ending: { fade_seconds: 1, black_seconds: 0 }, cuts: {} },
-        ...{ shots: {}, effects: {}, music: UNPLACED, ambience: UNPLACED },
+        ...{ shots: {}, effects: {}, music: UNPLACED, ambience: UNPLACED, end_card: null },
       };
       byNumber.set(number, { number, direction, target_seconds, editing, slots: {}, nextShot: 1, nextEffect: 1 });
       return [201, { number }];

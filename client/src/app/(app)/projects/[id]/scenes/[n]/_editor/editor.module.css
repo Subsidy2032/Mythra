@@ -296,8 +296,19 @@
   color: var(--accent);
 }
 
+/* Its graphic, small, over its background colour. */
+.block[data-kind="end_card"] {
+  --block: var(--card-background, #000);
+  --block-text: #fff;
+  background-repeat: no-repeat;
+  background-size: auto 100%;
+  background-position: right center;
+  color: #fff;
+  text-shadow: 0 0 3px #000;
+}
+
 /* Fainter where it fades in and out. */
-.block:is([data-kind="bed"], [data-kind="effect"]) {
+.block:is([data-kind="bed"], [data-kind="effect"], [data-kind="end_card"]) {
   mask-image: linear-gradient(
     to right,
     rgb(0 0 0 / 0.35),
@@ -430,6 +441,25 @@
   font-size: 0.95rem;
 }
 
+.panelHeading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 16px;
+}
+
+/* Back to the scene's own values, from what's selected. */
+.back {
+  padding: 0;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--accent);
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
 .inspector > p {
   margin: 0;
   max-width: 900px;
@@ -545,4 +575,35 @@
   .zoom {
     margin-left: 0;
   }
+}
+
+/* The end card over the clips, and the black it fades to. */
+.stage > .cardGraphic {
+  z-index: 1000;
+  object-fit: fill;
+}
+
+.stage > .cardDark {
+  z-index: 1001;
+  background: #000;
+}
+
+/* Where the end card sits: a 3 by 3 grid of the frame's positions. */
+.positions {
+  display: grid;
+  grid-template-columns: repeat(3, 18px);
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.positions legend {
+  margin-bottom: 4px;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.positions input {
+  margin: 0;
 }

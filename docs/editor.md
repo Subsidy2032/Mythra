@@ -16,14 +16,37 @@ The editor changes how a scene is put together from what's already made. Nothing
 
 ## The scene (nothing selected)
 
-How the scene opens and ends. These are the same values as "Change how it opens and ends" under the scene's player.
+How the scene opens and ends. These are the same values as "Change how it opens and ends" under the scene's player. With something selected, "← How the scene opens and ends" beside its title comes back here.
 
 | Option | What it does | Range |
 | --- | --- | --- |
 | Black before | Black held before the picture starts. It adds to the scene's length and is silent. | 0 to 5 s |
 | Fade in | The first shot fades in from black over this long. It doesn't add length. The music and ambience fade in with it, unless they have a fade of their own. | 0 to 3 s, and at most half of the first shot |
 | Fade out | The last shot fades out to black over this long, and the music and ambience with it. A new scene has 1 s. | 0 to 3 s, and at most half of the last shot |
-| Black after | Black held after the picture ends. It adds to the scene's length and is silent. | 0 to 5 s |
+| Black after | Black held after the picture ends, and after the end card when there is one. It adds to the scene's length and is silent. | 0 to 5 s |
+
+"Add an end card…" (or "End card…" once there is one) opens the end card's options.
+
+## The end card
+
+A logo or a card shown at the end of the scene: one of the project's graphics, drawn over the scene as it is when the scene is put together, never made by a model (models garble logos and lettering). Select its block on the End card lane, or press "End card…" with nothing selected.
+
+| Option | What it does | Range |
+| --- | --- | --- |
+| Graphic | Which of the project's graphics it shows. "Upload…" adds an image to the project's graphics (named after its file) and shows it. A PNG with a transparent background shows the picture, or the background, through it. | PNG, JPEG or WebP, up to 10 MB |
+| Over the picture | How long before the picture ends it comes in, over the last shot. 0 brings it in as the picture ends. | 0 to what the last shot plays |
+| After the picture | How long it's held after the picture ends, over its background. It adds to the scene's length. A new card has 3 s. | 0 to 10 s |
+| Fade in | How long the graphic takes to appear. | 0 to 3 s |
+| Fade out | How long the graphic, its background and whatever is under it take to fade to black at its end. At 0 the scene ends on it. | 0 to 3 s, and with the fade in, at most as long as it's shown |
+| Size | How much of the frame the graphic is fitted into, keeping its shape: 100% fits the whole frame. | 10% to 100% |
+| Position | Where it sits: the middle, a corner or the middle of an edge. Off the middle it keeps a margin from the frame's edges. | |
+| Background | The colour behind it while it's held after the picture. The last shot fades out to this colour instead of to black. | |
+| Remove | The scene ends without a card. The graphic stays in the project. | |
+
+- **The two usual ways.** A card after the picture: Over 0, After 3 s. A logo over the end of the last shot: Over 3 s, After 0. Both together bring the logo in over the picture and hold it on its background.
+- **The music and ambience play on under it**, when they go out with the picture, to the card's end. They fade out with the scene's fade out, or with the card's when it has one and is held after the picture.
+- **Dragging.** The block's start edge changes "Over the picture" and its end edge "After the picture". "Start here" and "End here" do the same at the time the timeline stands at.
+- **Fade out with no card held.** With After 0, the last shot fades out to black under the card as it would without one.
 
 ## A shot
 

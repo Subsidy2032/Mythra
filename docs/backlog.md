@@ -4,9 +4,6 @@ Work deliberately left out of the first version of the scene production pipeline
 
 ## Next
 
-### End cards and logos
-Commercials usually end on a card with the logo, the product and a tagline, and often show legal text. Image and video models garble logos and lettering, even with a must-match reference. Composite them over the finished video in the assembly step instead: an end card per project or scene, made from uploaded images and typed text.
-
 ## For commercials
 
 What making commercials needs after Next, most important first. A commercial is usually a single scene, so most of this is about the finished file rather than the story.
@@ -32,6 +29,12 @@ The music often carries a commercial.
 ### Burned-in captions
 A scene's captions are a track inside its MP4 and separate VTT and SRT downloads, which players and platforms can turn on. Social feeds autoplay without sound and often without captions, so spots made for them usually have the captions drawn into the picture. PyAV's FFmpeg has no filter that draws text (`subtitles`, `drawtext`), so assembly would draw them itself: Pillow in the main dependencies (it's only in the local extras), a bundled font, line layout within the picture's safe area for each aspect ratio, and a second deliverable next to the one the scene page plays (which shows the captions from their file, and would show them twice). Related: the SRT download keeps the WebVTT's overlapping cues (the ambience and music captions under the first line), which some platforms may refuse; it could merge them as the MP4's track does (`plain_segments` in `server/production/captions.py`).
 
+### Typed text on end cards
+A scene can end on a card: one of the project's graphics (a logo, or a whole card made elsewhere), drawn over the end of its picture and held after it over a background colour (`EndCard` in `server/production/models.py`, drawn in `server/production/assembly.py`). Commercials also put a tagline and legal lines on the card, which today have to be part of the uploaded image. Typed lines drawn by assembly would need what Burned-in captions needs (Pillow in the main dependencies, a bundled font, line layout within the safe area), so the two should share it. What else is left:
+- **A card for every scene.** A card is set per scene. A project-wide default (which a scene could opt out of), or copying a card to other scenes, would save setting it on each cutdown.
+- **The whole film's end card**, once A whole film exists: one at the end of the joined scenes rather than on each.
+- **Logos over the whole spot.** A graphic over the whole scene (a bug in a corner, a "sponsored" label) rather than only its end.
+
 ### Mix levels per scene
 Every sound has a level in the editor, over the mix's fixed ones (constants in `assembly_step.py`), and music always drops 10 dB under lines (`DUCK_DB` in `assembly.py`). Commercials are often music-forward, with voice-over or no dialogue at all. Left: how far the music ducks, or whether it does, per scene; one level for all of a scene's lines or effects, rather than each one's; and the script choosing a starting mix ("music up front").
 
@@ -56,7 +59,7 @@ A scene's `editing` (`server/production/models.py`) holds how it's put together,
 - **Snapping.** A dragged block doesn't catch on the playhead, a cut or another block's edge.
 - **Speed.** A clip can't be slowed down or sped up to fit.
 - **A preview at the finished loudness.** The editor's preview isn't brought to the project's loudness standard, so it's quieter or louder than the scene that's made.
-- **Where the captions and the end card appear** (see End cards and logos).
+- **Where the captions appear.** The editor shows where the end card is and how it looks, but not the captions over the picture.
 - **A fit that's worked out.** Fitting an exact running time by itself (see Exact running time), and exporting the cut to an editing program for an editor to finish (see Export for an editing program).
 
 ### More from assembly
@@ -168,10 +171,10 @@ Once there are several users (see More users), only admins should be able to cha
 ### Workflows from a file
 Ideas only, with no scope yet and not decided whether to build them this way. Every project goes through the same steps in the same order: each step class finds its place with `AFTER` and `BEFORE` (`server/production/steps/order.py`), and `STEPS` in `server/production/pipeline.py` is one fixed list. Kinds of work that need another shape could each be a workflow described in a tracked file (YAML, or TOML like `model_prices.toml` and `model_limits.toml`), chosen when a project is created, so that adding one means writing a file rather than code. Things a workflow might set:
 - **Names.** What a project and a scene are called in the client and the API's messages: a campaign of commercials, a series of episodes, a film of scenes.
-- **Extra steps.** A step that ends on a still image, such as a logo card after a commercial (see End cards and logos), placed among the existing steps as `AFTER`/`BEFORE` place them now.
+- **Extra steps.** A step that ends on a still image, placed among the existing steps as `AFTER`/`BEFORE` place them now. (A logo card after a commercial is the scene's end card, set in its editing.)
 - **Steps left out.** No lip sync, music or narration where a workflow never uses them, rather than turning them off each time.
 - **One video instead of shots.** Generating the scene as a single clip from its script, with no shots, keyframes or cuts. Clips are short (Veo up to 8 s, Gemini Omni Flash 10 s), so that suits a 6 s bumper rather than a 30 s spot, and the script step would write one prompt instead of a shot list.
-- **Choices on the project.** Some of these could be options the file offers rather than fixed in it ("end on a logo card: yes/no"), as step settings are now.
+- **Choices on the project.** Some of these could be options the file offers rather than fixed in it ("narration: yes/no"), as step settings are now.
 
 Open questions: which parts are only data (names, which steps, their order and defaults) and which need code anyway (a step that makes a single video is a new step, not a setting); whether a project can change workflow once it has takes; and how the client's pages, which assume shots, show a workflow without them.
 

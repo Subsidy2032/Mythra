@@ -188,6 +188,22 @@ class TrackRow(Base):
     duration_seconds: Mapped[float] = mapped_column(Float)
 
 
+class GraphicRow(Base):
+    """A project's own image (a logo, an end card) drawn over scenes when they're put together; its file is in the
+    media folder, like tracks'."""
+
+    __tablename__ = "graphics"
+
+    project_id: Mapped[str] = mapped_column(Id, ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    id: Mapped[str] = mapped_column(Id, primary_key=True)
+    position: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str] = mapped_column(Text)
+    media_key: Mapped[str] = mapped_column(Text)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    width: Mapped[int] = mapped_column(Integer)
+    height: Mapped[int] = mapped_column(Integer)
+
+
 class ModelChoiceRow(Base):
     __tablename__ = "model_choices"
     __table_args__ = (

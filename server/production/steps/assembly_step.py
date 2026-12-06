@@ -4,16 +4,18 @@ Each shot shows its lip-synced clip, or its video when it has none, for as long 
 off it, put together with the scene's transitions and black (see scene_timeline): the timeline the subtitles use, so
 the scene's captions fit it. The sound comes from the voice, effect, ambience and music takes rather than from the
 clips, so a lip-synced clip's voice isn't heard twice; the scene's editing can move each one's level and place the
-ambience and the music (see Editing). The captions go in as a text track, so a downloaded scene carries them.
+ambience and the music (see Editing). The captions go in as a text track, so a downloaded scene carries them. The
+editing can end the scene on a card: one of the project's graphics, drawn over the end of the picture and held after
+it.
 
 What the editing leaves alone is planned exactly as before there was any (a trim, a level or a bed's place is only in
 the plan when it's set), so scenes put together before stay up to date.
 """
 
-from server.production.assembly import AssemblyError, Bed, Clip, Sound, assemble
+from server.production.assembly import AssemblyError, Bed, Card, Clip, Sound, assemble
 from server.production.captions import CaptionError, read_webvtt
 from server.production.loudness import STANDARDS, Loudness
-from server.production.models import BedEdit, Cut
+from server.production.models import BedEdit, Cut, required
 from server.production.steps.ambience_step import AmbienceStep
 from server.production.steps.base_step import InputFile, Plan, Step, StepError, StepOutput
 from server.production.steps.lipsync_step import LipSyncStep
@@ -117,6 +119,8 @@ class AssemblyStep(Step):
         # The timing and the mix are part of the output, so moving an effect or changing a level makes it stale.
         params = {"clips": clips, "sounds": sounds, "beds": beds, "spoken": spoken,
                   "loudness": [loudness.lufs, loudness.true_peak_db], "seconds": round(timeline.seconds, 3)}
+        if editing.end_card:
+            params["end_card"] = _card_params(ctx, timeline)
         return Plan(params=params, files=files)
 
     def produce(self, ctx, target, plan):
@@ -138,6 +142,7 @@ class AssemblyStep(Step):
                 captions,
                 Loudness(*params["loudness"]),
                 params["seconds"],
+                _card(ctx, params["end_card"]) if "end_card" in params else None,
             )
         except (AssemblyError, CaptionError) as error:
             raise StepError(str(error)) from error
@@ -159,6 +164,41 @@ def _place(timeline: SceneTimeline, name: str, edit: BedEdit) -> list[float]:
         raise StepError(problems[0])
     time = bed_time(timeline, edit)
     return [round(time.start, 3), round(time.end, 3), time.fade_in, time.fade_out, time.offset]
+
+
+def _card_params(ctx, timeline: SceneTimeline) -> dict:
+    """The end card as the plan holds it: with its graphic's hash, so replacing the graphic makes the scene stale.
+    scene_timeline has checked the graphic is in the project."""
+    card = required(timeline.end_card, "The scene has no end card")
+    graphic = required(ctx.project.graphic(card.graphic), f"No graphic {card.graphic!r}")
+    return {
+        "graphic": graphic.id,
+        "graphic_hash": graphic.content_hash,
+        "start": round(timeline.card_start, 3),
+        "end": round(timeline.card_end, 3),
+        "fade_in": card.fade_in_seconds,
+        "fade_out": card.fade_out_seconds,
+        "size": card.size,
+        "position": card.position,
+        "background": card.background,
+    }
+
+
+def _card(ctx, params: dict) -> Card:
+    graphic = ctx.project.graphic(params["graphic"])
+    if graphic is None:
+        raise StepError(f"The end card's graphic {params['graphic']!r} isn't in the project")
+    background = params["background"]
+    return Card(
+        ctx.store.media.path(graphic.media_key),
+        params["start"],
+        params["end"],
+        params["fade_in"],
+        params["fade_out"],
+        params["size"],
+        params["position"],
+        (int(background[1:3], 16), int(background[3:5], 16), int(background[5:7], 16)),
+    )
 
 
 def _black_half(cut: Cut | None) -> float:

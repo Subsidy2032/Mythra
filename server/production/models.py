@@ -51,6 +51,16 @@ MAX_BED_FADE_SECONDS = 10.0
 BED_FADE_SECONDS = 1.0
 # The shortest a sound effect can be trimmed to.
 MIN_EFFECT_SECONDS = 0.1
+# The longest an end card can be held after a scene's picture.
+MAX_END_CARD_SECONDS = 10.0
+# The smallest share of the frame an end card's graphic can be fitted into (1 is the whole frame).
+MIN_END_CARD_SIZE = 0.1
+# Where an end card's graphic sits in the frame: its middle, a corner or the middle of an edge.
+CardPosition = Literal[
+    "top_left", "top", "top_right", "left", "center", "right", "bottom_left", "bottom", "bottom_right"
+]
+# A colour as #rrggbb.
+Color = Annotated[str, Field(pattern=r"^#[0-9a-f]{6}$")]
 
 
 def required[T](value: T | None, message: str) -> T:
@@ -174,6 +184,18 @@ class Track(Record):
     duration_seconds: float
 
 
+class Graphic(Record):
+    """An image of the project's own (a logo, an end card, a packshot) that's drawn over a scene as it is when it's
+    put together, never sent to a model, since models garble logos and lettering. A PNG, which keeps transparency."""
+
+    id: Id
+    name: str
+    media_key: str
+    content_hash: str
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+
+
 class ModelChoice(Record):
     platform: str
     model_id: str
@@ -257,6 +279,7 @@ class Project(Record):
     props: list[Prop] = []
     documents: list[Document] = []
     tracks: list[Track] = []
+    graphics: list[Graphic] = []
     model_choices: dict[str, ModelChoice] = {}
     # The seed every output made by a model of the type uses, unless its entry or the output itself has one; a type
     # without one gets a new seed each run.
@@ -279,6 +302,9 @@ class Project(Record):
 
     def track(self, track_id: str) -> Track | None:
         return next((track for track in self.tracks if track.id == track_id), None)
+
+    def graphic(self, graphic_id: str) -> Graphic | None:
+        return next((graphic for graphic in self.graphics if graphic.id == graphic_id), None)
 
     def asset(self, kind: str, asset_id: str) -> Character | Location | Prop | None:
         """A character, location or prop of the bible by its asset kind, or None (also for an unknown kind)."""
@@ -425,6 +451,29 @@ class BedEdit(Record):
     gain_db: Gain = 0
 
 
+class EndCard(Record):
+    """One of the project's graphics shown at the end of a scene: coming in over_seconds before its picture ends (over
+    its last shot), and held after_seconds after it, over the background colour (adding to the scene's length). The
+    last shot's fade out goes to the background colour when the card is held after it. Black held after the scene
+    comes after the card."""
+
+    graphic: Id
+    over_seconds: float = Field(default=0, ge=0)
+    after_seconds: float = Field(default=3.0, ge=0, le=MAX_END_CARD_SECONDS)
+    # The graphic fades in over the first, and the graphic and its background fade to black over the last.
+    fade_in_seconds: float = Field(default=0.5, ge=0, le=MAX_TRANSITION_SECONDS)
+    fade_out_seconds: float = Field(default=0, ge=0, le=MAX_TRANSITION_SECONDS)
+    # The share of the frame the graphic is fitted into, keeping its shape: 1 fits the whole frame.
+    size: float = Field(default=1.0, ge=MIN_END_CARD_SIZE, le=1)
+    # Off the middle, it keeps a margin from the frame's edges (see CARD_MARGIN in assembly.py).
+    position: CardPosition = "center"
+    background: Color = "#000000"
+
+    @property
+    def seconds(self) -> float:
+        return self.over_seconds + self.after_seconds
+
+
 class Editing(Record):
     """How a scene's shots are put together: choices made after the script, which only change the assembled scene and
     its captions' timing, never what a model makes."""
@@ -440,6 +489,8 @@ class Editing(Record):
     effects: dict[Id, EffectEdit] = {}
     music: BedEdit = BedEdit()
     ambience: BedEdit = BedEdit()
+    # None for a scene that ends without one.
+    end_card: EndCard | None = None
 
 
 class SceneState(Record):

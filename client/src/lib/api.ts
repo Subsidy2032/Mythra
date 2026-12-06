@@ -58,6 +58,7 @@ export type Project = {
   locations: BibleEntry[];
   props: BibleEntry[];
   tracks: Track[];
+  graphics: Graphic[];
   documents: Document[];
   // The narrator's voice by speech platform, and the recording one was cloned from, if any.
   narrator_voices: Record<string, string>;
@@ -246,6 +247,26 @@ export type Editing = {
   effects: Record<string, EffectEdit>;
   music: BedEdit;
   ambience: BedEdit;
+  // null for a scene that ends without one.
+  end_card: EndCard | null;
+};
+/** Where an end card's graphic sits in the frame (the rules' card_positions). */
+export type CardPosition =
+  | "top_left" | "top" | "top_right" | "left" | "center" | "right" | "bottom_left" | "bottom" | "bottom_right";
+/**
+ * One of the project's graphics at the end of a scene: coming in over_seconds before the picture ends (over its last
+ * shot) and held after_seconds after it over background (#rrggbb), which the last shot fades out to. It fades in, and
+ * it and its background fade to black. size: the share of the frame it's fitted into (1 is all of it).
+ */
+export type EndCard = {
+  graphic: string;
+  over_seconds: number;
+  after_seconds: number;
+  fade_in_seconds: number;
+  fade_out_seconds: number;
+  size: number;
+  position: CardPosition;
+  background: string;
 };
 
 /**
@@ -298,6 +319,9 @@ export type Timeline = {
   seconds: number;
   picture_start: number;
   picture_end: number;
+  // When the end card comes in and goes; both picture_end without one.
+  card_start: number;
+  card_end: number;
   shots: TimelineShot[];
   music: TimelineBed | null;
   ambience: TimelineBed | null;
@@ -406,6 +430,12 @@ export type Script = {
   new_props: unknown[];
 };
 
+/**
+ * An image of the project's own (a logo, an end card), kept as a PNG, that scenes' end cards draw over them when
+ * they're put together; never sent to a model.
+ */
+export type Graphic = { id: string; name: string; media_key: string; content_hash: string; width: number; height: number };
+
 export type Track = {
   id: string;
   name: string;
@@ -493,6 +523,13 @@ export type ProjectRules = {
   max_gain_db: number;
   max_bed_fade_seconds: number;
   bed_fade_seconds: number;
+  // An end card: the longest it's held after the picture, the smallest share of the frame its graphic is fitted into,
+  // where it can sit, its margin from the frame's edges there (a share of the frame's height); the largest graphic file.
+  max_end_card_seconds: number;
+  min_end_card_size: number;
+  card_positions: CardPosition[];
+  card_margin: number;
+  max_graphic_bytes: number;
   mix: Mix;
   // The extensions of the audio formats tracks and voice recordings can be in, such as ".mp3".
   audio_extensions: string[];
@@ -932,6 +969,38 @@ export function replaceTrackFile(
 /** Deletes a track and its file; scenes that use it keep their copy. */
 export function deleteTrack(token: string, projectId: string, trackId: string): Promise<void> {
   const path = `/projects/${encodeURIComponent(projectId)}/tracks/${encodeURIComponent(trackId)}`;
+  return request(path, { method: "DELETE", token });
+}
+
+/** Add a graphic (a PNG; the server also takes JPEG and WebP), with its ID made from its name. */
+export function uploadGraphic(token: string, projectId: string, name: string, file: Blob, fileName: string): Promise<Graphic> {
+  const body = new FormData();
+  body.set("name", name);
+  body.set("file", file, fileName);
+  return request(`/projects/${encodeURIComponent(projectId)}/graphics`, { method: "POST", token, body });
+}
+
+export function renameGraphic(token: string, projectId: string, graphicId: string, name: string): Promise<Graphic> {
+  const path = `/projects/${encodeURIComponent(projectId)}/graphics/${encodeURIComponent(graphicId)}`;
+  return request(path, { method: "PATCH", token, body: { name } });
+}
+
+/** Give a graphic another image, keeping its ID; scenes whose end card shows it go stale. */
+export function replaceGraphicFile(
+  token: string,
+  projectId: string,
+  graphicId: string,
+  file: Blob,
+  fileName: string,
+): Promise<Graphic> {
+  const body = new FormData();
+  body.set("file", file, fileName);
+  const path = `/projects/${encodeURIComponent(projectId)}/graphics/${encodeURIComponent(graphicId)}/file`;
+  return request(path, { method: "PUT", token, body });
+}
+
+export function deleteGraphic(token: string, projectId: string, graphicId: string): Promise<void> {
+  const path = `/projects/${encodeURIComponent(projectId)}/graphics/${encodeURIComponent(graphicId)}`;
   return request(path, { method: "DELETE", token });
 }
 

@@ -1,9 +1,11 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import controls from "@/components/controls.module.css";
-import type { BedName, ProjectRules, Timeline } from "@/lib/api";
+import type { BedName, CardPosition, ProjectRules, Timeline } from "@/lib/api";
+import { graphicName, isColor } from "@/lib/graphics";
+import { imageError } from "@/lib/project-form";
 import { idLabel } from "@/lib/scene-board";
 import {
   bedPlace,
@@ -16,6 +18,7 @@ import {
   setCut,
   setEdge,
   setEffect,
+  setEndCard,
   setLineGain,
   shotEdit,
   trimShot,
@@ -26,6 +29,7 @@ import {
 } from "@/lib/timeline";
 import { CUT_KINDS } from "@/lib/transitions";
 
+import type { AddGraphic, EditorGraphic } from "./editor";
 import styles from "./editor.module.css";
 import { NumberField } from "./number-field";
 import type { Preview } from "./preview";
@@ -36,7 +40,7 @@ import { BED_LABELS, type Selection } from "./tracks";
  * change shows on the timeline and is heard at once. only: a shot's own editor, which has no scene to show. What
  * starts and ends also has "Start here" and "End here", which put its start or end at the time the timeline stands
  * at (onHere does it; see edgeHere); bedSeconds: how long the music's and ambience's files last, where the preview
- * knows.
+ * knows. graphics: the project's, for the end card, which onAddGraphic adds to (not while busy: a job runs).
  */
 export function Inspector({
   timeline,
@@ -49,6 +53,10 @@ export function Inspector({
   bedSeconds,
   onChange,
   onHere,
+  onSelect,
+  graphics,
+  busy,
+  onAddGraphic,
 }: {
   timeline: Timeline;
   draft: Draft;
@@ -61,11 +69,17 @@ export function Inspector({
   // gesture: the field being typed in, whose changes undo as one.
   onChange: (draft: Draft, gesture: string) => void;
   onHere: (item: Item, side: "start" | "end") => void;
+  onSelect: (selection: Selection) => void;
+  graphics: EditorGraphic[];
+  busy: boolean;
+  onAddGraphic: AddGraphic;
 }) {
   const level = { unit: "dB", step: 1, min: rules.min_gain_db, max: rules.max_gain_db };
+  // What's selected can be let go of, to come back to the scene's own values (a shot's editor has none).
+  const back = only || !selection ? undefined : () => onSelect(null);
   const panel = (title: string, fields: ReactNode, hint?: ReactNode, item?: Item) => (
     <section className={`${styles.inspector} ${controls.fields}`} aria-label={title}>
-      <h3>{title}</h3>
+      <PanelHeading title={title} onBack={back} />
       <div className={styles.fields}>
         {fields}
         {item && (
@@ -254,6 +268,23 @@ export function Inspector({
     );
   }
 
+  if (selection?.kind === "end_card") {
+    return (
+      <EndCardPanel
+        timeline={timeline}
+        draft={draft}
+        layout={layout}
+        rules={rules}
+        graphics={graphics}
+        busy={busy}
+        onChange={onChange}
+        onAddGraphic={onAddGraphic}
+        onBack={back}
+        here={<Here timeline={timeline} draft={draft} rules={rules} item={selection} preview={preview} bedSeconds={bedSeconds} onHere={onHere} />}
+      />
+    );
+  }
+
   if (only) {
     return (
       <section className={styles.inspector} aria-label="Nothing selected">
@@ -274,8 +305,200 @@ export function Inspector({
       <NumberField label="Fade in" value={opening.fade_seconds} min={0} max={rules.max_transition_seconds} onChange={edge("opening", "fade_seconds")} />
       <NumberField label="Fade out" value={ending.fade_seconds} min={0} max={rules.max_transition_seconds} onChange={edge("ending", "fade_seconds")} />
       <NumberField label="Black after" value={ending.black_seconds} min={0} max={rules.max_black_seconds} onChange={edge("ending", "black_seconds")} />
+      <button type="button" className={controls.secondary} onClick={() => onSelect({ kind: "end_card" })}>
+        {draft.editing.end_card ? "End card…" : "Add an end card…"}
+      </button>
     </>,
     "Select a block on the timeline for its own values. Fades go over the first and last shot; black adds to the scene's length.",
+  );
+}
+
+/** A panel's title, with a way back to the scene's own values (onBack) when there is one. */
+function PanelHeading({ title, onBack }: { title: string; onBack: (() => void) | undefined }) {
+  return (
+    <div className={styles.panelHeading}>
+      <h3>{title}</h3>
+      {onBack && (
+        <button type="button" className={styles.back} onClick={onBack}>
+          ← How the scene opens and ends
+        </button>
+      )}
+    </div>
+  );
+}
+
+// The positions in the order the grid shows them: by rows, from the top left.
+const POSITION_LABELS: Record<CardPosition, string> = {
+  top_left: "Top left",
+  top: "Top",
+  top_right: "Top right",
+  left: "Left",
+  center: "Middle",
+  right: "Right",
+  bottom_left: "Bottom left",
+  bottom: "Bottom",
+  bottom_right: "Bottom right",
+};
+
+/**
+ * The end card: which of the project's graphics it shows (or one uploaded here), how long before the picture's end it
+ * comes in and how long it's held after it, its fades, its size and place in the frame, and its background. here: the
+ * "Start here" and "End here" buttons, once there's a card.
+ */
+function EndCardPanel({
+  timeline,
+  draft,
+  layout,
+  rules,
+  graphics,
+  busy,
+  onChange,
+  onAddGraphic,
+  onBack,
+  here,
+}: {
+  timeline: Timeline;
+  draft: Draft;
+  layout: Layout;
+  rules: ProjectRules;
+  graphics: EditorGraphic[];
+  busy: boolean;
+  onChange: (draft: Draft, gesture: string) => void;
+  onAddGraphic: AddGraphic;
+  onBack: (() => void) | undefined;
+  here: ReactNode;
+}) {
+  const file = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const card = draft.editing.end_card;
+  const set = (patch: Parameters<typeof setEndCard>[3], gesture: string) => onChange(setEndCard(timeline, draft, rules, patch), gesture);
+  const seconds = (field: "over_seconds" | "after_seconds" | "fade_in_seconds" | "fade_out_seconds") => (value: number | null) =>
+    set({ [field]: value ?? 0 }, `end-card-${field}`);
+  const last = layout.shots.at(-1);
+
+  async function upload(chosen: File) {
+    const problem = imageError(chosen) ?? (chosen.size > rules.max_graphic_bytes ? `${chosen.name} is too large` : null);
+    if (problem) return setError(problem);
+    setUploading(true);
+    setError(null);
+    const form = new FormData();
+    form.set("image", chosen);
+    const result = await onAddGraphic(graphicName(chosen.name, graphics.map((each) => each.id)), form);
+    setUploading(false);
+    if ("error" in result) return setError(result.error);
+    set({ graphic: result.graphic.id }, "end-card-graphic");
+  }
+
+  const picker = (
+    <>
+      {graphics.length > 0 && (
+        <label>
+          Graphic
+          <select
+            value={card?.graphic ?? ""}
+            onChange={(event) => event.target.value && set({ graphic: event.target.value }, "end-card-graphic")}
+          >
+            {!card && <option value="">Choose one…</option>}
+            {card && !graphics.some((each) => each.id === card.graphic) && <option value={card.graphic}>(deleted)</option>}
+            {graphics.map((each) => (
+              <option key={each.id} value={each.id}>
+                {each.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <input
+        ref={file}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        hidden
+        onChange={(event) => {
+          const chosen = event.target.files?.[0];
+          event.target.value = "";
+          if (chosen) void upload(chosen);
+        }}
+      />
+      <button
+        type="button"
+        className={controls.secondary}
+        disabled={uploading || busy}
+        title={busy ? "Wait for the running job to finish, or stop it" : undefined}
+        onClick={() => file.current?.click()}
+      >
+        {uploading ? "Uploading…" : "Upload…"}
+      </button>
+    </>
+  );
+
+  if (!card) {
+    return (
+      <section className={`${styles.inspector} ${controls.fields}`} aria-label="End card">
+        <PanelHeading title="End card" onBack={onBack} />
+        <div className={styles.fields}>{picker}</div>
+        {error && <p className={controls.error} role="alert">{error}</p>}
+        <p className={controls.hint}>
+          A logo or a card shown at the end of the scene, drawn over it as it is: choose one of the project&apos;s graphics,
+          or upload an image. A PNG with a transparent background shows the picture, or the card&apos;s colour, through
+          it.
+        </p>
+      </section>
+    );
+  }
+
+  return (
+    <section className={`${styles.inspector} ${controls.fields}`} aria-label="End card">
+      <PanelHeading title="End card" onBack={onBack} />
+      <div className={styles.fields}>
+        {picker}
+        <NumberField label="Over the picture" value={card.over_seconds} min={0} max={last?.seconds} onChange={seconds("over_seconds")} />
+        <NumberField label="After the picture" value={card.after_seconds} min={0} max={rules.max_end_card_seconds} onChange={seconds("after_seconds")} />
+        <NumberField label="Fade in" value={card.fade_in_seconds} min={0} max={rules.max_transition_seconds} onChange={seconds("fade_in_seconds")} />
+        <NumberField label="Fade out" value={card.fade_out_seconds} min={0} max={rules.max_transition_seconds} onChange={seconds("fade_out_seconds")} />
+        <NumberField
+          label="Size"
+          unit="%"
+          step={5}
+          min={rules.min_end_card_size * 100}
+          max={100}
+          value={Math.round(card.size * 100)}
+          onChange={(value) => value !== null && set({ size: value / 100 }, "end-card-size")}
+        />
+        <fieldset className={styles.positions}>
+          <legend>Position</legend>
+          {rules.card_positions.map((position) => (
+            <label key={position} title={POSITION_LABELS[position]}>
+              <input
+                type="radio"
+                name="end-card-position"
+                aria-label={POSITION_LABELS[position]}
+                checked={card.position === position}
+                onChange={() => set({ position }, "end-card-position")}
+              />
+            </label>
+          ))}
+        </fieldset>
+        <label>
+          Background
+          <input
+            type="color"
+            value={card.background}
+            onChange={(event) => isColor(event.target.value) && set({ background: event.target.value }, "end-card-background")}
+          />
+        </label>
+        <button type="button" className={controls.secondary} onClick={() => set(null, "end-card-remove")}>
+          Remove
+        </button>
+        {here}
+      </div>
+      {error && <p className={controls.error} role="alert">{error}</p>}
+      <p className={controls.hint}>
+        It comes in over the end of the last shot and is held after it over its background, which the shot fades out to;
+        the music and ambience play on under it. Its fade out takes it to black. Off the middle, it keeps clear of the
+        frame&apos;s edges.
+      </p>
+    </section>
   );
 }
 
@@ -291,6 +514,10 @@ const HERE: Record<Item["kind"], { start: string; end: string }> = {
   bed: {
     start: "At a time inside it, cuts off what's before; at another, moves it to start there",
     end: "At a time inside it, cuts off what's after; at another, moves it to end there",
+  },
+  end_card: {
+    start: "Brings the card in at the time the timeline stands at, before the picture's end",
+    end: "Holds the card until the time the timeline stands at, after the picture's end",
   },
 };
 

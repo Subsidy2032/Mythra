@@ -10,6 +10,9 @@ faded in and out with it, unless a bed has a place of its own (when it comes in 
 it starts, and its fades); then the whole mix is brought to the project's loudness standard (see loudness.py). The
 captions are a text track that players can turn on (browsers ignore it, so the scene page plays them from their WebVTT
 file).
+
+A scene can end on a card: a graphic (a logo, with its transparency, or a whole picture) drawn over the end of the
+picture and held after it over a background colour, which the last clip fades out to. The beds play on under it.
 """
 
 import struct
@@ -31,6 +34,7 @@ from av.video.stream import VideoStream
 
 from server.clients.video_files import CRF, mp4_file
 from server.production.captions import Cue, plain_segments
+from server.production.graphics import graphic_pixels, graphic_size
 from server.production.loudness import Loudness, normalized
 from server.production.models import required
 
@@ -47,6 +51,14 @@ LOOP_CROSSFADE_SECONDS = 0.5
 # How far ducked beds drop under spoken lines, and how long they take to get there and back.
 DUCK_DB = -10.0
 DUCK_RAMP_SECONDS = 0.25
+# Off the middle of the frame, an end card's graphic keeps this far from its edges, as a share of the frame's height.
+CARD_MARGIN = 0.05
+# Where each position puts the graphic, across and down: 0 at the start, 0.5 in the middle, 1 at the end.
+_ANCHORS = {
+    "top_left": (0, 0), "top": (0.5, 0), "top_right": (1, 0),
+    "left": (0, 0.5), "center": (0.5, 0.5), "right": (1, 0.5),
+    "bottom_left": (0, 1), "bottom": (0.5, 1), "bottom_right": (1, 1),
+}
 
 
 class AssemblyError(ValueError):
@@ -113,6 +125,23 @@ class Bed:
     offset: float = 0
 
 
+@dataclass(frozen=True)
+class Card:
+    """A graphic drawn over the scene from start to end (seconds into it), fading in over fade_in; over fade_out, it
+    and everything under it fade to black. It's fitted into size of the frame, keeping its shape, at position (see
+    _ANCHORS). Where it's held after the last clip, the picture under it is background (an (r, g, b) colour), which
+    the last clip fades out to, rather than black."""
+
+    path: Path
+    start: float
+    end: float
+    fade_in: float = 0
+    fade_out: float = 0
+    size: float = 1
+    position: str = "center"
+    background: tuple[int, int, int] = (0, 0, 0)
+
+
 def assemble(
     clips: list[Clip],
     sounds: list[Sound],
@@ -121,18 +150,22 @@ def assemble(
     captions: list[Cue] | None = None,
     loudness: Loudness | None = None,
     seconds: float | None = None,
+    card: Card | None = None,
 ) -> bytes:
-    """An MP4 of the clips, in order of their starts, with the sounds and beds mixed under them, and the captions as a
-    text track; spoken lists the (start, end) of each spoken line, which ducked beds drop under. The mix is brought to
-    loudness; without it, it's left at the levels it was mixed at. The scene lasts seconds (black after the last clip),
-    or without it until the last clip ends."""
+    """An MP4 of the clips, in order of their starts, with the sounds and beds mixed under them, the card over its
+    end, and the captions as a text track; spoken lists the (start, end) of each spoken line, which ducked beds drop
+    under. The mix is brought to loudness; without it, it's left at the levels it was mixed at. The scene lasts seconds
+    (black after the last clip and the card), or without it until the last clip ends."""
     if not clips:
         raise AssemblyError("A scene needs at least one clip")
     clips = _placed(clips)
     width, height, fps = _picture_format(clips)
     seconds = max(clip.end for clip in clips) if seconds is None else seconds
-    # Beds play under the picture, fading in and out with it.
+    # Beds play under the picture, and the card held after it, fading in and out with them.
     span = Span(clips[0].start or 0, clips[-1].end, clips[0].fade_in, clips[-1].fade_out)
+    if card and card.end > span.end:
+        span = replace(span, end=card.end, fade_out=card.fade_out or span.fade_out)
+    layer = _card_layer(card, clips[-1], width, height, fps) if card else None
     mix = _mix(round(seconds * SAMPLE_RATE), sounds, beds, spoken, span)
     if loudness:
         mix = normalized(mix, SAMPLE_RATE, loudness)
@@ -148,7 +181,7 @@ def assemble(
             texts = _TextTrack(target, captions) if captions else None
             # Written in time order, so the file's video and audio are interleaved and it plays as it loads.
             written = 0
-            for index, frame in enumerate(_pictures(clips, width, height, fps, round(seconds * fps))):
+            for index, frame in enumerate(_pictures(clips, width, height, fps, round(seconds * fps), layer)):
                 frame.pts, frame.time_base = index, 1 / fps
                 if texts:
                     texts.write_until(float(index / fps))
@@ -188,9 +221,11 @@ def _placed(clips: list[Clip]) -> list[Clip]:
     return sorted(placed, key=lambda clip: clip.end - clip.seconds)
 
 
-def _pictures(clips: list[Clip], width: int, height: int, fps: Fraction, count: int) -> Iterator[av.VideoFrame]:
+def _pictures(
+    clips: list[Clip], width: int, height: int, fps: Fraction, count: int, card: "_CardLayer | None" = None
+) -> Iterator[av.VideoFrame]:
     """The scene's count frames: each clip's frames from its start for as long as its shot lasts, faded to black at its
-    fades, blended where clips overlap, and black where none plays."""
+    fades, blended where clips overlap, and black where none plays; with the card drawn over its frames."""
     spans = [(round((clip.start or 0) * fps), round(clip.end * fps)) for clip in clips]
     black = None
     # Each clip's frames, opened when it starts and closed when it ends (or the scene does).
@@ -206,14 +241,18 @@ def _pictures(clips: list[Clip], width: int, height: int, fps: Fraction, count: 
                 elif index >= end and number in playing:
                     _close(playing.pop(number))
             weights = [_weight(clips[number], spans, number, index, fps) for number, _ in layers]
-            if len(layers) == 1 and weights[0] == 1:
+            covered = card is not None and card.first <= index < card.end
+            if len(layers) == 1 and weights[0] == 1 and not covered:
                 yield layers[0][1]
                 continue
             if black is None:
                 black = _black(width, height)
-            picture = black * (1 - sum(weights))
+            under = card.background if card and card.background_from <= index < card.end else black
+            picture = under * (1 - sum(weights))
             for (_, frame), weight in zip(layers, weights, strict=True):
                 picture += frame.to_ndarray().astype(np.float32) * weight
+            if card and covered:
+                picture = card.over(picture, index, black)
             yield av.VideoFrame.from_ndarray(np.clip(np.rint(picture), 0, 255).astype(np.uint8), format="yuv420p")
     finally:
         for frames in playing.values():
@@ -266,6 +305,100 @@ def _black(width: int, height: int) -> np.ndarray:
     picture = np.full((height * 3 // 2, width), 128, dtype=np.float32)
     picture[:height] = 16
     return picture
+
+
+@dataclass(frozen=True)
+class _CardLayer:
+    """A card in frames: drawn over frames first to end, fading in over fade_in frames and to black over fade_out.
+    image is its yuv420p picture premultiplied by its opacity, and alpha its opacity, both laid out as _black's.
+    background is the picture under it from background_from (the start of the last clip's fade out) to its end,
+    where it's held after the last clip, and black otherwise."""
+
+    first: int
+    end: int
+    fade_in: int
+    fade_out: int
+    image: np.ndarray
+    alpha: np.ndarray
+    background: np.ndarray
+    background_from: int
+
+    def over(self, picture: np.ndarray, index: int, black: np.ndarray) -> np.ndarray:
+        """The picture of frame index with the card drawn over it."""
+        weight = (index - self.first + 0.5) / self.fade_in if index - self.first < self.fade_in else 1.0
+        picture = picture * (1 - self.alpha * weight) + self.image * weight
+        if self.end - index <= self.fade_out:
+            picture = black + (picture - black) * ((self.end - index - 0.5) / self.fade_out)
+        return picture
+
+
+def _card_layer(card: Card, last: Clip, width: int, height: int, fps: Fraction) -> _CardLayer:
+    """The card for a picture of width by height at fps, after the last clip."""
+    rgba = np.zeros((height, width, 4), dtype=np.uint8)
+    try:
+        graphic_width, graphic_height = graphic_size(card.path)
+        scale = min(width * card.size / graphic_width, height * card.size / graphic_height)
+        # Even sizes and places, so the chroma planes (half as wide and tall) line up with the luma plane.
+        w = min(max(round(graphic_width * scale / 2) * 2, 2), width)
+        h = min(max(round(graphic_height * scale / 2) * 2, 2), height)
+        pixels = graphic_pixels(card.path, w, h)
+    except ValueError as error:
+        raise AssemblyError(str(error)) from error
+    across, down = _ANCHORS[card.position]
+    margin = round(CARD_MARGIN * height)
+    x = _place_along(across, w, width, margin)
+    y = _place_along(down, h, height, margin)
+    rgba[y : y + h, x : x + w] = pixels
+    alpha = rgba[..., 3].astype(np.float32) / 255
+    yuv = _yuv444(rgba[..., :3]) * alpha
+    image = _planar(yuv[0], _halved(yuv[1]), _halved(yuv[2]))
+    small = _halved(alpha)
+    background = _solid(width, height, card.background)
+    picture_end = round(last.end * fps)
+    last_fade = round(last.fade_out * fps)
+    end = round(card.end * fps)
+    return _CardLayer(
+        first=round(card.start * fps),
+        end=end,
+        fade_in=round(card.fade_in * fps),
+        fade_out=round(card.fade_out * fps),
+        image=image,
+        alpha=_planar(alpha, small, small),
+        background=background,
+        # Black, as without a card, unless the card is held after the last clip.
+        background_from=picture_end - last_fade if end > picture_end else end,
+    )
+
+
+def _place_along(anchor: float, size: int, room: int, margin: int) -> int:
+    """Where something size long starts along room: at its start, middle or end by anchor (0, 0.5 or 1), kept margin
+    from the edge it's against, and within room; even, for the chroma planes."""
+    start = anchor * (room - size) + margin * (1 - 2 * anchor)
+    return int(min(max(start, 0), room - size)) // 2 * 2
+
+
+def _yuv444(rgb: np.ndarray) -> np.ndarray:
+    """An RGB picture's Y, U and V planes, full size, as floats; converted as clips are (see _clip_frames)."""
+    frame = av.VideoFrame.from_ndarray(np.ascontiguousarray(rgb), format="rgb24")
+    return frame.reformat(format="yuv444p").to_ndarray().astype(np.float32).reshape(3, *rgb.shape[:2])
+
+
+def _halved(plane: np.ndarray) -> np.ndarray:
+    """A plane at half its width and height, each value the mean of the four it covers."""
+    h, w = plane.shape
+    return plane.reshape(h // 2, 2, w // 2, 2).mean(axis=(1, 3))
+
+
+def _planar(y: np.ndarray, u: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """yuv420p planes laid out as _black's."""
+    return np.concatenate([y.ravel(), u.ravel(), v.ravel()]).reshape(y.shape[0] * 3 // 2, y.shape[1])
+
+
+def _solid(width: int, height: int, rgb: tuple[int, int, int]) -> np.ndarray:
+    """A picture of one colour, laid out as _black's."""
+    y, u, v = _yuv444(np.array([[rgb] * 2] * 2, dtype=np.uint8))[:, 0, 0]
+    return _planar(np.full((height, width), y), np.full((height // 2, width // 2), u),
+                   np.full((height // 2, width // 2), v)).astype(np.float32)
 
 
 def _close(frames: Iterator[av.VideoFrame]) -> None:

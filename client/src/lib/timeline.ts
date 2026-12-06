@@ -12,6 +12,7 @@ import type {
   Edge,
   Editing,
   EffectEdit,
+  EndCard,
   ProjectRules,
   SceneEdit,
   ShotEdit,
@@ -77,11 +78,23 @@ export function effectEdit(editing: Editing, effectId: string): EffectEdit {
  * clipSeconds long; cut is how it begins after the shot before it, null for the first.
  */
 export type ShotPlace = { id: string; start: number; seconds: number; offset: number; clipSeconds: number; cut: Cut | null };
-export type Layout = { shots: ShotPlace[]; pictureStart: number; pictureEnd: number; seconds: number };
+/**
+ * Where everything plays: the shots, the picture, the end card (from cardStart to cardEnd, both pictureEnd without one)
+ * and the whole scene, black included.
+ */
+export type Layout = {
+  shots: ShotPlace[];
+  pictureStart: number;
+  pictureEnd: number;
+  cardStart: number;
+  cardEnd: number;
+  seconds: number;
+};
 
 /**
  * Each shot's place in the scene: after the black held before it, each plays its clip less what's trimmed off it, from
- * where the shot before ends, or earlier by as much as it dissolves in.
+ * where the shot before ends, or earlier by as much as it dissolves in. The end card comes in over the end of the
+ * picture and is held after it, before the black held after the scene.
  */
 export function layOut(timeline: Timeline, editing: Editing, rules: Pick<ProjectRules, "min_shot_seconds">): Layout {
   const shots: ShotPlace[] = [];
@@ -97,7 +110,19 @@ export function layOut(timeline: Timeline, editing: Editing, rules: Pick<Project
   }
   const pictureStart = editing.opening.black_seconds;
   const pictureEnd = shots.length ? ms(start) : pictureStart;
-  return { shots, pictureStart, pictureEnd, seconds: ms(pictureEnd + editing.ending.black_seconds) };
+  const card = editing.end_card;
+  const cardStart = ms(pictureEnd - (card?.over_seconds ?? 0));
+  const cardEnd = ms(pictureEnd + (card?.after_seconds ?? 0));
+  return { shots, pictureStart, pictureEnd, cardStart, cardEnd, seconds: ms(cardEnd + editing.ending.black_seconds) };
+}
+
+/**
+ * How long the scene's end fades out, which the music and ambience fade over when they go out with it: the end card's
+ * fade out when it's held after the picture and has one, or the scene's fade out.
+ */
+export function endFadeOut(editing: Editing): number {
+  const card = editing.end_card;
+  return card && card.after_seconds && card.fade_out_seconds ? card.fade_out_seconds : editing.ending.fade_seconds;
 }
 
 /** When a moment of a shot's clip (seconds from the clip's start, as lines and effects are timed) plays in the scene. */
@@ -106,17 +131,18 @@ export function sceneTime(place: ShotPlace, clipTime: number): number {
 }
 
 /**
- * Where a bed plays as it's edited: under the whole picture, fading with it, unless it's set otherwise; where it comes
- * in or goes out at a time of its own, it fades over the rules' bed_fade_seconds unless that's set too.
+ * Where a bed plays as it's edited: under the whole picture and the end card held after it, fading with them, unless
+ * it's set otherwise; where it comes in or goes out at a time of its own, it fades over the rules' bed_fade_seconds
+ * unless that's set too.
  */
 export function bedPlace(layout: Layout, editing: Editing, name: BedName, rules: Pick<ProjectRules, "bed_fade_seconds">): BedPlace {
   const edit = editing[name];
   return {
     start: edit.start_seconds === null ? layout.pictureStart : Math.min(edit.start_seconds, layout.seconds),
-    end: edit.end_seconds === null ? layout.pictureEnd : Math.min(edit.end_seconds, layout.seconds),
+    end: edit.end_seconds === null ? layout.cardEnd : Math.min(edit.end_seconds, layout.seconds),
     offset: edit.offset_seconds,
     fade_in: edit.fade_in_seconds ?? (edit.start_seconds === null ? editing.opening.fade_seconds : rules.bed_fade_seconds),
-    fade_out: edit.fade_out_seconds ?? (edit.end_seconds === null ? editing.ending.fade_seconds : rules.bed_fade_seconds),
+    fade_out: edit.fade_out_seconds ?? (edit.end_seconds === null ? endFadeOut(editing) : rules.bed_fade_seconds),
     gain_db: edit.gain_db,
   };
 }
@@ -362,12 +388,55 @@ export function setEdge(
   return { ...draft, editing: { ...draft.editing, [which]: kept } };
 }
 
-/** Something on the timeline that starts and ends: a shot, its line, a sound effect, or the music or ambience. */
+/** A new end card's settings, with its graphic: held for 3 s after the picture, fitted to the whole frame, on black. */
+export function newEndCard(graphic: string): EndCard {
+  return {
+    graphic,
+    over_seconds: 0,
+    after_seconds: 3,
+    fade_in_seconds: 0.5,
+    fade_out_seconds: 0,
+    size: 1,
+    position: "center",
+    background: "#000000",
+  };
+}
+
+/**
+ * Sets some of the end card, keeping its times to what it can be shown for: over at most the last shot, held up to the
+ * rules' longest, and fades up to the longest transition; null removes it.
+ */
+export function setEndCard(
+  timeline: Timeline,
+  draft: Draft,
+  rules: Pick<ProjectRules, "max_end_card_seconds" | "max_transition_seconds" | "min_end_card_size" | "min_shot_seconds">,
+  patch: Partial<EndCard> | null,
+): Draft {
+  const current = draft.editing.end_card;
+  if (patch === null || (!current && !patch.graphic)) return { ...draft, editing: { ...draft.editing, end_card: null } };
+  const card = { ...(current ?? newEndCard(patch.graphic!)), ...patch };
+  const last = layOut(timeline, draft.editing, rules).shots.at(-1);
+  const kept: EndCard = {
+    ...card,
+    over_seconds: ms(clamp(card.over_seconds, 0, last ? last.seconds : 0)),
+    after_seconds: ms(clamp(card.after_seconds, 0, rules.max_end_card_seconds)),
+    fade_in_seconds: ms(clamp(card.fade_in_seconds, 0, rules.max_transition_seconds)),
+    fade_out_seconds: ms(clamp(card.fade_out_seconds, 0, rules.max_transition_seconds)),
+    size: Math.round(clamp(card.size, rules.min_end_card_size, 1) * 100) / 100,
+  };
+  return { ...draft, editing: { ...draft.editing, end_card: kept } };
+}
+
+/**
+ * Something on the timeline that starts and ends: a shot, its line, a sound effect, the music or ambience, or the end
+ * card.
+ */
 export type Item =
   | { kind: "shot"; shot: string }
   | { kind: "line"; shot: string }
   | { kind: "effect"; effect: string }
-  | { kind: "bed"; bed: BedName };
+  | { kind: "bed"; bed: BedName }
+  | { kind: "end_card" };
 
 /**
  * Makes something start, or end, at a time in the scene: where the preview stands. When the time is inside it, what's
@@ -389,6 +458,12 @@ export function edgeHere(
   // The same draft when it would save the same: an edit held back to nothing may still leave an entry that says so.
   const saved = JSON.stringify(toRequest(timeline, draft));
   const changed = (next: Draft) => (JSON.stringify(toRequest(timeline, next)) === saved ? draft : next);
+  if (item.kind === "end_card") {
+    // Its start is how long before the picture's end it comes in; its end, how long after it it's held.
+    if (!draft.editing.end_card) return draft;
+    const patch = side === "start" ? { over_seconds: layout.pictureEnd - time } : { after_seconds: time - layout.pictureEnd };
+    return changed(setEndCard(timeline, draft, rules, patch));
+  }
   if (item.kind === "bed") {
     const bed = timeline[item.bed];
     if (!bed) return draft;
@@ -691,6 +766,64 @@ export function pictureAt(layout: Layout, editing: Editing, time: number, only?:
   }
   return layers;
 }
+
+/**
+ * The end card at a time, as the preview draws it: whether its background is behind the clips (from the last shot's
+ * fade out, when the card is held after the picture), how opaque the graphic is over them, and how dark everything has
+ * gone through its fade out to black (0 for not at all).
+ */
+export type CardLook = { background: boolean; opacity: number; darkness: number };
+
+export function cardAt(layout: Layout, editing: Editing, time: number): CardLook {
+  const card = editing.end_card;
+  if (!card) return { background: false, opacity: 0, darkness: 0 };
+  const held = layout.cardEnd > layout.pictureEnd;
+  const background = held && time >= layout.pictureEnd - editing.ending.fade_seconds && time < layout.cardEnd;
+  if (time < layout.cardStart || time >= layout.cardEnd) return { background, opacity: 0, darkness: 0 };
+  const into = time - layout.cardStart;
+  const opacity = card.fade_in_seconds && into < card.fade_in_seconds ? into / card.fade_in_seconds : 1;
+  const left = layout.cardEnd - time;
+  const darkness = card.fade_out_seconds && left <= card.fade_out_seconds ? 1 - left / card.fade_out_seconds : 0;
+  return { background, opacity, darkness };
+}
+
+/**
+ * Where an end card's graphic sits, as shares of the frame (left, top, width, height): fitted into size of the frame
+ * keeping its shape, at its position, kept margin (a share of the frame's height) from the edges it's against.
+ */
+export function cardBox(
+  card: Pick<EndCard, "size" | "position">,
+  graphic: { width: number; height: number },
+  frame: { width: number; height: number },
+  margin: number,
+): { left: number; top: number; width: number; height: number } {
+  const scale = Math.min((frame.width * card.size) / graphic.width, (frame.height * card.size) / graphic.height);
+  const width = Math.min(graphic.width * scale, frame.width);
+  const height = Math.min(graphic.height * scale, frame.height);
+  const [across, down] = CARD_ANCHORS[card.position];
+  const pixels = margin * frame.height;
+  const along = (anchor: number, size: number, room: number) =>
+    clamp(anchor * (room - size) + pixels * (1 - 2 * anchor), 0, room - size);
+  return {
+    left: along(across, width, frame.width) / frame.width,
+    top: along(down, height, frame.height) / frame.height,
+    width: width / frame.width,
+    height: height / frame.height,
+  };
+}
+
+// Where each position puts a graphic, across and down: 0 at the start, 0.5 in the middle, 1 at the end (as assembly's).
+export const CARD_ANCHORS: Record<EndCard["position"], [number, number]> = {
+  top_left: [0, 0],
+  top: [0.5, 0],
+  top_right: [1, 0],
+  left: [0, 0.5],
+  center: [0.5, 0.5],
+  right: [1, 0.5],
+  bottom_left: [0, 1],
+  bottom: [0.5, 1],
+  bottom_right: [1, 1],
+};
 
 // Showing
 

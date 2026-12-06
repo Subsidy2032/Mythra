@@ -30,6 +30,14 @@ export function referenceUrl(
   return fileUrl(projectId, "assets", kind, entryId, "file") + query({ image, take });
 }
 
+/**
+ * The URL of a project's graphic. Its content hash is in the URL (and dropped by the /files route), so a replaced
+ * image is loaded again.
+ */
+export function graphicUrl(projectId: string, graphic: { id: string; content_hash: string }): string {
+  return fileUrl(projectId, "graphics", graphic.id, "file") + query({ v: graphic.content_hash.slice(0, 12) });
+}
+
 /** How a take's file is fetched: saved rather than shown (download), and captions as SubRip (format "srt"). */
 export type TakeFileOptions = { download?: boolean; format?: "srt" };
 

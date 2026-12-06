@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import type { BedEdit, Editing, Timeline, TimelineShot } from "@/lib/api";
+import type { BedEdit, Editing, EndCard, Timeline, TimelineShot } from "@/lib/api";
 import { RULES } from "@/test/rules";
 
 import {
   bedPlace,
+  cardAt,
+  cardBox,
   clock,
   draftOf,
   duckPoints,
@@ -20,6 +22,7 @@ import {
   moveBed,
   moveEffect,
   moveLine,
+  newEndCard,
   peaks,
   pictureAt,
   resetBed,
@@ -29,6 +32,7 @@ import {
   setEdge,
   setEffect,
   setEffectGain,
+  setEndCard,
   setLineGain,
   toRequest,
   trimBed,
@@ -48,6 +52,7 @@ const EDITING: Editing = {
   effects: {},
   music: UNPLACED,
   ambience: UNPLACED,
+  end_card: null,
 };
 
 const UNTRIMMED = { trim_start: 0, trim_end: 0, fade_out: 0, gain_db: 0 };
@@ -65,6 +70,8 @@ const SCENE: Timeline = {
   seconds: 12,
   picture_start: 0,
   picture_end: 12,
+  card_start: 12,
+  card_end: 12,
   shots: [
     shot("shot_01", {
       line: { start: 0.5, take: 1, seconds: 3, gain_db: 0, lip_synced: false },
@@ -551,5 +558,72 @@ describe("showing", () => {
 
   it("reads typed seconds", () => {
     expect(["1.5", " 2 ", "0", "", "-1", "abc"].map(typedSeconds)).toEqual([1.5, 2, 0, undefined, undefined, undefined]);
+  });
+});
+
+describe("the end card", () => {
+  const card = (fields: Partial<EndCard> = {}): Editing => ({ ...EDITING, end_card: { ...newEndCard("logo"), ...fields } });
+
+  it("comes in over the end of the picture, and is held after it before the black", () => {
+    const editing = { ...card({ over_seconds: 1, after_seconds: 2 }), ending: { fade_seconds: 1, black_seconds: 1.5 } };
+    expect(layOut(SCENE, editing, RULES)).toMatchObject({ pictureEnd: 12, cardStart: 11, cardEnd: 14, seconds: 15.5 });
+    expect(layOut(SCENE, EDITING, RULES)).toMatchObject({ cardStart: 12, cardEnd: 12, seconds: 12 });
+  });
+
+  it("has the music and ambience play on under it, fading with its own fade out when it has one", () => {
+    const held = layOut(SCENE, card(), RULES);
+    expect(bedPlace(held, card(), "music", RULES)).toMatchObject({ end: 15, fade_out: 1 });
+    const fading = card({ fade_out_seconds: 2 });
+    expect(bedPlace(layOut(SCENE, fading, RULES), fading, "music", RULES)).toMatchObject({ end: 15, fade_out: 2 });
+  });
+
+  it("is kept to what it can be shown for", () => {
+    const set = (patch: Partial<EndCard> | null, from = draft) => setEndCard(SCENE, from, RULES, patch).editing.end_card;
+    expect(set({ size: 2 })).toBeNull();
+    const added = setEndCard(SCENE, draft, RULES, { graphic: "logo" });
+    expect(added.editing.end_card).toEqual(newEndCard("logo"));
+    expect(set({ over_seconds: 9, after_seconds: 30, fade_in_seconds: 5, size: 0 }, added)).toMatchObject({
+      over_seconds: 4,
+      after_seconds: RULES.max_end_card_seconds,
+      fade_in_seconds: RULES.max_transition_seconds,
+      size: RULES.min_end_card_size,
+    });
+    expect(set(null, added)).toBeNull();
+  });
+
+  it("is dragged by its edges: in before the picture's end, and held after it", () => {
+    const withCard = edited({ end_card: newEndCard("logo") });
+    const item = { kind: "end_card" } as const;
+    expect(edgeHere(SCENE, withCard, RULES, item, "start", 10.5).editing.end_card).toMatchObject({ over_seconds: 1.5 });
+    expect(edgeHere(SCENE, withCard, RULES, item, "end", 13).editing.end_card).toMatchObject({ after_seconds: 1 });
+    expect(edgeHere(SCENE, draft, RULES, item, "end", 13)).toBe(draft);
+  });
+
+  it("is drawn over its background, fading in, and everything fades to black at its end", () => {
+    const editing = card({ over_seconds: 1, after_seconds: 2, fade_in_seconds: 1, fade_out_seconds: 1 });
+    const layout = layOut(SCENE, editing, RULES);
+    // The last shot fades out over 11-12 s, onto the background.
+    expect(cardAt(layout, editing, 10.5)).toEqual({ background: false, opacity: 0, darkness: 0 });
+    expect(cardAt(layout, editing, 11.5)).toEqual({ background: true, opacity: 0.5, darkness: 0 });
+    expect(cardAt(layout, editing, 12.5)).toEqual({ background: true, opacity: 1, darkness: 0 });
+    expect(cardAt(layout, editing, 13.5)).toEqual({ background: true, opacity: 1, darkness: 0.5 });
+    expect(cardAt(layout, editing, 14)).toEqual({ background: false, opacity: 0, darkness: 0 });
+    // Only over the picture, the last shot fades to black as it would without one.
+    const over = card({ over_seconds: 1, after_seconds: 0 });
+    expect(cardAt(layOut(SCENE, over, RULES), over, 11.5)).toMatchObject({ background: false, opacity: 1 });
+  });
+
+  it("fits its graphic into its share of the frame, at its position, within the margin", () => {
+    const frame = { width: 160, height: 90 };
+    expect(cardBox({ size: 1, position: "center" }, { width: 40, height: 40 }, frame, 0.05)).toEqual({
+      left: 35 / 160,
+      top: 0,
+      width: 90 / 160,
+      height: 1,
+    });
+    const corner = cardBox({ size: 0.5, position: "top_right" }, { width: 40, height: 40 }, frame, 0.05);
+    expect(corner.top * 90).toBeCloseTo(4.5);
+    expect((corner.left + corner.width) * 160).toBeCloseTo(160 - 4.5);
+    expect(corner.width * 160).toBeCloseTo(45);
   });
 });

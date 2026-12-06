@@ -5,6 +5,7 @@ import { Icon } from "@/components/icon";
 import { StateBadge } from "@/components/state-badge";
 import type { Editing, Project, ProjectRules } from "@/lib/api";
 import { needsWork, type Board, type CellState } from "@/lib/scene-board";
+import { endCardLabel } from "@/lib/transitions";
 
 import { ActionButton } from "../../action-button";
 import { runScene } from "./actions";
@@ -121,6 +122,14 @@ export function ScenePlayer({
         maxFade={rules.max_transition_seconds}
         maxBlack={rules.max_black_seconds}
       />
+      {editing.end_card && (
+        <p className={controls.hint}>
+          {endCardLabel(editing.end_card, project.graphics.find((each) => each.id === editing.end_card?.graphic)?.name ?? null)}.{" "}
+          <Link href="?edit=scene" scroll={false}>
+            Change it in the editor
+          </Link>
+        </p>
+      )}
       {note && <p className={state === "stale" || state === "failed" ? styles.message : controls.hint}>{note}</p>}
       {/* Why it failed, or what keeps it from being put together again, such as a transition that doesn't fit. */}
       {(state === "failed" || state === "stale") && status.message && <p className={styles.message}>{status.message}</p>}

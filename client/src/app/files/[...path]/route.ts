@@ -7,6 +7,7 @@ import { getSessionToken } from "@/lib/session";
 const FILES = [
   /^[\w-]+\/assets\/(character|location|prop)\/[\w-]+\/file$/,
   /^[\w-]+\/tracks\/[\w-]+\/file$/,
+  /^[\w-]+\/graphics\/[\w-]+\/file$/,
   /^[\w-]+\/(characters\/[\w-]+|narrator)\/voice-sample\/file$/,
   /^[\w-]+\/scenes\/\d+\/slots\/\w+\/file$/,
 ];

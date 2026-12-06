@@ -23,6 +23,7 @@ import { hueOf } from "@/lib/hue";
 import { progressOf } from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
 
+import { Graphics } from "./graphics";
 import { LiveJobs } from "./live-jobs";
 import { NewScene } from "./new-scene";
 import { OutputDrawer } from "./output-drawer";
@@ -33,7 +34,10 @@ export const metadata: Metadata = {
   title: "Project · Mythra",
 };
 
-/** The project's page: its scenes, each opening its storyboard, a way to add the next, and its reference images. */
+/**
+ * The project's page: its scenes, each opening its storyboard, a way to add the next, its reference images, and its
+ * graphics for end cards.
+ */
 export default async function ProjectPage({ params, searchParams }: PageProps<"/projects/[id]">) {
   await requireUser();
   const { id } = await params;
@@ -85,6 +89,17 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
           </p>
         </header>
         <References project={project} references={references} jobs={jobs} />
+      </section>
+
+      <section className={styles.part} aria-labelledby="graphics">
+        <header className={styles.partHeader}>
+          <h2 id="graphics">Graphics</h2>
+          <p className={controls.hint}>
+            Logos and cards a scene can end on. They&apos;re drawn over the scene as they are, since models garble
+            lettering.
+          </p>
+        </header>
+        <Graphics projectId={project.id} graphics={project.graphics} rules={rules} busy={jobs.length > 0} />
       </section>
 
       <LiveJobs projectId={project.id} jobs={jobs} steps={rules.steps} />

@@ -13,6 +13,7 @@ export function apiProject(fields: Partial<Project> = {}): Project {
     locations: [],
     props: [],
     tracks: [],
+    graphics: [],
     documents: [],
     narrator_voices: {},
     narrator_voice_sample: null,

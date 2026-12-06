@@ -93,6 +93,7 @@ test("creates the project with its characters, locations and images, then goes h
       locations: [{ id: "lighthouse", name: "Lighthouse", description: "A white tower on a black rock", seed: null }],
       props: [],
       tracks: [],
+      graphics: [],
       documents: [],
       // None chosen: the default voice speaks.
       voices: {},

@@ -28,6 +28,7 @@ from server.db.tables import (
     CharacterRow,
     DocumentRow,
     GenerationRow,
+    GraphicRow,
     LocationRow,
     ModelChoiceRow,
     ModelRow,
@@ -45,6 +46,7 @@ from server.production.models import (
     Character,
     Document,
     Editing,
+    Graphic,
     LeftOutInput,
     Location,
     ModelChoice,
@@ -206,6 +208,9 @@ class ProjectStore:
             tracks = session.scalars(
                 select(TrackRow).where(TrackRow.project_id == project_id).order_by(TrackRow.position)
             )
+            graphics = session.scalars(
+                select(GraphicRow).where(GraphicRow.project_id == project_id).order_by(GraphicRow.position)
+            )
             choices = session.scalars(select(ModelChoiceRow).where(ModelChoiceRow.project_id == project_id))
             return Project(
                 id=row.id,
@@ -241,6 +246,11 @@ class ProjectStore:
                     ))
                     for t in tracks
                 ],
+                graphics=[
+                    Graphic(id=g.id, name=g.name, media_key=g.media_key, content_hash=g.content_hash, width=g.width,
+                            height=g.height)
+                    for g in graphics
+                ],
                 model_choices={c.step: ModelChoice(platform=c.platform, model_id=c.model_id) for c in choices},
                 # Validated, which turns the stored type names into ModelTypes.
                 seeds=row.seeds,
@@ -271,7 +281,7 @@ class ProjectStore:
                 row.version = project.version + 1
                 _flush(session, f"Project {project.id!r} was created by someone else at the same time")
 
-                for table in (CharacterRow, LocationRow, PropRow, DocumentRow, TrackRow, ModelChoiceRow):
+                for table in (CharacterRow, LocationRow, PropRow, DocumentRow, TrackRow, GraphicRow, ModelChoiceRow):
                     session.execute(delete(table).where(table.project_id == project.id))
                 session.add_all(
                     CharacterRow(project_id=project.id, id=c.id, position=i, name=c.name, description=c.description,
@@ -298,6 +308,11 @@ class ProjectStore:
                              kind=t.kind, owner_kind=t.owner and t.owner.kind, owner_id=t.owner and t.owner.id,
                              media_key=t.media_key, content_hash=t.content_hash, duration_seconds=t.duration_seconds)
                     for i, t in enumerate(project.tracks)
+                )
+                session.add_all(
+                    GraphicRow(project_id=project.id, id=g.id, position=i, name=g.name, media_key=g.media_key,
+                               content_hash=g.content_hash, width=g.width, height=g.height)
+                    for i, g in enumerate(project.graphics)
                 )
                 session.add_all(
                     ModelChoiceRow(project_id=project.id, step=step, platform=c.platform, model_id=c.model_id)
@@ -495,6 +510,13 @@ class ProjectStore:
         self.media.write(key, data)
         return key, digest
 
+    def write_graphic_file(self, project_id: str, graphic_id: str, data: bytes) -> tuple[str, str]:
+        """Write a graphic's PNG, named by its content so a replaced file never reuses a key; returns key and hash."""
+        digest = content_hash(data)
+        key = f"{project_id}/graphics/{graphic_id}/{digest[:12]}.png"
+        self.media.write(key, data)
+        return key, digest
+
     def write_voice_sample_file(
         self, project_id: str, character_id: str | None, data: bytes, extension: str
     ) -> tuple[str, str]:
@@ -517,7 +539,7 @@ class ProjectStore:
         return self.media_path(take).read_bytes()
 
     def orphaned_media(self, min_age: timedelta = ORPHAN_MIN_AGE) -> list[str]:
-        """Keys of media files that no take, track or voice sample points to and that are older than min_age.
+        """Keys of media files that no take, track, graphic or voice sample points to and that are older than min_age.
 
         Newer files are left alone: a run writes its file just before saving the take that points to it.
         """
@@ -526,6 +548,7 @@ class ProjectStore:
         with self.sessions() as session:
             recorded = set(session.scalars(select(TakeRow.media_key).where(TakeRow.media_key.is_not(None))))
             recorded |= set(session.scalars(select(TrackRow.media_key)))
+            recorded |= set(session.scalars(select(GraphicRow.media_key)))
             for column in (CharacterRow.voice_sample, ProjectRow.narrator_voice_sample):
                 samples = session.scalars(select(column))
                 recorded |= {sample["media_key"] for sample in samples if sample is not None}

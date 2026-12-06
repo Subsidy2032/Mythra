@@ -4,7 +4,7 @@ import base64
 import dataclasses
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -13,8 +13,15 @@ from server.constants.ai_platforms import Model, ModelType
 from server.costs.estimates import Costs, OutputCost, OutputCosts, ProjectCosts, SceneCosts
 from server.costs.ledger import Spent
 from server.costs.prices import CURRENCY
-from server.production.assembly import DUCK_DB, DUCK_RAMP_SECONDS, EDGE_FADE_SECONDS, LOOP_CROSSFADE_SECONDS
+from server.production.assembly import (
+    CARD_MARGIN,
+    DUCK_DB,
+    DUCK_RAMP_SECONDS,
+    EDGE_FADE_SECONDS,
+    LOOP_CROSSFADE_SECONDS,
+)
 from server.production.audio import EXTENSIONS as AUDIO_EXTENSIONS
+from server.production.graphics import MAX_GRAPHIC_BYTES
 from server.production.loudness import STANDARDS
 from server.production.models import (
     BED_FADE_SECONDS,
@@ -22,15 +29,18 @@ from server.production.models import (
     MAX_BLACK_SECONDS,
     MAX_CHANGE_CHARS,
     MAX_DOCUMENT_CHARS,
+    MAX_END_CARD_SECONDS,
     MAX_GAIN_DB,
     MAX_SEED,
     MAX_TOTAL_DOCUMENT_CHARS,
     MAX_TRANSITION_SECONDS,
     MIN_EFFECT_SECONDS,
+    MIN_END_CARD_SIZE,
     MIN_GAIN_DB,
     MIN_SHOT_SECONDS,
     AspectRatio,
     AssetKind,
+    CardPosition,
     Edge,
     Editing,
     Id,
@@ -146,6 +156,10 @@ class TrackUpdate(Body):
     kind: TrackKind | None = None
     # What the track belongs to; null for the whole project. Left out, it stays as it is.
     owner: Owner | None = None
+
+
+class GraphicUpdate(Body):
+    name: str = Field(min_length=1)
 
 
 class VoiceChoice(Body):
@@ -673,6 +687,14 @@ class ProjectRulesOut(BaseModel):
     max_gain_db: float
     max_bed_fade_seconds: float
     bed_fade_seconds: float
+    # An end card: the longest it can be held after the picture, the smallest share of the frame its graphic can be
+    # fitted into, where in the frame it can sit, and its margin from the frame's edges there (as a share of the
+    # frame's height); and the largest graphic file.
+    max_end_card_seconds: float
+    min_end_card_size: float
+    card_positions: list[CardPosition]
+    card_margin: float
+    max_graphic_bytes: int
     mix: MixOut
     # The extensions of the audio formats tracks and voice recordings can be in.
     audio_extensions: list[str]
@@ -704,6 +726,11 @@ class ProjectRulesOut(BaseModel):
             max_gain_db=MAX_GAIN_DB,
             max_bed_fade_seconds=MAX_BED_FADE_SECONDS,
             bed_fade_seconds=BED_FADE_SECONDS,
+            max_end_card_seconds=MAX_END_CARD_SECONDS,
+            min_end_card_size=MIN_END_CARD_SIZE,
+            card_positions=list(get_args(CardPosition)),
+            card_margin=CARD_MARGIN,
+            max_graphic_bytes=MAX_GRAPHIC_BYTES,
             mix=MixOut.current(),
             audio_extensions=list(AUDIO_EXTENSIONS.values()),
             model_types=list(ModelType),

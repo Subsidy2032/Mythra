@@ -15,6 +15,7 @@ import {
   moveEffect,
   moveLine,
   sceneTime,
+  setEndCard,
   shotEdit,
   trimBed,
   trimEffect,
@@ -25,6 +26,7 @@ import {
 } from "@/lib/timeline";
 import { cutLabel } from "@/lib/transitions";
 
+import type { EditorGraphic } from "./editor";
 import styles from "./editor.module.css";
 import type { LoadedSound, Preview } from "./preview";
 import { Waveform } from "./waveform";
@@ -53,8 +55,9 @@ const FOLLOW_MARGIN = 48;
 const mark = (seconds: number) => `${Math.round(seconds * 10) / 10} s`;
 
 /**
- * The scene along time: its shots, their lines and effects, and its ambience and music, each a block that's dragged to
- * move it and, by its edges, to trim it (a line plays whole). Arrow keys nudge the block that has the focus. A click on the ruler or between
+ * The scene along time: its shots, their lines and effects, its ambience and music, and its end card, each a block
+ * that's dragged to move it and, by its edges, to trim it (a line plays whole; the end card's edges set how long before
+ * the picture's end it comes in and how long it's held after it). Arrow keys nudge the block that has the focus. A click on the ruler or between
  * blocks moves the time the preview stands at, and so do the arrow keys while the ruler has the focus. Zoomed in, it
  * scrolls to keep that time in view. only: the one shot shown, in a shot's editor.
  */
@@ -73,6 +76,7 @@ export function Tracks({
   loaded,
   posters,
   lines,
+  graphics,
 }: {
   timeline: Timeline;
   draft: Draft;
@@ -89,6 +93,7 @@ export function Tracks({
   loaded: Record<string, LoadedSound>;
   posters: Record<string, string | null>;
   lines: Record<string, string>;
+  graphics: EditorGraphic[];
 }) {
   const playhead = useRef<HTMLDivElement>(null);
   const ruler = useRef<HTMLDivElement>(null);
@@ -173,6 +178,8 @@ export function Tracks({
   const hasLines = shown.some(({ shot }) => shot.line);
   const hasEffects = shown.some(({ shot }) => shot.effects.length > 0);
   const beds = only ? [] : (["ambience", "music"] as const).filter((name) => timeline[name]);
+  // Like the beds, a list: none, or the scene's one.
+  const cards = only || !draft.editing.end_card ? [] : [draft.editing.end_card];
   const width = Math.max(view.seconds * zoom, 1);
   const step = RULER_STEPS.find((each) => each * zoom >= RULER_GAP) ?? RULER_STEPS[RULER_STEPS.length - 1];
   const marks = Array.from({ length: Math.floor(view.seconds / step) + 1 }, (_, index) => index * step);
@@ -188,6 +195,7 @@ export function Tracks({
         {beds.map((name) => (
           <span key={name}>{BED_LABELS[name]}</span>
         ))}
+        {cards.length > 0 && <span>End card</span>}
       </div>
       <div ref={scroller} className={styles.scroller} data-timeline-view>
         <div className={styles.lanes} style={{ width }}>
@@ -360,6 +368,40 @@ export function Tracks({
             );
           })}
 
+          {cards.map((card) => {
+            const graphic = graphics.find((each) => each.id === card.graphic);
+            return (
+              <div key="end_card" className={styles.lane} {...seeking}>
+                <Block
+                  kind="end_card"
+                  label={`End card: from ${mark(layout.cardStart)} to ${mark(layout.cardEnd)}`}
+                  title={graphic?.name}
+                  left={x(layout.cardStart)}
+                  width={(layout.cardEnd - layout.cardStart) * zoom}
+                  selected={is({ kind: "end_card" })}
+                  onSelect={() => onSelect({ kind: "end_card" })}
+                  unmade={!graphic}
+                  style={
+                    {
+                      "--fade-in": `${card.fade_in_seconds * zoom}px`,
+                      "--fade-out": `${card.fade_out_seconds * zoom}px`,
+                      "--card-background": card.background,
+                      ...(graphic ? { backgroundImage: `url("${graphic.url}")` } : {}),
+                    } as CSSProperties
+                  }
+                  startEdge={dragged("end-card-start", (delta) =>
+                    setEndCard(timeline, draft, rules, { over_seconds: card.over_seconds - delta }),
+                  )}
+                  endEdge={dragged("end-card-end", (delta) =>
+                    setEndCard(timeline, draft, rules, { after_seconds: card.after_seconds + delta }),
+                  )}
+                >
+                  <span>{graphic?.name ?? "End card"}</span>
+                </Block>
+              </div>
+            );
+          })}
+
           <div ref={playhead} className={styles.playhead} aria-hidden />
         </div>
       </div>
@@ -397,7 +439,7 @@ function Block({
   onKeyDown,
   children,
 }: {
-  kind: "shot" | "line" | "effect" | "bed";
+  kind: "shot" | "line" | "effect" | "bed" | "end_card";
   label: string;
   title?: string;
   left: number;

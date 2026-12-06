@@ -95,6 +95,9 @@ class Timeline:
     seconds: float
     picture_start: float
     picture_end: float
+    # When the end card comes in and goes (both the picture's end without one).
+    card_start: float
+    card_end: float
     shots: list[ShotItem]
     # None for one the script doesn't ask for.
     music: BedItem | None
@@ -166,6 +169,8 @@ def timeline(ctx, scene: int) -> Timeline:
         seconds=round(laid_out.seconds, 3),
         picture_start=laid_out.picture_start,
         picture_end=round(laid_out.picture_end, 3),
+        card_start=round(laid_out.card_start, 3),
+        card_end=round(laid_out.card_end, 3),
         shots=shots,
         music=bed("music", script.music.needed, False),
         ambience=bed("ambience", script.ambience.needed, True),
@@ -175,9 +180,9 @@ def timeline(ctx, scene: int) -> Timeline:
 
 
 def edit_problems(ctx, scene: int) -> list[str]:
-    """What keeps the scene from being put together as it's edited: trims and transitions that don't fit (see
-    lay_out), effects that start outside what their shot plays or are trimmed away, and music or ambience that goes
-    out before it comes in."""
+    """What keeps the scene from being put together as it's edited: trims, transitions and an end card that don't fit
+    (see lay_out), effects that start outside what their shot plays or are trimmed away, and music or ambience that
+    goes out before it comes in."""
     laid_out, problems = lay_out(ctx, scene)
     return problems + _sound_problems(ctx, laid_out)
 

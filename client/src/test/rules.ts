@@ -17,6 +17,11 @@ export const RULES: ProjectRules = {
   max_gain_db: 12,
   max_bed_fade_seconds: 10,
   bed_fade_seconds: 1,
+  max_end_card_seconds: 10,
+  min_end_card_size: 0.1,
+  card_positions: ["top_left", "top", "top_right", "left", "center", "right", "bottom_left", "bottom", "bottom_right"],
+  card_margin: 0.05,
+  max_graphic_bytes: 10 * 1024 * 1024,
   mix: {
     voice_db: 0,
     effect_db: -3,

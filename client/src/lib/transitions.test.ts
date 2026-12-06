@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { cutLabel, edgeDraft, edgesLabel, parseSeconds } from "@/lib/transitions";
+import { newEndCard } from "@/lib/timeline";
+import { cutLabel, edgeDraft, edgesLabel, endCardLabel, parseSeconds } from "@/lib/transitions";
 
 describe("cutLabel", () => {
   it("names the cut with its length", () => {
@@ -25,6 +26,15 @@ describe("edgesLabel", () => {
     const opening = { fade_seconds: 0.5, black_seconds: 1 };
     const ending = { fade_seconds: 0, black_seconds: 2 };
     expect(edgesLabel({ opening, ending})).toBe("1 s of black, then fades in over 0.5 s · Cuts out, then 2 s of black");
+  });
+});
+
+describe("endCardLabel", () => {
+  it("says what the scene ends on, and for how long", () => {
+    const card = newEndCard("logo");
+    expect(endCardLabel(card, "Logo")).toBe("Ends on Logo, held 3 s after");
+    expect(endCardLabel({ ...card, over_seconds: 1.5 }, "Logo")).toBe("Ends on Logo, over the last 1.5 s and held 3 s after");
+    expect(endCardLabel({ ...card, over_seconds: 2, after_seconds: 0 }, null)).toBe("Ends on a deleted graphic, over the last 2 s");
   });
 });
 

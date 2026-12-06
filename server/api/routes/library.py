@@ -1,4 +1,5 @@
-"""A project's documents (a brief, brand guidelines) and its own tracks: music, sound effects and ambience."""
+"""A project's documents (a brief, brand guidelines), its own tracks (music, sound effects and ambience) and its
+graphics (logos and end cards)."""
 
 from typing import Annotated
 
@@ -6,11 +7,11 @@ from fastapi import APIRouter, Form, UploadFile
 from fastapi.responses import FileResponse
 
 from server.api.deps import Idle, PipelineDep
-from server.api.schemas import DocumentCreate, DocumentUpdate, TrackUpdate
-from server.production.models import AssetKind, Document, Id, Owner, Track, TrackKind
+from server.api.schemas import DocumentCreate, DocumentUpdate, GraphicUpdate, TrackUpdate
+from server.production.models import AssetKind, Document, Graphic, Id, Owner, Track, TrackKind
 from server.production.pipeline import Keep
 
-router = APIRouter(tags=["documents and tracks"])
+router = APIRouter(tags=["documents, tracks and graphics"])
 PROJECT = "/projects/{project_id}"
 
 
@@ -74,3 +75,37 @@ def delete_track(project_id: str, track_id: str, pipeline: PipelineDep) -> None:
 @router.get(PROJECT + "/tracks/{track_id}/file", response_class=FileResponse)
 def track_file(project_id: str, track_id: str, pipeline: PipelineDep) -> FileResponse:
     return FileResponse(pipeline.track_path(project_id, track_id))
+
+
+@router.post(PROJECT + "/graphics", status_code=201, dependencies=[Idle])
+def add_graphic(
+    project_id: str,
+    name: Annotated[str, Form(min_length=1)],
+    file: UploadFile,
+    pipeline: PipelineDep,
+) -> Graphic:
+    """An image of the project's own (PNG, JPEG or WebP, up to 10 MB, kept as a PNG) that scenes' end cards show: a
+    logo, with transparency, or a whole card. Its ID is made from its name."""
+    return pipeline.add_graphic(project_id, name, file.file.read())
+
+
+@router.patch(PROJECT + "/graphics/{graphic_id}", dependencies=[Idle])
+def rename_graphic(project_id: str, graphic_id: str, body: GraphicUpdate, pipeline: PipelineDep) -> Graphic:
+    return pipeline.rename_graphic(project_id, graphic_id, body.name)
+
+
+@router.put(PROJECT + "/graphics/{graphic_id}/file", dependencies=[Idle])
+def replace_graphic_file(project_id: str, graphic_id: str, file: UploadFile, pipeline: PipelineDep) -> Graphic:
+    """Give the graphic another image, keeping its ID; scenes whose end card shows it go stale."""
+    return pipeline.replace_graphic_file(project_id, graphic_id, file.file.read())
+
+
+@router.delete(PROJECT + "/graphics/{graphic_id}", status_code=204, dependencies=[Idle])
+def delete_graphic(project_id: str, graphic_id: str, pipeline: PipelineDep) -> None:
+    """Delete the graphic and its file. Scenes whose end card shows it can't be put together until it's changed."""
+    pipeline.delete_graphic(project_id, graphic_id)
+
+
+@router.get(PROJECT + "/graphics/{graphic_id}/file", response_class=FileResponse)
+def graphic_file(project_id: str, graphic_id: str, pipeline: PipelineDep) -> FileResponse:
+    return FileResponse(pipeline.graphic_path(project_id, graphic_id), media_type="image/png")

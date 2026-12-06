@@ -1,7 +1,7 @@
 // How a scene's shots are put together, in words, and the lengths typed for it: how each shot follows the one before
-// it (a cut, a dissolve or a fade through black) and how the scene opens and ends.
+// it (a cut, a dissolve or a fade through black), how the scene opens and ends, and the end card it ends on.
 
-import type { Cut, CutKind, Edge, Editing } from "@/lib/api";
+import type { Cut, CutKind, Edge, Editing, EndCard } from "@/lib/api";
 
 /** Each kind of cut as the storyboard offers it. */
 export const CUT_KINDS: { kind: CutKind; label: string; hint: string }[] = [
@@ -29,6 +29,16 @@ export function edgesLabel({ opening, ending }: Pick<Editing, "opening" | "endin
     opening.black_seconds ? `${seconds(opening.black_seconds)} of black, then ${lower(open)}` : open,
     ending.black_seconds ? `${close}, then ${seconds(ending.black_seconds)} of black` : close,
   ].join(" · ");
+}
+
+/**
+ * The end card in a sentence, with its graphic's name (null for one no longer in the project): "Ends on Logo, over
+ * the last 1 s and held 3 s after".
+ */
+export function endCardLabel(card: EndCard, name: string | null): string {
+  const over = card.over_seconds ? `over the last ${seconds(card.over_seconds)}` : "";
+  const after = card.after_seconds ? `held ${seconds(card.after_seconds)} after` : "";
+  return `Ends on ${name ?? "a deleted graphic"}, ${[over, after].filter(Boolean).join(" and ")}`;
 }
 
 /** What a form says when a typed length isn't one (see parseSeconds). */

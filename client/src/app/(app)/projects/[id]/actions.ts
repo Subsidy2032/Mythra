@@ -2,8 +2,20 @@
 
 import { redirect } from "next/navigation";
 
-import { errorState, type SaveState } from "@/lib/action-errors";
-import { ApiError, cancelJob, createScene, queueReference, type Target } from "@/lib/api";
+import { errorState, readablePng, type SaveState } from "@/lib/action-errors";
+import {
+  ApiError,
+  cancelJob,
+  createScene,
+  deleteGraphic,
+  queueReference,
+  renameGraphic,
+  replaceGraphicFile,
+  uploadGraphic,
+  type Graphic,
+  type Target,
+} from "@/lib/api";
+import { graphicUrl } from "@/lib/files";
 import { parseTargetSeconds, TARGET_SECONDS_ERROR } from "@/lib/scene-length";
 import { getSessionToken } from "@/lib/session";
 
@@ -53,6 +65,70 @@ export async function makeReferences(projectId: string, targets: Target[]): Prom
     for (const { asset_kind, asset_id, image } of targets) {
       await queueReference(token, projectId, asset_kind!, asset_id!, image);
     }
+  } catch (error) {
+    return errorState(error);
+  }
+}
+
+// The project's graphics (logos, end cards)
+
+async function token(): Promise<string> {
+  const token = await getSessionToken();
+  if (!token) redirect("/login");
+  return token;
+}
+
+/** The image in the form's "image" field as a PNG (which keeps a transparent background), or why it can't be one. */
+async function pngOf(form: FormData): Promise<Blob | { error: string }> {
+  const image = form.get("image");
+  const png = await readablePng(image instanceof File && image.size ? image : null);
+  if (!png) return { error: png === null ? "Choose an image" : "The image can't be read as a PNG, JPEG or WebP" };
+  return new Blob([png as Uint8Array<ArrayBuffer>], { type: "image/png" });
+}
+
+/**
+ * Adds an image (form field "image") to the project's graphics, named name, for end cards to show; with the URL it's
+ * shown from.
+ */
+export async function addGraphic(
+  projectId: string,
+  name: string,
+  form: FormData,
+): Promise<{ graphic: Graphic & { url: string } } | { error: string }> {
+  const png = await pngOf(form);
+  if (!(png instanceof Blob)) return png;
+  try {
+    const graphic = await uploadGraphic(await token(), projectId, name, png, "graphic.png");
+    return { graphic: { ...graphic, url: graphicUrl(projectId, graphic) } };
+  } catch (error) {
+    return errorState(error);
+  }
+}
+
+export async function renameProjectGraphic(projectId: string, graphicId: string, name: string): Promise<SaveState> {
+  if (!name.trim()) return { error: "Give the graphic a name" };
+  try {
+    await renameGraphic(await token(), projectId, graphicId, name.trim());
+  } catch (error) {
+    return errorState(error);
+  }
+}
+
+/** Gives a graphic another image (form field "image"); scenes whose end card shows it go out of date. */
+export async function replaceProjectGraphic(projectId: string, graphicId: string, form: FormData): Promise<SaveState> {
+  const png = await pngOf(form);
+  if (!(png instanceof Blob)) return png;
+  try {
+    await replaceGraphicFile(await token(), projectId, graphicId, png, "graphic.png");
+  } catch (error) {
+    return errorState(error);
+  }
+}
+
+/** Deletes a graphic; scenes whose end card shows it can't be put together until it's changed. */
+export async function removeProjectGraphic(projectId: string, graphicId: string): Promise<SaveState> {
+  try {
+    await deleteGraphic(await token(), projectId, graphicId);
   } catch (error) {
     return errorState(error);
   }

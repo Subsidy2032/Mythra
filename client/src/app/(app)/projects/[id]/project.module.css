@@ -360,3 +360,53 @@
     padding: 28px 20px 20px;
   }
 }
+
+/* The project's graphics: each shown whole, over a checkerboard so its transparency shows. */
+.graphics {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.graphic {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: repeating-conic-gradient(light-dark(#e6e6e6, #3a3a3a) 0 25%, light-dark(#fff, #2a2a2a) 0 50%) 0 0 / 16px 16px;
+}
+
+.graphicName,
+.graphicButtons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.graphicName input {
+  flex: 1;
+  min-width: 0;
+}
+
+.graphicButtons span {
+  flex-basis: 100%;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.graphicActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.graphicActions p {
+  margin: 0;
+}

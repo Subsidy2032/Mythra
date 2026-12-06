@@ -5,11 +5,13 @@ import { useEffect, useMemo, useReducer, useRef, useState, useTransition, type K
 
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
-import type { ProjectRules, SceneEdit, Timeline } from "@/lib/api";
+import type { Graphic, ProjectRules, SceneEdit, Timeline } from "@/lib/api";
 import type { SaveState } from "@/lib/action-errors";
 import { andList } from "@/lib/project-form";
 import { idLabel } from "@/lib/scene-board";
 import {
+  cardAt,
+  cardBox,
   clock,
   draftOf,
   edgeHere,
@@ -31,17 +33,24 @@ import { Inspector } from "./inspector";
 import { Preview, type LoadedSound } from "./preview";
 import { Tracks, type Selection, type View } from "./tracks";
 
+/** One of the project's graphics, with the URL it's shown from. */
+export type EditorGraphic = Graphic & { url: string };
+
 /**
  * The files the editor shows and plays, as URLs (null for what isn't made yet): each shot's picture and the image it's
  * shown by, by shot ID, and the sounds by their key in the mix (lineKey, effectKey, "music", "ambience"). lines: what
- * each shot's line says.
+ * each shot's line says. graphics: the project's, which an end card shows one of.
  */
 export type EditorMedia = {
   pictures: Record<string, string | null>;
   posters: Record<string, string | null>;
   sounds: Record<string, string | null>;
   lines: Record<string, string>;
+  graphics: EditorGraphic[];
 };
+
+/** Adds an image (form field "image") to the project's graphics, by the name given. */
+export type AddGraphic = (name: string, form: FormData) => Promise<{ graphic: EditorGraphic } | { error: string }>;
 
 // The most the timeline zooms in to, in pixels a second.
 const MAX_ZOOM = 240;
@@ -58,7 +67,7 @@ const BUSY = "Wait for the running job to finish, or stop it";
  * what's selected, over the whole window. Changes are seen and heard at once, played in the browser from the scene's
  * own files, and saved together; the page behind then shows what went out of date. save: the action that saves an
  * edit, and with steps, queues those to put the scene together again. assemble: those steps, or null when something
- * else has to be made first. busy: a job runs, so saving waits.
+ * else has to be made first. busy: a job runs, so saving waits. addGraphic: uploads a graphic for the end card.
  */
 export function Editor({
   scene,
@@ -70,6 +79,7 @@ export function Editor({
   busy,
   assemble,
   save,
+  addGraphic,
 }: {
   scene: number;
   timeline: Timeline;
@@ -80,6 +90,7 @@ export function Editor({
   busy: boolean;
   assemble: string[] | null;
   save: (edit: SceneEdit, steps: string[]) => Promise<SaveState>;
+  addGraphic: AddGraphic;
 }) {
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -93,6 +104,8 @@ export function Editor({
   const [asking, setAsking] = useState(false);
   const [pending, startPending] = useTransition();
   const [error, setError] = useState<string | null>(null);
+  // The project's graphics, with those uploaded here since it opened.
+  const [graphics, setGraphics] = useState(media.graphics);
 
   const layout = useMemo(() => layOut(timeline, draft.editing, rules), [timeline, draft.editing, rules]);
   const place = only ? layout.shots.find((each) => each.id === only) : undefined;
@@ -205,7 +218,7 @@ export function Editor({
           </div>
         </header>
 
-        <Stage preview={preview} layout={layout} draft={draft} only={only} media={media} end={range[1]} />
+        <Stage preview={preview} layout={layout} draft={draft} only={only} media={media} graphics={graphics} rules={rules} end={range[1]} />
 
         <div className={styles.transport}>
           <button type="button" className={styles.play} onClick={() => preview.toggle()} aria-label={playing ? "Pause" : "Play"}>
@@ -247,6 +260,7 @@ export function Editor({
             loaded={loaded}
             posters={media.posters}
             lines={media.lines}
+            graphics={graphics}
           />
         </div>
 
@@ -261,6 +275,14 @@ export function Editor({
           bedSeconds={bedSeconds}
           onChange={change}
           onHere={here}
+          onSelect={setSelection}
+          graphics={graphics}
+          busy={busy}
+          onAddGraphic={async (name, form) => {
+            const result = await addGraphic(name, form);
+            if ("graphic" in result) setGraphics((before) => [...before, result.graphic]);
+            return result;
+          }}
         />
 
         <footer className={styles.footer}>
@@ -375,8 +397,8 @@ function Time({ preview, range }: { preview: Preview; range: [number, number] })
 
 /**
  * The picture at the time the preview stands at: each shot's clip, one over the other, shown as the scene shows it
- * then (see pictureAt) and kept at the moment it should be at. A shot without a clip yet is shown by its image. end:
- * when the preview stops, where the picture stays on its last frame.
+ * then (see pictureAt) and kept at the moment it should be at, with the end card over them (see cardAt). A shot
+ * without a clip yet is shown by its image. end: when the preview stops, where the picture stays on its last frame.
  */
 function Stage({
   preview,
@@ -384,6 +406,8 @@ function Stage({
   draft,
   only,
   media,
+  graphics,
+  rules,
   end,
 }: {
   preview: Preview;
@@ -391,13 +415,39 @@ function Stage({
   draft: Draft;
   only: string | null;
   media: EditorMedia;
+  graphics: EditorGraphic[];
+  rules: ProjectRules;
   end: number;
 }) {
   const stage = useRef<HTMLDivElement>(null);
+  const card = only ? null : draft.editing.end_card;
+  const graphic = card ? graphics.find((each) => each.id === card.graphic) : undefined;
   useEffect(
     () =>
       preview.subscribe((time, playing) => {
-        const layers = pictureAt(layout, draft.editing, Math.min(time, end - LAST_FRAME), only ?? undefined);
+        const now = Math.min(time, end - LAST_FRAME);
+        const element = stage.current;
+        if (card && element) {
+          const look = cardAt(layout, draft.editing, now);
+          const show = (name: string, opacity: number) => {
+            const layer = element.querySelector<HTMLElement>(`[data-card="${name}"]`);
+            if (layer) layer.style.opacity = String(opacity);
+          };
+          show("background", look.background ? 1 : 0);
+          show("graphic", look.opacity);
+          show("dark", look.darkness);
+          const image = element.querySelector<HTMLElement>('[data-card="graphic"]');
+          if (image && graphic) {
+            const box = cardBox(card, graphic, { width: element.clientWidth, height: element.clientHeight }, rules.card_margin);
+            Object.assign(image.style, {
+              left: `${box.left * 100}%`,
+              top: `${box.top * 100}%`,
+              width: `${box.width * 100}%`,
+              height: `${box.height * 100}%`,
+            });
+          }
+        }
+        const layers = pictureAt(layout, draft.editing, now, only ?? undefined);
         for (const element of stage.current?.querySelectorAll<HTMLElement>("[data-shot]") ?? []) {
           const index = layers.findIndex((layer) => layer.id === element.dataset.shot);
           const layer = layers[index];
@@ -414,10 +464,12 @@ function Stage({
           if (!playing && !element.paused) element.pause();
         }
       }),
-    [preview, layout, draft.editing, only, end],
+    [preview, layout, draft.editing, only, end, card, graphic, rules.card_margin],
   );
   return (
     <div ref={stage} className={styles.stage} aria-label="Picture">
+      {/* Behind the clips: what the last shot fades out to when the card is held after it. */}
+      {card && <div data-card="background" style={{ background: card.background }} />}
       {layout.shots.map(({ id }) => {
         const [picture, poster] = [media.pictures[id], media.posters[id]];
         // Without a poster, so it shows the frame it stands at before it has played.
@@ -426,6 +478,9 @@ function Stage({
         if (poster) return <img key={id} data-shot={id} src={poster} alt="" />;
         return null;
       })}
+      {/* eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it */}
+      {card && graphic && <img data-card="graphic" className={styles.cardGraphic} src={graphic.url} alt="" />}
+      {card && <div data-card="dark" className={styles.cardDark} />}
     </div>
   );
 }

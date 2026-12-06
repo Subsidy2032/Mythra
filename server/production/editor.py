@@ -66,7 +66,7 @@ class ShotItem:
     id: str
     start: float
     seconds: float
-    clip_seconds: int
+    clip_seconds: float
     trim_start: float
     trim_end: float
     cut: Cut | None

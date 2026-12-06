@@ -214,7 +214,7 @@ class SceneLength:
     seconds: float
     target_seconds: int | None
     # Each shot's clip length, by shot ID, in the script's order.
-    shots: dict[str, int]
+    shots: dict[str, float]
 
 
 # Formats a captions take can be converted to when it's read.
@@ -1047,8 +1047,9 @@ class Pipeline:
 
     @_logged
     def scene_length(self, project_id: str, scene: int) -> SceneLength:
-        """How long the scene runs as planned: each shot's clip length, from its voice take where there is one, else
-        its planned seconds (see shot_seconds), put together with its transitions and black (see scene_timeline)."""
+        """How long the scene runs: each shot's clip length (the picture in use, or until there's one, as planned from
+        its voice take and its planned seconds; see clip_in_use_seconds), put together with its transitions and black
+        (see scene_timeline)."""
         ctx = self._context(project_id, scene)
         laid_out = scene_timeline(ctx, scene)
         shots = {time.shot.assigned_id: time.clip_seconds for time in laid_out.shots}

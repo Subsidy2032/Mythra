@@ -123,6 +123,11 @@ class LipSyncStep(Step):
         return StepOutput(ctx.client(self, plan).generate(request))
 
 
+def lip_synced(ctx, target: Target) -> bool:
+    """Whether the shot's picture is its lip-synced clip: its line is dialogue, and lip sync isn't turned off."""
+    return _skip_reason(ctx, target) is None
+
+
 def _skip_reason(ctx, target: Target) -> str | None:
     """Why the shot needs no lip sync, or None."""
     if not _spoken(ctx.shot(target)):

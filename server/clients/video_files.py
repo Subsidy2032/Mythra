@@ -42,10 +42,10 @@ def frame_size(mp4: bytes) -> tuple[int, int]:
         return video.width, video.height
 
 
-def video_length(mp4: bytes) -> tuple[float, int] | None:
-    """How long the video is, in seconds and in frames, or None if it can't be read."""
+def video_length(mp4: bytes | Path) -> tuple[float, int] | None:
+    """How long the video (its bytes, or its file) is, in seconds and in frames, or None if it can't be read."""
     try:
-        with av.open(io.BytesIO(mp4), "r") as source:
+        with av.open(str(mp4) if isinstance(mp4, Path) else io.BytesIO(mp4), "r") as source:
             video = source.streams.video[0]
             if video.duration is not None and video.time_base is not None:
                 seconds = float(video.duration * video.time_base)
@@ -55,7 +55,7 @@ def video_length(mp4: bytes) -> tuple[float, int] | None:
                 return None
             frames = video.frames or round(seconds * float(video.average_rate or 0))
             return seconds, frames
-    except (FFmpegError, IndexError, ValueError):
+    except (FFmpegError, IndexError, ValueError, OSError):
         return None
 
 

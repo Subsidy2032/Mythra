@@ -3,6 +3,7 @@ import json
 import pytest
 from conftest import script_dict, shot, states
 
+from server.clients.mock_client.mock_mp4 import frame_size, mp4, panning
 from server.clients.payloads import AudioOutput
 from server.constants.ai_platforms import Model, ModelType
 from server.production.models import Cut, Edge
@@ -46,6 +47,36 @@ def test_videos_are_made_as_long_as_planned(pipeline, project_id, scene, kit):
         pipeline.run(project_id, scene, step)
 
     assert [request.duration_seconds for request in kit.calls_of(ModelType.VIDEO)] == [8, 4, 8, 4]
+
+
+def test_a_shot_is_as_long_as_its_video_until_the_video_is_made_again(pipeline, project_id, scene, kit):
+    for step in ("reference_image", "voice", "keyframe", "video"):
+        pipeline.run(project_id, scene, step)
+    script = pipeline.script(project_id, scene)
+    script.shots[1].seconds = 8
+    pipeline.edit_script(project_id, scene, script)
+
+    # Planned at 8 s now, its video of 4 s is out of date, and until it's made again the scene shows it as it is,
+    # not held on its last frame for the 4 s it doesn't have.
+    assert states(pipeline, project_id, scene, "video")[("video", "shot_02")] == "stale"
+    assert pipeline.scene_length(project_id, scene).shots["shot_02"] == 4
+    assert pipeline.timeline(project_id, scene).shots[1].clip_seconds == 4
+
+    pipeline.run(project_id, scene, "video", shot="shot_02")
+    assert pipeline.scene_length(project_id, scene).shots["shot_02"] == 8
+
+
+def test_an_uploaded_video_is_as_long_as_its_file(pipeline, project_id, scene, kit):
+    for step in ("reference_image", "voice", "keyframe", "video"):
+        pipeline.run(project_id, scene, step)
+    width, height = frame_size("16:9")
+
+    pipeline.upload(project_id, scene, "video", mp4(width, height, (40, 90, 160), panning(width, height, 5.5)),
+                    shot="shot_02")
+
+    length = pipeline.scene_length(project_id, scene)
+    assert length.shots["shot_02"] == 5.5
+    assert length.seconds == 8 + 5.5 + 8 + 4
 
 
 def test_the_script_prompt_asks_for_the_target_and_the_video_models_clip_lengths(pipeline, project_id, scene, kit):

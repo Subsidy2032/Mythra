@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from server.clients.payloads import VideoInput
 from server.clients.usage import Size
+from server.clients.video_files import video_length
 from server.constants.ai_platforms import Model, ModelType
 from server.production.audio import InvalidAudioError, read_audio
 from server.production.models import (
@@ -111,6 +112,41 @@ def shot_seconds(ctx, scene: int, shot_id: str) -> int:
     return clip_seconds(ctx.model(_VIDEO_STEP), line_end(ctx, target), ctx.shot(target).seconds)
 
 
+# A clip read from its file within this of a whole second is that whole second: models make clips of whole seconds,
+# give or take a frame, and a scene laid out from them stays as it was planned (and as scenes put together before
+# clips were read recorded it).
+_WHOLE_SECOND = 0.15
+# How long each picture file is (see _file_seconds), by its content hash: a file never changes, so it's read once.
+_file_lengths: dict[str, float | None] = {}
+
+
+def clip_in_use_seconds(ctx, scene: int, shot: Shot) -> float:
+    """How long a shot's clip is: the picture in use (its lip-synced clip, else its video), read from its file, or as
+    it's planned (shot_seconds) until there's one, or when it can't be read. A video made before the shot's length
+    changed keeps its own length until it's made again: the scene is laid out from what it shows."""
+    # Imported here: lip sync's step reads clip lengths from this one.
+    from server.production.steps.lipsync_step import LipSyncStep, lip_synced
+
+    target = Target.for_shot(scene, shot.assigned_id)
+    take = ctx.selected_take(LipSyncStep.NAME, target) if lip_synced(ctx, target) else None
+    take = take or ctx.selected_take(_VIDEO_STEP.NAME, target)
+    seconds = _file_seconds(ctx, take) if take is not None and take.media_key else None
+    return shot_seconds(ctx, scene, shot.assigned_id) if seconds is None else seconds
+
+
+def _file_seconds(ctx, take) -> float | None:
+    """How long a picture take's file plays, to the millisecond, or the whole second it's within _WHOLE_SECOND of;
+    None when it can't be read."""
+    if take.content_hash not in _file_lengths:
+        length = video_length(ctx.store.media.path(take.media_key))
+        seconds = None if length is None else length[0]
+        if seconds is not None:
+            whole = round(seconds)
+            seconds = whole if whole > 0 and abs(seconds - whole) <= _WHOLE_SECOND else round(seconds, 3)
+        _file_lengths[take.content_hash] = seconds
+    return _file_lengths[take.content_hash]
+
+
 def shot_seconds_with_line_at(ctx, scene: int, shot_id: str, line_start: float) -> int:
     """Length the shot's clip would have if its line started line_start seconds into it (see shot_seconds). Raises
     StepError when no clip would fit it."""
@@ -133,9 +169,10 @@ class ShotTime:
     seconds: float
     # How it begins after the shot before it; None for the first shot.
     cut: Cut | None
-    # How far into its clip the shot starts (what's trimmed off its start), and how long its whole clip is.
+    # How far into its clip the shot starts (what's trimmed off its start), and how long its whole clip is (see
+    # clip_in_use_seconds).
     offset: float = 0
-    clip_seconds: int = 0
+    clip_seconds: float = 0
 
     @property
     def end(self) -> float:
@@ -249,7 +286,7 @@ def lay_out(ctx, scene: int) -> tuple[SceneTimeline, list[str]]:
     timeline: list[ShotTime] = []
     start = editing.opening.black_seconds
     for shot in ctx.script().shots:
-        clip = shot_seconds(ctx, scene, shot.assigned_id)
+        clip = clip_in_use_seconds(ctx, scene, shot)
         edit = shot_edit(ctx, shot)
         problems += _trim_problems(ctx, scene, shot, clip, edit)
         trimmed = edit.trim_start_seconds + edit.trim_end_seconds
@@ -277,7 +314,7 @@ _WHOLE = ShotEdit()
 _UNCUT = EffectEdit()
 
 
-def _trim_problems(ctx, scene: int, shot: Shot, clip: int, edit: ShotEdit) -> list[str]:
+def _trim_problems(ctx, scene: int, shot: Shot, clip: float, edit: ShotEdit) -> list[str]:
     head, tail = edit.trim_start_seconds, edit.trim_end_seconds
     if not head and not tail:
         return []
@@ -356,7 +393,7 @@ def _card_problems(ctx, card: EndCard, last: ShotTime | None) -> list[str]:
     return []
 
 
-def check_effect_fits(effect: SoundEffect, shot: Shot, clip: int, edit: ShotEdit = _WHOLE) -> None:
+def check_effect_fits(effect: SoundEffect, shot: Shot, clip: float, edit: ShotEdit = _WHOLE) -> None:
     """Raise StepError when the effect starts after the shot's clip has ended, or in a part trimmed off it (edit)."""
     if effect.start_seconds >= clip:
         raise StepError(

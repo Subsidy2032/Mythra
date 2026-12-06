@@ -458,11 +458,11 @@ class SceneCreated(BaseModel):
 
 
 class SceneLengthOut(BaseModel):
-    """How long the scene runs as planned, in seconds, against its target; shots is each shot's clip length by ID."""
+    """How long the scene runs, in seconds, against its target; shots is each shot's clip length by ID."""
 
     seconds: float
     target_seconds: int | None
-    shots: dict[str, int]
+    shots: dict[str, float]
 
     @classmethod
     def of(cls, length: SceneLength) -> "SceneLengthOut":

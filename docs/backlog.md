@@ -4,6 +4,12 @@ Work deliberately left out of the first version of the scene production pipeline
 
 ## Next
 
+### Changing a video take by describing the change
+A video take that's nearly right could be changed the way an image take is (`POST .../slots/{step}/changes`, see Takes in `docs/api.md`): its model gets the take and the words ("make him turn toward the window", "remove the cup"), and makes a new take with source `changed` and the take it came from as its input. It needs a capability in the catalog for video models that take a video and instructions, so the step lists the video step as `changeable` only for those, and the take panel offers it the same way. Seedance 2.5 has such a task (`task_type` `edit`, given the clip as a reference video, keeping its length and shape), but ModelArk takes reference videos only as links it can fetch, which Mythra can't serve publicly yet (see Seedance 2.5). What a change keeps matters more than for an image: a new clip may move its line's timing, its lip sync and its sound, so the change should say what it puts out of date, as an image's does.
+
+### Keyframes as references for other keyframes
+A shot's keyframe could be given another shot's keyframe as a reference image, so a place, a character's clothes or the light stay the same from shot to shot (a reverse angle of the same room, the same moment from closer). The keyframe it uses would be one of its inputs like a reference image: it can be made only once that keyframe is, a scene run makes them in that order, and a newer take of it puts the shots that use it out of date. The script could choose which earlier shot each shot carries on from (as it chooses `shots[].images`), and the user could change it on the shot. A shot may only use an earlier one, in its scene or an earlier scene, so there's never a loop. It would go after the shot's own reference images, up to the image model's `max_reference_images`, with the prompt saying what to keep from it. Related: Visual continuity between shots, which starts a shot's video from the last frame of the one before.
+
 ## For commercials
 
 What making commercials needs after Next, most important first. A commercial is usually a single scene, so most of this is about the finished file rather than the story.
@@ -218,7 +224,7 @@ An image's take (a keyframe, or a reference image) can be changed by describing 
 - **Masks.** Marking the region to change (and sending it as a mask, where a model takes one) would keep the rest of the image exactly.
 - **Reference images with the change.** The model gets only the take it changes, so "put Mara's red coat on her" or "make the lamp look like this one" relies on the words alone. The change could also send images chosen from the library (see Library of characters and locations), and until it exists from the project's own characters, locations and props (main or extra images), with the words saying what each one is for. They'd go after the take, up to the model's `max_reference_images`, and be recorded as the new take's inputs besides the take it came from, so a newer take of a chosen image puts it out of date like any other input.
 - **The same warning before choosing a take.** The panel says what a changed take puts out of date before it's asked for (`GET .../dependents`); "Use take N" and "Make another take" put the same outputs out of date without saying so.
-- **Video later.** The same idea could apply to a video take, with a model that takes a video and instructions, but that's another capability to add to the catalog.
+- **Video.** See Changing a video take by describing the change, under Next.
 
 ### Seeds
 Models with `supports_seed` are given a seed: the output's pinned one, else its entry's (for reference images), else the project's for the model's type, recorded on the take; another take of the same inputs gets a new one (`docs/api.md`, Seeds). The project form sets the types' and entries' seeds, and its suggestions start from them. What's left:

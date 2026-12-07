@@ -230,3 +230,22 @@ Errors are returned as `{"detail": "..."}`.
 | 404 | No such project, scene, character, take, model or job |
 | 409 | The project is busy, a step isn't ready (missing script, voice, dependency or marked speaker), someone else saved first, or the job already finished |
 | 422 | The request body or parameters don't match the schema (also unknown fields) |
+| 502 | A provider couldn't make what the request asked for (a suggestion, a voice's sample, a model's voices) |
+
+A 422 keeps FastAPI's list of problems as `detail`, and adds `ref`, which its log line ("request refused") also has, and `outdated`: whether the request sent a field the API doesn't know or left out one it needs. The client checks what it sends, so a 422 is a bug in it, or a page opened before the API changed; the client says which. The log has where each problem is and what it is, but not the values sent.
+
+A 502 has, besides `detail`, the `kind` of problem and a `ref` (null unless whoever runs Mythra has to look into it). `detail` is what the person is told; what the provider said is in the log line ("provider failed").
+
+### What a failure says, and what the log says
+
+A failed step's `error` (in its scene's status) and a failed job's `error` are what the person making the film is told; what went wrong in the provider's or the code's own words is logged ("step failed", "job failed"), at the same `ref` when there is one. Providers' errors are sorted where they're raised (`server/clients/errors.py`), from the HTTP status and, where they say more, the provider's own codes:
+
+| Kind | Such as | The person is told |
+|---|---|---|
+| `refused` | A content or moderation refusal, a music prompt naming an artist | The provider refused, with its reason, and to change what's asked for |
+| `busy` | A rate limit, the provider overloaded, timing out or not reachable | To try again in a few minutes |
+| `setup` | A missing or wrong API key, no credits left, a local model not installed | That Mythra's account or setup with the provider needs attention, with a `ref` |
+| `invalid` | The provider refused a request Mythra built | That it's a problem in Mythra, with a `ref` |
+| `failed` | The provider's task failed, or it gave back nothing usable | To try again, with the provider's reason when it gave one |
+
+Other errors go by `server/production/failures.py`: a step's own problem (a shot without a voice) is told as it is; a `ValueError` too, with a `ref`, since it may be a bug; anything else is "Something went wrong in Mythra", with a `ref`, and its traceback in the log.

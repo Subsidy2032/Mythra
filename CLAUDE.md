@@ -1,0 +1,38 @@
+# Mythra
+
+Mythra makes short films and commercials from a premise: a script, reference images, voices, music, sound effects and video clips made by AI models, put together scene by scene. A person can review and edit each step.
+
+## Layout
+
+- `server/`: Python. Includes the HTTP API (`api/`, FastAPI), the production pipeline (`production/`: steps, jobs, the worker, the editor's timing), one client per model provider (`clients/`), the database (`db/`, SQLAlchemy and Alembic) and costs (`costs/`).
+- `client/`: the web client, Next.js and React. It talks to the API from server actions (`src/lib/api.ts`). The editor's rules live in `src/lib/timeline.ts`.
+- `docs/`: how it works. `api.md` (the API, jobs, errors), `client.md`, `editor.md`, `workflows.md`, `model-catalog.md`, `local-models.md`, and `backlog.md` for what's deliberately left for later.
+- `compose.yaml`, `compose.dev.yaml`, `compose.gpu.yaml`: everything runs in Docker.
+- `scripts/`: helper scripts, such as `server-tests.sh`.
+
+## Running it
+
+```sh
+docker compose -f compose.yaml -f compose.dev.yaml up -d --build
+```
+
+In development the client hot-reloads, but **the server doesn't**. After changing server code, run `docker compose restart api worker`, or the running app keeps the old code. A field that the API doesn't know yet is refused with a 422. Migrations and dependency changes are covered at the top of `compose.dev.yaml`.
+
+## Tests
+
+- **Server:** in Docker, never in the host's `.venv`. Run `scripts/server-tests.sh` (see the `server-tests` skill). The full run takes about 3 minutes, so run it in the background and keep working.
+- **Client:** on the host, from `client/`: `npm test` (Vitest), `npm run lint`, `npx tsc --noEmit`, and `npx playwright test` for the end-to-end tests against a fake API (`e2e/fake-api.mts`).
+
+Tests are deterministic. Never assert on random output: replace the randomness (seeds, references) and assert on what it was given.
+
+## Conventions
+
+- **Keep the docs up to date with the code.** A change to behaviour updates the doc that describes it. Work deliberately left out goes in `docs/backlog.md`.
+- **Comments and docs are plain prose** that say what something is and why, in the domain's words (shot, take, line, scene). Match the style of the file you're in.
+- **The client gets server values from the API**, not from generated TypeScript or copied constants. Limits and rules come with the API's answers.
+- **Tunable values live in one tracked file per set**, with an environment override, not in per-model code fields. Examples: `server/model_prices.toml`, `server/model_limits.toml`.
+- **`server/paths.py` is only for paths the code reads from disk.**
+- **Edits belong to a shot's video take.** "A shot's take" means its video take. What the editor changes follows the picture on screen.
+- **Failures:** providers' errors are sorted by kind in `server/clients/errors.py`. What the person is told and what goes to the log is decided in `server/production/failures.py` (see Errors in `docs/api.md`). Don't show a provider's raw error text to the user.
+- **Point out refactoring opportunities** you notice, rather than leaving them unmentioned.
+- **Commit only when asked.**

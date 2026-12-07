@@ -8,13 +8,27 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from server.clients.errors import ProblemKind, ProviderError, http_kind
+
 API_URL = "https://api.openai.com/v1"
 # OpenAI says a complex image can take up to 2 minutes; this leaves room for a busy day.
 TIMEOUT_SECONDS = 300
 
 
-class OpenAIApiError(RuntimeError):
+# What an error's code says, where it says more than the HTTP status: running out of credits is a 429 like a rate limit.
+CODE_KINDS: dict[str, ProblemKind] = {
+    "moderation_blocked": "refused",
+    "content_policy_violation": "refused",
+    "insufficient_quota": "setup",
+    "billing_hard_limit_reached": "setup",
+    "invalid_api_key": "setup",
+}
+
+
+class OpenAIApiError(ProviderError):
     """The OpenAI API couldn't be reached, refused the request, or answered without what was asked for."""
+
+    PROVIDER = "OpenAI"
 
 
 def post(path: str, body: dict[str, Any], key: str) -> dict[str, Any]:
@@ -28,18 +42,21 @@ def post(path: str, body: dict[str, Any], key: str) -> dict[str, Any]:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
             return json.load(response)
     except urllib.error.HTTPError as error:
-        message = f"The OpenAI API refused {body.get('model')} (HTTP {error.code}): {_error_text(error)}"
-        raise OpenAIApiError(message) from error
+        code, message = _error_text(error)
+        kind = CODE_KINDS.get(code or "") or http_kind(error.code)
+        said = f"{message} ({code})" if code else message
+        detail = f"The OpenAI API refused {body.get('model')} (HTTP {error.code}): {said}"
+        raise OpenAIApiError(kind, detail, message) from error
     except urllib.error.URLError as error:
-        raise OpenAIApiError(f"The OpenAI API isn't reachable: {error.reason}") from error
+        raise OpenAIApiError("busy", f"The OpenAI API isn't reachable: {error.reason}") from error
 
 
-def _error_text(error: urllib.error.HTTPError) -> str:
-    """The error's message, with its code (such as moderation_blocked) when there is one."""
+def _error_text(error: urllib.error.HTTPError) -> tuple[str | None, str]:
+    """The error's code (such as moderation_blocked), when there is one, and its message."""
     try:
         details = json.load(error)["error"]
         message = details["message"]
     except (ValueError, KeyError, TypeError):
-        return error.reason or "no details"
+        return None, error.reason or "no details"
     code = details.get("code")
-    return f"{message} ({code})" if code else message
+    return code if isinstance(code, str) else None, message

@@ -6,6 +6,7 @@ import json
 import pytest
 from conftest import KIT_PLATFORM, run_all_marking_speakers, script_dict, states
 
+from server.clients.errors import ProviderError
 from server.constants.ai_platforms import Model, ModelType
 from server.production import pipeline as pipeline_module
 from server.production.models import TakeInput
@@ -165,11 +166,11 @@ def test_a_change_needs_words(pipeline, project_id, produced):
 
 def test_a_failed_change_leaves_the_output_as_it_was(pipeline, project_id, kit, produced):
     def refuse(request):
-        raise RuntimeError("The provider is down")
+        raise ProviderError("busy", "HTTP 503: Service Unavailable")
 
     kit.handlers[ModelType.IMAGE] = refuse
 
-    with pytest.raises(StepFailedError, match="Changing take 1 of keyframe for scene 1 shot_02 failed: The provider"):
+    with pytest.raises(StepFailedError, match="shot_02 failed: The model's provider is busy or can't be reached"):
         change(pipeline, project_id, produced, "keyframe", 1, "Remove the water", shot="shot_02")
 
     slot = pipeline.slot(project_id, produced, "keyframe", shot="shot_02")

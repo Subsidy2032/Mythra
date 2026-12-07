@@ -93,7 +93,9 @@ def output_video(interaction: dict[str, Any]) -> bytes:
                 return base64.b64decode(content["data"])
             if content.get("type") == "text":
                 texts.append(content.get("text", ""))
-    said = f": {' '.join(texts)}" if texts else ""
-    raise gemini_api.GeminiApiError(
-        f"{interaction.get('model')} returned no video (status {interaction.get('status')}){said}"
-    )
+    said = " ".join(texts).strip()
+    detail = f"{interaction.get('model')} returned no video (status {interaction.get('status')})"
+    # What the model says instead of a video is why it won't make it.
+    if said:
+        raise gemini_api.GeminiApiError("refused", f"{detail}: {said}", said)
+    raise gemini_api.GeminiApiError("failed", detail)

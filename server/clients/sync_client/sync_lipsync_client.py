@@ -72,7 +72,10 @@ class SyncLipSyncClient(SyncClient[LipSyncInput, bytes], model_type=ModelType.LI
             reason = generation.get("error") or "no reason given"
             code = f" ({generation['errorCode']})" if generation.get("errorCode") else ""
             outcome = generation["status"].lower()
-            raise sync_api.SyncApiError(f"sync.so job {generation['id']} {outcome}: {reason}{code}")
+            detail = f"sync.so job {generation['id']} {outcome}: {reason}{code}"
+            # A rejected job broke its content rules; a failed one couldn't be made.
+            kind = "refused" if generation["status"] == "REJECTED" else "failed"
+            raise sync_api.SyncApiError(kind, detail, generation.get("error"))
         length = video_length(input_data.video)
         if length is not None:
             self.usage = {"frames": length[1]}

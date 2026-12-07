@@ -8,13 +8,27 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from server.clients.errors import ProblemKind, ProviderError, http_kind
+
 INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 # A video takes from about 10 seconds to several minutes when the API is busy.
 TIMEOUT_SECONDS = 900
 
 
-class GeminiApiError(RuntimeError):
+# What an error's status says, where it says more than the HTTP status: running out of quota is a 429 like a rate
+# limit, and a key without access to a model is a 403 like any other.
+STATUS_KINDS: dict[str, ProblemKind] = {
+    "RESOURCE_EXHAUSTED": "busy",
+    "PERMISSION_DENIED": "setup",
+    "UNAUTHENTICATED": "setup",
+    "FAILED_PRECONDITION": "setup",
+}
+
+
+class GeminiApiError(ProviderError):
     """The Gemini API couldn't be reached, refused the request, or answered without what was asked for."""
+
+    PROVIDER = "Google's Gemini"
 
 
 def create_interaction(body: dict[str, Any], key: str) -> dict[str, Any]:
@@ -28,13 +42,19 @@ def create_interaction(body: dict[str, Any], key: str) -> dict[str, Any]:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
             return json.load(response)
     except urllib.error.HTTPError as error:
-        raise GeminiApiError(f"The Gemini API refused {body['model']}: {_error_text(error)}") from error
+        status, message = _error_text(error)
+        kind = STATUS_KINDS.get(status or "") or http_kind(error.code)
+        raise GeminiApiError(kind, f"The Gemini API refused {body['model']}: {message}") from error
     except urllib.error.URLError as error:
-        raise GeminiApiError(f"The Gemini API isn't reachable: {error.reason}") from error
+        raise GeminiApiError("busy", f"The Gemini API isn't reachable: {error.reason}") from error
 
 
-def _error_text(error: urllib.error.HTTPError) -> str:
+def _error_text(error: urllib.error.HTTPError) -> tuple[str | None, str]:
+    """The error's status (such as RESOURCE_EXHAUSTED), when there is one, and its message."""
     try:
-        return json.load(error)["error"]["message"]
+        details = json.load(error)["error"]
+        message = details["message"]
     except (ValueError, KeyError, TypeError):
-        return f"HTTP {error.code}"
+        return None, f"HTTP {error.code}"
+    status = details.get("status")
+    return status if isinstance(status, str) else None, message

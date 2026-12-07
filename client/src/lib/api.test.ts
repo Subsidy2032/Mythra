@@ -14,13 +14,22 @@ afterEach(() => {
 });
 
 function respond(status: number, body?: unknown, statusText = "") {
-  const text = body === undefined ? null : typeof body === "string" ? body : JSON.stringify(body);
+  const text =
+    body === undefined
+      ? null
+      : typeof body === "string"
+        ? body
+        : JSON.stringify(body);
   fetchMock.mockResolvedValueOnce(new Response(text, { status, statusText }));
 }
 
 function lastRequest() {
   const [url, init] = fetchMock.mock.lastCall!;
-  return { url, ...init, body: init?.body === undefined ? undefined : JSON.parse(String(init.body)) };
+  return {
+    url,
+    ...init,
+    body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
+  };
 }
 
 const USER = { id: 1, username: "mythra", must_change_password: true };
@@ -28,7 +37,10 @@ const USER = { id: 1, username: "mythra", must_change_password: true };
 describe("requests", () => {
   it("logs in with a JSON body and no token", async () => {
     respond(200, { token: "t1", user: USER });
-    expect(await login("mythra", "secret")).toEqual({ token: "t1", user: USER });
+    expect(await login("mythra", "secret")).toEqual({
+      token: "t1",
+      user: USER,
+    });
     expect(lastRequest()).toEqual({
       url: "http://api.test/auth/login",
       method: "POST",
@@ -55,7 +67,10 @@ describe("requests", () => {
     expect(lastRequest()).toMatchObject({
       url: "http://api.test/auth/password",
       method: "POST",
-      headers: { Authorization: "Bearer t1", "Content-Type": "application/json" },
+      headers: {
+        Authorization: "Bearer t1",
+        "Content-Type": "application/json",
+      },
       body: { current_password: "old password", new_password: "new password" },
     });
   });
@@ -71,13 +86,43 @@ describe("errors", () => {
   it("carry the API's detail message", async () => {
     respond(401, { detail: "Wrong username or password" });
     const error = await errorOf(login("mythra", "wrong"));
-    expect([error.status, error.message]).toEqual([401, "Wrong username or password"]);
+    expect([error.status, error.message]).toEqual([
+      401,
+      "Wrong username or password",
+    ]);
   });
 
   it("fall back to the status text for validation errors, whose detail is a list", async () => {
-    respond(422, { detail: [{ loc: ["body", "password"], msg: "Field required" }] }, "Unprocessable Content");
+    respond(
+      422,
+      { detail: [{ loc: ["body", "password"], msg: "Field required" }] },
+      "Unprocessable Content",
+    );
     const error = await errorOf(login("mythra", ""));
-    expect([error.status, error.message]).toEqual([422, "Unprocessable Content"]);
+    expect([error.status, error.message]).toEqual([
+      422,
+      "Unprocessable Content",
+    ]);
+  });
+
+  it("carry what else the API says: a reference to its log, the kind of a provider's problem, an outdated page", async () => {
+    respond(422, {
+      detail: [
+        { loc: ["body", "titel"], msg: "Extra inputs are not permitted" },
+      ],
+      ref: "ab12cd",
+      outdated: true,
+    });
+    expect((await errorOf(login("mythra", "x"))).info).toEqual({
+      ref: "ab12cd",
+      outdated: true,
+    });
+    respond(502, { detail: "Kling is busy", kind: "busy", ref: null });
+    const busy = await errorOf(me("t1"));
+    expect([busy.message, busy.info]).toEqual([
+      "Kling is busy",
+      { kind: "busy" },
+    ]);
   });
 
   it("fall back to the status text when the body isn't JSON", async () => {

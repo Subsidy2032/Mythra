@@ -7,6 +7,7 @@ from sqlalchemy import func, select, update
 
 from server.constants.ai_platforms import ModelType
 from server.db.tables import JOB_KINDS, JOB_STATUSES, JobRow
+from server.production import failures
 from server.production.jobs import JobFinishedError, JobKind, JobNotFoundError, JobStatus, ProjectBusyError
 from server.production.store import ProjectNotFoundError, SceneNotFoundError
 
@@ -162,7 +163,10 @@ def test_unexpected_errors_fail_the_job(pipeline, queue, worker, project_id, mon
     monkeypatch.setattr(pipeline, "run_target", broken)
     queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run_all")
 
-    assert worker.run_once().model_dump(include={"status", "error"}) == {"status": "failed", "error": "boom"}
+    monkeypatch.setattr(failures, "new_reference", lambda: "ab12cd")
+
+    failed = worker.run_once()
+    assert (failed.status, failed.error) == ("failed", "Something went wrong in Mythra. It's been logged. (ref ab12cd)")
 
 
 # Cancelling

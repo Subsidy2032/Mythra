@@ -12,6 +12,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from server.clients.errors import ProblemKind, ProviderError, http_kind
+
 API_URL = "https://api.elevenlabs.io"
 # MP3, which the voice, music and sound steps save their takes as, at the best quality every plan gets.
 OUTPUT_FORMAT = "mp3_44100_128"
@@ -22,8 +24,25 @@ TIMEOUT_SECONDS = 120
 MUSIC_TIMEOUT_SECONDS = 600
 
 
-class ElevenLabsApiError(RuntimeError):
+# What an error's detail.status says, where it says more than the HTTP status: a quota_exceeded comes as a 401, and a
+# music prompt naming an artist or a song as a 400 bad_prompt, with a suggestion of what to ask for instead.
+STATUS_KINDS: dict[str, ProblemKind] = {
+    "quota_exceeded": "setup",
+    "invalid_api_key": "setup",
+    "missing_permissions": "setup",
+    "payment_required": "setup",
+    "detected_unusual_activity": "setup",
+    "too_many_concurrent_requests": "busy",
+    "system_busy": "busy",
+    "rate_limit_exceeded": "busy",
+    "bad_prompt": "refused",
+}
+
+
+class ElevenLabsApiError(ProviderError):
     """The ElevenLabs API couldn't be reached, or refused the request."""
+
+    PROVIDER = "ElevenLabs"
 
 
 @dataclass(frozen=True)
@@ -88,9 +107,11 @@ def _exchange(
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.read(), response.headers or {}
     except urllib.error.HTTPError as error:
-        raise ElevenLabsApiError(f"ElevenLabs refused the request (HTTP {error.code}): {_error_text(error)}") from error
+        status, text = _error_text(error)
+        kind = STATUS_KINDS.get(status or "") or http_kind(error.code)
+        raise ElevenLabsApiError(kind, f"ElevenLabs refused the request (HTTP {error.code}): {text}", text) from error
     except urllib.error.URLError as error:
-        raise ElevenLabsApiError(f"ElevenLabs isn't reachable: {error.reason}") from error
+        raise ElevenLabsApiError("busy", f"ElevenLabs isn't reachable: {error.reason}") from error
 
 
 def _number(value: str | None) -> float | None:
@@ -100,14 +121,16 @@ def _number(value: str | None) -> float | None:
         return None
 
 
-def _error_text(error: urllib.error.HTTPError) -> str:
-    """The error's message: detail.message for most errors, or each problem's msg for a request that isn't valid."""
+def _error_text(error: urllib.error.HTTPError) -> tuple[str | None, str]:
+    """The error's detail.status, when it has one, and its message: detail.message for most errors, or each problem's
+    msg for a request that isn't valid."""
     try:
         detail = json.load(error)["detail"]
     except (ValueError, KeyError, TypeError):
-        return error.reason or "no details"
+        return None, error.reason or "no details"
     if isinstance(detail, dict):
-        return str(detail.get("message") or detail)
+        status = detail.get("status")
+        return status if isinstance(status, str) else None, str(detail.get("message") or detail)
     if isinstance(detail, list):
-        return "; ".join(str(problem.get("msg", problem)) for problem in detail if isinstance(problem, dict))
-    return str(detail)
+        return None, "; ".join(str(problem.get("msg", problem)) for problem in detail if isinstance(problem, dict))
+    return None, str(detail)

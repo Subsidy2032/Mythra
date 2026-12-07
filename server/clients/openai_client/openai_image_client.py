@@ -112,4 +112,4 @@ def output_image(answer: dict[str, Any]) -> bytes:
     for image in answer.get("data") or []:
         if image.get("b64_json"):
             return base64.b64decode(image["b64_json"])
-    raise openai_api.OpenAIApiError("The OpenAI API answered without an image")
+    raise openai_api.OpenAIApiError("failed", "The OpenAI API answered without an image")

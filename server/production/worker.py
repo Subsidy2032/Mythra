@@ -21,8 +21,10 @@ import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 
+from server.clients.errors import ProviderError
 from server.config import get_settings
 from server.logs import configure_logging, log_context, log_event
+from server.production.failures import Failure, failure_of
 from server.production.jobs import HEARTBEAT_SECONDS, DailyLimitError, Job, JobQueue
 from server.production.limits import Limits, load_limits
 from server.production.models import AssetKind, required
@@ -211,14 +213,15 @@ class Worker:
         with log_context(job=job.id, project=job.project_id, scene=job.scene):
             if run.errors:
                 first = run.errors[0]
-                message = str(first) or type(first).__name__
+                failure = _failure(first)
+                message = failure.message
                 if len(run.errors) > 1:
                     message += f" (and {len(run.errors) - 1} more failed)"
                 self.queue.finish(job.id, "failed", message)
-                # Problems with the project (a step that can't run, a shot that doesn't exist) need no traceback.
-                expected = isinstance(first, (StepFailedError, StepNotReadyError, ValueError, LookupError))
-                log_event(logger, logging.WARNING if expected else logging.ERROR, "job failed",
-                          exc_info=False if expected else first, error=message)
+                traceback = not failure.expected and not isinstance(first, ProviderError)
+                log_event(logger, logging.WARNING if failure.expected else logging.ERROR, "job failed",
+                          exc_info=first if traceback else False, error=failure.detail, ref=failure.ref,
+                          more=len(run.errors) - 1 or None)
             elif run.cancelled:
                 self.queue.finish(job.id, "cancelled")
                 log_event(logger, logging.INFO, "job cancelled", done=len(run.done))
@@ -404,6 +407,17 @@ def main() -> None:
     worker = Worker(pipeline, JobQueue(pipeline.store.sessions), threads=settings.mythra_worker_threads,
                     limits=load_limits())
     worker.run_forever(settings.mythra_worker_poll_seconds)
+
+
+def _failure(error: BaseException) -> Failure:
+    """How a job's failure is told and logged. A step's failure was already told on its slot, and logged, as was
+    what kept a step from running; a missing shot or image is a problem with the project, written for the person (a
+    KeyError or an IndexError is a bug). Anything else goes by failure_of."""
+    project = isinstance(error, (StepFailedError, StepNotReadyError, ValueError, LookupError))
+    if project and not isinstance(error, (KeyError, IndexError)):
+        message = str(error) or type(error).__name__
+        return Failure(message, message, None, True)
+    return failure_of(error)
 
 
 if __name__ == "__main__":

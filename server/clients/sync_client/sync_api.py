@@ -11,6 +11,8 @@ import urllib.request
 import uuid
 from typing import Any
 
+from server.clients.errors import ProviderError, http_kind
+
 API_URL = "https://api.sync.so/v2"
 # Each status request waits up to this long for the job to change (the API's longest long-poll).
 WAIT_SECONDS = 10
@@ -22,8 +24,10 @@ FINISHED = {"COMPLETED", "FAILED", "REJECTED"}
 USER_AGENT = "Mythra"
 
 
-class SyncApiError(RuntimeError):
+class SyncApiError(ProviderError):
     """sync.so couldn't be reached, refused the request, or the job failed."""
+
+    PROVIDER = "sync.so"
 
 
 def create_generation(key: str, fields: dict[str, str], files: dict[str, tuple[str, str, bytes]]) -> dict[str, Any]:
@@ -47,7 +51,7 @@ def wait_for(key: str, generation: dict[str, Any]) -> dict[str, Any]:
     deadline = time.monotonic() + JOB_TIMEOUT_SECONDS
     while generation["status"] not in FINISHED:
         if time.monotonic() > deadline:
-            raise SyncApiError(f"sync.so job {generation['id']} didn't finish in {JOB_TIMEOUT_SECONDS} s")
+            raise SyncApiError("busy", f"sync.so job {generation['id']} didn't finish in {JOB_TIMEOUT_SECONDS} s")
         url = f"{API_URL}/generate/{generation['id']}?wait=true&timeout={WAIT_SECONDS}"
         generation = json.loads(_request(key, url))
     return generation
@@ -60,7 +64,7 @@ def download(url: str) -> bytes:
         with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
             return response.read()
     except urllib.error.URLError as error:
-        raise SyncApiError(f"sync.so's output couldn't be downloaded: {error}") from error
+        raise SyncApiError("busy", f"sync.so's output couldn't be downloaded: {error}") from error
 
 
 def _request(key: str, url: str, body: bytes | None = None, content_type: str | None = None) -> bytes:
@@ -70,9 +74,10 @@ def _request(key: str, url: str, body: bytes | None = None, content_type: str | 
         with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
             return response.read()
     except urllib.error.HTTPError as error:
-        raise SyncApiError(f"sync.so refused the request (HTTP {error.code}): {_error_text(error)}") from error
+        detail = f"sync.so refused the request (HTTP {error.code}): {_error_text(error)}"
+        raise SyncApiError(http_kind(error.code), detail) from error
     except urllib.error.URLError as error:
-        raise SyncApiError(f"sync.so isn't reachable: {error.reason}") from error
+        raise SyncApiError("busy", f"sync.so isn't reachable: {error.reason}") from error
 
 
 def _error_text(error: urllib.error.HTTPError) -> str:

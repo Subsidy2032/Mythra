@@ -1,0 +1,256 @@
+"""How failures are told to the person making the film and to the log: providers' errors sorted by kind, and what a
+failed step, job or request says (see server/clients/errors.py and server/production/failures.py)."""
+
+import io
+import json
+import logging
+import urllib.error
+import urllib.request
+from email.message import Message
+
+import pytest
+from test_suggestions import DRAFT, kit_defaults  # noqa: F401 (a fixture)
+
+from server.clients.base_client import MissingApiKeyError
+from server.clients.elevenlabs_client import elevenlabs_api
+from server.clients.errors import ProviderError, http_kind
+from server.clients.google_client import gemini_api
+from server.clients.kling_client import kling_api
+from server.clients.local_client import ollama_text
+from server.clients.openai_client import openai_api
+from server.clients.sync_client import sync_api
+from server.constants.ai_platforms import ModelType
+from server.logs import ROOT_LOGGER
+from server.production import failures
+from server.production.failures import failure_of
+from server.production.pipeline import StepFailedError
+from server.production.steps.base_step import StepError
+
+REF = "ab12cd"
+
+
+@pytest.fixture(autouse=True)
+def fixed_reference(monkeypatch):
+    monkeypatch.setattr(failures, "new_reference", lambda: REF)
+
+
+@pytest.fixture
+def logged(caplog):
+    caplog.set_level(logging.INFO, logger=ROOT_LOGGER)
+    return caplog
+
+
+def records(caplog, message):
+    return [record for record in caplog.records if record.getMessage() == message]
+
+
+def json_body(body) -> io.BytesIO:
+    return io.BytesIO(json.dumps(body).encode())
+
+
+def answering(monkeypatch, status: int, body):
+    """urlopen answering every request with an HTTP error of status, with a JSON body."""
+
+    def refuse(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, status, "Refused", Message(), json_body(body))
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+
+
+def unreachable(monkeypatch):
+    def fail(request, timeout):
+        raise urllib.error.URLError("Name or service not known")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail)
+
+
+def raised(call) -> ProviderError:
+    with pytest.raises(ProviderError) as caught:
+        call()
+    return caught.value
+
+
+# Sorting providers' errors
+
+
+@pytest.mark.parametrize(("status", "kind"), [
+    (400, "invalid"), (401, "setup"), (402, "setup"), (403, "setup"), (404, "invalid"), (422, "invalid"),
+    (429, "busy"), (500, "busy"), (503, "busy"), (529, "busy"),
+])
+def test_an_http_status_alone_says_what_kind_of_problem_it_is(status, kind):
+    assert http_kind(status) == kind
+
+
+@pytest.mark.parametrize(("code", "kind"), [
+    (1002, "setup"), (1102, "setup"), (1201, "invalid"), (1301, "refused"), (1302, "busy"), (1304, "setup"),
+    (5001, "busy"), (9999, "invalid"),
+])
+def test_klings_codes_say_more_than_its_http_status(monkeypatch, code, kind):
+    answering(monkeypatch, 400, {"code": code, "message": "Something"})
+    assert raised(lambda: kling_api.get("key", "/v1/anything")).kind == kind
+
+
+def test_a_kling_refusal_inside_a_200_answer_goes_by_its_code(monkeypatch):
+    refused = json_body({"code": 1301, "message": "Content security policy triggered", "data": None})
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout: refused)
+
+    error = raised(lambda: kling_api.get("key", "/v1/anything"))
+    assert (error.kind, error.reason) == ("refused", "Content security policy triggered")
+    assert error.message == (
+        "Kling refused to make this: Content security policy triggered. Change what it's asked for and try again."
+    )
+
+
+@pytest.mark.parametrize(("status", "detail", "kind"), [
+    (401, {"status": "quota_exceeded", "message": "This request exceeds your quota"}, "setup"),
+    (429, {"status": "too_many_concurrent_requests", "message": "Too many"}, "busy"),
+    (400, {"status": "bad_prompt", "message": "The prompt names an artist"}, "refused"),
+    (400, {"status": "voice_not_found", "message": "No such voice"}, "invalid"),
+])
+def test_elevenlabs_statuses_say_more_than_its_http_status(monkeypatch, status, detail, kind):
+    answering(monkeypatch, status, {"detail": detail})
+    assert raised(lambda: elevenlabs_api.subscription("key")).kind == kind
+
+
+@pytest.mark.parametrize(("status", "code", "kind"), [
+    (400, "moderation_blocked", "refused"),
+    (429, "insufficient_quota", "setup"),
+    (429, "rate_limit_exceeded", "busy"),
+    (400, None, "invalid"),
+])
+def test_openais_codes_say_more_than_its_http_status(monkeypatch, status, code, kind):
+    answering(monkeypatch, status, {"error": {"message": "Refused", "code": code}})
+    assert raised(lambda: openai_api.post("/images/generations", {"model": "m"}, "key")).kind == kind
+
+
+@pytest.mark.parametrize(("status", "said", "kind"), [
+    (429, "RESOURCE_EXHAUSTED", "busy"), (403, "PERMISSION_DENIED", "setup"), (400, "INVALID_ARGUMENT", "invalid"),
+])
+def test_geminis_statuses_say_more_than_its_http_status(monkeypatch, status, said, kind):
+    answering(monkeypatch, status, {"error": {"message": "Refused", "status": said}})
+    assert raised(lambda: gemini_api.create_interaction({"model": "m"}, "key")).kind == kind
+
+
+def test_sync_goes_by_its_http_status(monkeypatch):
+    answering(monkeypatch, 402, {"message": "Out of credits"})
+    assert raised(lambda: sync_api.create_generation("key", {}, {})).kind == "setup"
+
+
+def test_ollama_without_the_model_or_not_answering_is_mythras_setup(monkeypatch):
+    answering(monkeypatch, 404, {"error": "model not found"})
+    assert raised(lambda: ollama_text.chat("qwen", "Hi", None, think=False)).kind == "setup"
+    unreachable(monkeypatch)
+    assert raised(lambda: ollama_text.chat("qwen", "Hi", None, think=False)).kind == "setup"
+
+
+@pytest.mark.parametrize("call", [
+    lambda: kling_api.get("key", "/v1/anything"),
+    lambda: elevenlabs_api.subscription("key"),
+    lambda: openai_api.post("/images/generations", {"model": "m"}, "key"),
+    lambda: gemini_api.create_interaction({"model": "m"}, "key"),
+    lambda: sync_api.create_generation("key", {}, {}),
+])
+def test_a_provider_that_cant_be_reached_is_busy(monkeypatch, call):
+    unreachable(monkeypatch)
+    error = raised(call)
+    assert error.kind == "busy" and "Name or service not known" in str(error)
+
+
+# What the person is told
+
+
+def test_the_person_is_told_what_they_can_act_on_and_the_log_what_the_provider_said():
+    refused = ProviderError("refused", "HTTP 400: blocked (code 7)", "The prompt names a real person.")
+    assert str(refused) == "HTTP 400: blocked (code 7)"
+    assert refused.message == (
+        "The model's provider refused to make this: The prompt names a real person. Change what it's asked for and "
+        "try again."
+    )
+    # Only a refusal's or a failure's reason is the person's to read.
+    assert ProviderError("busy", "HTTP 503", "Upstream connect error").message == (
+        "The model's provider is busy or can't be reached right now. Try again in a few minutes."
+    )
+    assert ProviderError("failed", "task-1 failed", None).message == (
+        "The model's provider couldn't make it this time. Try again."
+    )
+    assert MissingApiKeyError("kling", "Set KLING_API_KEY in .env").message == (
+        "kling can't be used right now: Mythra's account or setup with it needs attention."
+    )
+
+
+def test_what_whoever_runs_mythra_has_to_look_into_gets_a_reference_to_the_log():
+    busy = failure_of(ProviderError("busy", "HTTP 429"))
+    assert (busy.ref, busy.expected, busy.detail) == (None, True, "HTTP 429")
+
+    setup = failure_of(ProviderError("setup", "Set KLING_API_KEY in .env"))
+    assert setup.message.endswith(f"needs attention. (ref {REF})")
+    assert (setup.ref, setup.expected, setup.detail) == (REF, False, "Set KLING_API_KEY in .env")
+    assert failure_of(ProviderError("invalid", "HTTP 400: bad field")).ref == REF
+
+
+def test_a_problem_with_the_project_is_told_as_it_is_and_a_bug_isnt():
+    assert failure_of(StepError("Set a voice for Elias")).message == "Set a voice for Elias"
+    # A ValueError says what's wrong for the person, but may be a bug, so it's looked into.
+    too_many = failure_of(ValueError("Kling takes at most 3 voices in a clip"))
+    assert (too_many.message, too_many.expected) == (f"Kling takes at most 3 voices in a clip (ref {REF})", False)
+
+    bug = failure_of(KeyError("shot_09"))
+    assert bug.message == f"Something went wrong in Mythra. It's been logged. (ref {REF})"
+    assert (bug.detail, bug.expected) == ("KeyError: 'shot_09'", False)
+
+
+def test_a_failed_step_tells_the_slot_and_logs_the_providers_words(pipeline, project_id, kit, logged):
+    def out_of_credits(request):
+        raise ProviderError("setup", "HTTP 402: credits exhausted (code 1102)")
+
+    kit.handlers[ModelType.SPEECH] = out_of_credits
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    with pytest.raises(StepFailedError):
+        pipeline.run(project_id, scene, "voice")
+
+    slot = pipeline.slot(project_id, scene, "voice", shot="shot_01")
+    assert slot.error == (
+        f"The model's provider can't be used right now: Mythra's account or setup with it needs attention. (ref {REF})"
+    )
+    [failed] = records(logged, "step failed")
+    assert failed.levelno == logging.ERROR and not failed.exc_info
+    assert (failed.fields["error"], failed.fields["ref"]) == ("HTTP 402: credits exhausted (code 1102)", REF)
+
+
+# The API
+
+
+def test_a_provider_failing_a_request_is_a_502_saying_what_to_do(client, kit_defaults, logged):  # noqa: F811
+    def refuse(prompt):
+        raise ProviderError("refused", "HTTP 400: policy", "It names a real person")
+
+    kit_defaults.handlers[ModelType.TEXT] = refuse
+    response = client.post("/suggestions", json={"field": "description", "draft": DRAFT,
+                                                     "entry": {"kind": "character", "index": 0}})
+
+    assert response.status_code == 502
+    assert response.json() == {
+        "detail": "The model's provider refused to make this: It names a real person. Change what it's asked for and "
+                  "try again.",
+        "kind": "refused",
+        "ref": None,
+    }
+    [failed] = records(logged, "provider failed")
+    assert (failed.levelno, failed.fields["error"]) == (logging.WARNING, "HTTP 400: policy")
+
+
+def test_a_refused_request_has_a_reference_to_its_log_line_and_says_when_the_page_is_out_of_date(
+    client, project_id, logged
+):
+    unknown = client.patch(f"/projects/{project_id}", json={"titel": "Typo"})
+    wrong = client.patch(f"/projects/{project_id}", json={"aspect_ratio": "wide"})
+
+    assert unknown.status_code == wrong.status_code == 422
+    assert (unknown.json()["ref"], unknown.json()["outdated"], wrong.json()["outdated"]) == (REF, True, False)
+    # The problems are still FastAPI's, for whoever calls the API by hand.
+    assert unknown.json()["detail"][0]["loc"] == ["body", "titel"]
+    refused = records(logged, "request refused")
+    assert [record.fields["outdated"] for record in refused] == [True, False]
+    # Where each problem is and what it is; not what was sent, which can be a password.
+    assert "body.titel" in refused[0].fields["error"] and "Typo" not in refused[0].fields["error"]

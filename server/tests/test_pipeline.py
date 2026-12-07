@@ -5,6 +5,7 @@ from conftest import DEFAULT_OUTPUTS, kit_mp3, mark_speakers, script_dict, shot,
 
 from server.catalog import ModelNotFoundError, PlatformNotFoundError
 from server.clients.base_client import ClientNotFoundError
+from server.clients.errors import ProviderError
 from server.constants.ai_platforms import Model, ModelType
 from server.production import pipeline as pipeline_module
 from server.production.models import ModelChoice, Script
@@ -321,11 +322,11 @@ def test_failure_on_one_shot_keeps_the_shots_before_it(pipeline, project_id, kit
 
     def fail_on_second_line(request):
         if request.text == "I'm home.":
-            raise RuntimeError("provider refused the request")
+            raise ProviderError("refused", "HTTP 400: content_policy (code 12)", "the line names a real person")
         return DEFAULT_OUTPUTS[ModelType.SPEECH](request)
 
     kit.handlers[ModelType.SPEECH] = fail_on_second_line
-    with pytest.raises(StepFailedError, match="provider refused"):
+    with pytest.raises(StepFailedError, match="refused to make this: the line names a real person"):
         pipeline.run(project_id, scene, "voice")
 
     voice_states = states(pipeline, project_id, scene, "voice")

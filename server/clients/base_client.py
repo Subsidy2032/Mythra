@@ -32,6 +32,7 @@ before returning or raising.
 from abc import ABC, abstractmethod
 from typing import Any, ClassVar, Generic, TypeVar
 
+from server.clients.errors import ProviderError
 from server.clients.usage import DEFAULT_METERS, Size, Usage, default_usage
 from server.config import env_secret
 from server.constants.ai_platforms import Model, ModelType, Platform
@@ -64,8 +65,11 @@ class DeclaredModelError(ClientRegistrationError):
     """A client lists a model of another platform or type, sets what the database decides, or repeats a model."""
 
 
-class MissingApiKeyError(RuntimeError):
+class MissingApiKeyError(ProviderError):
     """The platform's API key isn't set, or its clients don't say which variable holds it."""
+
+    def __init__(self, platform: str, detail: str) -> None:
+        super().__init__("setup", detail, provider=platform)
 
 
 class ClientNotFoundError(LookupError):
@@ -162,10 +166,12 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
         """The platform's API key, from the environment variable its clients name (api_key_env)."""
         name = BaseClient._api_key_envs.get(self.platform)
         if name is None:
-            raise MissingApiKeyError(f"No {self.platform} client names the variable holding its API key (api_key_env)")
+            raise MissingApiKeyError(
+                self.platform, f"No {self.platform} client names the variable holding its API key (api_key_env)"
+            )
         key = env_secret(name)
         if key is None:
-            raise MissingApiKeyError(f"Set {name} in .env to use {self.platform} models")
+            raise MissingApiKeyError(self.platform, f"Set {name} in .env to use {self.platform} models")
         return key
 
     @classmethod

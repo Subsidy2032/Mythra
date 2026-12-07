@@ -49,6 +49,14 @@ Every call's cost is recorded and scenes have expected costs (Costs in `docs/api
 
 ## Later
 
+### Failures
+What a failure tells the person, and what the log gets, are sorted out (`server/clients/errors.py`, `server/production/failures.py`, and Errors in `docs/api.md`). Left:
+- **Trying again by itself.** A `busy` provider (a rate limit, a 503, a timeout) fails the step at once; a retry or two with a wait, before failing, would save most of them. Paid calls need care: only where the provider says nothing was made.
+- **Whether it was charged.** The costs ledger knows when a failed call cost nothing; the message could say "You weren't charged".
+- **Telling whoever runs Mythra.** `setup` and `invalid` failures are logged as errors with a `ref`, but nothing alerts anyone: an account out of credits is found when someone reads the log.
+- **The details for an admin.** Only the log has what the provider said. The admin account could see it beside the message, by its `ref`.
+- **More of each provider's codes.** The kinds go by the HTTP status where a provider's own codes aren't known: sync.so's aren't, a Gemini video's safety block comes back as the model's text, and Claude's out-of-credits as a 400 recognized by its wording.
+
 ### Editing
 A scene's `editing` (`server/production/models.py`) holds how it's put together, set by hand in the editor (`docs/client.md`): transitions, trims of each shot, every sound's level, and where the music and the ambience play; lines and effects are moved there too, in the script. Edits only re-run the subtitles and assembly, never the steps that call models (but for a lip-synced line that moves). Left:
 - **Lines across a cut.** A line stays inside its shot, so it can't start over the shot before (a J-cut) or run on over the next (an L-cut); see Timing a line against its video.

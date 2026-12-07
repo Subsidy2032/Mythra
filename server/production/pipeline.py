@@ -28,6 +28,7 @@ from typing import Any, Literal, get_args
 
 from server.catalog import Catalog
 from server.clients.base_client import BaseClient
+from server.clients.errors import ProviderError
 from server.clients.logged_client import Call
 from server.clients.payloads import AudioOutput, ImageInput, SpeechInput, Voice
 from server.clients.voices import VoiceCloning, Voices
@@ -40,6 +41,7 @@ from server.production.audio import read_audio
 from server.production.captions import read_webvtt, render_srt
 from server.production.context import SeedSource, StepContext, client_for
 from server.production.editor import Timeline, edit_problems, timeline
+from server.production.failures import Failure, failure_of
 from server.production.graphics import read_graphic
 from server.production.models import (
     DEFAULT_WORKFLOW,
@@ -1598,12 +1600,12 @@ class Pipeline:
                 data = client_for(model, seed, ctx.calls.append).generate(request)
             except Exception as error:
                 self._record_calls(ctx, step, target, None, kind="change")
-                expected = isinstance(error, StepError)
-                log_event(logger, logging.WARNING if expected else logging.ERROR, "take change failed",
-                          exc_info=not expected, seconds=_since(started), error=str(error) or type(error).__name__)
+                failure = failure_of(error)
+                log_event(logger, logging.WARNING if failure.expected else logging.ERROR, "take change failed",
+                          exc_info=_traceback(error, failure), seconds=_since(started), error=failure.detail,
+                          ref=failure.ref)
                 raise StepFailedError(
-                    f"Changing take {take} of {step.NAME} for {target.describe()} failed: "
-                    f"{str(error) or type(error).__name__}"
+                    f"Changing take {take} of {step.NAME} for {target.describe()} failed: {failure.message}"
                 ) from error
             slot = ctx.slot(step.NAME, target)
             new = self.store.add_take(
@@ -1893,16 +1895,17 @@ class Pipeline:
                     ],
                 )
         except Exception as error:
-            # Provider errors are recorded too, so a failed shot shows up in status and can be retried.
-            slot.error = str(error) or type(error).__name__
+            # Provider errors are recorded too, so a failed shot shows up in status and can be retried. The slot keeps
+            # what the person is told; the log, what went wrong (see failure_of).
+            failure = failure_of(error)
+            slot.error = failure.message
             try:
                 ctx.save_output(step, target)
             finally:
                 self._record_calls(ctx, step, target, None)
-            # A StepError is an expected problem (such as a missing voice); anything else gets a traceback.
-            expected = isinstance(error, StepError)
-            log_event(logger, logging.WARNING if expected else logging.ERROR, "step failed",
-                      exc_info=not expected, seconds=_since(started), error=slot.error)
+            log_event(logger, logging.WARNING if failure.expected else logging.ERROR, "step failed",
+                      exc_info=_traceback(error, failure), seconds=_since(started), error=failure.detail,
+                      ref=failure.ref)
             raise StepFailedError(f"{step.NAME} failed for {target.describe()}: {slot.error}") from error
         self._save_recording(ctx, step, target, take)
         if take is None:
@@ -2100,6 +2103,11 @@ def _made_with(slot: Slot, input_hash: str, seed: int, model: str) -> bool:
 
 def _since(started: float) -> float:
     return round(time.perf_counter() - started, 3)
+
+
+def _traceback(error: Exception, failure: Failure) -> bool:
+    """Whether a failure is logged with its traceback: a bug's is, and a provider's says what it needs without one."""
+    return not failure.expected and not isinstance(error, ProviderError)
 
 
 def _picked(workflow: str, choices: dict[str, str]) -> dict[str, str]:

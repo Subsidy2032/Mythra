@@ -1,7 +1,13 @@
 import "server-only";
 
 import { query } from "@/lib/files";
-import type { EntryKind, ModelType, SuggestionField, SuggestionRequest, TrackKind } from "@/lib/project-form";
+import type {
+  EntryKind,
+  ModelType,
+  SuggestionField,
+  SuggestionRequest,
+  TrackKind,
+} from "@/lib/project-form";
 
 // The Mythra API (server/api). Called from the Next server only; the browser never talks to it.
 const API_URL = process.env.MYTHRA_API_URL ?? "http://127.0.0.1:8000";
@@ -94,7 +100,8 @@ export type ScriptUse = {
  * How a take was made: by the step's model, edited (a script), uploaded, a project track used as it is, or changed by
  * the model from another take of the output as the user described (its one input is that take).
  */
-export type TakeSource = "generated" | "edited" | "uploaded" | "track" | "changed";
+export type TakeSource =
+  "generated" | "edited" | "uploaded" | "track" | "changed";
 
 /** One version of an output. A script's is its content; the others' is a file, served by the slot's file route. */
 export type Take = {
@@ -285,7 +292,15 @@ export type Editing = {
 };
 /** Where an end card's graphic sits in the frame (the rules' card_positions). */
 export type CardPosition =
-  | "top_left" | "top" | "top_right" | "left" | "center" | "right" | "bottom_left" | "bottom" | "bottom_right";
+  | "top_left"
+  | "top"
+  | "top_right"
+  | "left"
+  | "center"
+  | "right"
+  | "bottom_left"
+  | "bottom"
+  | "bottom_right";
 /**
  * One of the project's graphics at the end of a scene: coming in over_seconds before the picture ends (over its last
  * shot) and held after_seconds after it over background (#rrggbb), which the last shot fades out to. It fades in, and
@@ -369,9 +384,22 @@ export type TimelineShot = {
   sound: ClipSound | null;
 };
 /** Where a bed plays, as assembly will play it. */
-export type BedPlace = { start: number; end: number; offset: number; fade_in: number; fade_out: number; gain_db: number };
+export type BedPlace = {
+  start: number;
+  end: number;
+  offset: number;
+  fade_in: number;
+  fade_out: number;
+  gain_db: number;
+};
 /** The scene's music or ambience: its take (null until made), its file's length (null when unknown), whether it loops. */
-export type TimelineBed = { step: BedName; take: number | null; seconds: number | null; loop: boolean; place: BedPlace };
+export type TimelineBed = {
+  step: BedName;
+  take: number | null;
+  seconds: number | null;
+  loop: boolean;
+  place: BedPlace;
+};
 export type BedName = "music" | "ambience";
 /**
  * A scene along its timeline (GET …/scenes/{n}/timeline), as its editor shows it. music, ambience: null when the script
@@ -400,7 +428,8 @@ export type SceneLength = {
   shots: Record<string, number>;
 };
 
-export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+export type JobStatus =
+  "queued" | "running" | "succeeded" | "failed" | "cancelled";
 
 /** A step and the fields of its target that are set, as jobs record them. */
 export type JobTarget = { step: string } & Partial<Target>;
@@ -439,7 +468,9 @@ export type Job = {
 };
 
 /** What a scene job does: everything that can run, or one step (for one shot or effect), again with redo. */
-export type RunRequest = { action: "run_all" } | { action: "run" | "redo"; step: string; shot?: string; effect?: string };
+export type RunRequest =
+  | { action: "run_all" }
+  | { action: "run" | "redo"; step: string; shot?: string; effect?: string };
 
 /** A shot's sound effect: when it starts in the shot and how long it lasts, or an effect track of the project's. */
 export type SoundEffect = {
@@ -481,8 +512,19 @@ export type Shot = {
  */
 export type Script = {
   summary: string;
-  music: { needed: boolean; description: string; track?: string | null; variation_of?: string | null; caption?: string };
-  ambience: { needed: boolean; description: string; track?: string | null; caption?: string };
+  music: {
+    needed: boolean;
+    description: string;
+    track?: string | null;
+    variation_of?: string | null;
+    caption?: string;
+  };
+  ambience: {
+    needed: boolean;
+    description: string;
+    track?: string | null;
+    caption?: string;
+  };
   shots: Shot[];
   new_characters: unknown[];
   new_locations: unknown[];
@@ -493,7 +535,14 @@ export type Script = {
  * An image of the project's own (a logo, an end card), kept as a PNG, that scenes' end cards draw over them when
  * they're put together; never sent to a model.
  */
-export type Graphic = { id: string; name: string; media_key: string; content_hash: string; width: number; height: number };
+export type Graphic = {
+  id: string;
+  name: string;
+  media_key: string;
+  content_hash: string;
+  width: number;
+  height: number;
+};
 
 export type Track = {
   id: string;
@@ -535,7 +584,12 @@ export type Model = {
 };
 
 /** What a project and a scene of a workflow are called, in lowercase. */
-export type Names = { project: string; projects: string; scene: string; scenes: string };
+export type Names = {
+  project: string;
+  projects: string;
+  scene: string;
+  scenes: string;
+};
 
 /** One of a workflow choice's options. */
 export type WorkflowOption = { id: string; label: string; description: string };
@@ -669,7 +723,12 @@ export type Mix = {
 };
 
 /** Where a project's scenes will play, and the integrated loudness and true-peak ceiling their sound is mixed to. */
-export type LoudnessStandard = { name: string; label: string; lufs: number; true_peak_db: number };
+export type LoudnessStandard = {
+  name: string;
+  label: string;
+  lufs: number;
+  true_peak_db: number;
+};
 
 /** A voice cloned from a recording, now the speaker's voice on platform. */
 export type ClonedVoice = {
@@ -728,7 +787,13 @@ export type Spent = { cost: number; unpriced: number; unrecorded: number };
  * expected leaves out (complete when none). finished: nothing is left to make, so it's expected to cost what it has
  * (with takes made before costs were recorded counted at what a take costs now).
  */
-export type Costs = { spent: Spent; expected: number; complete: boolean; gaps: string[]; finished: boolean };
+export type Costs = {
+  spent: Spent;
+  expected: number;
+  complete: boolean;
+  gaps: string[];
+  finished: boolean;
+};
 
 /**
  * One output's costs. per_take: what another take costs with its step's model now (0 when it calls no model, null when
@@ -776,10 +841,19 @@ export type OutputCosts = {
 };
 
 /** An error response from the API, with its `detail` message. */
+/**
+ * What else the API says about an error: a reference to its log line, where whoever runs Mythra has to look into it
+ * (a request it refused, a provider's setup); for a provider that couldn't make what was asked (502), the kind of
+ * problem (refused, busy, setup, invalid or failed); and for a request it refused (422), whether the page sent a field
+ * it doesn't know or left out one it needs: the API changed since the page was opened.
+ */
+export type ApiErrorInfo = { ref?: string; kind?: string; outdated?: boolean };
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly info: ApiErrorInfo = {},
   ) {
     super(message);
   }
@@ -787,37 +861,56 @@ export class ApiError extends Error {
 
 async function request<T>(
   path: string,
-  { method = "GET", token, body }: { method?: string; token?: string; body?: unknown } = {},
+  {
+    method = "GET",
+    token,
+    body,
+  }: { method?: string; token?: string; body?: unknown } = {},
 ): Promise<T> {
   const headers: Record<string, string> = {};
   if (token) headers.Authorization = `Bearer ${token}`;
   // FormData sets its own multipart Content-Type, with the boundary.
   const multipart = body instanceof FormData;
-  if (body !== undefined && !multipart) headers["Content-Type"] = "application/json";
+  if (body !== undefined && !multipart)
+    headers["Content-Type"] = "application/json";
   const response = await fetch(`${API_URL}${path}`, {
     method,
     headers,
-    body: body === undefined ? undefined : multipart ? body : JSON.stringify(body),
+    body:
+      body === undefined ? undefined : multipart ? body : JSON.stringify(body),
     cache: "no-store",
   });
   if (!response.ok) {
     const error = await response.json().catch(() => null);
     // Validation errors (422) have a list as detail; the others a message.
-    const detail = typeof error?.detail === "string" ? error.detail : response.statusText;
-    throw new ApiError(response.status, detail);
+    const detail =
+      typeof error?.detail === "string" ? error.detail : response.statusText;
+    const info: ApiErrorInfo = {
+      ...(typeof error?.ref === "string" && { ref: error.ref }),
+      ...(typeof error?.kind === "string" && { kind: error.kind }),
+      ...(typeof error?.outdated === "boolean" && { outdated: error.outdated }),
+    };
+    throw new ApiError(response.status, detail, info);
   }
   return response.status === 204 ? (undefined as T) : response.json();
 }
 
 export function login(username: string, password: string): Promise<Login> {
-  return request("/auth/login", { method: "POST", body: { username, password } });
+  return request("/auth/login", {
+    method: "POST",
+    body: { username, password },
+  });
 }
 
 export function me(token: string): Promise<User> {
   return request("/auth/me", { token });
 }
 
-export function changePassword(token: string, currentPassword: string, newPassword: string): Promise<User> {
+export function changePassword(
+  token: string,
+  currentPassword: string,
+  newPassword: string,
+): Promise<User> {
   return request("/auth/password", {
     method: "POST",
     token,
@@ -851,14 +944,26 @@ export function listWorkflows(token: string): Promise<Workflow[]> {
 }
 
 /** A workflow as a project would run it with the options chosen (the defaults for the others). */
-export function getResolvedWorkflow(token: string, workflow: string, choices: Record<string, string>): Promise<ResolvedWorkflow> {
+export function getResolvedWorkflow(
+  token: string,
+  workflow: string,
+  choices: Record<string, string>,
+): Promise<ResolvedWorkflow> {
   const query = new URLSearchParams(choices).toString();
-  return request(`/workflows/${encodeURIComponent(workflow)}/resolved${query ? `?${query}` : ""}`, { token });
+  return request(
+    `/workflows/${encodeURIComponent(workflow)}/resolved${query ? `?${query}` : ""}`,
+    { token },
+  );
 }
 
 /** The workflow a project runs, with the options it picked. */
-export function getProjectWorkflow(token: string, projectId: string): Promise<ResolvedWorkflow> {
-  return request(`/projects/${encodeURIComponent(projectId)}/workflow`, { token });
+export function getProjectWorkflow(
+  token: string,
+  projectId: string,
+): Promise<ResolvedWorkflow> {
+  return request(`/projects/${encodeURIComponent(projectId)}/workflow`, {
+    token,
+  });
 }
 
 /**
@@ -876,7 +981,10 @@ export function setProjectWorkflow(
 }
 
 export function deleteProject(token: string, projectId: string): Promise<void> {
-  return request(`/projects/${encodeURIComponent(projectId)}`, { method: "DELETE", token });
+  return request(`/projects/${encodeURIComponent(projectId)}`, {
+    method: "DELETE",
+    token,
+  });
 }
 
 export function listProjects(token: string): Promise<ProjectSummary[]> {
@@ -887,21 +995,41 @@ export function getProject(token: string, projectId: string): Promise<Project> {
   return request(`/projects/${encodeURIComponent(projectId)}`, { token });
 }
 
-export function getScriptUses(token: string, projectId: string): Promise<ScriptUse[]> {
-  return request(`/projects/${encodeURIComponent(projectId)}/script-uses`, { token });
+export function getScriptUses(
+  token: string,
+  projectId: string,
+): Promise<ScriptUse[]> {
+  return request(`/projects/${encodeURIComponent(projectId)}/script-uses`, {
+    token,
+  });
 }
 
 /** Changes the fields given; the others stay. */
 export function updateProject(
   token: string,
   projectId: string,
-  fields: Partial<{ title: string; premise: string; style: string; aspect_ratio: string; loudness: string }>,
+  fields: Partial<{
+    title: string;
+    premise: string;
+    style: string;
+    aspect_ratio: string;
+    loudness: string;
+  }>,
 ): Promise<Project> {
-  return request(`/projects/${encodeURIComponent(projectId)}`, { method: "PATCH", token, body: fields });
+  return request(`/projects/${encodeURIComponent(projectId)}`, {
+    method: "PATCH",
+    token,
+    body: fields,
+  });
 }
 
 /** Sets the model one step uses. */
-export function setStepModel(token: string, projectId: string, step: string, model: ApiModelChoice): Promise<void> {
+export function setStepModel(
+  token: string,
+  projectId: string,
+  step: string,
+  model: ApiModelChoice,
+): Promise<void> {
   const path = `/projects/${encodeURIComponent(projectId)}/models/${encodeURIComponent(step)}`;
   return request(path, { method: "PUT", token, body: model });
 }
@@ -910,7 +1038,12 @@ export function setStepModel(token: string, projectId: string, step: string, mod
  * Sets the seed of every output made by a model of the type, unless its entry or the output has one, or with null,
  * lets each run pick a new one. Outputs that use it go stale.
  */
-export function setProjectSeed(token: string, projectId: string, type: ModelType, seed: number | null): Promise<void> {
+export function setProjectSeed(
+  token: string,
+  projectId: string,
+  type: ModelType,
+  seed: number | null,
+): Promise<void> {
   const path = `/projects/${encodeURIComponent(projectId)}/seeds/${encodeURIComponent(type)}`;
   return request(path, { method: "PUT", token, body: { seed } });
 }
@@ -943,7 +1076,12 @@ export function updateBibleEntry(
  * Deletes a character, location or prop with its reference images (and a character's voice recording); its tracks
  * become the whole project's. Scenes that show it go stale until their script is redone.
  */
-export function deleteBibleEntry(token: string, projectId: string, kind: EntryKind, entryId: string): Promise<void> {
+export function deleteBibleEntry(
+  token: string,
+  projectId: string,
+  kind: EntryKind,
+  entryId: string,
+): Promise<void> {
   const path = `/projects/${encodeURIComponent(projectId)}/${kind}s/${encodeURIComponent(entryId)}`;
   return request(path, { method: "DELETE", token });
 }
@@ -959,7 +1097,10 @@ export async function getAssetSlot(
   assetId: string,
   image?: string,
 ): Promise<Slot> {
-  const asset = await request<{ slot: Slot }>(assetPath(projectId, kind, assetId) + query({ image }), { token });
+  const asset = await request<{ slot: Slot }>(
+    assetPath(projectId, kind, assetId) + query({ image }),
+    { token },
+  );
   return asset.slot;
 }
 
@@ -984,7 +1125,10 @@ export function acceptReference(
   assetId: string,
   image: string | null,
 ): Promise<void> {
-  return request(`${assetPath(projectId, kind, assetId)}/accept${query({ image })}`, { method: "POST", token });
+  return request(
+    `${assetPath(projectId, kind, assetId)}/accept${query({ image })}`,
+    { method: "POST", token },
+  );
 }
 
 /** Pins the seed every take of the reference image is made with, or with null, lets each pick a new one. */
@@ -1001,8 +1145,13 @@ export function setReferenceSeed(
 }
 
 /** Where every reference image of the bible stands: each character's, location's and prop's, main image first. */
-export function listReferences(token: string, projectId: string): Promise<SlotStatus[]> {
-  return request(`/projects/${encodeURIComponent(projectId)}/assets`, { token });
+export function listReferences(
+  token: string,
+  projectId: string,
+): Promise<SlotStatus[]> {
+  return request(`/projects/${encodeURIComponent(projectId)}/assets`, {
+    token,
+  });
 }
 
 /** Queues a new take of an entry's reference image (its main one, or with image, an extra one). */
@@ -1013,7 +1162,10 @@ export function queueReference(
   assetId: string,
   image?: string | null,
 ): Promise<Job> {
-  return request(`${assetPath(projectId, kind, assetId)}/jobs${query({ image })}`, { method: "POST", token });
+  return request(
+    `${assetPath(projectId, kind, assetId)}/jobs${query({ image })}`,
+    { method: "POST", token },
+  );
 }
 
 /** Queues a new take of an entry's reference image, made from its take changed as described; in use once made. */
@@ -1038,7 +1190,10 @@ export function getReferenceDependents(
   assetId: string,
   image: string | null,
 ): Promise<Output[]> {
-  return request(`${assetPath(projectId, kind, assetId)}/dependents${query({ image })}`, { token });
+  return request(
+    `${assetPath(projectId, kind, assetId)}/dependents${query({ image })}`,
+    { token },
+  );
 }
 
 /** What a reference image and each of its takes cost, and what another take costs. */
@@ -1049,7 +1204,10 @@ export function getReferenceCosts(
   assetId: string,
   image: string | null,
 ): Promise<OutputCosts> {
-  return request(`${assetPath(projectId, kind, assetId)}/costs${query({ image })}`, { token });
+  return request(
+    `${assetPath(projectId, kind, assetId)}/costs${query({ image })}`,
+    { token },
+  );
 }
 
 /** Relabels one of an entry's extra images; its ID stays. */
@@ -1108,20 +1266,39 @@ export function replaceTrackFile(
 }
 
 /** Deletes a track and its file; scenes that use it keep their copy. */
-export function deleteTrack(token: string, projectId: string, trackId: string): Promise<void> {
+export function deleteTrack(
+  token: string,
+  projectId: string,
+  trackId: string,
+): Promise<void> {
   const path = `/projects/${encodeURIComponent(projectId)}/tracks/${encodeURIComponent(trackId)}`;
   return request(path, { method: "DELETE", token });
 }
 
 /** Add a graphic (a PNG; the server also takes JPEG and WebP), with its ID made from its name. */
-export function uploadGraphic(token: string, projectId: string, name: string, file: Blob, fileName: string): Promise<Graphic> {
+export function uploadGraphic(
+  token: string,
+  projectId: string,
+  name: string,
+  file: Blob,
+  fileName: string,
+): Promise<Graphic> {
   const body = new FormData();
   body.set("name", name);
   body.set("file", file, fileName);
-  return request(`/projects/${encodeURIComponent(projectId)}/graphics`, { method: "POST", token, body });
+  return request(`/projects/${encodeURIComponent(projectId)}/graphics`, {
+    method: "POST",
+    token,
+    body,
+  });
 }
 
-export function renameGraphic(token: string, projectId: string, graphicId: string, name: string): Promise<Graphic> {
+export function renameGraphic(
+  token: string,
+  projectId: string,
+  graphicId: string,
+  name: string,
+): Promise<Graphic> {
   const path = `/projects/${encodeURIComponent(projectId)}/graphics/${encodeURIComponent(graphicId)}`;
   return request(path, { method: "PATCH", token, body: { name } });
 }
@@ -1140,7 +1317,11 @@ export function replaceGraphicFile(
   return request(path, { method: "PUT", token, body });
 }
 
-export function deleteGraphic(token: string, projectId: string, graphicId: string): Promise<void> {
+export function deleteGraphic(
+  token: string,
+  projectId: string,
+  graphicId: string,
+): Promise<void> {
   const path = `/projects/${encodeURIComponent(projectId)}/graphics/${encodeURIComponent(graphicId)}`;
   return request(path, { method: "DELETE", token });
 }
@@ -1155,14 +1336,22 @@ export function updateDocument(
   return request(path, { method: "PATCH", token, body: fields });
 }
 
-export function deleteDocument(token: string, projectId: string, documentId: string): Promise<void> {
+export function deleteDocument(
+  token: string,
+  projectId: string,
+  documentId: string,
+): Promise<void> {
   const path = `/projects/${encodeURIComponent(projectId)}/documents/${encodeURIComponent(documentId)}`;
   return request(path, { method: "DELETE", token });
 }
 
-const scenesPath = (projectId: string) => `/projects/${encodeURIComponent(projectId)}/scenes`;
+const scenesPath = (projectId: string) =>
+  `/projects/${encodeURIComponent(projectId)}/scenes`;
 
-export function listScenes(token: string, projectId: string): Promise<SceneSummary[]> {
+export function listScenes(
+  token: string,
+  projectId: string,
+): Promise<SceneSummary[]> {
   return request(scenesPath(projectId), { token });
 }
 
@@ -1184,73 +1373,166 @@ export async function createScene(
   return created.number;
 }
 
-export function getScene(token: string, projectId: string, scene: number): Promise<Scene> {
+export function getScene(
+  token: string,
+  projectId: string,
+  scene: number,
+): Promise<Scene> {
   return request(`${scenesPath(projectId)}/${scene}`, { token });
 }
 
 /** Deletes a scene with its takes, files and queued jobs; the other scenes keep their numbers. */
-export function deleteScene(token: string, projectId: string, scene: number): Promise<void> {
-  return request(`${scenesPath(projectId)}/${scene}`, { method: "DELETE", token });
+export function deleteScene(
+  token: string,
+  projectId: string,
+  scene: number,
+): Promise<void> {
+  return request(`${scenesPath(projectId)}/${scene}`, {
+    method: "DELETE",
+    token,
+  });
 }
 
 /** Sets what happens in the scene, which the script is written from; null lets the story go on. */
-export function setSceneDirection(token: string, projectId: string, scene: number, direction: string | null): Promise<void> {
-  return request(`${scenesPath(projectId)}/${scene}/direction`, { method: "PUT", token, body: { direction } });
+export function setSceneDirection(
+  token: string,
+  projectId: string,
+  scene: number,
+  direction: string | null,
+): Promise<void> {
+  return request(`${scenesPath(projectId)}/${scene}/direction`, {
+    method: "PUT",
+    token,
+    body: { direction },
+  });
 }
 
 /** Sets about how long the scene should run, which the script is written to; null leaves it to the story. */
-export function setSceneTargetLength(token: string, projectId: string, scene: number, seconds: number | null): Promise<void> {
-  return request(`${scenesPath(projectId)}/${scene}/target-length`, { method: "PUT", token, body: { target_seconds: seconds } });
+export function setSceneTargetLength(
+  token: string,
+  projectId: string,
+  scene: number,
+  seconds: number | null,
+): Promise<void> {
+  return request(`${scenesPath(projectId)}/${scene}/target-length`, {
+    method: "PUT",
+    token,
+    body: { target_seconds: seconds },
+  });
 }
 
 /** Sets how the scene opens and ends; only its subtitles and the assembled scene change. */
-export function setSceneEdges(token: string, projectId: string, scene: number, edges: { opening: Edge; ending: Edge }): Promise<void> {
-  return request(`${scenesPath(projectId)}/${scene}/edges`, { method: "PUT", token, body: edges });
+export function setSceneEdges(
+  token: string,
+  projectId: string,
+  scene: number,
+  edges: { opening: Edge; ending: Edge },
+): Promise<void> {
+  return request(`${scenesPath(projectId)}/${scene}/edges`, {
+    method: "PUT",
+    token,
+    body: edges,
+  });
 }
 
 /** Sets how a shot begins after the one before it; a cut removes the transition. */
-export function setSceneCut(token: string, projectId: string, scene: number, shot: string, cut: Cut): Promise<void> {
-  return request(`${scenesPath(projectId)}/${scene}/cuts/${encodeURIComponent(shot)}`, { method: "PUT", token, body: cut });
+export function setSceneCut(
+  token: string,
+  projectId: string,
+  scene: number,
+  shot: string,
+  cut: Cut,
+): Promise<void> {
+  return request(
+    `${scenesPath(projectId)}/${scene}/cuts/${encodeURIComponent(shot)}`,
+    { method: "PUT", token, body: cut },
+  );
 }
 
 /** The scene along its timeline, for its editor; the API answers 409 while the scene has no script. */
-export function getSceneTimeline(token: string, projectId: string, scene: number): Promise<Timeline> {
+export function getSceneTimeline(
+  token: string,
+  projectId: string,
+  scene: number,
+): Promise<Timeline> {
   return request(`${scenesPath(projectId)}/${scene}/timeline`, { token });
 }
 
 /** Saves how the scene is put together and when its lines and effects start; refused (400) when it doesn't fit. */
-export function setSceneEditing(token: string, projectId: string, scene: number, edit: SceneEdit): Promise<void> {
-  return request(`${scenesPath(projectId)}/${scene}/editing`, { method: "PUT", token, body: edit });
+export function setSceneEditing(
+  token: string,
+  projectId: string,
+  scene: number,
+  edit: SceneEdit,
+): Promise<void> {
+  return request(`${scenesPath(projectId)}/${scene}/editing`, {
+    method: "PUT",
+    token,
+    body: edit,
+  });
 }
 
 /** How long the scene's shots run as planned; the API answers 409 while the scene has no script. */
-export function getSceneLength(token: string, projectId: string, scene: number): Promise<SceneLength> {
+export function getSceneLength(
+  token: string,
+  projectId: string,
+  scene: number,
+): Promise<SceneLength> {
   return request(`${scenesPath(projectId)}/${scene}/length`, { token });
 }
 
 /** Where every output of the scene stands, in the order the steps run. */
-export function getSceneStatus(token: string, projectId: string, scene: number): Promise<SlotStatus[]> {
+export function getSceneStatus(
+  token: string,
+  projectId: string,
+  scene: number,
+): Promise<SlotStatus[]> {
   return request(`${scenesPath(projectId)}/${scene}/status`, { token });
 }
 
 /** The scene's selected script; 409 while it has none. */
-export function getScript(token: string, projectId: string, scene: number): Promise<Script> {
+export function getScript(
+  token: string,
+  projectId: string,
+  scene: number,
+): Promise<Script> {
   return request(`${scenesPath(projectId)}/${scene}/script`, { token });
 }
 
 /** Saves an edited script as a new take; shots keep their IDs, and new ones get one. */
-export function saveScript(token: string, projectId: string, scene: number, script: Script): Promise<void> {
-  return request(`${scenesPath(projectId)}/${scene}/script`, { method: "PUT", token, body: script });
+export function saveScript(
+  token: string,
+  projectId: string,
+  scene: number,
+  script: Script,
+): Promise<void> {
+  return request(`${scenesPath(projectId)}/${scene}/script`, {
+    method: "PUT",
+    token,
+    body: script,
+  });
 }
 
 /** What a shot shows, which its reference images come from. */
-export type ShotEntries = Pick<Shot, "location" | "characters" | "props" | "images">;
+export type ShotEntries = Pick<
+  Shot,
+  "location" | "characters" | "props" | "images"
+>;
 
 /** A step that sends a shot's reference images to its model, and how many its model takes. */
-export type ReferenceLimit = { step: string; label: string; max_reference_images: number };
+export type ReferenceLimit = {
+  step: string;
+  label: string;
+  max_reference_images: number;
+};
 
 /** A reference image of something a shot shows (image: an extra one), with the steps whose models take it. */
-export type ShotReference = { kind: EntryKind; id: string; image: string | null; steps: string[] };
+export type ShotReference = {
+  kind: EntryKind;
+  id: string;
+  image: string | null;
+  steps: string[];
+};
 
 export type ShotReferences = {
   limits: ReferenceLimit[];
@@ -1259,82 +1541,189 @@ export type ShotReferences = {
 };
 
 /** Which reference images shots would send their keyframe and video, such as a script's being edited; saves nothing. */
-export function getShotReferences(token: string, projectId: string, shots: ShotEntries[]): Promise<ShotReferences> {
-  return request(`/projects/${encodeURIComponent(projectId)}/shot-references`, { method: "POST", token, body: { shots } });
+export function getShotReferences(
+  token: string,
+  projectId: string,
+  shots: ShotEntries[],
+): Promise<ShotReferences> {
+  return request(`/projects/${encodeURIComponent(projectId)}/shot-references`, {
+    method: "POST",
+    token,
+    body: { shots },
+  });
 }
 
 /** Which of a scene's outputs: a step's for the scene, or for a shot (and a sound effect in it). */
-export type SlotRef = { scene: number; step: string; shot?: string | null; effect?: string | null };
+export type SlotRef = {
+  scene: number;
+  step: string;
+  shot?: string | null;
+  effect?: string | null;
+};
 
 const slotPath = (projectId: string, { scene, step }: SlotRef) =>
   `${scenesPath(projectId)}/${scene}/slots/${encodeURIComponent(step)}`;
 const slotQuery = ({ shot, effect }: SlotRef) => query({ shot, effect });
 
-export function getSlot(token: string, projectId: string, slot: SlotRef): Promise<Slot> {
+export function getSlot(
+  token: string,
+  projectId: string,
+  slot: SlotRef,
+): Promise<Slot> {
   return request(slotPath(projectId, slot) + slotQuery(slot), { token });
 }
 
 /** Makes take the one in use. */
-export function selectTake(token: string, projectId: string, slot: SlotRef, take: number): Promise<void> {
-  return request(`${slotPath(projectId, slot)}/selected${slotQuery(slot)}`, { method: "PUT", token, body: { take } });
+export function selectTake(
+  token: string,
+  projectId: string,
+  slot: SlotRef,
+  take: number,
+): Promise<void> {
+  return request(`${slotPath(projectId, slot)}/selected${slotQuery(slot)}`, {
+    method: "PUT",
+    token,
+    body: { take },
+  });
 }
 
 /** Keeps the take in use although what it was made from changed, so it's no longer stale. */
-export function acceptTake(token: string, projectId: string, slot: SlotRef): Promise<void> {
-  return request(`${slotPath(projectId, slot)}/accept${slotQuery(slot)}`, { method: "POST", token });
+export function acceptTake(
+  token: string,
+  projectId: string,
+  slot: SlotRef,
+): Promise<void> {
+  return request(`${slotPath(projectId, slot)}/accept${slotQuery(slot)}`, {
+    method: "POST",
+    token,
+  });
 }
 
 /** Pins the seed every run of the output uses, or with null, lets each run pick a new one. */
-export function setSlotSeed(token: string, projectId: string, slot: SlotRef, seed: number | null): Promise<void> {
-  return request(`${slotPath(projectId, slot)}/seed${slotQuery(slot)}`, { method: "PUT", token, body: { seed } });
+export function setSlotSeed(
+  token: string,
+  projectId: string,
+  slot: SlotRef,
+  seed: number | null,
+): Promise<void> {
+  return request(`${slotPath(projectId, slot)}/seed${slotQuery(slot)}`, {
+    method: "PUT",
+    token,
+    body: { seed },
+  });
 }
 
 /** Sets what the user sets on the output for its model, all of it at once (see SlotSettings). */
-export function setSlotSettings(token: string, projectId: string, slot: SlotRef, settings: SlotSettings): Promise<void> {
-  return request(`${slotPath(projectId, slot)}/settings${slotQuery(slot)}`, { method: "PUT", token, body: settings });
+export function setSlotSettings(
+  token: string,
+  projectId: string,
+  slot: SlotRef,
+  settings: SlotSettings,
+): Promise<void> {
+  return request(`${slotPath(projectId, slot)}/settings${slotQuery(slot)}`, {
+    method: "PUT",
+    token,
+    body: settings,
+  });
 }
 
 /** Adds a file made elsewhere as a new take, in use from then on; a voice's length is read from it. */
-export function uploadTake(token: string, projectId: string, slot: SlotRef, file: Blob, fileName: string): Promise<Slot> {
+export function uploadTake(
+  token: string,
+  projectId: string,
+  slot: SlotRef,
+  file: Blob,
+  fileName: string,
+): Promise<Slot> {
   const body = new FormData();
   body.set("file", file, fileName);
-  return request(`${slotPath(projectId, slot)}/takes${slotQuery(slot)}`, { method: "POST", token, body });
+  return request(`${slotPath(projectId, slot)}/takes${slotQuery(slot)}`, {
+    method: "POST",
+    token,
+    body,
+  });
 }
 
 /** Queues a new take of an image output, made from its take changed as described; in use once made. */
-export function changeTake(token: string, projectId: string, slot: SlotRef, take: number, change: string): Promise<Job> {
-  return request(`${slotPath(projectId, slot)}/changes${slotQuery(slot)}`, { method: "POST", token, body: { take, change } });
+export function changeTake(
+  token: string,
+  projectId: string,
+  slot: SlotRef,
+  take: number,
+  change: string,
+): Promise<Job> {
+  return request(`${slotPath(projectId, slot)}/changes${slotQuery(slot)}`, {
+    method: "POST",
+    token,
+    body: { take, change },
+  });
 }
 
 /** The scene's outputs made from this one, with a take in use: what another take of it puts out of date. */
-export function getDependents(token: string, projectId: string, slot: SlotRef): Promise<Output[]> {
-  return request(`${slotPath(projectId, slot)}/dependents${slotQuery(slot)}`, { token });
+export function getDependents(
+  token: string,
+  projectId: string,
+  slot: SlotRef,
+): Promise<Output[]> {
+  return request(`${slotPath(projectId, slot)}/dependents${slotQuery(slot)}`, {
+    token,
+  });
 }
 
 /** What one of a scene's outputs and each of its takes cost, and what another take costs. */
-export function getOutputCosts(token: string, projectId: string, slot: SlotRef): Promise<OutputCosts> {
-  return request(`${slotPath(projectId, slot)}/costs${slotQuery(slot)}`, { token });
+export function getOutputCosts(
+  token: string,
+  projectId: string,
+  slot: SlotRef,
+): Promise<OutputCosts> {
+  return request(`${slotPath(projectId, slot)}/costs${slotQuery(slot)}`, {
+    token,
+  });
 }
 
 /** What a scene, its shots and each output have cost, and are expected to cost. */
-export function getSceneCosts(token: string, projectId: string, scene: number): Promise<SceneCosts> {
+export function getSceneCosts(
+  token: string,
+  projectId: string,
+  scene: number,
+): Promise<SceneCosts> {
   return request(`${scenesPath(projectId)}/${scene}/costs`, { token });
 }
 
 /** What a project, each scene and its reference images have cost, and are expected to cost. */
-export function getProjectCosts(token: string, projectId: string): Promise<ProjectCosts> {
+export function getProjectCosts(
+  token: string,
+  projectId: string,
+): Promise<ProjectCosts> {
   return request(`/projects/${encodeURIComponent(projectId)}/costs`, { token });
 }
 
 /** Queues a run of the scene; poll the job, or the project's jobs, to follow it. */
-export function queueSceneJob(token: string, projectId: string, scene: number, run: RunRequest): Promise<Job> {
-  return request(`${scenesPath(projectId)}/${scene}/jobs`, { method: "POST", token, body: run });
+export function queueSceneJob(
+  token: string,
+  projectId: string,
+  scene: number,
+  run: RunRequest,
+): Promise<Job> {
+  return request(`${scenesPath(projectId)}/${scene}/jobs`, {
+    method: "POST",
+    token,
+    body: run,
+  });
 }
 
 /** The project's jobs, oldest first: those in one of statuses, or every one. */
-export function listJobs(token: string, projectId: string, statuses: JobStatus[] = []): Promise<Job[]> {
-  const filter = statuses.length ? `?${new URLSearchParams(statuses.map((status) => ["status", status]))}` : "";
-  return request(`/projects/${encodeURIComponent(projectId)}/jobs${filter}`, { token });
+export function listJobs(
+  token: string,
+  projectId: string,
+  statuses: JobStatus[] = [],
+): Promise<Job[]> {
+  const filter = statuses.length
+    ? `?${new URLSearchParams(statuses.map((status) => ["status", status]))}`
+    : "";
+  return request(`/projects/${encodeURIComponent(projectId)}/jobs${filter}`, {
+    token,
+  });
 }
 
 export function getJob(token: string, jobId: number): Promise<Job> {
@@ -1351,7 +1740,11 @@ export function cancelJob(token: string, jobId: number): Promise<Job> {
  * /projects/, for the browser to load through the client: the API's response as it is, errors included. range: the
  * browser's Range header, so audio can be played from any point.
  */
-export function fetchProjectFile(token: string, path: string, range: string | null): Promise<Response> {
+export function fetchProjectFile(
+  token: string,
+  path: string,
+  range: string | null,
+): Promise<Response> {
   const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
   if (range) headers.Range = range;
   return fetch(`${API_URL}/projects/${path}`, { headers, cache: "no-store" });
@@ -1364,7 +1757,11 @@ export function addBibleEntry(
   kind: EntryKind,
   entry: { name: string; description: string; must_match?: boolean },
 ): Promise<BibleEntry> {
-  return request(`/projects/${encodeURIComponent(projectId)}/${kind}s`, { method: "POST", token, body: entry });
+  return request(`/projects/${encodeURIComponent(projectId)}/${kind}s`, {
+    method: "POST",
+    token,
+    body: entry,
+  });
 }
 
 /** Adds the image as a new take of an entry's reference image: its main one, or with image, an extra one. */
@@ -1377,9 +1774,17 @@ export function uploadReferenceImage(
   image?: string,
 ): Promise<unknown> {
   const body = new FormData();
-  body.set("file", new Blob([png as Uint8Array<ArrayBuffer>], { type: "image/png" }), `${assetId}.png`);
+  body.set(
+    "file",
+    new Blob([png as Uint8Array<ArrayBuffer>], { type: "image/png" }),
+    `${assetId}.png`,
+  );
   const path = `${assetPath(projectId, kind, assetId)}/takes`;
-  return request(image ? `${path}?image=${encodeURIComponent(image)}` : path, { method: "POST", token, body });
+  return request(image ? `${path}?image=${encodeURIComponent(image)}` : path, {
+    method: "POST",
+    token,
+    body,
+  });
 }
 
 /** A reference image besides an entry's main one; its ID is made from its label. */
@@ -1401,7 +1806,12 @@ export function addExtraImage(
 export function uploadTrack(
   token: string,
   projectId: string,
-  track: { name: string; description: string; kind: TrackKind; owner: { kind: EntryKind; id: string } | null },
+  track: {
+    name: string;
+    description: string;
+    kind: TrackKind;
+    owner: { kind: EntryKind; id: string } | null;
+  },
   file: Blob,
   fileName: string,
 ): Promise<Track> {
@@ -1414,7 +1824,11 @@ export function uploadTrack(
     body.set("owner_id", track.owner.id);
   }
   body.set("file", file, fileName);
-  return request(`/projects/${encodeURIComponent(projectId)}/tracks`, { method: "POST", token, body });
+  return request(`/projects/${encodeURIComponent(projectId)}/tracks`, {
+    method: "POST",
+    token,
+    body,
+  });
 }
 
 export function addDocument(
@@ -1422,7 +1836,11 @@ export function addDocument(
   projectId: string,
   document: { name: string; text: string },
 ): Promise<Document> {
-  return request(`/projects/${encodeURIComponent(projectId)}/documents`, { method: "POST", token, body: document });
+  return request(`/projects/${encodeURIComponent(projectId)}/documents`, {
+    method: "POST",
+    token,
+    body: document,
+  });
 }
 
 /** Sets a character's voice on a speech platform. */
@@ -1434,11 +1852,20 @@ export function setCharacterVoice(
   voiceId: string,
 ): Promise<void> {
   const path = `/projects/${encodeURIComponent(projectId)}/characters/${encodeURIComponent(characterId)}/voices`;
-  return request(`${path}/${encodeURIComponent(platform)}`, { method: "PUT", token, body: { voice_id: voiceId } });
+  return request(`${path}/${encodeURIComponent(platform)}`, {
+    method: "PUT",
+    token,
+    body: { voice_id: voiceId },
+  });
 }
 
 /** Sets the narrator's voice on a speech platform. */
-export function setNarratorVoice(token: string, projectId: string, platform: string, voiceId: string): Promise<void> {
+export function setNarratorVoice(
+  token: string,
+  projectId: string,
+  platform: string,
+  voiceId: string,
+): Promise<void> {
   const path = `/projects/${encodeURIComponent(projectId)}/narrator/voices/${encodeURIComponent(platform)}`;
   return request(path, { method: "PUT", token, body: { voice_id: voiceId } });
 }
@@ -1458,8 +1885,14 @@ export function cloneVoice(
   const body = new FormData();
   body.set("file", recording, fileName);
   body.set("consent", String(consent));
-  const speaker = characterId === null ? "narrator" : `characters/${encodeURIComponent(characterId)}`;
-  return request(`/projects/${encodeURIComponent(projectId)}/${speaker}/voice-sample`, { method: "PUT", token, body });
+  const speaker =
+    characterId === null
+      ? "narrator"
+      : `characters/${encodeURIComponent(characterId)}`;
+  return request(
+    `/projects/${encodeURIComponent(projectId)}/${speaker}/voice-sample`,
+    { method: "PUT", token, body },
+  );
 }
 
 export function getProjectRules(token: string): Promise<ProjectRules> {
@@ -1468,21 +1901,39 @@ export function getProjectRules(token: string): Promise<ProjectRules> {
 
 /** Models that can run, of one type or of every type. */
 export function listModels(token: string, type?: string): Promise<Model[]> {
-  return request(type ? `/models?type=${encodeURIComponent(type)}` : "/models", { token });
+  return request(
+    type ? `/models?type=${encodeURIComponent(type)}` : "/models",
+    { token },
+  );
 }
 
 /** The voices a speech model offers. */
-export function listVoices(token: string, platform: string, modelId: string): Promise<Voice[]> {
-  return request(`/models/${encodeURIComponent(platform)}/${encodeURIComponent(modelId)}/voices`, { token });
+export function listVoices(
+  token: string,
+  platform: string,
+  modelId: string,
+): Promise<Voice[]> {
+  return request(
+    `/models/${encodeURIComponent(platform)}/${encodeURIComponent(modelId)}/voices`,
+    { token },
+  );
 }
 
 /** A short line spoken in one of a speech model's voices; it runs the model. */
-export function speakVoiceSample(token: string, platform: string, modelId: string, voiceId: string): Promise<VoiceSample> {
+export function speakVoiceSample(
+  token: string,
+  platform: string,
+  modelId: string,
+  voiceId: string,
+): Promise<VoiceSample> {
   const path = `/models/${encodeURIComponent(platform)}/${encodeURIComponent(modelId)}/voices/${encodeURIComponent(voiceId)}/sample`;
   return request(path, { method: "POST", token });
 }
 
 /** Asks the model for a value for one field of a project being created or edited; the API saves nothing. */
-export function suggest(token: string, suggestion: SuggestionRequest): Promise<Suggestion> {
+export function suggest(
+  token: string,
+  suggestion: SuggestionRequest,
+): Promise<Suggestion> {
   return request("/suggestions", { method: "POST", token, body: suggestion });
 }

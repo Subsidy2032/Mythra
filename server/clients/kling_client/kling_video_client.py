@@ -144,4 +144,5 @@ def output_url(task: dict[str, Any]) -> str:
             if output.get("type") == "video" and output.get("url"):
                 return output["url"]
     reason = task.get("message") or "no reason given"
-    raise kling_api.KlingApiError(f"Kling task {task['id']} {task['status']} without a video: {reason}")
+    detail = f"Kling task {task['id']} {task['status']} without a video: {reason}"
+    raise kling_api.KlingApiError("failed", detail, task.get("message"))

@@ -18,6 +18,7 @@ import anthropic
 from anthropic.types.beta import BetaMessage, BetaUsage
 
 from server.clients.anthropic_client.anthropic_client import AnthropicClient
+from server.clients.errors import ProviderError, http_kind
 from server.clients.payloads import TextInput
 from server.clients.usage import Usage
 from server.constants.ai_platforms import Model, ModelType
@@ -33,12 +34,16 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 _VERIFIED = "Verified against the Claude API reference bundled with Claude Code (cached 2026-10-06) on 2026-10-27."
 
 
-class ClaudeRefusalError(RuntimeError):
+class ClaudeRefusalError(ProviderError):
     """Claude declined the request, or stopped before finishing its reply."""
 
+    PROVIDER = "Claude"
 
-class ClaudeApiError(RuntimeError):
+
+class ClaudeApiError(ProviderError):
     """The Claude API couldn't be reached, or refused the request."""
+
+    PROVIDER = "Claude"
 
 
 class AnthropicTextClient(AnthropicClient[TextInput, str], model_type=ModelType.TEXT):
@@ -62,11 +67,13 @@ class AnthropicTextClient(AnthropicClient[TextInput, str], model_type=ModelType.
             with client.beta.messages.stream(**request_params(self.model.id, input_data)) as stream:
                 message = stream.get_final_message()
         except anthropic.APIStatusError as error:
+            # Running out of credits is a 400 like a request that isn't valid.
+            kind = "setup" if "credit balance" in error.message.lower() else http_kind(error.status_code)
             raise ClaudeApiError(
-                f"The Claude API refused {self.model.id} (HTTP {error.status_code}): {error.message}"
+                kind, f"The Claude API refused {self.model.id} (HTTP {error.status_code}): {error.message}"
             ) from error
         except anthropic.APIConnectionError as error:
-            raise ClaudeApiError(f"The Claude API isn't reachable: {error}") from error
+            raise ClaudeApiError("busy", f"The Claude API isn't reachable: {error}") from error
         self.usage = billed(message.usage)
         return reply_text(message)
 
@@ -101,10 +108,11 @@ def reply_text(message: BetaMessage) -> str:
         details = message.stop_details
         said = [details.category, details.explanation] if details is not None else []
         reason = ": ".join(part for part in said if part)
-        raise ClaudeRefusalError(f"{message.model} declined the request" + (f" ({reason})" if reason else ""))
+        detail = f"{message.model} declined the request" + (f" ({reason})" if reason else "")
+        raise ClaudeRefusalError("refused", detail, details.explanation if details is not None else None)
     if message.stop_reason in ("max_tokens", "model_context_window_exceeded"):
-        raise ClaudeRefusalError(f"{message.model}'s reply was cut off ({message.stop_reason})")
+        raise ClaudeRefusalError("failed", f"{message.model}'s reply was cut off ({message.stop_reason})")
     text = "".join(block.text for block in message.content if block.type == "text")
     if not text.strip():
-        raise ClaudeRefusalError(f"{message.model} gave no text (stop reason {message.stop_reason})")
+        raise ClaudeRefusalError("failed", f"{message.model} gave no text (stop reason {message.stop_reason})")
     return text

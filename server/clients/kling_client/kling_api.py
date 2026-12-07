@@ -11,6 +11,8 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+from server.clients.errors import ProblemKind, ProviderError, http_kind
+
 API_URL = "https://api-singapore.klingai.com"
 # The API has no long-poll, so the task's status is asked for this often.
 POLL_SECONDS = 10
@@ -20,8 +22,23 @@ REQUEST_TIMEOUT_SECONDS = 120
 FINISHED = {"succeeded", "failed"}
 
 
-class KlingApiError(RuntimeError):
+# What each of Kling's error codes says (https://kling.ai/document-api/api/get-started/error-codes): 1000-1004 the
+# key, 1100-1103 the account (in arrears, out of credits), 1200-1203 the request, 1300 and 1301 its platform and
+# content rules, 1302 and 1303 its rate limits, 1304 its IP allowlist, and 5000-5002 its servers.
+CODE_KINDS: tuple[tuple[range, ProblemKind], ...] = (
+    (range(1000, 1200), "setup"),
+    (range(1200, 1300), "invalid"),
+    (range(1300, 1302), "refused"),
+    (range(1302, 1304), "busy"),
+    (range(1304, 1305), "setup"),
+    (range(5000, 6000), "busy"),
+)
+
+
+class KlingApiError(ProviderError):
     """The Kling API couldn't be reached, refused the request, or the task failed."""
+
+    PROVIDER = "Kling"
 
 
 def create_task(key: str, path: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -34,7 +51,7 @@ def wait_for(key: str, task: dict[str, Any]) -> dict[str, Any]:
     deadline = time.monotonic() + TASK_TIMEOUT_SECONDS
     while task["status"] not in FINISHED:
         if time.monotonic() > deadline:
-            raise KlingApiError(f"Kling task {task['id']} didn't finish in {TASK_TIMEOUT_SECONDS} s")
+            raise KlingApiError("busy", f"Kling task {task['id']} didn't finish in {TASK_TIMEOUT_SECONDS} s")
         time.sleep(POLL_SECONDS)
         [task] = _request(key, f"{API_URL}/tasks?{urllib.parse.urlencode({'task_ids': task['id']})}")
     return task
@@ -52,7 +69,7 @@ def download(url: str) -> bytes:
         with urllib.request.urlopen(urllib.request.Request(url), timeout=REQUEST_TIMEOUT_SECONDS) as response:
             return response.read()
     except urllib.error.URLError as error:
-        raise KlingApiError(f"Kling's output couldn't be downloaded: {error}") from error
+        raise KlingApiError("busy", f"Kling's output couldn't be downloaded: {error}") from error
 
 
 def _request(key: str, url: str, body: bytes | None = None) -> Any:
@@ -63,19 +80,32 @@ def _request(key: str, url: str, body: bytes | None = None) -> Any:
         with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
             answer = json.load(response)
     except urllib.error.HTTPError as error:
-        raise KlingApiError(f"Kling refused the request (HTTP {error.code}): {_error_text(error)}") from error
+        raise _refusal(error.code, _error_answer(error), error.reason) from error
     except urllib.error.URLError as error:
-        raise KlingApiError(f"Kling isn't reachable: {error.reason}") from error
+        raise KlingApiError("busy", f"Kling isn't reachable: {error.reason}") from error
     if answer.get("code") != 0:
-        raise KlingApiError(f"Kling refused the request: {_message(answer)}")
+        raise _refusal(None, answer)
     return answer["data"]
 
 
-def _error_text(error: urllib.error.HTTPError) -> str:
+def _refusal(status: int | None, answer: dict[str, Any] | None, fallback: str | None = None) -> KlingApiError:
+    """The error for a request Kling refused, with an HTTP status (None when it came as a code in a 200 answer)."""
+    code = answer.get("code") if answer else None
+    kind: ProblemKind = "invalid" if status is None else http_kind(status)
+    for codes, coded in CODE_KINDS:
+        if isinstance(code, int) and code in codes:
+            kind = coded
+    http = f" (HTTP {status})" if status is not None else ""
+    said = _message(answer) if answer else fallback or "no details"
+    return KlingApiError(kind, f"Kling refused the request{http}: {said}", answer.get("message") if answer else None)
+
+
+def _error_answer(error: urllib.error.HTTPError) -> dict[str, Any] | None:
     try:
-        return _message(json.load(error))
+        answer = json.load(error)
     except (ValueError, AttributeError):
-        return error.reason or "no details"
+        return None
+    return answer if isinstance(answer, dict) else None
 
 
 def _message(answer: dict[str, Any]) -> str:

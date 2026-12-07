@@ -20,3 +20,7 @@ server/data/media/*
 
 # The local CA certificate copied out of Caddy (docs/client.md)
 mythra-root.crt
+
+# Claude Code: personal settings and its own runtime files (the project's skills are shared)
+.claude/settings.local.json
+.claude/*.lock

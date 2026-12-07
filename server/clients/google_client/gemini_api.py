@@ -43,8 +43,13 @@ def create_interaction(body: dict[str, Any], key: str) -> dict[str, Any]:
             return json.load(response)
     except urllib.error.HTTPError as error:
         status, message = _error_text(error)
+        said = f"HTTP {error.code}" + (f", {status}" if status else "")
+        detail = f"The Gemini API refused {body['model']} ({said}): {message}"
+        # A safety block can come back as an HTTP error like a request that isn't valid, recognized by its wording.
+        if "safety" in message.lower():
+            raise GeminiApiError("refused", detail, message.split(". ")[0]) from error
         kind = STATUS_KINDS.get(status or "") or http_kind(error.code)
-        raise GeminiApiError(kind, f"The Gemini API refused {body['model']}: {message}") from error
+        raise GeminiApiError(kind, detail) from error
     except urllib.error.URLError as error:
         raise GeminiApiError("busy", f"The Gemini API isn't reachable: {error.reason}") from error
 

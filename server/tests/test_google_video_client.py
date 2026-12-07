@@ -174,8 +174,30 @@ def test_a_refused_request_gives_the_apis_message(monkeypatch):
 
     monkeypatch.setattr(urllib.request, "urlopen", refuse)
 
-    with pytest.raises(gemini_api.GeminiApiError, match=r"refused gemini-omni-1\.1-flash: Requested video duration"):
+    with pytest.raises(gemini_api.GeminiApiError) as raised:
         GoogleVideoClient(MODEL).generate(VideoInput("A mug", 11))
+
+    assert raised.value.kind == "invalid"
+    assert "refused gemini-omni-1.1-flash (HTTP 400): Requested video duration" in str(raised.value)
+
+
+def test_a_safety_block_is_a_refusal_with_googles_reason(monkeypatch):
+    def block(request, timeout):
+        message = "Request blocked due to safety violations (harmful content). Please modify your input and retry."
+        body = Response({"error": {"message": message, "status": "INVALID_ARGUMENT"}})
+        raise urllib.error.HTTPError(request.full_url, 400, "Bad Request", Message(), body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", block)
+
+    with pytest.raises(gemini_api.GeminiApiError) as raised:
+        GoogleVideoClient(MODEL).generate(VideoInput("A mug", 3))
+
+    assert raised.value.kind == "refused"
+    assert "(HTTP 400, INVALID_ARGUMENT): Request blocked due to safety violations" in str(raised.value)
+    assert raised.value.message == (
+        "Google's Gemini refused to make this: Request blocked due to safety violations (harmful content). "
+        "Change what it's asked for and try again."
+    )
 
 
 def test_says_when_the_api_isnt_reachable(monkeypatch):

@@ -10,6 +10,7 @@ from server.clients.payloads import AudioOutput
 from server.constants.ai_platforms import Model, ModelType
 from server.production.models import LeftOutInput, TakeInput
 from server.production.pipeline import StepFailedError, StepNotReadyError
+from server.production.steps.shot_prompt import ONE_PICTURE
 
 # Shot 1: no line, hero + sidekick at the town. Shot 2: hero's dialogue at the town. Shot 3: narration, nobody.
 THREE_SHOTS = script_dict(
@@ -192,7 +193,7 @@ def test_keyframe_sends_only_as_many_references_as_its_model_takes(pipeline, pro
 
     [request] = kit.calls_of(ModelType.IMAGE)
     assert request.reference_images == (b"hero ref",)
-    assert request.prompt.endswith("\nReference images, in order:\n1. Hero")
+    assert request.prompt.endswith(f"\nReference images, in order:\n1. Hero\n{ONE_PICTURE}")
 
 
 def test_references_no_model_takes_are_not_made(pipeline, project_id, scene, one_reference_keyframes):

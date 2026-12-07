@@ -11,11 +11,26 @@ if TYPE_CHECKING:
     from server.production.context import StepContext
 
 MUST_MATCH = "must look exactly as in its reference image: same shape, colours, label and logo"
+# Image models often draw several pictures in one when asked for a character reference (a sheet of views) or given a
+# list of reference images (a collage of them), so a keyframe's and a reference image's prompts end by asking for one.
+ONE_PICTURE = "Make one single picture that fills the whole frame, not a grid, collage, split screen or sheet of views."
+
+
+def one_picture(prompt: str) -> str:
+    """The prompt, ending by asking for one picture."""
+    return f"{prompt}\n{ONE_PICTURE}"
+
+
+def before_one_picture(prompt: str) -> str:
+    """What a plan hashes in place of a prompt that ends by asking for one picture: the prompt as it was before it
+    did, so takes made then stay current (a keyframe made again would make its video stale too)."""
+    return prompt.removesuffix(f"\n{ONE_PICTURE}")
 
 
 def describe_keyframe(project: Project, shot: Shot, references: list[Target]) -> str:
-    """The prompt for the shot's keyframe: the frame it opens on, or without one, what happens in it."""
-    return _describe(project, shot, references, [shot.first_frame or shot.visual])
+    """The prompt for the shot's keyframe: the frame it opens on, or without one, what happens in it, as one
+    picture."""
+    return one_picture(_describe(project, shot, references, [shot.first_frame or shot.visual]))
 
 
 def describe_video(project: Project, shot: Shot, references: list[Target]) -> str:

@@ -6,6 +6,7 @@ from conftest import script_dict, shot
 from server.constants.ai_platforms import ModelType
 from server.production.models import Prop
 from server.production.pipeline import StepFailedError
+from server.production.steps.shot_prompt import ONE_PICTURE
 from server.production.suggestions import SuggestionRequest, text_prompt
 
 # Shot 1 shows the product (must match), a bottle the script made up, the hero and the town; shot 2 only the hero.
@@ -118,7 +119,7 @@ def test_other_props_are_generated(pipeline, project_id, scene, kit):
     [request] = kit.calls_of(ModelType.IMAGE)
     assert request.prompt == (
         "Reference image of Bottle: A green glass bottle. The object alone on a plain background."
-        " Style: Muted film look"
+        f" Style: Muted film look\n{ONE_PICTURE}"
     )
     assert request.aspect_ratio == "1:1"
 

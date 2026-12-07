@@ -11,7 +11,7 @@ from server.constants.ai_platforms import Model, ModelType
 from server.production.models import AssetKind, Prop, Shot
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.formats import aspect_ratio_for
-from server.production.steps.shot_prompt import reference_targets, sent_references
+from server.production.steps.shot_prompt import before_one_picture, one_picture, reference_targets, sent_references
 from server.production.target import Target
 
 if TYPE_CHECKING:
@@ -64,7 +64,7 @@ class ReferenceImageStep(Step):
             label=label,
         )
         # An uploaded image of a real object stays right when its description or the style changes.
-        hash_basis = {"must_match": True} if must_match(entry) else None
+        hash_basis = {"must_match": True} if must_match(entry) else before_one_picture(request.prompt)
         return Plan(prompt=request.prompt, params={"aspect_ratio": request.aspect_ratio}, hash_basis=hash_basis)
 
     def produce(self, ctx, target, plan):
@@ -112,7 +112,7 @@ def reference_request(
         aspect_ratio = aspect_ratio_for(model, project_aspect_ratio)
     if style:
         prompt += f" Style: {style}"
-    return ImageInput(prompt=prompt, aspect_ratio=aspect_ratio)
+    return ImageInput(prompt=one_picture(prompt), aspect_ratio=aspect_ratio)
 
 
 def must_match(entry: object) -> TypeGuard[Prop]:

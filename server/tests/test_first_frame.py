@@ -6,6 +6,7 @@ from conftest import script_dict, shot, states
 
 from server.constants.ai_platforms import ModelType
 from server.production.models import Shot
+from server.production.steps.shot_prompt import one_picture
 
 OPENING = "Noa holds the bottle away from her mouth, the cap in her other hand"
 ACTION = "Noa wipes her mouth and grins, then closes the cap"
@@ -42,8 +43,9 @@ def test_a_shot_without_a_first_frame_keeps_its_prompts(pipeline, project_id, ki
 
     [keyframe] = prompts(kit, ModelType.IMAGE)
     [video] = prompts(kit, ModelType.VIDEO)
-    # Both picture what happens, as before shots had first frames, so their takes stay current.
-    assert keyframe == video
+    # Both picture what happens, as before shots had first frames, so their takes stay current. The keyframe's also
+    # asks for one picture, which its plan doesn't hash.
+    assert keyframe == one_picture(video)
     assert keyframe.splitlines()[0] == ACTION
     assert "opens on" not in video
 

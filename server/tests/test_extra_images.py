@@ -6,6 +6,7 @@ from conftest import script_dict, shot, states
 
 from server.constants.ai_platforms import Model, ModelType
 from server.production.pipeline import StepFailedError
+from server.production.steps.shot_prompt import ONE_PICTURE
 from server.production.suggestions import SuggestionRequest
 from server.production.target import Target
 
@@ -60,9 +61,9 @@ def test_each_image_has_its_own_takes(pipeline, project_id, kit, hero):
 
     assert image_prompts(kit) == [
         "Character reference of Hero: A tired traveller. Full body, neutral pose, plain background."
-        " Style: Muted film look",
+        f" Style: Muted film look\n{ONE_PICTURE}",
         "Character reference of Hero: A tired traveller. Showing: Side view. Full body, neutral pose, plain"
-        " background. Style: Muted film look",
+        f" background. Style: Muted film look\n{ONE_PICTURE}",
     ]
     assert len(pipeline.asset_slot(project_id, "character", hero).takes) == 1
     side = pipeline.asset_slot(project_id, "character", hero, image="side_view")
@@ -158,7 +159,9 @@ def test_one_entrys_images_dont_crowd_out_another(pipeline, project_id, kit, her
 
     [keyframe] = kit.calls_of(ModelType.IMAGE)
     assert keyframe.reference_images == (b"main", b"side", b"guide")
-    assert keyframe.prompt.endswith("\nReference images, in order:\n1. Hero\n2. Hero, Side view\n3. Guide")
+    assert keyframe.prompt.endswith(
+        f"\nReference images, in order:\n1. Hero\n2. Hero, Side view\n3. Guide\n{ONE_PICTURE}"
+    )
     # The kit video model takes two: the guide's only image goes in before the hero's second.
     [video] = kit.calls_of(ModelType.VIDEO)
     assert video.reference_images == (b"main", b"guide")

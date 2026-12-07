@@ -282,7 +282,7 @@ def test_choosing_other_options_puts_scripts_written_for_others_out_of_date(pipe
 
     pipeline.set_workflow(project_id, "film", {"narration": "no"})
     # The default script has a narrated shot.
-    with pytest.raises(StepFailedError, match=r"shot_.*'s line is narration, and this workflow has none"):
+    with pytest.raises(StepFailedError, match=r"Shot 1's line is narration, and this workflow has none"):
         pipeline.redo(project_id, scene, "script")
     assert "There's no narrator" in kit.calls_of(ModelType.TEXT)[-1]
 

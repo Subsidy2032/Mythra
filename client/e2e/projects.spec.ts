@@ -98,8 +98,14 @@ test("shows the project as saved", async ({ page, request }) => {
   await expect(page.getByRole("group", { name: "Document 2" }).getByLabel("Name")).toHaveValue("Old notes");
 });
 
-/** Says the scripts of scenes 1 and 3 show Mara, scene 3's her side view, and scene 1's uses the theme as music. */
+/**
+ * Says the scripts of scenes 1 and 3 show Mara, scene 3's her side view, and scene 1's uses the theme as music. Scene 2
+ * is deleted, so they're the project's first and second scenes.
+ */
 async function scriptsUseMara(request: APIRequestContext) {
+  const call = await asAlice(request);
+  for (let scene = 1; scene <= 3; scene++) await call("POST", "/projects/night-signal/scenes", { data: {} });
+  await call("DELETE", "/projects/night-signal/scenes/2");
   const scriptUse = (kind: string, id: string, scenes: number[], fields = {}) => ({
     ...{ kind, id, image: null, as_kind: null, scenes },
     ...fields,
@@ -121,7 +127,7 @@ test("asks before removing what scripts use, since their scripts go out of date"
   await mara.getByRole("button", { name: "Remove character" }).click();
   const confirm = page.getByRole("dialog", { name: "Remove Mara?" });
   await expect(confirm).toContainText(
-    "The scripts of scenes 1 and 3 use Mara. Once you save, those scripts will be out of date until they're " +
+    "The scripts of scenes 1 and 2 use Mara. Once you save, those scripts will be out of date until they're " +
       "written again.",
   );
   await confirm.getByRole("button", { name: "Keep" }).click();
@@ -129,7 +135,7 @@ test("asks before removing what scripts use, since their scripts go out of date"
   await expect(mara).toBeVisible();
 
   await mara.getByRole("button", { name: "Remove image 2" }).click();
-  await expect(page.getByRole("dialog", { name: 'Remove the image "Side"?' })).toContainText("Scene 3's script uses");
+  await expect(page.getByRole("dialog", { name: 'Remove the image "Side"?' })).toContainText("Scene 2's script uses");
   await page.keyboard.press("Escape");
   await expect(mara.getByLabel("Shows")).toHaveValue("Side");
 

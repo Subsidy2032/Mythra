@@ -202,6 +202,12 @@ export type SceneSummary = {
   states: Partial<Record<SlotState, number>>;
 };
 
+/** A scene's number, and the IDs of its shots and their sound effects in its script's order (none without one). */
+export type SceneNumbering = { number: number; shots: { id: string; effects: string[] }[] };
+
+/** The project's scenes in order (GET /projects/{id}/numbering), which is how people number them: see numbering.ts. */
+export type Numbering = SceneNumbering[];
+
 /** A scene as GET /projects/{id}/scenes/{n} returns it (only what the client uses). */
 export type Scene = {
   number: number;
@@ -1180,6 +1186,11 @@ const scenesPath = (projectId: string) => `/projects/${encodeURIComponent(projec
 
 export function listScenes(token: string, projectId: string): Promise<SceneSummary[]> {
   return request(scenesPath(projectId), { token });
+}
+
+/** Every scene in order, with its shots and their sound effects in its script's order: see src/lib/numbering.ts. */
+export function getNumbering(token: string, projectId: string): Promise<Numbering> {
+  return request(`/projects/${encodeURIComponent(projectId)}/numbering`, { token });
 }
 
 /**

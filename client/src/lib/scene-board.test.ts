@@ -1,13 +1,13 @@
 import { expect, it } from "vitest";
 
-import type { Job, Script, SlotState, SlotStatus, Target } from "@/lib/api";
+import type { Job, Numbering, Script, SlotState, SlotStatus, Target } from "@/lib/api";
+import { sceneLabels } from "@/lib/numbering";
 import {
   buildBoard,
   cellState,
   describeJob,
   describeOutputs,
   describeWaits,
-  idLabel,
   outputKey,
   parseOutputKey,
   progressOf,
@@ -19,6 +19,13 @@ import { RULES } from "@/test/rules";
 
 const STEPS = RULES.steps;
 const NO_TARGET: Target = { scene: 1, shot: null, effect: null, asset_kind: null, asset_id: null, image: null };
+
+// Scene 1 was deleted and scene 2's script written again, so its shots and effects carry on from the first script's
+// IDs; they're named by their places all the same.
+const NUMBERING: Numbering = [
+  { number: 2, shots: [{ id: "shot_04", effects: ["sfx_05", "sfx_06"] }, { id: "shot_05", effects: ["sfx_07"] }] },
+  { number: 4, shots: [] },
+];
 
 /** A status row of scene 1, done and ready unless said otherwise. */
 function status(step: string, target: Partial<Target> = {}, fields: Partial<SlotStatus> = {}): SlotStatus {
@@ -165,11 +172,12 @@ it("names the shots' outputs a run stops before, since they need the user first"
   ];
   const board = buildBoard(STEPS, statuses, SCRIPT, []);
 
-  expect(waitingOnUser(board)).toEqual([{ output: "Lip sync · Shot 2", needs }]);
+  const labels = sceneLabels([{ number: 1, shots: [{ id: "shot_01", effects: [] }, { id: "shot_02", effects: [] }] }], 1);
+  expect(waitingOnUser(board, labels)).toEqual([{ output: "Lip sync · Shot 2", needs }]);
   // It isn't one a run of its step can make now.
   const lipsync = board.progress.find((each) => each.step.name === "lipsync")!;
   expect(lipsync.runnable).toEqual([]);
-  expect(waitingOnUser(buildBoard(STEPS, STATUS, SCRIPT, []))).toEqual([]);
+  expect(waitingOnUser(buildBoard(STEPS, STATUS, SCRIPT, []), labels)).toEqual([]);
 });
 
 it("counts what running the scene would make, by step", () => {
@@ -242,49 +250,52 @@ it("names each output by a key the URL can carry, and reads it back", () => {
   expect(parseOutputKey("video/shot_01", STEPS, null)).toBeNull();
 });
 
-it("describes jobs and targets in words", () => {
-  expect([idLabel("shot_03"), idLabel("sfx_10"), idLabel("intro")]).toEqual(["Shot 3", "Effect 10", "intro"]);
-  expect(describeJob(job({}), STEPS)).toBe("Everything in Scene 1");
-  expect(describeJob(job({ kind: "redo", step: "keyframe", shot: "shot_02" }), STEPS)).toBe(
+it("describes jobs and targets in words, numbered by their places", () => {
+  expect(describeJob(job({ scene: 4 }), STEPS, NUMBERING)).toBe("Everything in Scene 2");
+  expect(describeJob(job({ scene: 2, kind: "redo", step: "keyframe", shot: "shot_05" }), STEPS, NUMBERING)).toBe(
     "New take of keyframe · Scene 1, Shot 2",
   );
-  const running = job({ status: "running", current: [{ step: "sound_effect", scene: 1, shot: "shot_01", effect: "sfx_02" }] });
-  expect(describeJob(running, STEPS)).toBe("Sound effects · Scene 1, Shot 1, Effect 2");
-  const more = { step: "sound_effect", scene: 1, shot: "shot_02", effect: "sfx_01" };
-  expect(describeJob({ ...running, current: [...running.current, more, more] }, STEPS)).toBe(
+  const effect = { step: "sound_effect", scene: 2, shot: "shot_04", effect: "sfx_06" };
+  const running = job({ scene: 2, status: "running", current: [effect] });
+  expect(describeJob(running, STEPS, NUMBERING)).toBe("Sound effects · Scene 1, Shot 1, Effect 2");
+  const more = { step: "sound_effect", scene: 2, shot: "shot_05", effect: "sfx_07" };
+  expect(describeJob({ ...running, current: [...running.current, more, more] }, STEPS, NUMBERING)).toBe(
     "Sound effects · Scene 1, Shot 1, Effect 2 and 2 more",
   );
   // Between targets, it says what it runs.
-  expect(describeJob(job({ status: "running" }), STEPS)).toBe("Everything in Scene 1");
+  expect(describeJob(job({ scene: 2, status: "running" }), STEPS, NUMBERING)).toBe("Everything in Scene 1");
   const image = job({ kind: "generate_asset", scene: null, step: "reference_image", asset_id: "mara", asset_image: "side" });
-  expect(describeJob(image, STEPS)).toBe("Reference images · mara, side");
-  const change = job({ kind: "change_take", step: "keyframe", shot: "shot_02", take: 3, change: "No water" });
-  expect(describeJob(change, STEPS)).toBe("Change of keyframe take 3 · Scene 1, Shot 2");
+  expect(describeJob(image, STEPS, NUMBERING)).toBe("Reference images · mara, side");
+  const change = job({ scene: 2, kind: "change_take", step: "keyframe", shot: "shot_05", take: 3, change: "No water" });
+  expect(describeJob(change, STEPS, NUMBERING)).toBe("Change of keyframe take 3 · Scene 1, Shot 2");
+  // A shot of a script written before, whose outputs are left over.
+  expect(describeJob(job({ scene: 2, kind: "redo", step: "video", shot: "shot_01" }), STEPS, NUMBERING)).toBe(
+    "New take of video · Scene 1, Removed shot",
+  );
 });
 
 it("sums up outputs by step, with their scenes", () => {
   const at = (step: string, scene: number | null, shot: string | null = null) => ({ step, target: { ...NO_TARGET, scene, shot } });
-  expect(describeOutputs([], STEPS)).toBeNull();
-  expect(describeOutputs([at("video", 1, "shot_02"), at("lipsync", 1, "shot_02"), at("assembly", 1)], STEPS)).toBe(
-    "Video, Lip sync and Scene, in scene 1",
-  );
+  expect(describeOutputs([], STEPS, NUMBERING)).toBeNull();
+  const one = [at("video", 4, "shot_02"), at("lipsync", 4, "shot_02"), at("assembly", 4)];
+  expect(describeOutputs(one, STEPS, NUMBERING)).toBe("Video, Lip sync and Scene, in scene 2");
   // In the steps' order, whatever order they come in.
-  const twoScenes = [at("video", 3, "shot_01"), at("keyframe", 3, "shot_01"), at("keyframe", 1, "shot_02"), at("video", 1, "shot_02")];
-  expect(describeOutputs(twoScenes, STEPS)).toBe("Keyframe ×2 and Video ×2, in scenes 1 and 3");
+  const twoScenes = [at("video", 4, "shot_01"), at("keyframe", 4, "shot_01"), at("keyframe", 2, "shot_04"), at("video", 2, "shot_04")];
+  expect(describeOutputs(twoScenes, STEPS, NUMBERING)).toBe("Keyframe ×2 and Video ×2, in scenes 1 and 2");
 });
 
 it("says why running jobs wait to start something", () => {
   const reason = "Waits for kling/kling-4.0, which runs 1 at a time";
-  const video = { step: "video", scene: 1, shot: "shot_02", reason };
+  const video = { step: "video", scene: 2, shot: "shot_05", reason };
   const waits = job({ status: "running", waiting: [video] });
 
-  expect(describeWaits([waits], STEPS)).toBe(`Video · Scene 1, Shot 2: ${reason}`);
-  const more = { step: "voice", scene: 1, shot: "shot_03", reason: "Waits for this worker, which runs 8 at a time" };
-  expect(describeWaits([job({ status: "running" }), { ...waits, waiting: [video, more, more] }], STEPS)).toBe(
+  expect(describeWaits([waits], STEPS, NUMBERING)).toBe(`Video · Scene 1, Shot 2: ${reason}`);
+  const more = { step: "voice", scene: 2, shot: "shot_04", reason: "Waits for this worker, which runs 8 at a time" };
+  expect(describeWaits([job({ status: "running" }), { ...waits, waiting: [video, more, more] }], STEPS, NUMBERING)).toBe(
     `Video · Scene 1, Shot 2: ${reason} (and 2 more waiting)`,
   );
   // Nothing waits, or only queued jobs, which wait for a worker.
-  expect(describeWaits([job({ status: "running" }), job({})], STEPS)).toBeNull();
+  expect(describeWaits([job({ status: "running" }), job({})], STEPS, NUMBERING)).toBeNull();
 });
 
 it("adds up a scene's states for its progress bar", () => {

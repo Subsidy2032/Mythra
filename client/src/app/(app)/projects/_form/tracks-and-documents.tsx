@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 
 import { Icon } from "@/components/icon";
+import { useNumbering } from "@/components/numbering";
 import { Section } from "@/components/section";
 import type { ProjectRules } from "@/lib/api";
 import { newKey } from "@/lib/keys";
@@ -94,6 +95,7 @@ export function TrackList({
   making: TrackMaking;
 }) {
   const rules = useRules();
+  const numbering = useNumbering();
   const update = updater(tracks, onChange);
   const inputs = tracks.map((track) => trackInput(track, owners));
   return (
@@ -178,7 +180,7 @@ export function TrackList({
             </div>
             {track.scenes?.length && track.kind !== track.savedKind ? (
               <p className={styles.hint}>
-                {scriptsOf(track.scenes)} {track.scenes.length === 1 ? "uses" : "use"} it as{" "}
+                {scriptsOf(track.scenes, numbering)} {track.scenes.length === 1 ? "uses" : "use"} it as{" "}
                 {trackKindRule(rules, track.savedKind ?? track.kind).phrase}. Once you save,{" "}
                 {track.scenes.length === 1 ? "that script" : "those scripts"} will be out of date.
               </p>

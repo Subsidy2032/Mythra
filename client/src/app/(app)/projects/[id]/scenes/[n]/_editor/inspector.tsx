@@ -4,10 +4,10 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import controls from "@/components/controls.module.css";
 import { useNames } from "@/components/names";
+import { useSceneLabels } from "@/components/numbering";
 import type { BedName, CardPosition, ProjectRules, Timeline, TimelineShot } from "@/lib/api";
 import { graphicName, isColor } from "@/lib/graphics";
 import { imageError } from "@/lib/project-form";
-import { idLabel } from "@/lib/scene-board";
 import {
   bedPlace,
   edgeHere,
@@ -85,6 +85,7 @@ export function Inspector({
   onAddGraphic: AddGraphic;
 }) {
   const names = useNames();
+  const labels = useSceneLabels();
   const level = { unit: "dB", step: 1, min: rules.min_gain_db, max: rules.max_gain_db };
   // What's selected can be let go of, to come back to the scene's own values (a shot's editor has none).
   const back = only || !selection ? undefined : () => onSelect(null);
@@ -105,7 +106,7 @@ export function Inspector({
   const ofTake = (shot: TimelineShot) =>
     shot.video_take === null ? (
       <>
-        {idLabel(shot.id)}&apos;s video isn&apos;t made yet. What&apos;s edited about a shot belongs to the video take
+        {labels.shot(shot.id)}&apos;s video isn&apos;t made yet. What&apos;s edited about a shot belongs to the video take
         it&apos;s made on, so it can be edited once there&apos;s one.
       </>
     ) : (
@@ -160,7 +161,7 @@ export function Inspector({
     const trim = (side: "start" | "end") => (value: number | null) =>
       onChange(trimShot(timeline, draft, rules, shot.id, side, value ?? 0), `trim-${side}-${shot.id}`);
     return panel(
-      idLabel(shot.id),
+      labels.shot(shot.id),
       <>
         <NumberField label="Cut from its start" value={edit.trim_start_seconds} min={0} disabled={unmade} onChange={trim("start")} />
         <NumberField label="Cut from its end" value={edit.trim_end_seconds} min={0} disabled={unmade} onChange={trim("end")} />
@@ -194,7 +195,7 @@ export function Inspector({
     if (shot.line.in_picture) {
       const item = { kind: "line", shot: shot.id } as const;
       return panel(
-        `${idLabel(shot.id)}'s line`,
+        `${labels.shot(shot.id)}'s line`,
         heardFields(item, shot, { start: shot.line.planned_start, seconds: shot.line.planned_seconds }),
         <>
           The clip says it, so it&apos;s part of the clip&apos;s sound and can&apos;t be moved or leveled on its own; to
@@ -210,7 +211,7 @@ export function Inspector({
     const moved = start !== shot.line.start;
     const unmade = shot.video_take === null;
     return panel(
-      `${idLabel(shot.id)}'s line`,
+      `${labels.shot(shot.id)}'s line`,
       <>
         <NumberField
           label="Starts, into the shot"
@@ -252,7 +253,7 @@ export function Inspector({
     if (!shot || !effect) return null;
     if (effect.in_picture) {
       const item = { kind: "effect", effect: effect.id } as const;
-      const title = `${idLabel(effect.id)} · ${idLabel(shot.id)}`;
+      const title = `${labels.effect(effect.id)} · ${labels.shot(shot.id)}`;
       const removing = (removed: boolean) => onChange(setEffectRemoved(draft, effect.id, removed), `effect-removed-${effect.id}`);
       // Removed, the clip keeps its sound, if it has it: only its caption goes.
       if (effectEdit(draft.editing, effect.id).removed) {
@@ -292,7 +293,7 @@ export function Inspector({
     const set = (field: keyof typeof cut) => (value: number | null) =>
       onChange(setEffect(draft, rules, effect.id, { [field]: value ?? 0 }, length), `effect-${field}-${effect.id}`);
     const plays = Math.round((length - cut.trim_start_seconds - cut.trim_end_seconds) * 100) / 100;
-    const title = `${idLabel(effect.id)} · ${idLabel(shot.id)}`;
+    const title = `${labels.effect(effect.id)} · ${labels.shot(shot.id)}`;
     const removing = (removed: boolean) => onChange(setEffectRemoved(draft, effect.id, removed), `effect-removed-${effect.id}`);
     if (cut.removed) {
       return panel(
@@ -402,7 +403,7 @@ export function Inspector({
     const place = layout.shots.find((each) => each.id === selection.shot);
     const cut = place?.cut;
     if (!place || !cut) return null;
-    const name = `Transition into ${idLabel(place.id)}`;
+    const name = `Transition into ${labels.shot(place.id)}`;
     return panel(
       name,
       <>

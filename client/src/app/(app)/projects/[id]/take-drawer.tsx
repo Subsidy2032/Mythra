@@ -21,7 +21,7 @@ import type {
 } from "@/lib/api";
 import { describeSpent, formatCost } from "@/lib/costs";
 import { modelKey, modelRef } from "@/lib/project-form";
-import { idLabel, needsWork, type CellState } from "@/lib/scene-board";
+import { needsWork, type CellState } from "@/lib/scene-board";
 import { pointIn } from "@/lib/speaker";
 
 import {
@@ -680,7 +680,7 @@ function ScriptPreview({ script }: { script: Script | null }) {
       <ol>
         {script.shots.map((shot, index) => (
           <li key={shot.id ?? index}>
-            <strong>{shot.id ? idLabel(shot.id) : `Shot ${index + 1}`}</strong> {shot.visual}
+            <strong>Shot {index + 1}</strong> {shot.visual}
             {shot.line && <em> “{shot.line}”</em>}
           </li>
         ))}

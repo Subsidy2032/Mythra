@@ -1,4 +1,17 @@
-import type { Job, JobTarget, Output, Script, Shot, SlotRef, SlotState, SlotStatus, StepInfo, Target } from "@/lib/api";
+import type {
+  Job,
+  JobTarget,
+  Numbering,
+  Output,
+  Script,
+  Shot,
+  SlotRef,
+  SlotState,
+  SlotStatus,
+  StepInfo,
+  Target,
+} from "@/lib/api";
+import { sceneLabels, scenePlace, type SceneLabels } from "@/lib/numbering";
 import { andList, type EntryKind } from "@/lib/project-form";
 
 // A scene's outputs laid out as a storyboard: the script, the reference images it uses, a row of cells per shot (one
@@ -240,12 +253,12 @@ export function runSummary(board: Board): { step: StepInfo; count: number; keys:
  * The shots' outputs that wait for the user before they can be made (SlotStatus.needs), such as lip sync for a shot
  * whose speaker isn't marked: what a run of the whole scene stops before, as "Lip sync · Shot 2", with what to do.
  */
-export function waitingOnUser(board: Board): { output: string; needs: string }[] {
+export function waitingOnUser(board: Board, labels: SceneLabels): { output: string; needs: string }[] {
   return board.shots.flatMap((row) =>
     board.shotSteps.flatMap((step) =>
       (row.cells[step.name] ?? [])
         .filter((cell) => cell.status.needs !== null && cell.state !== "skipped")
-        .map((cell) => ({ output: `${step.label} · ${idLabel(row.id)}`, needs: cell.status.needs! })),
+        .map((cell) => ({ output: `${step.label} · ${labels.shot(row.id)}`, needs: cell.status.needs! })),
     ),
   );
 }
@@ -258,40 +271,35 @@ export function progressOf(states: Partial<Record<SlotState, number>>) {
   return { finished, stale: count("stale"), failed: count("failed"), pending: count("pending"), total };
 }
 
-/** A shot's or sound effect's ID as people read it: "shot_03" is "Shot 3", "sfx_01" "Effect 1"; others as they are. */
-export function idLabel(id: string): string {
-  const match = /^(shot|sfx)_0*(\d+)$/.exec(id);
-  if (!match) return id;
-  return `${match[1] === "shot" ? "Shot" : "Effect"} ${match[2]}`;
-}
-
-/** Where a target is, in words: "Scene 2, Shot 3, Effect 1", or for a reference image, "mara, side_view". */
-export function describeTarget(target: Partial<Target>): string {
+/**
+ * Where a target is, in words, numbered as people number them (see numbering.ts): "Scene 2, Shot 3, Effect 1", or for
+ * a reference image, "mara, side_view".
+ */
+export function describeTarget(target: Partial<Target>, numbering: Numbering): string {
   if (target.asset_id) return [target.asset_id, target.image].filter(Boolean).join(", ");
+  if (target.scene == null) return "";
+  const labels = sceneLabels(numbering, target.scene);
   return [
-    target.scene != null && `Scene ${target.scene}`,
-    target.shot && idLabel(target.shot),
-    target.effect && idLabel(target.effect),
+    `Scene ${scenePlace(numbering, target.scene)}`,
+    target.shot && labels.shot(target.shot),
+    target.effect && labels.effect(target.effect),
   ]
     .filter(Boolean)
     .join(", ");
 }
 
 /** What a job is doing, or will do, in a few words: "Video · Scene 2, Shot 3", or "… and 2 more" while it makes more. */
-export function describeJob(job: Job, steps: StepInfo[]): string {
+export function describeJob(job: Job, steps: StepInfo[], numbering: Numbering): string {
   const label = (name: string | null) => steps.find((step) => step.name === name)?.label ?? name ?? "";
   const [first, ...others] = job.status === "running" ? job.current : [];
   if (first) {
     const more = others.length ? ` and ${others.length} more` : "";
-    return `${label(first.step)} · ${describeTarget(first)}${more}`;
+    return `${label(first.step)} · ${describeTarget(first, numbering)}${more}`;
   }
-  const where = describeTarget({
-    scene: job.scene,
-    shot: job.shot,
-    effect: job.effect,
-    asset_id: job.asset_id,
-    image: job.asset_image,
-  });
+  const where = describeTarget(
+    { scene: job.scene, shot: job.shot, effect: job.effect, asset_id: job.asset_id, image: job.asset_image },
+    numbering,
+  );
   if (job.kind === "run_all") return `Everything in ${where}`;
   if (job.kind === "redo") return `New take of ${label(job.step).toLowerCase()} · ${where}`;
   if (job.kind === "change_take") return `Change of ${label(job.step).toLowerCase()} take ${job.take} · ${where}`;
@@ -302,13 +310,15 @@ export function describeJob(job: Job, steps: StepInfo[]): string {
  * Outputs (such as what another take of one puts out of date) in a few words, by step in the steps' order, with the
  * scenes they're in: "Keyframe ×3, Video ×3 and Scene ×2, in scenes 1 and 2"; null for none.
  */
-export function describeOutputs(outputs: Output[], steps: StepInfo[]): string | null {
+export function describeOutputs(outputs: Output[], steps: StepInfo[], numbering: Numbering): string | null {
   if (!outputs.length) return null;
   const counted = steps
     .map((step) => ({ step, count: outputs.filter((each) => each.step === step.name).length }))
     .filter(({ count }) => count > 0);
   const names = counted.map(({ step, count }) => (count > 1 ? `${step.label} ×${count}` : step.label));
-  const scenes = [...new Set(outputs.flatMap(({ target }) => (target.scene === null ? [] : [target.scene])))];
+  const scenes = [
+    ...new Set(outputs.flatMap(({ target }) => (target.scene === null ? [] : [scenePlace(numbering, target.scene)]))),
+  ];
   scenes.sort((a, b) => a - b);
   const where = scenes.length ? `, in scene${scenes.length > 1 ? "s" : ""} ${andList(scenes.map(String))}` : "";
   return andList(names) + where;
@@ -318,11 +328,11 @@ export function describeOutputs(outputs: Output[], steps: StepInfo[]): string | 
  * What running jobs wait to start and why, in a few words, from the first that waits: "Video · Scene 1, Shot 2: Waits
  * for kling/kling-4.0, which runs 1 at a time", "… (and 3 more waiting)"; null when none waits.
  */
-export function describeWaits(jobs: Job[], steps: StepInfo[]): string | null {
+export function describeWaits(jobs: Job[], steps: StepInfo[], numbering: Numbering): string | null {
   const waits = jobs.filter((job) => job.status === "running").flatMap((job) => job.waiting);
   const [first, ...others] = waits;
   if (!first) return null;
   const label = steps.find((step) => step.name === first.step)?.label ?? first.step;
   const more = others.length ? ` (and ${others.length} more waiting)` : "";
-  return `${label} · ${describeTarget(first)}: ${first.reason}${more}`;
+  return `${label} · ${describeTarget(first, numbering)}: ${first.reason}${more}`;
 }

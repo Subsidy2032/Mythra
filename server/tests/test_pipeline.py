@@ -9,7 +9,14 @@ from server.clients.errors import ProviderError
 from server.constants.ai_platforms import Model, ModelType
 from server.production import pipeline as pipeline_module
 from server.production.models import ModelChoice, Script
-from server.production.pipeline import Action, StepFailedError, StepNotReadyError
+from server.production.pipeline import (
+    Action,
+    SceneNumbering,
+    ShotNumbering,
+    StepFailedError,
+    StepNotReadyError,
+)
+from server.production.store import ProjectNotFoundError
 from server.production.target import Target
 
 
@@ -206,6 +213,49 @@ def test_bad_script_fails_and_can_be_retried(pipeline, project_id, kit, reply):
     kit.handlers.clear()
     pipeline.run(project_id, scene, "script")
     assert states(pipeline, project_id, scene, "script") == {("script", None): "done"}
+    # The failed script used up no IDs.
+    assert [s.id for s in pipeline.script(project_id, scene).shots] == ["shot_01", "shot_02"]
+
+
+def test_a_bad_script_names_its_shot_by_its_place(pipeline, project_id, kit):
+    scene = pipeline.new_scene(project_id)
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots=[shot(), shot(characters=["ghost"])]))
+    with pytest.raises(StepFailedError, match="Shot 2 refers to unknown characters: ghost"):
+        pipeline.run(project_id, scene, "script")
+
+
+def test_the_prompt_numbers_earlier_scenes_by_their_place(pipeline, project_id, kit):
+    first = run_script(pipeline, project_id)
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(summary="The hero rests."))
+    run_script(pipeline, project_id)
+    pipeline.delete_scene(project_id, first)
+    run_script(pipeline, project_id)
+
+    prompt = kit.calls_of(ModelType.TEXT)[-1]
+    assert "Scene 1: The hero rests." in prompt
+    assert "Scene 2" not in prompt
+
+
+def test_numbering_follows_the_order_of_scenes_and_scripts(pipeline, project_id, kit):
+    sound = {"description": "Thunder", "start_seconds": 0.5, "duration_seconds": 1.0}
+    shots = [shot("Rain", sounds=[sound, sound]), shot("Sun"), shot("Wind", sounds=[sound])]
+    first = run_script(pipeline, project_id)
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots=shots, new_locations=[]))
+    second = run_script(pipeline, project_id)
+    # A script written again gets new IDs, which carry on from the first's.
+    pipeline.redo(project_id, second, "script")
+    third = pipeline.new_scene(project_id)
+    pipeline.delete_scene(project_id, first)
+
+    assert pipeline.numbering(project_id) == [
+        SceneNumbering(second, [
+            ShotNumbering("shot_04", ["sfx_04", "sfx_05"]), ShotNumbering("shot_05", []),
+            ShotNumbering("shot_06", ["sfx_06"]),
+        ]),
+        SceneNumbering(third, []),
+    ]
+    with pytest.raises(ProjectNotFoundError):
+        pipeline.numbering("nope")
 
 
 def test_changing_direction_makes_the_script_stale_but_not_its_voices(pipeline, project_id, kit):

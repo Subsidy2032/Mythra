@@ -26,6 +26,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Literal, get_args
 
+import pydantic
+
 from server.catalog import Catalog
 from server.clients.base_client import BaseClient
 from server.clients.errors import ProviderError
@@ -83,9 +85,9 @@ from server.production.steps.reference_image_step import (
     shot_references,
 )
 from server.production.steps.registry import all_steps
-from server.production.steps.script_step import ScriptUse, prepare_script, script_uses, writes
+from server.production.steps.script_step import ScriptStep, ScriptUse, prepare_script, script_uses, writes
 from server.production.steps.tracks import track_steps
-from server.production.store import ProjectStore
+from server.production.store import ProjectNotFoundError, ProjectStore
 from server.production.suggestions import (
     IMAGE_STEP,
     TEXT_STEP,
@@ -160,6 +162,25 @@ class SceneSummary:
     cover_shot: str | None
     # How many of the scene's outputs are in each state (only the states some are in).
     states: dict[SlotState, int]
+
+
+@dataclass(frozen=True)
+class ShotNumbering:
+    """A shot's ID and its sound effects' IDs, in the script's order."""
+
+    id: str
+    effects: list[str]
+
+
+@dataclass(frozen=True)
+class SceneNumbering:
+    """A scene's number and its shots, in the script's order (none without a usable script). In a list of the project's
+    scenes in order, it's how people number them: a scene by its place among them, a shot by its place in the script,
+    and a sound effect by its place in its shot, each from 1. Scene numbers and shot and effect IDs are never reused, so
+    what was made stays with what it was made for, and they keep gaps where things were deleted or written again."""
+
+    number: int
+    shots: list[ShotNumbering]
 
 
 @dataclass(frozen=True)
@@ -996,6 +1017,23 @@ class Pipeline:
                 )
             )
         return summaries
+
+    @_logged
+    def numbering(self, project_id: str) -> list[SceneNumbering]:
+        """Every scene with its shots and their sound effects, in order: how people number them (see SceneNumbering).
+        It reads only the scripts, so it's cheap enough to ask for with every page."""
+        if not self.store.project_exists(project_id):
+            raise ProjectNotFoundError(f"No project {project_id!r}")
+        numbering = []
+        for number, content in self.store.selected_contents(project_id, ScriptStep.NAME).items():
+            try:
+                shots = Script.model_validate(content).shots if content is not None else []
+            except pydantic.ValidationError:
+                shots = []
+            numbering.append(SceneNumbering(number, [
+                ShotNumbering(shot.assigned_id, [effect.assigned_id for effect in shot.sounds]) for shot in shots
+            ]))
+        return numbering
 
     @_logged
     def load_scene(self, project_id: str, scene: int) -> SceneState:

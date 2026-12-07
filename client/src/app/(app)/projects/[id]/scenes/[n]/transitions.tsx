@@ -5,9 +5,9 @@ import { useState, useTransition } from "react";
 
 import controls from "@/components/controls.module.css";
 import { useNames } from "@/components/names";
+import { useSceneLabels } from "@/components/numbering";
 import type { SaveState } from "@/lib/action-errors";
 import type { Cut, CutKind, Editing } from "@/lib/api";
-import { idLabel } from "@/lib/scene-board";
 import { CUT_KINDS, cutLabel, edgeDraft, edgesLabel } from "@/lib/transitions";
 
 import { saveCut, saveEdges } from "./actions";
@@ -62,7 +62,8 @@ export function CutRow({
   const [kind, setKind] = useState<CutKind>(cut?.kind ?? "cut");
   const [seconds, setSeconds] = useState(String(cut?.seconds ?? 0.5));
   const { pending, error, setError, save } = useSave();
-  const name = `Transition into ${idLabel(shot)}`;
+  const labels = useSceneLabels();
+  const name = `Transition into ${labels.shot(shot)}`;
   return (
     <tr className={styles.cutRow}>
       <td colSpan={columns}>

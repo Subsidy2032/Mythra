@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState, useTransition } from "react";
 
+import { useNumbering } from "@/components/numbering";
 import { StateBadge } from "@/components/state-badge";
 import type { Job, StepInfo } from "@/lib/api";
 import { describeJob, describeWaits } from "@/lib/scene-board";
@@ -27,6 +28,7 @@ const signature = (jobs: Job[]) =>
  */
 export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string; jobs: Job[]; steps: StepInfo[] }) {
   const router = useRouter();
+  const numbering = useNumbering();
   const [jobs, setJobs] = useState(loaded);
   const [failed, setFailed] = useState<Job[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -74,7 +76,7 @@ export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string
   if (!jobs.length && !failed.length) return null;
   const [running, ...alsoRunning] = jobs.filter((job) => job.status === "running");
   const waiting = jobs.filter((job) => job.status === "queued");
-  const waits = describeWaits(jobs, steps);
+  const waits = describeWaits(jobs, steps, numbering);
   const cancelling = jobs.some((job) => job.cancel_requested);
 
   function stop() {
@@ -93,7 +95,7 @@ export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string
           <p className={styles.what}>
             {running ? (
               <>
-                <strong>{describeJob(running, steps)}</strong>
+                <strong>{describeJob(running, steps, numbering)}</strong>
                 {running.progress.length > 0 && <span> · {running.progress.length} done so far</span>}
                 {alsoRunning.length > 0 && (
                   <span className={styles.more}>
@@ -104,7 +106,7 @@ export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string
               </>
             ) : (
               <>
-                <strong>{describeJob(waiting[0], steps)}</strong>
+                <strong>{describeJob(waiting[0], steps, numbering)}</strong>
                 <span> · waiting for a worker to start it</span>
               </>
             )}
@@ -131,7 +133,7 @@ export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string
       {failed.map((job) => (
         <div key={job.id} className={styles.failure} role="alert">
           <p>
-            <strong>{describeJob(job, steps)}</strong> failed: {job.error ?? "no reason was given"}
+            <strong>{describeJob(job, steps, numbering)}</strong> failed: {job.error ?? "no reason was given"}
           </p>
           <button
             type="button"

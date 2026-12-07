@@ -121,7 +121,10 @@ A scene's script is written using the summaries of earlier scenes, but changing 
 Choosing another model for a step doesn't make its outputs stale unless the new model would get another request (`plan_hash` in `server/production/context.py`), so outputs made by the old model stay in use. Each take says which model made it, but nothing gathers them: the page could offer to remake a step's outputs that another model made, with its new one.
 
 ### Reordering scenes
-Scenes are ordered by their number, which never changes, so the story order can't be changed and deleting a scene leaves a gap. Give scenes a separate position that can be changed, keeping the number as a fixed ID so media files don't have to move. A script's "story so far" should follow the new order, and reordering should mark scripts that relied on the old order as stale.
+Scenes are ordered by their number, which never changes, so the story order can't be changed. (People see a scene's place, not its number, so a deleted scene leaves no gap: see `GET /projects/{id}/numbering`.) Give scenes a separate position that can be changed, keeping the number as a fixed ID so media files don't have to move. A script's "story so far" should follow the new order, and reordering should mark scripts that relied on the old order as stale.
+
+### Server messages that number by place
+The client numbers scenes, shots and sound effects by their places, and so do the script's own checks and its "story so far", but the server's other messages still name them by scene number and ID: `Target.describe()` ("scene 3 shot_06"), which job errors and the reasons a job waits use, and the editor's and timing's checks in `server/production/timing.py` ("shot_06's clip is 4s…", "sfx_08 starts at 6s…"), so a message can say "shot_06" for what the page calls Shot 2. They'd need the scene's place and its script (`Pipeline.numbering`, or the context's script) wherever a message is written, and their tests' expected text rewritten.
 
 ### Trash for deletions
 Deleting a project or scene is permanent, including generated media that was paid for. Move deleted projects and scenes to a trash first, restorable for a grace period (for example 30 days), and purge them, rows and media files together, after that.

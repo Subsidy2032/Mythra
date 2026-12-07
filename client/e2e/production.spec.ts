@@ -346,6 +346,28 @@ test("a running job holds back edits, and a scene can be deleted after", async (
   await expect(page.getByRole("link", { name: /Scene 01/ })).toHaveCount(0);
 });
 
+test("scenes and shots are numbered by their places, whatever was deleted or written again", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes", { data: { direction: "The ship answers" } });
+  await call("POST", "/projects/night-signal/scenes/2/jobs", { data: { step: "script" } });
+  await moveJobs(request, "finish");
+  // Written again, the script's shots get new IDs (shot_03 and shot_04).
+  await call("POST", "/projects/night-signal/scenes/2/jobs", { data: { action: "redo", step: "script" } });
+  await moveJobs(request, "finish");
+  await call("DELETE", "/projects/night-signal/scenes/1");
+  const [scene] = await call("GET", "/projects/night-signal/numbering");
+  expect(scene.shots.map((shot: { id: string }) => shot.id)).toEqual(["shot_03", "shot_04"]);
+
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+  await page.goto("/projects/night-signal");
+  await expect(page.getByRole("link", { name: /Scene 01/ })).toHaveAttribute("href", "/projects/night-signal/scenes/2");
+  await expect(page.getByText("Scene 02")).toBeVisible();
+  await page.goto("/projects/night-signal/scenes/2");
+  await expect(page.getByText("Scene 01", { exact: true })).toBeVisible();
+  await expect(shots(page).getByRole("rowheader")).toHaveText([/^Shot 1/, /^Shot 2/]);
+});
+
 // The take panel.
 
 const drawer = (page: Page) => page.getByRole("dialog");

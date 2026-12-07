@@ -9,6 +9,7 @@ import {
   getSlot,
   listModels,
   type Job,
+  type Numbering,
   type Project,
   type ProjectRules,
   type SlotStatus,
@@ -17,7 +18,8 @@ import {
 } from "@/lib/api";
 import { capitalized } from "@/lib/workflow";
 import { referenceUrl, takeUrl } from "@/lib/files";
-import { cellState, describeOutputs, idLabel, outputKey, parseOutputKey, slotOf, turnedOff } from "@/lib/scene-board";
+import { sceneLabels, scenePlace } from "@/lib/numbering";
+import { cellState, describeOutputs, outputKey, parseOutputKey, slotOf, turnedOff } from "@/lib/scene-board";
 
 import { TakeDrawer, type MadeFrom, type SeedInUse } from "./take-drawer";
 
@@ -28,16 +30,20 @@ function entryOf(project: Project, { asset_kind, asset_id }: Target) {
   return entries.find((each) => each.id === asset_id);
 }
 
+/** What a reference image is called: its entry, and which of its images. */
+function referenceTitle(project: Project, target: Target): string {
+  const entry = entryOf(project, target);
+  const extra = target.image && entry?.extra_images.find((each) => each.id === target.image);
+  return [entry?.name ?? target.asset_id, extra ? extra.label : target.image ? target.image : "Main image"].join(" · ");
+}
+
 /** What the drawer calls an output: a reference image by its entry (and image), a shot's by the shot, or the scene. */
-function titleOf(project: Project, target: Target, scene = "scene"): string {
-  const { shot, effect, asset_kind, asset_id, image } = target;
-  if (asset_kind) {
-    const entry = entryOf(project, target);
-    const extra = image && entry?.extra_images.find((each) => each.id === image);
-    return [entry?.name ?? asset_id, extra ? extra.label : image ? image : "Main image"].join(" · ");
-  }
-  if (shot) return [idLabel(shot), effect && idLabel(effect)].filter(Boolean).join(" · ");
-  return `${capitalized(scene)} ${target.scene}`;
+function titleOf(project: Project, target: Target, numbering: Numbering, scene = "scene"): string {
+  const { shot, effect } = target;
+  if (target.asset_kind) return referenceTitle(project, target);
+  const labels = sceneLabels(numbering, target.scene!);
+  if (shot) return [labels.shot(shot), effect && labels.effect(effect)].filter(Boolean).join(" · ");
+  return `${capitalized(scene)} ${scenePlace(numbering, target.scene!)}`;
 }
 
 /**
@@ -58,7 +64,7 @@ function madeFromOf(
   const shown = new Set(statuses.map(outputKey));
   const named = (key: string) => {
     const parsed = parseOutputKey(key, rules.steps, scene);
-    const name = !parsed ? key : parsed.target.asset_kind ? titleOf(project, parsed.target) : parsed.step.label;
+    const name = !parsed ? key : parsed.target.asset_kind ? referenceTitle(project, parsed.target) : parsed.step.label;
     return { key, name, href: shown.has(key) && key !== own ? `?output=${key}` : null, own: key === own };
   };
   const imageOf = (key: string, number: number) => {
@@ -89,7 +95,7 @@ function seedOf(project: Project, status: SlotStatus, modelType: string | null):
 /**
  * The take drawer of the output the page's ?output= names (see outputKey), among the outputs the page shows
  * (statuses); nothing if it names none of them, or one that isn't needed. scene: the page's scene, null on the project's page. closeHref: the
- * page without the drawer.
+ * page without the drawer. numbering: how the project's scenes, shots and sound effects are numbered.
  */
 export async function OutputDrawer({
   token,
@@ -100,6 +106,7 @@ export async function OutputDrawer({
   output,
   scene,
   closeHref,
+  numbering,
   sceneName = "scene",
 }: {
   token: string;
@@ -110,6 +117,7 @@ export async function OutputDrawer({
   output: string | undefined;
   scene: number | null;
   closeHref: string;
+  numbering: Numbering;
   // What the project's workflow calls a scene.
   sceneName?: string;
 }) {
@@ -156,7 +164,7 @@ export async function OutputDrawer({
       projectId={project.id}
       output={{ step: step.name, target }}
       step={step}
-      title={titleOf(project, status.target, sceneName)}
+      title={titleOf(project, status.target, numbering, sceneName)}
       status={status}
       state={cellState(status, jobs)}
       slot={slot}
@@ -175,7 +183,7 @@ export async function OutputDrawer({
           ? {
               possible: (model?.max_reference_images ?? 0) > 0,
               model: model ? `${model.platform}/${model.id}` : null,
-              dependents: describeOutputs(dependents, rules.steps),
+              dependents: describeOutputs(dependents, rules.steps, numbering),
               speakerMarked: dependents.some(
                 (each) => rules.steps.find((other) => other.name === each.step)?.settings.includes("speaker"),
               ),

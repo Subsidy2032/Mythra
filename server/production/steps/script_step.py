@@ -276,7 +276,9 @@ def prepare_script(
     new characters and locations to the bible.
 
     Generated scripts always get fresh IDs; edited scripts keep the IDs they have. IDs are never reused within a
-    scene, so outputs of a removed shot or effect can't be mistaken for a new one's.
+    scene, so outputs of a removed shot or effect can't be mistaken for a new one's. People don't see them: shots and
+    effects are numbered by their place (Pipeline.numbering), as the messages here name them. The scene's next numbers
+    only move on once the script has passed every check, so one that fails doesn't use any up.
     """
     script = script.model_copy(deep=True)
     if rules.max_shots is not None and len(script.shots) > rules.max_shots:
@@ -292,30 +294,31 @@ def prepare_script(
         if len(parts) == 3:
             used_effects.add(parts[2])
     effects = [effect for shot in script.shots for effect in shot.sounds]
-    scene.next_shot_number = _assign_ids(script.shots, used_shots, "shot", scene.next_shot_number, keep_ids)
-    scene.next_effect_number = _assign_ids(effects, used_effects, "sfx", scene.next_effect_number, keep_ids)
+    next_shot_number = _assign_ids(script.shots, used_shots, "shot", scene.next_shot_number, keep_ids)
+    next_effect_number = _assign_ids(effects, used_effects, "sfx", scene.next_effect_number, keep_ids)
 
     characters = {c.id for c in project.characters} | {c.id for c in script.new_characters}
     locations = {loc.id for loc in project.locations} | {loc.id for loc in script.new_locations}
     props = {prop.id for prop in project.props} | {prop.id for prop in script.new_props}
-    for shot in script.shots:
+    for number, shot in enumerate(script.shots, start=1):
+        name = f"Shot {number}"
         unknown = [c for c in shot.characters if c not in characters]
         if shot.speaker is not None and shot.speaker not in characters:
             unknown.append(shot.speaker)
         if unknown:
-            raise StepError(f"{shot.id} refers to unknown characters: {', '.join(unknown)}")
+            raise StepError(f"{name} refers to unknown characters: {', '.join(unknown)}")
         if shot.location is not None and shot.location not in locations:
-            raise StepError(f"{shot.id} refers to unknown location {shot.location!r}")
+            raise StepError(f"{name} refers to unknown location {shot.location!r}")
         unknown_props = [p for p in shot.props if p not in props]
         if unknown_props:
-            raise StepError(f"{shot.id} refers to unknown props: {', '.join(unknown_props)}")
-        _check_images(project, shot)
+            raise StepError(f"{name} refers to unknown props: {', '.join(unknown_props)}")
+        _check_images(project, shot, name)
         if shot.line_kind == "dialogue" and (shot.speaker is None or not shot.line):
-            raise StepError(f"{shot.id} is dialogue, so it needs a line and a speaker")
+            raise StepError(f"{name} is dialogue, so it needs a line and a speaker")
         if shot.line and shot.line_kind == "narration" and not rules.narration:
-            raise StepError(f"{shot.id}'s line is narration, and this workflow has none; make it dialogue")
+            raise StepError(f"{name}'s line is narration, and this workflow has none; make it dialogue")
         if shot.line_kind == "dialogue" and not rules.dialogue:
-            raise StepError(f"{shot.id}'s line is dialogue, and this workflow has only voice-over; make it narration")
+            raise StepError(f"{name}'s line is dialogue, and this workflow has only voice-over; make it narration")
 
     if script.music.track is not None and script.music.variation_of is not None:
         raise StepError("The music uses a track as it is or makes a variation on one, not both")
@@ -328,13 +331,14 @@ def prepare_script(
         _check_track(project, script.ambience.track, "ambience", "The ambience")
         if not script.ambience.needed:
             raise StepError("The ambience has a track but isn't needed; set ambience.needed to use it")
-    for shot in script.shots:
-        for effect in shot.sounds:
+    for shot_number, shot in enumerate(script.shots, start=1):
+        for effect_number, effect in enumerate(shot.sounds, start=1):
             if effect.track is not None:
-                track = _check_track(project, effect.track, "effect", f"{effect.id} in {shot.id}")
+                track = _check_track(project, effect.track, "effect", f"Effect {effect_number} in Shot {shot_number}")
                 # It plays for as long as the track lasts.
                 effect.duration_seconds = track.duration_seconds
 
+    scene.next_shot_number, scene.next_effect_number = next_shot_number, next_effect_number
     for character in script.new_characters:
         if project.character(character.id) is None:
             project.characters.append(character)
@@ -361,18 +365,19 @@ def _check_track(project: Project, track_id: str, kind: TrackKind, user: str) ->
     return track
 
 
-def _check_images(project: Project, shot: Shot) -> None:
-    """A shot's images must be of entries in the shot, and be ones they have: MAIN_IMAGE, or an extra image."""
+def _check_images(project: Project, shot: Shot, name: str) -> None:
+    """A shot's images must be of entries in the shot, and be ones they have: MAIN_IMAGE, or an extra image. name: the
+    shot's, as messages call it."""
     shown = _shown(shot)
     for asset_id, images in shot.images.items():
         kinds = [kind for kind, entry_id in shown if entry_id == asset_id]
         if not kinds:
-            raise StepError(f"{shot.id} chooses images of {asset_id!r}, which isn't in the shot")
+            raise StepError(f"{name} chooses images of {asset_id!r}, which isn't in the shot")
         # Entries the script adds aren't in the bible yet, and have only a main image.
         entries = [entry for kind in kinds if (entry := project.asset(kind, asset_id)) is not None]
         for image in images:
             if image != MAIN_IMAGE and not any(entry.extra_image(image) for entry in entries):
-                raise StepError(f"{shot.id} chooses image {image!r} of {asset_id!r}, which has no such image")
+                raise StepError(f"{name} chooses image {image!r} of {asset_id!r}, which has no such image")
 
 
 def _assign_ids(items: list, used: set[str], prefix: str, next_number: int, keep_ids: bool) -> int:

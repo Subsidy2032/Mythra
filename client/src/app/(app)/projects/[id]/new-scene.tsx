@@ -13,8 +13,9 @@ import styles from "./project.module.css";
 /**
  * A card that adds the next scene, from what should happen in it; without a direction, the script goes on from the
  * scenes before it. Sent by hand rather than through <form action>, which would clear the direction on an error.
+ * place: where it will be among the scenes, which is how people number it.
  */
-export function NewScene({ projectId, number }: { projectId: string; number: number }) {
+export function NewScene({ projectId, place }: { projectId: string; place: number }) {
   const names = useNames();
   const [state, dispatch, pending] = useActionState(newScene.bind(null, projectId), undefined);
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -24,7 +25,7 @@ export function NewScene({ projectId, number }: { projectId: string; number: num
   }
   return (
     <form className={`${styles.newScene} ${controls.fields}`} onSubmit={submit}>
-      <p className={styles.sceneNumber}>{capitalized(names.scene)} {String(number).padStart(2, "0")}</p>
+      <p className={styles.sceneNumber}>{capitalized(names.scene)} {String(place).padStart(2, "0")}</p>
       <label>
         What happens in this scene? <span className={controls.optional}>optional</span>
         <textarea

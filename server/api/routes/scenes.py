@@ -17,6 +17,7 @@ from server.api.schemas import (
     SceneCreated,
     SceneEdit,
     SceneLengthOut,
+    SceneNumberingOut,
     SceneSummaryOut,
     SeedChoice,
     TakeChoice,
@@ -37,6 +38,15 @@ SLOT = SCENE + "/slots/{step}"
 def list_scenes(project_id: str, pipeline: PipelineDep) -> list[SceneSummaryOut]:
     """Every scene with its script's summary and how many of its outputs are in each state."""
     return [SceneSummaryOut.of(summary) for summary in pipeline.scene_summaries(project_id)]
+
+
+@router.get("/projects/{project_id}/numbering")
+def numbering(project_id: str, pipeline: PipelineDep) -> list[SceneNumberingOut]:
+    """Every scene in order, with its shots and their sound effects in its script's order: how people number them, a
+    scene by its place among the scenes, a shot by its place in the script and an effect by its place in its shot, each
+    from 1. Scene numbers and shot and effect IDs stay as they are, with gaps where things were deleted or rewritten,
+    so they aren't shown. It reads only the scripts."""
+    return [SceneNumberingOut.of(scene) for scene in pipeline.numbering(project_id)]
 
 
 @router.post(SCENES, status_code=201, dependencies=[Idle])

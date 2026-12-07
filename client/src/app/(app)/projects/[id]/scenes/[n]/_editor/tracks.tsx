@@ -2,8 +2,8 @@
 
 import { useEffect, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 
+import { useSceneLabels } from "@/components/numbering";
 import type { BedName, ProjectRules, Timeline } from "@/lib/api";
-import { idLabel } from "@/lib/scene-board";
 import {
   bedPlace,
   clock,
@@ -101,6 +101,7 @@ export function Tracks({
   graphics: EditorGraphic[];
 }) {
   const playhead = useRef<HTMLDivElement>(null);
+  const labels = useSceneLabels();
   const ruler = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const held = useRef<{ x: number; gesture: string; change: (delta: number) => Draft } | null>(null);
@@ -235,7 +236,7 @@ export function Tracks({
                 <Block
                   key={shot.id}
                   kind="shot"
-                  label={`${idLabel(shot.id)}: plays ${mark(place.seconds)} of its ${mark(shot.clip_seconds)} clip`}
+                  label={`${labels.shot(shot.id)}: plays ${mark(place.seconds)} of its ${mark(shot.clip_seconds)} clip`}
                   left={x(place.start)}
                   width={place.seconds * zoom}
                   selected={is({ kind: "shot", shot: shot.id })}
@@ -251,7 +252,7 @@ export function Tracks({
                     trimShot(timeline, draft, rules, shot.id, "end", edit.trim_end_seconds - delta),
                   )}
                 >
-                  {idLabel(shot.id)}
+                  {labels.shot(shot.id)}
                   {trimmed ? <small>trimmed</small> : null}
                 </Block>
               );
@@ -265,8 +266,8 @@ export function Tracks({
                   style={{ left: x(place.start) }}
                   data-kind={place.cut?.kind ?? "cut"}
                   aria-pressed={is({ kind: "cut", shot: shot.id })}
-                  aria-label={`Transition into ${idLabel(shot.id)}: ${cutLabel(place.cut ?? undefined)}`}
-                  title={`Into ${idLabel(shot.id)}: ${cutLabel(place.cut ?? undefined)}`}
+                  aria-label={`Transition into ${labels.shot(shot.id)}: ${cutLabel(place.cut ?? undefined)}`}
+                  title={`Into ${labels.shot(shot.id)}: ${cutLabel(place.cut ?? undefined)}`}
                   onPointerDown={(event) => event.stopPropagation()}
                   onClick={() => onSelect({ kind: "cut", shot: shot.id })}
                 />
@@ -292,7 +293,7 @@ export function Tracks({
                   <Block
                     key={shot.id}
                     kind="line"
-                    label={`${idLabel(shot.id)}'s line: ${fixed ? `said by the clip ${mark(start)} into the shot, for ${mark(seconds)}` : `starts ${mark(start)} into the shot`}`}
+                    label={`${labels.shot(shot.id)}'s line: ${fixed ? `said by the clip ${mark(start)} into the shot, for ${mark(seconds)}` : `starts ${mark(start)} into the shot`}`}
                     title={lines[shot.id]}
                     left={x(sceneTime(place, start))}
                     width={seconds * zoom}
@@ -348,7 +349,7 @@ export function Tracks({
                     <Block
                       key={effect.id}
                       kind="effect"
-                      label={`${idLabel(effect.id)} of ${idLabel(shot.id)}: ${
+                      label={`${labels.effect(effect.id)} of ${labels.shot(shot.id)}: ${
                         cut.removed
                           ? effect.in_picture
                             ? "removed from the captions"
@@ -372,7 +373,7 @@ export function Tracks({
                       endEdge={edited ? endEdge : undefined}
                     >
                       {sound && <Waveform peaks={sound.peaks} width={seconds * zoom} zoom={zoom} offset={cut.trim_start_seconds} />}
-                      <span>{effect.description || idLabel(effect.id)}</span>
+                      <span>{effect.description || labels.effect(effect.id)}</span>
                     </Block>
                   );
                 }),
@@ -389,7 +390,7 @@ export function Tracks({
                   <Block
                     key={shot.id}
                     kind="sound"
-                    label={`${idLabel(shot.id)}'s clip sound`}
+                    label={`${labels.shot(shot.id)}'s clip sound`}
                     left={x(place.start)}
                     width={place.seconds * zoom}
                     selected={is({ kind: "shot", shot: shot.id })}

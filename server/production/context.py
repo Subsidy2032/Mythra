@@ -213,14 +213,15 @@ class StepContext:
         raise StepError(f"{names().capital_scene} {target.scene} has no shot {target.shot}")
 
     def previous_summaries(self) -> list[tuple[int, str]]:
-        """Summaries of earlier scenes that have a usable script."""
+        """Summaries of earlier scenes that have a usable script, each with its place among the project's scenes (from
+        1), which is how people number them; a scene's number keeps gaps where scenes were deleted."""
         summaries = []
-        for number in self.store.scene_numbers(self.project.id):
+        for position, number in enumerate(self.store.scene_numbers(self.project.id), start=1):
             if number >= self.current_scene.number:
                 break
             scene = self.store.load_scene(self.project.id, number)
             try:
-                summaries.append((number, self.script(scene).summary))
+                summaries.append((position, self.script(scene).summary))
             except StepError:
                 continue
         return summaries

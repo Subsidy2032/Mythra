@@ -292,6 +292,18 @@ def test_scene_summaries_before_a_script(client, project_id):
     assert client.get("/projects/nope/scenes").status_code == 404
 
 
+def test_numbering_before_and_after_a_script(client, project_id, worker):
+    numbering = f"/projects/{project_id}/numbering"
+    client.post(f"/projects/{project_id}/scenes", json={"direction": "At dawn"})
+    assert client.get(numbering).json() == [{"number": 1, "shots": []}]
+    client.post(SCENE_1 + "/jobs", json={"step": "script"})
+    worker.run_once()
+    assert client.get(numbering).json() == [
+        {"number": 1, "shots": [{"id": "shot_01", "effects": []}, {"id": "shot_02", "effects": []}]},
+    ]
+    assert client.get("/projects/nope/numbering").status_code == 404
+
+
 def test_queuing_runs_for_one_step(client, project_id, worker):
     client.post(f"/projects/{project_id}/scenes", json={"direction": "At dawn"})
     script = client.post(SCENE_1 + "/jobs", json={"step": "script"})

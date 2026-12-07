@@ -6,12 +6,14 @@ import { notFound } from "next/navigation";
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { NamesProvider } from "@/components/names";
+import { NumberingProvider } from "@/components/numbering";
 import {
   ApiError,
   getProject,
   getProjectCosts,
   getProjectRules,
   getProjectWorkflow,
+  getNumbering,
   listJobs,
   listReferences,
   listScenes,
@@ -47,7 +49,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   const { id } = await params;
   const { output } = await searchParams;
   const token = (await getSessionToken())!;
-  const [project, scenes, references, jobs, allRules, workflow, costs] = await Promise.all([
+  const [project, scenes, references, jobs, allRules, workflow, costs, numbering] = await Promise.all([
     getProject(token, id),
     listScenes(token, id),
     listReferences(token, id),
@@ -55,12 +57,12 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
     getProjectRules(token),
     getProjectWorkflow(token, id),
     getProjectCosts(token, id),
+    getNumbering(token, id),
   ]).catch((error) => {
     if (error instanceof ApiError && error.status === 404) notFound();
     throw error;
   });
   const rules = rulesFor(allRules, workflow);
-  const next = Math.max(0, ...scenes.map((scene) => scene.number)) + 1;
   const sceneCosts = Object.fromEntries(
     costs.scenes.map((each) => [each.number, describeCosts(each, costs.currency)]),
   );
@@ -79,13 +81,19 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
             </p>
           </header>
           <ol className={styles.scenes}>
-            {scenes.map((scene) => (
+            {scenes.map((scene, index) => (
               <li key={scene.number}>
-                <SceneCard project={project} scene={scene} names={names} cost={sceneCosts[scene.number] ?? null} />
+                <SceneCard
+                  project={project}
+                  scene={scene}
+                  place={index + 1}
+                  names={names}
+                  cost={sceneCosts[scene.number] ?? null}
+                />
               </li>
             ))}
             <li>
-              <NewScene projectId={project.id} number={next} />
+              <NewScene projectId={project.id} place={scenes.length + 1} />
             </li>
           </ol>
         </section>
@@ -112,7 +120,9 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
           <Graphics projectId={project.id} graphics={project.graphics} rules={rules} busy={jobs.length > 0} />
         </section>
 
-        <LiveJobs projectId={project.id} jobs={jobs} steps={rules.steps} />
+        <NumberingProvider numbering={numbering}>
+          <LiveJobs projectId={project.id} jobs={jobs} steps={rules.steps} />
+        </NumberingProvider>
         <OutputDrawer
           token={token}
           project={project}
@@ -122,6 +132,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
           output={typeof output === "string" ? output : undefined}
           scene={null}
           closeHref={`/projects/${encodeURIComponent(project.id)}`}
+          numbering={numbering}
           sceneName={names.scene}
         />
       </main>
@@ -169,16 +180,18 @@ function Hero({ project, rules, names, spent }: { project: Project; rules: Proje
 
 /**
  * A scene as a card: its cover (the first keyframe), what happens in it, its shots, how far along it is, and what it
- * has cost and is expected to (cost).
+ * has cost and is expected to (cost). place: its place among the project's scenes, which is how people number it.
  */
 function SceneCard({
   project,
   scene,
+  place,
   names,
   cost,
 }: {
   project: Project;
   scene: SceneSummary;
+  place: number;
   names: Names;
   cost: string | null;
 }) {
@@ -196,11 +209,11 @@ function SceneCard({
     >
       <div className={styles.cover}>
         {/* eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it */}
-        {cover ? <img src={cover} alt="" /> : <span aria-hidden>{scene.number}</span>}
+        {cover ? <img src={cover} alt="" /> : <span aria-hidden>{place}</span>}
       </div>
       <div className={styles.sceneBody}>
         <p className={styles.sceneNumber}>
-          {capitalized(names.scene)} {String(scene.number).padStart(2, "0")}
+          {capitalized(names.scene)} {String(place).padStart(2, "0")}
         </p>
         <p className={what ? styles.sceneText : `${styles.sceneText} ${styles.muted}`}>
           {what ?? `The story goes on from the ${names.scenes} before.`}

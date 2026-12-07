@@ -1,0 +1,36 @@
+import type { Numbering } from "./api";
+
+/*
+ * How people number a project's scenes, shots and sound effects: a scene by its place among the project's scenes, a
+ * shot by its place in its scene's script, and a sound effect by its place in its shot, each from 1. The API names them
+ * by scene number and by shot and effect ID, which are never reused, so what was made stays with what it was made for:
+ * those keep gaps where something was deleted or a script was written again, so they're never shown.
+ */
+
+/** What a scene's shots and sound effects are called, by ID: "Shot 3", "Effect 2". */
+export type SceneLabels = {
+  // "Removed shot" for a shot no longer in the script, such as one whose outputs are left over.
+  shot: (id: string) => string;
+  // "Removed effect" for one no longer in the script.
+  effect: (id: string) => string;
+};
+
+/**
+ * A scene's place among the project's scenes, from 1. A scene the numbering doesn't have yet (one added since it was
+ * read) comes after the rest.
+ */
+export function scenePlace(numbering: Numbering, scene: number): number {
+  const index = numbering.findIndex((each) => each.number === scene);
+  return index < 0 ? numbering.length + 1 : index + 1;
+}
+
+/** What one scene's shots and sound effects are called (see SceneLabels). */
+export function sceneLabels(numbering: Numbering, scene: number): SceneLabels {
+  const shots = numbering.find((each) => each.number === scene)?.shots ?? [];
+  const shotPlaces = new Map(shots.map((shot, index) => [shot.id, index + 1]));
+  const effectPlaces = new Map(shots.flatMap((shot) => shot.effects.map((effect, index) => [effect, index + 1])));
+  return {
+    shot: (id) => (shotPlaces.has(id) ? `Shot ${shotPlaces.get(id)}` : "Removed shot"),
+    effect: (id) => (effectPlaces.has(id) ? `Effect ${effectPlaces.get(id)}` : "Removed effect"),
+  };
+}

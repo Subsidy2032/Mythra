@@ -1663,6 +1663,22 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     "active",
   ],
   [
+    "GET",
+    /^\/projects\/([\w-]+)\/numbering$/,
+    async (_request, [projectId]) => {
+      projectOf(projectId);
+      const numbering = [...(scenes.get(projectId)?.values() ?? [])].map((scene) => ({
+        number: scene.number,
+        shots: (scriptOf(scene)?.shots ?? []).map((shot) => ({
+          id: shot.id!,
+          effects: (shot.sounds ?? []).map((effect) => effect.id!),
+        })),
+      }));
+      return [200, numbering.sort((a, b) => a.number - b.number)];
+    },
+    "active",
+  ],
+  [
     "POST",
     /^\/projects\/([\w-]+)\/scenes$/,
     async (request, [projectId]) => {

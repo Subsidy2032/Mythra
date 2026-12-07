@@ -9,10 +9,11 @@ import { Icon } from "@/components/icon";
 import { RailLayout, type RailItem } from "@/components/rail";
 import { Section } from "@/components/section";
 import { useNames } from "@/components/names";
+import { useNumbering, useSceneLabels } from "@/components/numbering";
 import type { SaveState } from "@/lib/action-errors";
 import type { ExtraImage, ReferenceLimit, Script, ShotReference, Track } from "@/lib/api";
+import { scenePlace } from "@/lib/numbering";
 import { capitalized } from "@/lib/workflow";
-import { idLabel } from "@/lib/scene-board";
 import {
   blankShot,
   blankSound,
@@ -75,6 +76,7 @@ export function ScriptForm({
   action: (state: SaveState, script: Script) => Promise<SaveState>;
 }) {
   const names = useNames();
+  const place = scenePlace(useNumbering(), scene);
   const [state, dispatch, pending] = useActionState(action, undefined);
   const [input, setInput] = useState(() => toScriptInput(script));
   const [invalid, setInvalid] = useState<string | null>(null);
@@ -116,14 +118,14 @@ export function ScriptForm({
   ];
   const tracksOf = (kind: Track["kind"]) => bible.tracks.filter((track) => track.kind === kind);
   return (
-    <RailLayout title={`${capitalized(names.scene)} ${scene} script`} items={rail}>
+    <RailLayout title={`${capitalized(names.scene)} ${place} script`} items={rail}>
       <form className={`${styles.form} ${controls.fields}`} onSubmit={submit} noValidate>
         <header>
           <Link href={back} className={styles.back}>
-            ← {projectTitle}, {names.scene} {scene}
+            ← {projectTitle}, {names.scene} {place}
           </Link>
           <p className={controls.eyebrow}>
-            {capitalized(names.scene)} {String(scene).padStart(2, "0")}
+            {capitalized(names.scene)} {String(place).padStart(2, "0")}
           </p>
           <h1>{script ? "Edit the script" : "Write the script"}</h1>
           <p className={controls.hint}>
@@ -291,6 +293,8 @@ function ShotCard({
   onRemove: () => void;
 }) {
   const name = `Shot ${index + 1}`;
+  // What the shot was called in the saved script, which moving or removing shots changes.
+  const was = useSceneLabels().shot;
   // The shot's entries with images besides their main one, whose images to show can be chosen.
   const shown = [
     ...bible.characters.filter((each) => shot.characters.includes(each.id)),
@@ -311,7 +315,7 @@ function ShotCard({
         {name}
         {/* A moved shot keeps its ID, and with it what was made for it. */}
         {!shot.id && <span className={styles.shotId}>new</span>}
-        {shot.id && idLabel(shot.id) !== name && <span className={styles.shotId}>was {idLabel(shot.id)}</span>}
+        {shot.id && was(shot.id) !== name && <span className={styles.shotId}>was {was(shot.id)}</span>}
       </legend>
       <div className={styles.shotTools}>
         <button type="button" onClick={() => onMove(-1)} disabled={index === 0} aria-label={`Move ${name} up`}>

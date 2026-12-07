@@ -7,7 +7,9 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { useNames } from "@/components/names";
+import { useNumbering } from "@/components/numbering";
 import type { SaveState } from "@/lib/action-errors";
+import { scenePlace } from "@/lib/numbering";
 import { lengthNote } from "@/lib/scene-length";
 import { capitalized } from "@/lib/workflow";
 
@@ -54,6 +56,8 @@ export function SceneHeader({
   running: boolean;
 }) {
   const names = useNames();
+  // Its place among the project's scenes, which is how people number it.
+  const place = scenePlace(useNumbering(), scene);
   const router = useRouter();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(direction ?? "");
@@ -75,7 +79,7 @@ export function SceneHeader({
   return (
     <header className={styles.header}>
       <div className={styles.heading}>
-        <p className={controls.eyebrow}>{capitalized(names.scene)} {String(scene).padStart(2, "0")}</p>
+        <p className={controls.eyebrow}>{capitalized(names.scene)} {String(place).padStart(2, "0")}</p>
         {editing ? (
           <form
             className={`${styles.directionForm} ${controls.fields}`}
@@ -136,7 +140,7 @@ export function SceneHeader({
 
       <div className={styles.headerActions}>
         <ConfirmDialog
-          title={`Delete ${names.scene} ${scene}?`}
+          title={`Delete ${names.scene} ${place}?`}
           confirm="Delete"
           onConfirm={() => act(() => removeScene(projectId, scene))}
           trigger={(open) => (

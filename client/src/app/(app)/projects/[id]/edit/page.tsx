@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
-import { ApiError, getProjectRules, getProjectWorkflow, listModels, listWorkflows } from "@/lib/api";
+import { NumberingProvider } from "@/components/numbering";
+import { ApiError, getNumbering, getProjectRules, getProjectWorkflow, listModels, listWorkflows } from "@/lib/api";
 import { loadSavedProject } from "@/lib/saved-project";
 import { getSessionToken, requireUser } from "@/lib/session";
 
@@ -18,21 +19,25 @@ export default async function EditProjectPage({ params }: PageProps<"/projects/[
   const token = (await getSessionToken())!;
   // Like the new-project page: only models that can run.
   const [models, rules, workflows] = await Promise.all([listModels(token), getProjectRules(token), listWorkflows(token)]);
-  const [saved, workflow] = await Promise.all([
+  const [saved, workflow, numbering] = await Promise.all([
     loadSavedProject(token, id, rules),
     getProjectWorkflow(token, id),
+    getNumbering(token, id),
   ]).catch((error) => {
     if (error instanceof ApiError && error.status === 404) notFound();
     throw error;
   });
   return (
-    <ProjectForm
-      models={models}
-      rules={rules}
-      action={saveProject.bind(null, saved.id)}
-      saved={saved}
-      workflows={workflows}
-      workflow={workflow}
-    />
+    // Which scenes' scripts use what's removed is told by their places.
+    <NumberingProvider numbering={numbering}>
+      <ProjectForm
+        models={models}
+        rules={rules}
+        action={saveProject.bind(null, saved.id)}
+        saved={saved}
+        workflows={workflows}
+        workflow={workflow}
+      />
+    </NumberingProvider>
   );
 }

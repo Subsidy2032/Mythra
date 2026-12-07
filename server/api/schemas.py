@@ -58,6 +58,7 @@ from server.production.pipeline import (
     STEPS_BY_NAME,
     ClonedVoice,
     SceneLength,
+    SceneNumbering,
     SceneSummary,
     ShotReferences,
     SlotState,
@@ -584,6 +585,22 @@ class SceneSummaryOut(BaseModel):
     @classmethod
     def of(cls, summary: SceneSummary) -> "SceneSummaryOut":
         return cls(**dataclasses.asdict(summary))
+
+
+class ShotNumberingOut(BaseModel):
+    id: str
+    effects: list[str]
+
+
+class SceneNumberingOut(BaseModel):
+    """A scene's number and its shots with their sound effects, in order; see SceneNumbering."""
+
+    number: int
+    shots: list[ShotNumberingOut]
+
+    @classmethod
+    def of(cls, scene: SceneNumbering) -> "SceneNumberingOut":
+        return cls.model_validate(dataclasses.asdict(scene))
 
 
 class ModelOut(BaseModel):

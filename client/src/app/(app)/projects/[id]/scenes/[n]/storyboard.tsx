@@ -5,7 +5,8 @@ import { Icon, type IconName } from "@/components/icon";
 import { StateBadge } from "@/components/state-badge";
 import type { Editing, Project, Shot, StepInfo } from "@/lib/api";
 import { referenceUrl, takeUrl, type TakeFileOptions } from "@/lib/files";
-import { idLabel, slotOf, STATE_LABELS, turnedOff, type Board, type Cell, type ShotRow } from "@/lib/scene-board";
+import type { SceneLabels } from "@/lib/numbering";
+import { slotOf, STATE_LABELS, turnedOff, type Board, type Cell, type ShotRow } from "@/lib/scene-board";
 
 import styles from "./scene.module.css";
 import { CutRow } from "./transitions";
@@ -103,7 +104,7 @@ function CellView({ project, cell, step, poster }: { project: Project; cell: Cel
 }
 
 /** A shot's sound effects, each opening its takes: where it starts, and what it is. */
-function EffectList({ cells, shot }: { cells: Cell[]; shot: Shot | null }) {
+function EffectList({ cells, shot, labels }: { cells: Cell[]; shot: Shot | null; labels: SceneLabels }) {
   if (!cells.length) return <span className={styles.none}>None</span>;
   return (
     <ul className={styles.effects}>
@@ -115,7 +116,7 @@ function EffectList({ cells, shot }: { cells: Cell[]; shot: Shot | null }) {
               <StateBadge state={cell.state} compact />
               <span className={styles.effectText}>
                 <span className={styles.effectWhen}>
-                  {idLabel(cell.status.target.effect!)}
+                  {labels.effect(cell.status.target.effect!)}
                   {effect && ` · ${effect.start_seconds} s`}
                 </span>
                 {effect && <span className={styles.effectWhat}>{effect.description}</span>}
@@ -132,18 +133,28 @@ function EffectList({ cells, shot }: { cells: Cell[]; shot: Shot | null }) {
  * What the shot shows and says, from the script, with the way into the shot's editor, and what it has cost and is
  * expected to (cost, null for a shot no longer in the script).
  */
-function ShotInfo({ project, row, cost }: { project: Project; row: ShotRow; cost: string | null }) {
+function ShotInfo({
+  project,
+  row,
+  cost,
+  labels,
+}: {
+  project: Project;
+  row: ShotRow;
+  cost: string | null;
+  labels: SceneLabels;
+}) {
   const { shot } = row;
   const speaker = (id: string | null) =>
     id === null ? "Narrator" : (project.characters.find((each) => each.id === id)?.name ?? id);
   const location = shot?.location && project.locations.find((each) => each.id === shot.location)?.name;
   return (
     <div className={styles.shotInfo}>
-      <p className={styles.shotNumber}>{idLabel(row.id)}</p>
+      <p className={styles.shotNumber}>{labels.shot(row.id)}</p>
       {cost && <p className={styles.shotCost}>{cost}</p>}
       {shot ? (
         <>
-          <Link href={`?edit=${row.id}`} scroll={false} className={styles.editShot} aria-label={`Edit ${idLabel(row.id)}`}>
+          <Link href={`?edit=${row.id}`} scroll={false} className={styles.editShot} aria-label={`Edit ${labels.shot(row.id)}`}>
             <Icon name="edit" size={13} />
             Edit
           </Link>
@@ -167,7 +178,7 @@ function ShotInfo({ project, row, cost }: { project: Project; row: ShotRow; cost
 /**
  * A row per shot, with a cell per step (its sound effects together), in the order the steps run, and between shots,
  * how each follows the one before it (editing.cuts), which can be changed unless busy. shotCosts: by shot, what it has
- * cost and is expected to.
+ * cost and is expected to. labels: what the scene's shots and sound effects are called.
  */
 export function Storyboard({
   project,
@@ -177,6 +188,7 @@ export function Storyboard({
   busy,
   editing,
   maxTransitionSeconds,
+  labels,
 }: {
   project: Project;
   board: Board;
@@ -186,6 +198,7 @@ export function Storyboard({
   busy: boolean;
   editing: Editing;
   maxTransitionSeconds: number;
+  labels: SceneLabels;
 }) {
   // The shot's own image, to show its video by before the video plays.
   const posterStep = board.shotSteps.find((step) => step.scope === "shot" && step.media === "image");
@@ -230,12 +243,12 @@ export function Storyboard({
                     )}
                     <tr>
                       <th scope="row">
-                        <ShotInfo project={project} row={row} cost={shotCosts[row.id] ?? null} />
+                        <ShotInfo project={project} row={row} cost={shotCosts[row.id] ?? null} labels={labels} />
                       </th>
                       {board.shotSteps.map((step) => (
                         <td key={step.name} data-label={step.label}>
                           {step.scope === "effect" ? (
-                            <EffectList cells={row.cells[step.name] ?? []} shot={row.shot} />
+                            <EffectList cells={row.cells[step.name] ?? []} shot={row.shot} labels={labels} />
                           ) : (
                             row.cells[step.name]?.map((cell) => (
                               <CellView key={cell.key} project={project} cell={cell} step={step} poster={poster} />

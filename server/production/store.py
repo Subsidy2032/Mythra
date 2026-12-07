@@ -355,6 +355,26 @@ class ProjectStore:
             query = select(SceneRow.number).where(SceneRow.project_id == project_id).order_by(SceneRow.number)
             return list(session.scalars(query))
 
+    def selected_contents(self, project_id: str, step_name: str) -> dict[int, dict | None]:
+        """The content of the selected take of a step's scene output (such as the script) in every scene, by scene
+        number in order; None for a scene without one. Reads only those takes, not the scenes' other outputs."""
+        slot = and_(
+            SlotRow.project_id == SceneRow.project_id,
+            SlotRow.scene_number == SceneRow.number,
+            SlotRow.step == step_name,
+            SlotRow.shot.is_(None),
+        )
+        take = and_(TakeRow.slot_id == SlotRow.id, TakeRow.number == SlotRow.selected)
+        query = (
+            select(SceneRow.number, TakeRow.content)
+            .outerjoin(SlotRow, slot)
+            .outerjoin(TakeRow, take)
+            .where(SceneRow.project_id == project_id)
+            .order_by(SceneRow.number)
+        )
+        with self.sessions() as session:
+            return {number: content for number, content in session.execute(query)}
+
     def load_scene(self, project_id: str, number: int) -> SceneState:
         with self.sessions() as session:
             row = session.get(SceneRow, (project_id, number))

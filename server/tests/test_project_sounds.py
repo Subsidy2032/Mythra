@@ -90,7 +90,7 @@ def test_script_prompt_says_when_there_are_no_tracks_of_a_kind(pipeline, project
 
 
 @pytest.mark.parametrize(("script", "error"), [
-    (haunted(effect_track="ghost"), "sfx_01 in shot_01 refers to unknown track 'ghost'"),
+    (haunted(effect_track="ghost"), "Effect 1 in Shot 1 refers to unknown track 'ghost'"),
     (haunted(effect_track="halls"), "uses track 'halls', which is ambience, not a sound effect"),
     (haunted(ambience_track="whisper"), "uses track 'whisper', which is a sound effect, not ambience"),
     (haunted(music={"needed": True, "variation_of": "halls"}), "which is ambience, not music"),

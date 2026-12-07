@@ -6,11 +6,12 @@ import { useEffect, useMemo, useReducer, useRef, useState, useTransition, type K
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { useNames } from "@/components/names";
+import { useNumbering, useSceneLabels } from "@/components/numbering";
 import type { Graphic, ProjectRules, SceneEdit, Timeline } from "@/lib/api";
 import type { SaveState } from "@/lib/action-errors";
+import { scenePlace } from "@/lib/numbering";
 import { andList } from "@/lib/project-form";
 import { capitalized } from "@/lib/workflow";
-import { idLabel } from "@/lib/scene-board";
 import {
   cardAt,
   cardBox,
@@ -97,6 +98,8 @@ export function Editor({
   addGraphic: AddGraphic;
 }) {
   const names = useNames();
+  const labels = useSceneLabels();
+  const numbering = useNumbering();
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const room = useRef<HTMLDivElement>(null);
@@ -193,7 +196,7 @@ export function Editor({
     }
   }
 
-  const title = only ? idLabel(only) : `${capitalized(names.scene)} ${scene}`;
+  const title = only ? labels.shot(only) : `${capitalized(names.scene)} ${scenePlace(numbering, scene)}`;
   const busyTitle = busy ? BUSY : undefined;
   return (
     <dialog
@@ -327,7 +330,7 @@ export function Editor({
             ))}
             {resynced.length > 0 && (
               <p className={styles.warning}>
-                Saving moves the lip-synced line of {andList(resynced.map(idLabel))}, so lip sync has to be made again
+                Saving moves the lip-synced line of {andList(resynced.map(labels.shot))}, so lip sync has to be made again
                 before the {names.scene} can be put together.
               </p>
             )}

@@ -8,6 +8,7 @@ from sqlalchemy import delete, inspect, select, text
 
 from server.constants.ai_platforms import ModelType
 from server.db.tables import Base, ModelRow, PlatformRow
+from server.production.models import Editing
 
 
 def clear_catalog(connection):
@@ -230,4 +231,36 @@ def test_edits_move_onto_the_video_takes_in_use_and_back(db_engine):
             "shots": {"shot_01": {"trim_start_seconds": 0.5, "line_gain_db": -3}, "shot_02": {"trim_end_seconds": 1}},
             "effects": {"sfx_01": {"trim_end_seconds": 0.5, "gain_db": 2}, "sfx_02": {"removed": True}},
         }
+        transaction.rollback()
+
+
+def test_a_scene_without_edits_loses_its_empty_effects(db_engine):
+    # As the editor saved a scene before edits belonged to takes, with nothing edited.
+    old = {"cuts": {}, "shots": {}, "effects": {}, "ending": {"fade_seconds": 1.0, "black_seconds": 0.0}}
+    with db_engine.connect() as connection, connection.begin() as transaction:
+        config = alembic_config(connection)
+        clear_catalog(connection)
+        command.downgrade(config, "8f3a61c2d4e7")
+        connection.execute(text(
+            "INSERT INTO projects (id, title, premise, style, aspect_ratio, narrator_voices, version) "
+            "VALUES ('p', 'P', 'P', '', '16:9', '{}', 1)"
+        ))
+        connection.execute(
+            text("INSERT INTO scenes (project_id, number, next_shot_number, version, editing) "
+                 "VALUES ('p', 1, 1, 1, CAST(:editing AS jsonb))"),
+            {"editing": json.dumps(old)},
+        )
+        editing = "SELECT editing FROM scenes WHERE project_id = 'p'"
+        expected = {"cuts": {}, "ending": {"fade_seconds": 1.0, "black_seconds": 0.0}}
+
+        command.upgrade(config, "05a3a56f3fa9")
+        assert connection.scalar(text(editing)) == expected
+
+        # A database upgraded before edits_by_take dropped it still has it, until the migration after.
+        connection.execute(
+            text("UPDATE scenes SET editing = CAST(:editing AS jsonb)"), {"editing": json.dumps(old)},
+        )
+        command.upgrade(config, "b6e2d47a9c13")
+        assert connection.scalar(text(editing)) == {**expected, "shots": {}}
+        Editing.model_validate(connection.scalar(text(editing)))
         transaction.rollback()

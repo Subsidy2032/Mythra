@@ -81,6 +81,9 @@ def upgrade() -> None:
         old_shots = editing.pop("shots", {})
         old_effects = editing.pop("effects", {})
         if not old_shots and not old_effects:
+            # Nothing to move, but an empty editing.effects still goes, since Editing no longer has it.
+            if "effects" in (row.editing or {}):
+                _save(connection, row, editing)
             continue
         selected = _selected(connection, row.project_id, row.number)
         edits: dict[str, dict] = {

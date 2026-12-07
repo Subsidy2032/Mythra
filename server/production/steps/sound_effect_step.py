@@ -10,7 +10,7 @@ from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.formats import max_seconds
 from server.production.steps.tracks import TrackKindInfo, copy_track, track_plan
 from server.production.target import Target
-from server.production.timing import check_effect_fits, line_dependencies, shot_seconds
+from server.production.timing import check_effect_fits, effect_name, line_dependencies, shot_seconds
 
 
 class SoundEffectStep(Step):
@@ -57,13 +57,14 @@ class SoundEffectStep(Step):
         shot = ctx.shot(target)
         effect = next((effect for effect in shot.sounds if effect.id == target.effect), None)
         if effect is None:
-            raise StepError(f"{shot.id} has no sound effect {target.effect}")
-        check_effect_fits(effect, shot, shot_seconds(ctx, target.scene_number, shot.assigned_id))
+            raise StepError(f"That sound effect isn't in {ctx.shot_name(shot.assigned_id)} any more")
+        check_effect_fits(ctx, effect, shot, shot_seconds(ctx, target.scene_number, shot.assigned_id))
         if effect.track is not None:
             return track_plan(ctx, effect.track, "effect")
         model = ctx.model(self)
         if effect.duration_seconds > max_seconds(model):
-            raise StepError(f"{effect.id} lasts {effect.duration_seconds:g}s but {model} makes at most "
+            raise StepError(f"{effect_name(shot, effect)} of {ctx.shot_name(shot.assigned_id)} lasts "
+                            f"{effect.duration_seconds:g}s but {model} makes at most "
                             f"{model.max_seconds}s")
         location = ctx.project.location(shot.location) if shot.location else None
         prompt = effect.description + (f". Setting: {location.name}" if location else "")

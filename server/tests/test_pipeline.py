@@ -8,7 +8,7 @@ from server.clients.base_client import ClientNotFoundError
 from server.clients.errors import ProviderError
 from server.constants.ai_platforms import Model, ModelType
 from server.production import pipeline as pipeline_module
-from server.production.models import ModelChoice, Script
+from server.production.models import Cut, ModelChoice, Script
 from server.production.pipeline import (
     Action,
     SceneNumbering,
@@ -256,6 +256,22 @@ def test_numbering_follows_the_order_of_scenes_and_scripts(pipeline, project_id,
     ]
     with pytest.raises(ProjectNotFoundError):
         pipeline.numbering("nope")
+
+
+def test_messages_name_scenes_and_shots_by_their_places(pipeline, project_id, kit):
+    first = run_script(pipeline, project_id)
+    second = run_script(pipeline, project_id)
+    # Written again, its shots are shot_03 and shot_04; with the first scene gone, it's scene 1.
+    pipeline.redo(project_id, second, "script")
+    pipeline.delete_scene(project_id, first)
+
+    with pytest.raises(ValueError, match="Shot 1 is the scene's first shot"):
+        pipeline.set_cut(project_id, second, "shot_03", Cut(kind="dissolve"))
+    with pytest.raises(StepNotReadyError, match=r"video can't run yet: scene 1, Shot 2 waits on voice for scene 1, "
+                                                r"Shot 2 \(pending\)"):
+        pipeline.run(project_id, second, "video", "shot_04")
+    with pytest.raises(ValueError, match="That shot isn't in scene 1's script any more"):
+        pipeline.run(project_id, second, "video", "shot_01")
 
 
 def test_changing_direction_makes_the_script_stale_but_not_its_voices(pipeline, project_id, kit):

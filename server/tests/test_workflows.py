@@ -315,7 +315,7 @@ def test_messages_say_what_the_workflow_calls_a_scene(pipeline, kit, kit_catalog
         pipeline.timeline(project_id, scene)
 
     pipeline.run(project_id, scene, "script")
-    with pytest.raises(StepNotReadyError, match="clip 1 shot_01 waits on"):
+    with pytest.raises(StepNotReadyError, match="clip 1, Shot 1 waits on"):
         pipeline.run(project_id, scene, "video")
     [prompt] = kit.calls_of(ModelType.TEXT)
     assert prompt.startswith("You are writing the next clip of a series.")

@@ -83,7 +83,9 @@ class Target:
         return step_name, cls.for_scene(scene)
 
     def describe(self) -> str:
-        """Such as "scene 1 shot_02", with what the current project's workflow calls a scene (see names.py)."""
+        """Such as "scene 1 shot_02", with what the current project's workflow calls a scene (see names.py): by the
+        scene's number and the shot's and effect's IDs, for logs. Messages for people name it as they number it, by
+        places (StepContext.describe)."""
         if self.is_asset:
             image = "" if self.image is None else f" image {self.image}"
             return f"{self.asset_kind} {self.asset_id}{image}"

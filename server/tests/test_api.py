@@ -374,7 +374,7 @@ def test_transitions(client, pipeline, project_id, produced):
 
     first = client.put(SCENE_1 + "/cuts/shot_01", json={"kind": "dissolve", "seconds": 1})
     assert (first.status_code, first.json()["detail"]) == (
-        400, "shot_01 is the scene's first shot, so no shot comes before it; its fade in is the scene's"
+        400, "Shot 1 is the scene's first shot, so no shot comes before it; its fade in is the scene's"
     )
     assert client.put(SCENE_1 + "/cuts/shot_09", json={"kind": "dissolve"}).status_code == 404
     assert client.put(SCENE_1 + "/cuts/shot_02", json={"kind": "wipe"}).status_code == 422
@@ -425,7 +425,7 @@ def test_editing_a_scene(client, pipeline, project_id, produced):
         "editing": {**editing, "shots": {"shot_01": {"1": {"trim_end_seconds": 2}}}},
     })
     assert (refused.status_code, refused.json()["detail"]) == (
-        400, "shot_01's line ends 3.0s into its 4s clip, and 2s is trimmed off its end; trim less, or move the line"
+        400, "Shot 1's line ends 3.0s into its 4s clip, and 2s is trimmed off its end; trim less, or move the line"
     )
     assert client.get(SCENE_1).json()["editing"] == scene["editing"]
     negative = {"editing": {**editing, "shots": {"shot_01": {"1": {"line_start_seconds": -1}}}}}

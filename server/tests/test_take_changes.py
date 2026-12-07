@@ -146,7 +146,7 @@ def test_only_images_are_changed(pipeline, project_id, produced):
 
 
 def test_a_take_the_output_doesnt_have_cant_be_changed(pipeline, project_id, produced):
-    with pytest.raises(LookupError, match="keyframe for scene 1 shot_02 has no take 7"):
+    with pytest.raises(LookupError, match="keyframe for scene 1, Shot 2 has no take 7"):
         pipeline.change_action(project_id, produced, "keyframe", 7, shot="shot_02")
 
 
@@ -170,7 +170,7 @@ def test_a_failed_change_leaves_the_output_as_it_was(pipeline, project_id, kit, 
 
     kit.handlers[ModelType.IMAGE] = refuse
 
-    with pytest.raises(StepFailedError, match="shot_02 failed: The model's provider is busy or can't be reached"):
+    with pytest.raises(StepFailedError, match="Shot 2 failed: The model's provider is busy or can't be reached"):
         change(pipeline, project_id, produced, "keyframe", 1, "Remove the water", shot="shot_02")
 
     slot = pipeline.slot(project_id, produced, "keyframe", shot="shot_02")

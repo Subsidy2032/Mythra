@@ -93,7 +93,7 @@ def test_a_take_saved_since_its_slot_was_loaded_conflicts(pipeline, store, proje
     first, second = store.load_scene(project_id, scene), store.load_scene(project_id, scene)
     store.save_slot(project_id, "voice", SHOT_1, voice_take(store, project_id, first, SHOT_1))
 
-    with pytest.raises(ConcurrentEditError, match="Take 1 of voice for scene 1 shot_01 was saved by someone else"):
+    with pytest.raises(ConcurrentEditError, match="Take 1 of voice was saved by someone else"):
         store.save_slot(project_id, "voice", SHOT_1, voice_take(store, project_id, second, SHOT_1))
     assert len(store.load_scene(project_id, scene).slots[SHOT_1.slot_key("voice")].takes) == 1
 
@@ -255,7 +255,7 @@ def test_a_used_up_day_fails_the_target_saying_when_it_frees_up(pipeline, queue,
 
     finished = queue.get(job.id)
     failure, reason = (finished.error or "").split(": ", 1)
-    assert (finished.status, failure) == ("failed", "voice failed for scene 1 shot_02")
+    assert (finished.status, failure) == ("failed", "voice failed for scene 1, Shot 2")
     assert reason.startswith("kit/kit-speech takes 1 a day, all used in the last 24 hours; more from ")
     assert (finished.progress, finished.waiting) == ([{"step": "voice", "scene": scene, "shot": "shot_01"}], [])
     # It shows up as a failed output, which can be run again once the limit frees up.
@@ -570,7 +570,7 @@ def test_a_target_whose_dependencies_nothing_will_make_fails(live_pipeline, live
     finished = live_queue.get(job.id)
     assert finished.status == "failed"
     assert finished.error.startswith(
-        "video can't run yet: scene 1 shot_01 waits on voice for scene 1 shot_01 (pending)"
+        "video can't run yet: scene 1, Shot 1 waits on voice for scene 1, Shot 1 (pending)"
     )
     assert kit.calls_of(ModelType.VIDEO) == []
 

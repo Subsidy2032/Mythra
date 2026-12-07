@@ -71,7 +71,7 @@ class LipSyncStep(Step):
             return
         keyframe = ctx.selected_take(KeyframeStep.NAME, target)
         if keyframe is None:
-            raise StepError(f"{target.describe()} has no keyframe to mark the speaker on yet")
+            raise StepError(f"{ctx.describe(target)} has no keyframe to mark the speaker on yet")
         if keyframe.number != settings.speaker.keyframe:
             raise ValueError(f"Keyframe take {keyframe.number} is in use; mark the speaker on that one")
 

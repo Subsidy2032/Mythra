@@ -130,7 +130,7 @@ def test_an_effect_track_still_has_to_start_within_its_shot(pipeline, sounds, ki
     script["shots"][0]["sounds"][0]["start_seconds"] = 4.0
     scene = scene_with(pipeline, sounds, kit, script)
 
-    with pytest.raises(StepFailedError, match="starts at 4s but shot_01's clip is 4s"):
+    with pytest.raises(StepFailedError, match="starts at 4s but Shot 1's clip is 4s"):
         pipeline.run(sounds, scene, "sound_effect")
 
 

@@ -76,7 +76,7 @@ from server.production.models import (
     VoiceSample,
     check_document_sizes,
 )
-from server.production.names import Names, names, with_names
+from server.production.names import Names, with_names
 from server.production.steps.base_step import Plan, Step, StepError
 from server.production.steps.reference_image_step import (
     must_match,
@@ -197,6 +197,8 @@ class Blockers:
 
     dependencies: dict[Action, SlotState]
     needs: str | None = None
+    # What people call a target, for saying why it waits (StepContext.describe).
+    name: Callable[[Target], str] = field(default=Target.describe, compare=False, repr=False)
 
     @property
     def waiting_on(self) -> list[Action]:
@@ -207,14 +209,14 @@ class Blockers:
         return bool(self.waiting_on) or self.needs is not None
 
     def describe(self, target: Target) -> str:
-        """Why the target can't run, such as "scene 1 shot_02 waits on video for scene 1 shot_02 (pending)"."""
+        """Why the target can't run, such as "scene 1, Shot 2 waits on video for scene 1, Shot 2 (pending)"."""
         reasons = []
         if self.waiting_on:
-            waiting = ", ".join(f"{dep.step} for {dep.target.describe()} ({self.dependencies[dep]})"
+            waiting = ", ".join(f"{dep.step} for {self.name(dep.target)} ({self.dependencies[dep]})"
                                 for dep in self.waiting_on)
-            reasons.append(f"{target.describe()} waits on {waiting}")
+            reasons.append(f"{self.name(target)} waits on {waiting}")
         if self.needs is not None:
-            reasons.append(f"{target.describe()}: {self.needs}")
+            reasons.append(f"{self.name(target)}: {self.needs}")
         return "; ".join(reasons)
 
 
@@ -1110,10 +1112,11 @@ class Pipeline:
         ctx = self._context(project_id, scene)
         shot_ids = [each.assigned_id for each in ctx.script().shots]
         if shot not in shot_ids:
-            raise LookupError(f"{names().capital_scene} {scene}'s script has no shot {shot!r}")
+            raise LookupError(f"That shot isn't in {ctx.scene_name(scene)}'s script any more")
         if shot == shot_ids[0]:
             raise ValueError(
-                f"{shot} is the scene's first shot, so no shot comes before it; its fade in is the scene's"
+                f"{ctx.shot_name(shot)} is the scene's first shot, so no shot comes before it; its fade in is the "
+                "scene's"
             )
         state = ctx.current_scene
         cuts = {key: value for key, value in state.editing.cuts.items() if key != shot}
@@ -1282,7 +1285,7 @@ class Pipeline:
         self.store.save_slot(project_id, action.step, action.target, slot)
         with log_context(step=action.step, target=action.target.describe()):
             log_event(logger, logging.WARNING, "step failed", error=message)
-        return StepFailedError(f"{action.step} failed for {action.target.describe()}: {message}")
+        return StepFailedError(f"{action.step} failed for {ctx.describe(action.target)}: {message}")
 
     # Editing
 
@@ -1398,7 +1401,7 @@ class Pipeline:
         current, slot.settings = slot.settings, {}
         unneeded = self._plan_if_ready(ctx, step, target)
         if unneeded is not None and unneeded.skip_reason is not None:
-            raise ValueError(f"{step_name} for {target.describe()} isn't needed: {unneeded.skip_reason}")
+            raise ValueError(f"{step_name} for {ctx.describe(target)} isn't needed: {unneeded.skip_reason}")
         slot.settings = current
         try:
             step.check_settings(ctx, target, checked)
@@ -1623,7 +1626,7 @@ class Pipeline:
             try:
                 plan = ctx.plan(step, target)
             except StepError as error:
-                raise StepNotReadyError(f"Can't change {step.NAME} for {target.describe()} yet: {error}") from error
+                raise StepNotReadyError(f"Can't change {step.NAME} for {ctx.describe(target)} yet: {error}") from error
             model = ctx.model(step)
             seed = _new_seed() if model.supports_seed else None
             prompt = CHANGE_PROMPT.format(change=change)
@@ -1643,7 +1646,7 @@ class Pipeline:
                           exc_info=_traceback(error, failure), seconds=_since(started), error=failure.detail,
                           ref=failure.ref)
                 raise StepFailedError(
-                    f"Changing take {take} of {step.NAME} for {target.describe()} failed: {failure.message}"
+                    f"Changing take {take} of {step.NAME} for {ctx.describe(target)} failed: {failure.message}"
                 ) from error
             slot = ctx.slot(step.NAME, target)
             new = self.store.add_take(
@@ -1696,9 +1699,9 @@ class Pipeline:
         try:
             source = ctx.slot(step.NAME, target).take(take)
         except LookupError:
-            raise LookupError(f"{step.NAME} for {target.describe()} has no take {take}") from None
+            raise LookupError(f"{step.NAME} for {ctx.describe(target)} has no take {take}") from None
         if source.media_key is None:
-            raise ValueError(f"Take {take} of {step.NAME} for {target.describe()} has no file to change")
+            raise ValueError(f"Take {take} of {step.NAME} for {ctx.describe(target)} has no file to change")
         model = ctx.model(step)
         if model.max_reference_images < 1:
             raise ValueError(f"{model} can't take an image to change; choose a model that takes reference images")
@@ -1753,7 +1756,7 @@ class Pipeline:
             if shot is None or effect is None:
                 raise ValueError(f"{step_name} is per sound effect, so a shot and an effect are needed")
             if effect not in {e.id for e in self._shot(ctx, scene, shot).sounds}:
-                raise ValueError(f"{shot} has no sound effect {effect!r}")
+                raise ValueError(f"That sound effect isn't in {ctx.shot_name(shot)} any more")
             return Target.for_effect(scene, shot, effect)
         if effect is not None:
             raise ValueError(f"{step_name} isn't per sound effect")
@@ -1761,7 +1764,7 @@ class Pipeline:
             if shot is None:
                 raise ValueError(f"{step_name} is per shot, so a shot is needed")
             if shot not in {s.id for s in ctx.shots()}:
-                raise ValueError(f"{names().capital_scene} {scene} has no shot {shot!r}")
+                raise ValueError(f"That shot isn't in {ctx.scene_name(scene)}'s script any more")
             return Target.for_shot(scene, shot)
         if shot is not None:
             raise ValueError(f"{step_name} isn't per shot")
@@ -1773,7 +1776,7 @@ class Pipeline:
         for candidate in ctx.shots():
             if candidate.id == shot:
                 return candidate
-        raise ValueError(f"{names().capital_scene} {scene} has no shot {shot!r}")
+        raise ValueError(f"That shot isn't in {ctx.scene_name(scene)}'s script any more")
 
     def _state(self, ctx: StepContext, step: Step, target: Target) -> tuple[SlotState, str | None]:
         slot = ctx.slot(step.NAME, target)
@@ -1812,6 +1815,7 @@ class Pipeline:
                 for dep_name, dep_target in step.dependencies(ctx, target)
             },
             needs=step.needs(ctx, target),
+            name=ctx.describe,
         )
 
     def _statuses(self, ctx: StepContext) -> list[SlotStatus]:
@@ -1944,7 +1948,7 @@ class Pipeline:
             log_event(logger, logging.WARNING if failure.expected else logging.ERROR, "step failed",
                       exc_info=_traceback(error, failure), seconds=_since(started), error=failure.detail,
                       ref=failure.ref)
-            raise StepFailedError(f"{step.NAME} failed for {target.describe()}: {slot.error}") from error
+            raise StepFailedError(f"{step.NAME} failed for {ctx.describe(target)}: {slot.error}") from error
         self._save_recording(ctx, step, target, take)
         if take is None:
             _info("step skipped", reason=plan.skip_reason)
@@ -2045,7 +2049,7 @@ class Pipeline:
         try:
             input_hash = ctx.plan_hash(ctx.plan(step, target))
         except StepError as error:
-            raise StepNotReadyError(f"Can't upload {step.NAME} for {target.describe()} yet: {error}") from error
+            raise StepNotReadyError(f"Can't upload {step.NAME} for {ctx.describe(target)} yet: {error}") from error
         slot = ctx.slot(step.NAME, target)
         take = self.store.add_take(
             ctx.project.id,
@@ -2070,11 +2074,11 @@ class Pipeline:
 
     def _accept(self, ctx: StepContext, step: Step, target: Target) -> None:
         slot = ctx.slot(step.NAME, target)
-        take = _require(slot.selected_take(), f"No {step.NAME} take is selected for {target.describe()}")
+        take = _require(slot.selected_take(), f"No {step.NAME} take is selected for {ctx.describe(target)}")
         try:
             take.input_hash = ctx.plan_hash(ctx.plan(step, target))
         except StepError as error:
-            raise StepNotReadyError(f"Can't accept {step.NAME} for {target.describe()}: {error}") from error
+            raise StepNotReadyError(f"Can't accept {step.NAME} for {ctx.describe(target)}: {error}") from error
         slot.error = None
         ctx.save()
         _info("take accepted", step=step.NAME, target=target.describe(), take=take.number)
@@ -2100,7 +2104,7 @@ class Pipeline:
     def _take(self, ctx: StepContext, step_name: str, target: Target, take: int | None) -> Take:
         slot = ctx.slot(step_name, target)
         chosen = slot.selected_take() if take is None else slot.take(take)
-        return _require(chosen, f"No {step_name} take is selected for {target.describe()}")
+        return _require(chosen, f"No {step_name} take is selected for {ctx.describe(target)}")
 
 
 def _reference_targets(project: Project) -> list[Target]:

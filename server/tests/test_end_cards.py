@@ -309,7 +309,7 @@ def test_the_card_is_in_the_plan_only_when_the_scene_has_one(pipeline, project_i
 @pytest.mark.parametrize(("card", "problem"), [
     ({"graphic": "missing"}, "The end card's graphic 'missing' isn't in the film"),
     ({"after_seconds": 0}, "The end card isn't shown"),
-    ({"over_seconds": 5}, "comes in 5s before the picture ends, but shot_02, the last shot, plays 4s"),
+    ({"over_seconds": 5}, "comes in 5s before the picture ends, but Shot 2, the last shot, plays 4s"),
     ({"after_seconds": 1, "fade_in_seconds": 1, "fade_out_seconds": 0.5}, "but it's shown for 1s"),
 ])
 def test_a_card_that_doesnt_fit_is_refused(pipeline, project_id, scene, card, problem):

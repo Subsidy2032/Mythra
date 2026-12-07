@@ -395,7 +395,7 @@ def test_lipsync_waits_for_its_speaker_to_be_marked(pipeline, project_id, scene,
     status = lipsync_status(pipeline, project_id, scene)
     assert (status.state, status.ready, status.needs) == ("pending", False, "Mark the speaker's face on the keyframe")
     assert ("lipsync", "shot_02") not in {(a.step, a.target.shot) for a in pipeline.next_actions(project_id, scene)}
-    with pytest.raises(StepNotReadyError, match="shot_02: Mark the speaker's face on the keyframe"):
+    with pytest.raises(StepNotReadyError, match="Shot 2: Mark the speaker's face on the keyframe"):
         pipeline.run(project_id, scene, "lipsync", shot="shot_02")
     with pytest.raises(StepNotReadyError, match="Mark the speaker's face"):
         pipeline.redo(project_id, scene, "lipsync", shot="shot_02")
@@ -509,12 +509,12 @@ def test_a_marked_speaker_stays_when_another_keyframe_take_is_chosen(pipeline, p
 
 
 def test_a_speaker_is_only_marked_where_lipsync_needs_one(pipeline, project_id, scene, kit):
-    with pytest.raises(StepNotReadyError, match="shot_02 has no keyframe to mark the speaker on yet"):
+    with pytest.raises(StepNotReadyError, match="scene 1, Shot 2 has no keyframe to mark the speaker on yet"):
         mark(pipeline, project_id, scene, 0.5)
     video_made(pipeline, project_id, scene)
-    with pytest.raises(ValueError, match="lipsync for scene 1 shot_03 isn't needed: Only dialogue shots need lip sync"):
+    with pytest.raises(ValueError, match="lipsync for scene 1, Shot 3 isn't needed: Only dialogue shots need lip sync"):
         mark(pipeline, project_id, scene, 0.5, shot="shot_03")
-    with pytest.raises(ValueError, match="shot_03 isn't needed: Only dialogue shots need lip sync"):
+    with pytest.raises(ValueError, match="Shot 3 isn't needed: Only dialogue shots need lip sync"):
         pipeline.set_settings(project_id, scene, "lipsync", {"needed": False}, shot="shot_03")
     with pytest.raises(ValueError, match="video takes no settings"):
         mark(pipeline, project_id, scene, 0.5, step="video")

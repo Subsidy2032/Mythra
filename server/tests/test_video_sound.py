@@ -178,14 +178,14 @@ def test_a_marked_line_holds_a_trim_where_it_is(pipeline, kit, kit_catalog):
         pipeline.edit_scene(project_id, scene, Editing(shots={"shot_01": {take: ShotEdit(**fields)}}))
 
     # The script plans the line from the clip's start, so its start can't be trimmed until it's marked later.
-    with pytest.raises(ValueError, match=r"shot_01's line starts 0s into its clip, and 0\.3s is trimmed off its start"):
+    with pytest.raises(ValueError, match=r"Shot 1's line starts 0s into its clip, and 0\.3s is trimmed off its start"):
         edit(trim_start_seconds=0.3)
     edit(trim_start_seconds=0.3, line_heard=Heard(start_seconds=0.4, seconds=1.2))
-    with pytest.raises(ValueError, match=r"shot_01's line ends 4\.5s into its 4s clip, after it ends"):
+    with pytest.raises(ValueError, match=r"Shot 1's line ends 4\.5s into its 4s clip, after it ends"):
         edit(line_heard=Heard(start_seconds=3.5, seconds=1))
-    with pytest.raises(ValueError, match="sfx_01 is marked as heard until 5s into shot_01's clip, but the clip is 4s"):
+    with pytest.raises(ValueError, match="Effect 1 of Shot 1 is marked as heard until 5s into its clip, but the clip"):
         edit(effects_heard={"sfx_01": Heard(start_seconds=3, seconds=2)})
-    with pytest.raises(ValueError, match=r"sfx_01 starts 0\.5s into shot_01's clip, in a part trimmed off it"):
+    with pytest.raises(ValueError, match=r"Effect 1 starts 0\.5s into Shot 1's clip, in a part trimmed off it"):
         edit(trim_start_seconds=1, line_heard=Heard(start_seconds=1, seconds=1))
 
 

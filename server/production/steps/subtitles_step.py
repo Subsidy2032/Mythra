@@ -64,11 +64,12 @@ class SubtitlesStep(Step):
             if shot.line and ctx.workflow.maker("line") is not None:
                 heard = heard_line(ctx, target.scene_number, shot, played)
                 if heard is None:
-                    raise StepError(f"{shot.id} has no voice take yet, so its line can't be timed")
+                    name = ctx.shot_name(shot.assigned_id)
+                    raise StepError(f"{name} has no voice take yet, so its line can't be timed")
                 start = time.at(heard.start)
                 cues.append(_cue(shot.assigned_id, start, start + heard.seconds, _line_text(ctx, shot)))
             for effect in kept_effects(ctx, shot) if ctx.workflow.maker("effect") is not None else []:
-                check_effect_fits(effect, shot, time.clip_seconds, played)
+                check_effect_fits(ctx, effect, shot, time.clip_seconds, played)
                 heard = heard_effect(effect, played)
                 start = time.at(heard.start)
                 # An effect played from a track may have no description.

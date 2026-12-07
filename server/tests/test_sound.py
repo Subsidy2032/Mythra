@@ -99,7 +99,7 @@ def test_effect_starting_after_its_shot_ends_fails_before_calling_the_provider(p
     script.shots[0].sounds[1].start_seconds = 5.0
     pipeline.edit_script(project_id, scene, script)
 
-    with pytest.raises(StepFailedError, match="sfx_02 starts at 5s but shot_01's clip is 4s"):
+    with pytest.raises(StepFailedError, match="Effect 2 starts at 5s but Shot 1's clip is 4s"):
         pipeline.run(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_02")
     assert kit.calls_of(ModelType.SOUND) == []
 
@@ -145,7 +145,7 @@ def test_running_one_shot_runs_only_its_effects(pipeline, project_id, scene, kit
     "kwargs, message",
     [
         ({"shot": "shot_01"}, "a shot and an effect are needed"),
-        ({"shot": "shot_01", "effect": "sfx_09"}, "no sound effect"),
+        ({"shot": "shot_01", "effect": "sfx_09"}, "That sound effect isn't in Shot 1 any more"),
     ],
     ids=["missing-effect", "unknown-effect"],
 )

@@ -245,8 +245,8 @@ def lay_out(ctx, scene: int) -> tuple[SceneTimeline, list[str]]:
         timeline.append(ShotTime(shot, start, seconds, cut, edit.trim_start_seconds, clip))
         start += seconds
     if timeline:
-        problems += _fade_problems(editing.opening, "fade in", timeline[0])
-        problems += _fade_problems(editing.ending, "fade out", timeline[-1])
+        problems += _fade_problems(ctx, editing.opening, "fade in", timeline[0])
+        problems += _fade_problems(ctx, editing.ending, "fade out", timeline[-1])
     if editing.end_card:
         problems += _card_problems(ctx, editing.end_card, timeline[-1] if timeline else None)
     return SceneTimeline(timeline, editing.opening, editing.ending, editing.end_card), problems
@@ -261,9 +261,10 @@ def _trim_problems(ctx, scene: int, shot: Shot, clip: float, edit: ShotEdit) -> 
     # A clip is made long enough for its line where the script plans it.
     if not head and not tail and edit.line_start_seconds is None and edit.line_heard is None:
         return []
+    name = ctx.shot_name(shot.assigned_id)
     if clip - head - tail < MIN_SHOT_SECONDS:
         return [
-            f"{shot.id}'s clip is {clip}s and {head + tail:g}s is trimmed off it, but a shot keeps at least "
+            f"{name}'s clip is {clip}s and {head + tail:g}s is trimmed off it, but a shot keeps at least "
             f"{MIN_SHOT_SECONDS:g}s"
         ]
     if not shot.line:
@@ -273,14 +274,14 @@ def _trim_problems(ctx, scene: int, shot: Shot, clip: float, edit: ShotEdit) -> 
     end = None if heard is None else heard.end
     if start < head:
         return [
-            f"{shot.id}'s line starts {start:g}s into its clip, and {head:g}s is trimmed off its start; trim less, or "
+            f"{name}'s line starts {start:g}s into its clip, and {head:g}s is trimmed off its start; trim less, or "
             "move the line"
         ]
     if end is not None and end > clip - tail + _ROUNDING:
         if not tail:
-            return [f"{shot.id}'s line ends {end:.1f}s into its {clip}s clip, after it ends; move the line earlier"]
+            return [f"{name}'s line ends {end:.1f}s into its {clip}s clip, after it ends; move the line earlier"]
         return [
-            f"{shot.id}'s line ends {end:.1f}s into its {clip}s clip, and {tail:g}s is trimmed off its end; trim "
+            f"{name}'s line ends {end:.1f}s into its {clip}s clip, and {tail:g}s is trimmed off its end; trim "
             "less, or move the line"
         ]
     return []
@@ -296,28 +297,30 @@ def _cut_problems(ctx, scene: int, before: ShotTime, shot: Shot, seconds: float,
         return []
     used = cut.seconds if cut.kind == "dissolve" else cut.seconds / 2
     name = "dissolve" if cut.kind == "dissolve" else "fade through black"
+    into = ctx.shot_name(shot.assigned_id)
     for other, other_seconds in ((before.shot, before.seconds), (shot, seconds)):
         if used > other_seconds / 2:
             return [
-                f"The {name} into {shot.id} is {cut.seconds:g}s, but a transition can take at most half of a shot, "
-                f"and {other.id}'s clip is {other_seconds:g}s"
+                f"The {name} into {into} is {cut.seconds:g}s, but a transition can take at most half of a shot, "
+                f"and {ctx.shot_name(other.assigned_id)}'s clip is {other_seconds:g}s"
             ]
     line = played_line_end(ctx, scene, before.shot, shot_edit(ctx, before.shot))
     # How long the shot it leaves plays after its line.
     after_line = None if line is None else before.seconds - (line - before.offset)
     if cut.kind == "dissolve" and after_line is not None and cut.seconds > after_line:
         return [
-            f"The dissolve into {shot.id} would start before {before.shot.id}'s line ends; shorten the dissolve to "
+            f"The dissolve into {into} would start before {ctx.shot_name(before.shot.assigned_id)}'s line ends; "
+            "shorten the dissolve to "
             f"{max(after_line, 0):.1f}s or less, or the line"
         ]
     return []
 
 
-def _fade_problems(edge: Edge, name: str, time: ShotTime) -> list[str]:
+def _fade_problems(ctx, edge: Edge, name: str, time: ShotTime) -> list[str]:
     if edge.fade_seconds > time.seconds / 2:
         return [
             f"The scene's {name} is {edge.fade_seconds:g}s, but a fade can take at most half of a shot, and "
-            f"{time.shot.id}'s clip is {time.seconds:g}s"
+            f"{ctx.shot_name(time.shot.assigned_id)}'s clip is {time.seconds:g}s"
         ]
     return []
 
@@ -330,7 +333,8 @@ def _card_problems(ctx, card: EndCard, last: ShotTime | None) -> list[str]:
         return ["The end card isn't shown: give it time over the end of the picture, after it, or both"]
     if last and card.over_seconds > last.seconds:
         return [
-            f"The end card comes in {card.over_seconds:g}s before the picture ends, but {last.shot.id}, the last "
+            f"The end card comes in {card.over_seconds:g}s before the picture ends, but "
+            f"{ctx.shot_name(last.shot.assigned_id)}, the last "
             f"shot, plays {last.seconds:g}s"
         ]
     if card.fade_in_seconds + card.fade_out_seconds > card.seconds + _ROUNDING:
@@ -341,18 +345,24 @@ def _card_problems(ctx, card: EndCard, last: ShotTime | None) -> list[str]:
     return []
 
 
-def check_effect_fits(effect: SoundEffect, shot: Shot, clip: float, edit: ShotEdit = _WHOLE) -> None:
+def check_effect_fits(ctx, effect: SoundEffect, shot: Shot, clip: float, edit: ShotEdit = _WHOLE) -> None:
     """Raise StepError when the effect starts (as edit has it, or the script plans it; see heard_effect) after the
     shot's clip has ended, or in a part trimmed off it."""
     start = heard_effect(effect, edit).start
+    name, shot_name = effect_name(shot, effect), ctx.shot_name(shot.assigned_id)
     if start >= clip:
         raise StepError(
-            f"{effect.id} starts at {start:g}s but {shot.id}'s clip is {clip}s; move it or shorten the shot"
+            f"{name} starts at {start:g}s but {shot_name}'s clip is {clip}s; move it or shorten the shot"
         )
     if start < edit.trim_start_seconds or start >= clip - edit.trim_end_seconds:
         raise StepError(
-            f"{effect.id} starts {start:g}s into {shot.id}'s clip, in a part trimmed off it; move it or trim less"
+            f"{name} starts {start:g}s into {shot_name}'s clip, in a part trimmed off it; move it or trim less"
         )
+
+
+def effect_name(shot: Shot, effect: SoundEffect) -> str:
+    """Such as "Effect 2": a sound effect by its place in its shot, as people number them (see Pipeline.numbering)."""
+    return f"Effect {next(place for place, each in enumerate(shot.sounds, start=1) if each.id == effect.id)}"
 
 
 def shot_edit(ctx, shot: Shot) -> ShotEdit:
@@ -470,28 +480,30 @@ def effect_problems(ctx, timeline: SceneTimeline) -> list[str]:
         for effect in kept_effects(ctx, time.shot):
             edit = effect_edit(played, effect)
             try:
-                check_effect_fits(effect, time.shot, time.clip_seconds, played)
+                check_effect_fits(ctx, effect, time.shot, time.clip_seconds, played)
             except StepError as error:
                 problems.append(str(error))
             if in_picture:
                 heard = played.effects_heard.get(effect.assigned_id)
-                problems += _heard_problems(effect.assigned_id, time.shot, time.clip_seconds, heard)
+                name = f"{effect_name(time.shot, effect)} of {ctx.shot_name(time.shot.assigned_id)}"
+                problems += _heard_problems(name, time.clip_seconds, heard)
                 continue
             trimmed = edit.trim_start_seconds + edit.trim_end_seconds
             seconds = effect_seconds(ctx, scene, time.shot, effect)
             if trimmed and seconds - trimmed < MIN_EFFECT_SECONDS - _ROUNDING:
                 problems.append(
-                    f"{effect.id} lasts {round(seconds, 2):g}s and {trimmed:g}s is trimmed off it, but an effect keeps "
+                    f"{effect_name(time.shot, effect)} of {ctx.shot_name(time.shot.assigned_id)} lasts "
+                    f"{round(seconds, 2):g}s and {trimmed:g}s is trimmed off it, but an effect keeps "
                     f"at least {MIN_EFFECT_SECONDS:g}s"
                 )
     return problems
 
 
-def _heard_problems(name: str, shot: Shot, clip: float, heard: Heard | None) -> list[str]:
-    """That a sound the clip has (by its name, such as an effect's ID) is marked as heard past the clip's end."""
+def _heard_problems(name: str, clip: float, heard: Heard | None) -> list[str]:
+    """That a sound the clip has (by its name, such as "Effect 1 of Shot 2") is marked as heard past the clip's end."""
     if heard is None or heard.end_seconds <= clip + _ROUNDING:
         return []
-    return [f"{name} is marked as heard until {heard.end_seconds:g}s into {shot.id}'s clip, but the clip is {clip:g}s"]
+    return [f"{name} is marked as heard until {heard.end_seconds:g}s into its clip, but the clip is {clip:g}s"]
 
 
 def line_maker(ctx) -> LineMaker | None:

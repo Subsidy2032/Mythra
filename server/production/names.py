@@ -1,11 +1,12 @@
 """What the current project's workflow calls a project and a scene ("film" and "scene", "series" and "clip"), for the
-messages the API gives about it: Target.describe() and the steps' and pipeline's messages read them from here.
+messages the API gives about it: StepContext's names (a scene by its place, "scene 2, Shot 3"), Target.describe() and
+the steps' and pipeline's messages read them from here.
 
 The pipeline sets them when it loads a project (Pipeline._context), like the logging context, so code without the
 project at hand (a target describing itself) still says them; each request and job runs in its own context.
 
     with_names(workflow.names)
-    f"{names().capital_scene} {number} has no script yet"   # "Clip 2 has no script yet"
+    f"{names().capital_scene} {ctx.scene_place(number)} has no script yet"   # "Clip 2 has no script yet"
 """
 
 from contextvars import ContextVar

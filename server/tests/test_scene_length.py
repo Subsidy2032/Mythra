@@ -149,13 +149,13 @@ def test_a_straight_cut_removes_the_transition(pipeline, project_id, scene):
     "cuts, edges, message",
     [
         ({"shot_02": Cut(kind="dissolve", seconds=2.5)}, None,
-         "The dissolve into shot_02 is 2.5s, but a transition can take at most half of a shot, and shot_02's clip "
+         "The dissolve into Shot 2 is 2.5s, but a transition can take at most half of a shot, and Shot 2's clip "
          "is 4s"),
         # Half of 3 s on each shot fits even the 4 s ones.
         ({"shot_04": Cut(kind="fade_black", seconds=3)}, None, None),
         ({}, (Edge(fade_seconds=3), Edge(fade_seconds=2)), None),
         ({}, (Edge(), Edge(fade_seconds=2.5)),
-         "The scene's fade out is 2.5s, but a fade can take at most half of a shot, and shot_04's clip is 4s"),
+         "The scene's fade out is 2.5s, but a fade can take at most half of a shot, and Shot 4's clip is 4s"),
     ],
 )
 def test_a_transition_takes_at_most_half_of_a_shot(pipeline, project_id, scene, cuts, edges, message):
@@ -179,7 +179,7 @@ def test_a_transition_of_a_shot_no_longer_in_the_script_is_ignored(pipeline, pro
 
 
 def test_only_a_shot_after_another_has_a_transition(pipeline, project_id, scene):
-    with pytest.raises(ValueError, match="shot_01 is the scene's first shot"):
+    with pytest.raises(ValueError, match="Shot 1 is the scene's first shot"):
         pipeline.set_cut(project_id, scene, "shot_01", Cut(kind="dissolve"))
-    with pytest.raises(LookupError, match="Scene 1's script has no shot 'shot_09'"):
+    with pytest.raises(LookupError, match="That shot isn't in scene 1's script any more"):
         pipeline.set_cut(project_id, scene, "shot_09", Cut(kind="dissolve"))

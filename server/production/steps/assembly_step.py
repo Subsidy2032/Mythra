@@ -198,7 +198,7 @@ def _clip_sound(ctx, shot_target: Target, shot) -> InputFile:
     picture = ctx.workflow.picture.NAME
     number = clip_take(ctx, shot_target.scene_number, shot)
     if number is None:
-        raise StepError(f"No {picture} selected for {shot_target.describe()}")
+        raise StepError(f"No {picture} selected for {ctx.describe(shot_target)}")
     return InputFile(picture, shot_target, ctx.slot(picture, shot_target).take(number))
 
 

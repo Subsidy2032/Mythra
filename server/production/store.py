@@ -463,8 +463,7 @@ class ProjectStore:
                     taken = {number for _, number in saved_takes} & {take.number for take in unsaved}
                     if taken:
                         raise ConcurrentEditError(
-                            f"Take {min(taken)} of {step_name} for {target.describe()} was saved by someone else since "
-                            "it was loaded"
+                            f"Take {min(taken)} of {step_name} was saved by someone else since it was loaded"
                         )
                 scene_number = None if target.is_asset else target.scene
                 added = _save_slot(

@@ -130,7 +130,7 @@ def test_subtitles_wait_for_every_voice(pipeline, project_id, kit):
 
     [status] = [s for s in pipeline.status(project_id, scene) if s.step == "subtitles"]
     assert (status.state, status.ready) == ("pending", False)
-    assert status.message == "shot_02 has no voice take yet, so its line can't be timed"
+    assert status.message == "Shot 2 has no voice take yet, so its line can't be timed"
     with pytest.raises(StepNotReadyError):
         pipeline.run(project_id, scene, "subtitles")
 
@@ -172,7 +172,7 @@ def test_effect_after_its_shot_ends_fails(pipeline, project_id, kit):
     late = script_dict(shots=[shot(line="Hello", sounds=[effect("Bang", 6.0, 1.0)])])
     scene = scene_with(pipeline, project_id, kit, late)
 
-    with pytest.raises(StepFailedError, match="sfx_01 starts at 6s but shot_01's clip is 4s"):
+    with pytest.raises(StepFailedError, match="Effect 1 starts at 6s but Shot 1's clip is 4s"):
         pipeline.run(project_id, scene, "subtitles")
 
 

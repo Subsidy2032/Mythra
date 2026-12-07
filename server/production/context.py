@@ -36,6 +36,8 @@ class StepContext:
         self.user_id = user_id
         self.calls: list[Call] = []
         self._scripts: dict[str, Script] = {}
+        # Other scenes of the project, loaded to name their shots in messages.
+        self._other_scenes: dict[int, SceneState | None] = {}
         self._saved_project = _snapshot(project)
         self._saved_scene = _snapshot(scene)
 
@@ -172,7 +174,7 @@ class StepContext:
         """The selected take of a media output, to send a model, raising StepError if there's none."""
         take = self.selected_take(step_name, target)
         if take is None or take.media_key is None:
-            raise StepError(f"No {step_name} selected for {target.describe()}")
+            raise StepError(f"No {step_name} selected for {self.describe(target)}")
         return InputFile(step_name, target, take)
 
     def read_media(self, take: Take) -> bytes:
@@ -188,14 +190,14 @@ class StepContext:
         scene = scene or self.current_scene
         take = self.script_take(scene)
         if take is None:
-            raise StepError(f"{names().capital_scene} {scene.number} has no script yet")
+            raise StepError(f"{names().capital_scene} {self.scene_place(scene.number)} has no script yet")
         cached = self._scripts.get(take.content_hash)
         if cached is not None:
             return cached
         try:
             script = Script.model_validate(take.content)
         except pydantic.ValidationError as error:
-            raise StepError(f"Script of {names().scene} {scene.number} is invalid: {error}") from error
+            raise StepError(f"Script of {self.scene_name(scene.number)} is invalid: {error}") from error
         self._scripts[take.content_hash] = script
         return script
 
@@ -210,7 +212,7 @@ class StepContext:
         for shot in self.script().shots:
             if shot.id == target.shot:
                 return shot
-        raise StepError(f"{names().capital_scene} {target.scene} has no shot {target.shot}")
+        raise StepError(f"That shot isn't in {self.scene_name(target.scene_number)}'s script any more")
 
     def previous_summaries(self) -> list[tuple[int, str]]:
         """Summaries of earlier scenes that have a usable script, each with its place among the project's scenes (from
@@ -246,8 +248,72 @@ class StepContext:
 
     def _scene_for(self, target: Target) -> SceneState:
         if self.scene is None or self.scene.number != target.scene:
-            raise StepError(f"{target.describe()} isn't in the loaded {names().scene}")
+            raise StepError(f"{self.describe(target)} isn't in the loaded {names().scene}")
         return self.scene
+
+    # Names, as people number scenes, shots and sound effects: by their places (see Pipeline.numbering), not by the
+    # scene numbers and IDs their outputs are kept by, which keep gaps where something was deleted or written again.
+    # Messages for people use these; logs keep the numbers and IDs (Target.describe()).
+
+    @cached_property
+    def _scene_places(self) -> dict[int, int]:
+        return {number: place for place, number in enumerate(self.store.scene_numbers(self.project.id), start=1)}
+
+    def scene_place(self, number: int) -> int:
+        """A scene's place among the project's scenes, from 1; one not saved yet comes after the rest."""
+        places = self._scene_places
+        return places.get(number, len(places) + 1)
+
+    def scene_name(self, number: int) -> str:
+        """Such as "scene 2", with what the project's workflow calls a scene."""
+        return f"{names().scene} {self.scene_place(number)}"
+
+    def shot_name(self, shot_id: str, scene: int | None = None) -> str:
+        """Such as "Shot 3": a shot by its place in its scene's selected script (the current scene's by default), or
+        "Removed shot" for one no longer in it."""
+        for place, shot in enumerate(self._shots_of(scene), start=1):
+            if shot.id == shot_id:
+                return f"Shot {place}"
+        return "Removed shot"
+
+    def effect_name(self, effect_id: str, scene: int | None = None) -> str:
+        """Such as "Effect 2": a sound effect by its place in its shot, or "Removed effect" for one no longer in the
+        script."""
+        for shot in self._shots_of(scene):
+            for place, effect in enumerate(shot.sounds, start=1):
+                if effect.id == effect_id:
+                    return f"Effect {place}"
+        return "Removed effect"
+
+    def describe(self, target: Target) -> str:
+        """Where a target is, for people: such as "scene 2, Shot 3, Effect 1"; an asset's as Target.describe() says."""
+        if target.scene is None:
+            return target.describe()
+        parts = [self.scene_name(target.scene)]
+        if target.shot is not None:
+            parts.append(self.shot_name(target.shot, target.scene))
+        if target.effect is not None:
+            parts.append(self.effect_name(target.effect, target.scene))
+        return ", ".join(parts)
+
+    def _shots_of(self, number: int | None) -> list[Shot]:
+        """The shots of a scene's selected script (the current scene's by default, loading another), or none without a
+        usable script."""
+        if number is None or (self.scene is not None and self.scene.number == number):
+            scene = self.scene
+        else:
+            if number not in self._other_scenes:
+                try:
+                    self._other_scenes[number] = self.store.load_scene(self.project.id, number)
+                except LookupError:
+                    self._other_scenes[number] = None
+            scene = self._other_scenes[number]
+        if scene is None:
+            return []
+        try:
+            return self.script(scene).shots
+        except StepError:
+            return []
 
 
 def client_for(model: Model, seed: int | None = None, on_call: OnCall | None = None) -> LoggedClient:

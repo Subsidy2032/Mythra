@@ -274,12 +274,13 @@ class Worker:
 
         def blocker(action: Action) -> str | None:
             """Why the action waits for a dependency being made, or one that an earlier job may still remake."""
-            for dep, state in readiness[action].blockers.dependencies.items():
+            blockers = readiness[action].blockers
+            for dep, state in blockers.dependencies.items():
                 if dep in in_flight:
-                    return f"Waits for the {dep.step} of {dep.target.describe()}, which is being made"
+                    return f"Waits for the {dep.step} of {blockers.name(dep.target)}, which is being made"
                 other = next((other for other in earlier if other.covers(dep, state in NEEDS_WORK)), None)
                 if other is not None:
-                    return f"Waits for job {other.id}, which may remake the {dep.step} of {dep.target.describe()}"
+                    return f"Waits for job {other.id}, which may remake the {dep.step} of {blockers.name(dep.target)}"
             return None
 
         waits: list[tuple[Action, str]] = []

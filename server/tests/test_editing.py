@@ -112,13 +112,13 @@ def test_trimming_a_shot_shortens_the_scene_and_keeps_its_sound_with_its_picture
 
 @pytest.mark.parametrize(("trims", "problem"), [
     ({"shot_01": ShotEdit(trim_start_seconds=1)},
-     "shot_01's line starts 0.5s into its clip, and 1s is trimmed off its start; trim less, or move the line"),
+     "Shot 1's line starts 0.5s into its clip, and 1s is trimmed off its start; trim less, or move the line"),
     ({"shot_01": ShotEdit(trim_end_seconds=1)},
-     "shot_01's line ends 3.5s into its 4s clip, and 1s is trimmed off its end; trim less, or move the line"),
+     "Shot 1's line ends 3.5s into its 4s clip, and 1s is trimmed off its end; trim less, or move the line"),
     ({"shot_02": ShotEdit(trim_start_seconds=2, trim_end_seconds=1.8)},
-     "shot_02's clip is 4s and 3.8s is trimmed off it, but a shot keeps at least 0.5s"),
+     "Shot 2's clip is 4s and 3.8s is trimmed off it, but a shot keeps at least 0.5s"),
     ({"shot_02": ShotEdit(trim_end_seconds=1)},
-     "sfx_02 starts 3s into shot_02's clip, in a part trimmed off it; move it or trim less"),
+     "Effect 1 starts 3s into Shot 2's clip, in a part trimmed off it; move it or trim less"),
 ])
 def test_a_trim_that_doesnt_fit_is_refused_and_nothing_is_saved(pipeline, project_id, scene, trims, problem):
     with pytest.raises(ValueError) as error:
@@ -137,7 +137,7 @@ def test_a_transition_takes_at_most_half_of_what_a_trimmed_shot_plays(pipeline, 
         pipeline.edit_scene(project_id, scene, editing)
 
     assert str(error.value) == (
-        "The fade through black into shot_03 is 3s, but a transition can take at most half of a shot, and shot_02's "
+        "The fade through black into Shot 3 is 3s, but a transition can take at most half of a shot, and Shot 2's "
         "clip is 2s"
     )
 
@@ -181,9 +181,9 @@ def test_moving_a_lip_synced_line_needs_lip_sync_again(pipeline, project_id, sce
 
 @pytest.mark.parametrize(("shot", "edit", "problem"), [
     ("shot_03", ShotEdit(line_start_seconds=1.5),
-     "shot_03's line ends 4.5s into its 4s clip, after it ends; move the line earlier"),
+     "Shot 3's line ends 4.5s into its 4s clip, after it ends; move the line earlier"),
     ("shot_02", ShotEdit(effects={"sfx_02": EffectEdit(start_seconds=6)}),
-     "sfx_02 starts at 6s but shot_02's clip is 4s; move it or shorten the shot"),
+     "Effect 1 starts at 6s but Shot 2's clip is 4s; move it or shorten the shot"),
 ])
 def test_a_line_or_effect_cant_move_out_of_its_clip(pipeline, project_id, scene, shot, edit, problem):
     with pytest.raises(ValueError) as error:
@@ -234,7 +234,9 @@ def test_an_effect_cant_be_trimmed_away(pipeline, project_id, scene):
         )))
 
     # As long as its file is, which is a little short of the second it was asked for.
-    assert str(error.value) == "sfx_02 lasts 0.99s and 0.95s is trimmed off it, but an effect keeps at least 0.1s"
+    assert str(error.value) == (
+        "Effect 1 of Shot 2 lasts 0.99s and 0.95s is trimmed off it, but an effect keeps at least 0.1s"
+    )
 
 
 def test_a_removed_effect_is_left_out_of_the_scene_and_its_captions_and_put_back(pipeline, project_id, scene, kit):
@@ -262,7 +264,7 @@ def test_a_removed_effect_is_left_out_of_the_scene_and_its_captions_and_put_back
 
 def test_a_removed_effect_isnt_waited_for_and_can_be_trimmed_off_with_its_shot(pipeline, project_id, scene):
     # The door slams 3 s into shot_02, so its shot can't end before it unless it's removed.
-    with pytest.raises(ValueError, match="sfx_02 starts 3s into shot_02's clip, in a part trimmed off it"):
+    with pytest.raises(ValueError, match="Effect 1 starts 3s into Shot 2's clip, in a part trimmed off it"):
         pipeline.edit_scene(project_id, scene, Editing(shots=shots(shot_02=ShotEdit(trim_end_seconds=1.5))))
     pipeline.edit_scene(project_id, scene, Editing(shots=shots(
         shot_02=ShotEdit(trim_end_seconds=1.5, effects={"sfx_02": EffectEdit(removed=True)}),
@@ -361,7 +363,7 @@ def test_the_timeline_says_what_no_longer_fits(pipeline, project_id, scene):
     pipeline.set_cut(project_id, scene, "shot_02", Cut(kind="dissolve", seconds=2.5))
 
     assert pipeline.timeline(project_id, scene).problems == [
-        "The dissolve into shot_02 is 2.5s, but a transition can take at most half of a shot, and shot_01's clip is 4s"
+        "The dissolve into Shot 2 is 2.5s, but a transition can take at most half of a shot, and Shot 1's clip is 4s"
     ]
 
 

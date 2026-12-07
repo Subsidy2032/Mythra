@@ -130,7 +130,7 @@ The script step's prompt and its JSON example ask only for what the workflow mak
 
 ## Names
 
-`[names]` is what the client and the API's messages call a project and a scene. The pipeline sets the current project's names when it loads it (`Pipeline._context`, `server/production/names.py`), and messages read them from there: "clip 1 shot_02 waits on …", "Clip 2 has no script yet". In the client, `NamesProvider` and `useNames()` (`src/components/names.tsx`) give them to a project's pages, and the app bar reads them too.
+`[names]` is what the client and the API's messages call a project and a scene. The pipeline sets the current project's names when it loads it (`Pipeline._context`, `server/production/names.py`), and messages read them from there: "clip 1, Shot 2 waits on …", "Clip 2 has no script yet". In the client, `NamesProvider` and `useNames()` (`src/components/names.tsx`) give them to a project's pages, and the app bar reads them too.
 
 ## Extending
 

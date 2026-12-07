@@ -568,7 +568,7 @@ def test_a_dissolve_cant_run_over_a_line(pipeline, project_id, kit):
     [status] = [s for s in pipeline.status(project_id, scene) if s.step == "assembly"]
     assert status.state == "stale"
     assert status.message == (
-        "The dissolve into shot_02 would start before shot_01's line ends; shorten the dissolve to 1.0s or less, "
+        "The dissolve into Shot 2 would start before Shot 1's line ends; shorten the dissolve to 1.0s or less, "
         "or the line"
     )
 

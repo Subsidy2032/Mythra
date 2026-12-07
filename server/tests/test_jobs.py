@@ -71,7 +71,7 @@ def test_a_job_for_lipsync_without_its_speaker_fails_saying_so(pipeline, queue, 
     finished = worker.run_once()
 
     assert (finished.id, finished.status) == (job.id, "failed")
-    assert finished.error == "lipsync can't run yet: scene 1 shot_02: Mark the speaker's face on the keyframe"
+    assert finished.error == "lipsync can't run yet: scene 1, Shot 2: Mark the speaker's face on the keyframe"
 
 
 def test_a_running_job_shows_the_target_it_works_on(pipeline, queue, worker, project_id, kit):
@@ -153,7 +153,7 @@ def test_job_that_cant_run_yet_fails(pipeline, queue, worker, project_id):
 
     finished = worker.run_once()
 
-    assert (finished.status, finished.error) == ("failed", "Scene 1 has no shot 'shot_01'")
+    assert (finished.status, finished.error) == ("failed", "That shot isn't in scene 1's script any more")
 
 
 def test_unexpected_errors_fail_the_job(pipeline, queue, worker, project_id, monkeypatch):

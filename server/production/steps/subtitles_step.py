@@ -3,14 +3,14 @@
 They're captions for deaf and hard-of-hearing viewers: narration in italics, on-screen dialogue with the
 speaker's name, sound effects in brackets at their times, and the scene's ambience and music as it opens, by the
 script's captions for them (their descriptions are prompts for a model, which viewers shouldn't read).
-Shots are timed as the scene is put together (see scene_timeline), and a line lasts as long as its voice take.
+Shots are timed as the scene is put together (see scene_timeline), and a line lasts as long as its voice take. A line
+or an effect the clip makes is captioned where the scene's editing marks that the clip has it (see heard_line).
 """
 
 import html
 import textwrap
 
 from server.production.captions import Cue, render_webvtt
-from server.production.models import MIN_EFFECT_SECONDS
 from server.production.names import names
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.target import Target
@@ -18,12 +18,10 @@ from server.production.timing import (
     BedTime,
     bed_time,
     check_effect_fits,
-    effect_edit,
-    effect_start,
+    heard_effect,
+    heard_line,
     kept_effects,
     line_dependencies,
-    line_seconds,
-    line_start,
     scene_timeline,
     shot_edit,
 )
@@ -64,22 +62,18 @@ class SubtitlesStep(Step):
             played = shot_edit(ctx, shot)
             # A workflow without lines has nothing said, whatever the script has.
             if shot.line and ctx.workflow.maker("line") is not None:
-                duration = line_seconds(ctx, Target.for_shot(target.scene_number, shot.assigned_id))
-                if duration is None:
+                heard = heard_line(ctx, target.scene_number, shot, played)
+                if heard is None:
                     raise StepError(f"{shot.id} has no voice take yet, so its line can't be timed")
-                start = time.at(line_start(shot, played))
-                cues.append(_cue(shot.assigned_id, start, start + duration, _line_text(ctx, shot)))
+                start = time.at(heard.start)
+                cues.append(_cue(shot.assigned_id, start, start + heard.seconds, _line_text(ctx, shot)))
             for effect in kept_effects(ctx, shot) if ctx.workflow.maker("effect") is not None else []:
                 check_effect_fits(effect, shot, time.clip_seconds, played)
-                start = time.at(effect_start(effect, played))
-                # As long as it's planned to last, less what's trimmed off it.
-                edit = effect_edit(played, effect)
-                trimmed = edit.trim_start_seconds + edit.trim_end_seconds
-                end = start + (max(effect.duration_seconds - trimmed, MIN_EFFECT_SECONDS) if trimmed else
-                               effect.duration_seconds)
+                heard = heard_effect(effect, played)
+                start = time.at(heard.start)
                 # An effect played from a track may have no description.
                 if effect.description.strip():
-                    cues.append(_cue(effect.assigned_id, start, end, _caption(effect.description)))
+                    cues.append(_cue(effect.assigned_id, start, start + heard.seconds, _caption(effect.description)))
 
         # From when each comes in: with the picture, after any black held before it, unless it's edited to another time.
         editing = ctx.current_scene.editing

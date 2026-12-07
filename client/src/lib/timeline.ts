@@ -13,6 +13,7 @@ import type {
   Editing,
   EffectEdit,
   EndCard,
+  Heard,
   ProjectRules,
   SceneEdit,
   ShotEdit,
@@ -47,9 +48,16 @@ export type DraftEditing = Omit<Editing, "shots"> & {
 };
 /**
  * What the editor changes: the scene's editing, and when each line (by shot ID) and sound effect (by effect ID)
- * starts, in seconds from the start of its shot's clip.
+ * starts, in seconds from the start of its shot's clip. For a line or an effect the clip makes, that's where it's
+ * marked as heard, and lineLengths and effectLengths say for how long.
  */
-export type Draft = { editing: DraftEditing; lineStarts: Record<string, number>; effectStarts: Record<string, number> };
+export type Draft = {
+  editing: DraftEditing;
+  lineStarts: Record<string, number>;
+  effectStarts: Record<string, number>;
+  lineLengths: Record<string, number>;
+  effectLengths: Record<string, number>;
+};
 
 /** A shot and an effect nothing is changed about, and a bed left under the whole picture. */
 export const WHOLE: ShotDraft = { trim_start_seconds: 0, trim_end_seconds: 0, line_gain_db: 0, sound_gain_db: 0 };
@@ -66,6 +74,8 @@ export const UNPLACED: BedEdit = {
 // The shortest a bed can be made by dragging its edges, and the closest to its shot's end an effect can start.
 const MIN_BED_SECONDS = 0.1;
 const TICK = 0.001;
+// The shortest a line or an effect the clip makes can be marked as heard for.
+export const MIN_HEARD_SECONDS = 0.1;
 
 /** Times are kept to the millisecond, as they're saved. */
 export function ms(seconds: number): number {
@@ -80,10 +90,13 @@ function clamp(value: number, min: number, max: number): number {
 export function draftOf(timeline: Timeline): Draft {
   const lineStarts: Record<string, number> = {};
   const effectStarts: Record<string, number> = {};
+  const lineLengths: Record<string, number> = {};
+  const effectLengths: Record<string, number> = {};
   const shots: Record<string, ShotDraft> = {};
   const effects: Record<string, EffectDraft> = {};
   for (const shot of timeline.shots) {
     if (shot.line) lineStarts[shot.id] = shot.line.start;
+    if (shot.line?.in_picture && shot.line.seconds !== null) lineLengths[shot.id] = shot.line.seconds;
     const edit = {
       trim_start_seconds: shot.trim_start,
       trim_end_seconds: shot.trim_end,
@@ -93,6 +106,7 @@ export function draftOf(timeline: Timeline): Draft {
     if (Object.values(edit).some((value) => value)) shots[shot.id] = edit;
     for (const effect of shot.effects) {
       effectStarts[effect.id] = effect.start;
+      if (effect.in_picture) effectLengths[effect.id] = effect.seconds;
       const cut = {
         trim_start_seconds: effect.trim_start,
         trim_end_seconds: effect.trim_end,
@@ -103,7 +117,7 @@ export function draftOf(timeline: Timeline): Draft {
       if (Object.values(cut).some((value) => value)) effects[effect.id] = cut;
     }
   }
-  return { editing: { ...sceneWide(timeline.editing), shots, effects }, lineStarts, effectStarts };
+  return { editing: { ...sceneWide(timeline.editing), shots, effects }, lineStarts, effectStarts, lineLengths, effectLengths };
 }
 
 /** What the editing sets for the whole scene, the same whether it's saved or being edited. */
@@ -256,7 +270,7 @@ export function trimShot(
     const most = Math.min(shot.clip_seconds - edit.trim_end_seconds - rules.min_shot_seconds, lineStart ?? Infinity, ...starts);
     return withShot(draft, shotId, { trim_start_seconds: ms(clamp(seconds, 0, most)) });
   }
-  const lineEnd = lineStart === null ? 0 : lineStart + (shot.line?.seconds ?? 0);
+  const lineEnd = lineStart === null ? 0 : lineStart + (draft.lineLengths[shotId] ?? shot.line?.seconds ?? 0);
   const lastEffect = starts.length ? Math.max(...starts) + TICK : 0;
   const kept = Math.max(edit.trim_start_seconds + rules.min_shot_seconds, lineEnd, lastEffect);
   return withShot(draft, shotId, { trim_end_seconds: ms(clamp(seconds, 0, shot.clip_seconds - kept)) });
@@ -278,6 +292,90 @@ export function moveEffect(timeline: Timeline, draft: Draft, effectId: string, s
   const edit = shotEdit(draft.editing, shot.id);
   const latest = shot.clip_seconds - edit.trim_end_seconds - TICK;
   return { ...draft, effectStarts: { ...draft.effectStarts, [effectId]: ms(clamp(start, edit.trim_start_seconds, latest)) } };
+}
+
+/** A line (by its shot) or a sound effect that the clip makes, which is marked where the clip has it. */
+export type HeardItem = { kind: "line"; shot: string } | { kind: "effect"; effect: string };
+
+function heardOf(timeline: Timeline, item: HeardItem) {
+  if (item.kind === "line") {
+    const shot = timeline.shots.find((each) => each.id === item.shot);
+    return shot?.line?.in_picture ? { shot, sound: shot.line } : null;
+  }
+  const shot = shotOfEffect(timeline, item.effect);
+  const effect = shot?.effects.find((each) => each.id === item.effect);
+  return shot && effect?.in_picture ? { shot, sound: effect } : null;
+}
+
+/**
+ * Something on the timeline, when it's a line or an effect the clip makes (the workflow makes it with the picture),
+ * whose place is where it's marked as heard rather than where it's moved; null otherwise.
+ */
+export function heardItem(timeline: Timeline, item: Item | { kind: "cut"; shot: string } | null): HeardItem | null {
+  if (item?.kind !== "line" && item?.kind !== "effect") return null;
+  return heardOf(timeline, item) ? item : null;
+}
+
+/**
+ * Where a line or an effect the clip makes is marked as heard in the draft: from start, for seconds, into its shot's
+ * clip; null for anything else.
+ */
+export function heardSpan(timeline: Timeline, draft: Draft, item: HeardItem): { start: number; seconds: number } | null {
+  const found = heardOf(timeline, item);
+  if (!found) return null;
+  const { sound } = found;
+  if (item.kind === "line") {
+    return { start: draft.lineStarts[item.shot] ?? sound.start, seconds: draft.lineLengths[item.shot] ?? sound.seconds ?? 0 };
+  }
+  return { start: draft.effectStarts[item.effect] ?? sound.start, seconds: draft.effectLengths[item.effect] ?? sound.seconds };
+}
+
+/**
+ * Marks where the clip has a line or an effect it makes: from start, for seconds, into its shot's clip. Its caption
+ * shows then, and the music drops under a line then. A line has to be within what the shot plays; an effect has to
+ * start within it and end by the clip's end. Both are kept at least MIN_HEARD_SECONDS. Nothing changes before the shot
+ * has a video take for the mark to belong to.
+ */
+export function markHeard(timeline: Timeline, draft: Draft, item: HeardItem, start: number, seconds: number): Draft {
+  const found = heardOf(timeline, item);
+  if (!found || found.shot.video_take === null) return draft;
+  const { shot } = found;
+  const edit = shotEdit(draft.editing, shot.id);
+  const played = shot.clip_seconds - edit.trim_end_seconds;
+  const limit = item.kind === "line" ? played : shot.clip_seconds;
+  const length = ms(clamp(seconds, MIN_HEARD_SECONDS, limit - edit.trim_start_seconds));
+  const latest = item.kind === "line" ? limit - length : Math.min(limit - length, played - TICK);
+  const at = ms(clamp(start, edit.trim_start_seconds, latest));
+  if (item.kind === "line") {
+    return { ...draft, lineStarts: { ...draft.lineStarts, [item.shot]: at }, lineLengths: { ...draft.lineLengths, [item.shot]: length } };
+  }
+  return {
+    ...draft,
+    effectStarts: { ...draft.effectStarts, [item.effect]: at },
+    effectLengths: { ...draft.effectLengths, [item.effect]: length },
+  };
+}
+
+/**
+ * Puts the start or the end of where a line or an effect the clip makes is marked as heard at a time into its shot's
+ * clip, keeping the other where it is.
+ */
+export function markHeardEdge(timeline: Timeline, draft: Draft, item: HeardItem, side: "start" | "end", time: number): Draft {
+  const span = heardSpan(timeline, draft, item);
+  if (!span) return draft;
+  const end = span.start + span.seconds;
+  if (side === "end") return markHeard(timeline, draft, item, span.start, time - span.start);
+  const found = heardOf(timeline, item)!;
+  const start = clamp(time, shotEdit(draft.editing, found.shot.id).trim_start_seconds, end - MIN_HEARD_SECONDS);
+  return markHeard(timeline, draft, item, start, end - start);
+}
+
+/** Marks a line or an effect the clip makes as heard where the script plans it. */
+export function resetHeard(timeline: Timeline, draft: Draft, item: HeardItem): Draft {
+  const found = heardOf(timeline, item);
+  if (!found) return draft;
+  const { sound } = found;
+  return markHeard(timeline, draft, item, sound.planned_start, sound.planned_seconds ?? 0);
 }
 
 type GainLimits = Pick<ProjectRules, "min_gain_db" | "max_gain_db">;
@@ -521,11 +619,69 @@ export type Item =
   | { kind: "end_card" };
 
 /**
- * Makes something start, or end, at a time in the scene: where the preview stands. When the time is inside it, what's
- * before (or after) is cut off, as dragging that edge there does, and its sound stays where it is; when it's outside,
- * the whole thing moves so it starts (or ends) there. A line plays whole, so it always moves, and a shot can't move, so
- * it's only cut. bedSeconds: how long the music's and ambience's files last, where that's known. The same draft comes
- * back when nothing can change.
+ * Puts a sound effect's start or end at a time into its shot's clip, keeping its other edge where it is: shorter cuts
+ * its sound there, longer gives back what was cut, and its sound stays where it is against the picture. Past its file's
+ * own start or end, the sound comes with the edge; the other edge gives way when the whole sound is still too short to
+ * reach. It starts within what the shot plays and lasts at least the rules' shortest.
+ */
+function edgeEffect(timeline: Timeline, draft: Draft, rules: EffectLimits, effectId: string, side: "start" | "end", time: number): Draft {
+  const shot = shotOfEffect(timeline, effectId);
+  const effect = shot?.effects.find((each) => each.id === effectId);
+  if (!shot || !effect || !editable(timeline, { effect: effectId })) return draft;
+  const edit = effectEdit(draft.editing, effectId);
+  const played = shotEdit(draft.editing, shot.id);
+  const length = Math.max(effect.seconds, rules.min_effect_seconds);
+  const start = draft.effectStarts[effectId] ?? effect.start;
+  const end = start + Math.max(effect.seconds - edit.trim_start_seconds - edit.trim_end_seconds, 0);
+  let [from, to] = side === "start" ? [Math.min(time, end - rules.min_effect_seconds), end] : [start, Math.max(time, start + rules.min_effect_seconds)];
+  if (to - from > length) [from, to] = side === "start" ? [from, from + length] : [to - length, to];
+  from = clamp(from, played.trim_start_seconds, shot.clip_seconds - played.trim_end_seconds - TICK);
+  // Where its file starts against the clip, as little away from where it was as reaching both edges needs.
+  const anchor = Math.max(Math.min(start - edit.trim_start_seconds, from), to - length);
+  const trimmed = setEffect(
+    draft,
+    rules,
+    effectId,
+    { trim_start_seconds: from - anchor, trim_end_seconds: Math.max(anchor + length - to, 0) },
+    effect.seconds,
+  );
+  return { ...trimmed, effectStarts: { ...trimmed.effectStarts, [effectId]: ms(from) } };
+}
+
+/**
+ * Puts the music's or ambience's start or end at a time in the scene, keeping its other edge where it is, and its
+ * sound where it is under the picture (see trimBed). One that doesn't repeat starts its file no later than its start,
+ * and is heard until its file ends (length, when that's known): past those, the sound comes with the edge, and the
+ * other edge gives way when the whole file is still too short to reach.
+ */
+function edgeBed(timeline: Timeline, draft: Draft, rules: BedRules, name: BedName, side: "start" | "end", time: number, length: number | null): Draft {
+  const bed = timeline[name];
+  if (!bed) return draft;
+  if (bed.loop) return trimBed(timeline, draft, rules, name, side, time);
+  const layout = layOut(timeline, draft.editing, rules);
+  const place = bedPlace(layout, draft.editing, name, rules);
+  const heard = length === null ? place.end : Math.min(place.end, place.start + Math.max(length - place.offset, 0));
+  let [from, to] = side === "start" ? [Math.min(time, heard - MIN_BED_SECONDS), heard] : [place.start, Math.max(time, place.start + MIN_BED_SECONDS)];
+  [from, to] = [clamp(from, 0, layout.seconds - MIN_BED_SECONDS), Math.min(to, layout.seconds)];
+  if (length !== null && to - from > length) [from, to] = side === "start" ? [from, from + length] : [to - length, to];
+  const anchor = Math.max(Math.min(place.start - place.offset, from), length === null ? -Infinity : to - length);
+  const start = ms(from);
+  const end = ms(to);
+  return setBed(draft, rules, name, {
+    // At the picture's start or end, it follows it again.
+    start_seconds: start === layout.pictureStart ? null : start,
+    end_seconds: side === "start" ? draft.editing[name].end_seconds : end === layout.pictureEnd ? null : end,
+    offset_seconds: from - anchor,
+  });
+}
+
+/**
+ * Makes something start, or end, at a time in the scene: where the preview stands. The other edge stays where it is,
+ * so it gets shorter or longer: an edge brought in cuts off what's past it, as dragging it there does, and one taken
+ * out gives back what was cut, or reaches further (see edgeEffect, edgeBed and markHeardEdge). Past its other edge
+ * (a start after its end, an end before its start), the whole thing moves so it starts, or ends, there. A line plays
+ * whole, so it always moves, and a shot can't move, so it's only cut, or given back what was cut. bedSeconds: how long
+ * the music's and ambience's files last, where that's known. The same draft comes back when nothing can change.
  */
 export function edgeHere(
   timeline: Timeline,
@@ -553,18 +709,33 @@ export function edgeHere(
     const length = bedSeconds[item.bed] ?? bed.seconds;
     // One that doesn't repeat is only heard until its file ends; one that does has sound wherever its place is put.
     const end = bed.loop || length === null ? place.end : Math.min(place.end, place.start + Math.max(length - place.offset, 0));
-    const inside = time > place.start && time < end;
-    if (inside || bed.loop) return changed(trimBed(timeline, draft, rules, item.bed, side, time));
-    return changed(moveBed(timeline, draft, rules, item.bed, time - (side === "start" ? place.start : end)));
+    const past = side === "start" ? time >= end : time <= place.start;
+    if (!past) return changed(edgeBed(timeline, draft, rules, item.bed, side, time, bed.loop ? null : length));
+    if (!bed.loop) return changed(moveBed(timeline, draft, rules, item.bed, time - (side === "start" ? place.start : end)));
+    // One that repeats has sound wherever it's put: its far edge goes first, so the near one has room.
+    const far = side === "start" ? "end" : "start";
+    const moved = trimBed(timeline, draft, rules, item.bed, far, time + (side === "start" ? end - place.start : place.start - end));
+    return changed(trimBed(timeline, moved, rules, item.bed, side, time));
   }
   const shot = item.kind === "effect" ? shotOfEffect(timeline, item.effect) : timeline.shots.find((each) => each.id === item.shot);
   const place = layout.shots.find((each) => each.id === shot?.id);
   if (!shot || !place) return draft;
   // The time as the shot's clip counts it, which is how its line and effects are timed.
   const clipTime = time - place.start + place.offset;
+  // Whether the time is past the other edge of something from start to end, so it has to move to put an edge there.
+  const past = (start: number, end: number) => (side === "start" ? clipTime >= end : clipTime <= start);
+  const heard = heardItem(timeline, item);
+  if (heard) {
+    // Marked where the clip has it.
+    const span = heardSpan(timeline, draft, heard)!;
+    if (!past(span.start, span.start + span.seconds)) return changed(markHeardEdge(timeline, draft, heard, side, clipTime));
+    const start = side === "start" ? clipTime : clipTime - span.seconds;
+    return changed(markHeard(timeline, draft, heard, start, span.seconds));
+  }
   if (item.kind === "shot") {
+    // Shots follow each other, so one is cut, or given back what was cut, by as much as the time is from its edge.
     const edit = shotEdit(draft.editing, shot.id);
-    if (time <= place.start || time >= place.start + place.seconds) return draft;
+    if (side === "start" ? time >= place.start + place.seconds : time <= place.start) return draft;
     const trim = side === "start" ? edit.trim_start_seconds + time - place.start : edit.trim_end_seconds + place.start + place.seconds - time;
     return changed(trimShot(timeline, draft, rules, shot.id, side, trim));
   }
@@ -576,9 +747,8 @@ export function edgeHere(
   const edit = effectEdit(draft.editing, effect.id);
   const start = draft.effectStarts[effect.id] ?? effect.start;
   const end = start + Math.max(effect.seconds - edit.trim_start_seconds - edit.trim_end_seconds, 0);
-  const delta = clipTime - (side === "start" ? start : end);
-  if (clipTime > start && clipTime < end) return changed(trimEffect(timeline, draft, rules, effect.id, side, delta, effect.seconds));
-  return changed(moveEffect(timeline, draft, effect.id, start + delta));
+  if (!past(start, end)) return changed(edgeEffect(timeline, draft, rules, effect.id, side, clipTime));
+  return changed(moveEffect(timeline, draft, effect.id, side === "start" ? clipTime : clipTime - (end - start)));
 }
 
 // Saving
@@ -598,11 +768,20 @@ export function toRequest(timeline: Timeline, draft: Draft): SceneEdit {
     // What's kept of a line or effect the clip makes, for when it's made on its own again: it isn't edited here.
     const stored = timeline.editing.shots[shot.id]?.[shot.video_take];
     const moved = (start: number | undefined, planned: number) => (start === undefined || start === planned ? null : start);
+    // Where the clip has what it makes, unless that's where the script plans it.
+    const heard = (start: number, seconds: number, plannedStart: number, plannedSeconds: number | null): Heard | null =>
+      start === plannedStart && seconds === plannedSeconds ? null : { start_seconds: start, seconds };
     const effects: Record<string, EffectEdit> = {};
+    // What's marked of effects the clip doesn't make is kept, for when it makes them again.
+    const effects_heard: Record<string, Heard> = { ...stored?.effects_heard };
     for (const effect of shot.effects) {
       if (effect.in_picture) {
         const kept = stored?.effects[effect.id];
         if (kept) effects[effect.id] = kept;
+        const span = heardSpan(timeline, draft, { kind: "effect", effect: effect.id })!;
+        const mark = heard(span.start, span.seconds, effect.planned_start, effect.planned_seconds);
+        if (mark) effects_heard[effect.id] = mark;
+        else delete effects_heard[effect.id];
         continue;
       }
       const cut = effectEdit(draft.editing, effect.id);
@@ -611,14 +790,26 @@ export function toRequest(timeline: Timeline, draft: Draft): SceneEdit {
       if (start_seconds !== null || Object.values(cut).some((value) => value)) effects[effect.id] = { start_seconds, ...cut };
     }
     let line_start_seconds = shot.line ? moved(draft.lineStarts[shot.id], shot.line.planned_start) : null;
+    let line_heard = stored?.line_heard ?? null;
     if (shot.line?.in_picture) {
       line_start_seconds = stored?.line_start_seconds ?? null;
       line_gain_db = stored?.line_gain_db ?? 0;
+      const span = heardSpan(timeline, draft, { kind: "line", shot: shot.id })!;
+      line_heard = heard(span.start, span.seconds, shot.line.planned_start, shot.line.planned_seconds);
     }
-    const edit: ShotEdit = { trim_start_seconds, trim_end_seconds, line_start_seconds, line_gain_db, sound_gain_db, effects };
+    const edit: ShotEdit = {
+      trim_start_seconds,
+      trim_end_seconds,
+      line_start_seconds,
+      line_gain_db,
+      sound_gain_db,
+      effects,
+      line_heard,
+      effects_heard,
+    };
     const takes = { ...shots[shot.id] };
     const changed = trim_start_seconds || trim_end_seconds || line_start_seconds !== null || line_gain_db || sound_gain_db;
-    if (changed || Object.keys(effects).length) {
+    if (changed || line_heard || Object.keys(effects).length || Object.keys(effects_heard).length) {
       takes[shot.video_take] = edit;
     } else {
       delete takes[shot.video_take];
@@ -731,9 +922,11 @@ export function mixPlan(
       const db = mix.clip_db + shotEdit(draft.editing, shot.id).sound_gain_db;
       const end = ms(place.start + place.seconds);
       sounds.push({ ...once, key: clipSoundKey(shot.id), start: place.start, end, offset: place.offset, gain: factor(db) });
-      if (shot.line?.in_picture && shot.line.seconds !== null) {
-        const start = sceneTime(place, shot.line.start);
-        spoken.push([start, ms(start + shot.line.seconds)]);
+      const said = heardSpan(timeline, draft, { kind: "line", shot: shot.id });
+      if (said) {
+        // Where the clip is marked as saying its line.
+        const start = sceneTime(place, said.start);
+        spoken.push([start, ms(start + said.seconds)]);
       }
     }
     if (shot.line && shot.line.take !== null) {

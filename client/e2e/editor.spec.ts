@@ -88,7 +88,7 @@ test("the scene's editor trims a shot, moves and shortens an effect, shortens th
   // What's edited about each shot, its effects' times included, is kept for its video take; the script keeps its plan.
   const unedited = {
     ...{ trim_start_seconds: 0, trim_end_seconds: 0, line_start_seconds: null, line_gain_db: 0, sound_gain_db: 0 },
-    effects: {},
+    ...{ effects: {}, line_heard: null, effects_heard: {} },
   };
   expect(editing.shots).toEqual({
     shot_01: { 1: { ...unedited, effects: {
@@ -168,8 +168,15 @@ test("what's selected starts or ends where the time stands", async ({ page, requ
   await here.getByRole("button", { name: "Start here" }).click();
   await expect(effect.getByLabel("Starts, into the shot")).toHaveValue("2.5");
   await expect(effect.getByLabel("Cut from its end")).toHaveValue("1");
+  // It plays until 3 s. With the time at 3.3 s, past its end, it ends there: what was cut off its end comes back, and
+  // its start stays.
+  for (let step = 0; step < 8; step += 1) await playhead.press("ArrowRight");
+  await expect(time).toHaveText("0:03.3 / 0:08.0");
+  await here.getByRole("button", { name: "End here" }).click();
+  await expect(effect.getByLabel("Starts, into the shot")).toHaveValue("2.5");
+  await expect(effect.getByLabel("Cut from its end")).toHaveValue("0.7");
 
-  // A shot is only cut, at a time inside it: shot 2 plays from 4 s, so at 2.5 s neither button can do anything.
+  // A shot is only cut, at a time inside it: shot 2 plays from 4 s, so at 3.3 s neither button can do anything.
   await editor.getByRole("button", { name: /^Shot 2: plays/ }).click();
   await expect(here.getByRole("button", { name: "Start here" })).toBeDisabled();
   await expect(here.getByRole("button", { name: "End here" })).toBeDisabled();
@@ -194,7 +201,7 @@ test("what's selected starts or ends where the time stands", async ({ page, requ
   await editor.getByRole("button", { name: "Save", exact: true }).click();
   await expect(editor).toBeHidden();
   const { editing, slots } = await sceneOf(request);
-  expect(editing.shots.shot_01[1].effects.sfx_01).toMatchObject({ start_seconds: 2.5, trim_start_seconds: 0, trim_end_seconds: 1 });
+  expect(editing.shots.shot_01[1].effects.sfx_01).toMatchObject({ start_seconds: 2.5, trim_start_seconds: 0, trim_end_seconds: 0.7 });
   expect(editing.shots.shot_02[1]).toMatchObject({ trim_start_seconds: 0, trim_end_seconds: 1, line_start_seconds: 0.5 });
   expect(slots.script.takes).toHaveLength(1);
 });

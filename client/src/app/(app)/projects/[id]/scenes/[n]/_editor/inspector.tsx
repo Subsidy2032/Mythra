@@ -12,9 +12,14 @@ import {
   bedPlace,
   edgeHere,
   effectEdit,
+  heardItem,
+  heardSpan,
+  markHeard,
+  MIN_HEARD_SECONDS,
   moveEffect,
   moveLine,
   resetBed,
+  resetHeard,
   setBed,
   setCut,
   setEdge,
@@ -27,6 +32,7 @@ import {
   trimShot,
   UNPLACED,
   type Draft,
+  type HeardItem,
   type Item,
   type Layout,
 } from "@/lib/timeline";
@@ -108,6 +114,42 @@ export function Inspector({
       </>
     );
 
+  // Where a line or an effect the clip makes is marked as heard, which its caption shows, and a way back to where the
+  // script plans it (planned).
+  const heardFields = (item: HeardItem, shot: TimelineShot, planned: { start: number; seconds: number | null }) => {
+    const span = heardSpan(timeline, draft, item);
+    if (!span) return null;
+    const unmade = shot.video_take === null;
+    const key = item.kind === "line" ? item.shot : item.effect;
+    const asPlanned = span.start === planned.start && span.seconds === planned.seconds;
+    return (
+      <>
+        <NumberField
+          label="Heard from, into the shot"
+          value={span.start}
+          min={0}
+          disabled={unmade}
+          onChange={(value) => onChange(markHeard(timeline, draft, item, value ?? 0, span.seconds), `heard-start-${key}`)}
+        />
+        <NumberField
+          label="Heard for"
+          value={span.seconds}
+          min={MIN_HEARD_SECONDS}
+          disabled={unmade}
+          onChange={(value) => onChange(markHeard(timeline, draft, item, span.start, value ?? 0), `heard-seconds-${key}`)}
+        />
+        <button
+          type="button"
+          className={controls.secondary}
+          disabled={unmade || asPlanned}
+          onClick={() => onChange(resetHeard(timeline, draft, item), `heard-reset-${key}`)}
+        >
+          Where the script plans it
+        </button>
+      </>
+    );
+  };
+
   if (selection?.kind === "shot") {
     const shot = timeline.shots.find((each) => each.id === selection.shot);
     const place = layout.shots.find((each) => each.id === selection.shot);
@@ -149,15 +191,18 @@ export function Inspector({
     const shot = timeline.shots.find((each) => each.id === selection.shot);
     if (!shot?.line) return null;
     if (shot.line.in_picture) {
+      const item = { kind: "line", shot: shot.id } as const;
       return panel(
         `${idLabel(shot.id)}'s line`,
-        null,
+        heardFields(item, shot, { start: shot.line.planned_start, seconds: shot.line.planned_seconds }),
         <>
-          The clip says it, about {shot.line.start} s in and for about {shot.line.seconds} s: it&apos;s part of the
-          clip&apos;s sound, so it can&apos;t be moved or leveled on its own. Change it in the script, and make the
-          video again.
+          The clip says it, so it&apos;s part of the clip&apos;s sound and can&apos;t be moved or leveled on its own; to
+          change it, change the script and make the video again. Mark where the clip says it, by ear and by the clip
+          sound&apos;s waveform: its caption shows then, and the music drops under it. The script plans it{" "}
+          {shot.line.planned_start} s in, for about {shot.line.planned_seconds} s, as long as its words take.{" "}
+          {ofTake(shot)}
         </>,
-        { kind: "line", shot: shot.id },
+        item,
       );
     }
     const start = draft.lineStarts[shot.id] ?? shot.line.start;
@@ -205,14 +250,17 @@ export function Inspector({
     const effect = shot?.effects.find((each) => each.id === selection.effect);
     if (!shot || !effect) return null;
     if (effect.in_picture) {
+      const item = { kind: "effect", effect: effect.id } as const;
       return panel(
         `${idLabel(effect.id)} · ${idLabel(shot.id)}`,
-        null,
+        heardFields(item, shot, { start: effect.planned_start, seconds: effect.planned_seconds }),
         <>
-          {effect.description ? `${effect.description}. ` : ""}Part of the clip&apos;s sound, about {effect.start} s in:
-          it can&apos;t be moved, trimmed, leveled or removed on its own. Change it in the script, and make the video
-          again; the shot&apos;s clip sound level sets how loud it is.
+          {effect.description ? `${effect.description}. ` : ""}Part of the clip&apos;s sound: it can&apos;t be moved,
+          trimmed, leveled or removed on its own (change it in the script and make the video again; the shot&apos;s clip
+          sound level sets how loud it is). Mark where the clip has it, for its caption. The script plans it{" "}
+          {effect.planned_start} s in, for {effect.planned_seconds} s. {ofTake(shot)}
         </>,
+        item,
       );
     }
     const cut = effectEdit(draft.editing, effect.id);
@@ -612,28 +660,37 @@ function EndCardPanel({
   );
 }
 
-// What each button does, by what's selected: a shot is only cut and a line only moved; the rest are cut at a time
-// inside them and moved to one outside.
+// What each button does, by what's selected: a shot is only cut or given back what was cut, and a line only moved; the
+// rest keep their other edge, and move only from past it. A line or an effect the clip makes is marked where it's
+// heard (HEARD).
 const HERE: Record<Item["kind"], { start: string; end: string }> = {
-  shot: { start: "Cuts off what the shot plays before the time the timeline stands at", end: "Cuts off what the shot plays after it" },
+  shot: {
+    start: "Cuts off what the shot plays before the time the timeline stands at, or gives back as much as is before it",
+    end: "Cuts off what the shot plays after the time the timeline stands at, or gives back as much as is after it",
+  },
   line: { start: "Moves the line to start at the time the timeline stands at", end: "Moves the line to end there" },
   effect: {
-    start: "At a time inside it, cuts off what's before; at another, moves it to start there",
-    end: "At a time inside it, cuts off what's after; at another, moves it to end there",
+    start: "Starts it at the time the timeline stands at, keeping its end; past its end, moves it to start there",
+    end: "Ends it at the time the timeline stands at, keeping its start; before its start, moves it to end there",
   },
   bed: {
-    start: "At a time inside it, cuts off what's before; at another, moves it to start there",
-    end: "At a time inside it, cuts off what's after; at another, moves it to end there",
+    start: "Starts it at the time the timeline stands at, keeping its end; past its end, moves it to start there",
+    end: "Ends it at the time the timeline stands at, keeping its start; before its start, moves it to end there",
   },
   end_card: {
     start: "Brings the card in at the time the timeline stands at, before the picture's end",
     end: "Holds the card until the time the timeline stands at, after the picture's end",
   },
 };
+const HEARD = {
+  start: "Marks it as heard from the time the timeline stands at, keeping the mark's end; past that, moves the mark to start there",
+  end: "Marks it as heard until the time the timeline stands at, keeping the mark's start; before that, moves the mark to end there",
+};
 
 /**
  * "Start here" and "End here" for what's selected: each puts its start, or its end, at the time the timeline stands
- * at, and can't be pressed when nothing would change (a shot, when the time isn't inside it).
+ * at, and can't be pressed when nothing would change (a shot, when the time is past its other edge, or there's nothing
+ * cut to give back).
  */
 function Here({
   timeline,
@@ -655,13 +712,14 @@ function Here({
   const [time, setTime] = useState(() => preview.now());
   useEffect(() => preview.subscribe((now) => setTime(now)), [preview]);
   const changes = (side: "start" | "end") => edgeHere(timeline, draft, rules, item, side, time, bedSeconds) !== draft;
+  const titles = heardItem(timeline, item) ? HEARD : HERE[item.kind];
   return (
     <span className={styles.here} role="group" aria-label="At the playhead">
       <button
         type="button"
         className={controls.secondary}
         disabled={!changes("start")}
-        title={`${HERE[item.kind].start} ([)`}
+        title={`${titles.start} ([)`}
         onClick={() => onHere(item, "start")}
       >
         Start here
@@ -670,7 +728,7 @@ function Here({
         type="button"
         className={controls.secondary}
         disabled={!changes("end")}
-        title={`${HERE[item.kind].end} (])`}
+        title={`${titles.end} (])`}
         onClick={() => onHere(item, "end")}
       >
         End here

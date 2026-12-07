@@ -65,7 +65,17 @@ A trim stops at the shot's line and at its effects, which have to stay in what's
 
 ## Sound made with the clip
 
-In a project whose workflow makes some of its sound with the picture (`docs/workflows.md`), each shot's clip has its own sound, shown on the Clip sound lane under the shot; selecting it selects the shot, whose panel has its level. Lines and effects the clip makes are on their lanes with a dotted border, where the script plans them: they're part of the clip's sound, so they can't be moved, trimmed, leveled or removed on their own. To change one, change the script and make the video again. A line the clip says lasts as long as its words take to say. Edits such a line or effect had before are kept, unused, for when it's made on its own again.
+In a project whose workflow makes some of its sound with the picture (`docs/workflows.md`), each shot's clip has its own sound, shown on the Clip sound lane under the shot; selecting it selects the shot, whose panel has its level. Lines and effects the clip makes are on their lanes with a dotted border. They're part of the clip's sound, so they can't be moved, trimmed, leveled or removed on their own. To change one, change the script and make the video again. Edits such a line or effect had before are kept, unused, for when it's made on its own again.
+
+A video model doesn't always say a line, or make an effect, when the script asks for it. So a dotted block shows where the clip is **marked** as having that sound, and moving it moves only the mark, never the sound. The mark is what the captions show, and music drops under a line where its line is marked. Until it's changed, the mark is where the script plans the sound: a line for as long as its words take to say, an effect for as long as the script plans it. Find the sound by ear (play around it, slowed down if needed) and by the Clip sound lane's waveform, then put the mark there.
+
+| Option | What it does | Range |
+| --- | --- | --- |
+| Heard from, into the shot | When the clip starts saying the line, or making the effect, in seconds from the start of the shot's clip. | A line within what the shot plays; an effect starting within it |
+| Heard for | How long it's heard. | From 0.1 s, to the end of what the shot plays for a line, or of the clip for an effect |
+| Where the script plans it | Puts the mark back where the script plans the sound. | |
+
+Dragging the block moves the mark, and dragging its edges moves its start or its end. "Start here" and "End here" move an edge to the playhead and keep the other one, so the mark gets shorter or longer; only from past its other edge do they move the whole mark there. A trim stops at the marks, as it does at lines and effects made on their own. A mark belongs to the video take it's made on, like every edit of a shot: another take of the shot starts from the script's plan again. Saving puts only the captions and the assembled scene out of date.
 
 ## A line
 
@@ -129,17 +139,18 @@ A transition takes at most half of each shot it touches, counting what a trimmed
 
 ## Start here and End here
 
-Shown for a shot, a line, an effect, the music and the ambience. Each puts the start, or the end, of what's selected at the time the timeline stands at (the vertical line). The keys are `[` and `]`.
+Shown for a shot, a line, an effect, the music and the ambience. Each puts the start, or the end, of what's selected at the time the timeline stands at (the vertical line), and keeps its other edge where it is, so it gets shorter or longer. "Start here" and then "End here" set both. The keys are `[` and `]`. For a line or an effect the clip makes, they set its mark (see Sound made with the clip).
 
-| Selected | The time is inside it | The time is outside it |
-| --- | --- | --- |
-| Shot | What's before (or after) is cut off. After "Start here" the time moves to the shot's start, where that frame now is. | Nothing: a shot can't move. |
-| Line | It moves to start (or end) there. | The same. |
-| Effect | What's before (or after) is cut off; the rest stays where it is. | It moves to start (or end) there. |
-| Music | What's before (or after) is cut off; the rest stays where it is. | It moves to start (or end) there. |
-| Ambience | It comes in (or goes out) there. | The same. |
+| Selected | The time is inside it | The time is outside it, on that edge's side | The time is past its other edge |
+| --- | --- | --- | --- |
+| Shot | What's before (or after) is cut off. | What was cut off there comes back, as much as the time is from the edge. | Nothing: a shot can't move. |
+| Line | It moves to start (or end) there. | The same. | The same. |
+| Effect | What's before (or after) is cut off; the rest stays where it is. | What was cut off there comes back. Past its sound's own start (or end), the sound comes with the edge, and when the whole sound is too short to reach the other edge, that edge gives way. | It moves to start (or end) there, as long as it was. |
+| Music | What's before (or after) is cut off; the rest stays where it is. | What was cut off comes back, the same way as an effect's. | It moves to start (or end) there. |
+| Ambience | It comes in (or goes out) there. | The same. | It moves to come in (or go out) there. |
+| Mark of a sound the clip makes | It's marked from (or until) there. | The same. | The mark moves to start (or end) there. |
 
-A button that would change nothing can't be pressed.
+After "Start here" on a shot, the time moves to the shot's start, where that frame now is. A button that would change nothing can't be pressed.
 
 ## Playing and looking
 

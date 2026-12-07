@@ -30,7 +30,7 @@ from server.production.timing import (
     clip_take,
     effect_edit,
     effect_start,
-    estimated_line_seconds,
+    heard_line,
     kept_effects,
     line_dependencies,
     line_start,
@@ -121,10 +121,12 @@ class AssemblyStep(Step):
                 files[key := f"sound/{shot.assigned_id}"] = _clip_sound(ctx, shot_target, shot)
                 clip_sounds.append([key, round(time.start, 3), CLIP_DB + played.sound_gain_db, _number(time.offset),
                                     _number(time.seconds)])
-                if ctx.workflow.in_picture("line") and shot.line:
-                    # When the clip says its line, as the script plans it, for as long as its words take.
-                    said = time.at(shot.line_start_seconds)
-                    spoken.append([said, said + estimated_line_seconds(shot.line)])
+                heard = heard_line(ctx, scene, shot, played) if ctx.workflow.in_picture("line") else None
+                if heard is not None:
+                    # When the clip says its line: as the editing marks it, or as the script plans it, for as long as
+                    # its words take.
+                    said = time.at(heard.start)
+                    spoken.append([said, said + heard.seconds])
         # Ambience is made to loop, and plays under the whole picture; music is made as long as the clips, and drops
         # under spoken lines. The editing can give each a place of its own.
         editing = ctx.current_scene.editing

@@ -443,11 +443,25 @@ class EffectEdit(Record):
     removed: bool = False
 
 
+class Heard(Record):
+    """When a sound the clip was made with is heard in it: from start_seconds into the clip, for seconds. The script
+    plans when it is, but a video model doesn't always say a line, or make an effect, exactly then; this marks where
+    the clip has it, so its caption (and the music's drop under a line) is there."""
+
+    start_seconds: float = Field(ge=0)
+    seconds: float = Field(gt=0)
+
+    @property
+    def end_seconds(self) -> float:
+        return self.start_seconds + self.seconds
+
+
 class ShotEdit(Record):
     """What's changed about a shot, as one of its video takes plays it, when the scene is put together: time cut off
     the start and the end of the clip (its line and effects stay where they are against its picture), when its line
     starts and how loud it is, and its sound effects. The script plans when the line and the effects start; a take's
-    edit moves them against that take's picture."""
+    edit moves them against that take's picture. Where the workflow makes them with the picture, they can't be moved,
+    but where the take's clip has them is marked instead (line_heard, effects_heard)."""
 
     trim_start_seconds: float = Field(default=0, ge=0)
     trim_end_seconds: float = Field(default=0, ge=0)
@@ -459,6 +473,11 @@ class ShotEdit(Record):
     sound_gain_db: Gain = 0
     # By effect ID; effects without one play as the script plans them, and IDs not in the shot are ignored.
     effects: dict[Id, EffectEdit] = {}
+    # Where the clip says the line, and has each sound effect (by effect ID), for those the workflow makes with the
+    # picture: None, or an effect left out, for where the script plans it (a line for as long as its words take to say).
+    # Kept, unused, while they're made on their own, as edits of those are while they're made with the picture.
+    line_heard: Heard | None = None
+    effects_heard: dict[Id, Heard] = {}
 
 
 class BedEdit(Record):

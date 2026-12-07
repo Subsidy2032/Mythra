@@ -10,8 +10,11 @@ import {
   effectEdit,
   clipSoundKey,
   effectKey,
+  heardSpan,
   lineKey,
   loopPeriod,
+  markHeard,
+  markHeardEdge,
   moveBed,
   moveEffect,
   moveLine,
@@ -58,7 +61,8 @@ const mark = (seconds: number) => `${Math.round(seconds * 10) / 10} s`;
 /**
  * The scene along time: its shots, their lines and effects, its ambience and music, and its end card, each a block
  * that's dragged to move it and, by its edges, to trim it (a line plays whole; the end card's edges set how long before
- * the picture's end it comes in and how long it's held after it). Arrow keys nudge the block that has the focus. A click on the ruler or between
+ * the picture's end it comes in and how long it's held after it; a line or an effect the clip makes is where it's
+ * marked as heard, and dragging it or its edges moves the mark, which its caption follows). Arrow keys nudge the block that has the focus. A click on the ruler or between
  * blocks moves the time the preview stands at, and so do the arrow keys while the ruler has the focus. Zoomed in, it
  * scrolls to keep that time in view. only: the one shot shown, in a shot's editor.
  */
@@ -273,26 +277,33 @@ export function Tracks({
             <div className={styles.lane} {...seeking}>
               {shown.map(({ shot, place }) => {
                 if (!shot.line) return null;
-                const start = draft.lineStarts[shot.id] ?? shot.line.start;
-                const sound = loaded[lineKey(shot.id)];
-                const seconds = shot.line.seconds ?? sound?.seconds ?? 1;
-                const move = (delta: number) => moveLine(timeline, draft, shot.id, start + delta);
-                // One the clip says is where the clip has it, and is made with the clip.
+                const item = { kind: "line", shot: shot.id } as const;
+                // One the clip says is made with the clip: its block is where it's marked as heard, which moves its
+                // caption, not its sound.
                 const fixed = shot.line.in_picture;
+                const heard = fixed ? heardSpan(timeline, draft, item) : null;
+                const start = heard?.start ?? draft.lineStarts[shot.id] ?? shot.line.start;
+                const sound = loaded[lineKey(shot.id)];
+                const seconds = heard?.seconds ?? shot.line.seconds ?? sound?.seconds ?? 1;
+                const move = (delta: number) =>
+                  fixed ? markHeard(timeline, draft, item, start + delta, seconds) : moveLine(timeline, draft, shot.id, start + delta);
+                const marked = fixed && shot.video_take !== null;
                 return (
                   <Block
                     key={shot.id}
                     kind="line"
-                    label={`${idLabel(shot.id)}'s line: ${fixed ? "said by the clip" : "starts"} ${mark(start)} into the shot`}
+                    label={`${idLabel(shot.id)}'s line: ${fixed ? `said by the clip ${mark(start)} into the shot, for ${mark(seconds)}` : `starts ${mark(start)} into the shot`}`}
                     title={lines[shot.id]}
                     left={x(sceneTime(place, start))}
                     width={seconds * zoom}
-                    selected={is({ kind: "line", shot: shot.id })}
-                    onSelect={() => onSelect({ kind: "line", shot: shot.id })}
+                    selected={is(item)}
+                    onSelect={() => onSelect(item)}
                     unmade={fixed ? shot.video_take === null : shot.line.take === null}
                     inPicture={fixed}
-                    body={fixed ? undefined : dragged(`line-${shot.id}`, move)}
-                    onKeyDown={fixed ? undefined : nudged(`line-${shot.id}`, move)}
+                    body={!fixed || marked ? dragged(`line-${shot.id}`, move) : undefined}
+                    onKeyDown={!fixed || marked ? nudged(`line-${shot.id}`, move) : undefined}
+                    startEdge={marked ? dragged(`heard-start-${shot.id}`, (delta) => markHeardEdge(timeline, draft, item, "start", start + delta)) : undefined}
+                    endEdge={marked ? dragged(`heard-end-${shot.id}`, (delta) => markHeardEdge(timeline, draft, item, "end", start + seconds + delta)) : undefined}
                   >
                     {sound && <Waveform peaks={sound.peaks} width={seconds * zoom} zoom={zoom} offset={0} />}
                     <span>{lines[shot.id] || "Line"}</span>
@@ -306,43 +317,57 @@ export function Tracks({
             <div className={styles.lane} {...seeking}>
               {shown.flatMap(({ shot, place }) =>
                 shot.effects.map((effect) => {
-                  const start = draft.effectStarts[effect.id] ?? effect.start;
+                  const item = { kind: "effect", effect: effect.id } as const;
+                  // One the clip makes is where it's marked as heard, which moves its caption, not its sound.
+                  const heard = effect.in_picture ? heardSpan(timeline, draft, item) : null;
+                  const start = heard?.start ?? draft.effectStarts[effect.id] ?? effect.start;
                   const sound = loaded[effectKey(effect.id)];
                   // As the API measured it, which is what it holds a trim to.
                   const length = effect.seconds;
                   const cut = effectEdit(draft.editing, effect.id);
                   // What's left of its sound once its start and end are cut off.
-                  const seconds = Math.max(length - cut.trim_start_seconds - cut.trim_end_seconds, 0);
+                  const seconds = heard?.seconds ?? Math.max(length - cut.trim_start_seconds - cut.trim_end_seconds, 0);
                   const move = (delta: number) => moveEffect(timeline, draft, effect.id, start + delta);
                   const trim = (side: "start" | "end") => (delta: number) =>
                     trimEffect(timeline, draft, rules, effect.id, side, delta, length);
                   // A removed effect stays where it was, to be selected and put back, and doesn't move; one the clip
                   // makes is where the clip has it.
                   const kept = !cut.removed && !effect.in_picture;
-                  const body = dragged(`effect-${effect.id}`, move);
-                  const nudge = nudged(`effect-${effect.id}`, move);
-                  const startEdge = dragged(`effect-start-${effect.id}`, trim("start"));
-                  const endEdge = dragged(`effect-end-${effect.id}`, trim("end"));
+                  const marked = effect.in_picture && shot.video_take !== null;
+                  const shift = (delta: number) => markHeard(timeline, draft, item, start + delta, seconds);
+                  const body = marked ? dragged(`heard-${effect.id}`, shift) : dragged(`effect-${effect.id}`, move);
+                  const nudge = marked ? nudged(`heard-${effect.id}`, shift) : nudged(`effect-${effect.id}`, move);
+                  const startEdge = marked
+                    ? dragged(`heard-start-${effect.id}`, (delta) => markHeardEdge(timeline, draft, item, "start", start + delta))
+                    : dragged(`effect-start-${effect.id}`, trim("start"));
+                  const endEdge = marked
+                    ? dragged(`heard-end-${effect.id}`, (delta) => markHeardEdge(timeline, draft, item, "end", start + seconds + delta))
+                    : dragged(`effect-end-${effect.id}`, trim("end"));
+                  const edited = kept || marked;
                   return (
                     <Block
                       key={effect.id}
                       kind="effect"
                       label={`${idLabel(effect.id)} of ${idLabel(shot.id)}: ${
-                        effect.in_picture ? `in the clip, ${mark(start)} into the shot` : kept ? `starts ${mark(start)} into the shot` : "removed"
+                        effect.in_picture
+                          ? `in the clip ${mark(start)} into the shot, for ${mark(seconds)}`
+                          : kept
+                            ? `starts ${mark(start)} into the shot`
+                            : "removed"
                       }`}
                       title={effect.description}
                       left={x(sceneTime(place, start))}
                       width={seconds * zoom}
-                      selected={is({ kind: "effect", effect: effect.id })}
-                      onSelect={() => onSelect({ kind: "effect", effect: effect.id })}
+                      selected={is(item)}
+                      onSelect={() => onSelect(item)}
                       unmade={effect.in_picture ? shot.video_take === null : effect.take === null}
                       removed={cut.removed && !effect.in_picture}
                       inPicture={effect.in_picture}
                       style={{ "--fade-out": `${cut.fade_out_seconds * zoom}px` } as CSSProperties}
-                      body={kept ? body : undefined}
-                      onKeyDown={kept ? nudge : undefined}
-                      startEdge={kept ? startEdge : undefined}
-                      endEdge={kept ? endEdge : undefined}
+                      body={edited ? body : undefined}
+                      onKeyDown={edited ? nudge : undefined}
+                      startEdge={edited ? startEdge : undefined}
+                      endEdge={edited ? endEdge : undefined}
                     >
                       {sound && <Waveform peaks={sound.peaks} width={seconds * zoom} zoom={zoom} offset={cut.trim_start_seconds} />}
                       <span>{effect.description || idLabel(effect.id)}</span>
@@ -493,7 +518,8 @@ function Block({
   unmade?: boolean;
   // Left out of the scene, so drawn faded and crossed out.
   removed?: boolean;
-  // Part of the clip's sound, so it's where the clip has it and doesn't move.
+  // Part of the clip's sound, so it's where the clip has it: dragging it moves where it's marked as heard, which its
+  // caption follows, not the sound.
   inPicture?: boolean;
   before?: number;
   after?: number;

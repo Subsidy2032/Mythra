@@ -22,6 +22,7 @@ from server.production.models import (
     Edge,
     EffectEdit,
     EndCard,
+    Heard,
     Shot,
     ShotEdit,
     SoundEffect,
@@ -258,7 +259,7 @@ _UNCUT = EffectEdit()
 def _trim_problems(ctx, scene: int, shot: Shot, clip: float, edit: ShotEdit) -> list[str]:
     head, tail = edit.trim_start_seconds, edit.trim_end_seconds
     # A clip is made long enough for its line where the script plans it.
-    if not head and not tail and edit.line_start_seconds is None:
+    if not head and not tail and edit.line_start_seconds is None and edit.line_heard is None:
         return []
     if clip - head - tail < MIN_SHOT_SECONDS:
         return [
@@ -267,8 +268,9 @@ def _trim_problems(ctx, scene: int, shot: Shot, clip: float, edit: ShotEdit) -> 
         ]
     if not shot.line:
         return []
-    start = line_start(shot, edit)
-    end = played_line_end(ctx, scene, shot, edit)
+    heard = heard_line(ctx, scene, shot, edit)
+    start = line_start(shot, edit) if heard is None else heard.start
+    end = None if heard is None else heard.end
     if start < head:
         return [
             f"{shot.id}'s line starts {start:g}s into its clip, and {head:g}s is trimmed off its start; trim less, or "
@@ -340,9 +342,9 @@ def _card_problems(ctx, card: EndCard, last: ShotTime | None) -> list[str]:
 
 
 def check_effect_fits(effect: SoundEffect, shot: Shot, clip: float, edit: ShotEdit = _WHOLE) -> None:
-    """Raise StepError when the effect starts (as edit has it, or the script plans it) after the shot's clip has
-    ended, or in a part trimmed off it."""
-    start = effect_start(effect, edit)
+    """Raise StepError when the effect starts (as edit has it, or the script plans it; see heard_effect) after the
+    shot's clip has ended, or in a part trimmed off it."""
+    start = heard_effect(effect, edit).start
     if start >= clip:
         raise StepError(
             f"{effect.id} starts at {start:g}s but {shot.id}'s clip is {clip}s; move it or shorten the shot"
@@ -362,15 +364,22 @@ def shot_edit(ctx, shot: Shot) -> ShotEdit:
 def take_edit(ctx, shot: Shot, video_take: int | None) -> ShotEdit:
     """What the scene's editing changes about a shot as one of its video takes plays it. Edits of sounds the workflow
     makes with the picture are kept, for when they're made on their own again, but don't play: those sounds are where
-    the clip has them."""
+    the clip has them (as the edit marks it; see heard_line and heard_effect). Those marks are kept too, unused, while
+    the sounds are made on their own."""
     if video_take is None:
         return _WHOLE
     edit = ctx.current_scene.editing.shots.get(shot.assigned_id, {}).get(video_take, _WHOLE)
     changes: dict = {}
-    if ctx.workflow.in_picture("line") and (edit.line_start_seconds is not None or edit.line_gain_db):
-        changes |= {"line_start_seconds": None, "line_gain_db": 0}
-    if ctx.workflow.in_picture("effect") and edit.effects:
-        changes["effects"] = {}
+    if ctx.workflow.in_picture("line"):
+        if edit.line_start_seconds is not None or edit.line_gain_db:
+            changes |= {"line_start_seconds": None, "line_gain_db": 0}
+    elif edit.line_heard is not None:
+        changes["line_heard"] = None
+    if ctx.workflow.in_picture("effect"):
+        if edit.effects:
+            changes["effects"] = {}
+    elif edit.effects_heard:
+        changes["effects_heard"] = {}
     return edit.model_copy(update=changes) if changes else edit
 
 
@@ -389,6 +398,31 @@ def effect_start(effect: SoundEffect, edit: ShotEdit) -> float:
     script plans it."""
     start = effect_edit(edit, effect).start_seconds
     return effect.start_seconds if start is None else start
+
+
+@dataclass(frozen=True)
+class Span:
+    """When a line or a sound effect is heard: from start, for seconds, both from the start of its shot's clip."""
+
+    start: float
+    seconds: float
+
+    @property
+    def end(self) -> float:
+        return self.start + self.seconds
+
+
+def heard_effect(effect: SoundEffect, edit: ShotEdit) -> Span:
+    """When a sound effect is heard as its shot's edit plays it, which its caption shows: where edit marks that the
+    clip has it, for one the workflow makes with the picture (see take_edit), else from where it starts (see
+    effect_start) for as long as the script plans it, less what's trimmed off it."""
+    heard = edit.effects_heard.get(effect.assigned_id)
+    if heard is not None:
+        return Span(heard.start_seconds, heard.seconds)
+    cut = effect_edit(edit, effect)
+    trimmed = cut.trim_start_seconds + cut.trim_end_seconds
+    seconds = max(effect.duration_seconds - trimmed, MIN_EFFECT_SECONDS) if trimmed else effect.duration_seconds
+    return Span(effect_start(effect, edit), seconds)
 
 
 def kept_effects(ctx, shot: Shot) -> list[SoundEffect]:
@@ -416,9 +450,11 @@ def effect_seconds(ctx, scene: int, shot: Shot, effect: SoundEffect) -> float:
 
 def effect_problems(ctx, timeline: SceneTimeline) -> list[str]:
     """Each sound effect that starts outside what its shot plays of its clip, as check_effect_fits says it, or that's
-    trimmed to less than MIN_EFFECT_SECONDS; a removed one isn't played, so it can be anywhere. Only effects made on
-    their own are edited: those made with the picture play where it has them."""
-    if ctx.workflow.made_alone("effect") is None:
+    trimmed to less than MIN_EFFECT_SECONDS; a removed one isn't played, so it can be anywhere. Effects made with the
+    picture play where it has them, so all that's edited about them is where they're marked as heard, which has to be
+    within the clip."""
+    in_picture = ctx.workflow.in_picture("effect")
+    if ctx.workflow.made_alone("effect") is None and not in_picture:
         return []
     scene = ctx.current_scene.number
     problems = []
@@ -430,6 +466,10 @@ def effect_problems(ctx, timeline: SceneTimeline) -> list[str]:
                 check_effect_fits(effect, time.shot, time.clip_seconds, played)
             except StepError as error:
                 problems.append(str(error))
+            if in_picture:
+                heard = played.effects_heard.get(effect.assigned_id)
+                problems += _heard_problems(effect.assigned_id, time.shot, time.clip_seconds, heard)
+                continue
             trimmed = edit.trim_start_seconds + edit.trim_end_seconds
             seconds = effect_seconds(ctx, scene, time.shot, effect)
             if trimmed and seconds - trimmed < MIN_EFFECT_SECONDS - _ROUNDING:
@@ -438,6 +478,13 @@ def effect_problems(ctx, timeline: SceneTimeline) -> list[str]:
                     f"at least {MIN_EFFECT_SECONDS:g}s"
                 )
     return problems
+
+
+def _heard_problems(name: str, shot: Shot, clip: float, heard: Heard | None) -> list[str]:
+    """That a sound the clip has (by its name, such as an effect's ID) is marked as heard past the clip's end."""
+    if heard is None or heard.end_seconds <= clip + _ROUNDING:
+        return []
+    return [f"{name} is marked as heard until {heard.end_seconds:g}s into {shot.id}'s clip, but the clip is {clip:g}s"]
 
 
 def line_maker(ctx) -> LineMaker | None:
@@ -471,10 +518,21 @@ def line_end(ctx, target: Target) -> float | None:
     return None if seconds is None else ctx.shot(target).line_start_seconds + seconds
 
 
-def played_line_end(ctx, scene: int, shot: Shot, edit: ShotEdit) -> float | None:
-    """How far into the shot its spoken line ends as edit plays it (see line_start), or None without one."""
+def heard_line(ctx, scene: int, shot: Shot, edit: ShotEdit) -> Span | None:
+    """When a shot's spoken line is heard as edit plays it, which its caption shows and the music drops under: where
+    edit marks that the clip says it, for one the workflow makes with the picture (see take_edit), else from where it
+    starts (see line_start) for as long as the step that makes it says (for a line the clip says, as long as its words
+    take). None for a shot without one, or while its length isn't known."""
+    if edit.line_heard is not None and shot.line:
+        return Span(edit.line_heard.start_seconds, edit.line_heard.seconds)
     seconds = line_seconds(ctx, Target.for_shot(scene, shot.assigned_id))
-    return None if seconds is None else line_start(shot, edit) + seconds
+    return None if seconds is None else Span(line_start(shot, edit), seconds)
+
+
+def played_line_end(ctx, scene: int, shot: Shot, edit: ShotEdit) -> float | None:
+    """How far into the shot its spoken line ends as edit plays it (see heard_line), or None without one."""
+    heard = heard_line(ctx, scene, shot, edit)
+    return None if heard is None else heard.end
 
 
 def clip_seconds(model: Model, line_end: float | None, planned_seconds: float | None = None) -> int:

@@ -13,12 +13,15 @@ import {
   edgeHere,
   editable,
   fadePoints,
+  heardSpan,
   history,
   historyOf,
   isChanged,
   layOut,
   levelAt,
   lipSyncMoved,
+  markHeard,
+  markHeardEdge,
   mixPlan,
   moveBed,
   moveEffect,
@@ -27,6 +30,7 @@ import {
   peaks,
   pictureAt,
   resetBed,
+  resetHeard,
   sceneTime,
   setBed,
   setCut,
@@ -69,10 +73,11 @@ const EDITING: DraftEditing = {
   end_card: null,
 };
 
-const UNTRIMMED = { trim_start: 0, trim_end: 0, fade_out: 0, gain_db: 0, removed: false, in_picture: false };
+const UNTRIMMED = { trim_start: 0, trim_end: 0, fade_out: 0, gain_db: 0, removed: false, in_picture: false, planned_seconds: 0 };
 // A shot's and an effect's edit as saved, changing nothing but what's given.
 const shotEdit = (fields: Partial<ShotEdit>): ShotEdit => ({
   ...{ trim_start_seconds: 0, trim_end_seconds: 0, line_start_seconds: null, line_gain_db: 0, sound_gain_db: 0, effects: {} },
+  ...{ line_heard: null, effects_heard: {} },
   ...fields,
 });
 const effectEdit = (fields: Partial<EffectEdit>): EffectEdit => ({
@@ -97,11 +102,11 @@ const SCENE: Timeline = {
   card_end: 12,
   shots: [
     shot("shot_01", {
-      line: { start: 0.5, planned_start: 0.5, take: 1, seconds: 3, gain_db: 0, lip_synced: false, in_picture: false },
+      line: { start: 0.5, planned_start: 0.5, take: 1, seconds: 3, gain_db: 0, lip_synced: false, in_picture: false, planned_seconds: null },
       effects: [{ id: "sfx_01", description: "Thunder", start: 1, planned_start: 1, take: 1, seconds: 2, ...UNTRIMMED }],
     }),
     shot("shot_02", { effects: [{ id: "sfx_02", description: "A door slams", start: 3, planned_start: 3, take: 1, seconds: 1, ...UNTRIMMED }] }),
-    shot("shot_03", { line: { start: 0, planned_start: 0, take: 1, seconds: 3, gain_db: 0, lip_synced: true, in_picture: false } }),
+    shot("shot_03", { line: { start: 0, planned_start: 0, take: 1, seconds: 3, gain_db: 0, lip_synced: true, in_picture: false, planned_seconds: null } }),
   ],
   music: { step: "music", take: 1, seconds: 12, loop: false, place: { start: 0, end: 12, offset: 0, fade_in: 0, fade_out: 1, gain_db: 0 } },
   ambience: { step: "ambience", take: 1, seconds: 4.5, loop: true, place: { start: 0, end: 12, offset: 0, fade_in: 0, fade_out: 1, gain_db: 0 } },
@@ -110,6 +115,7 @@ const SCENE: Timeline = {
 };
 
 const draft = draftOf(SCENE);
+const shotEditOf = (changed: Draft) => changed.editing.shots.shot_01;
 const edited = (editing: Partial<DraftEditing>): Draft => ({ ...draft, editing: { ...EDITING, ...editing } });
 const bed = (fields: Partial<BedEdit>): BedEdit => ({ ...UNPLACED, ...fields });
 const starts = (editing: DraftEditing) => layOut(SCENE, editing, RULES).shots.map((each) => [each.start, each.seconds, each.offset]);
@@ -147,7 +153,7 @@ describe("draftOf", () => {
       shots: [
         shot("shot_01", {
           trim_end: 0.5,
-          line: { start: 0.5, planned_start: 0.5, take: 2, seconds: 3, gain_db: -3, lip_synced: false, in_picture: false },
+          line: { start: 0.5, planned_start: 0.5, take: 2, seconds: 3, gain_db: -3, lip_synced: false, in_picture: false, planned_seconds: null },
           effects: [{ id: "sfx_01", description: "Thunder", start: 1, planned_start: 1, take: 1, seconds: 2, ...UNTRIMMED, gain_db: 4 }],
         }),
         shot("shot_02", {
@@ -376,14 +382,23 @@ describe("edgeHere", () => {
   const here = (item: Parameters<typeof edgeHere>[3], side: "start" | "end", time: number, from = draft) =>
     edgeHere(SCENE, from, RULES, item, side, time);
 
-  it("cuts a shot at the time inside it, and leaves it when the time is elsewhere", () => {
+  it("cuts a shot at the time inside it, gives back what was cut at one outside, and can't move it", () => {
     const silent: Timeline = { ...SCENE, shots: [shot("shot_01"), shot("shot_02")] };
     const from = draftOf(silent);
-    const cut = (side: "start" | "end", time: number) => edgeHere(silent, from, RULES, { kind: "shot", shot: "shot_02" }, side, time).editing.shots.shot_02;
+    const item = { kind: "shot", shot: "shot_02" } as const;
+    const cut = (side: "start" | "end", time: number, on = from) => edgeHere(silent, on, RULES, item, side, time).editing.shots.shot_02;
     expect(cut("start", 5)).toMatchObject({ trim_start_seconds: 1, trim_end_seconds: 0 });
     expect(cut("end", 7.5)).toMatchObject({ trim_start_seconds: 0, trim_end_seconds: 0.5 });
-    expect(edgeHere(silent, from, RULES, { kind: "shot", shot: "shot_02" }, "start", 3)).toBe(from);
-    expect(edgeHere(silent, from, RULES, { kind: "shot", shot: "shot_02" }, "end", 8)).toBe(from);
+    // Shot 2 plays 4-8 s of the scene; cut by 1 s at each end, it plays 4-6 s.
+    const both = trimShot(silent, trimShot(silent, from, RULES, "shot_02", "start", 1), RULES, "shot_02", "end", 1);
+    expect(cut("start", 3.5, both)).toMatchObject({ trim_start_seconds: 0.5, trim_end_seconds: 1 });
+    expect(cut("end", 6.5, both)).toMatchObject({ trim_start_seconds: 1, trim_end_seconds: 0.5 });
+    expect(cut("end", 9, both)).toMatchObject({ trim_start_seconds: 1, trim_end_seconds: 0 });
+    // Nothing was cut to give back, and past its other edge it would have to move.
+    expect(edgeHere(silent, from, RULES, item, "start", 3)).toBe(from);
+    expect(edgeHere(silent, from, RULES, item, "end", 8.5)).toBe(from);
+    expect(edgeHere(silent, both, RULES, item, "start", 6)).toBe(both);
+    expect(edgeHere(silent, both, RULES, item, "end", 4)).toBe(both);
     // A shot's line stops a cut, so nothing changes where it would run into it.
     expect(here({ kind: "shot", shot: "shot_03" }, "start", 9)).toBe(draft);
   });
@@ -405,14 +420,30 @@ describe("edgeHere", () => {
     expect([shorter.effectStarts.sfx_01, shorter.editing.effects.sfx_01.trim_end_seconds]).toEqual([1, 0.75]);
   });
 
-  it("moves an effect to start or to end at a time outside it", () => {
-    expect(here({ kind: "effect", effect: "sfx_01" }, "start", 0.25).effectStarts.sfx_01).toBe(0.25);
-    expect(here({ kind: "effect", effect: "sfx_01" }, "end", 3.5).effectStarts.sfx_01).toBe(1.5);
-    expect(here({ kind: "effect", effect: "sfx_01" }, "start", 0.25).editing.effects).toEqual({});
+  it("gives an effect back what was cut at a time outside it, keeping its other edge", () => {
+    const thunder = { kind: "effect", effect: "sfx_01" } as const;
+    const placed = (from: Draft) => {
+      const edit = from.editing.effects.sfx_01;
+      return [from.effectStarts.sfx_01 ?? 1, edit?.trim_start_seconds ?? 0, edit?.trim_end_seconds ?? 0];
+    };
+    // Cut to play 1.5-2.25 s, at 0.5 s and 0.75 s into its 2 s sound.
+    const cut = setEffect(draft, RULES, "sfx_01", { trim_start_seconds: 0.5, trim_end_seconds: 0.75 }, 2);
+    const cutLater = { ...cut, effectStarts: { ...cut.effectStarts, sfx_01: 1.5 } };
+    expect(placed(here(thunder, "start", 1.25, cutLater))).toEqual([1.25, 0.25, 0.75]);
+    expect(placed(here(thunder, "end", 2.75, cutLater))).toEqual([1.5, 0.5, 0.25]);
+    // Before its sound starts, the sound comes with the start, and the end stays.
+    expect(placed(here(thunder, "start", 0.5, cutLater))).toEqual([0.5, 0, 0.25]);
+    // Its whole sound is too short to reach from there to its end, so the end gives way.
+    expect(placed(here(thunder, "start", 0.25))).toEqual([0.25, 0, 0]);
+    expect(placed(here(thunder, "end", 3.5))).toEqual([1.5, 0, 0]);
+    expect(here(thunder, "start", 1)).toBe(draft);
+  });
+
+  it("moves an effect to start or to end at a time past its other edge", () => {
+    expect(here({ kind: "effect", effect: "sfx_01" }, "start", 3.5).effectStarts.sfx_01).toBe(3.5);
     // The door slams in shot 2, at 7 s of the scene; what's left of a shortened one is what ends there.
     const shortened = setEffect(draft, RULES, "sfx_02", { trim_end_seconds: 0.5 }, 1);
     expect(here({ kind: "effect", effect: "sfx_02" }, "end", 6, shortened).effectStarts.sfx_02).toBe(1.5);
-    expect(here({ kind: "effect", effect: "sfx_01" }, "start", 1)).toBe(draft);
   });
 
   it("cuts the music at a time inside it", () => {
@@ -420,18 +451,30 @@ describe("edgeHere", () => {
     expect(here({ kind: "bed", bed: "music" }, "end", 9).editing.music).toMatchObject({ start_seconds: null, end_seconds: 9 });
   });
 
-  it("moves the music to start or to end at a time outside it", () => {
-    const short = edited({ music: bed({ start_seconds: 4, end_seconds: 8 }) });
-    expect(here({ kind: "bed", bed: "music" }, "start", 2, short).editing.music).toMatchObject({ start_seconds: 2, end_seconds: 6 });
-    expect(here({ kind: "bed", bed: "music" }, "end", 10, short).editing.music).toMatchObject({ start_seconds: 6, end_seconds: 10 });
-    // Music whose file is shorter than its place ends where the file does: 5 s of it, here.
+  it("gives the music back what was cut, or takes it further, keeping its other edge", () => {
+    const short = edited({ music: bed({ start_seconds: 4, end_seconds: 8, offset_seconds: 3 }) });
+    expect(here({ kind: "bed", bed: "music" }, "start", 2, short).editing.music).toMatchObject({ start_seconds: 2, end_seconds: 8, offset_seconds: 1 });
+    expect(here({ kind: "bed", bed: "music" }, "end", 10, short).editing.music).toMatchObject({ start_seconds: 4, end_seconds: 10, offset_seconds: 3 });
+    // Before its file starts, the file comes with the start.
+    expect(here({ kind: "bed", bed: "music" }, "start", 0.5, short).editing.music).toMatchObject({ start_seconds: 0.5, end_seconds: 8, offset_seconds: 0 });
+    // Music whose file is shorter than where it's put ends where the file does: 5 s of it, here, so it starts later.
     const ended = edgeHere(SCENE, draft, RULES, { kind: "bed", bed: "music" }, "end", 7, { music: 5 });
-    expect(ended.editing.music).toMatchObject({ start_seconds: 2, end_seconds: null });
+    expect(ended.editing.music).toMatchObject({ start_seconds: 2, end_seconds: 7, offset_seconds: 0 });
   });
 
-  it("brings a looped ambience in, or takes it out, at the time wherever that is", () => {
+  it("moves the music to start or to end at a time past its other edge", () => {
+    const short = edited({ music: bed({ start_seconds: 4, end_seconds: 8 }) });
+    expect(here({ kind: "bed", bed: "music" }, "start", 9, short).editing.music).toMatchObject({ start_seconds: 9 });
+    const later = edited({ music: bed({ start_seconds: 6, end_seconds: 8 }) });
+    expect(here({ kind: "bed", bed: "music" }, "end", 5, later).editing.music).toMatchObject({ start_seconds: 3, end_seconds: 5 });
+  });
+
+  it("brings a looped ambience in, or takes it out, at the time, keeping its other edge", () => {
     expect(here({ kind: "bed", bed: "ambience" }, "start", 5).editing.ambience).toMatchObject({ start_seconds: 5, offset_seconds: 1 });
     expect(here({ kind: "bed", bed: "ambience" }, "end", 10).editing.ambience).toMatchObject({ start_seconds: null, end_seconds: 10 });
+    const short = edited({ ambience: bed({ start_seconds: 2, end_seconds: 4 }) });
+    expect(here({ kind: "bed", bed: "ambience" }, "end", 9, short).editing.ambience).toMatchObject({ start_seconds: 2, end_seconds: 9 });
+    expect(here({ kind: "bed", bed: "ambience" }, "start", 6, short).editing.ambience).toMatchObject({ start_seconds: 6, end_seconds: 8 });
   });
 });
 
@@ -543,8 +586,8 @@ const IN_PICTURE: Timeline = {
   ...SCENE,
   shots: SCENE.shots.slice(0, 2).map((each) => ({
     ...each,
-    line: each.line && { ...each.line, take: null, seconds: 1.7, in_picture: true },
-    effects: each.effects.map((effect) => ({ ...effect, take: null, in_picture: true })),
+    line: each.line && { ...each.line, take: null, seconds: 1.7, in_picture: true, planned_seconds: 1.7 },
+    effects: each.effects.map((effect) => ({ ...effect, take: null, in_picture: true, planned_seconds: effect.seconds })),
     sound: { kinds: ["line", "effect"], gain_db: 0 },
   })),
   editing: { ...SAVED, shots: { shot_01: { 1: shotEdit({ effects: { sfx_01: KEPT } }) } } },
@@ -581,6 +624,53 @@ describe("sound made with the picture", () => {
     // Nothing of what the clips make plays on its own.
     expect(sounds.some((sound) => sound.key.startsWith("effect/") || sound.key.startsWith("line/"))).toBe(false);
     expect(spoken).toEqual([[0.5, 2.2]]);
+  });
+
+  const line = { kind: "line", shot: "shot_01" } as const;
+  const thunder = { kind: "effect", effect: "sfx_01" } as const;
+
+  it("marks where the clip has what it makes, and saves the mark under the video take", () => {
+    let changed = markHeard(IN_PICTURE, draft, line, 0.8, 1.2);
+    changed = markHeardEdge(IN_PICTURE, changed, { kind: "effect", effect: "sfx_02" }, "end", 3.5);
+    expect(heardSpan(IN_PICTURE, changed, line)).toEqual({ start: 0.8, seconds: 1.2 });
+    expect(toRequest(IN_PICTURE, changed).editing.shots).toEqual({
+      shot_01: { 1: shotEdit({ effects: { sfx_01: KEPT }, line_heard: { start_seconds: 0.8, seconds: 1.2 } }) },
+      shot_02: { 1: shotEdit({ effects_heard: { sfx_02: { start_seconds: 3, seconds: 0.5 } } }) },
+    });
+    // The music drops under the line where it's marked.
+    expect(mixPlan(IN_PICTURE, changed, RULES).spoken).toEqual([[0.8, 2]]);
+    // Marked where the script plans them again, there's nothing to save.
+    const reset = resetHeard(IN_PICTURE, resetHeard(IN_PICTURE, changed, line), { kind: "effect", effect: "sfx_02" });
+    expect(isChanged(IN_PICTURE, reset)).toBe(false);
+  });
+
+  it("keeps a mark within the clip, and a line's within what the shot plays", () => {
+    expect(heardSpan(IN_PICTURE, markHeard(IN_PICTURE, draft, line, 3.5, 1), line)).toEqual({ start: 3, seconds: 1 });
+    expect(heardSpan(IN_PICTURE, markHeard(IN_PICTURE, draft, line, 1, 0), line)).toEqual({ start: 1, seconds: 0.1 });
+    expect(heardSpan(IN_PICTURE, markHeard(IN_PICTURE, draft, thunder, 3.9, 0.5), thunder)).toEqual({ start: 3.5, seconds: 0.5 });
+    const trimmed = trimShot(IN_PICTURE, draft, RULES, "shot_01", "end", 1);
+    expect(heardSpan(IN_PICTURE, markHeard(IN_PICTURE, trimmed, line, 2.5, 1), line)).toEqual({ start: 2, seconds: 1 });
+    // A shot without a video take has nothing for a mark to belong to.
+    const unmade: Timeline = { ...IN_PICTURE, shots: IN_PICTURE.shots.map((each) => ({ ...each, video_take: null })) };
+    expect(markHeard(unmade, draftOf(unmade), line, 1, 1)).toEqual(draftOf(unmade));
+  });
+
+  it("holds a trim at the marks", () => {
+    let changed = markHeard(IN_PICTURE, draft, line, 2, 1);
+    changed = markHeard(IN_PICTURE, changed, thunder, 2.5, 0.5);
+    expect(shotEditOf(trimShot(IN_PICTURE, changed, RULES, "shot_01", "start", 3)).trim_start_seconds).toBe(2);
+    expect(shotEditOf(trimShot(IN_PICTURE, changed, RULES, "shot_01", "end", 3)).trim_end_seconds).toBe(1);
+  });
+
+  it("puts a mark's edge at the playhead, keeping its other edge, and moves it there from past that", () => {
+    // Marked from 0.5 s to 2.2 s.
+    const here = (side: "start" | "end", time: number) => heardSpan(IN_PICTURE, edgeHere(IN_PICTURE, draft, RULES, line, side, time), line);
+    expect(here("start", 1)).toEqual({ start: 1, seconds: 1.2 });
+    expect(here("end", 2)).toEqual({ start: 0.5, seconds: 1.5 });
+    expect(here("end", 3)).toEqual({ start: 0.5, seconds: 2.5 });
+    expect(here("start", 0.25)).toEqual({ start: 0.25, seconds: 1.95 });
+    expect(here("start", 2.25)).toEqual({ start: 2.25, seconds: 1.7 });
+    expect(here("end", 0.5)).toEqual({ start: 0, seconds: 1.7 });
   });
 });
 
@@ -631,7 +721,7 @@ describe("mixPlan", () => {
   it("leaves out what isn't made yet", () => {
     const unmade: Timeline = {
       ...SCENE,
-      shots: [shot("shot_01", { line: { start: 0, planned_start: 0, take: null, seconds: null, gain_db: 0, lip_synced: false, in_picture: false } })],
+      shots: [shot("shot_01", { line: { start: 0, planned_start: 0, take: null, seconds: null, gain_db: 0, lip_synced: false, in_picture: false, planned_seconds: null } })],
       music: { ...SCENE.music!, take: null },
       ambience: null,
     };

@@ -9,7 +9,7 @@ from conftest import kit_project, run_all_marking_speakers, script_dict, shot, s
 
 from server.clients.payloads import SpokenLine, TimedSound, VideoSound
 from server.constants.ai_platforms import ModelType
-from server.production.models import Editing, EffectEdit, ShotEdit
+from server.production.models import Editing, EffectEdit, Heard, ShotEdit
 from server.production.pipeline import StepFailedError
 
 
@@ -128,6 +128,78 @@ def test_lines_spoken_in_the_video_need_no_voice_or_lip_sync(pipeline, kit, kit_
     assert (first.line.in_picture, first.line.take, first.line.seconds) == (True, None, 1.7)
     cues = pipeline.take_file(project_id, scene, "subtitles").path.read_text()
     assert "00:00:00.000 --> 00:00:01.700" in cues
+
+
+def spoken_in_the_video(pipeline, kit) -> tuple[str, int]:
+    """A film whose clips say their lines and make their effects, with SCENE made and put together."""
+    project_id = kit_project(pipeline, "Marked", workflow_choices={"lines": "video", "effects": "video"})
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(SCENE)
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    pipeline.set_voice(project_id, "hero", "kit", "kit-deep")
+    pipeline.run_all(project_id, scene)
+    return project_id, scene
+
+
+def test_where_the_clip_has_a_sound_can_be_marked_for_its_caption(pipeline, kit, kit_catalog):
+    project_id, scene = spoken_in_the_video(pipeline, kit)
+    take = pipeline.slot(project_id, scene, "video", shot="shot_01").selected
+    marked = ShotEdit(line_heard=Heard(start_seconds=0.4, seconds=1.2),
+                      effects_heard={"sfx_01": Heard(start_seconds=1, seconds=0.5)})
+    pipeline.edit_scene(project_id, scene, Editing(shots={"shot_01": {take: marked}}))
+
+    # Only the captions and the scene change: the clip is as it was.
+    stale = {key for key, state in states(pipeline, project_id, scene).items() if state == "stale"}
+    assert stale == {("subtitles", None), ("assembly", None)}
+    first = pipeline.timeline(project_id, scene).shots[0]
+    assert (first.line.start, first.line.seconds, first.line.planned_start, first.line.planned_seconds) == (
+        0.4, 1.2, 0, 1.7
+    )
+    [thunder] = first.effects
+    assert (thunder.start, thunder.seconds, thunder.planned_start, thunder.planned_seconds) == (1, 0.5, 0.5, 2.0)
+
+    pipeline.run_all(project_id, scene)
+    cues = pipeline.take_file(project_id, scene, "subtitles").path.read_text()
+    assert "shot_01\n00:00:00.400 --> 00:00:01.600\n" in cues
+    assert "sfx_01\n00:00:01.000 --> 00:00:01.500\n" in cues
+    # The second shot's are where the script plans them.
+    assert "shot_02\n00:00:04.000 --> 00:00:05.300\n" in cues
+    # The music drops under the line where it's marked.
+    ctx = pipeline._context(project_id, scene)
+    plan = ctx.plan(ctx.workflow.step("assembly"), pipeline.targets(project_id, scene, "assembly", redo=True)[0])
+    assert plan.params["spoken"] == [[0.4, 1.6], [4.0, 5.3]]
+
+
+def test_a_marked_line_holds_a_trim_where_it_is(pipeline, kit, kit_catalog):
+    project_id, scene = spoken_in_the_video(pipeline, kit)
+    take = pipeline.slot(project_id, scene, "video", shot="shot_01").selected
+
+    def edit(**fields):
+        pipeline.edit_scene(project_id, scene, Editing(shots={"shot_01": {take: ShotEdit(**fields)}}))
+
+    # The script plans the line from the clip's start, so its start can't be trimmed until it's marked later.
+    with pytest.raises(ValueError, match=r"shot_01's line starts 0s into its clip, and 0\.3s is trimmed off its start"):
+        edit(trim_start_seconds=0.3)
+    edit(trim_start_seconds=0.3, line_heard=Heard(start_seconds=0.4, seconds=1.2))
+    with pytest.raises(ValueError, match=r"shot_01's line ends 4\.5s into its 4s clip, after it ends"):
+        edit(line_heard=Heard(start_seconds=3.5, seconds=1))
+    with pytest.raises(ValueError, match="sfx_01 is marked as heard until 5s into shot_01's clip, but the clip is 4s"):
+        edit(effects_heard={"sfx_01": Heard(start_seconds=3, seconds=2)})
+    with pytest.raises(ValueError, match=r"sfx_01 starts 0\.5s into shot_01's clip, in a part trimmed off it"):
+        edit(trim_start_seconds=1, line_heard=Heard(start_seconds=1, seconds=1))
+
+
+def test_marks_are_kept_but_unused_while_the_sounds_are_made_on_their_own(pipeline, kit, kit_catalog):
+    project_id, scene = produced(pipeline, kit)
+    take = pipeline.slot(project_id, scene, "video", shot="shot_01").selected
+    marked = ShotEdit(line_heard=Heard(start_seconds=2, seconds=1), effects_heard={"sfx_01": Heard(start_seconds=3,
+                                                                                                    seconds=1)})
+    pipeline.edit_scene(project_id, scene, Editing(shots={"shot_01": {take: marked}}))
+
+    assert {key: state for key, state in states(pipeline, project_id, scene).items() if state == "stale"} == {}
+    timeline = pipeline.timeline(project_id, scene)
+    assert timeline.editing.shots["shot_01"][take] == marked
+    assert (timeline.shots[0].line.start, timeline.shots[0].effects[0].start) == (0, 0.5)
 
 
 def test_a_new_voice_puts_a_clip_that_speaks_out_of_date(pipeline, kit, kit_catalog):

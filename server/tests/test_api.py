@@ -380,7 +380,7 @@ def test_editing_a_scene(client, pipeline, project_id, produced):
         "id": "shot_01", "start": 0, "seconds": 4, "clip_seconds": 4, "trim_start": 0, "trim_end": 0, "cut": None,
         "picture_step": "video", "picture_take": 1, "video_take": 1,
         "line": {"start": 0, "planned_start": 0, "take": 1, "seconds": 3, "gain_db": 0, "lip_synced": False,
-                 "in_picture": False},
+                 "in_picture": False, "planned_seconds": None},
         "effects": [], "sound": None,
     }
     assert (second["picture_step"], second["cut"], second["line"]["lip_synced"]) == (
@@ -399,7 +399,7 @@ def test_editing_a_scene(client, pipeline, project_id, produced):
     # By shot, then by the video take the edit belongs to; the script's plan stays as it is.
     assert scene["editing"]["shots"] == {"shot_01": {"1": {
         "trim_start_seconds": 0, "trim_end_seconds": 0.5, "line_start_seconds": 0.25, "line_gain_db": -3,
-        "sound_gain_db": 0, "effects": {},
+        "sound_gain_db": 0, "effects": {}, "line_heard": None, "effects_heard": {},
     }}}
     assert client.get(SCENE_1 + "/script").json()["shots"][0]["line_start_seconds"] == 0
     assert client.get(SCENE_1 + "/timeline").json()["shots"][0]["line"]["start"] == 0.25

@@ -233,9 +233,16 @@ export type EffectEdit = {
   removed: boolean;
 };
 /**
+ * When a sound the clip was made with is heard in it: from start_seconds into the clip, for seconds. Its caption shows
+ * then, and the music drops under a line then.
+ */
+export type Heard = { start_seconds: number; seconds: number };
+/**
  * What's changed about a shot, as one of its video takes plays it: seconds cut off the start and the end of the clip,
  * when its line starts (seconds into the clip; null for when the script plans it) and its level in dB over the mix's,
- * and its sound effects, by effect ID.
+ * and its sound effects, by effect ID. line_heard and effects_heard (by effect ID) mark where the clip says its line
+ * and has its effects, for those the workflow makes with the picture (null, or left out, for where the script plans
+ * them).
  */
 export type ShotEdit = {
   trim_start_seconds: number;
@@ -245,6 +252,8 @@ export type ShotEdit = {
   // The level of the clip's own sound (what the workflow makes with the picture), in dB over the mix's.
   sound_gain_db: number;
   effects: Record<string, EffectEdit>;
+  line_heard: Heard | null;
+  effects_heard: Record<string, Heard>;
 };
 /**
  * Where the scene's music, or its ambience, plays under it: when it comes in and goes out, in seconds from the scene's
@@ -305,9 +314,11 @@ export type TimelineLine = {
   seconds: number | null;
   gain_db: number;
   lip_synced: boolean;
-  // Said by the clip itself (the workflow makes lines with the picture): where the script plans it, for as long as its
-  // words take; it can't be moved or leveled on its own.
+  // Said by the clip itself (the workflow makes lines with the picture): it can't be moved or leveled on its own, but
+  // where the clip says it can be marked. start and seconds are then where it's marked as heard (its caption), and
+  // planned_start and planned_seconds where the script plans it, for as long as its words take (null otherwise).
   in_picture: boolean;
+  planned_seconds: number | null;
 };
 /**
  * A sound effect on the timeline: when it starts in its shot's clip (as the shot's video take in use is edited, and as
@@ -327,8 +338,10 @@ export type TimelineEffect = {
   gain_db: number;
   removed: boolean;
   // Part of the clip's sound (the workflow makes effects with the picture): it plays where the clip has it, and can't
-  // be moved, trimmed, leveled or removed on its own.
+  // be moved, trimmed, leveled or removed on its own, but where the clip has it can be marked. start and seconds are
+  // then where it's marked as heard (its caption), and planned_start and planned_seconds where the script plans it.
   in_picture: boolean;
+  planned_seconds: number;
 };
 /** The sound a shot's clip was made with: the kinds of the scene's sound it has, and its level in dB over the mix's. */
 export type ClipSound = { kinds: SoundKind[]; gain_db: number };

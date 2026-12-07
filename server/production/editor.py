@@ -4,7 +4,8 @@ checks an edit has to pass before it's kept.
 The edits are the scene's Editing: transitions, where the music and ambience play, and, for each shot's video take,
 its trims and when its line and sound effects start and how loud they are. The script plans when lines and effects
 start; an edit moves them against one take's picture and leaves the script as it is. Sounds the workflow makes with
-the picture are in its clip: they're shown where the clip has them, and only the clip sound's level is edited. None
+the picture are in its clip: they can't be moved, and only the clip sound's level is edited, but where the clip has
+them can be marked, for their captions. None
 of it is something a model is asked, except a lip-synced line's start: the mouth moves when the line is heard, so
 moving it needs lip sync again.
 """
@@ -23,8 +24,10 @@ from server.production.timing import (
     effect_problems,
     effect_seconds,
     effect_start,
-    estimated_line_seconds,
+    heard_effect,
+    heard_line,
     lay_out,
+    line_seconds,
     line_start,
     take_edit,
 )
@@ -44,9 +47,12 @@ class LineItem:
     gain_db: float
     # Whether the shot's picture is lip-synced to it, so moving it needs lip sync again.
     lip_synced: bool
-    # Whether the clip says it (the workflow makes lines with the picture): it plays where the script plans it, for as
-    # long as its words take, and can't be moved or leveled on its own (the clip sound's level is its).
+    # Whether the clip says it (the workflow makes lines with the picture): it can't be moved or leveled on its own (the
+    # clip sound's level is its). start and seconds are then where the video take's edit marks that the clip says it,
+    # which its caption shows, and planned_start and planned_seconds where the script plans it, for as long as its
+    # words take.
     in_picture: bool = False
+    planned_seconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -68,8 +74,11 @@ class EffectItem:
     gain_db: float
     removed: bool
     # Whether it's part of the clip's sound (the workflow makes effects with the picture): it plays where the clip
-    # has it, so it can't be moved, trimmed, leveled or removed on its own.
+    # has it, so it can't be moved, trimmed, leveled or removed on its own. start and seconds are then where the video
+    # take's edit marks that the clip has it, which its caption shows, and planned_start and planned_seconds where the
+    # script plans it.
     in_picture: bool = False
+    planned_seconds: float = 0
 
 
 @dataclass(frozen=True)
@@ -159,14 +168,16 @@ def timeline(ctx, scene: int) -> Timeline:
                 lip_synced=picture == "lipsync",
             )
         elif ctx.workflow.in_picture("line") and shot.line:
+            heard = required(heard_line(ctx, scene, shot, edit), "A line the clip says is as long as its words")
             line = LineItem(
-                start=shot.line_start_seconds,
+                start=heard.start,
                 planned_start=shot.line_start_seconds,
                 take=None,
-                seconds=estimated_line_seconds(shot.line),
+                seconds=heard.seconds,
                 gain_db=0,
                 lip_synced=False,
                 in_picture=True,
+                planned_seconds=line_seconds(ctx, target),
             )
         effects = []
         effect_step = ctx.workflow.made_alone("effect")
@@ -176,19 +187,21 @@ def timeline(ctx, scene: int) -> Timeline:
                 effect_step.NAME, Target.for_effect(scene, shot.assigned_id, effect.assigned_id)
             )
             cut = effect_edit(edit, effect)
+            heard = heard_effect(effect, edit)
             effects.append(EffectItem(
                 id=effect.assigned_id,
                 description=effect.description,
-                start=effect_start(effect, edit),
+                start=heard.start if in_picture else effect_start(effect, edit),
                 planned_start=effect.start_seconds,
                 take=take.number if take else None,
-                seconds=effect_seconds(ctx, scene, shot, effect),
+                seconds=heard.seconds if in_picture else effect_seconds(ctx, scene, shot, effect),
                 trim_start=cut.trim_start_seconds,
                 trim_end=cut.trim_end_seconds,
                 fade_out=cut.fade_out_seconds,
                 gain_db=cut.gain_db,
                 removed=cut.removed,
                 in_picture=in_picture,
+                planned_seconds=effect.duration_seconds,
             ))
         picture_take = ctx.selected_take(picture, target)
         shots.append(ShotItem(

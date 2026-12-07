@@ -399,7 +399,7 @@ def test_editing_a_scene(client, pipeline, project_id, produced):
     # By shot, then by the video take the edit belongs to; the script's plan stays as it is.
     assert scene["editing"]["shots"] == {"shot_01": {"1": {
         "trim_start_seconds": 0, "trim_end_seconds": 0.5, "line_start_seconds": 0.25, "line_gain_db": -3,
-        "sound_gain_db": 0, "effects": {}, "line_heard": None, "effects_heard": {},
+        "sound_gain_db": 0, "effects": {}, "line_heard": None, "effects_heard": {}, "effects_removed": [],
     }}}
     assert client.get(SCENE_1 + "/script").json()["shots"][0]["line_start_seconds"] == 0
     assert client.get(SCENE_1 + "/timeline").json()["shots"][0]["line"]["start"] == 0.25

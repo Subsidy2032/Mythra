@@ -29,6 +29,7 @@ Tests are deterministic. Never assert on random output: replace the randomness (
 
 - **Keep the docs up to date with the code.** A change to behaviour updates the doc that describes it. Work deliberately left out goes in `docs/backlog.md`.
 - **Comments and docs are plain prose** that say what something is and why, in the domain's words (shot, take, line, scene). Match the style of the file you're in.
+- **No code formatter.** The client has no Prettier setup, and its lines run up to about 120 characters: don't run `prettier` (its defaults rewrap whole files), and format new code like the code around it. The server uses Ruff's lint only (`line-length = 120`), not `ruff format`.
 - **The client gets server values from the API**, not from generated TypeScript or copied constants. Limits and rules come with the API's answers.
 - **Tunable values live in one tracked file per set**, with an environment override, not in per-model code fields. Examples: `server/model_prices.toml`, `server/model_limits.toml`.
 - **`server/paths.py` is only for paths the code reads from disk.**

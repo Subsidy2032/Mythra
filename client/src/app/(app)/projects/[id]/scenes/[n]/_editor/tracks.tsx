@@ -331,9 +331,9 @@ export function Tracks({
                   const trim = (side: "start" | "end") => (delta: number) =>
                     trimEffect(timeline, draft, rules, effect.id, side, delta, length);
                   // A removed effect stays where it was, to be selected and put back, and doesn't move; one the clip
-                  // makes is where the clip has it.
+                  // makes is where the clip has it, and removed, it's only left out of the captions.
                   const kept = !cut.removed && !effect.in_picture;
-                  const marked = effect.in_picture && shot.video_take !== null;
+                  const marked = effect.in_picture && shot.video_take !== null && !cut.removed;
                   const shift = (delta: number) => markHeard(timeline, draft, item, start + delta, seconds);
                   const body = marked ? dragged(`heard-${effect.id}`, shift) : dragged(`effect-${effect.id}`, move);
                   const nudge = marked ? nudged(`heard-${effect.id}`, shift) : nudged(`effect-${effect.id}`, move);
@@ -349,11 +349,13 @@ export function Tracks({
                       key={effect.id}
                       kind="effect"
                       label={`${idLabel(effect.id)} of ${idLabel(shot.id)}: ${
-                        effect.in_picture
-                          ? `in the clip ${mark(start)} into the shot, for ${mark(seconds)}`
-                          : kept
-                            ? `starts ${mark(start)} into the shot`
+                        cut.removed
+                          ? effect.in_picture
+                            ? "removed from the captions"
                             : "removed"
+                          : effect.in_picture
+                            ? `in the clip ${mark(start)} into the shot, for ${mark(seconds)}`
+                            : `starts ${mark(start)} into the shot`
                       }`}
                       title={effect.description}
                       left={x(sceneTime(place, start))}
@@ -361,7 +363,7 @@ export function Tracks({
                       selected={is(item)}
                       onSelect={() => onSelect(item)}
                       unmade={effect.in_picture ? shot.video_take === null : effect.take === null}
-                      removed={cut.removed && !effect.in_picture}
+                      removed={cut.removed}
                       inPicture={effect.in_picture}
                       style={{ "--fade-out": `${cut.fade_out_seconds * zoom}px` } as CSSProperties}
                       body={edited ? body : undefined}

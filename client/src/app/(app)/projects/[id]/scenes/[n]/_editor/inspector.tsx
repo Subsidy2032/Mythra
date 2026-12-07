@@ -24,6 +24,7 @@ import {
   setCut,
   setEdge,
   setEffect,
+  removable,
   setEffectRemoved,
   setEndCard,
   setLineGain,
@@ -251,14 +252,36 @@ export function Inspector({
     if (!shot || !effect) return null;
     if (effect.in_picture) {
       const item = { kind: "effect", effect: effect.id } as const;
+      const title = `${idLabel(effect.id)} · ${idLabel(shot.id)}`;
+      const removing = (removed: boolean) => onChange(setEffectRemoved(draft, effect.id, removed), `effect-removed-${effect.id}`);
+      // Removed, the clip keeps its sound, if it has it: only its caption goes.
+      if (effectEdit(draft.editing, effect.id).removed) {
+        return panel(
+          title,
+          <button type="button" className={controls.secondary} onClick={() => removing(false)}>
+            Put it back
+          </button>,
+          <>
+            {effect.description ? `${effect.description}. ` : ""}Left out of the captions, for when the clip doesn&apos;t
+            have it, or it shouldn&apos;t be captioned. It stays in the clip&apos;s sound if it&apos;s there, and in the
+            script; put back, it&apos;s captioned where it was marked. {ofTake(shot)}
+          </>,
+        );
+      }
       return panel(
-        `${idLabel(effect.id)} · ${idLabel(shot.id)}`,
-        heardFields(item, shot, { start: effect.planned_start, seconds: effect.planned_seconds }),
+        title,
+        <>
+          {heardFields(item, shot, { start: effect.planned_start, seconds: effect.planned_seconds })}
+          <button type="button" className={controls.secondary} disabled={!removable(timeline, effect.id)} onClick={() => removing(true)}>
+            Remove from the captions
+          </button>
+        </>,
         <>
           {effect.description ? `${effect.description}. ` : ""}Part of the clip&apos;s sound: it can&apos;t be moved,
-          trimmed, leveled or removed on its own (change it in the script and make the video again; the shot&apos;s clip
-          sound level sets how loud it is). Mark where the clip has it, for its caption. The script plans it{" "}
-          {effect.planned_start} s in, for {effect.planned_seconds} s. {ofTake(shot)}
+          trimmed or leveled on its own (change it in the script and make the video again; the shot&apos;s clip sound
+          level sets how loud it is). Mark where the clip has it, for its caption, or remove it (or Delete) when the clip
+          doesn&apos;t have it, or it shouldn&apos;t be captioned. The script plans it {effect.planned_start} s in, for{" "}
+          {effect.planned_seconds} s. {ofTake(shot)}
         </>,
         item,
       );

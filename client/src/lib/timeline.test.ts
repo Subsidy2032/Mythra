@@ -30,6 +30,7 @@ import {
   peaks,
   pictureAt,
   resetBed,
+  removable,
   resetHeard,
   sceneTime,
   setBed,
@@ -77,7 +78,7 @@ const UNTRIMMED = { trim_start: 0, trim_end: 0, fade_out: 0, gain_db: 0, removed
 // A shot's and an effect's edit as saved, changing nothing but what's given.
 const shotEdit = (fields: Partial<ShotEdit>): ShotEdit => ({
   ...{ trim_start_seconds: 0, trim_end_seconds: 0, line_start_seconds: null, line_gain_db: 0, sound_gain_db: 0, effects: {} },
-  ...{ line_heard: null, effects_heard: {} },
+  ...{ line_heard: null, effects_heard: {}, effects_removed: [] },
   ...fields,
 });
 const effectEdit = (fields: Partial<EffectEdit>): EffectEdit => ({
@@ -611,6 +612,27 @@ describe("sound made with the picture", () => {
       shot_02: { 1: shotEdit({ sound_gain_db: -4 }) },
     });
     expect(isChanged(IN_PICTURE, draft)).toBe(false);
+  });
+
+  it("leaves an effect out of the captions, which then don't hold a trim, and puts it back", () => {
+    // The door slams 3 s into shot 2's 4 s clip, which holds a trim of its end until then.
+    const trimmedEnd = (from: Draft) => trimShot(IN_PICTURE, from, RULES, "shot_02", "end", 2).editing.shots.shot_02.trim_end_seconds;
+    expect(removable(IN_PICTURE, "sfx_02")).toBe(true);
+    expect(trimmedEnd(draft)).toBe(0.999);
+    const removed = setEffectRemoved(draft, "sfx_02", true);
+    expect(trimmedEnd(removed)).toBe(2);
+    expect(toRequest(IN_PICTURE, removed).editing.shots.shot_02).toEqual({ 1: shotEdit({ effects_removed: ["sfx_02"] }) });
+    expect(isChanged(IN_PICTURE, setEffectRemoved(removed, "sfx_02", false))).toBe(false);
+    // Before there's a video take, there's nothing for it to belong to.
+    const unmade: Timeline = { ...IN_PICTURE, shots: IN_PICTURE.shots.map((each) => ({ ...each, video_take: null })) };
+    expect(removable(unmade, "sfx_02")).toBe(false);
+  });
+
+  it("keeps what's removed of effects the clip doesn't make now", () => {
+    const stored = { ...IN_PICTURE.editing, shots: { shot_02: { 1: shotEdit({ effects_removed: ["sfx_09"] }) } } };
+    const timeline = { ...IN_PICTURE, editing: stored };
+    const saved = toRequest(timeline, setEffectRemoved(draftOf(timeline), "sfx_02", true)).editing.shots.shot_02;
+    expect(saved).toEqual({ 1: shotEdit({ effects_removed: ["sfx_02", "sfx_09"] }) });
   });
 
   it("plays each clip's sound under its shot, and ducks under the lines it says", () => {

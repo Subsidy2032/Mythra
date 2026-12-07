@@ -17,7 +17,6 @@ import {
   clock,
   draftOf,
   edgeHere,
-  editable,
   history,
   historyOf,
   isChanged,
@@ -25,6 +24,7 @@ import {
   lipSyncMoved,
   mixPlan,
   pictureAt,
+  removable,
   setEffectRemoved,
   toRequest,
   type Draft,
@@ -183,7 +183,7 @@ export function Editor({
     } else if ((event.key === "[" || event.key === "]") && !typing && selection && selection.kind !== "cut") {
       event.preventDefault();
       here(selection, event.key === "[" ? "start" : "end");
-    } else if ((event.key === "Delete" || event.key === "Backspace") && !typing && selection?.kind === "effect" && editable(timeline, selection)) {
+    } else if ((event.key === "Delete" || event.key === "Backspace") && !typing && selection?.kind === "effect" && removable(timeline, selection.effect)) {
       event.preventDefault();
       change(setEffectRemoved(draft, selection.effect, true));
     } else if ((event.key === "<" || event.key === ">") && !typing) {

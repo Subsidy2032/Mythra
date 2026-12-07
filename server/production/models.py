@@ -461,7 +461,8 @@ class ShotEdit(Record):
     the start and the end of the clip (its line and effects stay where they are against its picture), when its line
     starts and how loud it is, and its sound effects. The script plans when the line and the effects start; a take's
     edit moves them against that take's picture. Where the workflow makes them with the picture, they can't be moved,
-    but where the take's clip has them is marked instead (line_heard, effects_heard)."""
+    but where the take's clip has them is marked instead (line_heard, effects_heard), and an effect the clip doesn't
+    have after all, or that shouldn't be captioned, is removed (effects_removed)."""
 
     trim_start_seconds: float = Field(default=0, ge=0)
     trim_end_seconds: float = Field(default=0, ge=0)
@@ -478,6 +479,10 @@ class ShotEdit(Record):
     # Kept, unused, while they're made on their own, as edits of those are while they're made with the picture.
     line_heard: Heard | None = None
     effects_heard: dict[Id, Heard] = {}
+    # Sound effects the workflow makes with the picture that are left out of the captions, by ID: the clip doesn't have
+    # them, or they shouldn't be captioned. They stay in the clip's sound if it has them, and in the script. Kept,
+    # unused, while effects are made on their own, whose removal is their edit's (EffectEdit.removed).
+    effects_removed: list[Id] = []
 
 
 class BedEdit(Record):

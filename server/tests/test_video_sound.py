@@ -189,17 +189,38 @@ def test_a_marked_line_holds_a_trim_where_it_is(pipeline, kit, kit_catalog):
         edit(trim_start_seconds=1, line_heard=Heard(start_seconds=1, seconds=1))
 
 
+def test_an_effect_the_clip_doesnt_have_can_be_left_out_of_the_captions(pipeline, kit, kit_catalog):
+    project_id, scene = spoken_in_the_video(pipeline, kit)
+    take = pipeline.slot(project_id, scene, "video", shot="shot_01").selected
+    # Marked past the clip's end and trimmed into: neither matters for an effect that isn't captioned.
+    removed = ShotEdit(trim_start_seconds=1, line_heard=Heard(start_seconds=1, seconds=1),
+                       effects_heard={"sfx_01": Heard(start_seconds=3, seconds=2)}, effects_removed=["sfx_01"])
+    pipeline.edit_scene(project_id, scene, Editing(shots={"shot_01": {take: removed}}))
+
+    stale = {key for key, state in states(pipeline, project_id, scene).items() if state == "stale"}
+    assert stale == {("subtitles", None), ("assembly", None)}
+    [thunder] = pipeline.timeline(project_id, scene).shots[0].effects
+    # Its mark is kept, for when it's put back.
+    assert (thunder.removed, thunder.start, thunder.seconds) == (True, 3, 2)
+
+    pipeline.run_all(project_id, scene)
+    cues = pipeline.take_file(project_id, scene, "subtitles").path.read_text()
+    assert "sfx_01" not in cues and "shot_01\n" in cues
+
+
 def test_marks_are_kept_but_unused_while_the_sounds_are_made_on_their_own(pipeline, kit, kit_catalog):
     project_id, scene = produced(pipeline, kit)
     take = pipeline.slot(project_id, scene, "video", shot="shot_01").selected
     marked = ShotEdit(line_heard=Heard(start_seconds=2, seconds=1), effects_heard={"sfx_01": Heard(start_seconds=3,
-                                                                                                    seconds=1)})
+                                                                                                    seconds=1)},
+                      effects_removed=["sfx_01"])
     pipeline.edit_scene(project_id, scene, Editing(shots={"shot_01": {take: marked}}))
 
     assert {key: state for key, state in states(pipeline, project_id, scene).items() if state == "stale"} == {}
     timeline = pipeline.timeline(project_id, scene)
     assert timeline.editing.shots["shot_01"][take] == marked
-    assert (timeline.shots[0].line.start, timeline.shots[0].effects[0].start) == (0, 0.5)
+    [thunder] = timeline.shots[0].effects
+    assert (timeline.shots[0].line.start, thunder.start, thunder.removed) == (0, 0.5, False)
 
 
 def test_a_new_voice_puts_a_clip_that_speaks_out_of_date(pipeline, kit, kit_catalog):

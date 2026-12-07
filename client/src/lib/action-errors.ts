@@ -13,9 +13,7 @@ export type SaveState = { error: string } | undefined;
 export type ExtraPng = { label: string; png: Uint8Array | null };
 
 /** The image as PNG, null without one, or undefined when it can't be read. */
-export async function readablePng(
-  image: File | null,
-): Promise<Uint8Array | null | undefined> {
+export async function readablePng(image: File | null): Promise<Uint8Array | null | undefined> {
   if (!image) return null;
   try {
     return await toPng(image);
@@ -45,8 +43,7 @@ export function errorState(error: unknown): { error: string } {
     // Refused, gone (such as a scene deleted elsewhere), busy or out of date: the API says which.
     if ([400, 404, 409].includes(error.status)) return { error: error.message };
     if (error.status === 422) return { error: refusedMessage(error) };
-    if (error.status === 502 && error.info.kind)
-      return { error: error.message };
+    if (error.status === 502 && error.info.kind) return { error: error.message };
   }
   throw error;
 }

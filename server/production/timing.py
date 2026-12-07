@@ -378,8 +378,8 @@ def take_edit(ctx, shot: Shot, video_take: int | None) -> ShotEdit:
     if ctx.workflow.in_picture("effect"):
         if edit.effects:
             changes["effects"] = {}
-    elif edit.effects_heard:
-        changes["effects_heard"] = {}
+    elif edit.effects_heard or edit.effects_removed:
+        changes |= {"effects_heard": {}, "effects_removed": []}
     return edit.model_copy(update=changes) if changes else edit
 
 
@@ -425,10 +425,17 @@ def heard_effect(effect: SoundEffect, edit: ShotEdit) -> Span:
     return Span(effect_start(effect, edit), seconds)
 
 
+def effect_removed(edit: ShotEdit, effect: SoundEffect) -> bool:
+    """Whether a shot's edit (see take_edit) removes one of its sound effects: one made on its own from the scene and
+    its captions, one the clip makes from its captions (it stays in the clip's sound)."""
+    return effect_edit(edit, effect).removed or effect.assigned_id in edit.effects_removed
+
+
 def kept_effects(ctx, shot: Shot) -> list[SoundEffect]:
-    """The shot's sound effects that the scene plays: all but those the edit of its video take removes."""
+    """The shot's sound effects that the scene plays and captions: all but those the edit of its video take
+    removes."""
     edit = shot_edit(ctx, shot)
-    return [effect for effect in shot.sounds if not effect_edit(edit, effect).removed]
+    return [effect for effect in shot.sounds if not effect_removed(edit, effect)]
 
 
 def effect_seconds(ctx, scene: int, shot: Shot, effect: SoundEffect) -> float:
@@ -452,7 +459,7 @@ def effect_problems(ctx, timeline: SceneTimeline) -> list[str]:
     """Each sound effect that starts outside what its shot plays of its clip, as check_effect_fits says it, or that's
     trimmed to less than MIN_EFFECT_SECONDS; a removed one isn't played, so it can be anywhere. Effects made with the
     picture play where it has them, so all that's edited about them is where they're marked as heard, which has to be
-    within the clip."""
+    within the clip, and whether they're captioned (a removed one can be anywhere too)."""
     in_picture = ctx.workflow.in_picture("effect")
     if ctx.workflow.made_alone("effect") is None and not in_picture:
         return []

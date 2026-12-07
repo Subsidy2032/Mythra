@@ -5,9 +5,8 @@ The edits are the scene's Editing: transitions, where the music and ambience pla
 its trims and when its line and sound effects start and how loud they are. The script plans when lines and effects
 start; an edit moves them against one take's picture and leaves the script as it is. Sounds the workflow makes with
 the picture are in its clip: they can't be moved, and only the clip sound's level is edited, but where the clip has
-them can be marked, for their captions. None
-of it is something a model is asked, except a lip-synced line's start: the mouth moves when the line is heard, so
-moving it needs lip sync again.
+them can be marked, for their captions, and an effect left out of them. None of it is something a model is asked,
+except a lip-synced line's start: the mouth moves when the line is heard, so moving it needs lip sync again.
 """
 
 from dataclasses import dataclass
@@ -22,6 +21,7 @@ from server.production.timing import (
     clip_take,
     effect_edit,
     effect_problems,
+    effect_removed,
     effect_seconds,
     effect_start,
     heard_effect,
@@ -74,9 +74,9 @@ class EffectItem:
     gain_db: float
     removed: bool
     # Whether it's part of the clip's sound (the workflow makes effects with the picture): it plays where the clip
-    # has it, so it can't be moved, trimmed, leveled or removed on its own. start and seconds are then where the video
-    # take's edit marks that the clip has it, which its caption shows, and planned_start and planned_seconds where the
-    # script plans it.
+    # has it, so it can't be moved, trimmed or leveled on its own, and removing it only leaves it out of the captions.
+    # start and seconds are then where the video take's edit marks that the clip has it, which its caption shows, and
+    # planned_start and planned_seconds where the script plans it.
     in_picture: bool = False
     planned_seconds: float = 0
 
@@ -199,7 +199,7 @@ def timeline(ctx, scene: int) -> Timeline:
                 trim_end=cut.trim_end_seconds,
                 fade_out=cut.fade_out_seconds,
                 gain_db=cut.gain_db,
-                removed=cut.removed,
+                removed=effect_removed(edit, effect),
                 in_picture=in_picture,
                 planned_seconds=effect.duration_seconds,
             ))

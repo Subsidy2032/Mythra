@@ -88,7 +88,7 @@ test("the scene's editor trims a shot, moves and shortens an effect, shortens th
   // What's edited about each shot, its effects' times included, is kept for its video take; the script keeps its plan.
   const unedited = {
     ...{ trim_start_seconds: 0, trim_end_seconds: 0, line_start_seconds: null, line_gain_db: 0, sound_gain_db: 0 },
-    ...{ effects: {}, line_heard: null, effects_heard: {} },
+    ...{ effects: {}, line_heard: null, effects_heard: {}, effects_removed: [] },
   };
   expect(editing.shots).toEqual({
     shot_01: { 1: { ...unedited, effects: {

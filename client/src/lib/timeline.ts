@@ -416,7 +416,18 @@ export function setEffect(draft: Draft, rules: EffectLimits, effectId: string, p
   return { ...draft, editing: { ...draft.editing, effects: { ...draft.editing.effects, [effectId]: kept } } };
 }
 
-/** Removes a sound effect from the scene and its captions, or puts it back, keeping what else is set about it. */
+/**
+ * Whether a sound effect can be removed, or put back: once its shot has a video take for the edit to belong to. One
+ * the clip makes is only left out of the captions (it stays in the clip's sound); see setEffectRemoved.
+ */
+export function removable(timeline: Timeline, effectId: string): boolean {
+  return (shotOfEffect(timeline, effectId)?.video_take ?? null) !== null;
+}
+
+/**
+ * Removes a sound effect from the scene and its captions, or puts it back, keeping what else is set about it. One the
+ * clip makes stays in the clip's sound, so it's only left out of the captions, with its mark kept.
+ */
 export function setEffectRemoved(draft: Draft, effectId: string, removed: boolean): Draft {
   const edit = { ...effectEdit(draft.editing, effectId), removed };
   return { ...draft, editing: { ...draft.editing, effects: { ...draft.editing.effects, [effectId]: edit } } };
@@ -772,8 +783,9 @@ export function toRequest(timeline: Timeline, draft: Draft): SceneEdit {
     const heard = (start: number, seconds: number, plannedStart: number, plannedSeconds: number | null): Heard | null =>
       start === plannedStart && seconds === plannedSeconds ? null : { start_seconds: start, seconds };
     const effects: Record<string, EffectEdit> = {};
-    // What's marked of effects the clip doesn't make is kept, for when it makes them again.
+    // What's marked of effects the clip doesn't make, and which are left out, is kept, for when it makes them again.
     const effects_heard: Record<string, Heard> = { ...stored?.effects_heard };
+    const removed = new Set(stored?.effects_removed);
     for (const effect of shot.effects) {
       if (effect.in_picture) {
         const kept = stored?.effects[effect.id];
@@ -782,6 +794,8 @@ export function toRequest(timeline: Timeline, draft: Draft): SceneEdit {
         const mark = heard(span.start, span.seconds, effect.planned_start, effect.planned_seconds);
         if (mark) effects_heard[effect.id] = mark;
         else delete effects_heard[effect.id];
+        if (effectEdit(draft.editing, effect.id).removed) removed.add(effect.id);
+        else removed.delete(effect.id);
         continue;
       }
       const cut = effectEdit(draft.editing, effect.id);
@@ -806,10 +820,11 @@ export function toRequest(timeline: Timeline, draft: Draft): SceneEdit {
       effects,
       line_heard,
       effects_heard,
+      effects_removed: [...removed].sort(),
     };
     const takes = { ...shots[shot.id] };
     const changed = trim_start_seconds || trim_end_seconds || line_start_seconds !== null || line_gain_db || sound_gain_db;
-    if (changed || line_heard || Object.keys(effects).length || Object.keys(effects_heard).length) {
+    if (changed || line_heard || Object.keys(effects).length || Object.keys(effects_heard).length || removed.size) {
       takes[shot.video_take] = edit;
     } else {
       delete takes[shot.video_take];

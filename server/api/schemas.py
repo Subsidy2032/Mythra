@@ -609,6 +609,7 @@ class ModelOut(BaseModel):
     type: ModelType
     max_reference_images: int
     supports_first_frame: bool
+    supports_references_with_first_frame: bool
     clip_seconds: list[int]
     aspect_ratios: list[str]
     max_seconds: int

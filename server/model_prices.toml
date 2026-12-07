@@ -47,6 +47,15 @@ plan_prices = { free = 0, starter = 5, creator = 22, pro = 99, scale = 330, busi
 # Growth is 5% less, Scale 20% less.
 billing = "per_use"
 
+[platforms.byteplus]
+# ModelArk charges by the tokens a video is made of. This account's Seedance 2.5 Light resource pack: 5 million tokens
+# for $32 (2026-12-07), for that model only, at up to 720p, for 90 days. Once it's used up or expired, calls are paid
+# from the account's balance at the list price per million tokens instead, which isn't modelled: give that as
+# billing = "per_use" and the model's tokens rate in dollars.
+billing = "allowance"
+plan_price = 32
+allowance = 5_000_000
+
 [models."anthropic/claude-opus-5-5"]
 # $4 / $20 per million input / output tokens; output includes thinking (https://platform.claude.com/docs/en/about-claude/pricing).
 input_tokens = 0.000004
@@ -76,6 +85,10 @@ seconds = 0.10
 [models."kling/kling-4.0"]
 # $0.157 a second at 720p without an input video (https://kling.ai/document-api/pricing/base/video.md, 2026-11-20).
 seconds = 0.157
+
+[models."byteplus/dreamina-seedance-2-5-260628"]
+# In the resource pack's tokens: each one is a token.
+tokens = 1
 
 [models."elevenlabs/eleven_v4"]
 # In the plan's credits: the character-cost ElevenLabs reports.

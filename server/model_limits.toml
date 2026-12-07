@@ -64,3 +64,5 @@ models = ["sync/sync-3", "sync/lipsync-2-pro", "sync/lipsync-2"]
 #   MYTHRA_MODEL_LIMITS='{"openai/gpt-image-2.5-flare": {"at_once": 5, "per_minute": 5}}'.
 # - google/gemini-omni-1.1-flash: Google limits requests per minute and per day by tier, per project, shown in AI
 #   Studio (https://ai.google.dev/gemini-api/docs/rate-limits); the documentation gives no numbers for video models.
+# - byteplus/dreamina-seedance-2-5-260628: ModelArk's limits on requests a minute and tasks at once couldn't be read
+#   (its documentation is drawn in the browser); a limit refuses with 429 (RateLimitExceeded).

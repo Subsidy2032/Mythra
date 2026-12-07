@@ -1,6 +1,7 @@
 """Animates each shot, starting from its keyframe, with a clip long enough for its spoken line and what comes before
 it. When a line starts within its clip is left out of the video's request, so moving it never pays for a new video
-unless the clip has to get longer.
+unless the clip has to get longer. It's sent the shot's reference images too, unless it starts from a keyframe and
+its model can't take both (supports_references_with_first_frame): the keyframe already shows them.
 
 The kinds of sound the workflow makes with the picture (its line, sound effects, ambience, music) are described to the
 model as the clip's soundtrack, which is kept; otherwise the clip is silent. A line it speaks is said in the speaker's
@@ -20,6 +21,7 @@ from server.production.steps.shot_prompt import (
     describe_video,
     left_out_references,
     reference_file_name,
+    reference_targets,
     sent_references,
 )
 from server.production.target import Target
@@ -57,14 +59,14 @@ class VideoStep(Step, LineMaker):
         except StepError:
             return dependencies
         # Its own references, since the keyframe's model may take fewer.
-        return dependencies + [("reference_image", reference) for reference in sent_references(ctx, self, shot)]
+        return dependencies + [("reference_image", reference) for reference in _references(ctx, self, shot)]
 
     def size(self, ctx, target):
         # Its plan needs the keyframe's and reference images' takes; the clip's length is known without them (from the
         # voice once it's made, from the script's plan before).
         shot = ctx.shot(target)
         model = ctx.model(self)
-        references = sent_references(ctx, self, shot)
+        references = _references(ctx, self, shot)
         return Size(
             chars=len(describe_video(ctx.project, shot, references)),
             seconds=clip_seconds(model, line_end(ctx, target), shot.seconds),
@@ -82,7 +84,7 @@ class VideoStep(Step, LineMaker):
                 files["first_frame"] = ctx.selected_media(KEYFRAME, target)
             else:
                 left_out.append(LeftOut(KEYFRAME, target, "The model can't start from a first frame"))
-        references = sent_references(ctx, self, shot)
+        references = _references(ctx, self, shot)
         for reference in references:
             files[reference_file_name(reference)] = ctx.selected_media("reference_image", reference)
         params = {
@@ -97,7 +99,7 @@ class VideoStep(Step, LineMaker):
             prompt=describe_video(ctx.project, shot, references),
             params=params,
             files=files,
-            left_out=left_out + left_out_references(ctx, self, shot),
+            left_out=left_out + _left_out_references(ctx, self, shot),
         )
 
     def produce(self, ctx, target, plan):
@@ -112,6 +114,25 @@ class VideoStep(Step, LineMaker):
             sound=_video_sound(plan.params["sound"]) if "sound" in plan.params else None,
         )
         return StepOutput(ctx.client(self, plan).generate(request))
+
+
+def _without_references(ctx, step: Step) -> bool:
+    """Whether the clip starts from the shot's keyframe with a model that takes no reference images along with it."""
+    model = ctx.model(step)
+    return ctx.workflow.uses(KEYFRAME) and model.supports_first_frame and not model.supports_references_with_first_frame
+
+
+def _references(ctx, step: Step, shot: Shot) -> list[Target]:
+    """The reference images the clip is sent: none when it starts from a keyframe its model can't take them with
+    (the keyframe already shows the shot's characters and place)."""
+    return [] if _without_references(ctx, step) else sent_references(ctx, step, shot)
+
+
+def _left_out_references(ctx, step: Step, shot: Shot) -> list[LeftOut]:
+    if not _without_references(ctx, step):
+        return left_out_references(ctx, step, shot)
+    reason = "The model can't take reference images with a first frame"
+    return [LeftOut("reference_image", target, reason) for target in reference_targets(ctx.project, shot)]
 
 
 def _sound(ctx, shot: Shot, kinds: Sequence[str], model: Model) -> dict:

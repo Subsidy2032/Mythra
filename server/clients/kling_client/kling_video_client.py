@@ -38,6 +38,7 @@ class KlingVideoClient(KlingClient[VideoInput, bytes], Voices, model_type=ModelT
     MODELS = (
         Model(
             "kling", "kling-4.0", ModelType.VIDEO, max_reference_images=MAX_IMAGES - 1, supports_first_frame=True,
+            supports_references_with_first_frame=True,
             clip_seconds=tuple(range(3, 31)), aspect_ratios=("16:9", "9:16", "1:1", "21:9"), supports_sound=True,
             max_voices=MAX_VOICES,
             notes="Verified against https://kling.ai/document-api/api/video/4-0/video-omni and "

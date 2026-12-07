@@ -39,6 +39,9 @@ class Model:
     type: ModelType
     max_reference_images: int = 0
     supports_first_frame: bool = False
+    # Whether a video model takes reference images in the same request as a first frame; without it, a clip from a
+    # first frame is sent no reference images.
+    supports_references_with_first_frame: bool = False
     clip_seconds: tuple[int, ...] = ()
     # Aspect ratios an image or video model can produce, such as "16:9".
     aspect_ratios: tuple[str, ...] = ()

@@ -294,6 +294,28 @@ def test_video_model_without_first_frame_or_references_gets_neither(pipeline, pr
     ]
 
 
+def test_a_model_that_cant_take_references_with_a_first_frame_gets_the_keyframe_alone(
+    pipeline, project_id, scene, kit, store
+):
+    store.add_model(Model("kit", "kit-video-either", ModelType.VIDEO, max_reference_images=2,
+                          supports_first_frame=True, clip_seconds=(4, 8), aspect_ratios=("16:9", "1:1")))
+    pipeline.set_model(project_id, "video", "kit", "kit-video-either")
+    make_references(pipeline, project_id, scene)
+    run_through(pipeline, project_id, scene, "voice", "keyframe")
+
+    pipeline.run(project_id, scene, "video", shot="shot_01")
+
+    [request] = kit.calls_of(ModelType.VIDEO)
+    assert request.first_frame is not None and request.reference_images == ()
+    [take] = pipeline.slot(project_id, scene, "video", shot="shot_01").takes
+    assert take.inputs == [TakeInput(output="keyframe/shot_01", take=1)]
+    reason = "The model can't take reference images with a first frame"
+    assert take.left_out == [
+        LeftOutInput(output=f"reference_image/{entry}", reason=reason)
+        for entry in ("character/hero", "character/sidekick", "location/town")
+    ]
+
+
 def test_takes_record_what_the_model_was_given_and_left_out(pipeline, project_id, scene, kit):
     make_references(pipeline, project_id, scene)
     pipeline.upload_asset(project_id, "location", "town", b"town ref")

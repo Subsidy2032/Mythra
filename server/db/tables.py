@@ -80,6 +80,7 @@ class ModelRow(Base):
     type: Mapped[str] = mapped_column(String(16), ForeignKey("model_types.name", ondelete="RESTRICT"))
     max_reference_images: Mapped[int] = mapped_column(Integer)
     supports_first_frame: Mapped[bool] = mapped_column(Boolean)
+    supports_references_with_first_frame: Mapped[bool] = mapped_column(Boolean, server_default=false())
     clip_seconds: Mapped[list[int]] = mapped_column(ARRAY(Integer))
     aspect_ratios: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}")
     max_seconds: Mapped[int] = mapped_column(Integer, server_default="0")

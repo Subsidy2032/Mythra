@@ -22,6 +22,7 @@ class GoogleVideoClient(GoogleClient[VideoInput, bytes], model_type=ModelType.VI
     MODELS = (
         Model(
             "google", "gemini-omni-1.1-flash", ModelType.VIDEO, max_reference_images=6, supports_first_frame=True,
+            supports_references_with_first_frame=True,
             clip_seconds=tuple(range(3, 11)), aspect_ratios=("16:9", "9:16"), supports_seed=True, supports_sound=True,
             notes="Verified against https://ai.google.dev/gemini-api/docs/omni, "
             "https://ai.google.dev/api/interactions-api and calls to the API on 2026-10-27. Makes 3 to 10 s at 24 fps, "

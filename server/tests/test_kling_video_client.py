@@ -203,7 +203,7 @@ def test_lists_the_preset_and_custom_voices(monkeypatch, api_key):
         Voice("v-laura", "Laura", "Preset", sample_url="https://kling.example/laura.wav"),
         Voice("v-mara", "Mara", "Custom voice"),
     ]
-    assert asked[0] == ("/v1/general/presets-voices", {"pageNum": 1, "pageSize": 1000})
+    assert asked[0] == ("/v1/general/presets-voices", {"pageNum": 1, "pageSize": 500})
 
 
 def test_the_model_takes_ten_images_with_the_first_frame():

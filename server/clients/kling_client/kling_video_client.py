@@ -28,8 +28,8 @@ MAX_IMAGES = 10
 MAX_VOICES = 3
 # Where the platform's voices are listed: its presets, and the account's own (custom) voices.
 VOICE_LISTS = ("/v1/general/presets-voices", "/v1/general/custom-voices")
-# The most voices a page of a list has.
-PAGE_SIZE = 1000
+# The most voices a page of a list can have: the API refuses more than 500 (code 1200).
+PAGE_SIZE = 500
 # Kling takes JPEG and PNG images, not WebP.
 IMAGE_TYPES = {"image/jpeg", "image/png"}
 

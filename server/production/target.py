@@ -98,6 +98,14 @@ class Target:
         return scene
 
 
+@dataclass(frozen=True)
+class Action:
+    """One output: a step and its target, as a run makes it, a job asks for it and a status lists it."""
+
+    step: str
+    target: Target
+
+
 def asset_target(project: Project, kind: AssetKind, asset_id: str, image: str | None = None) -> Target:
     """The target of one of a bible entry's reference images (its main one, or with image, an extra one), raising
     ValueError for an entry the bible doesn't have and LookupError for an image the entry doesn't have."""

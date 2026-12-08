@@ -35,10 +35,10 @@ from server.logs import log_event
 from server.production.limits import Limit
 from server.production.models import AssetKind, Record, TakeInput, asset_kind, required
 from server.production.names import names
-from server.production.pipeline import STEPS_BY_NAME, Action
+from server.production.pipeline import STEPS_BY_NAME
 from server.production.steps.reference_image_step import must_match_message
 from server.production.store import ProjectNotFoundError, SceneNotFoundError, target_matches
-from server.production.target import Target
+from server.production.target import Action, Target
 
 logger = logging.getLogger(__name__)
 

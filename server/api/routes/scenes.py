@@ -26,7 +26,8 @@ from server.api.schemas import (
 from server.production.editor import Timeline
 from server.production.jobs import Job
 from server.production.models import ChangeReferences, Cut, SceneState, Script, Slot
-from server.production.pipeline import Action, CaptionFormat, SlotStatus
+from server.production.pipeline import CaptionFormat, SlotStatus
+from server.production.target import Action
 
 router = APIRouter(tags=["scenes"])
 SCENES = "/projects/{project_id}/scenes"

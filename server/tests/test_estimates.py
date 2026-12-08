@@ -14,9 +14,8 @@ from server.constants.ai_platforms import ModelType
 from server.costs.ledger import Spent
 from server.db.tables import ChargeRow
 from server.production.models import Cut
-from server.production.pipeline import Action
 from server.production.suggestions import SuggestionRequest
-from server.production.target import Target
+from server.production.target import Action, Target
 
 MODELS = {model.id: model for model in KIT_MODELS}
 # Each shot of the default script without history: a voice at a tenth of a cent a character, a keyframe at 4 cents, a

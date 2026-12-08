@@ -18,10 +18,9 @@ import random
 import re
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from decimal import Decimal
 from enum import Enum
 from pathlib import Path
 from typing import Any, Literal
@@ -35,11 +34,11 @@ from server.clients.logged_client import Call
 from server.clients.payloads import AudioOutput, SpeechInput, Voice
 from server.clients.voices import VoiceCloning, Voices
 from server.constants.ai_platforms import Model, ModelType
-from server.costs.estimates import Estimator, OutputCosts, ProjectCosts, SceneCosts, project_costs, scene_costs
+from server.costs.estimates import OutputCosts, ProjectCosts, SceneCosts
 from server.costs.ledger import ChargeKind, Ledger
-from server.costs.prices import Priced, Prices, load_prices
+from server.costs.prices import Prices, load_prices
 from server.logs import log_context, log_event
-from server.production import changes
+from server.production import changes, costs, dependents
 from server.production.audio import read_audio
 from server.production.captions import read_webvtt, render_srt
 from server.production.context import SeedSource, StepContext, client_for
@@ -97,7 +96,7 @@ from server.production.suggestions import (
     SuggestionRequest,
     suggest,
 )
-from server.production.target import Target, asset_target, bible_image_targets
+from server.production.target import Action, Target, asset_target, bible_image_targets
 from server.production.timing import scene_timeline
 from server.production.workflow import Workflow, WorkflowError, WorkflowFile, workflow_file, workflow_files
 
@@ -180,12 +179,6 @@ class SceneNumbering:
 
     number: int
     shots: list[ShotNumbering]
-
-
-@dataclass(frozen=True)
-class Action:
-    step: str
-    target: Target
 
 
 @dataclass(frozen=True)
@@ -915,8 +908,9 @@ class Pipeline:
             try:
                 suggestion = suggest(request, model, voices, on_call=calls.append)
             finally:
-                priced = self._record(calls, user_id=user_id, project_id=request.project_id, kind="suggestion")
-            suggestion = replace(suggestion, cost=_total(priced))
+                priced = costs.record(self.ledger, calls, user_id=user_id, project_id=request.project_id,
+                                      kind="suggestion")
+            suggestion = replace(suggestion, cost=costs.total(priced))
             entry = request.entry
             # The model call itself is logged with its model and time.
             _info("suggestion made", field=request.field, entry=entry and f"{entry.kind} {entry.index}",
@@ -970,7 +964,7 @@ class Pipeline:
         try:
             return client_for(model, on_call=calls.append).generate(SpeechInput(VOICE_SAMPLE_LINE, voice_id))
         finally:
-            self._record(calls, user_id=user_id, project_id=None, kind="voice_sample")
+            costs.record(self.ledger, calls, user_id=user_id, project_id=None, kind="voice_sample")
 
     def models_without_clients(self) -> list[Model]:
         """Catalog models (not retired) that can't run because no client is registered for them."""
@@ -992,10 +986,9 @@ class Pipeline:
 
         This builds every scene's status, so it reads as much as calling status() for each.
         """
-        project = self.store.load_project(project_id)
         summaries = []
-        for number in self.store.scene_numbers(project_id):
-            ctx = StepContext(self.store, project, self.store.load_scene(project_id, number))
+        for ctx in self._scene_contexts(self.store.load_project(project_id)):
+            number = ctx.current_scene.number
             try:
                 script: Script | None = ctx.script()
             except StepError:
@@ -1671,7 +1664,7 @@ class Pipeline:
             try:
                 data = client_for(model, seed, ctx.calls.append).generate(request)
             except Exception as error:
-                self._record_calls(ctx, step, target, None, kind="change")
+                costs.record_take(self.ledger, ctx, step, target, None, kind="change")
                 failure = failure_of(error)
                 log_event(logger, logging.WARNING if failure.expected else logging.ERROR, "take change failed",
                           exc_info=_traceback(error, failure), seconds=_since(started), error=failure.detail,
@@ -1708,7 +1701,7 @@ class Pipeline:
         themselves, in step order: what another take of it puts out of date, or asks something of the user for again
         (marking the speaker on a keyframe; see Step.affected_by)."""
         ctx = self._context(project_id, scene)
-        return self._dependents(ctx, Action(step_name, self._target(ctx, step_name, scene, shot, effect)))
+        return dependents.in_scene(ctx, Action(step_name, self._target(ctx, step_name, scene, shot, effect)))
 
     @_logged
     def asset_dependents(
@@ -1717,33 +1710,9 @@ class Pipeline:
         """What another take of a reference image puts out of date (see dependents), in every scene, in scene order."""
         ctx = self._context(project_id)
         action = Action("reference_image", asset_target(ctx.project, kind, asset_id, image))
-        found = []
-        for number in self.store.scene_numbers(project_id):
-            scene_ctx = StepContext(self.store, ctx.project, self.store.load_scene(project_id, number))
-            found += self._dependents(scene_ctx, action)
-        return found
+        return dependents.in_scenes(self._scene_contexts(ctx.project), action)
 
     # Internals
-
-    def _dependents(self, ctx: StepContext, action: Action) -> list[Action]:
-        """The context's scene's outputs reached from action through what each is affected by (Step.affected_by), that
-        have a take in use, in step order."""
-        outputs = [Action(step.NAME, target) for step in ctx.workflow.steps for target in step.targets(ctx)]
-        made_from: dict[Action, list[Action]] = {}
-        for output in outputs:
-            for dep_name, dep_target in ctx.workflow.step(output.step).affected_by(ctx, output.target):
-                made_from.setdefault(Action(dep_name, dep_target), []).append(output)
-        reached: set[Action] = set()
-        queue = [action]
-        while queue:
-            for output in made_from.get(queue.pop(), []):
-                if output not in reached:
-                    reached.add(output)
-                    queue.append(output)
-        return [
-            output for output in outputs
-            if output in reached and ctx.selected_take(output.step, output.target) is not None
-        ]
 
     def _context(self, project_id: str, scene: int | None = None, *, user_id: int | None = None) -> StepContext:
         """The project (and scene) as saved now. What its workflow calls a project and a scene is said from here on
@@ -1757,6 +1726,11 @@ class Pipeline:
             # A project whose workflow is gone can still change workflow, and say why everything else fails.
             with_names(Names())
         return ctx
+
+    def _scene_contexts(self, project: Project) -> Iterator[StepContext]:
+        """Each of the project's scenes as saved now, in scene order, each read as it's reached."""
+        for number in self.store.scene_numbers(project.id):
+            yield StepContext(self.store, project, self.store.load_scene(project.id, number))
 
     def _target(
         self, ctx: StepContext, step_name: str, scene: int, shot: str | None, effect: str | None = None
@@ -1975,7 +1949,7 @@ class Pipeline:
             try:
                 ctx.save_output(step, target)
             finally:
-                self._record_calls(ctx, step, target, None)
+                costs.record_take(self.ledger, ctx, step, target, None)
             log_event(logger, logging.WARNING if failure.expected else logging.ERROR, "step failed",
                       exc_info=_traceback(error, failure), seconds=_since(started), error=failure.detail,
                       ref=failure.ref)
@@ -1986,29 +1960,19 @@ class Pipeline:
         else:
             _info("step finished", take=take.number, seconds=_since(started))
 
-    # Costs (server/costs/), estimated as user_id works
+    # Costs, estimated as user_id works (costs.py)
 
     @_logged
     def scene_costs(self, project_id: str, scene: int, *, user_id: int | None = None) -> SceneCosts:
         """What a scene, its shots and each of its outputs have cost and are expected to cost."""
-        ctx = self._context(project_id, scene)
-        estimator = Estimator.for_user(self.ledger, user_id)
-        spent = self.ledger.project_spending(project_id)
-        return scene_costs(ctx, ctx.workflow.steps, estimator, spent, self._needs_work)
+        return costs.of_scene(self.ledger, self._context(project_id, scene), user_id, self._needs_work)
 
     @_logged
     def project_costs(self, project_id: str, *, user_id: int | None = None) -> ProjectCosts:
         """What a project, each of its scenes and its reference images have cost and are expected to cost. It
         estimates every scene, so it reads about as much as scene_costs() for each."""
         ctx = self._context(project_id)
-        scenes = [
-            StepContext(self.store, ctx.project, self.store.load_scene(project_id, number))
-            for number in self.store.scene_numbers(project_id)
-        ]
-        estimator = Estimator.for_user(self.ledger, user_id)
-        references = bible_image_targets(ctx.project)
-        return project_costs(ctx, scenes, ctx.workflow.steps, _step("reference_image"), references,
-                             estimator, self.ledger.project_spending(project_id), self._needs_work)
+        return costs.of_project(self.ledger, ctx, self._scene_contexts(ctx.project), user_id, self._needs_work)
 
     @_logged
     def output_costs(
@@ -2023,8 +1987,8 @@ class Pipeline:
     ) -> OutputCosts:
         """What one of a scene's outputs, and each of its takes, cost, and what another take costs."""
         ctx = self._context(project_id, scene)
-        return self._output_costs(ctx, ctx.workflow.step(step_name), self._target(ctx, step_name, scene, shot, effect),
-                                  user_id)
+        step, target = ctx.workflow.step(step_name), self._target(ctx, step_name, scene, shot, effect)
+        return costs.of_output(self.ledger, ctx, step, target, user_id, self._needs_work(ctx, step, target))
 
     @_logged
     def asset_costs(
@@ -2032,16 +1996,8 @@ class Pipeline:
     ) -> OutputCosts:
         """What a reference image, and each of its takes, cost, and what another take costs."""
         ctx = self._context(project_id)
-        return self._output_costs(ctx, _step("reference_image"), asset_target(ctx.project, kind, asset_id, image),
-                                  user_id)
-
-    def _output_costs(self, ctx: StepContext, step: Step, target: Target, user_id: int | None) -> OutputCosts:
-        project_id = ctx.project.id
-        key = (target.scene, target.slot_key(step.NAME))
-        spent = self.ledger.project_spending(project_id).by_output.get(key)
-        output = Estimator.for_user(self.ledger, user_id).output(ctx, step, target, spent,
-                                                                  self._needs_work(ctx, step, target))
-        return OutputCosts(output, self.ledger.take_costs(project_id, step.NAME, target))
+        step, target = _step("reference_image"), asset_target(ctx.project, kind, asset_id, image)
+        return costs.of_output(self.ledger, ctx, step, target, user_id, self._needs_work(ctx, step, target))
 
     def _needs_work(self, ctx: StepContext, step: Step, target: Target) -> bool:
         return self._state(ctx, step, target)[0] in NEEDS_WORK
@@ -2055,22 +2011,7 @@ class Pipeline:
             ctx.save_output(step, target)
             saved = take
         finally:
-            self._record_calls(ctx, step, target, None if saved is None else saved.number, kind=kind)
-
-    def _record_calls(
-        self, ctx: StepContext, step: Step, target: Target, take: int | None, *, kind: ChargeKind = "take"
-    ) -> None:
-        self._record(ctx.take_calls(), user_id=ctx.user_id, project_id=ctx.project.id, kind=kind, step=step.NAME,
-                     target=target, take=take)
-
-    def _record(self, calls: list[Call], **charge: Any) -> list[Priced]:
-        """Record model calls in the ledger, returning their costs. The ledger failing leaves their costs unrecorded
-        rather than failing what they made."""
-        try:
-            return self.ledger.record(calls, **charge)
-        except Exception:
-            log_event(logger, logging.ERROR, "model calls not recorded", exc_info=True, calls=len(calls))
-            return []
+            costs.record_take(self.ledger, ctx, step, target, None if saved is None else saved.number, kind=kind)
 
     def _upload(
         self, ctx: StepContext, step: Step, target: Target, data: bytes, duration_seconds: float | None
@@ -2137,13 +2078,6 @@ class Pipeline:
         slot = ctx.slot(step_name, target)
         chosen = slot.selected_take() if take is None else slot.take(take)
         return _require(chosen, f"No {step_name} take is selected for {ctx.describe(target)}")
-
-
-def _total(priced: list[Priced]) -> Decimal | None:
-    """What some calls cost in all, None when any's cost isn't known (or there were none)."""
-    if not priced or any(each.cost is None for each in priced):
-        return None
-    return sum((each.cost for each in priced if each.cost is not None), Decimal(0))
 
 
 def _new_seed() -> int:

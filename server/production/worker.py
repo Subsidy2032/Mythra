@@ -28,7 +28,8 @@ from server.production.failures import Failure, failure_of
 from server.production.jobs import HEARTBEAT_SECONDS, DailyLimitError, Job, JobQueue
 from server.production.limits import Limits, load_limits
 from server.production.models import AssetKind, required
-from server.production.pipeline import NEEDS_WORK, Action, Pipeline, StepFailedError, StepNotReadyError
+from server.production.pipeline import NEEDS_WORK, Pipeline, StepFailedError, StepNotReadyError
+from server.production.target import Action
 from server.production.workflow import workflow_files
 
 # Named explicitly: run with -m, __name__ is "__main__", which isn't under the server logger.

@@ -12,9 +12,9 @@ from server.constants.ai_platforms import ModelType
 from server.costs.ledger import Spent, TakesPerOutput
 from server.costs.prices import Prices
 from server.db.tables import ChargeRow
-from server.production.pipeline import Action, Pipeline, StepFailedError
+from server.production.pipeline import Pipeline, StepFailedError
 from server.production.suggestions import SuggestionRequest
-from server.production.target import Target
+from server.production.target import Action, Target
 
 SCRIPT = Target.for_scene(1)
 

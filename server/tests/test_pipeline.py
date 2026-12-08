@@ -10,14 +10,13 @@ from server.constants.ai_platforms import Model, ModelType
 from server.production import pipeline as pipeline_module
 from server.production.models import Cut, ModelChoice, Script
 from server.production.pipeline import (
-    Action,
     SceneNumbering,
     ShotNumbering,
     StepFailedError,
     StepNotReadyError,
 )
 from server.production.store import ProjectNotFoundError
-from server.production.target import Target
+from server.production.target import Action, Target
 
 
 def run_script(pipeline, project_id, scene=None, direction=None):

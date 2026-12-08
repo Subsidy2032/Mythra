@@ -11,7 +11,8 @@ from server.api.deps import CurrentUserDep, Idle, PipelineDep, QueueDep
 from server.api.schemas import AssetOut, ChangeRequest, ExtraImageCreate, ExtraImageUpdate, SeedChoice, TakeChoice
 from server.production.jobs import Job
 from server.production.models import AssetKind, ChangeReferences, ExtraImage, Slot
-from server.production.pipeline import Action, SlotStatus
+from server.production.pipeline import SlotStatus
+from server.production.target import Action
 
 router = APIRouter(tags=["assets"])
 ASSETS = "/projects/{project_id}/assets"

@@ -20,9 +20,9 @@ from server.production.jobs import DailyLimitError, JobFinishedError, JobQueue
 from server.production.limits import Limit, Limits
 from server.production.media import MediaStore
 from server.production.models import Slot
-from server.production.pipeline import STEPS_BY_NAME, Action, Pipeline
+from server.production.pipeline import STEPS_BY_NAME, Pipeline
 from server.production.store import ConcurrentEditError, ProjectStore
-from server.production.target import Target
+from server.production.target import Action, Target
 from server.production.worker import Worker
 
 # How long a handler waits for another generation before the test counts it as not overlapping.

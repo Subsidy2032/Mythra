@@ -85,6 +85,7 @@ Every call of a model is recorded with what it used and what it cost (`server/co
 
 ## Changing models
 - **Fix a model's capabilities**: change its entry in `MODELS`. The next sync updates the row.
+- **Add a capability**: add a field to `Model` (`server/constants/ai_platforms.py`), defaulting to "not supported", and a row to the table below. The catalog keeps a model's capabilities as one JSON object (`models.capabilities`, from `Model.capabilities()`), and the API shows every field of `Model` (`ModelOut`), so neither needs a change and there's no migration; the client adds the field to its `Model` type in `client/src/lib/api.ts` only if it reads it. Until the next sync, models in the catalog don't have it, so they read as not supporting it.
 - **Retire a model**: remove it from `MODELS`. The sync retires the row instead of deleting it: retired models are no longer offered, but projects that already use them keep them until they choose another model, and the database refuses to delete a model that a project still uses. Listing it again brings it back. The default model of its type is kept active, with a warning in the log, until another model is the default.
 - **A model's type** can't change: projects use it as the type it was. Give the new one another ID.
 

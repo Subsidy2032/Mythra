@@ -24,6 +24,7 @@ import {
   type ProjectInput,
   type TrackInput,
 } from "@/lib/project-form";
+import { apiModel } from "@/test/models";
 import { RULES } from "@/test/rules";
 
 const entry = (name: string, image: File | null = null): EntryInput => ({ name, description: `${name}, described`, image });
@@ -502,23 +503,7 @@ describe("a saved project's models", () => {
 });
 
 describe("models", () => {
-  const model = (type: string, id: string, isDefault = false): Model => ({
-    platform: "fake",
-    id,
-    type,
-    aspect_ratios: [],
-    max_seconds: 0,
-    supports_voice_cloning: false,
-    supports_seed: false,
-    max_reference_images: 0,
-    max_change_seconds: 0,
-    is_default: isDefault,
-    default_voice: null,
-    supports_sound: false,
-    supports_first_frame: false,
-    supports_last_frame: false,
-    has_voices: false,
-  });
+  const model = (type: string, id: string, isDefault = false): Model => apiModel({ type, id, is_default: isDefault });
   const models = [model("image", "small"), model("image", "large", true), model("video", "clip"), model("text", "a")];
 
   it("starts each type with its default model, or else the first one offered", () => {

@@ -5,8 +5,10 @@ as a Catalog (server/catalog.py). Catalog changes ship as Alembic data migration
 docs/model-catalog.md.
 """
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, fields
 from enum import Enum
+from typing import Any
 
 
 class ModelType(Enum):
@@ -31,7 +33,9 @@ class Model:
     """A model on a platform and what it can do.
 
     Capability fields default to "not supported"; only set them once verified against the provider's
-    documentation, and say where in notes.
+    documentation, and say where in notes. Every field but who the model is (platform, id, type), what the database
+    decides (retired, is_default) and its notes is a capability: the catalog keeps them as one JSON object
+    (capabilities()), so a new one is a field here and nothing in the database.
     """
 
     platform: str
@@ -71,3 +75,39 @@ class Model:
 
     def __str__(self) -> str:
         return f"{self.platform}/{self.id}"
+
+    def capabilities(self) -> dict[str, Any]:
+        """What the model can do, by field, as the catalog stores it: JSON, with tuples as lists."""
+        values = {name: getattr(self, name) for name in capability_names()}
+        return {name: list(value) if isinstance(value, tuple) else value for name, value in values.items()}
+
+    @classmethod
+    def from_catalog(
+        cls,
+        platform: str,
+        model_id: str,
+        model_type: ModelType,
+        capabilities: Mapping[str, Any],
+        *,
+        retired: bool = False,
+        is_default: bool = False,
+        notes: str = "",
+    ) -> "Model":
+        """A model as the catalog stores it. A capability the catalog has that Model no longer does is ignored, and
+        one it doesn't have yet (until the next sync) is "not supported"."""
+        known = capability_names()
+        values: dict[str, Any] = {
+            name: tuple(value) if isinstance(value, list) else value
+            for name, value in capabilities.items()
+            if name in known
+        }
+        return cls(platform, model_id, model_type, retired=retired, is_default=is_default, notes=notes, **values)
+
+
+# The fields of Model that aren't capabilities: who the model is, what the database decides, and its notes.
+_NOT_CAPABILITIES = frozenset({"platform", "id", "type", "retired", "is_default", "notes"})
+
+
+def capability_names() -> tuple[str, ...]:
+    """The fields of Model that say what a model can do, in their order."""
+    return tuple(field.name for field in fields(Model) if field.name not in _NOT_CAPABILITIES)

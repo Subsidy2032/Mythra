@@ -618,36 +618,20 @@ class SceneNumberingOut(BaseModel):
         return cls.model_validate(dataclasses.asdict(scene))
 
 
-class ModelOut(BaseModel):
-    platform: str
-    id: str
-    type: ModelType
-    max_reference_images: int
-    supports_first_frame: bool
-    supports_references_with_first_frame: bool
-    supports_last_frame: bool
-    clip_seconds: list[int]
-    max_change_seconds: int
-    aspect_ratios: list[str]
-    max_seconds: int
-    supports_voice_cloning: bool
-    supports_seed: bool
-    supports_audio_reference: bool
-    supports_sound: bool
-    max_voices: int
-    retired: bool
-    is_default: bool
-    notes: str
+@dataclasses.dataclass(frozen=True)
+class ModelOut(Model):
+    """A model as the API shows it: every field of Model, so a new capability needs nothing here, and these."""
+
     # Speech models: the voice speakers without one get on the model's platform; None means each needs one.
-    default_voice: str | None
+    default_voice: str | None = None
     # Whether speakers choose from its voices when it speaks their lines (GET .../voices): a speech model's, or a
     # video model's that takes voices.
-    has_voices: bool
+    has_voices: bool = False
 
     @classmethod
     def of(cls, model: Model, default_voice: str | None = None) -> "ModelOut":
         has_voices = model.type is ModelType.SPEECH or model.max_voices > 0
-        return cls(**dataclasses.asdict(model), default_voice=default_voice, has_voices=has_voices)
+        return cls(**vars(model), default_voice=default_voice, has_voices=has_voices)
 
 
 class VoiceOut(BaseModel):

@@ -26,12 +26,12 @@ import {
   updateTrack,
   uploadReferenceImage,
   uploadTrack,
-  type Model,
   type Project,
 } from "@/lib/api";
 import { toFormData, type ProjectInput } from "@/lib/project-form";
 import { SESSION_COOKIE } from "@/lib/session-cookie";
 import { imageFile, isPng } from "@/test/images";
+import { apiModel } from "@/test/models";
 import { jar, redirectOf } from "@/test/next";
 import { apiEntry, apiProject } from "@/test/projects";
 import { RULES } from "@/test/rules";
@@ -227,7 +227,7 @@ it("changes saved entries, adds new ones, and uploads the images chosen as PNG",
 
 it("sets voices that changed, and the platform's default when it's chosen instead of a saved voice", async () => {
   vi.mocked(listModels).mockResolvedValue([
-    { platform: "fake", id: "fake-speech", type: "speech", default_voice: "plain" } as Model,
+    apiModel({ id: "fake-speech", type: "speech", default_voice: "plain" }),
   ]);
   const [mara] = UNCHANGED.characters;
   await redirectOf(save({ ...UNCHANGED, characters: [{ ...mara, voice: "bright" }], narratorVoice: "" }));

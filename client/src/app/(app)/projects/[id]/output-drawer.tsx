@@ -52,21 +52,32 @@ function titleOf(project: Project, target: Target, numbering: Numbering, scene =
 /**
  * How the drawer shows other outputs that the drawer's own output (own) was or can be made from, by their keys: each
  * one's name (a reference image's, the step's for another of the shot's outputs, or with its shot's, another shot's
- * still), a link that opens its takes when the page shows them, and a take's image if it's one.
+ * still, and another scene's with its scene too), a link that opens its takes when the page shows them, and a take's
+ * image if it's one. sceneName: what the project's workflow calls a scene.
  */
-function inputNames(project: Project, rules: ProjectRules, statuses: SlotStatus[], scene: number | null, own: string, numbering: Numbering) {
+function inputNames(
+  project: Project,
+  rules: ProjectRules,
+  statuses: SlotStatus[],
+  scene: number | null,
+  own: string,
+  numbering: Numbering,
+  sceneName: string,
+) {
   const shown = new Set(statuses.map(outputKey));
   const ownShot = parseOutputKey(own, rules.steps, scene)?.target.shot;
-  const labels = scene === null ? null : sceneLabels(numbering, scene);
   const named = (key: string) => {
     const parsed = parseOutputKey(key, rules.steps, scene);
-    const { shot } = parsed?.target ?? {};
+    const { shot, scene: itsScene = null } = parsed?.target ?? {};
+    const elsewhere = itsScene !== null && itsScene !== scene;
+    const labels = itsScene === null ? null : sceneLabels(numbering, itsScene);
+    const where = elsewhere ? `, ${capitalized(sceneName)} ${scenePlace(numbering, itsScene)}` : "";
     const name = !parsed
       ? key
       : parsed.target.asset_kind
         ? referenceTitle(project, parsed.target)
-        : shot && labels && shot !== ownShot
-          ? `${parsed.step.label} of ${labels.shot(shot)}`
+        : shot && labels && (shot !== ownShot || elsewhere)
+          ? `${parsed.step.label} of ${labels.shot(shot)}${where}`
           : parsed.step.label;
     return { key, name, href: shown.has(key) && key !== own ? `?output=${key}` : null, own: key === own };
   };
@@ -99,12 +110,25 @@ function madeFromOf(names: ReturnType<typeof inputNames>, take: Take): MadeFrom 
 // the scene's.
 const ENTRY_GROUPS = { character: "Characters", location: "Locations", prop: "Props" };
 
-/** An image a change can send as a reference, for the change form: named and pictured as inputNames does. */
-function changeImageOf(names: ReturnType<typeof inputNames>, rules: ProjectRules, scene: number | null, sceneName: string) {
+/**
+ * An image a change can send as a reference, for the change form: named and pictured as inputNames does, in the group
+ * of its kind of entry, or of its scene (this one, or another by its place).
+ */
+function changeImageOf(
+  names: ReturnType<typeof inputNames>,
+  rules: ProjectRules,
+  scene: number | null,
+  sceneName: string,
+  numbering: Numbering,
+) {
   return ({ output, take }: TakeInput): ChangeImage => {
-    const kind = parseOutputKey(output, rules.steps, scene)?.target.asset_kind;
-    const { name } = names.named(output);
-    return { key: output, take, name, image: names.imageOf(output, take), group: kind ? ENTRY_GROUPS[kind] : `This ${sceneName}` };
+    const target = parseOutputKey(output, rules.steps, scene)?.target;
+    const group = target?.asset_kind
+      ? ENTRY_GROUPS[target.asset_kind]
+      : target?.scene != null && target.scene !== scene
+        ? `${capitalized(sceneName)} ${scenePlace(numbering, target.scene)}`
+        : `This ${sceneName}`;
+    return { key: output, take, name: names.named(output).name, image: names.imageOf(output, take), group };
   };
 }
 
@@ -196,8 +220,8 @@ export async function OutputDrawer({
         ? getReferenceChangeReferences(token, project.id, target.asset_kind, target.asset_id!, target.image)
         : getChangeReferences(token, project.id, slotOf(step.name, target)),
   ]);
-  const names = inputNames(project, rules, statuses, scene, output!, numbering);
-  const changeImage = changeImageOf(names, rules, scene, sceneName);
+  const names = inputNames(project, rules, statuses, scene, output!, numbering, sceneName);
+  const changeImage = changeImageOf(names, rules, scene, sceneName, numbering);
   const urlOf = (take: number) =>
     target.asset_kind
       ? referenceUrl(project.id, target.asset_kind, target.asset_id!, take, target.image)

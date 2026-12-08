@@ -141,14 +141,17 @@ export function outputKey({ step, target }: { step: string; target: Target }): s
 }
 
 /**
- * The step and target an output key names, in a scene (null for a reference image's), or null if it doesn't name one
- * of the steps' outputs in the shape their scope has.
+ * The step and target an output key names, read in a scene (null for a reference image's), or null if it doesn't name
+ * one of the steps' outputs in the shape their scope has. A take names an output of another scene with its scene first
+ * ("scenes/2/keyframe/shot_01"), as server/production/outputs.py says.
  */
 export function parseOutputKey(
   key: string,
   steps: StepInfo[],
   scene: number | null,
 ): { step: StepInfo; target: Target } | null {
+  const inScene = /^scenes\/(\d+)\/(.+)$/.exec(key);
+  if (inScene) return parseOutputKey(inScene[2], steps, Number(inScene[1]));
   const [name, ...parts] = key.split("/");
   const step = steps.find((each) => each.name === name);
   const empty: Target = { scene, shot: null, effect: null, asset_kind: null, asset_id: null, image: null };

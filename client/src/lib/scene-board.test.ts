@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import type { Job, Numbering, Script, SlotState, SlotStatus, Target } from "@/lib/api";
+import type { Numbering, Script, SlotState, SlotStatus, Target } from "@/lib/api";
 import { sceneLabels } from "@/lib/numbering";
 import {
   buildBoard,
@@ -15,6 +15,7 @@ import {
   turnedOff,
   waitingOnUser,
 } from "@/lib/scene-board";
+import { apiJob } from "@/test/models";
 import { RULES } from "@/test/rules";
 
 const STEPS = RULES.steps;
@@ -48,30 +49,7 @@ function status(step: string, target: Partial<Target> = {}, fields: Partial<Slot
 const reference = (id: string, fields: Partial<SlotStatus> = {}) =>
   status("reference_image", { scene: null, asset_kind: "character", asset_id: id }, fields);
 
-function job(fields: Partial<Job>): Job {
-  return {
-    id: 1,
-    project_id: "night-signal",
-    scene: 1,
-    kind: "run_all",
-    step: null,
-    shot: null,
-    effect: null,
-    asset_kind: null,
-    asset_id: null,
-    asset_image: null,
-    take: null,
-    change: null,
-    references: [],
-    status: "queued",
-    cancel_requested: false,
-    progress: [],
-    current: [],
-    waiting: [],
-    error: null,
-    ...fields,
-  };
-}
+const job = apiJob;
 
 const shot = (id: string, sounds: string[] = []): Script["shots"][number] => ({
   id,
@@ -247,8 +225,11 @@ it("names each output by a key the URL can carry, and reads it back", () => {
   for (const wrong of ["nope", "video", "video/shot_01/sfx_01", "music/shot_01", "reference_image/vehicle/van", "voice/"]) {
     expect(parseOutputKey(wrong, STEPS, 1)).toBeNull();
   }
-  // A scene's outputs need the scene.
+  // A scene's outputs need the scene, which an output of another scene names.
   expect(parseOutputKey("video/shot_01", STEPS, null)).toBeNull();
+  expect(parseOutputKey("scenes/4/keyframe/shot_01", STEPS, 1)?.target).toEqual({ ...NO_TARGET, scene: 4, shot: "shot_01" });
+  expect(parseOutputKey("scenes/4/keyframe/shot_01", STEPS, null)?.target.scene).toBe(4);
+  expect(parseOutputKey("scenes/four/keyframe/shot_01", STEPS, 1)).toBeNull();
 });
 
 it("describes jobs and targets in words, numbered by their places", () => {

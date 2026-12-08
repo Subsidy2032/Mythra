@@ -24,7 +24,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 # Fixed constraint names, so migrations stay stable.
@@ -78,19 +78,8 @@ class ModelRow(Base):
     platform: Mapped[str] = mapped_column(Id, ForeignKey("platforms.name", ondelete="RESTRICT"), primary_key=True)
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     type: Mapped[str] = mapped_column(String(16), ForeignKey("model_types.name", ondelete="RESTRICT"))
-    max_reference_images: Mapped[int] = mapped_column(Integer)
-    supports_first_frame: Mapped[bool] = mapped_column(Boolean)
-    supports_references_with_first_frame: Mapped[bool] = mapped_column(Boolean, server_default=false())
-    supports_last_frame: Mapped[bool] = mapped_column(Boolean, server_default=false())
-    clip_seconds: Mapped[list[int]] = mapped_column(ARRAY(Integer))
-    max_change_seconds: Mapped[int] = mapped_column(Integer, server_default="0")
-    aspect_ratios: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}")
-    max_seconds: Mapped[int] = mapped_column(Integer, server_default="0")
-    supports_voice_cloning: Mapped[bool] = mapped_column(Boolean, server_default=false())
-    supports_seed: Mapped[bool] = mapped_column(Boolean, server_default=false())
-    supports_audio_reference: Mapped[bool] = mapped_column(Boolean, server_default=false())
-    supports_sound: Mapped[bool] = mapped_column(Boolean, server_default=false())
-    max_voices: Mapped[int] = mapped_column(Integer, server_default="0")
+    # What the model can do, as its client declares it (Model.capabilities()), synced by server/catalog_sync.py.
+    capabilities: Mapped[dict] = mapped_column(JSONB, server_default="{}")
     retired: Mapped[bool] = mapped_column(Boolean)
     is_default: Mapped[bool] = mapped_column(Boolean, server_default=false())
     notes: Mapped[str] = mapped_column(Text)
@@ -346,11 +335,9 @@ class JobRow(Base):
     asset_id: Mapped[str | None] = mapped_column(Id)
     # One of the asset's extra images; NULL for its main image.
     asset_image: Mapped[str | None] = mapped_column(Id)
-    # For a change_take job: the take it changes, and the change as the user described it.
-    take: Mapped[int | None] = mapped_column(Integer)
-    change: Mapped[str | None] = mapped_column(Text)
-    # For a change_take job: the takes of other images sent with it, as take inputs ({"output", "take"}).
-    references: Mapped[list] = mapped_column(JSONB, server_default="[]")
+    # What a job of its kind is given besides its target, by the name of its field on Job (server/production/jobs.py),
+    # such as a change_take job's take, change and references: a new one is a field there, not a column here.
+    params: Mapped[dict] = mapped_column(JSONB, server_default="{}")
     # Who queued it; its generations' calls are charged to them (server/costs/).
     user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
     status: Mapped[str] = mapped_column(String(16), server_default="queued")

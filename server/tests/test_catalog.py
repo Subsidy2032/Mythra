@@ -164,8 +164,7 @@ def test_model_types_in_the_database_match_the_code(db_sessions):
 
 
 def test_unknown_model_type_is_rejected(db_sessions):
-    row = ModelRow(platform="mock", id="typo-model", type="vidoe", max_reference_images=0,
-                   supports_first_frame=False, clip_seconds=[], retired=False, notes="")
+    row = ModelRow(platform="mock", id="typo-model", type="vidoe", capabilities={}, retired=False, notes="")
     with pytest.raises(IntegrityError), db_sessions.begin() as session:
         session.add(row)
 
@@ -176,3 +175,17 @@ def test_a_model_in_use_cannot_be_deleted(pipeline, db_sessions):
 
     with pytest.raises(IntegrityError), db_sessions.begin() as session:
         session.execute(delete(ModelRow).where(ModelRow.platform == choice.platform, ModelRow.id == choice.model_id))
+
+
+def test_a_models_capabilities_go_to_the_catalog_and_back_as_they_were(store):
+    model = Model("kit", "kit-roundtrip", ModelType.VIDEO, max_reference_images=2, clip_seconds=(4, 8),
+                  aspect_ratios=("16:9",), max_change_seconds=8, supports_sound=True, notes="Checked")
+    store.add_model(model)
+
+    assert store.load_catalog().model("kit", "kit-roundtrip") == model
+
+
+def test_a_capability_the_catalog_lacks_is_not_supported_and_one_model_lost_is_ignored():
+    model = Model.from_catalog("kit", "old", ModelType.IMAGE, {"max_reference_images": 3, "supports_magic": True})
+
+    assert (model.max_reference_images, model.supports_seed, model.clip_seconds) == (3, False, ())

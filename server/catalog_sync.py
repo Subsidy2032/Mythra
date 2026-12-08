@@ -21,25 +21,6 @@ from server.logs import log_event
 
 logger = logging.getLogger(__name__)
 
-# The columns a client's declaration decides, besides the platform, ID and type that identify a model.
-DECLARED_COLUMNS = (
-    "max_reference_images",
-    "supports_first_frame",
-    "supports_references_with_first_frame",
-    "supports_last_frame",
-    "clip_seconds",
-    "max_change_seconds",
-    "aspect_ratios",
-    "max_seconds",
-    "supports_voice_cloning",
-    "supports_seed",
-    "supports_audio_reference",
-    "supports_sound",
-    "max_voices",
-    "notes",
-)
-
-
 class CatalogSyncError(RuntimeError):
     """A declared model can't be synced, such as one that changed type."""
 
@@ -98,11 +79,11 @@ def _sync_platforms(session: Session, platforms: Iterable[Platform], result: Syn
 def _sync_models(session: Session, models: Sequence[Model], result: SyncResult) -> None:
     rows = {(row.platform, row.id): row for row in session.scalars(select(ModelRow).with_for_update())}
     for model in models:
-        values = _declared_values(model)
+        capabilities = model.capabilities()
         row = rows.get((model.platform, model.id))
         if row is None:
             session.add(ModelRow(platform=model.platform, id=model.id, type=model.type.value, retired=False,
-                                 is_default=False, **values))
+                                 is_default=False, capabilities=capabilities, notes=model.notes))
             result.added.append(str(model))
             log_event(logger, logging.INFO, "catalog model added", model=str(model))
             continue
@@ -111,9 +92,16 @@ def _sync_models(session: Session, models: Sequence[Model], result: SyncResult) 
                 f"{model} is a {row.type} model in the catalog but its client lists it as {model.type.value}; "
                 f"projects use it as a {row.type} model, so give the new one another ID"
             )
-        changed = [name for name, value in values.items() if getattr(row, name) != value]
-        for name in changed:
-            setattr(row, name, values[name])
+        # By capability, so the log says which changed.
+        changed = sorted(
+            name for name in capabilities.keys() | row.capabilities.keys()
+            if row.capabilities.get(name) != capabilities.get(name)
+        )
+        if changed:
+            row.capabilities = capabilities
+        if row.notes != model.notes:
+            row.notes = model.notes
+            changed.append("notes")
         if row.retired:
             row.retired = False
             changed.append("retired")
@@ -134,10 +122,3 @@ def _sync_models(session: Session, models: Sequence[Model], result: SyncResult) 
         row.retired = True
         result.retired.append(name)
         log_event(logger, logging.INFO, "catalog model retired", model=name, reason="no client lists it")
-
-
-def _declared_values(model: Model) -> dict[str, object]:
-    values: dict[str, object] = {name: getattr(model, name) for name in DECLARED_COLUMNS}
-    values["clip_seconds"] = list(model.clip_seconds)
-    values["aspect_ratios"] = list(model.aspect_ratios)
-    return values

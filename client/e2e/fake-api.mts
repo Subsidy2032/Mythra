@@ -16,6 +16,9 @@
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
+// As the real GET /project-rules returns them: the client's unit tests use the same.
+import { RULES as PROJECT_RULES } from "../src/test/rules.ts";
+
 type User = { id: number; username: string; password: string; must_change_password: boolean };
 // seed: of its reference images, over the project's image seed.
 type Entry = { id: string; name: string; description: string; must_match?: boolean; seed: number | null };
@@ -178,93 +181,6 @@ function resolvedWorkflow(id: string, choices: Record<string, string>) {
   };
 }
 
-// As the real GET /project-rules returns them.
-const PROJECT_RULES = {
-  max_seed: 2 ** 31 - 1,
-  max_document_chars: 20_000,
-  max_total_document_chars: 60_000,
-  max_track_bytes: 30 * 1024 * 1024,
-  max_voice_sample_bytes: 10 * 1024 * 1024,
-  max_change_chars: 2000,
-  max_transition_seconds: 3,
-  max_black_seconds: 5,
-  min_shot_seconds: 0.5,
-  min_effect_seconds: 0.1,
-  min_gain_db: -40,
-  max_gain_db: 12,
-  max_bed_fade_seconds: 10,
-  bed_fade_seconds: 1,
-  max_end_card_seconds: 10,
-  min_end_card_size: 0.1,
-  card_positions: ["top_left", "top", "top_right", "left", "center", "right", "bottom_left", "bottom", "bottom_right"],
-  card_margin: 0.05,
-  max_graphic_bytes: 10 * 1024 * 1024,
-  mix: {
-    voice_db: 0, clip_db: 0, effect_db: -3, music_db: -12, ambience_db: -20, duck_db: -10, duck_ramp_seconds: 0.25,
-    edge_fade_seconds: 0.02, loop_crossfade_seconds: 0.5,
-  },
-  audio_extensions: [".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac"],
-  loudness_standards: [
-    { name: "web", label: "Web and social", lufs: -14, true_peak_db: -1 },
-    { name: "ebu_r128", label: "TV in Europe (EBU R128)", lufs: -23, true_peak_db: -1 },
-    { name: "atsc_a85", label: "TV in the US (ATSC A/85)", lufs: -24, true_peak_db: -2 },
-  ],
-  model_types: ["text", "image", "video", "speech", "music", "lipsync", "sound"],
-  model_steps: {
-    script: "text",
-    reference_image: "image",
-    keyframe: "image",
-    video: "video",
-    voice: "speech",
-    lipsync: "lipsync",
-    music: "music",
-    sound_effect: "sound",
-    ambience: "sound",
-  } as Record<string, string>,
-  track_kinds: [
-    {
-      kind: "music",
-      label: "Music",
-      phrase: "music",
-      model_type: "music",
-      default_seconds: 30,
-      example_name: "Fizz jingle",
-      example_description: "Upbeat whistled melody with ukulele, for the ending",
-    },
-    {
-      kind: "effect",
-      label: "Sound effect",
-      phrase: "a sound effect",
-      model_type: "sound",
-      default_seconds: 3,
-      example_name: "The whisper",
-      example_description: "A dry, rasping whisper that seems to come from right behind you",
-    },
-    {
-      kind: "ambience",
-      label: "Ambience",
-      phrase: "ambience",
-      model_type: "sound",
-      default_seconds: 20,
-      example_name: "Lighthouse surf",
-      example_description: "Waves breaking on rocks, gulls, a distant foghorn",
-    },
-  ],
-  steps: [
-    { name: "script", label: "Script", scope: "scene", model_type: "text", media: "script", uploadable: false, changeable: false, settings: [], frame: null },
-    { name: "reference_image", label: "Reference images", scope: "asset", model_type: "image", media: "image", uploadable: true, changeable: true, settings: [], frame: null },
-    { name: "voice", label: "Voice", scope: "shot", model_type: "speech", media: "audio", uploadable: true, changeable: false, settings: [], frame: null },
-    { name: "keyframe", label: "Keyframe", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, settings: [], frame: "first" },
-    { name: "end_frame", label: "End frame", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, settings: [], frame: "last" },
-    { name: "video", label: "Video", scope: "shot", model_type: "video", media: "video", uploadable: true, changeable: true, settings: [], frame: null },
-    { name: "lipsync", label: "Lip sync", scope: "shot", model_type: "lipsync", media: "video", uploadable: true, changeable: false, settings: ["speaker", "needed"], frame: null },
-    { name: "sound_effect", label: "Sound effects", scope: "effect", model_type: "sound", media: "audio", uploadable: true, changeable: false, settings: [], frame: null },
-    { name: "ambience", label: "Ambience", scope: "scene", model_type: "sound", media: "audio", uploadable: true, changeable: false, settings: [], frame: null },
-    { name: "music", label: "Music", scope: "scene", model_type: "music", media: "audio", uploadable: true, changeable: false, settings: [], frame: null },
-    { name: "subtitles", label: "Subtitles", scope: "scene", model_type: null, media: "captions", uploadable: true, changeable: false, settings: [], frame: null },
-    { name: "assembly", label: "Scene", scope: "scene", model_type: null, media: "video", uploadable: false, changeable: false, settings: [], frame: null },
-  ],
-};
 // What fake-speech offers; "plain" is the platform's default voice.
 const VOICES = [
   { id: "plain", name: "Plain", description: "A clear, neutral voice", sample_url: null, is_default: true },
@@ -2085,7 +2001,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const file = srt ? Buffer.from("1\n00:00:00,000 --> 00:00:02,500\nNobody had lit the lamp in years.\n") : MEDIA_FILES[media].data;
       const type = srt ? "application/x-subrip" : MEDIA_FILES[media].type;
       // Named as the API names the scene's video and captions; the fake has no other downloads.
-      const extension = srt ? "srt" : { video: "mp4", captions: "vtt", audio: "mp3", image: "png" }[media];
+      const extensions: Record<string, string> = { video: "mp4", captions: "vtt", audio: "mp3", image: "png" };
+      const extension = srt ? "srt" : extensions[media];
       const disposition = params.get("download") === "true" ? `attachment; filename="${projectId}-scene-${number}.${extension}"` : undefined;
       return [200, { file, type, disposition }];
     },

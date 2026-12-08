@@ -84,10 +84,11 @@ class Job(Record):
     asset_id: str | None
     # One of the asset's extra images; None for its main image.
     asset_image: str | None = None
-    # For a change_take job: the take it changes, and the change as the user described it.
+    # What a job of its kind is given besides its target, kept together in its row's params (see _params), so a new
+    # one is a field here and nothing in the database. A change_take job's: the take it changes, the change as the
+    # user described it, and the takes of other images sent with the take it changes, in order.
     take: int | None = None
     change: str | None = None
-    # For a change_take job: the takes of other images sent with the take it changes, in order.
     references: list[TakeInput] = []
     # Who queued it, whose calls its generations are (server/costs/); None for a job no one queued through the API.
     user_id: int | None = None
@@ -234,9 +235,7 @@ class JobQueue:
                 asset_kind=target.asset_kind,
                 asset_id=target.asset_id,
                 asset_image=target.image,
-                take=take,
-                change=change.strip(),
-                references=[reference.model_dump() for reference in references],
+                params=_params(take=take, change=change.strip(), references=list(references)),
                 user_id=user_id,
             )
             return self._add(session, row)
@@ -513,6 +512,22 @@ def _jobs(session: Session, rows: Iterable[JobRow]) -> list[Job]:
     return [_job(row, current[row.id]) for row in rows]
 
 
+def _params(**values: object) -> dict:
+    """A job's params as its row keeps them, as JSON: each is one of Job's fields."""
+    unknown = values.keys() - Job.model_fields.keys()
+    if unknown:
+        raise TypeError(f"Job has no field {', '.join(sorted(unknown))} to keep as a param")
+    return {name: _json(value) for name, value in values.items()}
+
+
+def _json(value: object) -> object:
+    if isinstance(value, Record):
+        return value.model_dump(mode="json")
+    if isinstance(value, list):
+        return [_json(each) for each in value]
+    return value
+
+
 def _job(row: JobRow, current: list[dict]) -> Job:
     # Validated from a dict, which turns the stored strings into their Literal types.
     return Job.model_validate(dict(
@@ -526,9 +541,7 @@ def _job(row: JobRow, current: list[dict]) -> Job:
         asset_kind=row.asset_kind,
         asset_id=row.asset_id,
         asset_image=row.asset_image,
-        take=row.take,
-        change=row.change,
-        references=row.references,
+        **row.params,
         user_id=row.user_id,
         status=row.status,
         cancel_requested=row.cancel_requested,

@@ -289,3 +289,29 @@ def test_the_end_frame_uses_the_keyframes_model(db_engine):
         command.downgrade(config, "e3a8c51f7d20")
         assert list(connection.execute(text(choices))) == [("keyframe", platform, model)]
         transaction.rollback()
+
+
+def test_a_change_jobs_columns_become_its_params(db_engine):
+    with db_engine.connect() as connection, connection.begin() as transaction:
+        config = alembic_config(connection)
+        clear_catalog(connection)
+        command.downgrade(config, "c3d8e2a51f60")
+        connection.execute(text(
+            "INSERT INTO projects (id, title, premise, style, aspect_ratio, narrator_voices, version) "
+            "VALUES ('p', 'P', 'P', '', '16:9', '{}', 1)"
+        ))
+        references = json.dumps([{"output": "keyframe/shot_01", "take": 2}])
+        connection.execute(
+            text("INSERT INTO jobs (project_id, kind, step, take, change, \"references\") "
+                 "VALUES ('p', 'change_take', 'video', 1, 'Slower', CAST(:references AS jsonb)), "
+                 "('p', 'run_all', NULL, NULL, NULL, '[]')"),
+            {"references": references},
+        )
+
+        command.upgrade(config, "head")
+
+        params = connection.scalars(text("SELECT params FROM jobs ORDER BY id")).all()
+        assert params == [
+            {"take": 1, "change": "Slower", "references": [{"output": "keyframe/shot_01", "take": 2}]}, {},
+        ]
+        transaction.rollback()

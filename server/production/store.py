@@ -135,19 +135,7 @@ class ProjectStore:
                     platform=model.platform,
                     id=model.id,
                     type=model.type.value,
-                    max_reference_images=model.max_reference_images,
-                    supports_first_frame=model.supports_first_frame,
-                    supports_references_with_first_frame=model.supports_references_with_first_frame,
-                    supports_last_frame=model.supports_last_frame,
-                    clip_seconds=list(model.clip_seconds),
-                    max_change_seconds=model.max_change_seconds,
-                    aspect_ratios=list(model.aspect_ratios),
-                    max_seconds=model.max_seconds,
-                    supports_voice_cloning=model.supports_voice_cloning,
-                    supports_seed=model.supports_seed,
-                    supports_audio_reference=model.supports_audio_reference,
-                    supports_sound=model.supports_sound,
-                    max_voices=model.max_voices,
+                    capabilities=model.capabilities(),
                     retired=model.retired,
                     is_default=model.is_default,
                     notes=model.notes,
@@ -609,26 +597,9 @@ class ProjectStore:
 
 
 def _model(row: ModelRow) -> Model:
-    return Model(
-        platform=row.platform,
-        id=row.id,
-        type=ModelType(row.type),
-        max_reference_images=row.max_reference_images,
-        supports_first_frame=row.supports_first_frame,
-        supports_references_with_first_frame=row.supports_references_with_first_frame,
-        supports_last_frame=row.supports_last_frame,
-        clip_seconds=tuple(row.clip_seconds),
-        max_change_seconds=row.max_change_seconds,
-        aspect_ratios=tuple(row.aspect_ratios),
-        max_seconds=row.max_seconds,
-        supports_voice_cloning=row.supports_voice_cloning,
-        supports_seed=row.supports_seed,
-        supports_audio_reference=row.supports_audio_reference,
-        supports_sound=row.supports_sound,
-        max_voices=row.max_voices,
-        retired=row.retired,
-        is_default=row.is_default,
-        notes=row.notes,
+    return Model.from_catalog(
+        row.platform, row.id, ModelType(row.type), row.capabilities,
+        retired=row.retired, is_default=row.is_default, notes=row.notes,
     )
 
 

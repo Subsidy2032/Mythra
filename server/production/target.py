@@ -1,8 +1,9 @@
 """What a step produces output for: a whole scene, one shot, one sound effect in a shot, or a bible asset."""
 
 from dataclasses import dataclass
+from typing import get_args
 
-from server.production.models import AssetKind, asset_kind, required
+from server.production.models import AssetKind, Project, asset_kind, required
 from server.production.names import names
 
 
@@ -95,3 +96,25 @@ class Target:
         if self.shot is not None:
             return f"{scene} {self.shot}"
         return scene
+
+
+def asset_target(project: Project, kind: AssetKind, asset_id: str, image: str | None = None) -> Target:
+    """The target of one of a bible entry's reference images (its main one, or with image, an extra one), raising
+    ValueError for an entry the bible doesn't have and LookupError for an image the entry doesn't have."""
+    entry = project.asset(kind, asset_id)
+    if entry is None:
+        raise ValueError(f"No {kind} {asset_id!r} in the bible")
+    if image is not None and entry.extra_image(image) is None:
+        raise LookupError(f"{entry.name} has no image {image!r}")
+    return Target.for_asset(kind, asset_id, image)
+
+
+def bible_image_targets(project: Project) -> list[Target]:
+    """Every reference image in the bible: each character's, then each location's and prop's, the main image before
+    the extra ones."""
+    return [
+        Target.for_asset(kind, entry.id, image)
+        for kind in get_args(AssetKind)
+        for entry in project.entries(kind)
+        for image in [None, *(extra.id for extra in entry.extra_images)]
+    ]

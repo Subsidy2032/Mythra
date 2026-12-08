@@ -8,7 +8,8 @@ from sqlalchemy import func, select, update
 from server.constants.ai_platforms import ModelType
 from server.db.tables import JOB_KINDS, JOB_STATUSES, JobRow
 from server.production import failures
-from server.production.jobs import JobFinishedError, JobKind, JobNotFoundError, JobStatus, ProjectBusyError
+from server.production.jobs import JobFinishedError, JobKind, JobNotFoundError, JobStatus, ProjectBusyError, _params
+from server.production.models import TakeInput
 from server.production.store import ProjectNotFoundError, SceneNotFoundError
 
 LONG_AGO = datetime(2026, 1, 1, tzinfo=UTC)
@@ -325,3 +326,11 @@ def test_jobs_are_logged(pipeline, queue, worker, project_id, caplog):
     assert events[0] == ("job started", {"job": job.id, "project": project_id, "scene": 1, "kind": "run_all"})
     done = len(queue.get(job.id).progress)
     assert events[-1] == ("job finished", {"job": job.id, "project": project_id, "scene": 1, "done": done})
+
+
+def test_a_jobs_params_are_kept_as_json_and_must_be_fields_of_job():
+    assert _params(take=2, references=[TakeInput(output="keyframe/shot_01", take=1)]) == {
+        "take": 2, "references": [{"output": "keyframe/shot_01", "take": 1}],
+    }
+    with pytest.raises(TypeError, match="Job has no field strength"):
+        _params(strength=0.5)

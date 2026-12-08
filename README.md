@@ -1,0 +1,104 @@
+# Mythra
+
+Mythra makes short films and commercials from a premise. It writes a script and makes reference images, voices, music, sound effects and video clips with AI models, then puts them together scene by scene. You can review and edit each step: accept a take or ask for another, rewrite the script, ask for changes to an image or a video, and recut a scene in the editor.
+
+## How it works
+
+A project starts from a premise, a style and a bible of its characters, locations and props. Its **workflow** decides which steps make it and in what order. Three come with Mythra (`server/workflows/`):
+
+- **Film**: a film told in scenes, each cut together from shots.
+- **Commercial campaign**: a campaign of spots, with the product as a prop that must match exactly, a jingle, and an end card.
+- **Single clip**: short clips, each a single shot without cuts.
+
+A film runs these steps for each scene:
+
+1. **Script**: the scene's shots and lines.
+2. **Reference images** of the characters, locations and props, so they look the same from shot to shot.
+3. **Voice**: each line, spoken.
+4. **Keyframe** and **end frame**: the first frame of each shot, and its last where the script gives one.
+5. **Video**: each shot's clip, from its keyframe and reference images.
+6. **Lip sync** for lines said on screen.
+7. **Sound effects**, **ambience** and **music**.
+8. **Subtitles** and **assembly**: the scene, cut and mixed.
+
+Each step's model is chosen per project. A step's outputs are kept as takes, so you can compare them and pick one, and a change to something an output was made from marks it out of date rather than remaking it.
+
+## Models
+
+Each platform has a client in `server/clients/`, which lists the models it runs:
+
+| Platform | API key |
+|---|---|
+| Anthropic | `ANTHROPIC_API_KEY` |
+| OpenAI | `OPENAI_API_KEY` |
+| Google | `GEMINI_API_KEY` |
+| ElevenLabs | `ELEVENLABS_API_KEY` |
+| Kling | `KLING_API_KEY` |
+| sync.so | `SYNC_API_KEY` |
+| BytePlus ModelArk | `BYTEPLUS_API_KEY` |
+| Local (open-weight models on your GPU) | none |
+| Mock (placeholder media, for trying it out) | none |
+
+Mythra records what each call costs, from the prices in `server/model_prices.toml`, and shows what a scene is expected to cost before you run it.
+
+The **Local** platform runs open-weight models for text, images, speech, music, sound and video on this machine (see `docs/local-models.md`). It needs an NVIDIA GPU; it was measured on one with 16 GB. Some of those models' licenses don't allow commercial use, or only under conditions; the table in that doc lists them.
+
+## Running it
+
+You need Docker with Compose.
+
+```sh
+git clone https://github.com/Subsidy2032/Mythra.git
+cd Mythra
+cp .env.example .env            # change the database password, and add the API keys you have
+docker compose up -d --build
+docker compose logs api | grep "first user"   # the generated password of the mythra user
+```
+
+Open https://localhost:9743, log in as `mythra` with that password, and choose a new one. The certificate comes from Caddy's own local CA, so the browser warns until you trust it; `docs/client.md` (HTTPS) shows how.
+
+New projects start on the Mock platform, so you can walk through a whole project without any API keys. Choose real models in a project's form once you've added their keys to `.env`, then run `docker compose up -d` so the containers get them.
+
+To run local models, add `compose.gpu.yaml` (it needs the NVIDIA Container Toolkit):
+
+```sh
+docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
+```
+
+Everything is published on localhost only. `.env.example` describes every setting, and `docs/client.md` explains how to reach the client from other machines.
+
+## Layout
+
+- `server/`: Python. The HTTP API (`api/`, FastAPI), the production pipeline (`production/`: steps, jobs, the worker), one client per model provider (`clients/`), the database (`db/`, SQLAlchemy and Alembic) and costs (`costs/`).
+- `client/`: the web client, Next.js and React. It talks to the API from the Next server only.
+- `docs/`: how it works.
+- `compose.yaml`, `compose.dev.yaml`, `compose.gpu.yaml`: PostgreSQL, the API, the workers, the client and Caddy, in Docker.
+
+## Documentation
+
+- [`docs/api.md`](docs/api.md): the HTTP API, jobs, takes, costs and errors.
+- [`docs/workflows.md`](docs/workflows.md): workflows, and how to write one.
+- [`docs/editor.md`](docs/editor.md): every option in the scene editor, for someone using it.
+- [`docs/client.md`](docs/client.md): the web client, and how to run and test it.
+- [`docs/model-catalog.md`](docs/model-catalog.md): the model catalog, adding a client, usage limits and prices.
+- [`docs/local-models.md`](docs/local-models.md): the Local platform's models, and what they need.
+- [`docs/backlog.md`](docs/backlog.md): what's deliberately left for later.
+
+## Development
+
+`compose.dev.yaml` runs the client with hot reload, and the API and workers from the mounted `server/` folder:
+
+```sh
+docker compose -f compose.yaml -f compose.dev.yaml up -d --build
+docker compose restart api worker     # after changing server code; the server doesn't reload by itself
+```
+
+The top of `compose.dev.yaml` covers migrations and dependency changes.
+
+**Tests.** The server's checks (Ruff, Pyright and pytest) run in Docker: `scripts/server-tests.sh` (about 3 minutes). The client's run on the host, from `client/`: `npm test`, `npm run lint`, `npx tsc --noEmit`, and `npx playwright test` for the end-to-end tests, which run against a fake API.
+
+`CLAUDE.md` has the project's conventions.
+
+## License
+
+Not chosen yet.

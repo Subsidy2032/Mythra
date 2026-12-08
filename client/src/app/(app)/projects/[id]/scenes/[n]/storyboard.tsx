@@ -7,6 +7,7 @@ import type { Editing, Project, Shot, StepInfo } from "@/lib/api";
 import { referenceUrl, takeUrl, type TakeFileOptions } from "@/lib/files";
 import type { SceneLabels } from "@/lib/numbering";
 import { slotOf, STATE_LABELS, turnedOff, type Board, type Cell, type ShotRow } from "@/lib/scene-board";
+import { keyframeStep } from "@/lib/workflow";
 
 import styles from "./scene.module.css";
 import { CutRow } from "./transitions";
@@ -201,7 +202,7 @@ export function Storyboard({
   labels: SceneLabels;
 }) {
   // The shot's own image, to show its video by before the video plays.
-  const posterStep = board.shotSteps.find((step) => step.scope === "shot" && step.media === "image");
+  const posterStep = keyframeStep(board.shotSteps);
   return (
     <section className={styles.board} aria-labelledby="shots">
       <h2 id="shots" className={styles.boardTitle}>
@@ -249,10 +250,13 @@ export function Storyboard({
                         <td key={step.name} data-label={step.label}>
                           {step.scope === "effect" ? (
                             <EffectList cells={row.cells[step.name] ?? []} shot={row.shot} labels={labels} />
-                          ) : (
-                            row.cells[step.name]?.map((cell) => (
+                          ) : row.cells[step.name] ? (
+                            row.cells[step.name].map((cell) => (
                               <CellView key={cell.key} project={project} cell={cell} step={step} poster={poster} />
                             ))
+                          ) : (
+                            // A still the shot doesn't have: an end frame it doesn't end on, or a keyframe it goes without.
+                            row.shot && step.frame && <p className={styles.notUsed}>Not used</p>
                           )}
                         </td>
                       ))}

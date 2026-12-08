@@ -320,6 +320,7 @@ def test_api_shot_references(client, project_id, hero):
     assert response.json() == {
         "limits": [
             {"step": "keyframe", "label": "Keyframe", "max_reference_images": 4},
+            {"step": "end_frame", "label": "End frame", "max_reference_images": 4},
             {"step": "video", "label": "Video", "max_reference_images": 2},
         ],
         "shots": [
@@ -332,6 +333,8 @@ def test_api_shot_references(client, project_id, hero):
             [{"kind": "location", "id": "nowhere", "image": None, "steps": ["keyframe", "video"]}],
             [],
         ],
+        # None of them ends on an end frame.
+        "pictured_by": [["keyframe", "video"]] * 3,
     }
     assert client.post(f"/projects/{project_id}/shot-references", json={"shots": [{"visual": "x"}]}).status_code == 422
     assert client.post("/projects/nope/shot-references", json={"shots": []}).status_code == 404

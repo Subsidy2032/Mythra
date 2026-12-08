@@ -185,6 +185,8 @@ class ResolvedWorkflowOut(BaseModel):
     speaking_step: str | None
     # The types of model its steps use, in ModelType's order.
     model_types: list[ModelType]
+    # Whether a shot can go without a keyframe (an option the project picked).
+    optional_keyframes: bool
 
     @classmethod
     def of(cls, workflow: Workflow) -> "ResolvedWorkflowOut":
@@ -200,6 +202,7 @@ class ResolvedWorkflowOut(BaseModel):
             picture=workflow.picture.NAME,
             speaking_step=workflow.speaking_step.NAME if workflow.speaking_step else None,
             model_types=[model_type for model_type in ModelType if model_type in used],
+            optional_keyframes=workflow.uses("keyframe") and workflow.script.optional_keyframes,
         )
 
 
@@ -339,6 +342,10 @@ class ShotEntries(Body):
     characters: list[Id] = []
     props: list[Id] = []
     images: dict[Id, list[Id]] = {}
+    # Which stills it has, and the earlier shot it matches (see Shot), which decide what its stills are drawn with.
+    keyframe: bool = True
+    last_frame: str = ""
+    match_shot: Id | None = None
 
 
 class ShotReferencesRequest(Body):
@@ -527,19 +534,29 @@ class ReferenceLimitOut(BaseModel):
 
 
 class ShotReferenceOut(BaseModel):
-    """A reference image of something a shot shows (with image, one of its extra images), and the steps whose models
-    take it: none when there are more than they take."""
+    """A reference image of something a shot shows (with image, one of its extra images), or with kind "shot", the
+    keyframe of a shot (by ID: this one's, for its end frame, or the one it matches); and the steps whose models take
+    it: none when there are more than they take."""
 
-    kind: AssetKind
+    kind: AssetKind | Literal["shot"]
     id: str
     image: str | None
     steps: list[str]
 
 
+def _shot_reference(target: Target, steps: list[str]) -> ShotReferenceOut:
+    if not target.is_asset:
+        return ShotReferenceOut(kind="shot", id=target.shot_id, image=None, steps=steps)
+    kind, asset_id = target.asset_ref
+    return ShotReferenceOut(kind=kind, id=asset_id, image=target.image, steps=steps)
+
+
 class ShotReferencesOut(BaseModel):
     limits: list[ReferenceLimitOut]
-    # For each shot asked about, in order, its reference images, most important first.
+    # For each shot asked about, in order, its reference images, most important first, then keyframes.
     shots: list[list[ShotReferenceOut]]
+    # For each shot asked about, the steps of limits that picture it.
+    pictured_by: list[list[str]]
 
     @classmethod
     def of(cls, references: ShotReferences) -> "ShotReferencesOut":
@@ -548,13 +565,8 @@ class ShotReferencesOut(BaseModel):
                 ReferenceLimitOut(step=step.NAME, label=step.LABEL, max_reference_images=limit)
                 for step, limit in references.limits
             ],
-            shots=[
-                [
-                    ShotReferenceOut(kind=target.asset_ref[0], id=target.asset_ref[1], image=target.image, steps=steps)
-                    for target, steps in shot
-                ]
-                for shot in references.shots
-            ],
+            shots=[[_shot_reference(target, steps) for target, steps in shot] for shot in references.shots],
+            pictured_by=references.pictured_by,
         )
 
 
@@ -610,6 +622,7 @@ class ModelOut(BaseModel):
     max_reference_images: int
     supports_first_frame: bool
     supports_references_with_first_frame: bool
+    supports_last_frame: bool
     clip_seconds: list[int]
     aspect_ratios: list[str]
     max_seconds: int
@@ -746,6 +759,8 @@ class StepOut(BaseModel):
     # What the user sets on each output for its model (PUT .../slots/{step}/settings), by name, such as ["speaker"]
     # for lip sync; the client shows a control for each it knows.
     settings: list[str]
+    # For a step that makes a still of a shot's frame, which: "first" (its keyframe) or "last" (its end frame).
+    frame: Literal["first", "last"] | None
 
     @classmethod
     def of(cls, step: Step) -> "StepOut":
@@ -758,6 +773,7 @@ class StepOut(BaseModel):
             uploadable=step.UPLOADABLE,
             changeable=step.changeable,
             settings=[] if step.SETTINGS is None else list(step.SETTINGS.model_fields),
+            frame=step.FRAME,
         )
 
 

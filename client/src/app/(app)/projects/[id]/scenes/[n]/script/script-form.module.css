@@ -281,3 +281,22 @@
   background: color-mix(in srgb, var(--warning) 10%, transparent);
   border-radius: 8px;
 }
+
+/* A shot's stills: whether it starts from a keyframe, and ends on an end frame. */
+.form .check {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.form .check input {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.form .check > span {
+  flex-basis: 100%;
+}

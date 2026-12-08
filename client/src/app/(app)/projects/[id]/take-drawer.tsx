@@ -83,8 +83,8 @@ const ACCEPT: Record<StepInfo["media"], string> = {
  * describing the change needs and does (see ChangeInfo); null for other outputs. models: those that can run of the
  * step's model type (none for a step made without one); model: the one the project's step uses. seedable: whether the step's model takes a seed; seed: the one the next run uses, if any,
  * with where it comes from (inherited, when it isn't the output's own). busy: a job of the project runs, so edits wait.
- * speakerKeyframe: for an output whose step has the speaker setting (lip sync), the shot's keyframe in use, which the
- * speaker is marked on, or null without one; undefined for other outputs.
+ * speakerPicture: for an output whose step has the speaker setting (lip sync), the picture the speaker is marked on
+ * (the shot's keyframe in use, or for a shot without one, its video's); undefined for other outputs.
  */
 export function TakeDrawer({
   projectId,
@@ -108,7 +108,7 @@ export function TakeDrawer({
   seedable,
   seed,
   maxSeed,
-  speakerKeyframe,
+  speakerPicture,
 }: {
   projectId: string;
   output: Output;
@@ -131,7 +131,7 @@ export function TakeDrawer({
   seedable: boolean;
   seed: SeedInUse;
   maxSeed: number;
-  speakerKeyframe?: SpeakerKeyframe;
+  speakerPicture?: SpeakerPicture;
 }) {
   const { message, needs, ready } = status;
   const needed = needsWork(status.state);
@@ -214,9 +214,9 @@ export function TakeDrawer({
           />
         )}
 
-        {speakerKeyframe !== undefined && !off && (
+        {speakerPicture !== undefined && !off && (
           <SpeakerMarker
-            keyframe={speakerKeyframe}
+            picture={speakerPicture}
             mark={slot.settings.speaker ?? null}
             disabled={pending || busy}
             title={busyTitle}
@@ -428,32 +428,37 @@ function NeededToggle({
   );
 }
 
-/** The keyframe a speaker is marked on: its file, and which take it is. */
-export type SpeakerKeyframe = { url: string; take: number } | null;
+/**
+ * The picture a speaker is marked on: the shot's keyframe, or for a shot without one, its video (on its first frame);
+ * its file and which take it is, or nulls while it has none.
+ */
+export type SpeakerPicture = { kind: "keyframe" | "video"; url: string | null; take: number | null };
 
 /**
- * Who speaks in the shot: the keyframe in use, where a click marks the speaker's face (and saves it at once), with a
- * dot on the face marked, unless it was marked on another keyframe take. A click from the keyboard has no position,
- * so it marks nothing.
+ * Who speaks in the shot: the keyframe in use (or the video's first frame), where a click marks the speaker's face (and
+ * saves it at once), with a dot on the face marked, unless it was marked on another take. A click from the keyboard has
+ * no position, so it marks nothing.
  */
 function SpeakerMarker({
-  keyframe,
+  picture,
   mark,
   disabled,
   title,
   onMark,
 }: {
-  keyframe: SpeakerKeyframe;
+  picture: SpeakerPicture;
   mark: SpeakerMark | null;
   disabled: boolean;
   title?: string;
   onMark: (mark: SpeakerMark) => void;
 }) {
-  const shown = mark && keyframe && mark.keyframe === keyframe.take ? mark : null;
+  const { kind, url, take } = picture;
+  const marked = mark && (kind === "keyframe" ? mark.keyframe : mark.video);
+  const shown = mark && take !== null && marked === take ? mark : null;
   return (
     <section className={styles.speaker} aria-labelledby="speaker-title">
       <h3 id="speaker-title">Who speaks</h3>
-      {keyframe ? (
+      {url && take !== null ? (
         <>
           <button
             type="button"
@@ -463,12 +468,18 @@ function SpeakerMarker({
             aria-label={shown ? "Move the mark on the speaker's face" : "Mark the speaker's face"}
             onClick={(event) => {
               if (event.detail === 0) return;
-              const image = event.currentTarget.querySelector("img")!;
-              onMark({ ...pointIn(image.getBoundingClientRect(), event.clientX, event.clientY), keyframe: keyframe.take });
+              const image = event.currentTarget.querySelector("img, video")!;
+              const point = pointIn(image.getBoundingClientRect(), event.clientX, event.clientY);
+              onMark(kind === "keyframe" ? { ...point, keyframe: take } : { ...point, video: take });
             }}
           >
-            {/* eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it */}
-            <img src={keyframe.url} alt={`Keyframe take ${keyframe.take}`} />
+            {kind === "keyframe" ? (
+              // eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it
+              <img src={url} alt={`Keyframe take ${take}`} />
+            ) : (
+              // The clip's first frame, where lip sync looks for the face; it doesn't play.
+              <video src={`${url}#t=0.001`} preload="auto" muted playsInline aria-label={`Video take ${take}, first frame`} />
+            )}
             {shown && (
               <span
                 className={styles.speakerDot}
@@ -484,7 +495,11 @@ function SpeakerMarker({
           </p>
         </>
       ) : (
-        <p className={controls.hint}>The speaker&apos;s face is marked on the shot&apos;s keyframe, once it has one.</p>
+        <p className={controls.hint}>
+          {kind === "keyframe"
+            ? "The speaker's face is marked on the shot's keyframe, once it has one."
+            : "The shot has no keyframe, so the speaker's face is marked on its video's first frame, once it's made."}
+        </p>
       )}
     </section>
   );

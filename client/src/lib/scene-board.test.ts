@@ -115,7 +115,7 @@ it("lays a scene out as its script, references, a row per shot and the scene's o
 
   expect(board.script?.key).toBe("script");
   expect(board.references.map((cell) => cell.key)).toEqual(["reference_image/character/mara"]);
-  expect(board.shotSteps.map((step) => step.name)).toEqual(["voice", "keyframe", "video", "lipsync", "sound_effect"]);
+  expect(board.shotSteps.map((step) => step.name)).toEqual(["voice", "keyframe", "end_frame", "video", "lipsync", "sound_effect"]);
   expect(board.shots.map((row) => row.id)).toEqual(["shot_02", "shot_01"]);
   const [second, first] = board.shots;
   expect(second.shot?.visual).toBe("Visual of shot_02");

@@ -1,10 +1,14 @@
-"""Helpers shared by the steps that picture a shot: its description and its reference images."""
+"""Helpers shared by the steps that picture a shot: its description, its reference images, and which stills it has.
+
+A step that sends a shot's reference images says which, in order, with Step.references: the bible's images (asset
+targets) and, for the keyframe and end frame, keyframes (shot targets): the keyframe of the earlier shot a shot
+matches, and a shot's own keyframe for its end frame."""
 
 from collections import Counter
 from typing import TYPE_CHECKING
 
 from server.production.models import MAIN_IMAGE, AssetKind, Project, Shot
-from server.production.steps.base_step import LeftOut, Step
+from server.production.steps.base_step import InputFile, LeftOut, Step
 from server.production.target import Target
 
 if TYPE_CHECKING:
@@ -14,6 +18,55 @@ MUST_MATCH = "must look exactly as in its reference image: same shape, colours, 
 # Image models often draw several pictures in one when asked for a character reference (a sheet of views) or given a
 # list of reference images (a collage of them), so a keyframe's and a reference image's prompts end by asking for one.
 ONE_PICTURE = "Make one single picture that fills the whole frame, not a grid, collage, split screen or sheet of views."
+# The steps that make a shot's stills: its keyframe, the still its video starts from, and its end frame, the still it
+# ends on.
+KEYFRAME = "keyframe"
+END_FRAME = "end_frame"
+# What a keyframe sent as a reference image is told to keep. Neither names a shot by its number, which changes when
+# shots move and would make the pictures drawn from it stale.
+MATCHED = "An earlier shot of this scene: keep its place, the people's clothes and the light, framed as described above"
+OWN_KEYFRAME = "This shot's first frame: the same place, people and light, at the end of the shot"
+
+
+def has_keyframe(ctx: "StepContext", shot: Shot) -> bool:
+    """Whether the shot's video starts from a keyframe: the workflow makes them, and the shot doesn't go without."""
+    return ctx.workflow.uses(KEYFRAME) and shot.keyframe
+
+
+def has_end_frame(ctx: "StepContext", shot: Shot) -> bool:
+    """Whether the shot ends on an end frame: it has a keyframe and a last frame, and the workflow makes them."""
+    return has_keyframe(ctx, shot) and ctx.workflow.uses(END_FRAME) and bool(shot.last_frame.strip())
+
+
+def keyframe_target(ctx: "StepContext", shot_id: str | None) -> Target:
+    """A shot's keyframe as a reference: in the loaded scene, or with none loaded (a script being edited), without
+    one."""
+    return Target(scene=ctx.scene.number if ctx.scene is not None else None, shot=shot_id or "")
+
+
+def matched_keyframe(ctx: "StepContext", shot: Shot) -> list[Target]:
+    """The keyframe of the earlier shot this one matches, when it has a keyframe itself and the earlier one still has
+    one (prepare_script checks both for a saved script); none otherwise."""
+    if shot.match_shot is None or not has_keyframe(ctx, shot):
+        return []
+    if ctx.scene is not None:
+        matched = next((each for each in ctx.shots() if each.id == shot.match_shot), None)
+        if matched is None or not has_keyframe(ctx, matched):
+            return []
+    return [keyframe_target(ctx, shot.match_shot)]
+
+
+def picture_input(ctx: "StepContext", reference: Target) -> InputFile:
+    """The take a reference sends: a bible image's, or a shot's keyframe's."""
+    return ctx.selected_media(_step_of(reference), reference)
+
+
+def picture_dependency(reference: Target) -> tuple[str, Target]:
+    return _step_of(reference), reference
+
+
+def _step_of(reference: Target) -> str:
+    return "reference_image" if reference.is_asset else KEYFRAME
 
 
 def one_picture(prompt: str) -> str:
@@ -33,11 +86,19 @@ def describe_keyframe(project: Project, shot: Shot, references: list[Target]) ->
     return one_picture(_describe(project, shot, references, [shot.first_frame or shot.visual]))
 
 
-def describe_video(project: Project, shot: Shot, references: list[Target]) -> str:
-    """The prompt for the shot's video: what happens in it, and the frame it opens on when it has one. A shot without
-    one gets the prompt it had before shots had first frames, so its takes stay current."""
+def describe_end_frame(project: Project, shot: Shot, references: list[Target]) -> str:
+    """The prompt for the shot's end frame: the frame it ends on, as one picture."""
+    return one_picture(_describe(project, shot, references, [shot.last_frame]))
+
+
+def describe_video(project: Project, shot: Shot, references: list[Target], *, ends: bool = False) -> str:
+    """The prompt for the shot's video: what happens in it, the frame it opens on when it has one, and with ends, the
+    frame it ends on. A shot without a first frame gets the prompt it had before shots had first frames, so its takes
+    stay current."""
     opening = [f"It opens on: {shot.first_frame}"] if shot.first_frame else []
-    return _describe(project, shot, references, [shot.visual, *opening])
+    # Only for a shot with an end frame, so others keep their prompt.
+    ending = [f"It ends on: {shot.last_frame}"] if ends else []
+    return _describe(project, shot, references, [shot.visual, *opening, *ending])
 
 
 def _describe(project: Project, shot: Shot, references: list[Target], lines: list[str]) -> str:
@@ -62,12 +123,15 @@ def _describe(project: Project, shot: Shot, references: list[Target], lines: lis
         lines.append(f"Style: {project.style}")
     if references:
         lines.append("Reference images, in order:")
-        lines += [f"{number}. {_shows(project, reference)}" for number, reference in enumerate(references, 1)]
+        lines += [f"{number}. {_shows(project, shot, reference)}" for number, reference in enumerate(references, 1)]
     return "\n".join(lines)
 
 
-def _shows(project: Project, reference: Target) -> str:
-    """What a reference image shows: its entry's name, and an extra image's label."""
+def _shows(project: Project, shot: Shot, reference: Target) -> str:
+    """What a reference image shows: its entry's name, and an extra image's label; or for a keyframe, what to keep
+    from it."""
+    if not reference.is_asset:
+        return OWN_KEYFRAME if reference.shot == shot.id else MATCHED
     entry = project.asset(*reference.asset_ref)
     if entry is None:
         return reference.asset_ref[1]
@@ -116,26 +180,35 @@ def pick_references(targets: list[Target], limit: int) -> list[Target]:
 
 
 def sent_references(ctx: "StepContext", step: Step, shot: Shot) -> list[Target]:
-    """The reference images a step that pictures the shot sends its model: as many as the model takes."""
-    return pick_references(reference_targets(ctx.project, shot), ctx.model(step).max_reference_images)
+    """The bible's reference images a step that pictures the shot sends its model (see Step.references)."""
+    return [target for target in step.references(ctx, shot) if target.is_asset]
 
 
-def left_out_references(ctx: "StepContext", step: Step, shot: Shot) -> list[LeftOut]:
-    """The shot's reference images that a step that pictures it doesn't send, since its model takes fewer."""
+def bible_references(ctx: "StepContext", step: Step, shot: Shot, room: int | None = None) -> list[Target]:
+    """The bible's reference images of the shot, as many as the step's model takes (or room, when other images go
+    first)."""
+    limit = ctx.model(step).max_reference_images if room is None else room
+    return pick_references(reference_targets(ctx.project, shot), max(limit, 0))
+
+
+def left_out_references(
+    ctx: "StepContext", step: Step, shot: Shot, wanted: list[Target] | None = None
+) -> list[LeftOut]:
+    """The reference images a step that pictures the shot would send (wanted: the bible's by default) but doesn't,
+    since its model takes fewer."""
     limit = ctx.model(step).max_reference_images
     if not limit:
         reason = "The model takes no reference images"
     else:
         reason = f"The model takes only {limit} reference image{'' if limit == 1 else 's'}"
-    sent = sent_references(ctx, step, shot)
-    return [
-        LeftOut("reference_image", target, reason)
-        for target in reference_targets(ctx.project, shot)
-        if target not in sent
-    ]
+    sent = step.references(ctx, shot)
+    wanted = reference_targets(ctx.project, shot) if wanted is None else wanted
+    return [LeftOut(_step_of(target), target, reason) for target in wanted if target not in sent]
 
 
 def reference_file_name(target: Target) -> str:
+    if not target.is_asset:
+        return f"picture:{KEYFRAME}:{target.shot}"
     # The main image's name is the one from before extra images, so existing shots' inputs don't change.
     image = "" if target.image is None else f":{target.image}"
     return f"reference:{target.asset_kind}:{target.asset_id}{image}"

@@ -2,6 +2,8 @@
 
 Models can't tell who speaks when a shot shows more than one face, so the user marks the speaker's face on the shot's
 keyframe first (the speaker setting), and the model is pointed at it in the video's first frame, which the keyframe is.
+A shot without a keyframe (where the workflow makes them optional) is marked on its video's first frame instead, once
+the video is made.
 A shot whose speaker's mouth isn't seen (a voice off screen, a speaker turned away) has nothing to sync, so the user
 can turn lip sync off for it (the needed setting), and its video is used as it is.
 
@@ -9,7 +11,7 @@ A line that starts later in the shot reaches the model with silence before it, s
 heard, and the speaker's mark still falls on the video's first frame.
 """
 
-from pydantic import Field
+from pydantic import Field, SerializerFunctionWrapHandler, model_serializer, model_validator
 
 from server.clients.payloads import LipSyncInput
 from server.clients.usage import Size
@@ -18,17 +20,36 @@ from server.production.audio import with_silence_before
 from server.production.models import Record, Shot, required
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.keyframe_step import KeyframeStep
+from server.production.steps.shot_prompt import has_keyframe
 from server.production.target import Target
 from server.production.timing import line_start, shot_seconds, take_edit
 
 
 class SpeakerMark(Record):
     """Where the speaker's face is in a shot, marked on its keyframe so lip sync moves that face's mouth: fractions of
-    the image's width and height from its top left, and the keyframe take it was marked on."""
+    the image's width and height from its top left, and the take it was marked on: the keyframe's, or for a shot
+    without one, the video's (on its first frame)."""
 
     x: float = Field(ge=0, le=1)
     y: float = Field(ge=0, le=1)
-    keyframe: int
+    keyframe: int | None = None
+    video: int | None = None
+
+    @model_validator(mode="after")
+    def _one_take(self) -> "SpeakerMark":
+        if (self.keyframe is None) == (self.video is None):
+            raise ValueError("A speaker is marked on a keyframe take or a video take, one of them")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _without_the_other(self, handler: SerializerFunctionWrapHandler) -> dict:
+        # Saved with only the take it's on, as marks were before they could be on a video.
+        return {key: value for key, value in handler(self).items() if key in ("x", "y") or value is not None}
+
+    @property
+    def take(self) -> int:
+        """The take it was marked on, of the keyframe or of the video."""
+        return required(self.keyframe if self.keyframe is not None else self.video, "A mark is on a take")
 
 
 class LipSyncSettings(Record):
@@ -61,32 +82,39 @@ class LipSyncStep(Step):
         return [(ctx.workflow.picture.NAME, target), (_voice(ctx).NAME, target)]
 
     def affected_by(self, ctx, target):
-        # The speaker is marked on the keyframe take in use, so another one asks for the mark again (needs()).
+        # The speaker is marked on the keyframe take in use (the video's is a dependency already), so another one asks
+        # for the mark again (needs()).
         return [*self.dependencies(ctx, target), (KeyframeStep.NAME, target)]
 
     def check_settings(self, ctx, target, settings):
         assert isinstance(settings, LipSyncSettings)
-        # A mark already set stays, though the keyframe changed since (needs() asks for it again).
+        # A mark already set stays, though the picture changed since (needs() asks for it again).
         if settings.speaker is None or settings.speaker == _settings(ctx, target).speaker:
             return
-        keyframe = ctx.selected_take(KeyframeStep.NAME, target)
-        if keyframe is None:
-            raise StepError(f"{ctx.describe(target)} has no keyframe to mark the speaker on yet")
-        if keyframe.number != settings.speaker.keyframe:
-            raise ValueError(f"Keyframe take {keyframe.number} is in use; mark the speaker on that one")
+        step, picture = _marked_on(ctx, target)
+        take = ctx.selected_take(step, target)
+        if take is None:
+            raise StepError(f"{ctx.describe(target)} has no {picture} to mark the speaker on yet")
+        marked = settings.speaker.keyframe if step == KeyframeStep.NAME else settings.speaker.video
+        if take.number != marked:
+            raise ValueError(f"{picture.capitalize()} take {take.number} is in use; mark the speaker on that one")
 
     def needs(self, ctx, target):
         settings = _settings(ctx, target)
         if not _spoken(ctx.shot(target)) or not settings.needed:
             return None
+        step, picture = _marked_on(ctx, target)
         mark = settings.speaker
         if mark is None:
-            return "Mark the speaker's face on the keyframe"
-        keyframe = ctx.selected_take(KeyframeStep.NAME, target)
-        if keyframe is not None and keyframe.number != mark.keyframe:
+            return f"Mark the speaker's face on the {_where(picture)}"
+        marked = mark.keyframe if step == KeyframeStep.NAME else mark.video
+        take = ctx.selected_take(step, target)
+        if marked is None:
+            return f"The speaker's face was marked on another picture; mark it on the {_where(picture)}"
+        if take is not None and take.number != marked:
             return (
-                f"The speaker's face was marked on keyframe take {mark.keyframe}, and take {keyframe.number} is in "
-                "use; mark it again"
+                f"The speaker's face was marked on {picture} take {marked}, and take {take.number} is in use; mark it "
+                "again"
             )
         return None
 
@@ -150,6 +178,18 @@ def _skip_reason(ctx, target: Target) -> str | None:
     if not _settings(ctx, target).needed:
         return "Turned off for this shot"
     return None
+
+
+def _marked_on(ctx, target: Target) -> tuple[str, str]:
+    """The step whose take in use the speaker is marked on, and what people call it: the keyframe, or for a shot
+    without one, the video, on its first frame."""
+    if has_keyframe(ctx, ctx.shot(target)):
+        return KeyframeStep.NAME, "keyframe"
+    return ctx.workflow.picture.NAME, "video"
+
+
+def _where(picture: str) -> str:
+    return "keyframe" if picture == "keyframe" else "video's first frame"
 
 
 def _settings(ctx, target: Target) -> LipSyncSettings:

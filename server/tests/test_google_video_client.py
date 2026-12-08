@@ -108,6 +108,18 @@ def test_sends_the_images_by_role_and_asks_for_silence(requests):
     }
 
 
+def test_a_last_frame_comes_after_the_first_and_is_told_in_words(requests):
+    GoogleVideoClient(MODEL).generate(VideoInput("A mug", 6, first_frame=PNG, last_frame=JPEG))
+
+    [*images, text] = requests[0][1]["input"]
+    assert [image["data"] for image in images] == [b64(PNG), b64(JPEG)]
+    assert text["text"].splitlines()[:3] == [
+        "[# Sources <FIRST_FRAME>@Image1]",
+        "A mug",
+        "The clip starts on Image1 and ends on Image2: animate from the first to the second.",
+    ]
+
+
 def test_references_without_a_first_frame_start_at_the_first_image(requests):
     GoogleVideoClient(MODEL).generate(VideoInput("A mug", 4, reference_images=(JPEG,)))
 

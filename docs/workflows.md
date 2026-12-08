@@ -12,6 +12,8 @@ Each workflow is a tracked TOML file in `server/workflows/`, named by its ID (`f
 - **`commercial`** ("Commercial campaign") is a campaign of spots. It offers "Voice-over only", which leaves out lip sync since nothing is said on screen, besides the film's choices of what makes lines, effects and ambience. The product is a prop marked "must match exactly", a jingle is a track, and the closing logo is each spot's end card.
 - **`clip`** ("Single clip") makes short clips, each a single shot without cuts. Its lines, music and ambience are made on their own unless it makes its whole soundtrack with the video.
 
+Each offers "Keyframes": "For every shot" (the default), or "Where they help", which sets `script.optional_keyframes` so the script can leave a shot without a keyframe, its video made from its description and reference images (see Scenes in `docs/api.md`). Each runs the end frame step, which makes a still only for shots whose script gives a last frame.
+
 Adding a workflow means writing a file. Adding a choice means adding a table to a file. A new step is a class in `server/production/steps/` plus a line in the files that use it.
 
 ## A workflow file
@@ -20,7 +22,7 @@ Adding a workflow means writing a file. Adding a choice means adding a table to 
 name = "Film"
 description = "A film told in scenes, each cut together from shots."
 # Every step it runs, in the order the scene page offers them.
-steps = ["script", "reference_image", "voice", "keyframe", "video", "lipsync",
+steps = ["script", "reference_image", "voice", "keyframe", "end_frame", "video", "lipsync",
          "sound_effect", "ambience", "music", "subtitles", "assembly"]
 
 [names]              # what the client and the API's messages call them, in lowercase
@@ -58,7 +60,7 @@ leave_out = ["sound_effect"]     # and can leave steps out
 Top-level keys (`name`, `description`, `steps`) come before the first table, since in TOML a key after a table header belongs to that table. Every field but `name` and `steps` has a default:
 - names default to "project" and "scene";
 - sounds default to `none`;
-- script rules default to narration, with no limit on shots;
+- script rules default to narration, with no limit on shots, and keyframes for every shot;
 - choices default to none.
 
 ## Steps and sounds
@@ -66,8 +68,9 @@ Top-level keys (`name`, `description`, `steps`) come before the first table, sin
 Steps are declared in code, and say how they fit into a workflow (`server/production/steps/base_step.py`):
 - **`MAKES`**: the kinds of sound the step can make. Voice makes `line`, sound effect makes `effect`, ambience makes `ambience`, music makes `music`, and video makes all four.
 - **`PICTURE`**: the step makes each shot's picture, so any sound it makes is part of the shot's clip. That's the video step. Every workflow has exactly one.
-- **`REQUIRES`**: steps that must come before it in any workflow that runs it. Lip sync needs `keyframe` and `video`; assembly needs `script` and `video`.
-- **`SENDS_REFERENCES`**: the step sends a shot's reference images to its model (keyframe and video).
+- **`REQUIRES`**: steps that must come before it in any workflow that runs it. Lip sync needs `keyframe` and `video`; the end frame needs `keyframe`; assembly needs `script` and `video`.
+- **`SENDS_REFERENCES`**: the step sends a shot's reference images to its model (keyframe, end frame and video), which it lists with `Step.references`.
+- **`FRAME`**: for a still of one of a shot's frames, which: `first` (the keyframe) or `last` (the end frame).
 - **`check_workflow(workflow)`**: anything else the step needs. Lip sync, for example, needs lines made on their own.
 - **`LineMaker`**: a step that makes lines implements this. Other steps learn how long a line lasts (`line_seconds`) and what to wait for (`line_dependencies`) through the step the workflow names. The voice step reads its take; the video step estimates from the line's words.
 
@@ -106,7 +109,7 @@ The trade-offs, which the film's option descriptions repeat:
 The script step's prompt and its JSON example ask only for what the workflow makes (`Writes` in `server/production/steps/script_step.py`):
 - lines (dialogue only, without narration; voice-over only, without dialogue);
 - sound effects, ambience and music;
-- first frames, where there are keyframes;
+- first frames, where there are keyframes; last frames, where there are end frames and the video model ends on one; the earlier shot each shot matches, where a scene has more than one shot; and with `optional_keyframes`, which shots go without a keyframe;
 - project tracks, for kinds made by their own step;
 - at most `max_shots` shots.
 

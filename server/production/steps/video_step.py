@@ -1,7 +1,8 @@
-"""Animates each shot, starting from its keyframe, with a clip long enough for its spoken line and what comes before
-it. When a line starts within its clip is left out of the video's request, so moving it never pays for a new video
-unless the clip has to get longer. It's sent the shot's reference images too, unless it starts from a keyframe and
-its model can't take both (supports_references_with_first_frame): the keyframe already shows them.
+"""Animates each shot, starting from its keyframe (where it has one) and ending on its end frame (where it has one),
+with a clip long enough for its spoken line and what comes before it. When a line starts within its clip is left out
+of the video's request, so moving it never pays for a new video unless the clip has to get longer. It's sent the
+shot's reference images too, unless it starts from a keyframe and its model can't take both
+(supports_references_with_first_frame), or it ends on an end frame: the stills already show them.
 
 The kinds of sound the workflow makes with the picture (its line, sound effects, ambience, music) are described to the
 model as the clip's soundtrack, which is kept; otherwise the clip is silent. A line it speaks is said in the speaker's
@@ -18,17 +19,21 @@ from server.production.models import Shot
 from server.production.steps.base_step import LeftOut, LineMaker, Plan, Step, StepError, StepOutput
 from server.production.steps.formats import aspect_ratio_for
 from server.production.steps.shot_prompt import (
+    END_FRAME,
+    KEYFRAME,
+    bible_references,
     describe_video,
+    has_end_frame,
+    has_keyframe,
     left_out_references,
+    matched_keyframe,
+    picture_dependency,
+    picture_input,
     reference_file_name,
     reference_targets,
-    sent_references,
 )
 from server.production.target import Target
 from server.production.timing import clip_seconds, estimated_line_seconds, line_dependencies, line_end
-
-# The step whose still picture of a shot the video starts from, when the workflow makes one.
-KEYFRAME = "keyframe"
 
 
 class VideoStep(Step, LineMaker):
@@ -52,25 +57,37 @@ class VideoStep(Step, LineMaker):
     def dependencies(self, ctx, target):
         # The clip is made long enough for the shot's line.
         dependencies = [("script", Target.for_scene(target.scene_number)), *line_dependencies(ctx, target)]
-        if ctx.workflow.uses(KEYFRAME):
-            dependencies.append((KEYFRAME, target))
         try:
             shot = ctx.shot(target)
         except StepError:
             return dependencies
+        if has_keyframe(ctx, shot):
+            dependencies.append((KEYFRAME, target))
+        if has_end_frame(ctx, shot):
+            dependencies.append((END_FRAME, target))
         # Its own references, since the keyframe's model may take fewer.
-        return dependencies + [("reference_image", reference) for reference in _references(ctx, self, shot)]
+        return dependencies + [picture_dependency(reference) for reference in self.references(ctx, shot)]
+
+    def references(self, ctx, shot):
+        """The bible's reference images, then the keyframe of the shot it matches if there's room, as its keyframe
+        gets them, so the clip keeps that shot's place and look too; none when its model can't take them with its
+        stills."""
+        if _without_references(ctx, self, shot):
+            return []
+        bible = bible_references(ctx, self, shot)
+        return bible + matched_keyframe(ctx, shot)[: ctx.model(self).max_reference_images - len(bible)]
 
     def size(self, ctx, target):
-        # Its plan needs the keyframe's and reference images' takes; the clip's length is known without them (from the
+        # Its plan needs the stills' and reference images' takes; the clip's length is known without them (from the
         # voice once it's made, from the script's plan before).
         shot = ctx.shot(target)
         model = ctx.model(self)
-        references = _references(ctx, self, shot)
+        references = self.references(ctx, shot)
+        first, last = _sends_first(ctx, self, shot), _sends_last(ctx, self, shot)
         return Size(
-            chars=len(describe_video(ctx.project, shot, references)),
+            chars=len(describe_video(ctx.project, shot, references, ends=has_end_frame(ctx, shot))),
             seconds=clip_seconds(model, line_end(ctx, target), shot.seconds),
-            images=len(references) + (model.supports_first_frame and ctx.workflow.uses(KEYFRAME)),
+            images=len(references) + first + last,
         )
 
     def plan(self, ctx, target):
@@ -78,15 +95,21 @@ class VideoStep(Step, LineMaker):
         model = ctx.model(self)
         files = {}
         left_out = []
-        # The keyframe, where the workflow makes one, is the approval point, but only sent to models that accept it.
-        if ctx.workflow.uses(KEYFRAME):
-            if model.supports_first_frame:
+        # The keyframe, where the shot has one, is the approval point, but only sent to models that accept it; so is
+        # the end frame, which a model takes only after a first frame.
+        if has_keyframe(ctx, shot):
+            if _sends_first(ctx, self, shot):
                 files["first_frame"] = ctx.selected_media(KEYFRAME, target)
             else:
                 left_out.append(LeftOut(KEYFRAME, target, "The model can't start from a first frame"))
-        references = _references(ctx, self, shot)
+        if has_end_frame(ctx, shot):
+            if _sends_last(ctx, self, shot):
+                files["last_frame"] = ctx.selected_media(END_FRAME, target)
+            else:
+                left_out.append(LeftOut(END_FRAME, target, "The model can't end on a last frame"))
+        references = self.references(ctx, shot)
         for reference in references:
-            files[reference_file_name(reference)] = ctx.selected_media("reference_image", reference)
+            files[reference_file_name(reference)] = picture_input(ctx, reference)
         params = {
             "duration_seconds": clip_seconds(model, line_end(ctx, target), shot.seconds),
             "aspect_ratio": aspect_ratio_for(model, ctx.project.aspect_ratio),
@@ -96,19 +119,20 @@ class VideoStep(Step, LineMaker):
         if kinds:
             params["sound"] = _sound(ctx, shot, kinds, model)
         return Plan(
-            prompt=describe_video(ctx.project, shot, references),
+            prompt=describe_video(ctx.project, shot, references, ends=has_end_frame(ctx, shot)),
             params=params,
             files=files,
             left_out=left_out + _left_out_references(ctx, self, shot),
         )
 
     def produce(self, ctx, target, plan):
-        first_frame = plan.files.get("first_frame")
-        references = [file.take for name, file in plan.files.items() if name != "first_frame"]
+        first_frame, last_frame = plan.files.get("first_frame"), plan.files.get("last_frame")
+        references = [file.take for name, file in plan.files.items() if name not in _FRAMES]
         request = VideoInput(
             prompt=plan.prompt,
             duration_seconds=plan.params["duration_seconds"],
             first_frame=ctx.read_media(first_frame.take) if first_frame else None,
+            last_frame=ctx.read_media(last_frame.take) if last_frame else None,
             reference_images=tuple(ctx.read_media(take) for take in references),
             aspect_ratio=plan.params["aspect_ratio"],
             sound=_video_sound(plan.params["sound"]) if "sound" in plan.params else None,
@@ -116,23 +140,37 @@ class VideoStep(Step, LineMaker):
         return StepOutput(ctx.client(self, plan).generate(request))
 
 
-def _without_references(ctx, step: Step) -> bool:
-    """Whether the clip starts from the shot's keyframe with a model that takes no reference images along with it."""
-    model = ctx.model(step)
-    return ctx.workflow.uses(KEYFRAME) and model.supports_first_frame and not model.supports_references_with_first_frame
+# The plan's files that are the clip's stills, not reference images.
+_FRAMES = ("first_frame", "last_frame")
 
 
-def _references(ctx, step: Step, shot: Shot) -> list[Target]:
-    """The reference images the clip is sent: none when it starts from a keyframe its model can't take them with
-    (the keyframe already shows the shot's characters and place)."""
-    return [] if _without_references(ctx, step) else sent_references(ctx, step, shot)
+def _sends_first(ctx, step: Step, shot: Shot) -> bool:
+    """Whether the clip is sent the shot's keyframe to start from."""
+    return has_keyframe(ctx, shot) and ctx.model(step).supports_first_frame
+
+
+def _sends_last(ctx, step: Step, shot: Shot) -> bool:
+    """Whether the clip is sent the shot's end frame to end on: only after its keyframe, to a model that takes both."""
+    return has_end_frame(ctx, shot) and _sends_first(ctx, step, shot) and ctx.model(step).supports_last_frame
+
+
+def _without_references(ctx, step: Step, shot: Shot) -> str | None:
+    """Why the clip is sent no reference images, or None: it ends on an end frame (no model is known to take both),
+    or starts from a keyframe with a model that takes none along with it. The stills already show the shot's
+    characters and place."""
+    if _sends_last(ctx, step, shot):
+        return "The model can't take reference images with a last frame"
+    if _sends_first(ctx, step, shot) and not ctx.model(step).supports_references_with_first_frame:
+        return "The model can't take reference images with a first frame"
+    return None
 
 
 def _left_out_references(ctx, step: Step, shot: Shot) -> list[LeftOut]:
-    if not _without_references(ctx, step):
-        return left_out_references(ctx, step, shot)
-    reason = "The model can't take reference images with a first frame"
-    return [LeftOut("reference_image", target, reason) for target in reference_targets(ctx.project, shot)]
+    wanted = reference_targets(ctx.project, shot) + matched_keyframe(ctx, shot)
+    reason = _without_references(ctx, step, shot)
+    if reason is None:
+        return left_out_references(ctx, step, shot, wanted)
+    return [LeftOut(picture_dependency(target)[0], target, reason) for target in wanted]
 
 
 def _sound(ctx, shot: Shot, kinds: Sequence[str], model: Model) -> dict:

@@ -16,12 +16,12 @@ import {
   type Take,
   type Target,
 } from "@/lib/api";
-import { capitalized } from "@/lib/workflow";
+import { capitalized, keyframeStep } from "@/lib/workflow";
 import { referenceUrl, takeUrl } from "@/lib/files";
 import { sceneLabels, scenePlace } from "@/lib/numbering";
 import { cellState, describeOutputs, outputKey, parseOutputKey, slotOf, turnedOff } from "@/lib/scene-board";
 
-import { TakeDrawer, type MadeFrom, type SeedInUse } from "./take-drawer";
+import { TakeDrawer, type MadeFrom, type SeedInUse, type SpeakerPicture } from "./take-drawer";
 
 /** The character, location or prop a reference image is of. */
 function entryOf(project: Project, { asset_kind, asset_id }: Target) {
@@ -47,10 +47,10 @@ function titleOf(project: Project, target: Target, numbering: Numbering, scene =
 }
 
 /**
- * What the model made a take from (see Take.inputs), for the drawer: each output's name (a reference image's, or the
- * step's for another of the shot's outputs), a take's image if it's one, and a link that opens its takes when the page
- * shows them. own: the drawer's output, whose take a changed take came from, which the drawer looks at instead. Null
- * for a take that didn't record it.
+ * What the model made a take from (see Take.inputs), for the drawer: each output's name (a reference image's, the
+ * step's for another of the shot's outputs, or with its shot's, another shot's keyframe), a take's image if it's one,
+ * and a link that opens its takes when the page shows them. own: the drawer's output, whose take a changed take came
+ * from, which the drawer looks at instead. Null for a take that didn't record it.
  */
 function madeFromOf(
   project: Project,
@@ -59,12 +59,22 @@ function madeFromOf(
   scene: number | null,
   own: string,
   take: Take,
+  numbering: Numbering,
 ): MadeFrom | null {
   if (take.inputs === null) return null;
   const shown = new Set(statuses.map(outputKey));
+  const ownShot = parseOutputKey(own, rules.steps, scene)?.target.shot;
+  const labels = scene === null ? null : sceneLabels(numbering, scene);
   const named = (key: string) => {
     const parsed = parseOutputKey(key, rules.steps, scene);
-    const name = !parsed ? key : parsed.target.asset_kind ? referenceTitle(project, parsed.target) : parsed.step.label;
+    const { shot } = parsed?.target ?? {};
+    const name = !parsed
+      ? key
+      : parsed.target.asset_kind
+        ? referenceTitle(project, parsed.target)
+        : shot && labels && shot !== ownShot
+          ? `${parsed.step.label} of ${labels.shot(shot)}`
+          : parsed.step.label;
     return { key, name, href: shown.has(key) && key !== own ? `?output=${key}` : null, own: key === own };
   };
   const imageOf = (key: string, number: number) => {
@@ -81,6 +91,25 @@ function madeFromOf(
   };
 }
 
+/**
+ * The picture a shot's speaker is marked on: its keyframe in use, or for a shot without one (where keyframes are
+ * optional), its video's, on its first frame; with no take while it has none.
+ */
+function speakerPicture(
+  project: Project,
+  statuses: SlotStatus[],
+  keyframe: string | undefined,
+  picture: string | undefined,
+  target: Target,
+): SpeakerPicture {
+  const ofShot = (step: string | undefined) => statuses.find((each) => each.step === step && each.target.shot === target.shot);
+  const shotKeyframe = ofShot(keyframe);
+  const status = shotKeyframe ?? ofShot(picture);
+  const kind = shotKeyframe || !picture ? "keyframe" : "video";
+  if (!status || status.selected === null) return { kind, url: null, take: null };
+  return { kind, url: takeUrl(project.id, slotOf(status.step, status.target), status.selected), take: status.selected };
+}
+
 /** The seed the output's next run uses, saying where it's inherited from: its entry or the project. */
 function seedOf(project: Project, status: SlotStatus, modelType: string | null): SeedInUse {
   const inherited =
@@ -95,7 +124,8 @@ function seedOf(project: Project, status: SlotStatus, modelType: string | null):
 /**
  * The take drawer of the output the page's ?output= names (see outputKey), among the outputs the page shows
  * (statuses); nothing if it names none of them, or one that isn't needed. scene: the page's scene, null on the project's page. closeHref: the
- * page without the drawer. numbering: how the project's scenes, shots and sound effects are numbered.
+ * page without the drawer. numbering: how the project's scenes, shots and sound effects are numbered. picture: the
+ * step that makes each shot's video, which a shot without a keyframe has its speaker marked on.
  */
 export async function OutputDrawer({
   token,
@@ -108,6 +138,7 @@ export async function OutputDrawer({
   closeHref,
   numbering,
   sceneName = "scene",
+  picture,
 }: {
   token: string;
   project: Project;
@@ -120,6 +151,7 @@ export async function OutputDrawer({
   numbering: Numbering;
   // What the project's workflow calls a scene.
   sceneName?: string;
+  picture?: string;
 }) {
   const parsed = output ? parseOutputKey(output, rules.steps, scene) : null;
   const status = parsed && statuses.find((each) => outputKey(each) === output);
@@ -147,7 +179,7 @@ export async function OutputDrawer({
       : takeUrl(project.id, slotOf(step.name, target), take);
   const urls = step.media === "script" ? {} : Object.fromEntries(slot.takes.map(({ number }) => [number, urlOf(number)]));
   // A video is shown by its shot's image (the keyframe) until it plays; the whole scene's by its first shot's.
-  const posterStep = rules.steps.find((each) => each.scope === "shot" && each.media === "image");
+  const posterStep = keyframeStep(rules.steps);
   const poster = statuses.find(
     (each) => each.step === posterStep?.name && (!target.shot || each.target.shot === target.shot) && each.selected,
   );
@@ -170,7 +202,7 @@ export async function OutputDrawer({
       slot={slot}
       costs={costs}
       madeFrom={Object.fromEntries(
-        slot.takes.map((take) => [take.number, madeFromOf(project, rules, statuses, scene, output!, take)]),
+        slot.takes.map((take) => [take.number, madeFromOf(project, rules, statuses, scene, output!, take, numbering)]),
       )}
       urls={urls}
       poster={poster ? takeUrl(project.id, slotOf(poster.step, poster.target), poster.selected) : null}
@@ -196,14 +228,8 @@ export async function OutputDrawer({
       seedable={!!step.model_type && !!model?.supports_seed}
       seed={seedOf(project, status, step.model_type)}
       maxSeed={rules.max_seed}
-      // The speaker is marked on the shot's keyframe in use, which poster is.
-      speakerKeyframe={
-        step.settings.includes("speaker")
-          ? poster && poster.selected !== null
-            ? { url: takeUrl(project.id, slotOf(poster.step, poster.target), poster.selected), take: poster.selected }
-            : null
-          : undefined
-      }
+      // The speaker is marked on the shot's keyframe in use, which poster is, or for a shot without one, its video.
+      speakerPicture={step.settings.includes("speaker") ? speakerPicture(project, statuses, posterStep?.name, picture, target) : undefined}
     />
   );
 }

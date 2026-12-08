@@ -14,7 +14,7 @@ class MockVideoClient(MockClient[VideoInput, bytes], Voices, model_type=ModelTyp
 
     MODELS = (
         mock_model("mock-video", ModelType.VIDEO, max_reference_images=3, supports_first_frame=True,
-                   supports_references_with_first_frame=True,
+                   supports_references_with_first_frame=True, supports_last_frame=True,
                    clip_seconds=(4, 6, 8), aspect_ratios=("16:9", "9:16", "1:1"), supports_sound=True, max_voices=3),
     )
 

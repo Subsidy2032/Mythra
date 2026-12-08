@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, get_args
 from server.clients.payloads import MusicInput, SoundInput
 from server.clients.usage import Size
 from server.constants.ai_platforms import ModelType
-from server.production.models import Record, Take, TakeSource
+from server.production.models import Record, Shot, Take, TakeSource
 from server.production.target import Target
 
 if TYPE_CHECKING:
@@ -105,6 +105,9 @@ class Step(ABC):
     REQUIRES: ClassVar[tuple[str, ...]] = ()
     # Whether it sends a shot's reference images to its model.
     SENDS_REFERENCES: ClassVar[bool] = False
+    # For a step that makes a still of one of a shot's frames, which: the first (its keyframe) or the last (its end
+    # frame).
+    FRAME: ClassVar[Literal["first", "last"] | None] = None
     # For the step that makes one kind of the project's tracks, and can use one of them as its output: that kind.
     TRACK: ClassVar["TrackKindInfo | None"] = None
     # Whether a file made elsewhere can be uploaded as a take (the script is edited instead).
@@ -169,6 +172,17 @@ class Step(ABC):
         if self.MODEL_TYPE is None:
             return None
         return plan_size(ctx.plan(self, target))
+
+    def pictures(self, ctx: "StepContext", shot: Shot) -> bool:
+        """For a step that SENDS_REFERENCES: whether it makes a picture of the shot (a shot's end frame only where it
+        has one)."""
+        return True
+
+    def references(self, ctx: "StepContext", shot: Shot) -> list[Target]:
+        """For a step that SENDS_REFERENCES: the reference images it sends its model for the shot, in the order it
+        sends them: the bible's (asset targets) and shots' keyframes (shot targets). None for a shot it doesn't
+        picture."""
+        return []
 
     def check_settings(self, ctx: "StepContext", target: Target, settings: Record) -> None:
         """Refuse settings (already read with SETTINGS) that don't fit the target as it is: ValueError for ones that

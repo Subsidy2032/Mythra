@@ -7,7 +7,7 @@ import json
 import urllib.error
 import urllib.request
 
-from server.clients.errors import ProviderError, http_kind
+from server.clients.errors import ProviderError, http_kind, not_reached
 from server.config import get_settings
 
 # Tokens of context: script prompts carry the project's documents, up to 60,000 characters, besides the bible.
@@ -52,8 +52,8 @@ def chat(model: str, prompt: str, seed: int | None, *, think: bool) -> str:
             message += f"; pull it with: docker compose exec ollama ollama pull {model}"
         kind = "setup" if error.code == 404 else http_kind(error.code)
         raise OllamaError(kind, f"Ollama refused {model}: {message}") from error
-    except urllib.error.URLError as error:
-        raise OllamaError("setup", f"Ollama isn't reachable at {url}: {error.reason}") from error
+    except OSError as error:
+        raise OllamaError("setup", f"Ollama at {url} {not_reached(error)}") from error
 
 
 def _error_text(error: urllib.error.HTTPError) -> str:

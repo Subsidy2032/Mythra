@@ -70,6 +70,8 @@ class VideoInput:
     # The clip's soundtrack; None for a silent clip, whose model is asked for silence and whose sound is dropped
     # (the workflow makes every sound on its own).
     sound: VideoSound | None = None
+    # The image the clip ends on (a shot's end frame); only with a first frame, for a model with supports_last_frame.
+    last_frame: bytes | None = None
 
 
 @dataclass(frozen=True)

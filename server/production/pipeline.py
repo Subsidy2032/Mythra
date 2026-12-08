@@ -262,8 +262,11 @@ class ShotReferences:
 
     # Each step that sends reference images, with how many its model takes.
     limits: list[tuple[Step, int]]
-    # For each shot, every reference image of what it shows, most important first, with the steps that send it.
+    # For each shot, every reference image of what it shows, most important first, then the keyframes its stills are
+    # drawn with, with the steps that send each.
     shots: list[list[tuple[Target, list[str]]]]
+    # For each shot, the steps of limits that picture it (a shot's end frame only where it has one).
+    pictured_by: list[list[str]]
 
 
 @dataclass(frozen=True)
@@ -1000,14 +1003,8 @@ class Pipeline:
                 script = None
             shots = script.shots if script else []
             states = Counter[SlotState](status.state for status in self._statuses(ctx))
-            cover = next(
-                (
-                    shot.assigned_id
-                    for shot in shots
-                    if ctx.selected_take("keyframe", Target.for_shot(number, shot.assigned_id))
-                ),
-                None,
-            )
+            keyframes = ctx.workflow.step("keyframe").targets(ctx) if ctx.workflow.uses("keyframe") else []
+            cover = next((target.shot for target in keyframes if ctx.selected_take("keyframe", target)), None)
             summaries.append(
                 SceneSummary(
                     number=number,
@@ -1063,9 +1060,11 @@ class Pipeline:
         """Which reference images shots would send, such as those of a script being edited before it's saved, so a
         client can say which are left out when a model takes fewer."""
         ctx = self._context(project_id)
+        steps = picture_steps(ctx)
         return ShotReferences(
-            limits=[(step, ctx.model(step).max_reference_images) for step in picture_steps(ctx)],
-            shots=[shot_references(ctx, shot) for shot in shots],
+            limits=[(step, ctx.model(step).max_reference_images) for step in steps],
+            shots=[shot_references(ctx, shot, keyframes=True) for shot in shots],
+            pictured_by=[[step.NAME for step in steps if step.pictures(ctx, shot)] for shot in shots],
         )
 
     @_logged
@@ -1326,7 +1325,7 @@ class Pipeline:
         step = ctx.workflow.step(step_name)
         if not step.UPLOADABLE:
             raise ValueError("Use edit_script for scripts")
-        self._upload(ctx, step, self._target(ctx, step_name, scene, shot, effect), data, duration_seconds)
+        self._upload(ctx, step, self._made_target(ctx, step_name, scene, shot, effect), data, duration_seconds)
 
     @_logged
     def select_take(
@@ -1340,7 +1339,7 @@ class Pipeline:
         effect: str | None = None,
     ) -> None:
         ctx = self._context(project_id, scene)
-        self._select(ctx, self._target(ctx, step_name, scene, shot, effect), step_name, take)
+        self._select(ctx, self._made_target(ctx, step_name, scene, shot, effect), step_name, take)
 
     @_logged
     def accept(
@@ -1348,7 +1347,7 @@ class Pipeline:
     ) -> None:
         """Keep the selected take as it is even though its inputs changed, so it's no longer stale."""
         ctx = self._context(project_id, scene)
-        self._accept(ctx, ctx.workflow.step(step_name), self._target(ctx, step_name, scene, shot, effect))
+        self._accept(ctx, ctx.workflow.step(step_name), self._made_target(ctx, step_name, scene, shot, effect))
 
     @_logged
     def set_seed(
@@ -1369,7 +1368,8 @@ class Pipeline:
         seed already made a take of the same inputs gets a new seed instead, since it would make the same take.
         """
         ctx = self._context(project_id, scene)
-        self._set_seed(ctx, ctx.workflow.step(step_name), self._target(ctx, step_name, scene, shot, effect), seed)
+        target = self._made_target(ctx, step_name, scene, shot, effect)
+        self._set_seed(ctx, ctx.workflow.step(step_name), target, seed)
 
     @_logged
     def set_settings(
@@ -1394,7 +1394,7 @@ class Pipeline:
         step = ctx.workflow.step(step_name)
         if step.SETTINGS is None:
             raise ValueError(f"{step_name} takes no settings")
-        target = self._target(ctx, step_name, scene, shot, effect)
+        target = self._made_target(ctx, step_name, scene, shot, effect)
         checked = step.SETTINGS.model_validate(settings)
         slot = ctx.slot(step.NAME, target)
         # Whether it's needed with the settings left as they come: what the user can't change.
@@ -1585,7 +1585,7 @@ class Pipeline:
         that can't change one, and LookupError for a take it doesn't have."""
         ctx = self._context(project_id, scene)
         step = ctx.workflow.step(step_name)
-        target = self._target(ctx, step_name, scene, shot, effect)
+        target = self._made_target(ctx, step_name, scene, shot, effect)
         self._change_source(ctx, step, target, take)
         return Action(step.NAME, target)
 
@@ -1772,6 +1772,18 @@ class Pipeline:
             raise ValueError(f"{step_name} is for bible assets; use the asset methods")
         return Target.for_scene(scene)
 
+    def _made_target(
+        self, ctx: StepContext, step_name: str, scene: int, shot: str | None, effect: str | None = None
+    ) -> Target:
+        """A target, as _target finds it, that the step makes an output for: a shot's keyframe or end frame only
+        where it has one. Its takes stay readable after it stops having one (older takes were made from them), but
+        nothing else is done with them."""
+        target = self._target(ctx, step_name, scene, shot, effect)
+        step = ctx.workflow.step(step_name)
+        if step.SCOPE == "shot" and target not in step.targets(ctx):
+            raise ValueError(f"{ctx.shot_name(target.shot_id)} has no {step.LABEL.lower()}: its script leaves it out")
+        return target
+
     def _shot(self, ctx: StepContext, scene: int, shot: str):
         for candidate in ctx.shots():
             if candidate.id == shot:
@@ -1856,7 +1868,16 @@ class Pipeline:
         ctx = self._context(project_id, scene)
         step = ctx.workflow.step(step_name)
         targets = self._targets(ctx, step, scene, shot, effect, redo=redo)
-        not_ready = {t: blockers for t in targets if (blockers := self._blockers(ctx, step, t))}
+        # A target can wait on one the run makes before it (a keyframe drawn with an earlier shot's).
+        not_ready = {
+            t: blockers
+            for index, t in enumerate(targets)
+            if (blockers := self._blockers(ctx, step, t))
+            and (blockers.needs is not None or any(
+                action not in {Action(step.NAME, earlier) for earlier in targets[:index]}
+                for action in blockers.waiting_on
+            ))
+        }
         if not_ready:
             details = "; ".join(blockers.describe(t) for t, blockers in not_ready.items())
             raise StepNotReadyError(f"{step_name} can't run yet: {details}")
@@ -1878,7 +1899,7 @@ class Pipeline:
                 self._shot(ctx, scene, shot)
             targets = [target for target in step.targets(ctx) if shot is None or target.shot == shot]
         elif shot is not None or effect is not None or step.SCOPE == "scene":
-            targets = [self._target(ctx, step.NAME, scene, shot, effect)]
+            targets = [self._made_target(ctx, step.NAME, scene, shot, effect)]
         else:
             targets = step.targets(ctx)
         if not redo:

@@ -99,7 +99,8 @@ KIT_MODELS = [
     Model(KIT_PLATFORM, "kit-image", ModelType.IMAGE, max_reference_images=4, aspect_ratios=("16:9", "1:1"),
           supports_seed=True),
     Model(KIT_PLATFORM, "kit-video", ModelType.VIDEO, max_reference_images=2, supports_first_frame=True,
-          supports_references_with_first_frame=True, clip_seconds=(4, 8), aspect_ratios=("16:9", "1:1"),
+          supports_references_with_first_frame=True, supports_last_frame=True, clip_seconds=(4, 8),
+          aspect_ratios=("16:9", "1:1"),
           supports_sound=True, max_voices=2),
     Model(KIT_PLATFORM, "kit-video-basic", ModelType.VIDEO, clip_seconds=(10,), aspect_ratios=("16:9",)),
     Model(KIT_PLATFORM, "kit-video-unknown", ModelType.VIDEO, aspect_ratios=("16:9",)),
@@ -382,13 +383,17 @@ def project_id(pipeline, kit, kit_catalog):
 
 def mark_speakers(pipeline, project_id, scene):
     """Mark the middle of the keyframe as the speaker's face in each shot whose lip sync needs it and has a keyframe,
-    as the user does before lip sync runs."""
-    for status in pipeline.status(project_id, scene):
+    or for a shot without one, the middle of its video's first frame once it's made, as the user does before lip sync
+    runs."""
+    statuses = pipeline.status(project_id, scene)
+    with_keyframes = {status.target.shot for status in statuses if status.step == "keyframe"}
+    for status in statuses:
         if status.step == "lipsync" and status.needs is not None:
             shot = status.target.shot
-            keyframe = pipeline.slot(project_id, scene, "keyframe", shot=shot).selected
-            if keyframe is not None:
-                speaker = {"x": 0.5, "y": 0.5, "keyframe": keyframe}
+            picture = "keyframe" if shot in with_keyframes else "video"
+            take = pipeline.slot(project_id, scene, picture, shot=shot).selected
+            if take is not None:
+                speaker = {"x": 0.5, "y": 0.5, picture: take}
                 pipeline.set_settings(project_id, scene, "lipsync", {"speaker": speaker}, shot=shot)
 
 

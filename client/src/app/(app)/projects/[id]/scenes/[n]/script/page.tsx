@@ -10,6 +10,7 @@ import {
   getProjectWorkflow,
   getScript,
   listJobs,
+  listModels,
   type BibleEntry,
   type Script,
 } from "@/lib/api";
@@ -32,7 +33,7 @@ export default async function ScriptPage({ params }: PageProps<"/projects/[id]/s
   const scene = Number(n);
   if (!Number.isInteger(scene) || scene < 1) notFound();
   const token = (await getSessionToken())!;
-  const [project, workflow, script, jobs, numbering] = await Promise.all([
+  const [project, workflow, script, jobs, numbering, videoModels] = await Promise.all([
     getProject(token, id),
     getProjectWorkflow(token, id),
     // 409 while the scene has no script.
@@ -42,10 +43,15 @@ export default async function ScriptPage({ params }: PageProps<"/projects/[id]/s
     }),
     listJobs(token, id, ["running"]),
     getNumbering(token, id),
+    listModels(token, "video"),
   ]).catch((error) => {
     if (error instanceof ApiError && error.status === 404) notFound();
     throw error;
   });
+  // The project's video model, or the default one when it chose none: what it takes says which stills reach it.
+  const choice = project.model_choices[workflow.picture];
+  const video =
+    videoModels.find((each) => (choice ? each.platform === choice.platform && each.id === choice.model_id : each.is_default)) ?? null;
   return (
     <NamesProvider names={workflow.names}>
       <NumberingProvider numbering={numbering} scene={scene}>
@@ -60,6 +66,7 @@ export default async function ScriptPage({ params }: PageProps<"/projects/[id]/s
             props: choices(project.props),
             tracks: project.tracks.map(({ id: trackId, name, kind }) => ({ id: trackId, name, kind })),
           }}
+          stills={{ optionalKeyframes: workflow.optional_keyframes, video }}
           busy={jobs.length > 0}
           action={saveSceneScript.bind(null, project.id, scene)}
         />

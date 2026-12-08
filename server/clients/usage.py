@@ -62,8 +62,11 @@ def size_of(input_data: object) -> Size:
             return Size(chars=len(prompt))
         case ImageInput(prompt=prompt, reference_images=references):
             return Size(chars=len(prompt), images=len(references))
-        case VideoInput(prompt=prompt, duration_seconds=seconds, first_frame=first, reference_images=references):
-            return Size(chars=len(prompt), seconds=seconds, images=len(references) + (first is not None))
+        case VideoInput(
+            prompt=prompt, duration_seconds=seconds, first_frame=first, last_frame=last, reference_images=references
+        ):
+            images = len(references) + (first is not None) + (last is not None)
+            return Size(chars=len(prompt), seconds=seconds, images=images)
         case SpeechInput(text=text):
             return Size(chars=len(text))
         case MusicInput(prompt=prompt, duration_seconds=seconds) | SoundInput(prompt=prompt, duration_seconds=seconds):

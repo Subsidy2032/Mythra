@@ -107,6 +107,7 @@ A type is more than data: it needs code (a `ModelType` value in `server/constant
 | `max_reference_images` | How many reference images the model accepts (0 if none) |
 | `supports_first_frame` | Whether a video model can start from a given image |
 | `supports_references_with_first_frame` | Whether a video model takes reference images in the same request as a first frame; without it, a clip that starts from a keyframe is sent no reference images, which its take lists as left out (the keyframe already shows them) |
+| `supports_last_frame` | Whether a video model can end on a given image (a shot's end frame) after starting from a first frame; without it, the end frame is left out of the request, which its take lists. A request with a last frame is sent no reference images, since no provider is known to take both |
 | `clip_seconds` | Clip lengths a video model can generate, shortest first |
 | `aspect_ratios` | Shapes an image or video model can produce, such as `16:9`; image and video steps check the project's ratio against it before calling the provider |
 | `max_seconds` | Longest clip a sound or music model can make; a sound effect, or music for a scene, longer than this fails before the provider is called, and ambience is made at most this long and looped. Generating a project's track in the new project form can't ask for more either |

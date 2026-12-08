@@ -49,17 +49,23 @@ class Writes:
     max_shots: int | None = None
     # The kinds of the project's tracks it can use: those made by their own step, which plays a track as it is.
     tracks: tuple[TrackKind, ...] = ("music", "effect", "ambience")
+    # Whether a shot can end on an end frame, where the workflow makes them (and the video model takes one, which the
+    # prompt is told separately), and whether it can go without a keyframe.
+    end_frames: bool = True
+    optional_keyframes: bool = False
 
     def content(self) -> dict:
         """What it asks the script to contain, which a script written for something else isn't up to date with
-        (the tracks it can use only change what it's told about)."""
-        content = {key: value for key, value in asdict(self).items() if key != "tracks"}
+        (the tracks it can use only change what it's told about, and end frames and keyframes are what a shot may
+        have: a script without them is still up to date, and one that has what it no longer may is outdated)."""
+        content = {key: value for key, value in asdict(self).items() if key not in _NOT_CONTENT}
         # Left out while it's allowed, as it was before it could be turned off, so those scripts keep their hash.
         if self.dialogue:
             del content["dialogue"]
         return content
 
 
+_NOT_CONTENT = ("tracks", "end_frames", "optional_keyframes")
 # What a script writes in a workflow with everything: what scripts were asked before workflows.
 EVERYTHING = Writes()
 
@@ -78,6 +84,8 @@ def writes(workflow: "Workflow") -> Writes:
         first_frames=workflow.uses("keyframe"),
         max_shots=workflow.script.max_shots,
         tracks=tracks,
+        end_frames=workflow.uses("end_frame"),
+        optional_keyframes=workflow.uses("keyframe") and workflow.script.optional_keyframes,
     )
 
 _EXAMPLE = {
@@ -102,6 +110,9 @@ _EXAMPLE = {
         {
             "visual": "What happens in the shot as the camera sees it, with characters, places and props by name",
             "first_frame": "The still picture the shot opens on, carrying on from where the shot before ends",
+            "last_frame": "The still picture the shot must end on, or empty",
+            "keyframe": True,
+            "match_shot": "the number of an earlier shot whose picture this one should match, or null",
             "camera": "Framing and movement, e.g. wide, slow push in",
             "location": "a location id",
             "characters": ["character ids visible in the shot"],
@@ -158,7 +169,10 @@ class ScriptStep(Step):
         if rules.content() != EVERYTHING.content():
             hash_basis["writes"] = rules.content()
         return Plan(
-            prompt=_prompt(project, ctx.previous_summaries(), direction, _reference_limit(ctx), length, rules),
+            prompt=_prompt(
+                project, ctx.previous_summaries(), direction, _reference_limit(ctx), length, rules,
+                ends=_takes_end_frames(ctx, rules),
+            ),
             # The bible, earlier scenes and the video model are context; only these make a script outdated.
             # Documents are instructions, like the premise.
             hash_basis=hash_basis,
@@ -180,10 +194,17 @@ class ScriptStep(Step):
 
     def outdated(self, ctx, take: Take):
         """The bible is only context for a script, but one that uses something deleted since, or a track as a kind it
-        isn't any more, has to be written again."""
+        isn't any more, has to be written again; so does one with shots without keyframes, once the workflow makes
+        them for every shot again."""
         script = Script.model_validate(take.content)
         problems = [problem for use in script_uses(script) if (problem := _missing(ctx.project, use)) is not None]
-        return f"The script uses {'; '.join(problems)}" if problems else None
+        if problems:
+            return f"The script uses {'; '.join(problems)}"
+        if ctx.workflow.uses("keyframe") and not writes(ctx.workflow).optional_keyframes:
+            without = [f"Shot {place}" for place, shot in enumerate(script.shots, start=1) if not shot.keyframe]
+            if without:
+                return f"{', '.join(without)} has no keyframe, and every shot starts from one now"
+        return None
 
 
 @dataclass(frozen=True)
@@ -250,7 +271,11 @@ def _shown(shot: Shot) -> list[tuple[AssetKind, str]]:
 
 def parse_script(reply: str) -> Script:
     """Parse a model's reply into a Script, tolerating a surrounding Markdown code fence, and any line_kind for a shot
-    without a line (models write "" or "none" there), which is narration since nothing is said."""
+    without a line (models write "" or "none" there), which is narration since nothing is said.
+
+    The model names the earlier shot a shot matches by its number, since shots get their IDs when the script is
+    prepared: each shot gets a provisional ID by its place, and a match by number becomes that ID, which
+    prepare_script carries over to the shot's new one."""
     text = reply.strip()
     if text.startswith("```"):
         text = text.split("\n", 1)[1] if "\n" in text else ""
@@ -260,13 +285,25 @@ def parse_script(reply: str) -> Script:
     except json.JSONDecodeError as error:
         raise StepError(f"The model's script isn't JSON: {error}") from error
     shots = data.get("shots") if isinstance(data, dict) else None
-    for shot in shots if isinstance(shots, list) else []:
-        if isinstance(shot, dict) and not shot.get("line") and shot.get("line_kind") not in get_args(LineKind):
+    shots = shots if isinstance(shots, list) else []
+    for place, shot in enumerate(shots, start=1):
+        if not isinstance(shot, dict):
+            continue
+        if not shot.get("line") and shot.get("line_kind") not in get_args(LineKind):
             shot["line_kind"] = "narration"
+        shot["id"] = _provisional_id(place)
+        match = shot.get("match_shot")
+        if isinstance(match, int | str) and not isinstance(match, bool) and str(match).strip().isdigit():
+            shot["match_shot"] = _provisional_id(int(match))
     try:
         return Script.model_validate(data)
     except pydantic.ValidationError as error:
         raise StepError(f"The model's script isn't valid: {error}") from error
+
+
+def _provisional_id(place: int) -> str:
+    """The ID a generated shot has from parse_script until prepare_script gives it its own: by its place."""
+    return f"shot-{place}"
 
 
 def prepare_script(
@@ -294,7 +331,14 @@ def prepare_script(
         if len(parts) == 3:
             used_effects.add(parts[2])
     effects = [effect for shot in script.shots for effect in shot.sounds]
+    provisional = [shot.id for shot in script.shots]
     next_shot_number = _assign_ids(script.shots, used_shots, "shot", scene.next_shot_number, keep_ids)
+    if not keep_ids:
+        # Matches by provisional ID (see parse_script) follow their shots to their new IDs.
+        new_ids = {old: shot.id for old, shot in zip(provisional, script.shots, strict=True) if old is not None}
+        for shot in script.shots:
+            if shot.match_shot is not None:
+                shot.match_shot = new_ids.get(shot.match_shot, shot.match_shot)
     next_effect_number = _assign_ids(effects, used_effects, "sfx", scene.next_effect_number, keep_ids)
 
     characters = {c.id for c in project.characters} | {c.id for c in script.new_characters}
@@ -313,6 +357,7 @@ def prepare_script(
         if unknown_props:
             raise StepError(f"{name} refers to unknown props: {', '.join(unknown_props)}")
         _check_images(project, shot, name)
+        _check_pictures(script.shots, number, rules)
         if shot.line_kind == "dialogue" and (shot.speaker is None or not shot.line):
             raise StepError(f"{name} is dialogue, so it needs a line and a speaker")
         if shot.line and shot.line_kind == "narration" and not rules.narration:
@@ -351,6 +396,29 @@ def prepare_script(
         if project.prop(prop.id) is None:
             project.props.append(prop)
     return script
+
+
+def _check_pictures(shots: list[Shot], number: int, rules: Writes) -> None:
+    """The shot at number (from 1) may go without a keyframe only where the workflow allows it, and then has no end
+    frame and matches nothing; a shot it matches must come before it and have a keyframe."""
+    shot, name = shots[number - 1], f"Shot {number}"
+    if not shot.keyframe:
+        if not rules.optional_keyframes:
+            raise StepError(f"{name} has no keyframe, and this workflow's shots always start from one")
+        if shot.last_frame.strip():
+            raise StepError(f"{name} has no keyframe, so it can't end on a last frame; clear last_frame")
+        if shot.match_shot is not None:
+            raise StepError(f"{name} has no keyframe, so it can't match another shot")
+    if shot.match_shot is None:
+        return
+    places = {each.id: place for place, each in enumerate(shots, start=1)}
+    place = places.get(shot.match_shot)
+    if place is None:
+        raise StepError(f"{name} matches a shot that isn't in the script")
+    if place >= number:
+        raise StepError(f"{name} matches Shot {place}, which doesn't come before it; a shot matches an earlier one")
+    if not shots[place - 1].keyframe:
+        raise StepError(f"{name} matches Shot {place}, which has no keyframe to match")
 
 
 def _check_track(project: Project, track_id: str, kind: TrackKind, user: str) -> Track:
@@ -402,8 +470,10 @@ def _assign_ids(items: list, used: set[str], prefix: str, next_number: int, keep
 
 def _reference_limit(ctx) -> int:
     """How many reference images are sure to reach both a shot's keyframe and its video: the fewest that a model
-    taking any takes, or 0 when neither takes any."""
-    return min((limit for step in picture_steps(ctx) if (limit := ctx.model(step).max_reference_images)), default=0)
+    taking any takes, or 0 when neither takes any. An end frame is left out: it isn't drawn for every shot, and its
+    model is the keyframe's."""
+    steps = [step for step in picture_steps(ctx) if step.FRAME != "last"]
+    return min((limit for step in steps if (limit := ctx.model(step).max_reference_images)), default=0)
 
 
 def _images_rule(reference_limit: int) -> str:
@@ -471,8 +541,20 @@ def _shots_rule(rules: Writes) -> str:
     return f"{shots}, with at most one spoken line per shot."
 
 
-def _rules(rules: Writes, reference_limit: int, length: str) -> list[str]:
-    """The prompt's instructions, a paragraph each, for what the script writes."""
+def _takes_end_frames(ctx, rules: Writes) -> bool:
+    """Whether the script can give shots end frames: the workflow makes them, and the video model ends on one."""
+    model = ctx.model(ctx.workflow.picture)
+    return rules.first_frames and rules.end_frames and model.supports_first_frame and model.supports_last_frame
+
+
+def _matches(rules: Writes) -> bool:
+    """Whether a shot can match an earlier one: the workflow makes keyframes, and a scene has more than one shot."""
+    return rules.first_frames and rules.max_shots != 1
+
+
+def _rules(rules: Writes, reference_limit: int, length: str, ends: bool = False) -> list[str]:
+    """The prompt's instructions, a paragraph each, for what the script writes. ends: whether shots can have end
+    frames."""
     paragraphs = [f"{_shots_rule(rules)} {length}"]
     if rules.lines:
         paragraphs.append(
@@ -503,8 +585,31 @@ def _rules(rules: Writes, reference_limit: int, length: str) -> list[str]:
             "moment the shot opens on, before its action, as one picture. Carry on from where the shot before ends, "
             "so an action already shown isn't shown again (after a drink, the bottle is already lowered)."
         )
+    if ends:
+        paragraphs.append(
+            "A shot can also end on a still picture of its last frame, which its video ends on: describe it in "
+            "last_frame only where the shot has to land on an exact picture (the product shown as it must be seen, a "
+            "character reaching their mark, the picture the next shot opens on). Leave it empty otherwise, so the "
+            "video ends where its action takes it."
+        )
+    if _matches(rules):
+        paragraphs.append(
+            "A shot that shows the same place or people as an earlier shot of this scene, from another angle or "
+            "closer (a reverse angle in the same room, the same moment from nearer), can match it: set match_shot to "
+            "that shot's number in this scene's list (1 for the first), so its picture is drawn with the earlier "
+            "one's and keeps its place, clothes and light. Leave it null otherwise."
+        )
+    if rules.optional_keyframes:
+        paragraphs.append(
+            "Set keyframe to false for a shot no single picture can stand for (fast action, a camera moving through a "
+            "place): its video is made from its description and reference images instead. Such a shot has no "
+            "last_frame, and no shot matches it, nor does it match one."
+        )
     id_fields = ["location", "characters", "props", "images"] + ["speaker"] * rules.lines
-    named_fields = ["summary", "visual"] + ["first_frame"] * rules.first_frames + ["camera"] + ["line"] * rules.lines
+    named_fields = (
+        ["summary", "visual"] + ["first_frame"] * rules.first_frames + ["last_frame"] * ends + ["camera"]
+        + ["line"] * rules.lines
+    )
     paragraphs += [
         f"In the fields that take ids ({', '.join(id_fields)}{' and the tracks' if rules.tracks else ''}), refer to "
         "characters, locations and props by their ids, and list the props visible in each shot. In the "
@@ -556,8 +661,9 @@ def _rules(rules: Writes, reference_limit: int, length: str) -> list[str]:
     return paragraphs
 
 
-def _example(rules: Writes) -> dict:
-    """The JSON the script is written in, with only the fields it writes."""
+def _example(rules: Writes, ends: bool = False) -> dict:
+    """The JSON the script is written in, with only the fields it writes (ends: whether shots can have end
+    frames)."""
     example = copy.deepcopy(_EXAMPLE)
     for cue in ("music", "ambience"):
         if not getattr(rules, cue):
@@ -577,6 +683,12 @@ def _example(rules: Writes) -> dict:
         shot["line_kind"] = "narration"
     if not rules.first_frames:
         del shot["first_frame"]
+    if not ends:
+        del shot["last_frame"]
+    if not rules.optional_keyframes:
+        del shot["keyframe"]
+    if not _matches(rules):
+        del shot["match_shot"]
     if not rules.effects:
         del shot["sounds"]
     elif "effect" not in rules.tracks:
@@ -591,6 +703,8 @@ def _prompt(
     reference_limit: int,
     length: str,
     rules: Writes = EVERYTHING,
+    *,
+    ends: bool = False,
 ) -> str:
     characters = "\n".join(f"- {c.id}: {c.name}, {c.description}{_images(c)}" for c in project.characters)
     locations = "\n".join(f"- {loc.id}: {loc.name}, {loc.description}{_images(loc)}" for loc in project.locations)
@@ -614,7 +728,7 @@ def _prompt(
     called = names()
     story = "\n".join(f"{called.capital_scene} {number}: {summary}" for number, summary in summaries)
     story = story or f"This is the first {called.scene}."
-    instructions = "\n".join(_rules(rules, reference_limit, length))
+    instructions = "\n".join(_rules(rules, reference_limit, length, ends))
     return f"""You are writing the next {called.scene} of a {called.project}.
 
 Premise: {project.premise}
@@ -637,4 +751,4 @@ Direction for this {called.scene}: {direction or "Continue the story naturally."
 {instructions}
 
 Reply with only a JSON object in this format:
-{json.dumps(_example(rules), indent=2)}"""
+{json.dumps(_example(rules, ends), indent=2)}"""

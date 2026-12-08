@@ -1,4 +1,4 @@
-import type { Names, ProjectRules, ResolvedWorkflow } from "./api";
+import type { Names, ProjectRules, ResolvedWorkflow, StepInfo } from "./api";
 
 /**
  * The rules as a project uses them: its workflow's steps, in the order it runs them, in place of every step. A step the
@@ -16,3 +16,11 @@ export function capitalized(name: string): string {
 
 /** What a workflow calls a project and a scene, for projects made before workflows had names. */
 export const DEFAULT_NAMES: Names = { project: "project", projects: "projects", scene: "scene", scenes: "scenes" };
+
+/**
+ * The step that makes each shot's keyframe, the still its video starts from, which shows the shot until its clip plays;
+ * undefined for a workflow without keyframes. A shot without one (where they're optional) has no poster.
+ */
+export function keyframeStep(steps: StepInfo[]): StepInfo | undefined {
+  return steps.find((step) => step.frame === "first");
+}

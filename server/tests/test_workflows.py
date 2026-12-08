@@ -14,8 +14,8 @@ from server.production.pipeline import StepFailedError
 from server.production.workflow import WorkflowError, load_workflows, workflow_files
 
 FILM_STEPS = [
-    "script", "reference_image", "voice", "keyframe", "video", "lipsync", "sound_effect", "ambience", "music",
-    "subtitles", "assembly",
+    "script", "reference_image", "voice", "keyframe", "end_frame", "video", "lipsync", "sound_effect", "ambience",
+    "music", "subtitles", "assembly",
 ]
 
 
@@ -185,7 +185,8 @@ def test_projects_run_the_film_unless_they_choose_another(pipeline, workflows, k
     """))
     film = pipeline.load_project(kit_project(pipeline, "Film"))
     assert (film.workflow, film.workflow_choices) == (
-        "film", {"lines": "voice", "effects": "separate", "ambience": "separate", "narration": "yes"},
+        "film",
+        {"lines": "voice", "effects": "separate", "ambience": "separate", "narration": "yes", "keyframes": "always"},
     )
     other = pipeline.load_project(kit_project(pipeline, "Other", workflow="test", workflow_choices={"narration": "no"}))
     assert (other.workflow, other.workflow_choices) == ("test", {"narration": "no"})
@@ -207,8 +208,10 @@ def test_a_workflow_without_lip_sync_plays_the_videos(pipeline, workflows, kit, 
     scene = pipeline.new_scene(project_id)
     pipeline.run_all(project_id, scene)
 
-    # The scene has no sound effects to make.
-    assert {step for step, _ in states(pipeline, project_id, scene)} == set(FILM_STEPS) - {"lipsync", "sound_effect"}
+    # The scene has no sound effects to make, and no shot ends on an end frame.
+    assert {step for step, _ in states(pipeline, project_id, scene)} == (
+        set(FILM_STEPS) - {"lipsync", "sound_effect", "end_frame"}
+    )
     assert set(states(pipeline, project_id, scene).values()) <= {"done", "skipped"}
     assert [shot.picture_step for shot in pipeline.timeline(project_id, scene).shots] == ["video", "video"]
     with pytest.raises(ValueError, match="Lip sync isn't part of this project's workflow \\(Test\\)"):
@@ -216,7 +219,7 @@ def test_a_workflow_without_lip_sync_plays_the_videos(pipeline, workflows, kit, 
 
 
 def test_without_keyframes_the_video_starts_from_its_description(pipeline, workflows, kit, kit_catalog):
-    workflows("test", toml(steps=[name for name in FILM_STEPS if name not in ("keyframe", "lipsync")]))
+    workflows("test", toml(steps=[name for name in FILM_STEPS if name not in ("keyframe", "end_frame", "lipsync")]))
     project_id = kit_project(pipeline, "No keyframes", workflow="test")
     scene = pipeline.new_scene(project_id)
     pipeline.run_all(project_id, scene)

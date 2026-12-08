@@ -57,6 +57,9 @@ class ScriptRules(Record):
     dialogue: bool = True
     # The most shots a scene can have; None for as many as the story needs.
     max_shots: int | None = Field(default=None, ge=1)
+    # Whether a shot can go without a keyframe, its video made from its description and reference images; without,
+    # every shot's video starts from one.
+    optional_keyframes: bool = False
 
 
 class SoundsChange(Record):
@@ -74,6 +77,7 @@ class ScriptChange(Record):
     narration: bool | None = None
     dialogue: bool | None = None
     max_shots: int | None = Field(default=None, ge=1)
+    optional_keyframes: bool | None = None
 
 
 class Option(Record):

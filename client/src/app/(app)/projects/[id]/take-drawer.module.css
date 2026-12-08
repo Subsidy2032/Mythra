@@ -389,7 +389,8 @@ button.input {
   outline-offset: 2px;
 }
 
-.speakerImage img {
+.speakerImage img,
+.speakerImage video {
   display: block;
   width: 100%;
   height: auto;

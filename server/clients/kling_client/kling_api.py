@@ -11,7 +11,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from server.clients.errors import ProblemKind, ProviderError, http_kind
+from server.clients.errors import ProblemKind, ProviderError, http_kind, not_reached
 
 API_URL = "https://api-singapore.klingai.com"
 # The API has no long-poll, so the task's status is asked for this often.
@@ -68,7 +68,7 @@ def download(url: str) -> bytes:
     try:
         with urllib.request.urlopen(urllib.request.Request(url), timeout=REQUEST_TIMEOUT_SECONDS) as response:
             return response.read()
-    except urllib.error.URLError as error:
+    except OSError as error:
         raise KlingApiError("busy", f"Kling's output couldn't be downloaded: {error}") from error
 
 
@@ -81,8 +81,8 @@ def _request(key: str, url: str, body: bytes | None = None) -> Any:
             answer = json.load(response)
     except urllib.error.HTTPError as error:
         raise _refusal(error.code, _error_answer(error), error.reason) from error
-    except urllib.error.URLError as error:
-        raise KlingApiError("busy", f"Kling isn't reachable: {error.reason}") from error
+    except OSError as error:
+        raise KlingApiError("busy", f"Kling {not_reached(error)}") from error
     if answer.get("code") != 0:
         raise _refusal(None, answer)
     return answer["data"]

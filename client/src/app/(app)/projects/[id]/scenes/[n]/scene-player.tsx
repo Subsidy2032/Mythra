@@ -6,6 +6,7 @@ import { StateBadge } from "@/components/state-badge";
 import type { Editing, Names, Project, ProjectRules } from "@/lib/api";
 import { needsWork, type Board, type CellState } from "@/lib/scene-board";
 import { endCardLabel } from "@/lib/transitions";
+import { keyframeStep } from "@/lib/workflow";
 
 import { ActionButton } from "../../action-button";
 import { runScene } from "./actions";
@@ -55,7 +56,7 @@ export function ScenePlayer({
   const url = selectedUrl(project, video);
   const captions = board.captions && selectedUrl(project, board.captions);
   // Shown by its first shot's image until it plays, as a shot's video is.
-  const posterStep = board.shotSteps.find((step) => step.scope === "shot" && step.media === "image");
+  const posterStep = keyframeStep(board.shotSteps);
   const posterCell = posterStep && board.shots[0].cells[posterStep.name]?.[0];
   const poster = posterCell ? selectedUrl(project, posterCell) : null;
   const queued = state === "queued" || state === "making";

@@ -93,5 +93,5 @@ def test_says_when_ollama_isnt_reachable(model, monkeypatch):
 
     monkeypatch.setattr(urllib.request, "urlopen", unreachable)
 
-    with pytest.raises(ollama_text.OllamaError, match=r"isn't reachable .*Connection refused"):
+    with pytest.raises(ollama_text.OllamaError, match=r"at .* isn't reachable: Connection refused"):
         LocalTextClient(model).generate(TextInput("Write a scene"))

@@ -122,7 +122,9 @@ def test_workflows(client):
     assert (lines["default"], [option["id"] for option in lines["options"]]) == ("voice", ["voice", "video"])
 
     resolved = client.get("/workflows/film/resolved", params={"lines": "video", "effects": "video"}).json()
-    assert resolved["choices"] == {"lines": "video", "effects": "video", "ambience": "separate", "narration": "yes"}
+    assert resolved["choices"] == {
+        "lines": "video", "effects": "video", "ambience": "separate", "narration": "yes", "keyframes": "always",
+    }
     assert "voice" not in resolved["steps"] and "sound_effect" not in resolved["steps"]
     assert resolved["sounds"] == {"line": "video", "effect": "video", "ambience": "ambience", "music": "music"}
     assert (resolved["picture"], resolved["speaking_step"]) == ("video", "video")
@@ -135,10 +137,12 @@ def test_a_projects_workflow(client, pipeline, kit_catalog):
         "title": "Spots", "premise": "Ads", "workflow": "clip", "workflow_choices": {"sound": "video"},
     })
     assert created.status_code == 201
-    assert (created.json()["workflow"], created.json()["workflow_choices"]) == ("clip", {"sound": "video"})
+    assert (created.json()["workflow"], created.json()["workflow_choices"]) == (
+        "clip", {"sound": "video", "keyframes": "always"},
+    )
     workflow = client.get("/projects/spots/workflow").json()
     assert (workflow["names"]["scene"], workflow["steps"]) == (
-        "clip", ["script", "reference_image", "keyframe", "video", "subtitles", "assembly"],
+        "clip", ["script", "reference_image", "keyframe", "end_frame", "video", "subtitles", "assembly"],
     )
 
     changed = client.put("/projects/spots/workflow", json={"workflow": "film", "choices": {"lines": "video"}})
@@ -195,8 +199,8 @@ def test_project_rules_steps(client):
     steps = client.get("/project-rules").json()["steps"]
     # Every step, the default workflow's first, in its order.
     assert [step["name"] for step in steps] == [
-        "script", "reference_image", "voice", "keyframe", "video", "lipsync", "sound_effect", "ambience", "music",
-        "subtitles", "assembly",
+        "script", "reference_image", "voice", "keyframe", "end_frame", "video", "lipsync", "sound_effect", "ambience",
+        "music", "subtitles", "assembly",
     ]
     by_name = {step["name"]: step for step in steps}
     assert by_name["sound_effect"] == {
@@ -208,10 +212,13 @@ def test_project_rules_steps(client):
         "uploadable": True,
         "changeable": False,
         "settings": [],
+        "frame": None,
     }
     assert {step["name"]: step["settings"] for step in steps if step["settings"]} == {"lipsync": ["speaker", "needed"]}
     # Images can be changed by describing the change.
-    assert [step["name"] for step in steps if step["changeable"]] == ["reference_image", "keyframe"]
+    assert [step["name"] for step in steps if step["changeable"]] == ["reference_image", "keyframe", "end_frame"]
+    frames = {step["name"]: step["frame"] for step in steps if step["frame"]}
+    assert frames == {"keyframe": "first", "end_frame": "last"}
     assert [by_name[name]["media"] for name in ("script", "keyframe", "video", "subtitles")] == [
         "script", "image", "video", "captions",
     ]

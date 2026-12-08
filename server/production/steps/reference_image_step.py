@@ -11,7 +11,14 @@ from server.constants.ai_platforms import Model, ModelType
 from server.production.models import AssetKind, Prop, Shot
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.formats import aspect_ratio_for
-from server.production.steps.shot_prompt import before_one_picture, one_picture, reference_targets, sent_references
+from server.production.steps.shot_prompt import (
+    before_one_picture,
+    has_end_frame,
+    keyframe_target,
+    matched_keyframe,
+    one_picture,
+    reference_targets,
+)
 from server.production.target import Target
 
 if TYPE_CHECKING:
@@ -75,14 +82,17 @@ class ReferenceImageStep(Step):
         return StepOutput(ctx.client(self, plan).generate(request))
 
 
-def shot_references(ctx: "StepContext", shot: Shot) -> list[tuple[Target, list[str]]]:
+def shot_references(ctx: "StepContext", shot: Shot, *, keyframes: bool = False) -> list[tuple[Target, list[str]]]:
     """Every reference image of what the shot shows, most important first, with the names of the steps whose models
-    take it (none when there are more than they take)."""
-    sent = {step.NAME: sent_references(ctx, step, shot) for step in picture_steps(ctx)}
-    return [
-        (target, [name for name, references in sent.items() if target in references])
-        for target in reference_targets(ctx.project, shot)
-    ]
+    take it (none when there are more than they take, or none picture the shot). With keyframes, the keyframes its
+    stills are drawn with come after them (see Step.references): the shot's own, for its end frame, and the matched
+    shot's."""
+    sent = {step.NAME: step.references(ctx, shot) for step in picture_steps(ctx)}
+    targets = reference_targets(ctx.project, shot)
+    if keyframes:
+        own = [keyframe_target(ctx, shot.id)] if has_end_frame(ctx, shot) else []
+        targets = targets + own + matched_keyframe(ctx, shot)
+    return [(target, [name for name, references in sent.items() if target in references]) for target in targets]
 
 
 def reference_request(

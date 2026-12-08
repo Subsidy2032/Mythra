@@ -26,6 +26,7 @@ DECLARED_COLUMNS = (
     "max_reference_images",
     "supports_first_frame",
     "supports_references_with_first_frame",
+    "supports_last_frame",
     "clip_seconds",
     "aspect_ratios",
     "max_seconds",

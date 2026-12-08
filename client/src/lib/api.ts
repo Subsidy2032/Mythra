@@ -135,7 +135,8 @@ export type Slot = {
  * something is set. PUT .../settings replaces them all.
  */
 export type SlotSettings = {
-  // Lip sync: the speaker's face, marked on the shot's keyframe; it can't be made without it.
+  // Lip sync: the speaker's face, marked on the shot's keyframe (or for a shot without one, its video's first frame);
+  // it can't be made without it.
   speaker?: SpeakerMark | null;
   // False when the user turned it off for the output (lip sync for a shot whose speaker's mouth isn't seen), which
   // makes it not needed; its takes are kept, for when it's turned back on.
@@ -143,10 +144,11 @@ export type SlotSettings = {
 };
 
 /**
- * Where the speaker's face is in a shot, so lip sync moves that face's mouth: fractions of the keyframe's width and
- * height from its top left, and the keyframe take it was marked on.
+ * Where the speaker's face is in a shot, so lip sync moves that face's mouth: fractions of the picture's width and
+ * height from its top left, and the take it was marked on: the keyframe's, or for a shot without a keyframe, the
+ * video's (on its first frame).
  */
-export type SpeakerMark = { x: number; y: number; keyframe: number };
+export type SpeakerMark = { x: number; y: number } & ({ keyframe: number; video?: never } | { video: number; keyframe?: never });
 
 /** done and skipped are finished; pending, failed and stale need work. */
 export type SlotState = "pending" | "done" | "skipped" | "failed" | "stale";
@@ -469,6 +471,12 @@ export type Shot = {
   visual: string;
   // The picture it opens on, which its keyframe shows instead of visual; "" for none. Older scripts may not have it.
   first_frame?: string;
+  // The picture it ends on: a shot with one gets an end frame, and its video ends on it. "" for none.
+  last_frame?: string;
+  // Whether its video starts from a keyframe; false only where the workflow makes keyframes optional.
+  keyframe?: boolean;
+  // The ID of an earlier shot of the scene whose keyframe this shot's is drawn with, to keep its place and look.
+  match_shot?: string | null;
   camera: string;
   seconds?: number | null;
   location: string | null;
@@ -537,6 +545,9 @@ export type Model = {
   default_voice: string | null;
   // Video models: whether it can make its clip's sound (for workflows that make sound with the picture).
   supports_sound: boolean;
+  // Video models: whether it starts from a shot's keyframe, and whether it can end on its end frame after it.
+  supports_first_frame: boolean;
+  supports_last_frame: boolean;
   // Whether speakers choose from its voices when it speaks their lines: a speech model, or a video model that takes
   // voices.
   has_voices: boolean;
@@ -582,6 +593,8 @@ export type ResolvedWorkflow = {
   picture: string;
   speaking_step: string | null;
   model_types: ModelType[];
+  // Whether a shot can go without a keyframe (an option the project picked).
+  optional_keyframes: boolean;
 };
 
 /** A kind of track a project can have, as the step that makes it describes it. */
@@ -614,6 +627,8 @@ export type StepInfo = {
   changeable: boolean;
   // What the user sets on each output for its model (Slot.settings), by name, such as ["speaker"] for lip sync.
   settings: (keyof SlotSettings)[];
+  // For a step that makes a still of a shot's frame, which: its keyframe ("first") or its end frame ("last").
+  frame: "first" | "last" | null;
 };
 
 /** What a project can hold, for the form to check before sending it; the API checks everything again. */
@@ -1271,18 +1286,23 @@ export function saveScript(token: string, projectId: string, scene: number, scri
 }
 
 /** What a shot shows, which its reference images come from. */
-export type ShotEntries = Pick<Shot, "location" | "characters" | "props" | "images">;
+export type ShotEntries = Pick<Shot, "location" | "characters" | "props" | "images" | "keyframe" | "last_frame" | "match_shot">;
 
 /** A step that sends a shot's reference images to its model, and how many its model takes. */
 export type ReferenceLimit = { step: string; label: string; max_reference_images: number };
 
-/** A reference image of something a shot shows (image: an extra one), with the steps whose models take it. */
-export type ShotReference = { kind: EntryKind; id: string; image: string | null; steps: string[] };
+/**
+ * A reference image of something a shot shows (image: an extra one), or with kind "shot", a shot's keyframe (by ID: the
+ * shot's own, for its end frame, or the one it matches); with the steps whose models take it.
+ */
+export type ShotReference = { kind: EntryKind | "shot"; id: string; image: string | null; steps: string[] };
 
 export type ShotReferences = {
   limits: ReferenceLimit[];
-  // For each shot asked about, in order: its reference images, most important first.
+  // For each shot asked about, in order: its reference images, most important first, then keyframes.
   shots: ShotReference[][];
+  // For each shot asked about, the steps of limits that picture it (an end frame only where it has one).
+  pictured_by: string[][];
 };
 
 /** Which reference images shots would send their keyframe and video, such as a script's being edited; saves nothing. */

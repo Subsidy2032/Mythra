@@ -11,15 +11,16 @@ import { Section } from "@/components/section";
 import { useNames } from "@/components/names";
 import { useNumbering, useSceneLabels } from "@/components/numbering";
 import type { SaveState } from "@/lib/action-errors";
-import type { ExtraImage, ReferenceLimit, Script, ShotReference, Track } from "@/lib/api";
+import type { ExtraImage, Model, ReferenceLimit, Script, ShotReference, Track } from "@/lib/api";
 import { scenePlace } from "@/lib/numbering";
 import { capitalized } from "@/lib/workflow";
 import {
   blankShot,
   blankSound,
+  framesNote,
   fromScriptInput,
+  referenceEntries,
   referenceNote,
-  shotEntries,
   toScriptInput,
   validateScript,
   type CueInput,
@@ -46,11 +47,20 @@ const changed = <T extends { key: number }>(items: T[], key: number, change: Par
 /** The list with id in it or not. */
 const toggled = (ids: string[], id: string, on: boolean) => (on ? [...ids, id] : ids.filter((each) => each !== id));
 
-/** What a shot shows, as a key: shots that show the same send the same reference images. */
-const entriesKey = (shot: ShotInput) => JSON.stringify(shotEntries(shot));
+/** What decides a shot's reference images, as a key: shots with the same send the same reference images. */
+const entriesKey = (shot: ShotInput) => JSON.stringify(referenceEntries(shot));
+
+/** A shot's reference images, and the steps that picture it. */
+type ShotPictures = { references: ShotReference[]; picturedBy: string[] };
 
 /** Each shot's reference images, by entriesKey, with how many each step's model takes. */
-type KnownReferences = { limits: ReferenceLimit[]; byEntries: Record<string, ShotReference[]> };
+type KnownReferences = { limits: ReferenceLimit[]; byEntries: Record<string, ShotPictures> };
+
+/**
+ * What the project's workflow and video model say about shots' stills: whether a shot can go without a keyframe, and
+ * the video model (null when it isn't known), for what it takes.
+ */
+export type Stills = { optionalKeyframes: boolean; video: Pick<Model, "supports_first_frame" | "supports_last_frame"> | null };
 
 /**
  * The scene's script as a form: its summary, its music and ambience, and a card per shot (what it shows, who and what
@@ -64,6 +74,7 @@ export function ScriptForm({
   scene,
   script,
   bible,
+  stills,
   busy,
   action,
 }: {
@@ -72,6 +83,7 @@ export function ScriptForm({
   scene: number;
   script: Script | null;
   bible: Bible;
+  stills: Stills;
   busy: boolean;
   action: (state: SaveState, script: Script) => Promise<SaveState>;
 }) {
@@ -91,7 +103,9 @@ export function ScriptForm({
     if (!keys.length) return;
     void shotReferences(projectId, keys.map((key) => JSON.parse(key))).then((result) => {
       if (!result) return;
-      const found = Object.fromEntries(keys.map((key, index) => [key, result.shots[index]]));
+      const found = Object.fromEntries(
+        keys.map((key, index) => [key, { references: result.shots[index], picturedBy: result.pictured_by[index] }]),
+      );
       setReferences((known) => ({ limits: result.limits, byEntries: { ...known.byEntries, ...found } }));
     });
   }, [projectId, unknown]);
@@ -162,19 +176,33 @@ export function ScriptForm({
           />
         </Section>
 
-        <Section id="shots" icon="video" title="Shots" hint="In the order they play. Each gets a voice, a keyframe and a video.">
+        <Section
+          id="shots"
+          icon="video"
+          title="Shots"
+          hint="In the order they play. Each gets a voice, a keyframe and a video, and an end frame where it ends on one."
+        >
           {input.shots.map((shot, index) => (
             <ShotCard
               key={shot.key}
               shot={shot}
               index={index}
               count={input.shots.length}
+              earlier={input.shots.slice(0, index)}
               bible={bible}
-              references={references.byEntries[entriesKey(shot)]}
+              stills={stills}
+              pictures={references.byEntries[entriesKey(shot)]}
               limits={references.limits}
               onChange={(change) => setShots(changed(input.shots, shot.key, change))}
               onMove={(by) => move(index, by)}
-              onRemove={() => setShots(input.shots.filter((each) => each.key !== shot.key))}
+              onRemove={() =>
+                setShots(
+                  input.shots
+                    .filter((each) => each.key !== shot.key)
+                    // Nothing can match a removed shot.
+                    .map((each) => (shot.id && each.matchShot === shot.id ? { ...each, matchShot: "" } : each)),
+                )
+              }
             />
           ))}
           <button type="button" className={styles.add} onClick={() => setShots([...input.shots, blankShot()])}>
@@ -275,8 +303,10 @@ function ShotCard({
   shot,
   index,
   count,
+  earlier,
   bible,
-  references,
+  stills,
+  pictures,
   limits,
   onChange,
   onMove,
@@ -285,8 +315,11 @@ function ShotCard({
   shot: ShotInput;
   index: number;
   count: number;
+  // The shots before it, which it can match.
+  earlier: ShotInput[];
   bible: Bible;
-  references: ShotReference[] | undefined;
+  stills: Stills;
+  pictures: ShotPictures | undefined;
   limits: ReferenceLimit[];
   onChange: (change: Partial<ShotInput>) => void;
   onMove: (by: number) => void;
@@ -303,11 +336,18 @@ function ShotCard({
   ].filter((entry) => entry.images.length);
   const entriesOf = { character: bible.characters, location: bible.locations, prop: bible.props };
   const nameOf = ({ kind, id, image }: ShotReference) => {
+    if (kind === "shot") {
+      const place = earlier.findIndex((each) => each.id === id);
+      return place < 0 ? "its own keyframe" : `Shot ${place + 1}'s keyframe`;
+    }
     const entry = entriesOf[kind].find((each) => each.id === id);
     const label = entry?.images.find((each) => each.id === image)?.label;
     return `${entry?.name ?? id}${label ? ` (${label})` : ""}`;
   };
-  const note = references && referenceNote(references, limits, nameOf);
+  const note = pictures && referenceNote(pictures.references, limits, nameOf, pictures.picturedBy);
+  const frames = framesNote(shot, stills.video);
+  // Earlier shots it can match: saved ones (a new shot has no ID yet) with keyframes.
+  const matchable = earlier.flatMap((each, place) => (each.id && each.keyframe ? [{ id: each.id, place }] : []));
   const effectTracks = bible.tracks.filter((track) => track.kind === "effect");
   return (
     <fieldset className={styles.shot} aria-label={name}>
@@ -352,6 +392,53 @@ function ShotCard({
         The picture the shot opens on, before what happens: its keyframe shows this, and its video starts from it. Empty, the
         keyframe pictures what happens, and picks a moment of it.
       </p>
+      {stills.optionalKeyframes && (
+        <label className={`${styles.wide} ${styles.check}`}>
+          <input type="checkbox" checked={shot.keyframe} onChange={(event) => onChange({ keyframe: event.target.checked })} />
+          Starts from a keyframe
+          <span className={controls.hint}>Off, its video is made from what happens and its reference images, for fast action or a moving camera.</span>
+        </label>
+      )}
+      {shot.keyframe && (
+        <>
+          <label className={`${styles.wide} ${styles.check}`}>
+            <input type="checkbox" checked={shot.endFrame} onChange={(event) => onChange({ endFrame: event.target.checked })} />
+            Ends on an end frame
+          </label>
+          {shot.endFrame && (
+            <label className={styles.wide}>
+              Last frame
+              <textarea
+                value={shot.lastFrame}
+                onChange={(event) => onChange({ lastFrame: event.target.value })}
+                rows={2}
+                placeholder="Mara at the window, looking out at the rain"
+                aria-describedby={`last-frame-${shot.key}`}
+              />
+            </label>
+          )}
+          {shot.endFrame && (
+            <p id={`last-frame-${shot.key}`} className={`${controls.hint} ${styles.lineHint}`}>
+              The picture the shot ends on: its end frame shows this, drawn with its keyframe, and its video ends on it.
+            </p>
+          )}
+          {matchable.length > 0 && (
+            <label>
+              Matches
+              <select value={shot.matchShot} onChange={(event) => onChange({ matchShot: event.target.value })}>
+                <option value="">No other shot</option>
+                {matchable.map(({ id, place }) => (
+                  <option key={id} value={id}>
+                    Shot {place + 1}
+                  </option>
+                ))}
+              </select>
+              <span className={controls.hint}>Its keyframe is drawn with that shot&apos;s, keeping its place, clothes and light.</span>
+            </label>
+          )}
+        </>
+      )}
+      {frames && <p className={`${styles.wide} ${styles.leftOut}`}>{frames}</p>}
       <label>
         Camera <span className={controls.optional}>optional</span>
         <input value={shot.camera} onChange={(event) => onChange({ camera: event.target.value })} placeholder="Slow push-in, low angle" />

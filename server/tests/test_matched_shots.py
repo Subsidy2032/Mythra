@@ -1,0 +1,186 @@
+"""Matched shots: a shot's keyframe can be drawn with an earlier shot's, so the place, the clothes and the light stay
+the same from shot to shot."""
+
+import json
+
+import pytest
+from conftest import script_dict, shot, states
+
+from server.constants.ai_platforms import Model, ModelType
+from server.production.models import LeftOutInput, TakeInput
+from server.production.steps.base_step import StepError
+from server.production.steps.shot_prompt import MATCHED
+
+WIDE = "The hero walks into the town square"
+CLOSE = "The hero stops and looks up"
+
+
+def scripted(kit, *shots):
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots=list(shots)))
+
+
+def two_shots(**close):
+    """A wide shot, and a closer one that matches it, as the script model writes it: by its number."""
+    return (
+        shot(WIDE, characters=["hero"], location="town"),
+        shot(CLOSE, characters=["hero"], location="town", match_shot=close.pop("match_shot", 1), **close),
+    )
+
+
+def produced(pipeline, project_id, kit, *shots):
+    scripted(kit, *shots)
+    scene = pipeline.new_scene(project_id)
+    pipeline.run_all(project_id, scene)
+    return scene
+
+
+def test_the_models_shot_number_becomes_the_matched_shots_id(pipeline, project_id, kit):
+    scripted(kit, *two_shots())
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+
+    first, second = pipeline.script(project_id, scene).shots
+    assert (first.match_shot, second.match_shot) == (None, first.id)
+
+
+def test_a_keyframe_is_drawn_with_the_matched_shots_keyframe_after_its_references(pipeline, project_id, kit):
+    scene = produced(pipeline, project_id, kit, *two_shots())
+
+    first = pipeline.read_take(project_id, scene, "keyframe", shot="shot_01")
+    keyframes = [request for request in kit.calls_of(ModelType.IMAGE) if request.prompt.startswith(CLOSE)]
+    [request] = keyframes
+    assert request.reference_images[-1] == first
+    assert f"3. {MATCHED}" in request.prompt.splitlines()
+    # It says what to keep, never the shot's number, which changes when shots move.
+    assert "Shot 1" not in request.prompt
+    [take] = pipeline.slot(project_id, scene, "keyframe", shot="shot_02").takes
+    assert take.inputs[-1] == TakeInput(output="keyframe/shot_01", take=1)
+
+
+def test_a_shot_that_matches_nothing_keeps_its_prompt(pipeline, project_id, kit):
+    scene = produced(pipeline, project_id, kit, *two_shots(match_shot=None))
+
+    keyframes = [request for request in kit.calls_of(ModelType.IMAGE) if request.prompt.startswith(CLOSE)]
+    [request] = keyframes
+    assert MATCHED not in request.prompt
+    [take] = pipeline.slot(project_id, scene, "keyframe", shot="shot_02").takes
+    assert all(each.output.startswith("reference_image/") for each in take.inputs)
+
+
+def test_without_room_the_matched_keyframe_is_left_out(pipeline, project_id, kit, store):
+    store.add_model(Model("kit", "kit-image-one", ModelType.IMAGE, max_reference_images=2,
+                          aspect_ratios=("16:9", "1:1")))
+    pipeline.set_model(project_id, "keyframe", "kit", "kit-image-one")
+
+    scene = produced(pipeline, project_id, kit, *two_shots())
+
+    [take] = pipeline.slot(project_id, scene, "keyframe", shot="shot_02").takes
+    assert [each.output for each in take.inputs] == ["reference_image/character/hero", "reference_image/location/town"]
+    assert take.left_out == [
+        LeftOutInput(output="keyframe/shot_01", reason="The model takes only 2 reference images"),
+    ]
+
+
+def test_a_newer_take_of_the_matched_keyframe_makes_only_its_matching_shot_stale(pipeline, project_id, kit):
+    scene = produced(pipeline, project_id, kit, *two_shots(), shot("The sky", match_shot=None))
+
+    dependents = pipeline.dependents(project_id, scene, "keyframe", shot="shot_01")
+    assert ("keyframe", "shot_02") in [(action.step, action.target.shot) for action in dependents]
+
+    pipeline.upload(project_id, scene, "keyframe", b"another keyframe", shot="shot_01")
+
+    current = states(pipeline, project_id, scene, "keyframe")
+    assert current == {
+        ("keyframe", "shot_01"): "done", ("keyframe", "shot_02"): "stale", ("keyframe", "shot_03"): "done",
+    }
+
+
+def test_a_run_of_every_keyframe_makes_them_in_order(pipeline, project_id, kit):
+    scripted(kit, *two_shots())
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    pipeline.run(project_id, scene, "reference_image")
+
+    pipeline.run(project_id, scene, "keyframe")
+    pipeline.redo(project_id, scene, "keyframe")
+
+    [take] = pipeline.slot(project_id, scene, "keyframe", shot="shot_02").takes[-1:]
+    assert take.inputs[-1] == TakeInput(output="keyframe/shot_01", take=2)
+
+
+def test_a_keyframe_job_waits_for_the_keyframe_it_makes_first(pipeline, queue, worker, project_id, kit):
+    scripted(kit, *two_shots())
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    pipeline.run(project_id, scene, "reference_image")
+    job = queue.enqueue_run(project_id, scene, "run", step="keyframe")
+
+    finished = worker.run_once()
+
+    assert (finished.id, finished.status, finished.error) == (job.id, "succeeded", None)
+    assert set(states(pipeline, project_id, scene, "keyframe").values()) == {"done"}
+
+
+@pytest.mark.parametrize(("matched", "error"), [
+    ("shot_02", "Shot 1 matches Shot 2, which doesn't come before it"),
+    ("shot_01", "Shot 1 matches Shot 1, which doesn't come before it"),
+    ("shot_09", "Shot 1 matches a shot that isn't in the script"),
+])
+def test_a_shot_can_only_match_an_earlier_one(pipeline, project_id, kit, matched, error):
+    scripted(kit, *two_shots())
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    script = pipeline.script(project_id, scene).model_copy(deep=True)
+    script.shots[0].match_shot = matched
+
+    with pytest.raises(StepError, match=error):
+        pipeline.edit_script(project_id, scene, script)
+
+
+def test_the_script_is_asked_for_matches_except_with_one_shot_a_scene(pipeline, project_id, kit):
+    produced(pipeline, project_id, kit, *two_shots())
+
+    [prompt] = kit.calls_of(ModelType.TEXT)
+    assert '"match_shot"' in prompt
+    assert "set match_shot to that shot's number" in prompt
+
+
+def test_the_video_is_sent_the_matched_keyframe_too_where_there_is_room(pipeline, project_id, kit):
+    # The kit video model takes two reference images: the hero's, then the matched keyframe.
+    scene = produced(pipeline, project_id, kit, shot(WIDE, characters=["hero"], location="town"),
+                     shot(CLOSE, characters=["hero"], match_shot=1))
+
+    first = pipeline.read_take(project_id, scene, "keyframe", shot="shot_01")
+    video = next(request for request in kit.calls_of(ModelType.VIDEO) if request.prompt.startswith(CLOSE))
+    assert video.reference_images[-1] == first
+    assert f"2. {MATCHED}" in video.prompt.splitlines()
+    [take] = pipeline.slot(project_id, scene, "video", shot="shot_02").takes
+    assert take.inputs == [
+        TakeInput(output="keyframe/shot_02", take=1),
+        TakeInput(output="reference_image/character/hero", take=1),
+        TakeInput(output="keyframe/shot_01", take=1),
+    ]
+    dependents = pipeline.dependents(project_id, scene, "keyframe", shot="shot_01")
+    assert ("video", "shot_02") in [(action.step, action.target.shot) for action in dependents]
+
+
+def test_without_room_the_video_leaves_the_matched_keyframe_out(pipeline, project_id, kit):
+    scene = produced(pipeline, project_id, kit, *two_shots())
+
+    [take] = pipeline.slot(project_id, scene, "video", shot="shot_02").takes
+    assert LeftOutInput(output="keyframe/shot_01", reason="The model takes only 2 reference images") in take.left_out
+
+
+def test_a_video_model_that_takes_no_references_with_its_keyframe_leaves_the_matched_one_out(
+    pipeline, project_id, kit, store
+):
+    store.add_model(Model("kit", "kit-video-either", ModelType.VIDEO, max_reference_images=2,
+                          supports_first_frame=True, clip_seconds=(4, 8), aspect_ratios=("16:9", "1:1")))
+    pipeline.set_model(project_id, "video", "kit", "kit-video-either")
+
+    scene = produced(pipeline, project_id, kit, *two_shots())
+
+    [take] = pipeline.slot(project_id, scene, "video", shot="shot_02").takes
+    assert take.inputs == [TakeInput(output="keyframe/shot_02", take=1)]
+    reason = "The model can't take reference images with a first frame"
+    assert LeftOutInput(output="keyframe/shot_01", reason=reason) in take.left_out

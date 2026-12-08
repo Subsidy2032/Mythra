@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from server.clients.errors import ProblemKind, ProviderError, http_kind
+from server.clients.errors import ProblemKind, ProviderError, http_kind, not_reached
 
 API_URL = "https://api.elevenlabs.io"
 # MP3, which the voice, music and sound steps save their takes as, at the best quality every plan gets.
@@ -110,8 +110,8 @@ def _exchange(
         status, text = _error_text(error)
         kind = STATUS_KINDS.get(status or "") or http_kind(error.code)
         raise ElevenLabsApiError(kind, f"ElevenLabs refused the request (HTTP {error.code}): {text}", text) from error
-    except urllib.error.URLError as error:
-        raise ElevenLabsApiError("busy", f"ElevenLabs isn't reachable: {error.reason}") from error
+    except OSError as error:
+        raise ElevenLabsApiError("busy", f"ElevenLabs {not_reached(error)}") from error
 
 
 def _number(value: str | None) -> float | None:

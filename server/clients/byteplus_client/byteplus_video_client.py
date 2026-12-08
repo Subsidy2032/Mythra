@@ -38,7 +38,7 @@ class BytePlusVideoClient(BytePlusClient[VideoInput, bytes], model_type=ModelTyp
     MODELS = (
         Model(
             "byteplus", "dreamina-seedance-2-5-260628", ModelType.VIDEO, max_reference_images=MAX_IMAGES,
-            supports_first_frame=True, clip_seconds=tuple(range(4, 31)),
+            supports_first_frame=True, supports_last_frame=True, clip_seconds=tuple(range(4, 31)),
             aspect_ratios=("16:9", "4:3", "1:1", "3:4", "9:16", "21:9"), supports_sound=True,
             notes="From BytePlus's ComfyUI integration (https://github.com/byteplus-sa/ComfyUI-BytePlus-ModelArk, "
             "2026-11-28) and its node documentation; ModelArk's own pages are drawn in the browser and couldn't be "
@@ -47,6 +47,7 @@ class BytePlusVideoClient(BytePlusClient[VideoInput, bytes], model_type=ModelTyp
             "frame's shape. Takes a first frame (role first_frame) or up to 30 reference images (role "
             "reference_image), of 300 to 6000 px a side and a shape of 0.4 to 2.5, but not both: a call on "
             "2026-12-07 was refused with 'first/last frame content cannot be mixed with reference media content'. "
+            "With a first frame, it takes a last frame too (role last_frame), never without one. "
             "Refuses images that may show a real person. Takes a seed, but whether it repeats a clip isn't "
             "documented. Makes a soundtrack when asked (generate_audio), speaking "
             "the lines quoted in the prompt; takes no voice IDs.",
@@ -69,12 +70,16 @@ def request_body(model_id: str, input_data: VideoInput) -> dict[str, Any]:
     # (supports_references_with_first_frame).
     if input_data.first_frame and input_data.reference_images:
         raise ValueError("Seedance takes a first frame or reference images, not both")
+    if input_data.last_frame and not input_data.first_frame:
+        raise ValueError("Seedance takes a last frame only with a first frame")
     content: list[dict[str, Any]] = [
         {"type": "text", "text": prompt(input_data)},
         *(image(reference, "reference_image") for reference in input_data.reference_images),
     ]
     if input_data.first_frame:
         content.append(image(input_data.first_frame, "first_frame"))
+    if input_data.last_frame:
+        content.append(image(input_data.last_frame, "last_frame"))
     body: dict[str, Any] = {
         "model": model_id,
         "content": content,

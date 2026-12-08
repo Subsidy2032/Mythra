@@ -58,6 +58,16 @@ class ProviderError(RuntimeError):
                 return f"{provider} couldn't make it this time{said}. Try again."
 
 
+def not_reached(error: OSError) -> str:
+    """What went wrong with a call that got no answer, to follow the provider's name: it couldn't connect (a URLError,
+    with its reason), or the connection dropped or timed out while waiting (a bare OSError such as TimeoutError, which
+    urllib raises unwrapped once it's connected)."""
+    reason = getattr(error, "reason", error)
+    if isinstance(reason, TimeoutError):
+        return "didn't answer in time"
+    return f"isn't reachable: {reason}"
+
+
 def http_kind(status: int) -> ProblemKind:
     """The kind of problem an HTTP status says, when the provider's answer says nothing more specific."""
     if status in (401, 402, 403):

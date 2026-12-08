@@ -12,6 +12,7 @@ import pytest
 from test_suggestions import DRAFT, kit_defaults  # noqa: F401 (a fixture)
 
 from server.clients.base_client import MissingApiKeyError
+from server.clients.byteplus_client import modelark_api
 from server.clients.elevenlabs_client import elevenlabs_api
 from server.clients.errors import ProviderError, http_kind
 from server.clients.google_client import gemini_api
@@ -57,9 +58,12 @@ def answering(monkeypatch, status: int, body):
     monkeypatch.setattr(urllib.request, "urlopen", refuse)
 
 
-def unreachable(monkeypatch):
+def unreachable(monkeypatch, error: OSError | None = None):
+    """urlopen failing every request: it can't connect (a URLError), or with error, the connection times out or drops
+    while waiting for the answer, which urllib raises as it is."""
+
     def fail(request, timeout):
-        raise urllib.error.URLError("Name or service not known")
+        raise error or urllib.error.URLError("Name or service not known")
 
     monkeypatch.setattr(urllib.request, "urlopen", fail)
 
@@ -143,17 +147,34 @@ def test_ollama_without_the_model_or_not_answering_is_mythras_setup(monkeypatch)
     assert raised(lambda: ollama_text.chat("qwen", "Hi", None, think=False)).kind == "setup"
 
 
-@pytest.mark.parametrize("call", [
+PROVIDER_CALLS = [
     lambda: kling_api.get("key", "/v1/anything"),
     lambda: elevenlabs_api.subscription("key"),
     lambda: openai_api.post("/images/generations", {"model": "m"}, "key"),
     lambda: gemini_api.create_interaction({"model": "m"}, "key"),
     lambda: sync_api.create_generation("key", {}, {}),
-])
+    lambda: modelark_api.create_task("key", {}),
+]
+
+
+@pytest.mark.parametrize("call", PROVIDER_CALLS)
 def test_a_provider_that_cant_be_reached_is_busy(monkeypatch, call):
     unreachable(monkeypatch)
     error = raised(call)
-    assert error.kind == "busy" and "Name or service not known" in str(error)
+    assert error.kind == "busy" and "isn't reachable: Name or service not known" in str(error)
+
+
+@pytest.mark.parametrize("call", PROVIDER_CALLS)
+@pytest.mark.parametrize(("problem", "said"), [
+    (TimeoutError("The read operation timed out"), "didn't answer in time"),
+    (ConnectionResetError("Connection reset by peer"), "isn't reachable: Connection reset by peer"),
+])
+def test_a_provider_that_stops_answering_is_busy_not_mythras_fault(monkeypatch, call, problem, said):
+    # Once connected, urllib raises these as they are, not as a URLError.
+    unreachable(monkeypatch, problem)
+    error = raised(call)
+    assert error.kind == "busy" and said in str(error)
+    assert failure_of(error).expected
 
 
 # What the person is told

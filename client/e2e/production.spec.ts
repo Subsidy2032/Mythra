@@ -573,6 +573,30 @@ test("the script is edited shot by shot, and what changed goes out of date", asy
   expect(script.shots[1]).toMatchObject({ line_kind: "dialogue", speaker: "mara", line: "It's them." });
 });
 
+test("a shot gets an end frame and matches an earlier shot in the script editor", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  await openScene(page);
+  await page.getByRole("link", { name: "Edit script" }).click();
+
+  const second = page.getByRole("group", { name: "Shot 2", exact: true });
+  await second.getByRole("checkbox", { name: "Ends on an end frame" }).check();
+  await page.getByRole("button", { name: "Save script" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Shot 2" })).toHaveText(
+    "Shot 2: describe the last frame it ends on, or take its end frame off",
+  );
+  await second.getByLabel(/^Last frame/).fill("Mara at the lamp, looking out to sea");
+  await second.getByLabel("Matches").selectOption({ label: "Shot 1" });
+  await page.getByRole("button", { name: "Save script" }).click();
+
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  const script = (await apiState(request)).scenes["night-signal"]["1"].slots.script.takes[1].content;
+  expect(script.shots[1]).toMatchObject({ last_frame: "Mara at the lamp, looking out to sea", match_shot: "shot_01", keyframe: true });
+  // Only the shot that ends on one has an end frame.
+  await expect(page.getByRole("columnheader", { name: "End frame" })).toBeVisible();
+  await expect(shots(page).nth(1)).toContainText("Not used");
+  await expect(shots(page).nth(2).getByRole("link", { name: /^End frame: / })).toBeVisible();
+});
+
 test("the script editor says how many reference images each shot has, and what a model leaves out", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await call("POST", "/projects/night-signal/assets/character/mara/images", { data: { label: "Side" } });

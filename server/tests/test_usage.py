@@ -26,6 +26,7 @@ MODELS = {model.id: model for model in KIT_MODELS}
         (TextInput("abcd" * 10), Size(chars=40)),
         (ImageInput("A mug", reference_images=(b"a", b"b")), Size(chars=5, images=2)),
         (VideoInput("A mug", 5, first_frame=b"f", reference_images=(b"a",)), Size(chars=5, seconds=5, images=2)),
+        (VideoInput("A mug", 5, first_frame=b"f", last_frame=b"l"), Size(chars=5, seconds=5, images=2)),
         (SpeechInput("Hello there", "voice"), Size(chars=11)),
         (MusicInput("Strings", 30), Size(chars=7, seconds=30)),
         (SoundInput("Rain", 12, loop=True), Size(chars=4, seconds=12)),

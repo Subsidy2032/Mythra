@@ -143,6 +143,19 @@ def test_sends_reference_images_named_in_the_prompt_and_the_aspect_ratio(api):
     assert body["ratio"] == "21:9"
 
 
+def test_a_last_frame_follows_the_first(api):
+    assert MODEL.supports_last_frame
+    BytePlusVideoClient(MODEL).generate(VideoInput("A mug", 4, first_frame=PNG, last_frame=JPEG))
+
+    assert [item.get("role") for item in sent_body(api)["content"]] == [None, "first_frame", "last_frame"]
+
+
+def test_a_last_frame_without_a_first_is_refused_before_calling(api):
+    with pytest.raises(ValueError, match="a last frame only with a first frame"):
+        BytePlusVideoClient(MODEL).generate(VideoInput("A mug", 4, last_frame=PNG))
+    assert not api.requests
+
+
 def test_a_first_frame_with_reference_images_is_refused_before_calling(api):
     assert not MODEL.supports_references_with_first_frame
     with pytest.raises(ValueError, match="a first frame or reference images, not both"):

@@ -514,6 +514,8 @@ describe("models", () => {
     is_default: isDefault,
     default_voice: null,
     supports_sound: false,
+    supports_first_frame: false,
+    supports_last_frame: false,
     has_voices: false,
   });
   const models = [model("image", "small"), model("image", "large", true), model("video", "clip"), model("text", "a")];

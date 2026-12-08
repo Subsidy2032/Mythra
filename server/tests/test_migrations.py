@@ -264,3 +264,28 @@ def test_a_scene_without_edits_loses_its_empty_effects(db_engine):
         assert connection.scalar(text(editing)) == {**expected, "shots": {}}
         Editing.model_validate(connection.scalar(text(editing)))
         transaction.rollback()
+
+
+def test_the_end_frame_uses_the_keyframes_model(db_engine):
+    with db_engine.connect() as connection, connection.begin() as transaction:
+        config = alembic_config(connection)
+        command.downgrade(config, "e3a8c51f7d20")
+        platform, model = connection.execute(text("SELECT platform, id FROM models WHERE type = 'image' LIMIT 1")).one()
+        connection.execute(text(
+            "INSERT INTO projects (id, title, premise, style, aspect_ratio, narrator_voices, version) "
+            "VALUES ('p', 'P', 'P', '', '16:9', '{}', 1)"
+        ))
+        connection.execute(
+            text("INSERT INTO model_choices (project_id, step, platform, model_id) VALUES ('p', 'keyframe', :p, :m)"),
+            {"p": platform, "m": model},
+        )
+        choices = "SELECT step, platform, model_id FROM model_choices WHERE project_id = 'p' ORDER BY step"
+
+        command.upgrade(config, "5b9f2c7e1d34")
+        assert list(connection.execute(text(choices))) == [
+            ("end_frame", platform, model), ("keyframe", platform, model),
+        ]
+
+        command.downgrade(config, "e3a8c51f7d20")
+        assert list(connection.execute(text(choices))) == [("keyframe", platform, model)]
+        transaction.rollback()

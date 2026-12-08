@@ -11,7 +11,7 @@ import urllib.request
 import uuid
 from typing import Any
 
-from server.clients.errors import ProviderError, http_kind
+from server.clients.errors import ProviderError, http_kind, not_reached
 
 API_URL = "https://api.sync.so/v2"
 # Each status request waits up to this long for the job to change (the API's longest long-poll).
@@ -63,7 +63,7 @@ def download(url: str) -> bytes:
     try:
         with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
             return response.read()
-    except urllib.error.URLError as error:
+    except OSError as error:
         raise SyncApiError("busy", f"sync.so's output couldn't be downloaded: {error}") from error
 
 
@@ -76,8 +76,8 @@ def _request(key: str, url: str, body: bytes | None = None, content_type: str | 
     except urllib.error.HTTPError as error:
         detail = f"sync.so refused the request (HTTP {error.code}): {_error_text(error)}"
         raise SyncApiError(http_kind(error.code), detail) from error
-    except urllib.error.URLError as error:
-        raise SyncApiError("busy", f"sync.so isn't reachable: {error.reason}") from error
+    except OSError as error:
+        raise SyncApiError("busy", f"sync.so {not_reached(error)}") from error
 
 
 def _error_text(error: urllib.error.HTTPError) -> str:

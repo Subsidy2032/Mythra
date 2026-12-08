@@ -142,6 +142,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
             closeHref={here}
             numbering={numbering}
             sceneName={workflow.names.scene}
+            picture={workflow.picture}
           />
           <EditorLoader
             token={token}

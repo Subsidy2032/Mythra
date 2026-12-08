@@ -373,6 +373,16 @@ class Shot(Record):
     # The still picture the shot opens on, which its keyframe pictures instead of visual (a picture of a whole sequence
     # shows whichever moment the image model picks); empty pictures visual.
     first_frame: str = ""
+    # The still picture the shot ends on: a shot with one gets an end frame, drawn from it (with its keyframe, so the
+    # two show the same place), and its video ends on it. Empty for a shot whose video ends where it goes.
+    last_frame: str = ""
+    # Whether its video starts from a keyframe; false only where the workflow makes keyframes optional
+    # (ScriptRules.optional_keyframes), for a video made from its description and reference images. A shot without
+    # one has no end frame and matches no other shot.
+    keyframe: bool = True
+    # An earlier shot of the scene, by ID, whose keyframe this shot's keyframe is drawn with, to keep its place, the
+    # clothes and the light (a reverse angle in the same room, the same moment from closer).
+    match_shot: Id | None = None
     camera: str = ""
     location: str | None = None
     characters: list[str] = []

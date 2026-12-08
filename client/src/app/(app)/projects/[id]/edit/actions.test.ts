@@ -76,6 +76,7 @@ const SAVED: Project = apiProject({
   model_choices: {
     reference_image: OLD_IMAGE,
     keyframe: OLD_IMAGE,
+    end_frame: OLD_IMAGE,
     voice: { platform: SPEECH.platform, model_id: SPEECH.modelId },
   },
 });
@@ -166,6 +167,7 @@ it("sets a type's new model on each of its steps", async () => {
   expect(vi.mocked(setStepModel).mock.calls).toEqual([
     ["t1", "night-signal", "reference_image", model],
     ["t1", "night-signal", "keyframe", model],
+    ["t1", "night-signal", "end_frame", model],
   ]);
 });
 

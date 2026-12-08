@@ -113,7 +113,7 @@ const MODELS = [
   },
   {
     ...{ platform: "fake", id: "fake-video", type: "video", aspect_ratios: ["16:9", "9:16", "1:1"], is_default: true },
-    supports_sound: true,
+    ...{ supports_sound: true, supports_first_frame: true, supports_last_frame: true },
   },
   {
     ...{ platform: "fake", id: "fake-speech", type: "speech", aspect_ratios: [], is_default: true },
@@ -128,7 +128,7 @@ const MODELS = [
 ];
 // The steps a film runs, and which makes each kind of sound.
 const FILM_STEPS = [
-  "script", "reference_image", "voice", "keyframe", "video", "lipsync", "sound_effect", "ambience", "music",
+  "script", "reference_image", "voice", "keyframe", "end_frame", "video", "lipsync", "sound_effect", "ambience", "music",
   "subtitles", "assembly",
 ];
 const FILM_SOUNDS = { line: "voice", effect: "sound_effect", ambience: "ambience", music: "music" };
@@ -174,6 +174,7 @@ function resolvedWorkflow(id: string, choices: Record<string, string>) {
     picture: "video",
     speaking_step: "voice",
     model_types: ["text", "image", "video", "speech", "music", "lipsync", "sound"],
+    optional_keyframes: false,
   };
 }
 
@@ -250,17 +251,18 @@ const PROJECT_RULES = {
     },
   ],
   steps: [
-    { name: "script", label: "Script", scope: "scene", model_type: "text", media: "script", uploadable: false, changeable: false, settings: [] },
-    { name: "reference_image", label: "Reference images", scope: "asset", model_type: "image", media: "image", uploadable: true, changeable: true, settings: [] },
-    { name: "voice", label: "Voice", scope: "shot", model_type: "speech", media: "audio", uploadable: true, changeable: false, settings: [] },
-    { name: "keyframe", label: "Keyframe", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, settings: [] },
-    { name: "video", label: "Video", scope: "shot", model_type: "video", media: "video", uploadable: true, changeable: false, settings: [] },
-    { name: "lipsync", label: "Lip sync", scope: "shot", model_type: "lipsync", media: "video", uploadable: true, changeable: false, settings: ["speaker", "needed"] },
-    { name: "sound_effect", label: "Sound effects", scope: "effect", model_type: "sound", media: "audio", uploadable: true, changeable: false, settings: [] },
-    { name: "ambience", label: "Ambience", scope: "scene", model_type: "sound", media: "audio", uploadable: true, changeable: false, settings: [] },
-    { name: "music", label: "Music", scope: "scene", model_type: "music", media: "audio", uploadable: true, changeable: false, settings: [] },
-    { name: "subtitles", label: "Subtitles", scope: "scene", model_type: null, media: "captions", uploadable: true, changeable: false, settings: [] },
-    { name: "assembly", label: "Scene", scope: "scene", model_type: null, media: "video", uploadable: false, changeable: false, settings: [] },
+    { name: "script", label: "Script", scope: "scene", model_type: "text", media: "script", uploadable: false, changeable: false, settings: [], frame: null },
+    { name: "reference_image", label: "Reference images", scope: "asset", model_type: "image", media: "image", uploadable: true, changeable: true, settings: [], frame: null },
+    { name: "voice", label: "Voice", scope: "shot", model_type: "speech", media: "audio", uploadable: true, changeable: false, settings: [], frame: null },
+    { name: "keyframe", label: "Keyframe", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, settings: [], frame: "first" },
+    { name: "end_frame", label: "End frame", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, settings: [], frame: "last" },
+    { name: "video", label: "Video", scope: "shot", model_type: "video", media: "video", uploadable: true, changeable: false, settings: [], frame: null },
+    { name: "lipsync", label: "Lip sync", scope: "shot", model_type: "lipsync", media: "video", uploadable: true, changeable: false, settings: ["speaker", "needed"], frame: null },
+    { name: "sound_effect", label: "Sound effects", scope: "effect", model_type: "sound", media: "audio", uploadable: true, changeable: false, settings: [], frame: null },
+    { name: "ambience", label: "Ambience", scope: "scene", model_type: "sound", media: "audio", uploadable: true, changeable: false, settings: [], frame: null },
+    { name: "music", label: "Music", scope: "scene", model_type: "music", media: "audio", uploadable: true, changeable: false, settings: [], frame: null },
+    { name: "subtitles", label: "Subtitles", scope: "scene", model_type: null, media: "captions", uploadable: true, changeable: false, settings: [], frame: null },
+    { name: "assembly", label: "Scene", scope: "scene", model_type: null, media: "video", uploadable: false, changeable: false, settings: [], frame: null },
   ],
 };
 // What fake-speech offers; "plain" is the platform's default voice.
@@ -512,6 +514,8 @@ type FakeShot = {
   location: string | null;
   props: string[];
   images: Record<string, string[]>;
+  last_frame?: string;
+  match_shot?: string | null;
   sounds: { id?: string; description: string; start_seconds: number; duration_seconds: number }[];
   seconds?: number | null;
 };
@@ -593,11 +597,19 @@ function addTake(
   Object.assign(slot, { selected: number, error: null, stale: false });
 }
 
-/** What the pretend models are given: a video, its shot's keyframe as the first frame; no reference images. */
+/**
+ * What the pretend models are given: a video, its shot's keyframe as the first frame, and no reference images; a
+ * keyframe, the keyframe of the shot it matches.
+ */
 function madeFrom(scene: FakeScene, step: string, at: FakeTarget): Pick<FakeTake, "inputs" | "left_out"> {
+  const shot = scriptOf(scene)?.shots.find((each) => each.id === at.shot);
+  if (step === "keyframe" && shot?.match_shot) {
+    const matched = target({ scene: scene.number, shot: shot.match_shot });
+    const take = scene.slots[slotKey("keyframe", matched)]?.selected;
+    return { inputs: take ? [{ output: slotKey("keyframe", matched), take }] : [], left_out: [] };
+  }
   if (step !== "video") return { inputs: [], left_out: [] };
   const keyframe = scene.slots[slotKey("keyframe", at)];
-  const shot = scriptOf(scene)?.shots.find((each) => each.id === at.shot);
   const references = [
     ...(shot?.characters ?? []).map((id) => `reference_image/character/${id}`),
     ...(shot?.location ? [`reference_image/location/${shot.location}`] : []),
@@ -822,7 +834,10 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
     const at = target({ scene: scene.number, shot: shot.id });
     add("voice", at, !shot.line && "The shot has no spoken line", scripted);
     add("keyframe", at, false, scripted);
-    add("video", at, false, satisfied("voice", at) && satisfied("keyframe", at));
+    // An end frame only for a shot that ends on one, drawn with its keyframe.
+    if (shot.last_frame) add("end_frame", at, false, satisfied("keyframe", at));
+    const ended = !shot.last_frame || satisfied("end_frame", at);
+    add("video", at, false, satisfied("voice", at) && satisfied("keyframe", at) && ended);
     const turnedOff = scene.slots[slotKey("lipsync", at)]?.settings.needed === false && "Turned off for this shot";
     const lipsync = ((shot.line_kind !== "dialogue" || !shot.line) && "Only dialogue shots need lip sync") || turnedOff;
     add("lipsync", at, lipsync, satisfied("video", at) && satisfied("voice", at), lipsync ? null : speakerNeeds(scene, at));
@@ -1371,10 +1386,13 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/shot-references$/,
     async (request, [id]) => {
       projectOf(id);
-      const { shots } = (await readJson(request)) as { shots: Pick<FakeShot, "characters" | "location" | "props" | "images">[] };
+      const { shots } = (await readJson(request)) as {
+        shots: Pick<FakeShot, "characters" | "location" | "props" | "images" | "last_frame">[];
+      };
       // A pretend rule: the keyframe takes every image, the video only the first.
       const limits = [
         { step: "keyframe", label: "Keyframe", max_reference_images: 4 },
+        { step: "end_frame", label: "End frame", max_reference_images: 4 },
         { step: "video", label: "Video", max_reference_images: 1 },
       ];
       const references = ({ characters, location, props, images }: (typeof shots)[number]) => {
@@ -1388,7 +1406,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         );
         return chosen.map((reference, index) => ({ ...reference, steps: index ? ["keyframe"] : ["keyframe", "video"] }));
       };
-      return [200, { limits, shots: shots.map(references) }];
+      const picturedBy = shots.map((shot) => (shot.last_frame ? ["keyframe", "end_frame", "video"] : ["keyframe", "video"]));
+      return [200, { limits, shots: shots.map(references), pictured_by: picturedBy }];
     },
     "active",
   ],

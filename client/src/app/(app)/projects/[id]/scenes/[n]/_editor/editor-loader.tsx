@@ -3,6 +3,7 @@ import "server-only";
 import { ApiError, getSceneTimeline, type Project, type ProjectRules, type Script, type SlotStatus } from "@/lib/api";
 import { graphicUrl, takeUrl } from "@/lib/files";
 import { clipSoundKey, effectKey, lineKey } from "@/lib/timeline";
+import { keyframeStep } from "@/lib/workflow";
 
 import { addGraphic } from "../../../actions";
 import { saveSceneEdit } from "../actions";
@@ -47,7 +48,7 @@ export async function EditorLoader({
     take === null ? null : takeUrl(project.id, { scene, step, shot, effect }, take);
   const step = (scope: string, media: string) => rules.steps.find((each) => each.scope === scope && each.media === media);
   // A shot is shown by its own image, the keyframe, where its clip isn't made or hasn't loaded.
-  const posterStep = step("shot", "image");
+  const posterStep = keyframeStep(rules.steps);
   // The steps that make a line's and an effect's sound: the audio a shot has, and the one an effect is.
   const [voiceStep, effectStep] = [step("shot", "audio"), step("effect", "audio")];
   // The step that makes a shot's clip (the first that makes video, before its lip sync), whose take has the sound the

@@ -22,12 +22,14 @@ class GoogleVideoClient(GoogleClient[VideoInput, bytes], model_type=ModelType.VI
     MODELS = (
         Model(
             "google", "gemini-omni-1.1-flash", ModelType.VIDEO, max_reference_images=6, supports_first_frame=True,
-            supports_references_with_first_frame=True,
+            supports_references_with_first_frame=True, supports_last_frame=True,
             clip_seconds=tuple(range(3, 11)), aspect_ratios=("16:9", "9:16"), supports_seed=True, supports_sound=True,
             notes="Verified against https://ai.google.dev/gemini-api/docs/omni, "
             "https://ai.google.dev/api/interactions-api and calls to the API on 2026-10-27. Makes 3 to 10 s at 24 fps, "
             "any length in between (4.5 s gave 4.50 s), in 16:9 or 9:16. Takes a first frame and reference images: "
-            "Google's guide shows 6, and a first frame with 12 was accepted. The same seed gave nearly the same clip. "
+            "Google's guide shows 6, and a first frame with 12 was accepted. Ends on a last frame given as the image "
+            "after the first (the guide's interpolation, 3 to 10 s); the guide now asks for each image's part in "
+            "words rather than tags, so the last frame's is said in words. The same seed gave nearly the same clip. "
             "Always makes a soundtrack, described in the prompt; the client asks for silence and drops it where the "
             "workflow makes sound on its own. Takes no voices or audio. No free tier.",
         ),
@@ -40,7 +42,8 @@ class GoogleVideoClient(GoogleClient[VideoInput, bytes], model_type=ModelType.VI
 
 
 def request_body(model_id: str, input_data: VideoInput, seed: int | None) -> dict[str, Any]:
-    images = ([input_data.first_frame] if input_data.first_frame else []) + list(input_data.reference_images)
+    frames = [frame for frame in (input_data.first_frame, input_data.last_frame) if frame]
+    images = frames + list(input_data.reference_images)
     response_format = {"type": "video", "duration": f"{input_data.duration_seconds}s"}
     if input_data.aspect_ratio:
         response_format["aspect_ratio"] = input_data.aspect_ratio
@@ -65,18 +68,23 @@ def request_body(model_id: str, input_data: VideoInput, seed: int | None) -> dic
 
 def prompt(input_data: VideoInput) -> str:
     """The shot's prompt, after a header that says what each image is for: Omni Flash names the images by their order
-    (Image1 first), the first frame as <FIRST_FRAME> and reference images as <IMAGE_REF_0> on."""
+    (Image1 first), the first frame as <FIRST_FRAME> and reference images as <IMAGE_REF_0> on. A last frame, the image
+    after the first, is told in words, as Google's guide now asks."""
     header = []
     first_image = 1
     if input_data.first_frame:
         header.append("[# Sources <FIRST_FRAME>@Image1]")
         first_image = 2
+        if input_data.last_frame:
+            first_image = 3
     references = range(len(input_data.reference_images))
     if references:
         tags = " ".join(f"<IMAGE_REF_{index}>@Image{first_image + index}" for index in references)
         header.append(f"[# References {tags}]")
     lines = [" ".join(header)] if header else []
     lines.append(input_data.prompt)
+    if input_data.first_frame and input_data.last_frame:
+        lines.append("The clip starts on Image1 and ends on Image2: animate from the first to the second.")
     # The shot's prompt lists what the reference images show, numbered from 1 in the order they're sent.
     if references:
         lines.append(" ".join(f"Reference image {index + 1} is <IMAGE_REF_{index}>." for index in references))

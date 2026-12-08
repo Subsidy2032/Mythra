@@ -1,4 +1,4 @@
-import type { ReferenceLimit, Script, Shot, ShotEntries, ShotReference } from "@/lib/api";
+import type { Model, ReferenceLimit, Script, Shot, ShotEntries, ShotReference } from "@/lib/api";
 import { newKey } from "@/lib/keys";
 
 // A scene's script as the script editor holds it, and back. Fields are kept as typed (numbers as text) until the
@@ -11,13 +11,20 @@ export type SoundInput = { key: number; id: string | null; description: string; 
 /**
  * A shot. location and speaker are "" for none (the narrator, for speaker). images: by entry, the images to show.
  * seconds: how long it's planned to run, "" to leave it to its line. lineStart: when its line starts, in seconds.
- * firstFrame: the picture it opens on, which its keyframe shows instead of visual, "" for none.
+ * firstFrame: the picture it opens on, which its keyframe shows instead of visual, "" for none. keyframe: whether its
+ * video starts from one (off only where the workflow makes them optional). endFrame: whether it ends on an end frame,
+ * which pictures lastFrame (kept while it's off, for when it's turned back on). matchShot: the ID of an earlier saved
+ * shot whose keyframe its keyframe is drawn with, "" for none.
  */
 export type ShotInput = {
   key: number;
   id: string | null;
   visual: string;
   firstFrame: string;
+  keyframe: boolean;
+  endFrame: boolean;
+  lastFrame: string;
+  matchShot: string;
   camera: string;
   seconds: string;
   location: string;
@@ -51,6 +58,7 @@ export function blankSound(): SoundInput {
 export function blankShot(): ShotInput {
   return {
     ...{ key: newKey(), id: null, visual: "", firstFrame: "", camera: "", seconds: "", location: "", characters: [], props: [], images: {} },
+    ...{ keyframe: true, endFrame: false, lastFrame: "", matchShot: "" },
     ...{ lineKind: "narration", speaker: "", line: "", lineStart: "0", sounds: [] },
   };
 }
@@ -86,6 +94,10 @@ export function toScriptInput(script: Script | null): ScriptInput {
       id: shot.id ?? null,
       visual: shot.visual,
       firstFrame: shot.first_frame ?? "",
+      keyframe: shot.keyframe ?? true,
+      endFrame: Boolean(shot.last_frame?.trim()),
+      lastFrame: shot.last_frame ?? "",
+      matchShot: shot.match_shot ?? "",
       camera: shot.camera,
       seconds: shot.seconds == null ? "" : String(shot.seconds),
       location: shot.location ?? "",
@@ -131,6 +143,10 @@ export function fromScriptInput(input: ScriptInput): Script {
       id: shot.id,
       visual: shot.visual.trim(),
       first_frame: shot.firstFrame.trim(),
+      // A shot without a keyframe has no end frame and matches nothing.
+      keyframe: shot.keyframe,
+      last_frame: shot.keyframe && shot.endFrame ? shot.lastFrame.trim() : "",
+      match_shot: shot.keyframe && shot.matchShot ? shot.matchShot : null,
       camera: shot.camera.trim(),
       seconds: shot.seconds.trim() ? Number(shot.seconds) : null,
       ...shotEntries(shot),
@@ -153,8 +169,21 @@ export function fromScriptInput(input: ScriptInput): Script {
   };
 }
 
+/**
+ * What decides the shot's reference images, to ask the API about (getShotReferences): what it shows, and which stills
+ * it has and the shot it matches. Its last frame goes as whether it has one, so typing it asks for nothing.
+ */
+export function referenceEntries(shot: ShotInput): ShotEntries {
+  return {
+    ...shotEntries(shot),
+    keyframe: shot.keyframe,
+    last_frame: shot.keyframe && shot.endFrame ? "yes" : "",
+    match_shot: shot.keyframe && shot.matchShot ? shot.matchShot : null,
+  };
+}
+
 /** What the shot shows, as it's sent. */
-export function shotEntries(shot: ShotInput): ShotEntries {
+export function shotEntries(shot: ShotInput): Pick<ShotEntries, "location" | "characters" | "props" | "images"> {
   // Only the images of entries the shot still shows.
   const shown = new Set([...shot.characters, shot.location, ...shot.props]);
   return {
@@ -171,14 +200,17 @@ const inWords = (items: string[]) => (items.length < 2 ? items.join("") : `${ite
 /**
  * What the editor says about a shot's reference images (see getShotReferences): how many there are and how many each
  * step's model takes, and for each step that takes some but not all, what it leaves out. nameOf: an entry's name, with
- * an extra image's label. Null when the shot shows nothing.
+ * an extra image's label, or a shot's keyframe. picturedBy: the steps that picture the shot (an end frame only where it
+ * has one); every step of limits without it. Null when the shot shows nothing.
  */
 export function referenceNote(
   references: ShotReference[],
-  limits: ReferenceLimit[],
+  allLimits: ReferenceLimit[],
   nameOf: (reference: ShotReference) => string,
+  picturedBy?: string[],
 ): { summary: string; leftOut: string[] } | null {
   if (!references.length) return null;
+  const limits = picturedBy ? allLimits.filter(({ step }) => picturedBy.includes(step)) : allLimits;
   // An entry's main image is told from its others in the same shot.
   const several = ({ kind, id }: ShotReference) => references.filter((other) => other.kind === kind && other.id === id).length > 1;
   const name = (reference: ShotReference) => nameOf(reference) + (reference.image === null && several(reference) ? " (main)" : "");
@@ -219,6 +251,15 @@ export function validateScript(input: ScriptInput): string | null {
     if (shot.line.trim() && (shot.lineStart.trim() === "" || !Number.isFinite(lineStart) || lineStart < 0)) {
       return `${name}: start its line at 0 seconds or later`;
     }
+    if (shot.keyframe && shot.endFrame && !shot.lastFrame.trim()) {
+      return `${name}: describe the last frame it ends on, or take its end frame off`;
+    }
+    if (shot.keyframe && shot.matchShot) {
+      const matched = input.shots.findIndex((each) => each.id === shot.matchShot);
+      if (matched < 0) return `${name}: the shot it matches was removed; choose another, or none`;
+      if (matched >= index) return `${name} matches Shot ${matched + 1}, which comes after it; it can only match an earlier shot`;
+      if (!input.shots[matched].keyframe) return `${name} matches Shot ${matched + 1}, which has no keyframe; choose another`;
+    }
     for (const [number, sound] of shot.sounds.entries()) {
       const effect = `${name}, sound effect ${number + 1}`;
       if (!sound.track && !sound.description.trim()) return `${effect}: describe it, or choose a track`;
@@ -228,5 +269,16 @@ export function validateScript(input: ScriptInput): string | null {
       if (!sound.track && !(Number.isFinite(duration) && duration > 0)) return `${effect}: give it a length in seconds`;
     }
   }
+  return null;
+}
+
+/**
+ * What the editor says about a shot's stills that won't all reach its video model (video: the project's video model,
+ * null when it isn't known), or null.
+ */
+export function framesNote(shot: ShotInput, video: Pick<Model, "supports_first_frame" | "supports_last_frame"> | null): string | null {
+  if (!video || !shot.keyframe) return null;
+  if (!video.supports_first_frame) return "The video model can't start from a keyframe, so the video is made without it.";
+  if (shot.endFrame && !video.supports_last_frame) return "The video model can't end on a last frame, so the video is made without the end frame.";
   return null;
 }

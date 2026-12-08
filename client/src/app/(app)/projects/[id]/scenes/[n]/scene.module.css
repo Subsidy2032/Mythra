@@ -822,3 +822,10 @@ a.notNeeded:focus-visible {
 .editShot:hover {
   color: var(--accent);
 }
+
+/* A still a shot doesn't have, in its column. */
+.notUsed {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+}

@@ -9,6 +9,7 @@ steps = [
     "reference_image",
     "voice",
     "keyframe",
+    "end_frame",
     "video",
     "lipsync",
     "sound_effect",
@@ -93,3 +94,16 @@ description = "Lines can be a narrator's, heard over the picture, as well as sai
 label = "Dialogue only"
 description = "Every line is said on screen by someone in the shot."
 script.narration = false
+
+[choices.keyframes]
+label = "Keyframes"
+default = "always"
+
+[choices.keyframes.options.always]
+label = "For every shot"
+description = "Each shot's video starts from a keyframe, a still you approve before the video is made."
+
+[choices.keyframes.options.optional]
+label = "Where they help"
+description = "The script can leave a shot without a keyframe, such as fast action or a camera moving through a place; its video is made from its description and reference images, and its speaker is marked on the video for lip sync."
+script.optional_keyframes = true

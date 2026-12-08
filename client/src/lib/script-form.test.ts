@@ -4,7 +4,9 @@ import type { ReferenceLimit, Script, ShotReference } from "@/lib/api";
 import {
   blankShot,
   blankSound,
+  framesNote,
   fromScriptInput,
+  referenceEntries,
   referenceNote,
   shotEntries,
   toScriptInput,
@@ -21,6 +23,9 @@ const SCRIPT: Script = {
       id: "shot_01",
       visual: "The lighthouse at dusk",
       first_frame: "The lighthouse dark against the sky",
+      last_frame: "The lamp lit",
+      keyframe: true,
+      match_shot: null,
       camera: "Wide",
       seconds: 6,
       location: "lighthouse",
@@ -62,13 +67,17 @@ it("goes back to the script it came from, IDs and what the script added included
   expect(input.shots[0].sounds[0]).toMatchObject({ key: -2, id: "sfx_01", start: "0.5", duration: "1.5", track: "" });
   expect(input.shots.map((shot) => shot.seconds)).toEqual(["6", ""]);
   expect(input.shots.map((shot) => shot.lineStart)).toEqual(["1.5", "0"]);
-  // The second shot is from before shots had first frames.
+  // The second shot is from before shots had first frames, end frames and matches.
   expect(input.shots.map((shot) => shot.firstFrame)).toEqual(["The lighthouse dark against the sky", ""]);
+  expect(input.shots.map(({ endFrame, lastFrame, keyframe }) => [endFrame, lastFrame, keyframe])).toEqual([
+    [true, "The lamp lit", true],
+    [false, "", true],
+  ]);
   const [first, second] = SCRIPT.shots;
   expect(fromScriptInput(input)).toEqual({
     ...SCRIPT,
     ambience: { ...SCRIPT.ambience, track: null },
-    shots: [first, { ...second, first_frame: "" }],
+    shots: [first, { ...second, first_frame: "", last_frame: "", keyframe: true, match_shot: null }],
   });
 });
 
@@ -173,4 +182,68 @@ it("says how many reference images a shot has, and what a model that takes fewer
     leftOut: [],
   });
   expect(referenceNote([], limits, nameOf)).toBeNull();
+});
+
+it("says only what the steps that picture the shot leave out, a matched keyframe included", () => {
+  const limits: ReferenceLimit[] = [
+    { step: "keyframe", label: "Keyframe", max_reference_images: 2 },
+    { step: "end_frame", label: "End frame", max_reference_images: 2 },
+    { step: "video", label: "Video", max_reference_images: 2 },
+  ];
+  const references: ShotReference[] = [
+    { kind: "character", id: "Mara", image: null, steps: ["keyframe", "video"] },
+    { kind: "location", id: "Hall", image: null, steps: ["keyframe", "video"] },
+    { kind: "shot", id: "shot_01", image: null, steps: [] },
+  ];
+  const nameOf = ({ kind, id }: ShotReference) => (kind === "shot" ? "Shot 1's keyframe" : id);
+
+  // Without an end frame, the end frame's limit isn't the shot's.
+  expect(referenceNote(references, limits, nameOf, ["keyframe", "video"])).toEqual({
+    summary: "3 reference images for this shot: the keyframe takes up to 2 and the video takes up to 2.",
+    leftOut: ["The keyframe takes only 2, so it leaves out Shot 1's keyframe.", "The video takes only 2, so it leaves out Shot 1's keyframe."],
+  });
+});
+
+it("asks about a shot's stills by whether it has them, not by their words", () => {
+  const shot = { ...blankShot(), id: "shot_02", endFrame: true, lastFrame: "At the window", matchShot: "shot_01" };
+  expect(referenceEntries(shot)).toMatchObject({ keyframe: true, last_frame: "yes", match_shot: "shot_01" });
+  expect(referenceEntries({ ...shot, lastFrame: "At the door" })).toEqual(referenceEntries(shot));
+  // A shot without a keyframe has neither.
+  expect(referenceEntries({ ...shot, keyframe: false })).toMatchObject({ keyframe: false, last_frame: "", match_shot: null });
+});
+
+it("checks a shot's end frame and the shot it matches", () => {
+  const input = toScriptInput(SCRIPT);
+  const [first, second] = input.shots;
+  const withShots = (...shots: typeof input.shots) => ({ ...input, shots });
+
+  expect(validateScript(withShots(first, { ...second, endFrame: true, lastFrame: " " }))).toBe(
+    "Shot 2: describe the last frame it ends on, or take its end frame off",
+  );
+  expect(validateScript(withShots(first, { ...second, matchShot: "shot_01" }))).toBeNull();
+  expect(validateScript(withShots({ ...first, matchShot: "shot_02" }, second))).toBe(
+    "Shot 1 matches Shot 2, which comes after it; it can only match an earlier shot",
+  );
+  expect(validateScript(withShots(first, { ...second, matchShot: "shot_09" }))).toBe(
+    "Shot 2: the shot it matches was removed; choose another, or none",
+  );
+  expect(validateScript(withShots({ ...first, keyframe: false, endFrame: false }, { ...second, matchShot: "shot_01" }))).toBe(
+    "Shot 2 matches Shot 1, which has no keyframe; choose another",
+  );
+  // A shot without a keyframe sends no end frame or match.
+  const sent = fromScriptInput(withShots({ ...first, keyframe: false, matchShot: "x" }, second));
+  expect(sent.shots[0]).toMatchObject({ keyframe: false, last_frame: "", match_shot: null });
+});
+
+it("says when the video model can't take a shot's stills", () => {
+  const shot = { ...blankShot(), endFrame: true, lastFrame: "At the window" };
+  expect(framesNote(shot, { supports_first_frame: true, supports_last_frame: true })).toBeNull();
+  expect(framesNote(shot, { supports_first_frame: true, supports_last_frame: false })).toBe(
+    "The video model can't end on a last frame, so the video is made without the end frame.",
+  );
+  expect(framesNote(shot, { supports_first_frame: false, supports_last_frame: false })).toBe(
+    "The video model can't start from a keyframe, so the video is made without it.",
+  );
+  expect(framesNote({ ...shot, endFrame: false }, { supports_first_frame: true, supports_last_frame: false })).toBeNull();
+  expect(framesNote(shot, null)).toBeNull();
 });

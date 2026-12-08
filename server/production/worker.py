@@ -278,6 +278,11 @@ class Worker:
             for dep, state in blockers.dependencies.items():
                 if dep in in_flight:
                     return f"Waits for the {dep.step} of {blockers.name(dep.target)}, which is being made"
+                # One of its own targets that it starts first (a keyframe drawn with an earlier shot's).
+                if dep in run.running or (
+                    run.pending is not None and dep in run.pending and (run.redo or state in NEEDS_WORK)
+                ):
+                    return f"Waits for the {dep.step} of {blockers.name(dep.target)}, which this job makes first"
                 other = next((other for other in earlier if other.covers(dep, state in NEEDS_WORK)), None)
                 if other is not None:
                     return f"Waits for job {other.id}, which may remake the {dep.step} of {blockers.name(dep.target)}"

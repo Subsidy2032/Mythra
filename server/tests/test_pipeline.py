@@ -46,7 +46,7 @@ def test_create_project_with_chosen_models_for_every_step_of_their_type(pipeline
 
     chosen = {step: choice.platform for step, choice in project.model_choices.items()}
     assert {step for step, platform in chosen.items() if platform == "kit"} == {
-        "reference_image", "keyframe", "sound_effect", "ambience",
+        "reference_image", "keyframe", "end_frame", "sound_effect", "ambience",
     }
     assert project.model_choices["keyframe"].model_id == "kit-image"
     assert pipeline.load_project(project.id).model_choices == project.model_choices

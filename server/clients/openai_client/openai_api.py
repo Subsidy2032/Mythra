@@ -8,7 +8,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from server.clients.errors import ProblemKind, ProviderError, http_kind
+from server.clients.errors import ProblemKind, ProviderError, http_kind, not_reached
 
 API_URL = "https://api.openai.com/v1"
 # OpenAI says a complex image can take up to 2 minutes; this leaves room for a busy day.
@@ -47,8 +47,8 @@ def post(path: str, body: dict[str, Any], key: str) -> dict[str, Any]:
         said = f"{message} ({code})" if code else message
         detail = f"The OpenAI API refused {body.get('model')} (HTTP {error.code}): {said}"
         raise OpenAIApiError(kind, detail, message) from error
-    except urllib.error.URLError as error:
-        raise OpenAIApiError("busy", f"The OpenAI API isn't reachable: {error.reason}") from error
+    except OSError as error:
+        raise OpenAIApiError("busy", f"The OpenAI API {not_reached(error)}") from error
 
 
 def _error_text(error: urllib.error.HTTPError) -> tuple[str | None, str]:

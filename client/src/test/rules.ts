@@ -86,7 +86,7 @@ export const RULES: ProjectRules = {
     { name: "voice", label: "Voice", scope: "shot", model_type: "speech", media: "audio", uploadable: true, changeable: false, settings: [], frame: null },
     { name: "keyframe", label: "Keyframe", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, settings: [], frame: "first" },
     { name: "end_frame", label: "End frame", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, settings: [], frame: "last" },
-    { name: "video", label: "Video", scope: "shot", model_type: "video", media: "video", uploadable: true, changeable: false, settings: [], frame: null },
+    { name: "video", label: "Video", scope: "shot", model_type: "video", media: "video", uploadable: true, changeable: true, settings: [], frame: null },
     { name: "lipsync", label: "Lip sync", scope: "shot", model_type: "lipsync", media: "video", uploadable: true, changeable: false, settings: ["speaker", "needed"], frame: null },
     { name: "sound_effect", label: "Sound effects", scope: "effect", model_type: "sound", media: "audio", uploadable: true, changeable: false, settings: [], frame: null },
     { name: "ambience", label: "Ambience", scope: "scene", model_type: "sound", media: "audio", uploadable: true, changeable: false, settings: [], frame: null },

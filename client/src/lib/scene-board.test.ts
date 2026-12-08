@@ -62,6 +62,7 @@ function job(fields: Partial<Job>): Job {
     asset_image: null,
     take: null,
     change: null,
+    references: [],
     status: "queued",
     cancel_requested: false,
     progress: [],

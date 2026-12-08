@@ -49,6 +49,7 @@ from server.production.models import (
     Owner,
     Seed,
     Slot,
+    TakeInput,
     TrackKind,
     required,
 )
@@ -313,10 +314,12 @@ class SeedChoice(Body):
 
 
 class ChangeRequest(Body):
-    """A new take of an image output, made from one of its takes changed as described ("Remove the water")."""
+    """A new take of an image or video output, made from one of its takes changed as described ("Remove the water"),
+    with takes of other images as references, in order, by their outputs' slot keys (see GET .../change-references)."""
 
     take: int
     change: str = Field(min_length=1, max_length=MAX_CHANGE_CHARS)
+    references: list[TakeInput] = []
 
 
 class RunRequest(Body):
@@ -624,6 +627,7 @@ class ModelOut(BaseModel):
     supports_references_with_first_frame: bool
     supports_last_frame: bool
     clip_seconds: list[int]
+    max_change_seconds: int
     aspect_ratios: list[str]
     max_seconds: int
     supports_voice_cloning: bool
@@ -754,7 +758,7 @@ class StepOut(BaseModel):
     model_type: ModelType | None
     media: StepMedia
     uploadable: bool
-    # Whether a take can be changed by describing the change (POST .../changes): images.
+    # Whether a take can be changed by describing the change (POST .../changes): images and videos.
     changeable: bool
     # What the user sets on each output for its model (PUT .../slots/{step}/settings), by name, such as ["speaker"]
     # for lip sync; the client shows a control for each it knows.

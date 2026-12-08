@@ -10,11 +10,11 @@ from server.constants.ai_platforms import ModelType
 class MockVideoClient(MockClient[VideoInput, bytes], Voices, model_type=ModelType.VIDEO):
     """A real MP4 as long as asked for, in the aspect ratio asked for: the first frame's color (a mock keyframe is all
     one color), or one the seed picks without one, with a lighter square crossing it; with a (silent) soundtrack when
-    it's asked for one."""
+    it's asked for one. A clip to change comes back made again as long as asked for (the clip's own length)."""
 
     MODELS = (
         mock_model("mock-video", ModelType.VIDEO, max_reference_images=3, supports_first_frame=True,
-                   supports_references_with_first_frame=True, supports_last_frame=True,
+                   supports_references_with_first_frame=True, supports_last_frame=True, max_change_seconds=10,
                    clip_seconds=(4, 6, 8), aspect_ratios=("16:9", "9:16", "1:1"), supports_sound=True, max_voices=3),
     )
 

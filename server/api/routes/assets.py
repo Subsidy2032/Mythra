@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 from server.api.deps import CurrentUserDep, Idle, PipelineDep, QueueDep
 from server.api.schemas import AssetOut, ChangeRequest, ExtraImageCreate, ExtraImageUpdate, SeedChoice, TakeChoice
 from server.production.jobs import Job
-from server.production.models import AssetKind, ExtraImage, Slot
+from server.production.models import AssetKind, ChangeReferences, ExtraImage, Slot
 from server.production.pipeline import Action, SlotStatus
 
 router = APIRouter(tags=["assets"])
@@ -75,10 +75,24 @@ def change_take(
     user: CurrentUserDep,
     image: str | None = None,
 ) -> Job:
-    """Queue a new take of the reference image, made from one of its takes changed as described. A must-match prop's
-    image can be changed too, though its label or logo may change with it."""
-    action = pipeline.asset_change_action(project_id, kind, asset_id, body.take, image=image)
-    return queue.enqueue_change(project_id, action, body.take, body.change, user_id=user.id)
+    """Queue a new take of the reference image, made from one of its takes changed as described, with the bible's
+    other reference images as references. A must-match prop's image can be changed too, though its label or logo may
+    change with it."""
+    action = pipeline.asset_change_action(
+        project_id, kind, asset_id, body.take, image=image, references=body.references
+    )
+    return queue.enqueue_change(
+        project_id, action, body.take, body.change, references=body.references, user_id=user.id
+    )
+
+
+@router.get(ASSET + "/change-references")
+def change_references(
+    project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep, image: str | None = None
+) -> ChangeReferences:
+    """The images a change of one of the reference image's takes can send as references: by take, those it was made
+    from, suggested first; and the take in use of each of the bible's other reference images."""
+    return pipeline.asset_change_references(project_id, kind, asset_id, image=image)
 
 
 @router.get(ASSET + "/dependents")

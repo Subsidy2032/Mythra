@@ -215,8 +215,9 @@ def test_project_rules_steps(client):
         "frame": None,
     }
     assert {step["name"]: step["settings"] for step in steps if step["settings"]} == {"lipsync": ["speaker", "needed"]}
-    # Images can be changed by describing the change.
-    assert [step["name"] for step in steps if step["changeable"]] == ["reference_image", "keyframe", "end_frame"]
+    # Images and videos can be changed by describing the change.
+    changeable = [step["name"] for step in steps if step["changeable"]]
+    assert changeable == ["reference_image", "keyframe", "end_frame", "video"]
     frames = {step["name"]: step["frame"] for step in steps if step["frame"]}
     assert frames == {"keyframe": "first", "end_frame": "last"}
     assert [by_name[name]["media"] for name in ("script", "keyframe", "video", "subtitles")] == [
@@ -523,27 +524,39 @@ def test_changing_a_take_by_describing_the_change(client, project_id, produced, 
     keyframe = {"shot": "shot_02"}
     dependents = client.get(SCENE_1 + "/slots/keyframe/dependents", params=keyframe).json()
     assert [(row["step"], row["target"]["shot"]) for row in dependents] == [
-        ("video", "shot_02"), ("lipsync", "shot_02"), ("assembly", None),
+        ("video", "shot_02"), ("lipsync", "shot_02"), ("subtitles", None), ("assembly", None),
     ]
+    offered = client.get(SCENE_1 + "/slots/keyframe/change-references", params=keyframe).json()
+    hero = {"output": "reference_image/character/hero", "take": 1}
+    assert (offered["max"], offered["suggested"]["1"][0], offered["available"][0]) == (
+        3, hero, {"output": "keyframe/shot_01", "take": 1},
+    )
 
     job = client.post(SCENE_1 + "/slots/keyframe/changes", params=keyframe,
-                      json={"take": 1, "change": "Remove the water"})
+                      json={"take": 1, "change": "Remove the water", "references": [hero]})
     assert job.status_code == 202
-    assert {key: job.json()[key] for key in ("kind", "step", "shot", "take", "change")} == {
+    assert {key: job.json()[key] for key in ("kind", "step", "shot", "take", "change", "references")} == {
         "kind": "change_take", "step": "keyframe", "shot": "shot_02", "take": 1, "change": "Remove the water",
+        "references": [hero],
     }
     worker.run_once()
     assert client.get(f"/jobs/{job.json()['id']}").json()["status"] == "succeeded"
     slot = client.get(SCENE_1 + "/slots/keyframe", params=keyframe).json()
     assert slot["selected"] == 2
     assert {key: slot["takes"][-1][key] for key in ("source", "inputs")} == {
-        "source": "changed", "inputs": [{"output": "keyframe/shot_02", "take": 1}],
+        "source": "changed", "inputs": [{"output": "keyframe/shot_02", "take": 1}, hero],
     }
 
     voice = client.post(SCENE_1 + "/slots/voice/changes", params=keyframe, json={"take": 1, "change": "Louder"})
     assert (voice.status_code, voice.json()["detail"]) == (
-        400, "Only images can be changed by describing the change, not a voice take",
+        400, "Only images and videos can be changed by describing the change, not a voice take",
     )
+    not_an_image = client.post(SCENE_1 + "/slots/keyframe/changes", params=keyframe, json={
+        "take": 1, "change": "More", "references": [{"output": "voice/shot_02", "take": 1}],
+    })
+    assert not_an_image.status_code == 400
+    video = client.post(SCENE_1 + "/slots/video/changes", params=keyframe, json={"take": 1, "change": "Slower"})
+    assert (video.status_code, video.json()["step"]) == (202, "video")
     missing = client.post(SCENE_1 + "/slots/keyframe/changes", params=keyframe, json={"take": 9, "change": "More"})
     assert missing.status_code == 404
     blank = client.post(SCENE_1 + "/slots/keyframe/changes", params=keyframe, json={"take": 1, "change": ""})

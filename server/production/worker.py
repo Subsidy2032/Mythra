@@ -184,15 +184,18 @@ class Worker:
             asset_id = required(job.asset_id, f"{missing} asset")
             return [self.pipeline.asset_action(job.project_id, kind, asset_id, image=job.asset_image)]
         if job.kind == "change_take":
-            # Checked again, as when it was queued: the take, or the image it's of, may be gone since.
+            # Checked again, as when it was queued: the take, the image it's of, or a reference may be gone since.
             take = required(job.take, f"{missing} take")
             action = job.change_action()
             target = action.target
             if target.is_asset:
                 kind, asset_id = target.asset_ref
-                return [self.pipeline.asset_change_action(job.project_id, kind, asset_id, take, image=target.image)]
+                return [self.pipeline.asset_change_action(
+                    job.project_id, kind, asset_id, take, image=target.image, references=job.references
+                )]
             return [self.pipeline.change_action(
-                job.project_id, target.scene_number, action.step, take, shot=target.shot, effect=target.effect
+                job.project_id, target.scene_number, action.step, take, shot=target.shot, effect=target.effect,
+                references=job.references,
             )]
         raise ValueError(f"Unknown job kind {job.kind!r}")
 
@@ -358,7 +361,7 @@ class Worker:
                 if job.kind == "change_take":
                     take, change = required(job.take, "A change has a take"), required(job.change, "A change has words")
                     self.pipeline.change_take(job.project_id, job.scene, action, take=take, change=change,
-                                              user_id=job.user_id)
+                                              references=job.references, user_id=job.user_id)
                 else:
                     self.pipeline.run_target(job.project_id, job.scene, action, redo=redo, user_id=job.user_id)
             done = True

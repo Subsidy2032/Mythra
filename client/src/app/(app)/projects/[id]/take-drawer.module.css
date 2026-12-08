@@ -232,6 +232,73 @@
   resize: vertical;
 }
 
+/* The images sent with a change, and the menu of others to add. */
+.references {
+  display: grid;
+  gap: 8px;
+}
+
+.references h3,
+.imageGroup h4 {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.imageGroup h4 {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.removeInput {
+  padding: 0 4px;
+  font: inherit;
+  color: var(--muted);
+  cursor: pointer;
+  background: none;
+  border: 0;
+}
+
+.removeInput:hover {
+  color: var(--text);
+}
+
+.imageMenu {
+  display: grid;
+  gap: 8px;
+}
+
+.imageMenu > summary {
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.imageMenu[open] {
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.imageMenu[open] > summary {
+  margin-bottom: 6px;
+}
+
+.imageGroup {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+button.input[aria-pressed="true"] {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+button.input:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
 /* The model the step uses across the project. */
 .model {
   display: grid;

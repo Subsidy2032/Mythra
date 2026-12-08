@@ -83,6 +83,7 @@ class ModelRow(Base):
     supports_references_with_first_frame: Mapped[bool] = mapped_column(Boolean, server_default=false())
     supports_last_frame: Mapped[bool] = mapped_column(Boolean, server_default=false())
     clip_seconds: Mapped[list[int]] = mapped_column(ARRAY(Integer))
+    max_change_seconds: Mapped[int] = mapped_column(Integer, server_default="0")
     aspect_ratios: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}")
     max_seconds: Mapped[int] = mapped_column(Integer, server_default="0")
     supports_voice_cloning: Mapped[bool] = mapped_column(Boolean, server_default=false())
@@ -348,6 +349,8 @@ class JobRow(Base):
     # For a change_take job: the take it changes, and the change as the user described it.
     take: Mapped[int | None] = mapped_column(Integer)
     change: Mapped[str | None] = mapped_column(Text)
+    # For a change_take job: the takes of other images sent with it, as take inputs ({"output", "take"}).
+    references: Mapped[list] = mapped_column(JSONB, server_default="[]")
     # Who queued it; its generations' calls are charged to them (server/costs/).
     user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
     status: Mapped[str] = mapped_column(String(16), server_default="queued")

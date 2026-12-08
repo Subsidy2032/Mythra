@@ -18,7 +18,7 @@ import random
 import re
 import time
 from collections import Counter
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -32,7 +32,7 @@ from server.catalog import Catalog
 from server.clients.base_client import BaseClient
 from server.clients.errors import ProviderError
 from server.clients.logged_client import Call
-from server.clients.payloads import AudioOutput, ImageInput, SpeechInput, Voice
+from server.clients.payloads import AudioOutput, SpeechInput, Voice
 from server.clients.voices import VoiceCloning, Voices
 from server.constants.ai_platforms import Model, ModelType
 from server.costs.estimates import Estimator, OutputCosts, ProjectCosts, SceneCosts, project_costs, scene_costs
@@ -51,6 +51,7 @@ from server.production.models import (
     MAX_CHANGE_CHARS,
     MAX_SEED,
     AssetKind,
+    ChangeReferences,
     Character,
     Cut,
     Document,
@@ -105,9 +106,6 @@ MAX_TRACK_BYTES = 30 * 1024 * 1024
 MAX_VOICE_SAMPLE_BYTES = 10 * 1024 * 1024
 # What a voice says when it's played before being chosen (voice_sample).
 VOICE_SAMPLE_LINE = "Hello. This is how I sound when I read a line of your story."
-# What an image model is asked to change a take (change_take). Without a mask it draws the whole image again, so it's
-# asked to keep the rest.
-CHANGE_PROMPT = "{change}\n\nKeep everything else in the image as it is."
 
 # One of every step, by name. Which of them a project runs, in what order, is its workflow's (StepContext.workflow).
 STEPS_BY_NAME = all_steps()
@@ -1580,18 +1578,27 @@ class Pipeline:
         *,
         shot: str | None = None,
         effect: str | None = None,
+        references: Sequence[TakeInput] = (),
     ) -> Action:
         """What changing a take of a scene's output runs (see change_take), raising ValueError for an output or a model
-        that can't change one, and LookupError for a take it doesn't have."""
+        that can't change one, or references it can't be sent, and LookupError for a take it doesn't have."""
         ctx = self._context(project_id, scene)
         step = ctx.workflow.step(step_name)
         target = self._made_target(ctx, step_name, scene, shot, effect)
         self._change_source(ctx, step, target, take)
+        self._change_references(ctx, step, target, references)
         return Action(step.NAME, target)
 
     @_logged
     def asset_change_action(
-        self, project_id: str, kind: AssetKind, asset_id: str, take: int, *, image: str | None = None
+        self,
+        project_id: str,
+        kind: AssetKind,
+        asset_id: str,
+        take: int,
+        *,
+        image: str | None = None,
+        references: Sequence[TakeInput] = (),
     ) -> Action:
         """What changing a take of a reference image runs (see change_action). A must-match prop's image can be
         changed too, though its label or logo may change with it."""
@@ -1599,25 +1606,57 @@ class Pipeline:
         step = _step("reference_image")
         target = self._asset_target(ctx, kind, asset_id, image)
         self._change_source(ctx, step, target, take)
+        self._change_references(ctx, step, target, references)
         return Action(step.NAME, target)
 
     @_logged
+    def change_references(
+        self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, effect: str | None = None
+    ) -> ChangeReferences:
+        """The images a change of a take of a scene's output can send as references: the bible's reference images and
+        the scene's keyframes and end frames (see ChangeReferences)."""
+        ctx = self._context(project_id, scene)
+        step = ctx.workflow.step(step_name)
+        return self._references_for_change(ctx, step, self._target(ctx, step_name, scene, shot, effect))
+
+    @_logged
+    def asset_change_references(
+        self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None
+    ) -> ChangeReferences:
+        """The images a change of a take of a reference image can send as references: the bible's other reference
+        images (see ChangeReferences)."""
+        ctx = self._context(project_id)
+        target = self._asset_target(ctx, kind, asset_id, image)
+        return self._references_for_change(ctx, _step("reference_image"), target)
+
+    @_logged
     def change_take(
-        self, project_id: str, scene: int | None, action: Action, *, take: int, change: str, user_id: int | None = None
+        self,
+        project_id: str,
+        scene: int | None,
+        action: Action,
+        *,
+        take: int,
+        change: str,
+        references: Sequence[TakeInput] = (),
+        user_id: int | None = None,
     ) -> None:
-        """Make a new take of an image output (in the scene, or a bible asset's with None) from one of its takes,
-        changed as described, such as "remove the water": the step's model gets the take as its one reference image,
-        with the words, and the take stays as it was.
+        """Make a new take of an image or video output (in the scene, or a bible asset's with None) from one of its
+        takes, changed as described, such as "remove the water": the step's model gets the take with the words and
+        the takes of other images given as references (each named in the words by what it shows), and the take stays
+        as it was. An image model gets the take as its first reference image; a video model gets the clip.
 
         The new take is in use from then on. Like an uploaded take, it counts as made from what the step is made from
-        now, so it stays done until that changes. It records the take it was changed from as its input, so a chain of
-        changes can be followed back, and a new seed for a model that takes one. A failure doesn't mark the output
-        failed, since the take in use is still as it was. Its model call is recorded for user_id.
+        now, so it stays done until that changes. It records the take it was changed from as its first input, so a
+        chain of changes can be followed back, then the references, and a new seed for a model that takes one. A
+        failure doesn't mark the output failed, since the take in use is still as it was. Its model call is recorded
+        for user_id.
         """
         ctx = self._context(project_id, scene, user_id=user_id)
         step, target = ctx.workflow.step(action.step), action.target
         with log_context(step=step.NAME, target=target.describe()):
             source = self._change_source(ctx, step, target, take)
+            chosen = self._change_references(ctx, step, target, references)
             change = change.strip()
             if not change:
                 raise ValueError("Describe the change to make")
@@ -1629,12 +1668,7 @@ class Pipeline:
                 raise StepNotReadyError(f"Can't change {step.NAME} for {ctx.describe(target)} yet: {error}") from error
             model = ctx.model(step)
             seed = _new_seed() if model.supports_seed else None
-            prompt = CHANGE_PROMPT.format(change=change)
-            request = ImageInput(
-                prompt=prompt,
-                reference_images=(ctx.read_media(source),),
-                aspect_ratio=plan.params.get("aspect_ratio"),
-            )
+            request = step.change_request(ctx, plan, source, [(name, each) for name, each, _ in chosen], change)
             started = time.perf_counter()
             _info("take change started", take=take)
             try:
@@ -1657,11 +1691,14 @@ class Pipeline:
                 data=data,
                 extension=step.EXTENSION,
                 input_hash=ctx.plan_hash(plan),
-                prompt=prompt,
+                prompt=request.prompt,
                 source="changed",
                 seed=seed,
                 model=str(model),
-                inputs=[TakeInput(output=target.slot_key(step.NAME), take=source.number)],
+                inputs=[
+                    TakeInput(output=target.slot_key(step.NAME), take=source.number),
+                    *(reference for _, _, reference in chosen),
+                ],
             )
             self._save_recording(ctx, step, target, new, kind="change")
             _info("take changed", take=new.number, changed_from=source.number, seconds=_since(started))
@@ -1695,17 +1732,145 @@ class Pipeline:
         """The take a change is made from, raising ValueError when the output or its model can't change one, and
         LookupError when the output has no such take."""
         if not step.changeable:
-            raise ValueError(f"Only images can be changed by describing the change, not a {step.LABEL.lower()} take")
+            raise ValueError(
+                f"Only images and videos can be changed by describing the change, not a {step.LABEL.lower()} take"
+            )
         try:
             source = ctx.slot(step.NAME, target).take(take)
         except LookupError:
             raise LookupError(f"{step.NAME} for {ctx.describe(target)} has no take {take}") from None
         if source.media_key is None:
             raise ValueError(f"Take {take} of {step.NAME} for {ctx.describe(target)} has no file to change")
-        model = ctx.model(step)
-        if model.max_reference_images < 1:
-            raise ValueError(f"{model} can't take an image to change; choose a model that takes reference images")
+        refusal = step.change_refusal(ctx, ctx.model(step), source)
+        if refusal is not None:
+            raise ValueError(refusal)
         return source
+
+    def _change_references(
+        self, ctx: StepContext, step: Step, target: Target, references: Sequence[TakeInput]
+    ) -> list[tuple[str, Take, TakeInput]]:
+        """The references a change of the target's take sends, in order, each with what it shows and its take: raising
+        ValueError for an output that isn't an image the change can send (see _change_image), one chosen twice, or
+        more than the model takes, and LookupError for a take the output doesn't have."""
+        own = target.slot_key(step.NAME)
+        chosen: list[tuple[str, Take, TakeInput]] = []
+        for reference in references:
+            if reference.output == own:
+                raise ValueError("The take being changed is sent already; choose images of other outputs as references")
+            if any(each == reference for _, _, each in chosen):
+                raise ValueError(f"Take {reference.take} of {reference.output} is chosen twice")
+            image_step, image_target = self._change_image(ctx, target, reference.output)
+            name = self._image_name(ctx, image_step, image_target)
+            try:
+                take = ctx.slot(image_step.NAME, image_target).take(reference.take)
+            except LookupError:
+                raise LookupError(f"{name[0].upper()}{name[1:]} has no take {reference.take}") from None
+            if take.media_key is None:
+                raise ValueError(f"Take {reference.take} of {name} has no file to send")
+            chosen.append((name, take, TakeInput(output=reference.output, take=reference.take)))
+        model = ctx.model(step)
+        limit = step.max_change_references(model)
+        if len(chosen) > limit:
+            if not limit:
+                raise ValueError(f"{model} takes no reference images with a change")
+            raise ValueError(f"{model} takes at most {limit} reference image{'' if limit == 1 else 's'} with a change")
+        return chosen
+
+    def _change_image(self, ctx: StepContext, target: Target, key: str) -> tuple[Step, Target]:
+        """The image output a slot key names, which a change of the target's take can send as a reference: a bible
+        reference image, or for a scene's output, a keyframe or end frame of one of the scene's shots. Raises
+        ValueError for anything else."""
+        step = STEPS_BY_NAME.get(key.split("/")[0])
+        if step is None or step.MODEL_TYPE is not ModelType.IMAGE:
+            raise ValueError(f"Only images can be sent as references, and {key!r} isn't one")
+        if step.SCOPE == "asset":
+            try:
+                _, image = Target.from_slot_key(key, None)
+            except ValueError:
+                raise ValueError(f"No reference image {key!r}") from None
+            kind, asset_id = image.asset_ref
+            return step, self._asset_target(ctx, kind, asset_id, image.image)
+        if target.scene is None:
+            raise ValueError("A reference image can be changed with other reference images only")
+        _, image = Target.from_slot_key(key, target.scene)
+        if image not in self._scene_images(ctx).get(step.NAME, []):
+            raise ValueError(f"No {step.LABEL.lower()} {key!r} in {ctx.scene_name(target.scene)}")
+        return step, image
+
+    def _scene_images(self, ctx: StepContext) -> dict[str, list[Target]]:
+        """The scene's still pictures of its shots (keyframes and end frames), by step, in the order of its shots."""
+        return {
+            step.NAME: step.targets(ctx)
+            for step in ctx.workflow.steps
+            if step.MODEL_TYPE is ModelType.IMAGE and step.SCOPE == "shot"
+        }
+
+    def _image_name(self, ctx: StepContext, step: Step, target: Target) -> str:
+        """What an image sent as a reference shows, as a change's words name it: a bible entry's name and an extra
+        image's label ("Mara, Side view"), or a shot's still ("the keyframe of shot 2")."""
+        if target.is_asset:
+            entry = ctx.project.asset(*target.asset_ref)
+            if entry is None:
+                return target.asset_ref[1]
+            extra = entry.extra_image(target.image) if target.image is not None else None
+            return f"{entry.name}, {extra.label}" if extra is not None else entry.name
+        return f"the {step.LABEL.lower()} of {ctx.shot_name(target.shot_id).lower()}"
+
+    def _references_for_change(self, ctx: StepContext, step: Step, target: Target) -> ChangeReferences:
+        """What a change of a take of the target's output can send as references (see ChangeReferences)."""
+        if not step.changeable:
+            raise ValueError(
+                f"Only images and videos can be changed by describing the change, not a {step.LABEL.lower()} take"
+            )
+        slot = ctx.slot(step.NAME, target)
+        own = target.slot_key(step.NAME)
+        images = [(_step("reference_image"), each) for each in _reference_targets(ctx.project)]
+        if target.scene is not None:
+            frames = self._scene_images(ctx)
+            # Each shot's stills together, in the order of the shots.
+            shots = [Target.for_shot(target.scene, shot.assigned_id) for shot in ctx.shots()]
+            images = [
+                (ctx.workflow.step(name), shot) for shot in shots for name, made in frames.items() if shot in made
+            ] + images
+        available = []
+        for image_step, image_target in images:
+            key = image_target.slot_key(image_step.NAME)
+            selected = ctx.selected_take(image_step.NAME, image_target)
+            if key != own and selected is not None and selected.media_key is not None:
+                available.append(TakeInput(output=key, take=selected.number))
+        return ChangeReferences(
+            max=step.max_change_references(ctx.model(step)),
+            suggested={take.number: self._suggested_references(ctx, step, target, take) for take in slot.takes},
+            available=available,
+        )
+
+    def _suggested_references(self, ctx: StepContext, step: Step, target: Target, take: Take) -> list[TakeInput]:
+        """The images a take was made from that a change of it can send, in the order it was given them: for a
+        changed take, its references, then those of the take it was changed from, and so on back. Images no longer in
+        the project, or that a change can't send, are left out."""
+        own = target.slot_key(step.NAME)
+        slot = ctx.slot(step.NAME, target)
+        found: list[TakeInput] = []
+        followed: set[int] = set()
+        current: Take | None = take
+        while current is not None and current.number not in followed:
+            followed.add(current.number)
+            earlier = None
+            for each in current.inputs or []:
+                if each.output == own:
+                    earlier = next((other for other in slot.takes if other.number == each.take), None)
+                    continue
+                if each in found:
+                    continue
+                try:
+                    image_step, image_target = self._change_image(ctx, target, each.output)
+                    image = ctx.slot(image_step.NAME, image_target).take(each.take)
+                except (ValueError, LookupError):
+                    continue
+                if image.media_key is not None:
+                    found.append(each)
+            current = earlier
+        return found
 
     def _dependents(self, ctx: StepContext, action: Action) -> list[Action]:
         """The context's scene's outputs reached from action through what each is affected by (Step.affected_by), that

@@ -72,6 +72,10 @@ class VideoInput:
     sound: VideoSound | None = None
     # The image the clip ends on (a shot's end frame); only with a first frame, for a model with supports_last_frame.
     last_frame: bytes | None = None
+    # A clip to change as the prompt says (a take changed by describing the change), for a model with
+    # max_change_seconds: the model makes it again with the change, keeping its length and shape, and the reference
+    # images are what the change shows.
+    video: bytes | None = None
 
 
 @dataclass(frozen=True)

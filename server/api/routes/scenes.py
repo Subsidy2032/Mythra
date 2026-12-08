@@ -25,7 +25,7 @@ from server.api.schemas import (
 )
 from server.production.editor import Timeline
 from server.production.jobs import Job
-from server.production.models import Cut, SceneState, Script, Slot
+from server.production.models import ChangeReferences, Cut, SceneState, Script, Slot
 from server.production.pipeline import Action, CaptionFormat, SlotStatus
 
 router = APIRouter(tags=["scenes"])
@@ -171,9 +171,24 @@ def change_take(
     shot: str | None = None,
     effect: str | None = None,
 ) -> Job:
-    """Queue a new take of an image output, made from one of its takes changed as described; it's in use once made."""
-    action = pipeline.change_action(project_id, scene, step, body.take, shot=shot, effect=effect)
-    return queue.enqueue_change(project_id, action, body.take, body.change, user_id=user.id)
+    """Queue a new take of an image or video output, made from one of its takes changed as described, with takes of
+    other images as references; it's in use once made."""
+    action = pipeline.change_action(
+        project_id, scene, step, body.take, shot=shot, effect=effect, references=body.references
+    )
+    return queue.enqueue_change(
+        project_id, action, body.take, body.change, references=body.references, user_id=user.id
+    )
+
+
+@router.get(SLOT + "/change-references")
+def change_references(
+    project_id: str, scene: int, step: str, pipeline: PipelineDep, shot: str | None = None, effect: str | None = None
+) -> ChangeReferences:
+    """The images a change of one of the output's takes can send as references: by take, those it was made from,
+    suggested first; and the take in use of each of the bible's reference images and the scene's keyframes and end
+    frames."""
+    return pipeline.change_references(project_id, scene, step, shot=shot, effect=effect)
 
 
 @router.get(SLOT + "/dependents")

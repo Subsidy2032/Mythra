@@ -511,6 +511,7 @@ describe("models", () => {
     supports_voice_cloning: false,
     supports_seed: false,
     max_reference_images: 0,
+    max_change_seconds: 0,
     is_default: isDefault,
     default_voice: null,
     supports_sound: false,

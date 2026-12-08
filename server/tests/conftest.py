@@ -100,7 +100,7 @@ KIT_MODELS = [
           supports_seed=True),
     Model(KIT_PLATFORM, "kit-video", ModelType.VIDEO, max_reference_images=2, supports_first_frame=True,
           supports_references_with_first_frame=True, supports_last_frame=True, clip_seconds=(4, 8),
-          aspect_ratios=("16:9", "1:1"),
+          max_change_seconds=8, aspect_ratios=("16:9", "1:1"),
           supports_sound=True, max_voices=2),
     Model(KIT_PLATFORM, "kit-video-basic", ModelType.VIDEO, clip_seconds=(10,), aspect_ratios=("16:9",)),
     Model(KIT_PLATFORM, "kit-video-unknown", ModelType.VIDEO, aspect_ratios=("16:9",)),

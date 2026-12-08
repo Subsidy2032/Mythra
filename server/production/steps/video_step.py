@@ -8,15 +8,21 @@ The kinds of sound the workflow makes with the picture (its line, sound effects,
 model as the clip's soundtrack, which is kept; otherwise the clip is silent. A line it speaks is said in the speaker's
 voice on the model's platform, when the model takes voices (max_voices) and the speaker has one there, and lasts as
 long as its words take to say (it has no voice take to time it).
+
+A take can be changed by describing the change, for a model that changes videos (max_change_seconds): it's given the
+clip with the words and any reference images, and makes it again with the change, as long as it was. The change keeps
+the clip's soundtrack where the workflow makes sound with the picture, and stays silent otherwise.
 """
 
+import math
 from collections.abc import Sequence
 
-from server.clients.payloads import SpokenLine, TimedSound, VideoInput, VideoSound
+from server.clients.payloads import ImageInput, SpokenLine, TimedSound, VideoInput, VideoSound
 from server.clients.usage import Size
+from server.clients.video_files import video_length
 from server.constants.ai_platforms import Model, ModelType
-from server.production.models import Shot
-from server.production.steps.base_step import LeftOut, LineMaker, Plan, Step, StepError, StepOutput
+from server.production.models import Shot, Take
+from server.production.steps.base_step import LeftOut, LineMaker, Plan, Step, StepError, StepOutput, change_prompt
 from server.production.steps.formats import aspect_ratio_for
 from server.production.steps.shot_prompt import (
     END_FRAME,
@@ -138,6 +144,51 @@ class VideoStep(Step, LineMaker):
             sound=_video_sound(plan.params["sound"]) if "sound" in plan.params else None,
         )
         return StepOutput(ctx.client(self, plan).generate(request))
+
+    @property
+    def changeable(self):
+        return True
+
+    def change_refusal(self, ctx, model, source):
+        if model.max_change_seconds < 1:
+            return f"{model} can't change a video; choose a video model that changes videos"
+        seconds = _clip_length(ctx, source)
+        if seconds is None:
+            return f"Take {source.number}'s video can't be read"
+        if seconds > model.max_change_seconds + _CHANGE_LENGTH_SLACK:
+            return (
+                f"Take {source.number} runs {seconds:.1f} s, and {model} changes videos of up to "
+                f"{model.max_change_seconds} s"
+            )
+        return None
+
+    def max_change_references(self, model):
+        return model.max_reference_images
+
+    def change_request(
+        self, ctx, plan: Plan, source: Take, references: list[tuple[str, Take]], change: str
+    ) -> ImageInput | VideoInput:
+        seconds = _clip_length(ctx, source) or plan.params["duration_seconds"]
+        return VideoInput(
+            prompt=change_prompt(change, "video", [name for name, _ in references]),
+            duration_seconds=max(1, math.ceil(seconds - _CHANGE_LENGTH_SLACK)),
+            video=ctx.read_media(source),
+            reference_images=tuple(ctx.read_media(take) for _, take in references),
+            aspect_ratio=plan.params["aspect_ratio"],
+            # The soundtrack is kept where the workflow makes sound with the picture; the change describes none.
+            sound=_video_sound(plan.params["sound"]) if "sound" in plan.params else None,
+        )
+
+
+# A clip within this of a model's longest change counts as that long, since models make whole seconds give or take a
+# frame (as timing reads a clip's length).
+_CHANGE_LENGTH_SLACK = 0.15
+
+
+def _clip_length(ctx, take: Take) -> float | None:
+    """How long a take's clip plays, in seconds, or None when its file can't be read."""
+    length = video_length(ctx.media_path(take))
+    return None if length is None else length[0]
 
 
 # The plan's files that are the clip's stills, not reference images.

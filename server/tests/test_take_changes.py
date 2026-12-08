@@ -1,5 +1,5 @@
-"""Changing a take of an image by describing the change (Pipeline.change_take), and what another take of an output
-puts out of date (Pipeline.dependents)."""
+"""Changing a take of an image or a video by describing the change (Pipeline.change_take), with takes of other images
+as references, and what another take of an output puts out of date (Pipeline.dependents)."""
 
 import json
 
@@ -7,6 +7,7 @@ import pytest
 from conftest import KIT_PLATFORM, run_all_marking_speakers, script_dict, states
 
 from server.clients.errors import ProviderError
+from server.clients.video_files import video_length
 from server.constants.ai_platforms import Model, ModelType
 from server.production import pipeline as pipeline_module
 from server.production.models import TakeInput
@@ -29,15 +30,17 @@ def produced(pipeline, project_id):
     return scene
 
 
-def change(pipeline, project_id, scene, step, take, words, **target):
-    """Change a take of a scene's output, as a change job does."""
-    action = pipeline.change_action(project_id, scene, step, take, **target)
-    pipeline.change_take(project_id, scene, action, take=take, change=words)
+def change(pipeline, project_id, scene, step, take, words, references=(), **target):
+    """Change a take of a scene's output, as a change job does; references as (slot key, take)."""
+    references = [TakeInput(output=output, take=number) for output, number in references]
+    action = pipeline.change_action(project_id, scene, step, take, references=references, **target)
+    pipeline.change_take(project_id, scene, action, take=take, change=words, references=references)
 
 
-def change_asset(pipeline, project_id, kind, asset_id, take, words, image=None):
-    action = pipeline.asset_change_action(project_id, kind, asset_id, take, image=image)
-    pipeline.change_take(project_id, None, action, take=take, change=words)
+def change_asset(pipeline, project_id, kind, asset_id, take, words, image=None, references=()):
+    references = [TakeInput(output=output, take=number) for output, number in references]
+    action = pipeline.asset_change_action(project_id, kind, asset_id, take, image=image, references=references)
+    pipeline.change_take(project_id, None, action, take=take, change=words, references=references)
 
 
 def scene_with_hero(pipeline, project_id, kit) -> int:
@@ -140,8 +143,8 @@ def test_a_must_match_props_image_can_be_changed(pipeline, project_id, kit):
     assert pipeline.asset_status(project_id, "prop", "bottle").state == "done"
 
 
-def test_only_images_are_changed(pipeline, project_id, produced):
-    with pytest.raises(ValueError, match="Only images can be changed by describing the change, not a voice take"):
+def test_only_images_and_videos_are_changed(pipeline, project_id, produced):
+    with pytest.raises(ValueError, match="Only images and videos can be changed by describing the change, not a voice"):
         pipeline.change_action(project_id, produced, "voice", 1, shot="shot_02")
 
 
@@ -178,6 +181,180 @@ def test_a_failed_change_leaves_the_output_as_it_was(pipeline, project_id, kit, 
     assert states(pipeline, project_id, produced)[("keyframe", "shot_02")] == "done"
 
 
+# References sent with a change
+
+
+def test_references_are_sent_after_the_take_named_in_the_words_and_recorded(pipeline, project_id, kit, produced):
+    hero = pipeline.asset_take_path(project_id, "character", "hero").read_bytes()
+    first_keyframe = pipeline.read_take(project_id, produced, "keyframe", shot="shot_01")
+    kit.calls.clear()
+
+    change(pipeline, project_id, produced, "keyframe", 1, "Give him the hat", shot="shot_02",
+           references=[("reference_image/character/hero", 1), ("keyframe/shot_01", 1)])
+
+    [request] = kit.calls_of(ModelType.IMAGE)
+    assert request.prompt == (
+        "Give him the hat\n\nThe first image is the one to change. The others are references for the change: "
+        "image 2 is Hero, image 3 is the keyframe of shot 1.\n\nKeep everything else in the image as it is."
+    )
+    source = pipeline.read_take(project_id, produced, "keyframe", shot="shot_02", take=1)
+    assert request.reference_images == (source, hero, first_keyframe)
+    assert pipeline.slot(project_id, produced, "keyframe", shot="shot_02").takes[-1].inputs == [
+        TakeInput(output="keyframe/shot_02", take=1),
+        TakeInput(output="reference_image/character/hero", take=1),
+        TakeInput(output="keyframe/shot_01", take=1),
+    ]
+
+
+def test_an_extra_reference_image_is_named_by_its_label(pipeline, project_id, kit):
+    pipeline.add_character(project_id, "Hero", "A tired traveller")
+    pipeline.add_extra_image(project_id, "character", "hero", "Side view")
+    pipeline.upload_asset(project_id, "character", "hero", b"\x89PNG main")
+    pipeline.upload_asset(project_id, "character", "hero", b"\x89PNG side", image="side_view")
+    kit.calls.clear()
+
+    change_asset(pipeline, project_id, "character", "hero", 1, "Turn him to the side",
+                 references=[("reference_image/character/hero/side_view", 1)])
+
+    [request] = kit.calls_of(ModelType.IMAGE)
+    assert "image 2 is Hero, Side view." in request.prompt
+    assert request.reference_images == (b"\x89PNG main", b"\x89PNG side")
+
+
+@pytest.mark.parametrize(("references", "message"), [
+    ([("voice/shot_02", 1)], "Only images can be sent as references"),
+    ([("reference_image/character/nobody", 1)], "No character 'nobody' in the bible"),
+    ([("keyframe/shot_09", 1)], "No keyframe 'keyframe/shot_09' in scene 1"),
+    ([("keyframe/shot_02", 1)], "The take being changed is sent already"),
+    ([("keyframe/shot_01", 1), ("keyframe/shot_01", 1)], "Take 1 of keyframe/shot_01 is chosen twice"),
+    ([("reference_image/character/hero", 1), ("reference_image/location/town", 1), ("keyframe/shot_01", 1),
+      ("keyframe/shot_01", 2)], "kit/kit-image takes at most 3 reference images with a change"),
+])
+def test_references_a_change_cant_send_are_refused(pipeline, project_id, produced, references, message):
+    pipeline.redo(project_id, produced, "keyframe", "shot_01")
+    with pytest.raises(ValueError, match=message):
+        change(pipeline, project_id, produced, "keyframe", 1, "Give him the hat", shot="shot_02",
+               references=references)
+
+
+def test_a_reference_take_the_output_doesnt_have_is_refused(pipeline, project_id, produced):
+    with pytest.raises(LookupError, match="The keyframe of shot 1 has no take 5"):
+        change(pipeline, project_id, produced, "keyframe", 1, "Give him the hat", shot="shot_02",
+               references=[("keyframe/shot_01", 5)])
+
+
+def test_a_reference_image_is_changed_with_reference_images_only(pipeline, project_id, produced):
+    with pytest.raises(ValueError, match="A reference image can be changed with other reference images only"):
+        change_asset(pipeline, project_id, "character", "hero", 1, "Give him a hat",
+                     references=[("keyframe/shot_01", 1)])
+
+
+def test_a_change_job_sends_its_references(pipeline, queue, worker, project_id, kit, produced):
+    references = [TakeInput(output="reference_image/character/hero", take=1)]
+    action = pipeline.change_action(project_id, produced, "keyframe", 1, shot="shot_02", references=references)
+    job = queue.enqueue_change(project_id, action, 1, "Give him the hat", references=references)
+    assert job.references == references
+    kit.calls.clear()
+
+    assert worker.run_once().status == "succeeded"
+
+    [request] = kit.calls_of(ModelType.IMAGE)
+    assert len(request.reference_images) == 2
+    assert pipeline.slot(project_id, produced, "keyframe", shot="shot_02").takes[-1].inputs[1:] == references
+
+
+# What a change can send
+
+
+def test_a_change_is_offered_what_the_take_was_made_from_first_and_the_projects_other_images(
+    pipeline, project_id, produced
+):
+    offered = pipeline.change_references(project_id, produced, "keyframe", shot="shot_02")
+
+    # The second shot's keyframe was drawn from the hero and the town.
+    assert offered.max == 3
+    assert offered.suggested == {1: [
+        TakeInput(output="reference_image/character/hero", take=1),
+        TakeInput(output="reference_image/location/town", take=1),
+    ]}
+    # The scene's other keyframe, then the bible's images; not the output's own.
+    assert [(each.output, each.take) for each in offered.available] == [
+        ("keyframe/shot_01", 1), ("reference_image/character/hero", 1), ("reference_image/location/town", 1),
+    ]
+
+
+def test_a_changed_takes_suggestions_follow_it_back_to_the_take_it_came_from(pipeline, project_id, produced):
+    change(pipeline, project_id, produced, "keyframe", 1, "Give him the hat", shot="shot_02",
+           references=[("keyframe/shot_01", 1)])
+    change(pipeline, project_id, produced, "keyframe", 2, "Make it dusk", shot="shot_02")
+
+    suggested = pipeline.change_references(project_id, produced, "keyframe", shot="shot_02").suggested
+
+    made_from = [TakeInput(output="reference_image/character/hero", take=1),
+                 TakeInput(output="reference_image/location/town", take=1)]
+    assert suggested[2] == [TakeInput(output="keyframe/shot_01", take=1), *made_from]
+    assert suggested[3] == suggested[2]
+
+
+def test_a_reference_images_change_is_offered_the_bibles_other_images(pipeline, project_id, produced):
+    offered = pipeline.asset_change_references(project_id, "character", "hero")
+
+    assert (offered.max, offered.suggested) == (3, {1: []})
+    assert [each.output for each in offered.available] == ["reference_image/location/town"]
+
+
+# Changing a video
+
+
+def test_a_video_take_is_changed_from_its_clip_with_references(pipeline, project_id, kit, produced):
+    clip = pipeline.read_take(project_id, produced, "video", shot="shot_02")
+    keyframe = pipeline.read_take(project_id, produced, "keyframe", shot="shot_02")
+    kit.calls.clear()
+
+    change(pipeline, project_id, produced, "video", 1, "Make him turn toward the window", shot="shot_02",
+           references=[("keyframe/shot_02", 1)])
+
+    [request] = kit.calls_of(ModelType.VIDEO)
+    assert request.prompt == (
+        "Make him turn toward the window\n\nThe images are references for the change: image 1 is the keyframe of "
+        "shot 2.\n\nKeep everything else in the video as it is."
+    )
+    assert (request.video, request.reference_images, request.first_frame) == (clip, (keyframe,), None)
+    length = video_length(clip)
+    assert length is not None
+    assert (request.duration_seconds, request.aspect_ratio, request.sound) == (round(length[0]), "16:9", None)
+    new = pipeline.slot(project_id, produced, "video", shot="shot_02").takes[-1]
+    assert (new.source, new.inputs) == ("changed", [
+        TakeInput(output="video/shot_02", take=1), TakeInput(output="keyframe/shot_02", take=1),
+    ])
+    # The video model takes as many reference images with a change as without.
+    assert pipeline.change_references(project_id, produced, "video", shot="shot_02").max == 2
+
+
+def test_a_video_change_puts_its_lip_sync_subtitles_and_scene_out_of_date(pipeline, project_id, produced):
+    dependents = pipeline.dependents(project_id, produced, "video", shot="shot_02")
+
+    assert [(action.step, action.target.shot) for action in dependents] == [
+        ("lipsync", "shot_02"), ("subtitles", None), ("assembly", None),
+    ]
+
+
+def test_a_model_that_cant_change_a_video_is_refused(pipeline, project_id, produced):
+    pipeline.set_model(project_id, "video", KIT_PLATFORM, "kit-video-basic")
+
+    with pytest.raises(ValueError, match="kit/kit-video-basic can't change a video"):
+        pipeline.change_action(project_id, produced, "video", 1, shot="shot_02")
+
+
+def test_a_clip_longer_than_the_model_changes_is_refused(pipeline, project_id, store, produced):
+    store.add_model(Model(KIT_PLATFORM, "kit-video-short", ModelType.VIDEO, clip_seconds=(4, 8),
+                          max_change_seconds=3, aspect_ratios=("16:9",)))
+    pipeline.set_model(project_id, "video", KIT_PLATFORM, "kit-video-short")
+
+    with pytest.raises(ValueError, match=r"Take 1 runs 4\.0 s, and kit/kit-video-short changes videos of up to 3 s"):
+        pipeline.change_action(project_id, produced, "video", 1, shot="shot_01")
+
+
 # What another take puts out of date
 
 
@@ -188,9 +365,11 @@ def test_a_reference_images_dependents_are_in_every_scene_that_uses_it(pipeline,
 
     dependents = pipeline.asset_dependents(project_id, "character", "hero")
 
-    # Only the second shot shows the hero; its lip sync is marked on the keyframe, and the scene is made from all. The
-    # subtitles are timed by the voice, so they stay.
-    per_scene = [("keyframe", "shot_02"), ("video", "shot_02"), ("lipsync", "shot_02"), ("assembly", None)]
+    # Only the second shot shows the hero; its lip sync is marked on the keyframe, the subtitles are timed by the clips,
+    # and the scene is made from all.
+    per_scene = [
+        ("keyframe", "shot_02"), ("video", "shot_02"), ("lipsync", "shot_02"), ("subtitles", None), ("assembly", None),
+    ]
     assert [(action.target.scene, action.step, action.target.shot) for action in dependents] == [
         (scene, step, shot) for scene in (first, second) for step, shot in per_scene
     ]
@@ -200,7 +379,7 @@ def test_a_keyframes_dependents_include_lip_sync_marked_on_it(pipeline, project_
     dependents = pipeline.dependents(project_id, produced, "keyframe", shot="shot_02")
 
     assert [(action.step, action.target.shot) for action in dependents] == [
-        ("video", "shot_02"), ("lipsync", "shot_02"), ("assembly", None),
+        ("video", "shot_02"), ("lipsync", "shot_02"), ("subtitles", None), ("assembly", None),
     ]
 
 

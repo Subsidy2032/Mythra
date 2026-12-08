@@ -215,6 +215,16 @@ class TakeInput(Record):
     take: int
 
 
+class ChangeReferences(Record):
+    """The images a change of one of an output's takes can send its model as references (Pipeline.change_take): at
+    most max of them; by take, the images that take was made from (following a changed take back to the takes it was
+    changed from), suggested first; and the take in use of every other image a change can send."""
+
+    max: int
+    suggested: dict[int, list[TakeInput]]
+    available: list[TakeInput]
+
+
 class LeftOutInput(Record):
     """An output a model could have been given but wasn't, by its slot key, and why: such as a reference image past
     how many the model takes."""

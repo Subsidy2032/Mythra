@@ -157,6 +157,31 @@ def test_a_soundtrack_is_described_and_kept(requests):
     assert streams(video) == ["video", "audio"]
 
 
+def test_a_clip_to_change_is_sent_inline_before_the_references_with_the_words_alone(requests):
+    words = "Remove the cup\n\nKeep everything else in the video as it is."
+    video = GoogleVideoClient(MODEL).generate(
+        VideoInput(words, 2, video=CLIP, reference_images=(JPEG,), aspect_ratio="16:9"), seed=7
+    )
+
+    body = requests[0][1]
+    assert body["input"] == [
+        {"type": "video", "data": b64(CLIP), "mime_type": "video/mp4"},
+        {"type": "image", "data": b64(JPEG), "mime_type": "image/jpeg"},
+        {"type": "text", "text": words},
+    ]
+    # The change keeps the clip's length and shape, so neither is asked for.
+    assert (body["response_format"], body["generation_config"]) == ({"type": "video"}, {"seed": 7})
+    # Without a soundtrack asked for, the change's is dropped too.
+    assert streams(video) == ["video"]
+
+
+def test_a_changed_clip_keeps_its_soundtrack_where_sound_is_made_with_the_picture(requests):
+    video = GoogleVideoClient(MODEL).generate(VideoInput("Remove the cup", 2, video=CLIP, sound=VideoSound()))
+
+    assert requests[0][1]["input"][-1]["text"] == "Remove the cup"
+    assert streams(video) == ["video", "audio"]
+
+
 def test_without_audio_copies_the_frames_unchanged():
     def packets(video):
         with av.open(io.BytesIO(video), "r") as container:

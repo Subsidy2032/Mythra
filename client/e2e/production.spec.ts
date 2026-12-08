@@ -200,6 +200,8 @@ test("lip sync is turned off for a shot that doesn't need it, and back on, using
   await expect(drawer(page).getByRole("button", { name: "Mark the speaker's face" })).toHaveCount(0);
   await expect(drawer(page).getByRole("button", { name: /Make/ })).toHaveCount(0);
   await page.keyboard.press("Escape");
+  // Closing the panel navigates to the page without it; opening it again before that lands would be undone.
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
   const off = lipsync.getByRole("link", { name: "Lip sync: Not needed" });
   await expect(off).toContainText("Turned off for this shot");
   const settings = (await apiState(request)).scenes["night-signal"]["1"].slots["lipsync/shot_02"].settings;
@@ -450,6 +452,43 @@ test("a keyframe take is changed by describing the change, saying first what tha
 
   await page.keyboard.press("Escape");
   await expect(shots(page).nth(2).getByRole("link", { name: /Video: Out of date/ })).toBeVisible();
+});
+
+test("a video take is changed with reference images: those it was made from first, others from a menu", async ({
+  page,
+  request,
+}) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await openScene(page);
+
+  await shots(page).nth(2).getByRole("link", { name: "Video: Done, take 1" }).click();
+  await expect(drawer(page).getByTestId("change-dependents")).toContainText("puts out of date: Lip sync and Scene, in scene 1");
+  // The clip was made from its keyframe, which is suggested first.
+  const chosen = drawer(page).getByTestId("change-references");
+  await expect(chosen.getByText("Keyframe")).toBeVisible();
+
+  await drawer(page).getByText("Add an image").click();
+  const menu = drawer(page).getByRole("group").filter({ hasText: "Add an image" });
+  await expect(menu.getByRole("button", { name: /Keyframe take 1/ })).toHaveAttribute("aria-pressed", "true");
+  await menu.getByRole("button", { name: /Keyframe of Shot 1/ }).click();
+  // The fake video model takes two images with a change, so the rest wait for one to be removed.
+  await expect(menu.getByRole("button", { name: /Lighthouse/ }).first()).toBeDisabled();
+  await chosen.getByRole("button", { name: "Don't send Keyframe", exact: true }).click();
+  await expect(menu.getByRole("button", { name: /Lighthouse/ }).first()).toBeEnabled();
+
+  await drawer(page).getByLabel(/Change take 1/).fill("Make her turn toward the window");
+  await drawer(page).getByRole("button", { name: "Change take 1" }).click();
+  await expect(drawer(page).getByRole("button", { name: "Change take 1" })).toBeDisabled();
+  const queued = (await apiState(request)).jobs.at(-1);
+  expect([queued.kind, queued.step, queued.shot, queued.change, queued.references]).toEqual([
+    "change_take", "video", "shot_02", "Make her turn toward the window", [{ output: "keyframe/shot_01", take: 1 }],
+  ]);
+
+  await moveJobs(request, "finish");
+  await expect(drawer(page).getByRole("button", { name: /Take 2/ })).toContainText("Changed from take 1");
+  const used = drawer(page).getByRole("region", { name: "What the model used" });
+  await expect(used.getByRole("link", { name: "Keyframe of Shot 1 take 1" })).toBeVisible();
 });
 
 test("an out-of-date script can be kept as it is", async ({ page, request }) => {

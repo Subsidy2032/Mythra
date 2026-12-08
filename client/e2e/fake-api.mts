@@ -113,7 +113,7 @@ const MODELS = [
   },
   {
     ...{ platform: "fake", id: "fake-video", type: "video", aspect_ratios: ["16:9", "9:16", "1:1"], is_default: true },
-    ...{ supports_sound: true, supports_first_frame: true, supports_last_frame: true },
+    ...{ supports_sound: true, supports_first_frame: true, supports_last_frame: true, max_change_seconds: 10 },
   },
   {
     ...{ platform: "fake", id: "fake-speech", type: "speech", aspect_ratios: [], is_default: true },
@@ -256,7 +256,7 @@ const PROJECT_RULES = {
     { name: "voice", label: "Voice", scope: "shot", model_type: "speech", media: "audio", uploadable: true, changeable: false, settings: [], frame: null },
     { name: "keyframe", label: "Keyframe", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, settings: [], frame: "first" },
     { name: "end_frame", label: "End frame", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, settings: [], frame: "last" },
-    { name: "video", label: "Video", scope: "shot", model_type: "video", media: "video", uploadable: true, changeable: false, settings: [], frame: null },
+    { name: "video", label: "Video", scope: "shot", model_type: "video", media: "video", uploadable: true, changeable: true, settings: [], frame: null },
     { name: "lipsync", label: "Lip sync", scope: "shot", model_type: "lipsync", media: "video", uploadable: true, changeable: false, settings: ["speaker", "needed"], frame: null },
     { name: "sound_effect", label: "Sound effects", scope: "effect", model_type: "sound", media: "audio", uploadable: true, changeable: false, settings: [], frame: null },
     { name: "ambience", label: "Ambience", scope: "scene", model_type: "sound", media: "audio", uploadable: true, changeable: false, settings: [], frame: null },
@@ -533,6 +533,7 @@ type FakeJob = {
   asset_image: string | null;
   take: number | null;
   change: string | null;
+  references: { output: string; take: number }[];
   status: string;
   cancel_requested: boolean;
   progress: Record<string, unknown>[];
@@ -939,9 +940,48 @@ function change(project: Project, scene: FakeScene | null, job: FakeJob, at: Fak
   const step = job.step!;
   if (!scene) return make(project, null, step, at);
   const slot = slotOf(scene, slotKey(step, at));
-  addTake(slot, "changed", null, { inputs: [{ output: slotKey(step, at), take: job.take! }], left_out: [] });
-  slot.takes.at(-1)!.prompt = `${job.change}\n\nKeep everything else in the image as it is.`;
+  const inputs = [{ output: slotKey(step, at), take: job.take! }, ...job.references];
+  addTake(slot, "changed", null, { inputs, left_out: [] });
+  slot.takes.at(-1)!.prompt = `${job.change}\n\nKeep everything else in the ${step === "video" ? "video" : "image"} as it is.`;
   for (const each of dependentsOf(scene, step, at)) scene.slots[slotKey(each.step, each.target)].stale = true;
+}
+
+/**
+ * What a change of one of an output's takes can send as references, as GET .../change-references says: the images
+ * each take was made from (following changed takes back), and the take in use of the scene's keyframes and end frames
+ * (for a scene's output) and of the bible's images; at most as many as the fake models take with a change.
+ */
+function changeReferencesOf(project: Project, scene: FakeScene | null, step: string, at: FakeTarget) {
+  const own = scene ? slotKey(step, at) : ["reference_image", at.asset_kind, at.asset_id, at.image].filter(Boolean).join("/");
+  const frames = scene
+    ? (scriptOf(scene)?.shots ?? []).flatMap((shot) =>
+        ["keyframe", "end_frame"].flatMap((name) => {
+          const key = slotKey(name, target({ scene: scene.number, shot: shot.id! }));
+          const selected = scene.slots[key]?.selected;
+          return selected ? [{ output: key, take: selected }] : [];
+        }),
+      )
+    : [];
+  const bible = (["character", "location", "prop"] as const).flatMap((kind) =>
+    entriesOf(project, kind).flatMap((entry) =>
+      [null, ...(project.extraImages[`${kind}/${entry.id}`] ?? []).map(({ id }) => id)].flatMap((image) => {
+        const key = [kind, entry.id, image].filter(Boolean).join("/");
+        return project.images[key] ? [{ output: `reference_image/${key}`, take: 1 }] : [];
+      }),
+    ),
+  );
+  const takes = scene ? (scene.slots[own]?.takes ?? []) : [];
+  const suggestedOf = (number: number, followed: number[] = []): { output: string; take: number }[] => {
+    const inputs = takes[number - 1]?.inputs ?? [];
+    const earlier = inputs.find((each) => each.output === own && !followed.includes(each.take));
+    const others = inputs.filter((each) => each.output !== own && !each.output.startsWith("video/"));
+    return [...others, ...(earlier ? suggestedOf(earlier.take, [...followed, number]) : [])];
+  };
+  return {
+    max: step === "video" ? 2 : 3,
+    suggested: scene ? Object.fromEntries(takes.map(({ number }) => [number, suggestedOf(number)])) : { 1: [] },
+    available: [...frames, ...bible].filter((each) => each.output !== own),
+  };
 }
 
 /**
@@ -953,9 +993,9 @@ function dependentsOf(scene: FakeScene, step: string, at: FakeTarget): { step: s
   const entries = (shot: FakeShot): (string | null)[] =>
     ({ character: shot.characters, location: [shot.location], prop: shot.props })[at.asset_kind as "character" | "location" | "prop"];
   const shows = (shot: FakeShot) =>
-    step === "reference_image" ? entries(shot).includes(at.asset_id) : step === "keyframe" && shot.id === at.shot;
+    step === "reference_image" ? entries(shot).includes(at.asset_id) : ["keyframe", "video"].includes(step) && shot.id === at.shot;
   const shots = (scriptOf(scene)?.shots ?? []).filter(shows);
-  const steps = step === "reference_image" ? ["keyframe", "video", "lipsync"] : step === "keyframe" ? ["video", "lipsync"] : [];
+  const steps = { reference_image: ["keyframe", "video", "lipsync"], keyframe: ["video", "lipsync"], video: ["lipsync"] }[step] ?? [];
   const found = [
     ...steps.flatMap((name) => shots.map((shot) => ({ step: name, target: target({ scene: scene.number, shot: shot.id! }) }))),
     ...(shots.length ? [{ step: "assembly", target: target({ scene: scene.number }) }] : []),
@@ -1007,7 +1047,7 @@ function startJob(): FakeJob {
 function enqueue(projectId: string, fieldsGiven: Partial<FakeJob>): FakeJob {
   const job: FakeJob = {
     ...{ id: jobs.length + 1, project_id: projectId, scene: null, kind: "run", step: null, shot: null, effect: null },
-    ...{ asset_kind: null, asset_id: null, asset_image: null, take: null, change: null },
+    ...{ asset_kind: null, asset_id: null, asset_image: null, take: null, change: null, references: [] },
     ...{ status: "queued", cancel_requested: false, progress: [] },
     ...{ current: [], waiting: [], error: null },
     ...fieldsGiven,
@@ -1908,15 +1948,16 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async (request, [projectId, number, step, query]) => {
       const scene = sceneOf(projectId, Number(number));
       const at = slotTarget(number, query);
-      const { take, change: words = "" } = (await readJson(request)) as { take: number; change?: string };
+      type Body = { take: number; change?: string; references?: FakeJob["references"] };
+      const { take, change: words = "", references = [] } = (await readJson(request)) as Body;
       if (!words.trim()) throw new HttpError(422, "change: String should have at least 1 character");
       const info = stepOf(step);
       if (!info?.changeable) {
-        throw new HttpError(400, `Only images can be changed by describing the change, not a ${info?.label.toLowerCase() ?? step} take`);
+        throw new HttpError(400, `Only images and videos can be changed by describing the change, not a ${info?.label.toLowerCase() ?? step} take`);
       }
       if (!slotOf(scene, slotKey(step, at)).takes[take - 1]) throw new HttpError(404, `${step} has no take ${take}`);
       const fieldsGiven = { scene: scene.number, kind: "change_take", step, shot: at.shot, effect: at.effect, take, change: words.trim() };
-      return [202, enqueue(projectId, fieldsGiven)];
+      return [202, enqueue(projectId, { ...fieldsGiven, references })];
     },
     "active",
   ],
@@ -1969,6 +2010,25 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   ],
   [
     "GET",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)\/change-references(?:\?(.*))?$/,
+    async (_request, [projectId, number, step, query]) => [
+      200,
+      changeReferencesOf(projectOf(projectId), sceneOf(projectId, Number(number)), step, slotTarget(number, query)),
+    ],
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/assets\/(character|location|prop)\/([\w-]+)\/change-references(?:\?image=([\w-]+))?$/,
+    async (_request, [projectId, kind, id, image]) => {
+      const project = projectOf(projectId);
+      entryOf(project, kind, id);
+      return [200, changeReferencesOf(project, null, "reference_image", target({ asset_kind: kind, asset_id: id, image: image ?? null }))];
+    },
+    "active",
+  ],
+  [
+    "GET",
     /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)\/dependents(?:\?(.*))?$/,
     async (_request, [projectId, number, step, query]) => [
       200,
@@ -1981,10 +2041,11 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/assets\/(character|location|prop)\/([\w-]+)\/changes(?:\?image=([\w-]+))?$/,
     async (request, [projectId, kind, id, image]) => {
       entryOf(projectOf(projectId), kind, id);
-      const { take, change: words = "" } = (await readJson(request)) as { take: number; change?: string };
+      type Body = { take: number; change?: string; references?: FakeJob["references"] };
+      const { take, change: words = "", references = [] } = (await readJson(request)) as Body;
       if (!words.trim()) throw new HttpError(422, "change: String should have at least 1 character");
       const fieldsGiven = { kind: "change_take", step: "reference_image", asset_kind: kind, asset_id: id, asset_image: image ?? null };
-      return [202, enqueue(projectId, { ...fieldsGiven, take, change: words.trim() })];
+      return [202, enqueue(projectId, { ...fieldsGiven, take, change: words.trim(), references })];
     },
     "active",
   ],

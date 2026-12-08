@@ -2,8 +2,10 @@ import "server-only";
 
 import {
   getAssetSlot,
+  getChangeReferences,
   getDependents,
   getOutputCosts,
+  getReferenceChangeReferences,
   getReferenceCosts,
   getReferenceDependents,
   getSlot,
@@ -14,6 +16,7 @@ import {
   type ProjectRules,
   type SlotStatus,
   type Take,
+  type TakeInput,
   type Target,
 } from "@/lib/api";
 import { capitalized, keyframeStep } from "@/lib/workflow";
@@ -21,7 +24,7 @@ import { referenceUrl, takeUrl } from "@/lib/files";
 import { sceneLabels, scenePlace } from "@/lib/numbering";
 import { cellState, describeOutputs, outputKey, parseOutputKey, slotOf, turnedOff } from "@/lib/scene-board";
 
-import { TakeDrawer, type MadeFrom, type SeedInUse, type SpeakerPicture } from "./take-drawer";
+import { TakeDrawer, type ChangeImage, type MadeFrom, type SeedInUse, type SpeakerPicture } from "./take-drawer";
 
 /** The character, location or prop a reference image is of. */
 function entryOf(project: Project, { asset_kind, asset_id }: Target) {
@@ -47,21 +50,11 @@ function titleOf(project: Project, target: Target, numbering: Numbering, scene =
 }
 
 /**
- * What the model made a take from (see Take.inputs), for the drawer: each output's name (a reference image's, the
- * step's for another of the shot's outputs, or with its shot's, another shot's keyframe), a take's image if it's one,
- * and a link that opens its takes when the page shows them. own: the drawer's output, whose take a changed take came
- * from, which the drawer looks at instead. Null for a take that didn't record it.
+ * How the drawer shows other outputs that the drawer's own output (own) was or can be made from, by their keys: each
+ * one's name (a reference image's, the step's for another of the shot's outputs, or with its shot's, another shot's
+ * still), a link that opens its takes when the page shows them, and a take's image if it's one.
  */
-function madeFromOf(
-  project: Project,
-  rules: ProjectRules,
-  statuses: SlotStatus[],
-  scene: number | null,
-  own: string,
-  take: Take,
-  numbering: Numbering,
-): MadeFrom | null {
-  if (take.inputs === null) return null;
+function inputNames(project: Project, rules: ProjectRules, statuses: SlotStatus[], scene: number | null, own: string, numbering: Numbering) {
   const shown = new Set(statuses.map(outputKey));
   const ownShot = parseOutputKey(own, rules.steps, scene)?.target.shot;
   const labels = scene === null ? null : sceneLabels(numbering, scene);
@@ -85,9 +78,33 @@ function madeFromOf(
       ? referenceUrl(project.id, target.asset_kind, target.asset_id!, number, target.image)
       : takeUrl(project.id, slotOf(step.name, target), number);
   };
+  return { named, imageOf };
+}
+
+/**
+ * What the model made a take from (see Take.inputs), for the drawer, named as inputNames does. own: the drawer's
+ * output, whose take a changed take came from, which the drawer looks at instead. Null for a take that didn't record
+ * it.
+ */
+function madeFromOf(names: ReturnType<typeof inputNames>, take: Take): MadeFrom | null {
+  if (take.inputs === null) return null;
+  const { named, imageOf } = names;
   return {
     used: take.inputs.map(({ output, take: number }) => ({ ...named(output), take: number, image: imageOf(output, number) })),
     leftOut: take.left_out.map(({ output, reason }) => ({ ...named(output), reason })),
+  };
+}
+
+// What the menu of images a change can send groups them under, by the kind of entry they're of; a shot's stills are
+// the scene's.
+const ENTRY_GROUPS = { character: "Characters", location: "Locations", prop: "Props" };
+
+/** An image a change can send as a reference, for the change form: named and pictured as inputNames does. */
+function changeImageOf(names: ReturnType<typeof inputNames>, rules: ProjectRules, scene: number | null, sceneName: string) {
+  return ({ output, take }: TakeInput): ChangeImage => {
+    const kind = parseOutputKey(output, rules.steps, scene)?.target.asset_kind;
+    const { name } = names.named(output);
+    return { key: output, take, name, image: names.imageOf(output, take), group: kind ? ENTRY_GROUPS[kind] : `This ${sceneName}` };
   };
 }
 
@@ -158,7 +175,7 @@ export async function OutputDrawer({
   // What isn't needed has nothing to show or do, unless the user turned it off, which can be undone.
   if (!parsed || !status || (status.state === "skipped" && !turnedOff(status))) return null;
   const { step, target } = parsed;
-  const [slot, models, dependents, costs] = await Promise.all([
+  const [slot, models, dependents, costs, references] = await Promise.all([
     target.asset_kind
       ? getAssetSlot(token, project.id, target.asset_kind, target.asset_id!, target.image ?? undefined)
       : getSlot(token, project.id, slotOf(step.name, target)),
@@ -172,7 +189,15 @@ export async function OutputDrawer({
     target.asset_kind
       ? getReferenceCosts(token, project.id, target.asset_kind, target.asset_id!, target.image)
       : getOutputCosts(token, project.id, slotOf(step.name, target)),
+    // The images a change can send with it: those each take was made from first.
+    !step.changeable
+      ? null
+      : target.asset_kind
+        ? getReferenceChangeReferences(token, project.id, target.asset_kind, target.asset_id!, target.image)
+        : getChangeReferences(token, project.id, slotOf(step.name, target)),
   ]);
+  const names = inputNames(project, rules, statuses, scene, output!, numbering);
+  const changeImage = changeImageOf(names, rules, scene, sceneName);
   const urlOf = (take: number) =>
     target.asset_kind
       ? referenceUrl(project.id, target.asset_kind, target.asset_id!, take, target.image)
@@ -189,6 +214,7 @@ export async function OutputDrawer({
     choice ? each.platform === choice.platform && each.id === choice.model_id : each.type === step.model_type && each.is_default,
   );
   const mustMatch = target.asset_kind === "prop" && project.props.some((prop) => prop.id === target.asset_id && prop.must_match);
+  const video = step.media === "video";
   return (
     <TakeDrawer
       // Another output's takes start afresh.
@@ -201,9 +227,7 @@ export async function OutputDrawer({
       state={cellState(status, jobs)}
       slot={slot}
       costs={costs}
-      madeFrom={Object.fromEntries(
-        slot.takes.map((take) => [take.number, madeFromOf(project, rules, statuses, scene, output!, take, numbering)]),
-      )}
+      madeFrom={Object.fromEntries(slot.takes.map((take) => [take.number, madeFromOf(names, take)]))}
       urls={urls}
       poster={poster ? takeUrl(project.id, slotOf(poster.step, poster.target), poster.selected) : null}
       closeHref={closeHref}
@@ -211,15 +235,26 @@ export async function OutputDrawer({
       generates={!mustMatch}
       mustMatch={mustMatch}
       change={
-        step.changeable
+        step.changeable && references
           ? {
-              possible: (model?.max_reference_images ?? 0) > 0,
+              media: video ? "video" : "image",
+              possible: video ? (model?.max_change_seconds ?? 0) > 0 : (model?.max_reference_images ?? 0) > 0,
               model: model ? `${model.platform}/${model.id}` : null,
+              maxSeconds: model?.max_change_seconds ?? 0,
               dependents: describeOutputs(dependents, rules.steps, numbering),
-              speakerMarked: dependents.some(
-                (each) => rules.steps.find((other) => other.name === each.step)?.settings.includes("speaker"),
-              ),
+              // A video's new take asks for the speaker again only where it's marked on the video: a shot without a
+              // keyframe.
+              speakerMarked:
+                (!video || !statuses.some((each) => each.step === posterStep?.name && each.target.shot === target.shot)) &&
+                dependents.some((each) => rules.steps.find((other) => other.name === each.step)?.settings.includes("speaker")),
               maxChars: rules.max_change_chars,
+              references: {
+                max: references.max,
+                suggested: Object.fromEntries(
+                  Object.entries(references.suggested).map(([take, inputs]) => [Number(take), inputs.map(changeImage)]),
+                ),
+                available: references.available.map(changeImage),
+              },
             }
           : null
       }

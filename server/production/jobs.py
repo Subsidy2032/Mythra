@@ -33,7 +33,7 @@ from server.db.tables import (
 )
 from server.logs import log_event
 from server.production.limits import Limit
-from server.production.models import AssetKind, Record, asset_kind, required
+from server.production.models import AssetKind, Record, TakeInput, asset_kind, required
 from server.production.names import names
 from server.production.pipeline import STEPS_BY_NAME, Action
 from server.production.steps.reference_image_step import must_match_message
@@ -42,7 +42,7 @@ from server.production.target import Target
 
 logger = logging.getLogger(__name__)
 
-# change_take: a new take of an image output, changed from one of its takes as the user described.
+# change_take: a new take of an image or video output, changed from one of its takes as the user described.
 JobKind = Literal["run", "redo", "run_all", "generate_asset", "change_take"]
 JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
 FINISHED: tuple[JobStatus, ...] = ("succeeded", "failed", "cancelled")
@@ -87,6 +87,8 @@ class Job(Record):
     # For a change_take job: the take it changes, and the change as the user described it.
     take: int | None = None
     change: str | None = None
+    # For a change_take job: the takes of other images sent with the take it changes, in order.
+    references: list[TakeInput] = []
     # Who queued it, whose calls its generations are (server/costs/); None for a job no one queued through the API.
     user_id: int | None = None
     status: JobStatus
@@ -203,10 +205,18 @@ class JobQueue:
             return self._add(session, row)
 
     def enqueue_change(
-        self, project_id: str, action: Action, take: int, change: str, *, user_id: int | None = None
+        self,
+        project_id: str,
+        action: Action,
+        take: int,
+        change: str,
+        *,
+        references: Collection[TakeInput] = (),
+        user_id: int | None = None,
     ) -> Job:
-        """Queue a new take of an image output, changed from one of its takes as described. The pipeline checks the
-        output and the take first (Pipeline.change_action), and again when the job runs."""
+        """Queue a new take of an image or video output, changed from one of its takes as described, with the takes
+        of other images given as references. The pipeline checks the output, the take and the references first
+        (Pipeline.change_action), and again when the job runs."""
         if not change.strip():
             raise ValueError("Describe the change to make")
         target = action.target
@@ -226,6 +236,7 @@ class JobQueue:
                 asset_image=target.image,
                 take=take,
                 change=change.strip(),
+                references=[reference.model_dump() for reference in references],
                 user_id=user_id,
             )
             return self._add(session, row)
@@ -517,6 +528,7 @@ def _job(row: JobRow, current: list[dict]) -> Job:
         asset_image=row.asset_image,
         take=row.take,
         change=row.change,
+        references=row.references,
         user_id=row.user_id,
         status=row.status,
         cancel_requested=row.cancel_requested,

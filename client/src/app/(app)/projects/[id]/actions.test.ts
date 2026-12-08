@@ -133,9 +133,10 @@ it("acts on a scene's output by its slot, and on a reference image by its entry"
 it("queues a change of a take, of a scene's output or a reference image", async () => {
   const keyframe: Output = { step: "keyframe", target: { ...NO_TARGET, shot: "shot_01" } };
   expect(await changeOutputTake("night-signal", keyframe, 2, "  Remove the water ")).toBeUndefined();
-  expect(changeTake).toHaveBeenCalledWith("t1", "night-signal", { scene: 2, step: "keyframe", shot: "shot_01", effect: null }, 2, "Remove the water");
-  await changeOutputTake("night-signal", SIDE_VIEW, 1, "Give her a hat");
-  expect(changeReferenceTake).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side", 1, "Give her a hat");
+  expect(changeTake).toHaveBeenCalledWith("t1", "night-signal", { scene: 2, step: "keyframe", shot: "shot_01", effect: null }, 2, "Remove the water", []);
+  const hat = [{ output: "reference_image/prop/hat", take: 1 }];
+  await changeOutputTake("night-signal", SIDE_VIEW, 1, "Give her a hat", hat);
+  expect(changeReferenceTake).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side", 1, "Give her a hat", hat);
 
   // Words are needed, and the API's refusal comes back as the error.
   expect(await changeOutputTake("night-signal", keyframe, 2, "   ")).toEqual({ error: "Describe the change to make" });

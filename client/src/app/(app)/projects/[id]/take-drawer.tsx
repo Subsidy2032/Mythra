@@ -18,6 +18,7 @@ import type {
   SpeakerMark,
   StepInfo,
   Take,
+  TakeInput,
 } from "@/lib/api";
 import { describeSpent, formatCost } from "@/lib/costs";
 import { modelKey, modelRef } from "@/lib/project-form";
@@ -57,7 +58,7 @@ function costOf(take: Take, costs: OutputCosts): string | null {
   return recorded.cost === null ? "price unknown" : formatCost(recorded.cost, costs.currency);
 }
 
-/** How a take was made, for the list: a changed take says which take it was changed from (its one input). */
+/** How a take was made, for the list: a changed take says which take it was changed from (its first input). */
 function sourceOf(take: Take): string {
   const from = take.source === "changed" ? take.inputs?.[0]?.take : undefined;
   return from === undefined ? SOURCES[take.source] : `Changed from take ${from}`;
@@ -79,8 +80,8 @@ const ACCEPT: Record<StepInfo["media"], string> = {
  * the page shows it, with the jobs. madeFrom: by take, what the model made it from, for the takes that recorded it.
  * costs: what each take cost, what the output cost in all, and what another take costs.
  * urls: each take's file; poster: the image a video is shown by. generates: whether the model can make it (a must-match prop's image can only be
- * uploaded); mustMatch: whether it's a must-match prop's image. change: for an image, what changing a take by
- * describing the change needs and does (see ChangeInfo); null for other outputs. models: those that can run of the
+ * uploaded); mustMatch: whether it's a must-match prop's image. change: for an image or a video, what changing a take
+ * by describing the change needs and does (see ChangeInfo); null for other outputs. models: those that can run of the
  * step's model type (none for a step made without one); model: the one the project's step uses. seedable: whether the step's model takes a seed; seed: the one the next run uses, if any,
  * with where it comes from (inherited, when it isn't the output's own). busy: a job of the project runs, so edits wait.
  * speakerPicture: for an output whose step has the speaker setting (lip sync), the picture the speaker is marked on
@@ -317,12 +318,13 @@ export function TakeDrawer({
             key={take.number}
             take={take.number}
             change={change}
+            suggested={change.references.suggested[take.number] ?? []}
             mustMatch={mustMatch}
             disabled={pending || making}
             title={making ? "Wait for the take being made" : undefined}
-            onChange={(form, words) =>
+            onChange={(form, words, references) =>
               run(async () => {
-                const result = await changeOutputTake(projectId, output, take.number, words);
+                const result = await changeOutputTake(projectId, output, take.number, words, references);
                 if (!result) form.reset();
                 return result;
               })
@@ -506,27 +508,42 @@ function SpeakerMarker({
 }
 
 /**
- * What changing a take of an image by describing the change needs and does: possible, whether the step's model
- * (model, "platform/id") takes an image to change; dependents, what the new take, in use once it's made, puts out of
- * date, in words (null for nothing); speakerMarked, whether one of them is marked on the image (lip sync's speaker on
- * the keyframe), so it's asked for again; maxChars, the longest description.
+ * What changing a take of an image or a video by describing the change needs and does: media, which it is; possible,
+ * whether the step's model (model, "platform/id") can change one (an image model that takes an image, a video model
+ * that changes videos, up to maxSeconds long); dependents, what the new take, in use once it's made, puts out of date,
+ * in words (null for nothing); speakerMarked, whether one of them is marked on the take's picture (lip sync's speaker on
+ * a keyframe, or on a video's first frame for a shot without one), so it's asked for again; maxChars, the longest
+ * description; references, the images a change can send with it (see ChangeReferences), by take for those suggested.
  */
 export type ChangeInfo = {
+  media: "image" | "video";
   possible: boolean;
   model: string | null;
+  maxSeconds: number;
   dependents: string | null;
   speakerMarked: boolean;
   maxChars: number;
+  references: { max: number; suggested: Record<number, ChangeImage[]>; available: ChangeImage[] };
 };
 
 /**
- * Changing the take looked at by describing the change ("Remove the water"): its model gets the take with the words,
- * and makes a new take, in use once it's made, so the form says first what that puts out of date. A must-match prop's
- * label or logo may change with it. A model that takes no image can't do it, which the form says instead.
+ * An image a change can send its model as a reference: a take (take) of another output (key, its output key), by its
+ * name and its picture, and the group the menu lists it in ("Characters", "This scene").
+ */
+export type ChangeImage = { key: string; take: number; name: string; image: string | null; group: string };
+
+const sameImage = (one: ChangeImage, other: ChangeImage) => one.key === other.key && one.take === other.take;
+
+/**
+ * Changing the take looked at by describing the change ("Remove the water"): its model gets the take with the words
+ * and the images chosen as references, starting with those the take was made from (suggested), and makes a new take,
+ * in use once it's made, so the form says first what that puts out of date. A must-match prop's label or logo may
+ * change with it. A model that can't change the take says so instead.
  */
 function ChangeForm({
   take,
   change,
+  suggested,
   mustMatch,
   disabled,
   title,
@@ -534,19 +551,34 @@ function ChangeForm({
 }: {
   take: number;
   change: ChangeInfo;
+  suggested: ChangeImage[];
   mustMatch: boolean;
   disabled: boolean;
   title?: string;
-  onChange: (form: HTMLFormElement, words: string) => void;
+  onChange: (form: HTMLFormElement, words: string, references: TakeInput[]) => void;
 }) {
+  const { max } = change.references;
+  const [chosen, setChosen] = useState(() => suggested.slice(0, max));
+  const video = change.media === "video";
   if (!change.possible) {
     return (
       <p className={`${styles.change} ${controls.hint}`}>
-        {change.model ?? "The model"} can&apos;t take an image to change. Choose a model that takes reference images to
-        change a take by describing the change.
+        {video
+          ? `${change.model ?? "The model"} can't change a video. Choose a video model that changes videos to change a take by describing the change.`
+          : `${change.model ?? "The model"} can't take an image to change. Choose a model that takes reference images to change a take by describing the change.`}
       </p>
     );
   }
+  // What the menu offers: the suggested images, then the project's others, each once.
+  const offered = [...suggested, ...change.references.available].filter(
+    (each, index, all) => all.findIndex((other) => sameImage(each, other)) === index,
+  );
+  const groups = [...new Set(offered.map((each) => each.group))];
+  const full = chosen.length >= max;
+  const toggle = (image: ChangeImage) =>
+    setChosen((current) =>
+      current.some((each) => sameImage(each, image)) ? current.filter((each) => !sameImage(each, image)) : [...current, image],
+    );
   return (
     <form
       className={`${styles.change} ${controls.fields}`}
@@ -554,22 +586,100 @@ function ChangeForm({
         event.preventDefault();
         const form = event.currentTarget;
         const words = String(new FormData(form).get("change") ?? "").trim();
-        if (words) onChange(form, words);
+        if (words) onChange(form, words, chosen.map(({ key, take: number }) => ({ output: key, take: number })));
       }}
     >
       <label>
         Change take {take} <span className={controls.optional}>describe what to change</span>
-        <textarea name="change" rows={2} maxLength={change.maxChars} required placeholder="Remove the water drops" />
+        <textarea
+          name="change"
+          rows={2}
+          maxLength={change.maxChars}
+          required
+          placeholder={video ? "Make him turn toward the window" : "Remove the water drops"}
+        />
       </label>
+      {max > 0 && (
+        <section className={styles.references} aria-labelledby={`change-references-${take}`}>
+          <h3 id={`change-references-${take}`}>
+            Reference images <span className={controls.optional}>sent with your words</span>
+          </h3>
+          {chosen.length ? (
+            <ul className={styles.inputs} data-testid="change-references">
+              {chosen.map((image) => (
+                <li key={`${image.key}#${image.take}`}>
+                  <span className={styles.input}>
+                    {/* eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it */}
+                    {image.image && <img src={image.image} alt="" />}
+                    {image.name}
+                    <span className={styles.inputTake}>take {image.take}</span>
+                    <button
+                      type="button"
+                      className={styles.removeInput}
+                      onClick={() => toggle(image)}
+                      aria-label={`Don't send ${image.name}`}
+                    >
+                      ×
+                    </button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className={controls.hint}>None: the model gets the {video ? "clip" : "image"} and your words alone.</p>
+          )}
+          {offered.length > 0 && (
+            <details className={styles.imageMenu}>
+              <summary>Add an image</summary>
+              <p className={controls.hint}>
+                The model takes up to {max} image{max === 1 ? "" : "s"} with a change
+                {full ? ", so remove one to add another." : "."} Name them in your words by what they show.
+              </p>
+              {groups.map((group) => (
+                <div key={group} className={styles.imageGroup}>
+                  <h4>{group}</h4>
+                  <ul className={styles.inputs}>
+                    {offered
+                      .filter((each) => each.group === group)
+                      .map((image) => {
+                        const picked = chosen.some((each) => sameImage(each, image));
+                        return (
+                          <li key={`${image.key}#${image.take}`}>
+                            <button
+                              type="button"
+                              className={styles.input}
+                              aria-pressed={picked}
+                              disabled={!picked && full}
+                              onClick={() => toggle(image)}
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it */}
+                              {image.image && <img src={image.image} alt="" />}
+                              {image.name}
+                              <span className={styles.inputTake}>take {image.take}</span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                  </ul>
+                </div>
+              ))}
+            </details>
+          )}
+        </section>
+      )}
       <p className={controls.hint}>
-        The model gets this take and your words, and makes a new take from it; this one stays as it is. It draws the
-        whole image again, so other things may shift a little.
+        {video
+          ? `The model gets this clip, your words and the images above, and makes the clip again with the change; this one stays as it is. Its motion, timing and sound may shift. What's edited about the shot in the editor belongs to this take, so the new one plays as the script plans it. It changes clips of up to ${change.maxSeconds} s.`
+          : "The model gets this take, your words and the images above, and makes a new take from it; this one stays as it is. It draws the whole image again, so other things may shift a little."}
       </p>
       {change.dependents && (
         <p className={controls.hint} data-testid="change-dependents">
           The new take is used once it&apos;s made, which puts out of date: {change.dependents}. Making them again calls
           their models, at a cost.
-          {change.speakerMarked && " The speaker's face has to be marked again on the new keyframe."}
+          {change.speakerMarked &&
+            (video
+              ? " The speaker's face has to be marked again on the new video's first frame."
+              : " The speaker's face has to be marked again on the new keyframe.")}
         </p>
       )}
       {mustMatch && (

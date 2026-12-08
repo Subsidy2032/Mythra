@@ -15,9 +15,9 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, get_args
 
-from server.clients.payloads import MusicInput, SoundInput
+from server.clients.payloads import ImageInput, MusicInput, SoundInput, VideoInput
 from server.clients.usage import Size
-from server.constants.ai_platforms import ModelType
+from server.constants.ai_platforms import Model, ModelType
 from server.production.models import Record, Shot, Take, TakeSource
 from server.production.target import Target
 
@@ -141,8 +141,32 @@ class Step(ABC):
     @property
     def changeable(self) -> bool:
         """Whether a take can be changed by describing the change (Pipeline.change_take): an image, which the step's
-        model is given with the user's words."""
+        model is given with the user's words. A step that can says how (change_refusal, max_change_references and
+        change_request)."""
         return self.MODEL_TYPE is ModelType.IMAGE
+
+    def change_refusal(self, ctx: "StepContext", model: Model, source: Take) -> str | None:
+        """Why the step's model can't change a take of its output, or None when it can: an image model needs to take
+        an image, the take it changes."""
+        if model.max_reference_images < 1:
+            return f"{model} can't take an image to change; choose a model that takes reference images"
+        return None
+
+    def max_change_references(self, model: Model) -> int:
+        """How many images of other outputs a change can send the model, besides the take it changes, which is the
+        first of an image model's reference images."""
+        return max(model.max_reference_images - 1, 0)
+
+    def change_request(
+        self, ctx: "StepContext", plan: Plan, source: Take, references: "list[tuple[str, Take]]", change: str
+    ) -> ImageInput | VideoInput:
+        """The request that changes a take as described (change), with images of other outputs as references, each
+        with what it shows (such as "Mara, Side view"). plan: the output's request now, for the shape it's made in."""
+        return ImageInput(
+            prompt=change_prompt(change, "image", [name for name, _ in references]),
+            reference_images=(ctx.read_media(source), *(ctx.read_media(take) for _, take in references)),
+            aspect_ratio=plan.params.get("aspect_ratio"),
+        )
 
     def dependencies(self, ctx: "StepContext", target: Target) -> list[tuple[str, Target]]:
         """Slots, as (step name, target), that must be done or skipped before this step can run."""
@@ -223,3 +247,17 @@ def plan_size(plan: Plan) -> Size | None:
     if plan.skip_reason is not None or "track" in plan.params:
         return None
     return Size(chars=len(plan.prompt), seconds=plan.params.get("duration_seconds", 0), images=len(plan.files))
+
+
+def change_prompt(change: str, media: Literal["image", "video"], references: list[str]) -> str:
+    """What a model is asked to change a take: the change as described, what each reference image shows, and to keep
+    the rest, since without a mask it makes the whole take again. An image model gets the image it changes as its
+    first image, so the references are numbered after it; a video model gets the clip and the images."""
+    parts = [change]
+    if references:
+        first = 2 if media == "image" else 1
+        shown = ", ".join(f"image {number} is {name}" for number, name in enumerate(references, first))
+        lead = "The first image is the one to change. The others are" if media == "image" else "The images are"
+        parts.append(f"{lead} references for the change: {shown}.")
+    parts.append(f"Keep everything else in the {media} as it is.")
+    return "\n\n".join(parts)

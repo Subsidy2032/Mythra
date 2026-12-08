@@ -28,6 +28,7 @@ DECLARED_COLUMNS = (
     "supports_references_with_first_frame",
     "supports_last_frame",
     "clip_seconds",
+    "max_change_seconds",
     "aspect_ratios",
     "max_seconds",
     "supports_voice_cloning",

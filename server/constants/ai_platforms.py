@@ -45,6 +45,9 @@ class Model:
     # Whether a video model can end on a given image (a shot's end frame), after starting from a first frame.
     supports_last_frame: bool = False
     clip_seconds: tuple[int, ...] = ()
+    # Longest video a video model can change as described (given the clip and the words, it makes it again with the
+    # change), in seconds; 0 when it can't change one.
+    max_change_seconds: int = 0
     # Aspect ratios an image or video model can produce, such as "16:9".
     aspect_ratios: tuple[str, ...] = ()
     # Longest clip a sound or music model can make, in seconds; 0 means not set.

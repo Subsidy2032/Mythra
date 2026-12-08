@@ -53,6 +53,12 @@ class SubtitlesStep(Step):
         ]
         return [("script", target), *lines]
 
+    def affected_by(self, ctx, target):
+        # The cues are timed by each shot's clip as made (read from its file), so another video take can move them.
+        picture = ctx.workflow.picture.NAME
+        shots = [(picture, Target.for_shot(target.scene_number, shot.assigned_id)) for shot in ctx.shots()]
+        return [*self.dependencies(ctx, target), *shots]
+
     def plan(self, ctx, target):
         script = ctx.script()
         cues = []

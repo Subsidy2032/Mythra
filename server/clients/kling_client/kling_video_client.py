@@ -38,7 +38,6 @@ class KlingVideoClient(KlingClient[VideoInput, bytes], Voices, model_type=ModelT
     MODELS = (
         Model(
             "kling", "kling-4.0", ModelType.VIDEO, max_reference_images=MAX_IMAGES - 1, supports_first_frame=True,
-            supports_references_with_first_frame=True,
             clip_seconds=tuple(range(3, 31)), aspect_ratios=("16:9", "9:16", "1:1", "21:9"), supports_sound=True,
             max_voices=MAX_VOICES,
             notes="Verified against https://kling.ai/document-api/api/video/4-0/video-omni and "
@@ -46,7 +45,12 @@ class KlingVideoClient(KlingClient[VideoInput, bytes], Voices, model_type=ModelT
             "1280x720, 24 fps, in 64 and 85 s). Makes 3 to 30 s, in whole seconds, at 720p or 1080p (made at 720p). "
             "Takes up to 10 JPEG or PNG images: a first frame and reference images. In both calls, a keyframe of a "
             "runner bent over after stopping was the clip's last frame, not its first, with or without the prompt "
-            "naming it the first frame. No seed. Always makes a soundtrack (settings.audio native), described in the "
+            "naming it the first frame. The endpoint accepts a first frame with reference images, but then treats the "
+            "first frame as one more reference: on 2026-12-08, five 4 s clips of The Confession sent a keyframe with 3 "
+            "or 4 reference images each opened on another framing than the keyframe's, and one cut halfway to the wide "
+            "shot a reference image showed; the same keyframe sent alone opened exactly on it, in one shot. So a clip "
+            "that starts from a keyframe is sent it alone (supports_references_with_first_frame off). "
+            "No seed. Always makes a soundtrack (settings.audio native), described in the "
             "prompt; the client asks for silence and drops it where the workflow makes sound on its own. Takes at "
             "most 3 voices (contents of type voice, by voice_id), presets or custom ones.",
         ),

@@ -4,7 +4,49 @@ Work deliberately left out of the first version of the scene production pipeline
 
 ## Next
 
-Nothing for now: the next item comes from For commercials or Later.
+### Edits while a job runs
+Every route that changes a project refuses while any of its jobs runs (`Idle` in `server/api/deps.py`, `JobQueue.ensure_idle`), and the client disables those controls (`busy` in the take drawer, the storyboard, transitions and the editor). So a long video run on one shot holds up all work on the others, and marking the speakers for lip sync has to wait for the keyframes' videos to finish, though the marks are what lip sync needs next. Two things should be possible while a job runs:
+- **Marking the speaker for lip sync.** The speaker's face is marked on the shot's keyframe (lip sync's settings, `PUT …/settings`, `Pipeline.set_settings`), and the keyframe is done by the time its video renders. Marking it should be allowed whatever runs, unless the shot's lip sync is generating at that moment: its take would then be made from the old mark. (Or allow even that, and let the take be stale when it lands, as any settings change makes it.)
+- **Editing a shot the running jobs don't touch.** An edit to a shot (its takes' selection and acceptance, seed, settings, a take added by hand, a cut or trim) should be allowed while jobs run, as long as none of them is generating that shot or anything made from it (its dependents, `server/production/dependents.py`) and none has it still queued. Edits that reach the whole scene or project (the script, direction, target length, the bible, models and seeds per type, deleting a scene) still wait, as does anything while the script step runs, since it adds characters and locations to the project.
+
+What it takes:
+- **Saving only what changed.** Edits load the scene and save it whole (`ctx.save()`, `ProjectStore.save_scene`), and a job's `save_slot` bumps the scene's version, so an edit loaded before a job's save fails with `ConcurrentEditError`, and a whole save could undo a job's take. Edits to one output should save that slot alone, as runs do (`save_slot`, or a narrower save for settings and selection that adds no takes), and the scene's `editing` (cuts, trims) its own row fields without the slots.
+- **Knowing what a job touches.** `JobQueue.generations` gives what each job is generating now, but not what it will go on to: a scene run reaches every shot downstream of what it starts with. The check needs each running job's remaining targets, from its plan, and their dependents, and refuses (409, `ProjectBusyError` with the job named) only when the edited shot is among them.
+- **The check and the save together.** As in Editing during long runs, checking and saving in separate transactions lets a worker start on the shot in between. A per-shot (or per-slot) lock that both edits and claims take closes it.
+- **The client.** It needs to know per shot whether it can be edited: the API could answer it with the scene (which shots the running jobs reach), so the drawer and storyboard disable only those shots' controls and leave lip sync's speaker marking enabled.
+
+### Reference images before the shots that use them
+A scene run makes the reference images its shots use along with everything else (they're among the scene's outputs, and its costs count them toward the project), so keyframes and videos are built on images nobody has looked at yet. Instead, a scene run shouldn't make reference images at all: what uses one that isn't done waits for it, and everything else runs. A shot whose characters, location and props all have their images gets its keyframe and video as now; one that shows a character without an image waits, as a cell waits for its speaker to be marked, saying which images it needs. Beside "Run scene", a button ("Make the reference images") queues a job for each image the scene is waiting for at once (`POST /projects/{id}/assets/{kind}/{asset_id}/jobs`), to be checked and chosen before the shots that use them run. Details:
+- **What waits.** A keyframe, end frame or video waits for the reference images it's given (only those its model takes, as now, including the extra images the shot chose), and so does whatever is made from it (lip sync, assembly). Steps that use no image (the voice, sound effects, music, ambience) run regardless. The run, and "Run scene"'s list of what it will make and cost, leave the waiting outputs out rather than failing on them.
+- **Which images count.** One that isn't done or is out of date. One that's queued or being made counts too, so the button doesn't queue it twice, and the shots then wait for it as any target waits for its dependency.
+- **Must-match props** can't be generated: the scene says to upload their images instead, and the button leaves them out (a run already fails on one today).
+- **Before the script.** Which entries a scene uses is only known once its script exists, and the script can add characters and locations (`new_characters`, `new_locations`). Running a scene without a script writes it, makes what it can, and leaves the shots with the new entries waiting, with the button offered.
+- **One job or several.** Each asset is a job of its own today, which the jobs bar lists one by one; a single job for all of them would read better there and cancel as one.
+
+### Global settings
+A settings page in the client for what applies to every project and to the deployment's accounts with providers, which today can only be changed by editing files or the environment and restarting:
+- **API keys.** Provider keys (such as `GEMINI_API_KEY`, named by each platform's clients with `api_key_env`) are read from the environment or `.env`; in Docker Compose they reach the containers as environment variables when the API and workers start. Setting them from the client means storing them in the database, encrypted with a key that stays outside it. They should be write-only (shown masked, such as the last 4 characters, never sent back in full), and workers should pick up a change without restarting. A "test key" button that makes a cheap call to the provider would catch typos early. Keys are only set there, not in the environment or `.env` any more, so a new deployment runs only its local and mock models until someone adds a key on the page.
+- **Model prices.** Each model's rates and each platform's billing are in `server/model_prices.toml`, with `MYTHRA_MODEL_PRICES` for a deployment's own. The page would show every model's rates with where each comes from (the file's list price, or this deployment's), and change them: a negotiated rate, a provider's price change, a model not priced yet (whose calls are recorded without a cost, see Repricing in More for costs). A rate changed applies to calls from then on; calls already recorded keep the price they were made at.
+- **The active subscription.** Which plan, package or pack the account pays for, per platform: the billing (`per_use` or `allowance`), the plan's price and its allowance. Today that's the file's comments and an override: Kling's resource package and BytePlus's Seedance pack are set by hand, and ElevenLabs' plan is read from the provider but priced from the file's `plan_prices`. The page would show the plan in use, what's left of its allowance where the provider says (ElevenLabs' credits, Kling's `GET /account/costs`, see Kling packages in More for costs), and when it ends (the Seedance pack's 90 days), and switch to `per_use` when it runs out (see After the resource pack in Seedance 2.5).
+- **Default models.** New projects take the catalog's default model for each type (text, image, video, speech, music, sound, lipsync). `ProjectStore.set_default_model` already changes one, but no API route exposes it. Add routes to read and change the defaults, and a page that offers only models that can run (`GET /models`). Changing a default shouldn't change existing projects, which keep their own choices.
+
+What it takes:
+- **Settings in the database.** Keys, prices and plans move from the environment to tables, read by the API and workers. The tracked files (`server/model_prices.toml`, and `server/model_limits.toml` if limits join the page) stay as the defaults a new deployment starts with, and the database holds only what the deployment changed. The environment overrides (`MYTHRA_MODEL_PRICES`, `MYTHRA_MODEL_LIMITS`) go: the page does what they did, and keeping both would mean two places to look for a deployment's value. The convention in `CLAUDE.md` (one tracked file per set, with an environment override) would change to say so. A setting the file no longer has (a model retired) is kept but unused.
+- **Picking up a change.** Prices are read once at start and the API and workers refuse to start with an invalid file. A change from the page is checked when it's saved, and running processes read it on their next call (a version number or a short cache), so nothing restarts.
+- **Who can change them.** Once there are several users (see More users), only admins; keys and spending are the account's, not a project's.
+
+### A license
+The repository has no `LICENSE`, and the README's License section says "Not chosen yet", so nobody may use, change or share the code, or contribute to it, until one is chosen. It's needed before the project is opened. What bears on the choice:
+- **FFmpeg.** The server reads and writes video with PyAV, whose wheels include FFmpeg under the LGPL. That's fine for any license as long as it stays a separate library, unchanged.
+- **The local models' licenses are their own.** Mythra downloads the weights rather than shipping them, and `docs/local-models.md` lists each model's license (Qwen-Image's is non-commercial, LTX-2.5's and Stable Audio 3's have revenue limits, and Stable Audio 3 asks for "Powered by Stability AI"). The README should say that Mythra's license doesn't cover them.
+- **The README and the files.** Its License section names the license, and the server's `pyproject.toml` and the client's `package.json` declare it too.
+
+### Checks on every change
+Nothing runs the tests except by hand, so once others send changes, nothing checks them. A GitHub Actions workflow (`.github/workflows/`) would run on every pull request and push to `main`:
+- **The server.** `scripts/server-tests.sh` (Ruff, Pyright, pytest) already runs in Docker against the stack's Postgres, so it can run on a GitHub runner as it does here, in about 3 minutes. Its tests use the mock platform and fake clients, so no provider key or GPU is needed.
+- **The client.** `npm ci`, then `npm test`, `npm run lint`, `npx tsc --noEmit`, and `npx playwright test` after installing its browser (`npx playwright install --with-deps`), against the fake API (`e2e/fake-api.mts`).
+- **Failures by chance.** The two tests that once failed by chance (in Found while building) would fail pull requests that changed nothing near them; when one shows up in CI, its output is kept, which is what finding their causes needs. Retrying a failed test would hide them, so it shouldn't.
+
 
 ## For commercials
 
@@ -79,6 +121,9 @@ The assembly step puts a scene together as one MP4, with its captions, mixed to 
 
 ### Matching clip formats
 Different video models produce different resolutions and frame rates. Assembly copes (it scales every clip to fit the largest and letterboxes it, at the fastest clip's frame rate), but a small clip scaled up looks soft and a slow one plays in steps next to a smooth one. Record resolution and frame rate in the model catalog, and give projects a target format that the video step checks, as it already does for aspect ratios.
+
+### Models not yet tried in a real call
+Some models' clients follow the provider's documentation but haven't made a real call yet, or have features that haven't: Seedance 2.5's (see Seedance 2.5), Kling 4.0's voices (Checking the Kling voice request, in More for workflows), and Gemini Omni Flash's video changes and its 1.2 version (see Real provider clients). Someone choosing one in the project form, or the take panel, can't tell, and finds out when a step fails or comes out wrong. The catalog could record what's been confirmed, per model and per feature (a capability on `Model`, or a list in a tracked file), with the date it was tried, and the API return it with the models (`GET /models`), so the model chooser marks a model or a feature as untested. Each "still to be tried" in this backlog would then be closed by setting it.
 
 ### Faster status for long projects
 Every status check builds each step's request, and the script's request loads every earlier scene in full (with all their slots and takes) just to read one summary each. With many scenes that's a lot of database reads. Store each scene's script summary on the scene (updated when its script take changes) so earlier scenes don't have to be loaded.
@@ -163,7 +208,7 @@ Each call's cost is recorded in the charges table and priced from `server/model_
 
 ### Editing during long runs
 Jobs (`server/production/jobs.py`) run side by side, each saving only the output it made (`ProjectStore.save_slot`), but the API refuses edits to a project while one of its jobs runs (409): an edit saves the project or scene whole, which would undo a job's take, and the job's next save would fail with `ConcurrentEditError`. What's left:
-- Editing scene 2 or the bible while scene 1 renders a long video isn't possible. To allow it, edits could save only what they change, as runs do, with the script step (which adds characters and locations to the project) still running alone.
+- Editing scene 2 or the bible while scene 1 renders a long video isn't possible. To allow it, edits could save only what they change, as runs do, with the script step (which adds characters and locations to the project) still running alone. Edits Next allows (lip sync's speaker, a shot the running jobs don't touch) start this.
 - The API checks that the project is idle and then saves, in separate transactions, so a worker can start a job in between. That job's save then fails. Closing it needs the check and the edit's save in one transaction, or a per-project lock that both edits and claims take.
 - Code that calls `Pipeline` directly (not through the API) isn't checked at all.
 
@@ -179,13 +224,6 @@ Media files live on the server's disk (`MYTHRA_MEDIA_DIR`). Moving them to S3-co
 
 ### More users
 Every API route needs a logged-in user (`docs/api.md`), but the only user is `mythra`, and every user can see and change every project. Add signing up or inviting users, a way to log out from the client, and, once there are several users, who owns which project. The API speaks plain HTTP and only listens on localhost; serve it through Caddy before using it from other machines.
-
-### Global settings
-A settings page in the client for what applies to every project, starting with:
-- **Default models.** New projects take the catalog's default model for each type (text, image, video, speech, music, sound, lipsync). `ProjectStore.set_default_model` already changes one, but no API route exposes it. Add routes to read and change the defaults, and a page that offers only models that can run (`GET /models`). Changing a default shouldn't change existing projects, which keep their own choices.
-- **API keys.** Provider keys (such as `GEMINI_API_KEY`, named by each platform's clients with `api_key_env`) are read from the environment or `.env`; in Docker Compose they reach the containers as environment variables when the API and workers start. Setting them from the client means storing them in the database, encrypted with a key that stays outside it. They should be write-only (shown masked, such as the last 4 characters, never sent back in full), and workers should pick up a change without restarting. A "test key" button that makes a cheap call to the provider would catch typos early.
-
-Once there are several users (see More users), only admins should be able to change these.
 
 ### More for workflows
 Projects run a workflow from a file (`server/workflows/`, `docs/workflows.md`): which steps run, which step makes each kind of sound (on its own or with the video), what the script writes, what a project and a scene are called, and options a project picks. What's left:

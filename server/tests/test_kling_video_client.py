@@ -212,6 +212,11 @@ def test_the_model_takes_ten_images_with_the_first_frame():
     assert MODEL.clip_seconds == tuple(range(3, 31))
 
 
+def test_a_clip_from_a_keyframe_is_sent_no_reference_images():
+    # With reference images, Kling treats the first frame as one more reference and opens elsewhere (see its notes).
+    assert not MODEL.supports_references_with_first_frame
+
+
 def test_a_webp_image_is_refused_before_calling(api):
     with pytest.raises(ValueError, match="JPEG and PNG"):
         KlingVideoClient(MODEL).generate(VideoInput("A mug", 3, reference_images=(WEBP,)))

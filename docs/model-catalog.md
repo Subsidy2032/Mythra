@@ -118,6 +118,7 @@ A type is more than data: it needs code (a `ModelType` value in `server/constant
 | `max_voices` | How many speakers' voices a video model that speaks lines takes, each a voice of its platform (`SpokenLine.voice`), so a character sounds the same in every clip; its client lists them by implementing `Voices` (`server/clients/voices.py`) |
 | `supports_seed` | Whether the model takes a seed, which makes a result repeatable: runs give it the output's, entry's or project's seed (see Seeds in `docs/api.md`) or a new one, recorded on the take; its client's `generate()` must pass `seed` on |
 | `supports_voice_cloning` | Whether a speech model can make a new voice from a recording of a speaker; its client must also implement `VoiceCloning` (`server/clients/voices.py`) |
+| `min_face_pixels` | The smallest face a lip sync model can follow, in pixels of width and of height (0 when it doesn't say): frames where the speaker's face is smaller are sent without a box, so they're left as they are, and a speaker never that large fails before the provider is called |
 | `is_default` | The model new projects use for its type (set in the database, not in `MODELS`) |
 | `notes` | Where and when the values were verified |
 
@@ -128,8 +129,8 @@ Leave capabilities at their "not supported" defaults until they're checked again
 What a step sends its model goes through four places, and only these need to change:
 
 1. **The step's plan** (`plan()` in `server/production/steps/`). Put the value in `Plan.params` (or `files`, for another output's take). The plan is hashed, so a take made without the value goes stale once it changes, and a take made before the value existed stays in use as long as the plan leaves it out.
-2. **The payload** (`server/clients/payloads.py`): a field on the step's input, such as `LipSyncInput.speaker`, with a default so other clients ignore it. `produce()` copies it from the plan.
-3. **The clients that can use it** send it in their provider's terms (`options()` in `sync_lipsync_client.py` turns the speaker into sync.so's pixel coordinates). A capability in the table above says which models can, when not all of a type's clients can.
+2. **The payload** (`server/clients/payloads.py`): a field on the step's input, such as `LipSyncInput.speaker_boxes`, with a default so other clients ignore it. `produce()` copies it from the plan, or works it out from what the plan names (lip sync finds the speaker's boxes in the video it's given).
+3. **The clients that can use it** send it in their provider's terms (`options()` in `sync_lipsync_client.py` turns the speaker's boxes into sync.so's `bounding_boxes`). A capability in the table above says which models can, when not all of a type's clients can.
 4. **The docs**: `docs/api.md`, for what users and clients see.
 
 When the user sets the value on each output, add it to the step's `SETTINGS` model (lip sync's `LipSyncSettings`), and refuse what doesn't fit in `check_settings()`. The slot keeps it (`Slot.settings`), one route sets it for every step (`PUT .../slots/{step}/settings`), and `GET /project-rules` lists it on the step, so none of that changes. When the step can't run without it, say so from `needs()`: one place (`Pipeline._blockers`) keeps the output from running and tells the status, runs and workers why. The client needs a control for the new setting in the take panel (`take-drawer.tsx`, shown when the step lists it).

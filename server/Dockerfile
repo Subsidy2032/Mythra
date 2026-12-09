@@ -34,6 +34,30 @@ print('\n'.join(project['dependencies'] + [d for name in extras for d in project
         -r /tmp/requirements.txt -r /tmp/client-requirements.txt \
     && rm /tmp/requirements.txt /tmp/client-requirements.txt
 
+# The face models that find a shot's speaker for lip sync (server/production/speaker_faces.py, FACE_MODELS_DIR in
+# server/paths.py): OpenCV's YuNet (MIT) and SFace (Apache 2.0), from opencv_zoo at a fixed commit, checked by hash.
+ARG OPENCV_ZOO=https://media.githubusercontent.com/media/opencv/opencv_zoo/f12e12798e8314f7c074a6656816c048dcc95b7a/models
+RUN python - "$OPENCV_ZOO" <<'EOF'
+import hashlib
+import pathlib
+import sys
+import urllib.request
+
+folder = pathlib.Path("/opt/mythra/face-models")
+folder.mkdir(parents=True, exist_ok=True)
+files = {
+    "face_detection_yunet/face_detection_yunet_2023mar.onnx":
+        "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+    "face_recognition_sface/face_recognition_sface_2021dec.onnx":
+        "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+}
+for path, digest in files.items():
+    data = urllib.request.urlopen(f"{sys.argv[1]}/{path}", timeout=120).read()
+    if hashlib.sha256(data).hexdigest() != digest:
+        sys.exit(f"{path} isn't the file expected (its SHA-256 differs)")
+    (folder / pathlib.Path(path).name).write_bytes(data)
+EOF
+
 # The media and model weights folders are created here, owned by the app user, so new volumes mounted on them
 # are writable.
 RUN useradd --create-home --uid 1000 mythra \

@@ -122,6 +122,23 @@ def test_a_marked_speaker_is_sent_as_a_pixel_on_their_face_in_the_first_frame(ap
     }
 
 
+def test_a_speaker_found_in_each_frame_is_sent_as_their_boxes(api):
+    boxes = ((10, 5, 30, 25), None, (12, 5, 32, 25))
+    SyncLipSyncClient(SYNC_3).generate(LipSyncInput(VIDEO, AUDIO, speaker_boxes=boxes))
+
+    assert json.loads(form(api.requests[0])["options"][2]) == {
+        "sync_mode": "silence",
+        "active_speaker_detection": {
+            "auto_detect": False,
+            "bounding_boxes": [[10, 5, 30, 25], None, [12, 5, 32, 25]],
+        },
+    }
+
+
+def test_sync_models_follow_faces_of_40_pixels_and_more():
+    assert {model.min_face_pixels for model in SyncLipSyncClient.MODELS} == {40}
+
+
 def test_a_speaker_on_the_frames_edge_is_its_last_pixel(api):
     SyncLipSyncClient(SYNC_3).generate(LipSyncInput(VIDEO, AUDIO, speaker=(1.0, 1.0)))
 
@@ -160,6 +177,38 @@ def test_a_refused_request_gives_the_apis_message(monkeypatch):
 
     with pytest.raises(sync_api.SyncApiError, match=r"\(HTTP 422\): Free plan videos can be at most 15 seconds"):
         SyncLipSyncClient(PRO).generate(LipSyncInput(VIDEO, AUDIO))
+
+
+def test_a_speaker_it_cant_follow_is_refused_saying_what_to_change(monkeypatch):
+    def refuse(request, timeout):
+        said = ("options.active_speaker_detection: point (871, 199) on video frame 0 picks the face [853, 169, 888, "
+                "218] (centre 871, 194), which is too small for the speaker model to track")
+        body = io.BytesIO(json.dumps({"message": said}).encode())
+        raise urllib.error.HTTPError(request.full_url, 422, "Unprocessable", Message(), body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+
+    with pytest.raises(sync_api.SyncApiError) as raised:
+        SyncLipSyncClient(PRO).generate(LipSyncInput(VIDEO, AUDIO, speaker=(0.68, 0.28)))
+    # About the shot's picture, not a request Mythra built wrong: the person is told what to change, in Mythra's words.
+    assert raised.value.kind == "refused"
+    assert raised.value.message == (
+        "sync.so refused to make this: it couldn't follow the speaker's face in the video (it may be too small, or "
+        "turned away). Change what it's asked for and try again."
+    )
+    assert "too small for the speaker model to track" in str(raised.value)
+
+
+def test_other_refused_requests_stay_a_problem_in_mythra(monkeypatch):
+    def refuse(request, timeout):
+        body = io.BytesIO(json.dumps({"message": "options.sync_mode must be one of loop, bounce, cut_off"}).encode())
+        raise urllib.error.HTTPError(request.full_url, 422, "Unprocessable", Message(), body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+
+    with pytest.raises(sync_api.SyncApiError) as raised:
+        SyncLipSyncClient(PRO).generate(LipSyncInput(VIDEO, AUDIO))
+    assert raised.value.kind == "invalid"
 
 
 def test_without_a_key_says_where_to_set_it(api, monkeypatch):

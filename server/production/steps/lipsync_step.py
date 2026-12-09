@@ -1,26 +1,43 @@
 """Matches the speaker's mouth to the voice in dialogue shots; narration doesn't need it.
 
-Models can't tell who speaks when a shot shows more than one face, so the user marks the speaker's face on the shot's
-keyframe first (the speaker setting), and the model is pointed at it in the video's first frame, which the keyframe is.
-A shot without a keyframe (where the workflow makes them optional) is marked on its video's first frame instead, once
-the video is made.
+Models can't tell who speaks when a shot shows more than one face, so the step finds the speaker in every frame of the
+video (server/production/speaker_faces.py) and points the model at their face in each: by their reference images,
+against those of the other characters in the shot. A point on the first frame wouldn't do: the speaker's face may be
+too small there for the model to follow, and the clip may cut to a closer shot of them. Frames where the speaker isn't
+found, or their face is smaller than the model can follow (its min_face_pixels), are left as they are.
+
+The user can mark the speaker's face instead (the speaker setting), on the shot's keyframe, which is the video's first
+frame; a shot without a keyframe (where the workflow makes them optional) is marked on its video's first frame, once
+the video is made. The face under the mark is then the speaker's, and the rest of the clip is searched for it. A mark
+on a face the step can't find (a drawn face the detector misses) is sent to the model as the point it is.
 A shot whose speaker's mouth isn't seen (a voice off screen, a speaker turned away) has nothing to sync, so the user
 can turn lip sync off for it (the needed setting), and its video is used as it is.
 
 A line that starts later in the shot reaches the model with silence before it, so the mouth moves when the line is
-heard, and the speaker's mark still falls on the video's first frame.
+heard; the video's frames, and so where the speaker is in them, don't change.
 """
+
+from collections.abc import Iterable
+from dataclasses import dataclass
 
 from pydantic import Field, SerializerFunctionWrapHandler, model_serializer, model_validator
 
 from server.clients.payloads import LipSyncInput
 from server.clients.usage import Size
 from server.constants.ai_platforms import ModelType
+from server.production import speaker_faces
 from server.production.audio import with_silence_before
-from server.production.models import Record, Shot, required
-from server.production.steps.base_step import Plan, Step, StepError, StepOutput
+from server.production.models import Project, Record, Shot, required
+from server.production.speaker_faces import Box
+from server.production.steps.base_step import InputFile, Plan, Step, StepError, StepOutput
 from server.production.steps.keyframe_step import KeyframeStep
-from server.production.steps.shot_prompt import has_keyframe
+from server.production.steps.shot_prompt import (
+    has_keyframe,
+    picture_dependency,
+    picture_input,
+    reference_file_name,
+    reference_targets,
+)
 from server.production.target import Target
 from server.production.timing import line_start, shot_seconds, take_edit
 
@@ -53,7 +70,7 @@ class SpeakerMark(Record):
 
 
 class LipSyncSettings(Record):
-    # Needed before it runs (needs()).
+    # The speaker's face, when the user marks it; else the step finds them by their reference images.
     speaker: SpeakerMark | None = None
     # Off for a shot whose speaker's mouth isn't seen; the speaker stays marked for when it's turned back on.
     needed: bool = True
@@ -79,11 +96,12 @@ class LipSyncStep(Step):
         return None
 
     def dependencies(self, ctx, target):
-        return [(ctx.workflow.picture.NAME, target), (_voice(ctx).NAME, target)]
+        made_from = [(ctx.workflow.picture.NAME, target), (_voice(ctx).NAME, target)]
+        return made_from + [picture_dependency(reference) for reference in _looked_for(ctx, target)]
 
     def affected_by(self, ctx, target):
-        # The speaker is marked on the keyframe take in use (the video's is a dependency already), so another one asks
-        # for the mark again (needs()).
+        # A speaker marked on the keyframe take in use (the video's is a dependency already) is asked for again when
+        # another one is chosen (needs()).
         return [*self.dependencies(ctx, target), (KeyframeStep.NAME, target)]
 
     def check_settings(self, ctx, target, settings):
@@ -101,20 +119,27 @@ class LipSyncStep(Step):
 
     def needs(self, ctx, target):
         settings = _settings(ctx, target)
-        if not _spoken(ctx.shot(target)) or not settings.needed:
+        shot = ctx.shot(target)
+        if not _spoken(shot) or not settings.needed:
             return None
         step, picture = _marked_on(ctx, target)
         mark = settings.speaker
         if mark is None:
-            return f"Mark the speaker's face on the {_where(picture)}"
+            # Found by their reference images, unless there's no saying who they are.
+            if _speaker_name(ctx.project, shot) is None:
+                return f"Mark the speaker's face on the {_where(picture)}"
+            return None
         marked = mark.keyframe if step == KeyframeStep.NAME else mark.video
         take = ctx.selected_take(step, target)
         if marked is None:
-            return f"The speaker's face was marked on another picture; mark it on the {_where(picture)}"
+            return (
+                f"The speaker's face was marked on another picture; mark it on the {_where(picture)}, or clear the "
+                "mark to have lip sync find them"
+            )
         if take is not None and take.number != marked:
             return (
                 f"The speaker's face was marked on {picture} take {marked}, and take {take.number} is in use; mark it "
-                "again"
+                "again, or clear the mark to have lip sync find them"
             )
         return None
 
@@ -129,7 +154,6 @@ class LipSyncStep(Step):
         if skip is not None:
             return Plan(skip_reason=skip)
         settings = _settings(ctx, target)
-        # A take made before the speaker was marked keeps its inputs, and marking it makes the take stale.
         mark = settings.speaker
         video = ctx.selected_media(ctx.workflow.picture.NAME, target)
         # Where the line is heard against the video it's made from: as that take's edit moves it, or as the script
@@ -137,28 +161,158 @@ class LipSyncStep(Step):
         # in use.
         shot = ctx.shot(target)
         start = line_start(shot, take_edit(ctx, shot, video.take.number))
+        # A marked speaker's plan is what it was before the step could find them, so takes made then stay in use;
+        # one found is looked for by the reference images of the characters in the shot, and who speaks.
+        found = {} if mark is not None else {"speaker_id": shot.speaker}
         return Plan(
             params={
                 **({} if mark is None else {"speaker": [mark.x, mark.y]}),
+                **found,
                 **({"line_start_seconds": start} if start else {}),
             },
             files={
                 "video": video,
                 "audio": ctx.selected_media(_voice(ctx).NAME, target),
+                **{reference_file_name(each): picture_input(ctx, each) for each in _looked_for(ctx, target)},
             },
         )
 
     def produce(self, ctx, target, plan):
-        speaker = plan.params.get("speaker")
         audio = ctx.read_media(plan.files["audio"].take)
         if line_start := plan.params.get("line_start_seconds"):
             audio = with_silence_before(audio, line_start)
-        request = LipSyncInput(
-            video=ctx.read_media(plan.files["video"].take),
-            audio=audio,
-            speaker=None if speaker is None else (speaker[0], speaker[1]),
-        )
+        video = ctx.read_media(plan.files["video"].take)
+        mark = plan.params.get("speaker")
+        shot = ctx.shot(target)
+        name = _speaker_name(ctx.project, shot) or "The speaker"
+        _, picture = _marked_on(ctx, target)
+        speaker, others = _images_of(ctx, shot, plan.files.values())
+        try:
+            found = speaker_faces.find_speaker(
+                video, speaker, others, mark=None if mark is None else (mark[0], mark[1])
+            )
+        except speaker_faces.NoReferenceFace as error:
+            raise StepError(
+                f"No face was found in {name}'s reference image to look for in the video. Mark their face on the "
+                f"{_where(picture)}"
+            ) from error
+        if found is None:
+            # A mark on a face the detector misses is still the face the user meant.
+            point = required(mark, "Only a mark can fall on no face")
+            request = LipSyncInput(video=video, audio=audio, speaker=(point[0], point[1]))
+            return StepOutput(ctx.client(self, plan).generate(request))
+        boxes = found.boxes
+        followed = _followable(boxes, ctx.model(self).min_face_pixels)
+        if not any(followed):
+            if any(boxes):
+                raise StepError(
+                    f"{name}'s face is too small in the video for the lip sync model to follow (it needs a face at "
+                    f"least {ctx.model(self).min_face_pixels} pixels wide and tall). Make a video that shows them "
+                    "closer, or turn lip sync off for this shot"
+                )
+            raise StepError(
+                f"{name}'s face wasn't found in the video. Mark it on the {_where(picture)}, or turn lip sync off "
+                "for this shot if their mouth isn't seen"
+            )
+        request = LipSyncInput(video=video, audio=audio, speaker_boxes=tuple(followed))
         return StepOutput(ctx.client(self, plan).generate(request))
+
+
+@dataclass(frozen=True)
+class FoundSpeaker:
+    """Where lip sync finds the speaker on the picture they'd be marked on (the keyframe in use, or the video's first
+    frame), before it runs, for the user to check: their name; the picture (keyframe or video) and its take; the face's
+    box as fractions of the picture's width and height (left, top, width, height), or None with why it isn't found."""
+
+    speaker: str | None
+    picture: str
+    take: int | None
+    box: tuple[float, float, float, float] | None
+    message: str | None
+
+
+def find_speaker(ctx, target: Target) -> FoundSpeaker:
+    """Where lip sync finds the shot's speaker on its keyframe in use (or its video's first frame), by their reference
+    images against those of the other characters in the shot, as it does in each frame of the video."""
+    shot = ctx.shot(target)
+    name = _speaker_name(ctx.project, shot)
+    step, picture = _marked_on(ctx, target)
+    take = ctx.selected_take(step, target)
+
+    def not_found(message: str) -> FoundSpeaker:
+        return FoundSpeaker(name, picture, None if take is None else take.number, None, message)
+
+    skip = _skip_reason(ctx, target)
+    if skip is not None:
+        return not_found(skip)
+    if name is None:
+        return not_found("The shot's line has no speaker to look for")
+    if take is None:
+        return not_found(f"The shot has no {picture} yet")
+    files = []
+    for reference in _looked_for(ctx, target, marked_too=True):
+        reference_take = ctx.selected_take("reference_image", reference)
+        if reference_take is None:
+            if reference.asset_id == shot.speaker:
+                return not_found(f"{name}'s reference image isn't made yet")
+            continue
+        files.append(InputFile("reference_image", reference, reference_take))
+    speaker, others = _images_of(ctx, shot, files)
+    try:
+        found = speaker_faces.find_speaker(ctx.read_media(take), speaker, others, video=picture == "video", frames=1)
+    except speaker_faces.NoReferenceFace:
+        return not_found(f"No face was found in {name}'s reference image")
+    box = found.boxes[0] if found is not None and found.boxes else None
+    if found is None or box is None:
+        return not_found(f"No face on the {_where(picture)} looks like {name}'s reference image")
+    left, top, right, bottom = box
+    width, height = found.width, found.height
+    return FoundSpeaker(name, picture, take.number,
+                        (left / width, top / height, (right - left) / width, (bottom - top) / height), None)
+
+
+def _looked_for(ctx, target: Target, *, marked_too: bool = False) -> list[Target]:
+    """The reference images the speaker is found by when they aren't marked (marked_too: even when they are): those of
+    the characters in the shot, the speaker's first. None for a shot whose lip sync doesn't run, or with no saying who
+    speaks."""
+    try:
+        shot = ctx.shot(target)
+    except StepError:
+        return []
+    if _skip_reason(ctx, target) is not None or _speaker_name(ctx.project, shot) is None:
+        return []
+    if not marked_too and _settings(ctx, target).speaker is not None:
+        return []
+    speaker = required(shot.speaker, "A named speaker has an ID")
+    characters = [each for each in reference_targets(ctx.project, shot) if each.asset_kind == "character"]
+    if not any(each.asset_id == speaker for each in characters):
+        # A speaker heard from off the picture is still looked for, in case they're seen after all.
+        characters.insert(0, Target.for_asset("character", speaker))
+    return sorted(characters, key=lambda each: each.asset_id != speaker)
+
+
+def _images_of(ctx, shot: Shot, files: Iterable[InputFile]) -> tuple[list[bytes], list[list[bytes]]]:
+    """The speaker's reference images among files, and each other character's."""
+    by_character: dict[str, list[bytes]] = {}
+    for file in files:
+        if file.step == "reference_image":
+            by_character.setdefault(file.target.asset_ref[1], []).append(ctx.read_media(file.take))
+    speaker = by_character.pop(shot.speaker or "", [])
+    return speaker, list(by_character.values())
+
+
+def _followable(boxes: list[Box | None], min_pixels: int) -> list[Box | None]:
+    """The boxes, without those of faces smaller than the model can follow."""
+    return [
+        box if box is not None and box[2] - box[0] >= min_pixels and box[3] - box[1] >= min_pixels else None
+        for box in boxes
+    ]
+
+
+def _speaker_name(project: Project, shot: Shot) -> str | None:
+    """The name of the character who says the shot's line, or None when it isn't one of the project's."""
+    character = None if shot.speaker is None else project.character(shot.speaker)
+    return None if character is None else character.name
 
 
 def _voice(ctx) -> Step:

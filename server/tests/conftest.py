@@ -3,8 +3,10 @@
 import io
 import json
 import logging
+import struct
 import wave
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -29,6 +31,7 @@ from server.costs.prices import Prices
 from server.db.engine import make_engine, make_session_factory
 from server.logs import ROOT_LOGGER
 from server.paths import ALEMBIC_INI_FILE
+from server.production import speaker_faces
 from server.production.jobs import JobQueue
 from server.production.limits import Limits
 from server.production.media import MediaStore
@@ -44,6 +47,34 @@ def restore_server_logger():
     handlers, level, propagate = server_logger.handlers[:], server_logger.level, server_logger.propagate
     yield
     server_logger.handlers, server_logger.level, server_logger.propagate = handlers, level, propagate
+
+
+@pytest.fixture(autouse=True)
+def found_speakers(monkeypatch):
+    """Lip sync finds the speaker by the faces in the video, which the fake platforms' pictures (plain colours) don't
+    have, so the speaker is found in the middle of every frame instead (half its width and height), or of an image.
+    Each call is recorded (media, speaker, others, mark, video), so a test can check what lip sync looked for; set
+    finding to a function of the call that returns what's found instead (None for a mark on no face)."""
+    fake = SimpleNamespace(calls=[], finding=None)
+
+    def find_speaker(media, speaker=(), others=(), *, mark=None, video=True, frames=None):
+        call = SimpleNamespace(media=media, speaker=list(speaker), others=[list(each) for each in others], mark=mark,
+                               video=video)
+        fake.calls.append(call)
+        if fake.finding is not None:
+            return fake.finding(call)
+        if video:
+            seconds, width, height = mp4_shape(media) or (0.0, *frame_size(None))
+            count = max(1, round(seconds * 24)) if frames is None else frames
+        else:
+            # A PNG's size is in its header.
+            width, height = struct.unpack(">II", media[16:24])
+            count = 1
+        middle = (width // 4, height // 4, width * 3 // 4, height * 3 // 4)
+        return speaker_faces.Found([middle] * count, width, height)
+
+    monkeypatch.setattr(speaker_faces, "find_speaker", find_speaker)
+    return fake
 
 
 def alembic_config(connection: Connection) -> Config:
@@ -382,13 +413,13 @@ def project_id(pipeline, kit, kit_catalog):
 
 
 def mark_speakers(pipeline, project_id, scene):
-    """Mark the middle of the keyframe as the speaker's face in each shot whose lip sync needs it and has a keyframe,
-    or for a shot without one, the middle of its video's first frame once it's made, as the user does before lip sync
-    runs."""
+    """Mark the middle of the keyframe as the speaker's face in each shot whose lip sync runs and has a keyframe, or
+    for a shot without one, the middle of its video's first frame once it's made, as a user who marks every speaker
+    rather than have lip sync find them does."""
     statuses = pipeline.status(project_id, scene)
     with_keyframes = {status.target.shot for status in statuses if status.step == "keyframe"}
     for status in statuses:
-        if status.step == "lipsync" and status.needs is not None:
+        if status.step == "lipsync" and status.state != "skipped":
             shot = status.target.shot
             picture = "keyframe" if shot in with_keyframes else "video"
             take = pipeline.slot(project_id, scene, picture, shot=shot).selected
@@ -398,10 +429,13 @@ def mark_speakers(pipeline, project_id, scene):
 
 
 def run_all_marking_speakers(pipeline, project_id, scene):
-    """Run the whole scene, which stops before lip sync, mark the speakers, and run the rest, as the user does."""
-    done = pipeline.run_all(project_id, scene)
+    """Run the whole scene, marking the speakers (mark_speakers) once the pictures they're marked on are made and
+    before lip sync runs, as a user who marks every speaker does: each output is made once."""
+    names = [step.NAME for step in pipeline._context(project_id, scene).workflow.steps]
+    for name in names[: names.index("lipsync")] if "lipsync" in names else names:
+        pipeline.run(project_id, scene, name)
     mark_speakers(pipeline, project_id, scene)
-    return done + pipeline.run_all(project_id, scene)
+    pipeline.run_all(project_id, scene)
 
 
 def states(pipeline, project_id, scene, step_name=None):

@@ -1,5 +1,7 @@
+import dataclasses
 import json
 import random
+import re
 
 import pydantic
 import pytest
@@ -8,6 +10,8 @@ from conftest import DEFAULT_OUTPUTS, mark_speakers, run_all_marking_speakers, s
 from server.clients.mock_client.mock_mp4 import mp4_shape
 from server.clients.payloads import AudioOutput
 from server.constants.ai_platforms import Model, ModelType
+from server.production import speaker_faces
+from server.production.context import StepContext
 from server.production.models import LeftOutInput, TakeInput
 from server.production.pipeline import StepFailedError, StepNotReadyError
 from server.production.steps.shot_prompt import ONE_PICTURE
@@ -400,9 +404,14 @@ def lipsync_status(pipeline, project_id, scene, shot="shot_02"):
 
 
 def video_made(pipeline, project_id, scene):
-    """The scene with every shot's voice, keyframe (take 1) and video made, so lip sync waits only for its speaker."""
+    """The scene with every shot's voice, keyframe (take 1) and video made, which lip sync is made from."""
     make_references(pipeline, project_id, scene)
     run_through(pipeline, project_id, scene, "voice", "keyframe", "video")
+
+
+def reference(pipeline, project_id, character):
+    """A character's reference image in use, as lip sync is given it to find them by."""
+    return pipeline.asset_take_path(project_id, "character", character).read_bytes()
 
 
 def mark(pipeline, project_id, scene, x, keyframe=1, shot="shot_02", step="lipsync", needed=True):
@@ -411,22 +420,45 @@ def mark(pipeline, project_id, scene, x, keyframe=1, shot="shot_02", step="lipsy
     pipeline.set_settings(project_id, scene, step, {"speaker": speaker, "needed": needed}, shot=shot)
 
 
-def test_lipsync_waits_for_its_speaker_to_be_marked(pipeline, project_id, scene, kit):
+def test_lipsync_finds_an_unmarked_speaker_by_their_reference_image(pipeline, project_id, scene, kit, found_speakers):
     video_made(pipeline, project_id, scene)
 
     status = lipsync_status(pipeline, project_id, scene)
-    assert (status.state, status.ready, status.needs) == ("pending", False, "Mark the speaker's face on the keyframe")
-    assert ("lipsync", "shot_02") not in {(a.step, a.target.shot) for a in pipeline.next_actions(project_id, scene)}
-    with pytest.raises(StepNotReadyError, match="Shot 2: Mark the speaker's face on the keyframe"):
-        pipeline.run(project_id, scene, "lipsync", shot="shot_02")
-    with pytest.raises(StepNotReadyError, match="Mark the speaker's face"):
-        pipeline.redo(project_id, scene, "lipsync", shot="shot_02")
-    assert kit.calls_of(ModelType.LIPSYNC) == []
-    # Shots without dialogue need nothing marked.
-    assert lipsync_status(pipeline, project_id, scene, "shot_01").needs is None
+    assert (status.state, status.ready, status.needs) == ("pending", True, None)
+    pipeline.run(project_id, scene, "lipsync", shot="shot_02")
+
+    # It looks for the speaker (the hero, the shot's one character) in the shot's video, by their reference image.
+    [call] = found_speakers.calls
+    video = pipeline.read_take(project_id, scene, "video", shot="shot_02")
+    hero = reference(pipeline, project_id, "hero")
+    assert (call.media, call.speaker, call.others, call.mark, call.video) == (video, [hero], [], None, True)
+    [request] = kit.calls_of(ModelType.LIPSYNC)
+    shape = mp4_shape(video)
+    assert shape is not None
+    seconds, width, height = shape
+    middle = (width // 4, height // 4, width * 3 // 4, height * 3 // 4)
+    assert request.speaker_boxes == (middle,) * round(seconds * 24)
+    assert request.speaker is None
+    # Shots without dialogue have no lip sync.
+    assert lipsync_status(pipeline, project_id, scene, "shot_01").state == "skipped"
 
 
-def test_the_marked_speaker_reaches_the_lipsync_model(pipeline, project_id, scene, kit):
+def test_the_other_characters_in_the_shot_are_told_apart_from_the_speaker(pipeline, project_id, kit, found_speakers):
+    pipeline.add_character(project_id, "Mara", "A ferry captain", character_id="mara")
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots=[
+        shot("Mara and the hero talk", characters=["mara", "hero"], location="town", line="You came back.",
+             speaker="mara", line_kind="dialogue"),
+    ]))
+    scene = pipeline.new_scene(project_id)
+
+    pipeline.run_all(project_id, scene)
+
+    [call] = found_speakers.calls
+    mara, hero = (reference(pipeline, project_id, each) for each in ("mara", "hero"))
+    assert (call.speaker, call.others) == ([mara], [[hero]])
+
+
+def test_a_marked_speaker_is_followed_through_the_video(pipeline, project_id, scene, kit, found_speakers):
     video_made(pipeline, project_id, scene)
 
     mark(pipeline, project_id, scene, 0.25)
@@ -438,8 +470,72 @@ def test_the_marked_speaker_reaches_the_lipsync_model(pipeline, project_id, scen
         "needed": True,
     }
     pipeline.run(project_id, scene, "lipsync", shot="shot_02")
+    # The face under the mark is the speaker's: no reference images are needed to find them.
+    [call] = found_speakers.calls
+    assert (call.speaker, call.others, call.mark) == ([], [], (0.25, 0.4))
     [request] = kit.calls_of(ModelType.LIPSYNC)
-    assert request.speaker == (0.25, 0.4)
+    assert request.speaker_boxes is not None and request.speaker is None
+
+
+def test_a_mark_on_a_face_that_isnt_found_is_sent_as_the_point_it_is(pipeline, project_id, scene, kit, found_speakers):
+    video_made(pipeline, project_id, scene)
+    mark(pipeline, project_id, scene, 0.25)
+    found_speakers.finding = lambda call: None
+
+    pipeline.run(project_id, scene, "lipsync", shot="shot_02")
+
+    [request] = kit.calls_of(ModelType.LIPSYNC)
+    assert (request.speaker, request.speaker_boxes) == ((0.25, 0.4), None)
+
+
+def test_a_speaker_who_isnt_found_fails_saying_what_to_do(pipeline, project_id, scene, kit, found_speakers):
+    video_made(pipeline, project_id, scene)
+    found_speakers.finding = lambda call: speaker_faces.Found([None] * 96, 64, 36)
+
+    with pytest.raises(StepFailedError, match=re.escape(
+        "Hero's face wasn't found in the video. Mark it on the keyframe, or turn lip sync off for this shot if their "
+        "mouth isn't seen"
+    )):
+        pipeline.run(project_id, scene, "lipsync", shot="shot_02")
+    assert kit.calls_of(ModelType.LIPSYNC) == []
+
+
+def test_a_speaker_whose_reference_image_shows_no_face_is_asked_to_be_marked(pipeline, project_id, scene, kit,
+                                                                             found_speakers):
+    video_made(pipeline, project_id, scene)
+
+    def no_face(call):
+        raise speaker_faces.NoReferenceFace("none")
+
+    found_speakers.finding = no_face
+
+    with pytest.raises(StepFailedError, match=re.escape(
+        "No face was found in Hero's reference image to look for in the video. Mark their face on the keyframe"
+    )):
+        pipeline.run(project_id, scene, "lipsync", shot="shot_02")
+
+
+def test_frames_where_the_face_is_too_small_for_the_model_are_left_alone(pipeline, project_id, scene, kit,
+                                                                        found_speakers, monkeypatch):
+    video_made(pipeline, project_id, scene)
+    model_of = StepContext.model
+    monkeypatch.setattr(StepContext, "model", lambda ctx, step: dataclasses.replace(
+        model_of(ctx, step), min_face_pixels=40 if step.NAME == "lipsync" else 0))
+    # A wide shot where the face is 30 pixels, then a close-up where it's 60.
+    small, large = (100, 50, 130, 80), (50, 20, 110, 80)
+    found_speakers.finding = lambda call: speaker_faces.Found([small, None, large], 1280, 720)
+
+    pipeline.run(project_id, scene, "lipsync", shot="shot_02")
+
+    [request] = kit.calls_of(ModelType.LIPSYNC)
+    assert request.speaker_boxes == (None, None, large)
+    # Too small everywhere, it says so.
+    found_speakers.finding = lambda call: speaker_faces.Found([small, small], 1280, 720)
+    with pytest.raises(StepFailedError, match=re.escape(
+        "Hero's face is too small in the video for the lip sync model to follow (it needs a face at least 40 pixels "
+        "wide and tall)"
+    )):
+        pipeline.redo(project_id, scene, "lipsync", shot="shot_02")
 
 
 def test_moving_the_speaker_makes_lipsync_stale(pipeline, project_id, scene, kit):
@@ -461,13 +557,27 @@ def test_another_keyframe_take_needs_the_speaker_marked_again(pipeline, project_
     pipeline.redo(project_id, scene, "keyframe", shot="shot_02")
 
     assert lipsync_status(pipeline, project_id, scene).needs == (
-        "The speaker's face was marked on keyframe take 1, and take 2 is in use; mark it again"
+        "The speaker's face was marked on keyframe take 1, and take 2 is in use; mark it again, or clear the mark to "
+        "have lip sync find them"
     )
     # Moved, the mark has to be on the keyframe in use; left as it was, it can be sent back (with other settings).
     with pytest.raises(ValueError, match="Keyframe take 2 is in use; mark the speaker on that one"):
         mark(pipeline, project_id, scene, 0.3)
     mark(pipeline, project_id, scene, 0.3, keyframe=2)
     assert lipsync_status(pipeline, project_id, scene).needs is None
+
+
+def test_clearing_the_mark_has_lip_sync_find_the_speaker(pipeline, project_id, scene, kit, found_speakers):
+    video_made(pipeline, project_id, scene)
+    mark(pipeline, project_id, scene, 0.25)
+    pipeline.redo(project_id, scene, "keyframe", shot="shot_02")
+
+    pipeline.set_settings(project_id, scene, "lipsync", {"speaker": None}, shot="shot_02")
+
+    assert lipsync_status(pipeline, project_id, scene).needs is None
+    run_through(pipeline, project_id, scene, "video", "lipsync")
+    hero = reference(pipeline, project_id, "hero")
+    assert (found_speakers.calls[-1].speaker, found_speakers.calls[-1].mark) == ([hero], None)
 
 
 def test_lipsync_turned_off_for_a_shot_is_not_needed_at_once_and_keeps_its_takes(pipeline, project_id, scene, kit):
@@ -504,7 +614,7 @@ def test_lipsync_turned_back_on_uses_its_take_again(pipeline, project_id, scene,
     assert lipsync_status(pipeline, project_id, scene).state == "pending"
 
 
-def test_lipsync_can_be_turned_off_before_the_speaker_is_marked(pipeline, project_id, scene, kit):
+def test_lipsync_can_be_turned_off_before_it_runs(pipeline, project_id, scene, kit):
     video_made(pipeline, project_id, scene)
 
     pipeline.set_settings(project_id, scene, "lipsync", {"needed": False}, shot="shot_02")
@@ -514,9 +624,10 @@ def test_lipsync_can_be_turned_off_before_the_speaker_is_marked(pipeline, projec
     pipeline.run_all(project_id, scene)
     assert kit.calls_of(ModelType.LIPSYNC) == []
     assert states(pipeline, project_id, scene, "assembly") == {("assembly", None): "done"}
-    # On again, it waits for the speaker.
+    # On again, it's made, finding the speaker by their reference image.
     pipeline.set_settings(project_id, scene, "lipsync", {"needed": True}, shot="shot_02")
-    assert lipsync_status(pipeline, project_id, scene).needs == "Mark the speaker's face on the keyframe"
+    status = lipsync_status(pipeline, project_id, scene)
+    assert (status.state, status.ready, status.needs) == ("pending", True, None)
 
 
 def test_a_marked_speaker_stays_when_another_keyframe_take_is_chosen(pipeline, project_id, scene, kit):

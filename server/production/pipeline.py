@@ -79,6 +79,7 @@ from server.production.models import (
 from server.production.names import Names, with_names
 from server.production.outputs import output_key
 from server.production.steps.base_step import Plan, Step, StepError
+from server.production.steps.lipsync_step import FoundSpeaker, LipSyncStep, find_speaker
 from server.production.steps.reference_image_step import (
     must_match,
     must_match_message,
@@ -1702,6 +1703,13 @@ class Pipeline:
         (marking the speaker on a keyframe; see Step.affected_by)."""
         ctx = self._context(project_id, scene)
         return dependents.in_scene(ctx, Action(step_name, self._target(ctx, step_name, scene, shot, effect)))
+
+    @_logged
+    def found_speaker(self, project_id: str, scene: int, shot: str) -> FoundSpeaker:
+        """Where lip sync finds a dialogue shot's speaker on its keyframe in use (or its video's first frame), as it
+        does in each frame of the video, for the user to check before it runs (see find_speaker)."""
+        ctx = self._context(project_id, scene)
+        return find_speaker(ctx, self._made_target(ctx, LipSyncStep.NAME, scene, shot))
 
     @_logged
     def asset_dependents(

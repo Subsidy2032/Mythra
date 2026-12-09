@@ -121,6 +121,9 @@ class SoundInput:
 class LipSyncInput:
     video: bytes
     audio: bytes
+    # The speaker's face in each frame of the video, as a box in pixels (left, top, right, bottom), or None in a frame
+    # where they aren't seen; as many as the video has frames. None when the speaker wasn't found that way.
+    speaker_boxes: tuple[tuple[int, int, int, int] | None, ...] | None = None
     # Where the speaker's face is in the video's first frame, as fractions (x, y) of its width and height from the top
-    # left; None leaves the face to the model.
+    # left: a mark on a face the step couldn't find. None leaves the face to speaker_boxes, or else to the model.
     speaker: tuple[float, float] | None = None

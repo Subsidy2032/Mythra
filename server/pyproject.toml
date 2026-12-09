@@ -14,6 +14,8 @@ dependencies = [
     "mutagen==1.48.1",
     # Mixes a scene's sound when it's assembled (server/production/assembly.py).
     "numpy==2.5.4",
+    # Finds the speaker's face in each frame for lip sync (server/production/speaker_faces.py), on the CPU.
+    "opencv-python-headless==5.1.0.95",
     "psycopg[binary]==3.3.6",
     "pydantic==2.14.1",
     "pydantic-settings==2.16.0",

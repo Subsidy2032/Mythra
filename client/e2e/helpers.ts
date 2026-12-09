@@ -68,15 +68,8 @@ export async function project(request: APIRequestContext, { scripted = false } =
 
 type Call = Awaited<ReturnType<typeof asAlice>>;
 
-/**
- * Produces scene 1 whole, as the user does: a run, which stops before Mara's lip sync, marking her face on shot 2's
- * keyframe, and a run of the rest.
- */
+/** Produces scene 1 whole, with a run; Mara's lip sync finds her by her reference image. */
 export async function produceScene(call: Call, request: APIRequestContext) {
-  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
-  await moveJobs(request, "finish");
-  const speaker = { x: 0.5, y: 0.4, keyframe: 1 };
-  await call("PUT", "/projects/night-signal/scenes/1/slots/lipsync/settings?shot=shot_02", { data: { speaker } });
   await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
   await moveJobs(request, "finish");
 }

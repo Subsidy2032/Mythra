@@ -475,6 +475,20 @@ button.input {
   pointer-events: none;
 }
 
+/* The face lip sync finds by the speaker's reference images, while none is marked: an outline, lighter than a mark. */
+.speakerFound {
+  position: absolute;
+  border: 2px dashed #fff;
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6);
+  pointer-events: none;
+}
+
+.speakerActions {
+  display: flex;
+  justify-content: flex-start;
+}
+
 /* Whether the output is needed: a checkbox the user turns off for one that isn't. */
 .needed {
   display: grid;

@@ -522,10 +522,10 @@ def test_a_scene_run_makes_outputs_of_different_models_side_by_side(live_pipelin
 
     finished = live_queue.get(job.id)
     assert (finished.status, finished.error) == ("succeeded", None)
-    # All but the dialogue shot's lip sync, which waits for its speaker to be marked, and the scene made from it.
+    # Everything, the dialogue shot's lip sync too, which finds its speaker by their reference image.
     unfinished = {(status.step, status.target.shot) for status in live_pipeline.status(live_project, scene)
                   if status.state not in ("done", "skipped")}
-    assert unfinished == {("lipsync", "shot_02"), ("assembly", None)}
+    assert unfinished == set()
 
 
 def video_ready(pipeline, project_id) -> int:

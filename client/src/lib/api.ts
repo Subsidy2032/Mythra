@@ -148,7 +148,7 @@ export type Slot = {
  */
 export type SlotSettings = {
   // Lip sync: the speaker's face, marked on the shot's keyframe (or for a shot without one, its video's first frame);
-  // it can't be made without it.
+  // null or left out to have lip sync find them by their reference images.
   speaker?: SpeakerMark | null;
   // False when the user turned it off for the output (lip sync for a shot whose speaker's mouth isn't seen), which
   // makes it not needed; its takes are kept, for when it's turned back on.
@@ -1402,6 +1402,25 @@ export function getChangeReferences(token: string, projectId: string, slot: Slot
 /** The scene's outputs made from this one, with a take in use: what another take of it puts out of date. */
 export function getDependents(token: string, projectId: string, slot: SlotRef): Promise<Output[]> {
   return request(`${slotPath(projectId, slot)}/dependents${slotQuery(slot)}`, { token });
+}
+
+/**
+ * Where lip sync finds a dialogue shot's speaker on the picture they'd be marked on (its keyframe in use, or its video's
+ * first frame), by their reference images, as it does in each frame of the video when they aren't marked: their name,
+ * the picture and its take, and the face's box as fractions of the picture (left, top, width, height), or null with a
+ * message saying why it isn't found.
+ */
+export type FoundSpeaker = {
+  speaker: string | null;
+  picture: "keyframe" | "video";
+  take: number | null;
+  box: [number, number, number, number] | null;
+  message: string | null;
+};
+
+/** Where lip sync finds the speaker of the shot of a lip sync output (see FoundSpeaker). */
+export function getFoundSpeaker(token: string, projectId: string, slot: SlotRef): Promise<FoundSpeaker> {
+  return request(`${slotPath(projectId, slot)}/speaker${slotQuery(slot)}`, { token });
 }
 
 /** What one of a scene's outputs and each of its takes cost, and what another take costs. */

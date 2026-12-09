@@ -7,6 +7,7 @@ from conftest import kit_mp3, script_dict, wav
 
 from server.clients.payloads import SpeechInput
 from server.constants.ai_platforms import ModelType
+from server.production import speaker_faces
 from server.production.pipeline import VOICE_SAMPLE_LINE
 
 SCENE_1 = "/projects/test-movie/scenes/1"
@@ -14,8 +15,8 @@ SCENE_1 = "/projects/test-movie/scenes/1"
 
 @pytest.fixture
 def produced(client, project_id, worker):
-    """Scene 1 of the test project, fully produced through run_all jobs: the first stops before lip sync, which waits
-    for the dialogue shot's speaker to be marked, and the second, after marking it, does the rest."""
+    """Scene 1 of the test project, fully produced through run_all jobs, with the dialogue shot's speaker marked
+    after the first, so the second makes its lip sync again from the mark."""
     assert client.post(f"/projects/{project_id}/scenes", json={}).json() == {"number": 1}
     for _ in range(2):
         job = client.post(SCENE_1 + "/jobs", json={"action": "run_all"}).json()
@@ -622,6 +623,26 @@ def test_setting_an_outputs_settings(client, project_id, produced):
     stale = {(row["step"], row["target"]["shot"]) for row in client.get(SCENE_1 + "/status").json()
              if row["state"] == "stale"}
     assert stale == {("lipsync", "shot_02")}
+
+
+def test_where_lip_sync_finds_the_speaker_on_the_keyframe(client, project_id, produced, found_speakers):
+    path = SCENE_1 + "/slots/lipsync/speaker"
+
+    found = client.get(path, params={"shot": "shot_02"}).json()
+
+    # Found in the middle of the keyframe (the fake finder's answer), whether or not it's marked.
+    assert {key: found[key] for key in ("speaker", "picture", "take", "message")} == {
+        "speaker": "Hero", "picture": "keyframe", "take": 1, "message": None,
+    }
+    assert found["box"] == pytest.approx([0.25, 0.25, 0.5, 0.5], abs=0.02)
+    call = found_speakers.calls[-1]
+    assert (call.video, call.mark, len(call.speaker), call.others) == (False, None, 1, [])
+    found_speakers.finding = lambda call: speaker_faces.Found([None], 64, 36)
+    assert client.get(path, params={"shot": "shot_02"}).json()["message"] == (
+        "No face on the keyframe looks like Hero's reference image"
+    )
+    narration = client.get(path, params={"shot": "shot_01"}).json()
+    assert (narration["box"], narration["message"]) == (None, "Only dialogue shots need lip sync")
 
 
 def test_slot_target_errors(client, project_id, produced):

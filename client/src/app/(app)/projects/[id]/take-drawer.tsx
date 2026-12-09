@@ -15,6 +15,7 @@ import type {
   Script,
   Slot,
   SlotStatus,
+  FoundSpeaker,
   SpeakerMark,
   StepInfo,
   Take,
@@ -85,7 +86,8 @@ const ACCEPT: Record<StepInfo["media"], string> = {
  * step's model type (none for a step made without one); model: the one the project's step uses. seedable: whether the step's model takes a seed; seed: the one the next run uses, if any,
  * with where it comes from (inherited, when it isn't the output's own). busy: a job of the project runs, so edits wait.
  * speakerPicture: for an output whose step has the speaker setting (lip sync), the picture the speaker is marked on
- * (the shot's keyframe in use, or for a shot without one, its video's); undefined for other outputs.
+ * (the shot's keyframe in use, or for a shot without one, its video's); undefined for other outputs. foundSpeaker:
+ * where lip sync finds the speaker on that picture by their reference images, or null when it couldn't be asked.
  */
 export function TakeDrawer({
   projectId,
@@ -110,6 +112,7 @@ export function TakeDrawer({
   seed,
   maxSeed,
   speakerPicture,
+  foundSpeaker,
 }: {
   projectId: string;
   output: Output;
@@ -133,6 +136,7 @@ export function TakeDrawer({
   seed: SeedInUse;
   maxSeed: number;
   speakerPicture?: SpeakerPicture;
+  foundSpeaker?: FoundSpeaker | null;
 }) {
   const { message, needs, ready } = status;
   const needed = needsWork(status.state);
@@ -219,6 +223,7 @@ export function TakeDrawer({
           <SpeakerMarker
             picture={speakerPicture}
             mark={slot.settings.speaker ?? null}
+            found={foundSpeaker ?? null}
             disabled={pending || busy}
             title={busyTitle}
             onMark={(mark) => run(() => saveSettings(projectId, output, { ...slot.settings, speaker: mark }))}
@@ -438,28 +443,33 @@ export type SpeakerPicture = { kind: "keyframe" | "video"; url: string | null; t
 
 /**
  * Who speaks in the shot: the keyframe in use (or the video's first frame), where a click marks the speaker's face (and
- * saves it at once), with a dot on the face marked, unless it was marked on another take. A click from the keyboard has
- * no position, so it marks nothing.
+ * saves it at once), with a dot on the face marked, unless it was marked on another take. Unmarked, lip sync finds the
+ * speaker by their reference images in each frame of the video, and the face it finds on this picture (found) is
+ * outlined; a mark can be cleared to go back to that. A click from the keyboard has no position, so it marks nothing.
  */
 function SpeakerMarker({
   picture,
   mark,
+  found,
   disabled,
   title,
   onMark,
 }: {
   picture: SpeakerPicture;
   mark: SpeakerMark | null;
+  found: FoundSpeaker | null;
   disabled: boolean;
   title?: string;
-  onMark: (mark: SpeakerMark) => void;
+  onMark: (mark: SpeakerMark | null) => void;
 }) {
   const { kind, url, take } = picture;
   const marked = mark && (kind === "keyframe" ? mark.keyframe : mark.video);
   const shown = mark && take !== null && marked === take ? mark : null;
+  const outline = !mark && found?.box && found.take === take ? found.box : null;
+  const speaker = found?.speaker ?? "the speaker";
   return (
     <section className={styles.speaker} aria-labelledby="speaker-title">
-      <h3 id="speaker-title">Who speaks</h3>
+      <h3 id="speaker-title">Who speaks{found?.speaker ? `: ${found.speaker}` : ""}</h3>
       {url && take !== null ? (
         <>
           <button
@@ -489,18 +499,41 @@ function SpeakerMarker({
                 data-testid="speaker-dot"
               />
             )}
+            {outline && (
+              <span
+                className={styles.speakerFound}
+                style={{
+                  left: `${outline[0] * 100}%`,
+                  top: `${outline[1] * 100}%`,
+                  width: `${outline[2] * 100}%`,
+                  height: `${outline[3] * 100}%`,
+                }}
+                data-testid="speaker-found"
+              />
+            )}
           </button>
           <p className={controls.hint}>
             {shown
-              ? "Lip sync moves the mouth of the face under the dot. Click another face to move it."
-              : "Click the speaker's face, so lip sync moves their mouth and not someone else's."}
+              ? "Lip sync follows the face under the dot through the video. Click another face to move it."
+              : mark
+                ? "The speaker's face was marked on another take. Click it again here, or let lip sync find them."
+                : outline
+                  ? `Lip sync looks for ${speaker} in each frame of the video by their reference image, and finds them here. If that's the wrong face, click the right one.`
+                  : `${found?.message ? `${found.message}. ` : ""}Lip sync looks for ${speaker} in each frame of the video by their reference image; to choose the face yourself, click it.`}
           </p>
+          {mark && (
+            <div className={styles.speakerActions}>
+              <button type="button" className={controls.secondary} disabled={disabled} title={title} onClick={() => onMark(null)}>
+                Let lip sync find them
+              </button>
+            </div>
+          )}
         </>
       ) : (
         <p className={controls.hint}>
           {kind === "keyframe"
-            ? "The speaker's face is marked on the shot's keyframe, once it has one."
-            : "The shot has no keyframe, so the speaker's face is marked on its video's first frame, once it's made."}
+            ? `Lip sync looks for ${speaker} by their reference image, and shows where on the shot's keyframe once it has one.`
+            : `The shot has no keyframe, so where lip sync finds ${speaker} shows on its video's first frame, once it's made.`}
         </p>
       )}
     </section>

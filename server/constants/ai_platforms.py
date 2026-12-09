@@ -68,6 +68,9 @@ class Model:
     # How many speakers' voices a video model that speaks lines takes, each a voice of its platform (as a speech
     # model's voices are), so a character sounds the same in every clip; 0 when it takes none.
     max_voices: int = 0
+    # The smallest face a lip sync model can follow, in pixels of width and of height; 0 when it doesn't say. Frames
+    # where the speaker's face is smaller are left as they are.
+    min_face_pixels: int = 0
     retired: bool = False
     # The model new projects use for steps of its type; one per type.
     is_default: bool = False

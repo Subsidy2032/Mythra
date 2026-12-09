@@ -122,41 +122,43 @@ test("running the scene says what it will make, then makes it", async ({ page, r
     "Scene1",
   ]);
   await expect(dialog).toContainText("That's about $2.20, at one take of each.");
-  // Mara's lip sync needs her face marked first, so the run stops before it.
-  await expect(dialog.getByRole("list").last()).toHaveText(["Lip sync · Shot 2 Mark the speaker's face on the keyframe"]);
   await dialog.getByRole("button", { name: "Run" }).click();
   await expect(jobsBar(page)).toContainText("Everything in Scene 1");
   await expect(page.getByRole("button", { name: "Running…" })).toBeDisabled();
   await moveJobs(request, "finish");
 
   await expect(jobsBar(page)).toBeHidden();
-  await expect(shots(page).nth(2).getByRole("link", { name: "Video: Done, take 1" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "All done" })).toBeDisabled();
+  // Mara's lip sync too: it finds her by her reference image, so nothing waits for her face to be marked.
+  await expect(shots(page).nth(2).getByRole("link", { name: "Lip sync: Done, take 1" })).toBeVisible();
   const [job] = (await apiState(request)).jobs.slice(-1);
   expect(job.kind).toBe("run_all");
+});
 
-  // Marking her face on the keyframe lets her lip sync, and the rest, be made.
-  await shots(page).nth(2).getByRole("link", { name: "Lip sync: Waiting" }).click();
-  await expect(drawer(page)).toContainText("Mark the speaker's face on the keyframe.");
-  await expect(drawer(page).getByRole("button", { name: "Make it" })).toBeDisabled();
+test("lip sync shows where it finds the speaker, and a mark on their face is used instead", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await openScene(page);
+
+  await shots(page).nth(2).getByRole("link", { name: "Lip sync: Done, take 1" }).click();
+  await expect(drawer(page).getByRole("heading", { name: "Who speaks: Mara" })).toBeVisible();
+  await expect(drawer(page).getByTestId("speaker-found")).toBeVisible();
+  await expect(drawer(page)).toContainText("Lip sync looks for Mara in each frame of the video by their reference image, and finds them here.");
   await expect(drawer(page).getByTestId("speaker-dot")).toHaveCount(0);
+
   await drawer(page).getByRole("button", { name: "Mark the speaker's face" }).click({ position: { x: 20, y: 10 } });
   await expect(drawer(page).getByTestId("speaker-dot")).toBeVisible();
-  await expect(drawer(page)).not.toContainText("Mark the speaker's face on the keyframe.");
-  await expect(drawer(page).getByRole("button", { name: "Make it" })).toBeEnabled();
+  await expect(drawer(page).getByTestId("speaker-found")).toHaveCount(0);
   const speaker = (await apiState(request)).scenes["night-signal"]["1"].slots["lipsync/shot_02"].settings.speaker;
   expect(speaker.keyframe).toBe(1);
   expect(speaker.x).toBeGreaterThan(0);
   expect(speaker.y).toBeGreaterThan(0);
-  await page.keyboard.press("Escape");
 
-  await page.getByRole("button", { name: "Run scene" }).click();
-  await expect(dialog.getByRole("list").first().getByRole("listitem")).toHaveText(["Lip sync1about $0.30", "Scene1"]);
-  await dialog.getByRole("button", { name: "Run" }).click();
-  // The click returns before the page queues the job, so it's only moved on once the page shows it.
-  await expect(jobsBar(page)).toContainText("Everything in Scene 1");
-  await moveJobs(request, "finish");
-  await expect(page.getByRole("button", { name: "All done" })).toBeDisabled();
-  await expect(shots(page).nth(2).getByRole("link", { name: "Lip sync: Done, take 1" })).toBeVisible();
+  // Cleared, lip sync finds her again.
+  await drawer(page).getByRole("button", { name: "Let lip sync find them" }).click();
+  await expect(drawer(page).getByTestId("speaker-found")).toBeVisible();
+  await expect(drawer(page).getByTestId("speaker-dot")).toHaveCount(0);
+  expect((await apiState(request)).scenes["night-signal"]["1"].slots["lipsync/shot_02"].settings.speaker).toBeNull();
 });
 
 test("costs show with each take, each shot, the scene and the project", async ({ page, request }) => {
@@ -205,7 +207,7 @@ test("lip sync is turned off for a shot that doesn't need it, and back on, using
   const off = lipsync.getByRole("link", { name: "Lip sync: Not needed" });
   await expect(off).toContainText("Turned off for this shot");
   const settings = (await apiState(request)).scenes["night-signal"]["1"].slots["lipsync/shot_02"].settings;
-  expect(settings).toEqual({ speaker: { x: 0.5, y: 0.4, keyframe: 1 }, needed: false });
+  expect(settings).toEqual({ needed: false });
 
   await off.click();
   await drawer(page).getByRole("checkbox", { name: "Needs lip sync" }).check();
@@ -432,7 +434,8 @@ test("a keyframe take is changed by describing the change, saying first what tha
   await shots(page).nth(2).getByRole("link", { name: "Keyframe: Done, take 1" }).click();
   const warning = drawer(page).getByTestId("change-dependents");
   await expect(warning).toContainText("puts out of date: Video, Lip sync and Scene, in scene 1");
-  await expect(warning).toContainText("The speaker's face has to be marked again on the new keyframe.");
+  // Lip sync finds the speaker on the new keyframe by itself: only a marked face has to be marked again.
+  await expect(warning).not.toContainText("has to be marked again");
   await drawer(page).getByLabel(/Change take 1/).fill("Remove the water drops");
   await drawer(page).getByRole("button", { name: "Change take 1" }).click();
   await expect(drawer(page).getByRole("button", { name: "Change take 1" })).toBeDisabled();

@@ -4,6 +4,7 @@ import {
   getAssetSlot,
   getChangeReferences,
   getDependents,
+  getFoundSpeaker,
   getOutputCosts,
   getReferenceChangeReferences,
   getReferenceCosts,
@@ -199,7 +200,9 @@ export async function OutputDrawer({
   // What isn't needed has nothing to show or do, unless the user turned it off, which can be undone.
   if (!parsed || !status || (status.state === "skipped" && !turnedOff(status))) return null;
   const { step, target } = parsed;
-  const [slot, models, dependents, costs, references] = await Promise.all([
+  const marksSpeaker = step.settings.includes("speaker") && !!target.shot;
+  const speakerStep = rules.steps.find((each) => each.settings.includes("speaker"));
+  const [slot, models, dependents, costs, references, foundSpeaker] = await Promise.all([
     target.asset_kind
       ? getAssetSlot(token, project.id, target.asset_kind, target.asset_id!, target.image ?? undefined)
       : getSlot(token, project.id, slotOf(step.name, target)),
@@ -219,7 +222,15 @@ export async function OutputDrawer({
       : target.asset_kind
         ? getReferenceChangeReferences(token, project.id, target.asset_kind, target.asset_id!, target.image)
         : getChangeReferences(token, project.id, slotOf(step.name, target)),
+    // Where lip sync finds the speaker on the keyframe, shown until they're marked; the panel works without it.
+    marksSpeaker ? getFoundSpeaker(token, project.id, slotOf(step.name, target)).catch(() => null) : null,
   ]);
+  // A new picture asks for the speaker again only in the shots where they're marked on it; elsewhere lip sync finds
+  // them again.
+  const speakerDependents = dependents.filter((each) => each.step === speakerStep?.name);
+  const speakerSlots = await Promise.all(
+    speakerDependents.map((each) => getSlot(token, project.id, slotOf(each.step, each.target))),
+  );
   const names = inputNames(project, rules, statuses, scene, output!, numbering, sceneName);
   const changeImage = changeImageOf(names, rules, scene, sceneName, numbering);
   const urlOf = (take: number) =>
@@ -270,7 +281,7 @@ export async function OutputDrawer({
               // keyframe.
               speakerMarked:
                 (!video || !statuses.some((each) => each.step === posterStep?.name && each.target.shot === target.shot)) &&
-                dependents.some((each) => rules.steps.find((other) => other.name === each.step)?.settings.includes("speaker")),
+                speakerSlots.some((each) => !!each.settings.speaker),
               maxChars: rules.max_change_chars,
               references: {
                 max: references.max,
@@ -288,7 +299,8 @@ export async function OutputDrawer({
       seed={seedOf(project, status, step.model_type)}
       maxSeed={rules.max_seed}
       // The speaker is marked on the shot's keyframe in use, which poster is, or for a shot without one, its video.
-      speakerPicture={step.settings.includes("speaker") ? speakerPicture(project, statuses, posterStep?.name, picture, target) : undefined}
+      speakerPicture={marksSpeaker ? speakerPicture(project, statuses, posterStep?.name, picture, target) : undefined}
+      foundSpeaker={foundSpeaker}
     />
   );
 }

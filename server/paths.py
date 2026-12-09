@@ -22,6 +22,11 @@ ENV_FILE = SERVER_DIR.parent / ".env"
 ALEMBIC_INI_FILE = SERVER_DIR / "alembic.ini"
 MODEL_LIMITS_FILE = SERVER_DIR / "model_limits.toml"
 MODEL_PRICES_FILE = SERVER_DIR / "model_prices.toml"
+# The face models that find a shot's speaker for lip sync (server/production/speaker_faces.py), downloaded into the
+# server's image (server/Dockerfile), outside the server's code, which development mounts over.
+FACE_MODELS_DIR = Path("/opt/mythra/face-models")
+FACE_DETECTOR_FILE = FACE_MODELS_DIR / "face_detection_yunet_2023mar.onnx"
+FACE_RECOGNIZER_FILE = FACE_MODELS_DIR / "face_recognition_sface_2021dec.onnx"
 
 # Paths that may legitimately be missing (settings can come from real environment variables instead).
 OPTIONAL_PATHS = {"ENV_FILE"}

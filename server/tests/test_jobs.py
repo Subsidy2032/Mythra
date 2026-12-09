@@ -7,7 +7,7 @@ from sqlalchemy import func, select, update
 
 from server.constants.ai_platforms import ModelType
 from server.db.tables import JOB_KINDS, JOB_STATUSES, JobRow
-from server.production import failures
+from server.production import failures, speaker_faces
 from server.production.jobs import JobFinishedError, JobKind, JobNotFoundError, JobStatus, ProjectBusyError, _params
 from server.production.models import TakeInput
 from server.production.store import ProjectNotFoundError, SceneNotFoundError
@@ -53,26 +53,30 @@ def test_worker_runs_a_scene_and_records_each_target(pipeline, queue, worker, pr
 
     assert (finished.id, finished.status, finished.error) == (job.id, "succeeded", None)
     assert finished.finished_at is not None
-    # Every slot of the scene that's needed ran once, the script first, except the dialogue shot's lip sync, which
-    # waits for its speaker to be marked, and the scene put together from it.
+    # Every slot of the scene that's needed ran once, the script first.
     unfinished = {key for key, state in states(pipeline, project_id, scene).items() if state not in ("done", "skipped")}
-    assert unfinished == {("lipsync", "shot_02"), ("assembly", None)}
+    assert unfinished == set()
     assert finished.progress[0] == {"step": "script", "scene": scene}
     needed = [status for status in pipeline.status(project_id, scene) if status.state != "skipped"]
-    assert len(finished.progress) == len(needed) - 2
+    assert len(finished.progress) == len(needed)
     assert worker.run_once() is None
 
 
-def test_a_job_for_lipsync_without_its_speaker_fails_saying_so(pipeline, queue, worker, project_id):
+def test_a_job_for_lipsync_whose_speaker_isnt_found_fails_saying_so(pipeline, queue, worker, project_id,
+                                                                    found_speakers):
     scene = pipeline.new_scene(project_id)
     queue.enqueue_run(project_id, scene, "run_all")
     worker.run_once()
-    job = queue.enqueue_run(project_id, scene, "run", step="lipsync", shot="shot_02")
+    found_speakers.finding = lambda call: speaker_faces.Found([None, None], 64, 36)
+    job = queue.enqueue_run(project_id, scene, "redo", step="lipsync", shot="shot_02")
 
     finished = worker.run_once()
 
     assert (finished.id, finished.status) == (job.id, "failed")
-    assert finished.error == "lipsync can't run yet: scene 1, Shot 2: Mark the speaker's face on the keyframe"
+    assert finished.error == (
+        "lipsync failed for scene 1, Shot 2: Hero's face wasn't found in the video. Mark it on the keyframe, or turn "
+        "lip sync off for this shot if their mouth isn't seen"
+    )
 
 
 def test_a_running_job_shows_the_target_it_works_on(pipeline, queue, worker, project_id, kit):

@@ -61,8 +61,8 @@ def test_its_speaker_is_marked_on_the_video(pipeline, project_id, kit):
     scene = pipeline.new_scene(project_id)
     pipeline.run_all(project_id, scene)
 
-    [lipsync] = [status for status in pipeline.status(project_id, scene) if status.step == "lipsync"]
-    assert lipsync.needs == "Mark the speaker's face on the video's first frame"
+    # Unmarked, lip sync found the speaker in the video by their reference image.
+    assert states(pipeline, project_id, scene)[("lipsync", "shot_01")] == "done"
     with pytest.raises(ValueError, match="Video take 1 is in use"):
         pipeline.set_settings(project_id, scene, "lipsync", {"speaker": {"x": 0.5, "y": 0.5, "video": 2}},
                               shot="shot_01")
@@ -77,7 +77,8 @@ def test_its_speaker_is_marked_on_the_video(pipeline, project_id, kit):
     pipeline.redo(project_id, scene, "video", "shot_01")
     [lipsync] = [status for status in pipeline.status(project_id, scene) if status.step == "lipsync"]
     assert lipsync.needs == (
-        "The speaker's face was marked on video take 1, and take 2 is in use; mark it again"
+        "The speaker's face was marked on video take 1, and take 2 is in use; mark it again, or clear the mark to "
+        "have lip sync find them"
     )
 
 

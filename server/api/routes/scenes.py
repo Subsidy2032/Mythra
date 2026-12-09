@@ -27,6 +27,7 @@ from server.production.editor import Timeline
 from server.production.jobs import Job
 from server.production.models import ChangeReferences, Cut, SceneState, Script, Slot
 from server.production.pipeline import CaptionFormat, SlotStatus
+from server.production.steps.lipsync_step import FoundSpeaker
 from server.production.target import Action
 
 router = APIRouter(tags=["scenes"])
@@ -199,6 +200,13 @@ def dependents(
     """The scene's outputs made from this one, directly or through others, that have a take in use: what another take
     of it puts out of date."""
     return pipeline.dependents(project_id, scene, step, shot=shot, effect=effect)
+
+
+@router.get(SCENE + "/slots/lipsync/speaker")
+def found_speaker(project_id: str, scene: int, shot: str, pipeline: PipelineDep) -> FoundSpeaker:
+    """Where lip sync finds a dialogue shot's speaker on the picture they'd be marked on (its keyframe in use, or its
+    video's first frame), by their reference images, as it does in each frame of the video when they aren't marked."""
+    return pipeline.found_speaker(project_id, scene, shot)
 
 
 @router.put(SLOT + "/selected", status_code=204, dependencies=[Idle])

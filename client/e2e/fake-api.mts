@@ -704,15 +704,34 @@ function seedOf(project: Project, step: string, at: FakeTarget, pinned: number |
   return seed === undefined ? { seed: null, seed_from: null } : { seed, seed_from: "project" };
 }
 
-/** What a dialogue shot's lip sync needs before it runs, as LipSyncStep.needs says: its speaker marked on the keyframe in use. */
+/**
+ * What a dialogue shot's lip sync needs before it runs, as LipSyncStep.needs says: nothing, since it finds the speaker
+ * by their reference image, unless they're marked on another keyframe take than the one in use.
+ */
 function speakerNeeds(scene: FakeScene, at: FakeTarget): string | null {
   const mark = scene.slots[slotKey("lipsync", at)]?.settings.speaker;
-  if (!mark) return "Mark the speaker's face on the keyframe";
+  if (!mark) return null;
   const keyframe = scene.slots[slotKey("keyframe", at)]?.selected;
   if (keyframe && keyframe !== mark.keyframe) {
-    return `The speaker's face was marked on keyframe take ${mark.keyframe}, and take ${keyframe} is in use; mark it again`;
+    return `The speaker's face was marked on keyframe take ${mark.keyframe}, and take ${keyframe} is in use; mark it again, or clear the mark to have lip sync find them`;
   }
   return null;
+}
+
+/**
+ * Where lip sync finds a dialogue shot's speaker on its keyframe, as GET .../slots/lipsync/speaker says: the fake finds
+ * them in the same place on every keyframe, once the speaker's reference image is made.
+ */
+function foundSpeakerOf(project: Project, scene: FakeScene, at: FakeTarget) {
+  const shot = scriptOf(scene)?.shots.find((each) => each.id === at.shot);
+  const speaker = project.characters.find((each) => each.id === shot?.speaker)?.name ?? null;
+  const take = scene.slots[slotKey("keyframe", at)]?.selected ?? null;
+  const notFound = (message: string) => ({ speaker, picture: "keyframe", take, box: null, message });
+  if (!shot || shot.line_kind !== "dialogue" || !shot.line) return notFound("Only dialogue shots need lip sync");
+  if (!speaker) return notFound("The shot's line has no speaker to look for");
+  if (!take) return notFound("The shot has no keyframe yet");
+  if (!project.images[`character/${shot.speaker}`]) return notFound(`${speaker}'s reference image isn't made yet`);
+  return { speaker, picture: "keyframe", take, box: [0.4, 0.2, 0.2, 0.3], message: null };
 }
 
 /** Where every output of the scene stands, in the order of the steps, as GET .../status returns it. */
@@ -1941,6 +1960,15 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       entryOf(project, kind, id);
       return [200, changeReferencesOf(project, null, "reference_image", target({ asset_kind: kind, asset_id: id, image: image ?? null }))];
     },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/lipsync\/speaker(?:\?(.*))?$/,
+    async (_request, [projectId, number, query]) => [
+      200,
+      foundSpeakerOf(projectOf(projectId), sceneOf(projectId, Number(number)), slotTarget(number, query)),
+    ],
     "active",
   ],
   [

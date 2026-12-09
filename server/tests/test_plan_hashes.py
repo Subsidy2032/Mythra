@@ -1,14 +1,16 @@
-"""Every output's plan hash for a scene made with everything a film uses, pinned: a change to how steps plan that
-would put existing projects' outputs out of date (they compare these hashes) fails here first.
+"""Every output's plan hash for a scene made with everything a film uses, pinned as existing projects' takes recorded
+them: a change to how steps plan that would put those takes out of date fails here first.
 
-If a plan is meant to change, check that takes made before stay done some other way (as hash_basis or leaving a new
-param out when it has its old value do), and only then update PINNED.
+If a plan is meant to change, add what it was before to the step's older_plans (Step.older_plans), so takes made from
+it still count as made from the new one; PINNED stays as it is. Update it only for a change meant to put such takes out
+of date.
 """
 
+import dataclasses
 import json
 
 import pytest
-from conftest import run_all_marking_speakers, script_dict, shot, wav
+from conftest import produce, script_dict, shot, wav
 from test_end_cards import half_logo
 
 from server.constants.ai_platforms import ModelType
@@ -65,7 +67,7 @@ def scene(pipeline, project_id, kit):
                        track_id="whisper")
     kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(SCRIPT)
     number = pipeline.new_scene(project_id)
-    run_all_marking_speakers(pipeline, project_id, number)
+    produce(pipeline, project_id, number, marked=True)
     pipeline.add_graphic(project_id, "Logo", half_logo(), graphic_id="logo")
     video_take = pipeline.slot(project_id, number, "video", shot="shot_01").selected
     pipeline.edit_scene(project_id, number, Editing(
@@ -74,20 +76,20 @@ def scene(pipeline, project_id, kit):
                                                 effects={"sfx_01": EffectEdit(start_seconds=0.7, gain_db=1)})}},
         end_card=EndCard(graphic="logo", after_seconds=2),
     ))
-    pipeline.run_all(project_id, number)
+    produce(pipeline, project_id, number)
     return number
 
 
-def plan_hashes(pipeline, project_id, scene) -> dict[str, str]:
-    """Every output's plan hash, by its slot key: the scene's, then the reference images'."""
+def plans(pipeline, project_id, scene):
+    """The context, and every output's step and plan, by its slot key: the scene's, then the reference images'."""
     ctx = pipeline._context(project_id, scene)
-    hashes = {}
+    found = {}
     statuses = pipeline.status(project_id, scene) + pipeline.references(project_id)
     for status in statuses:
         step = STEPS_BY_NAME[status.step]
         target = Target(**{**status.target.__dict__})
-        hashes[target.slot_key(step.NAME)] = ctx.plan_hash(ctx.plan(step, target))
-    return hashes
+        found[target.slot_key(step.NAME)] = (step, ctx.plan(step, target))
+    return ctx, found
 
 
 def test_every_output_is_done(pipeline, project_id, scene):
@@ -95,5 +97,17 @@ def test_every_output_is_done(pipeline, project_id, scene):
     assert {status.state for status in statuses} <= {"done", "skipped"}
 
 
-def test_plans_are_as_pinned(pipeline, project_id, scene):
-    assert plan_hashes(pipeline, project_id, scene) == PINNED
+def test_takes_made_from_the_pinned_plans_are_made_from_todays(pipeline, project_id, scene):
+    ctx, found = plans(pipeline, project_id, scene)
+
+    assert set(found) == set(PINNED)
+    assert [key for key, (step, plan) in found.items() if not ctx.made_from(step, plan, PINNED[key])] == []
+
+
+def test_a_plan_unlike_the_pinned_ones_would_put_their_takes_out_of_date(pipeline, project_id, scene):
+    ctx, found = plans(pipeline, project_id, scene)
+    step, plan = found["lipsync/shot_02"]
+
+    moved = dataclasses.replace(plan, params={**plan.params, "line_start_seconds": 1.5})
+
+    assert not ctx.made_from(step, moved, PINNED["lipsync/shot_02"])

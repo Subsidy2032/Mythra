@@ -9,10 +9,10 @@ from fastapi.responses import FileResponse
 
 from server.api.deps import CurrentUserDep, Idle, PipelineDep, QueueDep
 from server.api.schemas import AssetOut, ChangeRequest, ExtraImageCreate, ExtraImageUpdate, SeedChoice, TakeChoice
+from server.production.dependents import Dependent
 from server.production.jobs import Job
 from server.production.models import AssetKind, ChangeReferences, ExtraImage, Slot
 from server.production.pipeline import SlotStatus
-from server.production.target import Action
 
 router = APIRouter(tags=["assets"])
 ASSETS = "/projects/{project_id}/assets"
@@ -99,9 +99,9 @@ def change_references(
 @router.get(ASSET + "/dependents")
 def dependents(
     project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep, image: str | None = None
-) -> list[Action]:
+) -> list[Dependent]:
     """The outputs of every scene made from the reference image, directly or through others, that have a take in use:
-    what another take of it puts out of date."""
+    what another take of it puts out of date, each with what it then asks of the user again (asks), or null."""
     return pipeline.asset_dependents(project_id, kind, asset_id, image=image)
 
 

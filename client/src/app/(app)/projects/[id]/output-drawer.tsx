@@ -201,7 +201,6 @@ export async function OutputDrawer({
   if (!parsed || !status || (status.state === "skipped" && !turnedOff(status))) return null;
   const { step, target } = parsed;
   const marksSpeaker = step.settings.includes("speaker") && !!target.shot;
-  const speakerStep = rules.steps.find((each) => each.settings.includes("speaker"));
   const [slot, models, dependents, costs, references, foundSpeaker] = await Promise.all([
     target.asset_kind
       ? getAssetSlot(token, project.id, target.asset_kind, target.asset_id!, target.image ?? undefined)
@@ -225,12 +224,6 @@ export async function OutputDrawer({
     // Where lip sync finds the speaker on the keyframe, shown until they're marked; the panel works without it.
     marksSpeaker ? getFoundSpeaker(token, project.id, slotOf(step.name, target)).catch(() => null) : null,
   ]);
-  // A new picture asks for the speaker again only in the shots where they're marked on it; elsewhere lip sync finds
-  // them again.
-  const speakerDependents = dependents.filter((each) => each.step === speakerStep?.name);
-  const speakerSlots = await Promise.all(
-    speakerDependents.map((each) => getSlot(token, project.id, slotOf(each.step, each.target))),
-  );
   const names = inputNames(project, rules, statuses, scene, output!, numbering, sceneName);
   const changeImage = changeImageOf(names, rules, scene, sceneName, numbering);
   const urlOf = (take: number) =>
@@ -277,11 +270,8 @@ export async function OutputDrawer({
               model: model ? `${model.platform}/${model.id}` : null,
               maxSeconds: model?.max_change_seconds ?? 0,
               dependents: describeOutputs(dependents, rules.steps, numbering),
-              // A video's new take asks for the speaker again only where it's marked on the video: a shot without a
-              // keyframe.
-              speakerMarked:
-                (!video || !statuses.some((each) => each.step === posterStep?.name && each.target.shot === target.shot)) &&
-                speakerSlots.some((each) => !!each.settings.speaker),
+              // What the outputs put out of date ask of the user again, such as a marked speaker on the new keyframe.
+              asks: [...new Set(dependents.flatMap((each) => (each.asks ? [each.asks] : [])))],
               maxChars: rules.max_change_chars,
               references: {
                 max: references.max,

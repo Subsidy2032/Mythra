@@ -59,7 +59,7 @@ Open https://localhost:9743, log in as `mythra` with that password, and choose a
 
 New projects start on the Mock platform, so you can walk through a whole project without any API keys. Choose real models in a project's form once you've added their keys to `.env`, then run `docker compose up -d` so the containers get them.
 
-To run local models, add `compose.gpu.yaml` (it needs the NVIDIA Container Toolkit):
+To run local models, add `compose.gpu.yaml` (it needs the NVIDIA Container Toolkit), and set `MYTHRA_SERVER_EXTRAS=local` in `.env` so every build of the server image has their libraries:
 
 ```sh
 docker compose -f compose.yaml -f compose.gpu.yaml up -d --build

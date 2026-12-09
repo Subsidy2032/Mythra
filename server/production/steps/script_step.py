@@ -2,7 +2,7 @@
 
 import copy
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Literal, get_args
 
 import pydantic
@@ -58,14 +58,16 @@ class Writes:
         """What it asks the script to contain, which a script written for something else isn't up to date with
         (the tracks it can use only change what it's told about, and end frames and keyframes are what a shot may
         have: a script without them is still up to date, and one that has what it no longer may is outdated)."""
-        content = {key: value for key, value in asdict(self).items() if key not in _NOT_CONTENT}
-        # Left out while it's allowed, as it was before it could be turned off, so those scripts keep their hash.
-        if self.dialogue:
-            del content["dialogue"]
-        return content
+        return {key: value for key, value in asdict(self).items() if key not in _NOT_CONTENT}
 
 
 _NOT_CONTENT = ("tracks", "end_frames", "optional_keyframes")
+
+
+def _before_dialogue(content: dict) -> dict:
+    """What a script was asked to write, as scripts recorded it before dialogue could be turned off: without it while
+    it's allowed."""
+    return {key: value for key, value in content.items() if not (key == "dialogue" and value)}
 # What a script writes in a workflow with everything: what scripts were asked before workflows.
 EVERYTHING = Writes()
 
@@ -160,14 +162,11 @@ class ScriptStep(Step):
             "style": project.style,
             "direction": direction,
             "documents": [[document.name, document.text] for document in project.documents],
+            "target_seconds": target_seconds,
+            # A workflow that asks for something else (no narration, one shot) makes scripts written for another out
+            # of date.
+            "writes": rules.content(),
         }
-        # Left out without a target, so scripts written before scenes had one aren't outdated.
-        if target_seconds is not None:
-            hash_basis["target_seconds"] = target_seconds
-        # Left out when it writes everything, as scripts did before workflows; a workflow that asks for something
-        # else (no narration, one shot) makes scripts written for another out of date.
-        if rules.content() != EVERYTHING.content():
-            hash_basis["writes"] = rules.content()
         return Plan(
             prompt=_prompt(
                 project, ctx.previous_summaries(), direction, _reference_limit(ctx), length, rules,
@@ -177,6 +176,17 @@ class ScriptStep(Step):
             # Documents are instructions, like the premise.
             hash_basis=hash_basis,
         )
+
+    def older_plans(self, plan):
+        # Until 2026-12-09, the scene's target length (from 2026-10-27) was left out when it had none, and what the
+        # script writes (from workflows, 2026-12-06) when it was everything, its dialogue while it was allowed.
+        basis = dict(plan.hash_basis)
+        if basis.get("target_seconds") is None:
+            del basis["target_seconds"]
+        writes = _before_dialogue(basis.pop("writes"))
+        if writes != _before_dialogue(EVERYTHING.content()):
+            basis["writes"] = writes
+        return [replace(plan, hash_basis=basis)]
 
     def produce(self, ctx, target, plan):
         # A script has many rules to keep (declared IDs, the bible's images, track kinds); reasoning keeps them.

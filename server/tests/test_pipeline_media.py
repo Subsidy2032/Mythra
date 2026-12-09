@@ -5,7 +5,7 @@ import re
 
 import pydantic
 import pytest
-from conftest import DEFAULT_OUTPUTS, mark_speakers, run_all_marking_speakers, script_dict, shot, states
+from conftest import DEFAULT_OUTPUTS, kit_mp3, mark_speakers, produce, script_dict, shot, states
 
 from server.clients.mock_client.mock_mp4 import mp4_shape
 from server.clients.payloads import AudioOutput
@@ -13,8 +13,10 @@ from server.constants.ai_platforms import Model, ModelType
 from server.production import speaker_faces
 from server.production.context import StepContext
 from server.production.models import LeftOutInput, TakeInput
-from server.production.pipeline import StepFailedError, StepNotReadyError
+from server.production.pipeline import STEPS_BY_NAME, StepFailedError, StepNotReadyError
+from server.production.steps.base_step import Plan
 from server.production.steps.shot_prompt import ONE_PICTURE
+from server.production.target import Target
 
 # Shot 1: no line, hero + sidekick at the town. Shot 2: hero's dialogue at the town. Shot 3: narration, nobody.
 THREE_SHOTS = script_dict(
@@ -451,11 +453,28 @@ def test_the_other_characters_in_the_shot_are_told_apart_from_the_speaker(pipeli
     ]))
     scene = pipeline.new_scene(project_id)
 
-    pipeline.run_all(project_id, scene)
-
+    produce(pipeline, project_id, scene)
     [call] = found_speakers.calls
     mara, hero = (reference(pipeline, project_id, each) for each in ("mara", "hero"))
     assert (call.speaker, call.others) == ([mara], [[hero]])
+
+
+def test_a_take_made_before_unmarked_speakers_were_looked_for_stays_in_use(pipeline, project_id, scene, kit):
+    video_made(pipeline, project_id, scene)
+    pipeline.run(project_id, scene, "lipsync", shot="shot_02")
+    ctx = pipeline._context(project_id, scene)
+    step, target = STEPS_BY_NAME["lipsync"], Target.for_shot(scene, "shot_02")
+    plan = ctx.plan(step, target)
+
+    # As it was made then: from the video and the line alone, the line starting with the shot left out.
+    then = Plan(files={name: plan.files[name] for name in ("video", "audio")})
+    ctx.slot("lipsync", target).takes[-1].input_hash = ctx.plan_hash(then)
+    ctx.save()
+
+    assert lipsync_status(pipeline, project_id, scene).state == "done"
+    # What it was made from changing still puts it out of date.
+    pipeline.upload(project_id, scene, "voice", kit_mp3("another reading", 2.0), shot="shot_02")
+    assert lipsync_status(pipeline, project_id, scene).state == "stale"
 
 
 def test_a_marked_speaker_is_followed_through_the_video(pipeline, project_id, scene, kit, found_speakers):
@@ -621,7 +640,7 @@ def test_lipsync_can_be_turned_off_before_it_runs(pipeline, project_id, scene, k
 
     status = lipsync_status(pipeline, project_id, scene)
     assert (status.state, status.ready, status.needs) == ("skipped", True, None)
-    pipeline.run_all(project_id, scene)
+    produce(pipeline, project_id, scene)
     assert kit.calls_of(ModelType.LIPSYNC) == []
     assert states(pipeline, project_id, scene, "assembly") == {("assembly", None): "done"}
     # On again, it's made, finding the speaker by their reference image.
@@ -679,8 +698,7 @@ def test_music_waits_for_every_voice(pipeline, project_id, scene, kit):
 
 def test_music_is_skipped_when_the_script_says_so(pipeline, project_id, kit):
     scene = pipeline.new_scene(project_id)
-    pipeline.run_all(project_id, scene)
-
+    produce(pipeline, project_id, scene)
     assert states(pipeline, project_id, scene, "music") == {("music", None): "skipped"}
     assert kit.calls_of(ModelType.MUSIC) == []
 
@@ -689,7 +707,7 @@ def test_music_is_skipped_when_the_script_says_so(pipeline, project_id, kit):
 
 
 def test_run_all_produces_every_output(pipeline, project_id, scene, kit):
-    run_all_marking_speakers(pipeline, project_id, scene)
+    pipeline.run_all(project_id, scene)
 
     assert pipeline.next_actions(project_id, scene) == []
     assert set(states(pipeline, project_id, scene).values()) <= {"done", "skipped"}
@@ -706,7 +724,7 @@ def test_whole_scenes_run_on_the_mock_platform(pipeline, monkeypatch, pick):
 
     for _ in range(2):
         scene = pipeline.new_scene(project.id)
-        run_all_marking_speakers(pipeline, project.id, scene)
+        produce(pipeline, project.id, scene, marked=True)
         assert pipeline.next_actions(project.id, scene) == []
         assert set(states(pipeline, project.id, scene).values()) <= {"done", "skipped"}
         # Videos are real MP4s of the project's shape, and a lip-synced clip is as long as its video.

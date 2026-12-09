@@ -4,7 +4,7 @@ as references, and what another take of an output puts out of date (Pipeline.dep
 import json
 
 import pytest
-from conftest import KIT_PLATFORM, run_all_marking_speakers, script_dict, states
+from conftest import KIT_PLATFORM, produce, script_dict, states
 
 from server.clients.errors import ProviderError
 from server.clients.video_files import video_length
@@ -26,7 +26,7 @@ def fixed_seed(monkeypatch):
 def produced(pipeline, project_id):
     """Scene 1, made whole with the default script: the town, then the hero saying a line."""
     scene = pipeline.new_scene(project_id)
-    run_all_marking_speakers(pipeline, project_id, scene)
+    produce(pipeline, project_id, scene, marked=True)
     return scene
 
 
@@ -48,7 +48,7 @@ def scene_with_hero(pipeline, project_id, kit) -> int:
     script = script_dict(new_characters=[], new_locations=[])
     kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script)
     scene = pipeline.new_scene(project_id)
-    run_all_marking_speakers(pipeline, project_id, scene)
+    produce(pipeline, project_id, scene, marked=True)
     return scene
 
 
@@ -381,6 +381,22 @@ def test_a_keyframes_dependents_include_lip_sync_marked_on_it(pipeline, project_
     assert [(action.step, action.target.shot) for action in dependents] == [
         ("video", "shot_02"), ("lipsync", "shot_02"), ("subtitles", None), ("assembly", None),
     ]
+
+
+def test_dependents_say_what_they_ask_of_the_user_again(pipeline, project_id, produced):
+    marked_again = "The speaker's face has to be marked again on the new keyframe."
+    # The speaker is marked on the keyframe: a new keyframe, or a new reference image of anyone it shows, asks for it.
+    asks = {(each.step, each.target.shot): each.asks
+            for each in pipeline.dependents(project_id, produced, "keyframe", shot="shot_02")}
+    assert asks == {("video", "shot_02"): None, ("lipsync", "shot_02"): marked_again, ("subtitles", None): None,
+                    ("assembly", None): None}
+    assert {each.asks for each in pipeline.asset_dependents(project_id, "character", "hero")
+            if each.step == "lipsync"} == {marked_again}
+    # A new video doesn't: the mark is on the keyframe.
+    assert all(each.asks is None for each in pipeline.dependents(project_id, produced, "video", shot="shot_02"))
+    # Found by their reference image, the speaker is found again on the new keyframe.
+    pipeline.set_settings(project_id, produced, "lipsync", {"speaker": None}, shot="shot_02")
+    assert all(each.asks is None for each in pipeline.dependents(project_id, produced, "keyframe", shot="shot_02"))
 
 
 def test_dependents_without_a_take_are_left_out(pipeline, project_id):

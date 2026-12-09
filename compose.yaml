@@ -53,6 +53,10 @@ services:
     build:
       context: .
       dockerfile: server/Dockerfile
+      args:
+        # The server image's optional extras, from .env ("local" for the GPU models, see compose.gpu.yaml), so every
+        # build makes the same image, whichever compose files it's given.
+        MYTHRA_SERVER_EXTRAS: ${MYTHRA_SERVER_EXTRAS:-}
     command: ["python", "-m", "server.db.upgrade"]
     volumes: []
     restart: "no"

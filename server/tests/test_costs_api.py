@@ -1,7 +1,7 @@
 """The costs routes (server/api/routes/costs.py)."""
 
 import pytest
-from conftest import kit_project, run_all_marking_speakers
+from conftest import kit_project, produce
 
 
 @pytest.fixture
@@ -14,7 +14,7 @@ def pipeline(priced):
 def produced(pipeline, kit, kit_catalog):
     project_id = kit_project(pipeline, "Costly")
     scene = pipeline.new_scene(project_id)
-    run_all_marking_speakers(pipeline, project_id, scene)
+    produce(pipeline, project_id, scene, marked=True)
     return project_id, scene
 
 

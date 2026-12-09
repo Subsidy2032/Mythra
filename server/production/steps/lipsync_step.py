@@ -18,7 +18,7 @@ heard; the video's frames, and so where the speaker is in them, don't change.
 """
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from pydantic import Field, SerializerFunctionWrapHandler, model_serializer, model_validator
 
@@ -38,7 +38,7 @@ from server.production.steps.shot_prompt import (
     reference_file_name,
     reference_targets,
 )
-from server.production.target import Target
+from server.production.target import Action, Target
 from server.production.timing import line_start, shot_seconds, take_edit
 
 
@@ -104,6 +104,15 @@ class LipSyncStep(Step):
         # another one is chosen (needs()).
         return [*self.dependencies(ctx, target), (KeyframeStep.NAME, target)]
 
+    def asks_again(self, ctx, target, changed):
+        # A found speaker is found again on the new picture; a marked one has to be marked on it.
+        if _settings(ctx, target).speaker is None or _skip_reason(ctx, target) is not None:
+            return None
+        step, picture = _marked_on(ctx, target)
+        if Action(step, target) not in changed:
+            return None
+        return f"The speaker's face has to be marked again on the new {_where(picture)}."
+
     def check_settings(self, ctx, target, settings):
         assert isinstance(settings, LipSyncSettings)
         # A mark already set stays, though the picture changed since (needs() asks for it again).
@@ -157,25 +166,34 @@ class LipSyncStep(Step):
         mark = settings.speaker
         video = ctx.selected_media(ctx.workflow.picture.NAME, target)
         # Where the line is heard against the video it's made from: as that take's edit moves it, or as the script
-        # plans it. Left out for a line that starts with the shot, so takes made before lines could start later stay
-        # in use.
+        # plans it.
         shot = ctx.shot(target)
         start = line_start(shot, take_edit(ctx, shot, video.take.number))
-        # A marked speaker's plan is what it was before the step could find them, so takes made then stay in use;
-        # one found is looked for by the reference images of the characters in the shot, and who speaks.
-        found = {} if mark is not None else {"speaker_id": shot.speaker}
+        # A marked speaker is pointed at; one found is looked for by the reference images of the characters in the
+        # shot, and who speaks.
+        speaker = {"speaker": [mark.x, mark.y]} if mark is not None else {"speaker_id": shot.speaker}
         return Plan(
-            params={
-                **({} if mark is None else {"speaker": [mark.x, mark.y]}),
-                **found,
-                **({"line_start_seconds": start} if start else {}),
-            },
+            params={**speaker, "line_start_seconds": start},
             files={
                 "video": video,
                 "audio": ctx.selected_media(_voice(ctx).NAME, target),
                 **{reference_file_name(each): picture_input(ctx, each) for each in _looked_for(ctx, target)},
             },
         )
+
+    def older_plans(self, plan):
+        older = []
+        # Lines could start later in the shot from 2026-11-08; until 2026-12-09, one that starts with the shot left
+        # line_start_seconds out.
+        if plan.params.get("line_start_seconds") == 0:
+            plan = _without_params(plan, "line_start_seconds")
+            older.append(plan)
+        # Until 2026-12-09, an unmarked speaker wasn't looked for: the take was made from the video and the line alone.
+        if "speaker_id" in plan.params:
+            plan = _without_params(plan, "speaker_id")
+            alone = {key: file for key, file in plan.files.items() if key in ("video", "audio")}
+            older.append(replace(plan, files=alone))
+        return older
 
     def produce(self, ctx, target, plan):
         audio = ctx.read_media(plan.files["audio"].take)
@@ -299,6 +317,10 @@ def _images_of(ctx, shot: Shot, files: Iterable[InputFile]) -> tuple[list[bytes]
             by_character.setdefault(file.target.asset_ref[1], []).append(ctx.read_media(file.take))
     speaker = by_character.pop(shot.speaker or "", [])
     return speaker, list(by_character.values())
+
+
+def _without_params(plan: Plan, *names: str) -> Plan:
+    return replace(plan, params={key: value for key, value in plan.params.items() if key not in names})
 
 
 def _followable(boxes: list[Box | None], min_pixels: int) -> list[Box | None]:

@@ -7,7 +7,7 @@ from datetime import timedelta
 import av
 import numpy as np
 import pytest
-from conftest import run_all_marking_speakers, script_dict, shot, states
+from conftest import produce, script_dict, shot, states
 from test_assembly import RED, audio_of, color_at, mock_clip, near, tone
 
 from server.clients.mock_client.mock_mp4 import mp4_shape
@@ -236,7 +236,7 @@ def scene(pipeline, project_id, kit):
     """A scene made from SCENE, put together, and a logo in its project."""
     kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(SCENE)
     number = pipeline.new_scene(project_id)
-    run_all_marking_speakers(pipeline, project_id, number)
+    produce(pipeline, project_id, number, marked=True)
     pipeline.add_graphic(project_id, "Logo", half_logo())
     return number
 

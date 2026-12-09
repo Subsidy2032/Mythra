@@ -5,7 +5,7 @@ import math
 from decimal import Decimal
 
 import pytest
-from conftest import KIT_PRICES, kit_project, run_all_marking_speakers
+from conftest import KIT_PRICES, kit_project, produce
 from sqlalchemy import delete, select
 
 from server.constants.ai_platforms import ModelType
@@ -78,7 +78,7 @@ def test_a_model_without_a_price_records_its_usage_with_no_cost(pipeline, projec
 
 def test_a_change_is_recorded_as_one(priced, pid, kit, user, db_sessions):
     scene = priced.new_scene(pid)
-    run_all_marking_speakers(priced, pid, scene)
+    produce(priced, pid, scene, marked=True)
     action = priced.change_action(pid, scene, "keyframe", 1, shot="shot_01")
     priced.change_take(pid, scene, action, take=1, change="Brighter", user_id=user)
 
@@ -107,7 +107,7 @@ def test_a_suggestion_is_recorded_for_its_project_and_says_what_it_cost(priced, 
 
 def test_takes_per_output_counts_takes_made_over_outputs_by_step(priced, pid, kit, user):
     scene = priced.new_scene(pid)
-    run_all_marking_speakers(priced, pid, scene)
+    produce(priced, pid, scene, marked=True)
     for shot in ("shot_01", "shot_02"):
         priced.run_target(pid, scene, Action("keyframe", Target.for_shot(scene, shot)), redo=True, user_id=user)
     priced.run_target(pid, scene, Action("keyframe", Target.for_shot(scene, "shot_01")), redo=True, user_id=user)
@@ -165,7 +165,7 @@ def test_takes_made_before_costs_were_recorded_are_counted_as_unrecorded(priced,
 
 def test_typical_usage_averages_each_meter_by_step_and_model(priced, pid, kit, user):
     scene = priced.new_scene(pid)
-    run_all_marking_speakers(priced, pid, scene)
+    produce(priced, pid, scene, marked=True)
     shot = Target.for_shot(scene, "shot_02")
     priced.run_target(pid, scene, Action("keyframe", shot), redo=True, user_id=user)
     priced.run_target(pid, scene, Action("voice", shot), redo=True, user_id=user)

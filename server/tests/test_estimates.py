@@ -6,7 +6,7 @@ import math
 from decimal import Decimal
 
 import pytest
-from conftest import KIT_MODELS, kit_project, run_all_marking_speakers, script_dict, shot
+from conftest import KIT_MODELS, kit_project, produce, script_dict, shot
 from sqlalchemy import delete
 
 from server.clients.logged_client import Call
@@ -85,7 +85,7 @@ def test_a_text_models_reply_is_left_out_until_one_has_been_made(priced, pid, ki
 
 def test_what_still_needs_work_is_expected_to_take_as_many_takes_as_the_user_usually_makes(priced, pid, kit, user):
     first = priced.new_scene(pid)
-    run_all_marking_speakers(priced, pid, first)
+    produce(priced, pid, first, marked=True)
     for _ in range(2):
         priced.run_target(pid, first, Action("keyframe", Target.for_shot(first, "shot_01")), redo=True, user_id=user)
     second = priced.new_scene(pid)
@@ -104,7 +104,7 @@ def test_what_still_needs_work_is_expected_to_take_as_many_takes_as_the_user_usu
 
 def test_an_out_of_date_output_expects_what_it_cost_and_another_round(priced, pid, kit, user):
     scene = priced.new_scene(pid)
-    run_all_marking_speakers(priced, pid, scene)
+    produce(priced, pid, scene, marked=True)
     # Another keyframe, which puts the shot's video out of date.
     kit.handlers[ModelType.IMAGE] = lambda request: b"another keyframe"
     priced.run_target(pid, scene, Action("keyframe", Target.for_shot(scene, "shot_01")), redo=True)
@@ -116,7 +116,7 @@ def test_an_out_of_date_output_expects_what_it_cost_and_another_round(priced, pi
 
 def test_spent_is_shown_next_to_expected_for_the_scene_and_its_shots(priced, pid, kit):
     scene = priced.new_scene(pid)
-    run_all_marking_speakers(priced, pid, scene)
+    produce(priced, pid, scene, marked=True)
 
     costs = priced.scene_costs(pid, scene)
 
@@ -137,7 +137,7 @@ def test_spent_is_shown_next_to_expected_for_the_scene_and_its_shots(priced, pid
 
 def test_takes_made_before_costs_were_recorded_count_at_what_a_take_costs_now(priced, pid, kit, db_sessions):
     scene = priced.new_scene(pid)
-    run_all_marking_speakers(priced, pid, scene)
+    produce(priced, pid, scene, marked=True)
     with db_sessions.begin() as session:
         session.execute(delete(ChargeRow))
 
@@ -191,7 +191,7 @@ def test_a_must_match_props_image_costs_nothing(priced, pid, kit, user):
 
 def test_an_outputs_costs_list_each_take(priced, pid, kit, user):
     scene = priced.new_scene(pid)
-    run_all_marking_speakers(priced, pid, scene)
+    produce(priced, pid, scene, marked=True)
     priced.run_target(pid, scene, Action("video", Target.for_shot(scene, "shot_01")), redo=True, user_id=user)
 
     costs = priced.output_costs(pid, scene, "video", "shot_01", user_id=user)
@@ -203,7 +203,7 @@ def test_an_outputs_costs_list_each_take(priced, pid, kit, user):
 
 def test_a_projects_costs_add_up_its_scenes_references_and_the_rest(priced, pid, kit, user):
     scene = priced.new_scene(pid)
-    run_all_marking_speakers(priced, pid, scene)
+    produce(priced, pid, scene, marked=True)
     kit.handlers[ModelType.TEXT] = lambda prompt: "A premise"
     suggestion = priced.suggest(SuggestionRequest.model_validate({
         "field": "premise", "project_id": pid,

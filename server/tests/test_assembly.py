@@ -11,7 +11,7 @@ from conftest import (
     KIT_VIDEO_COLOR,
     kit_mp3,
     mark_speakers,
-    run_all_marking_speakers,
+    produce,
     script_dict,
     shot,
     states,
@@ -405,7 +405,7 @@ SCENE = script_dict(
 def made_scene(pipeline, project_id, kit, script=SCENE):
     kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script)
     scene = pipeline.new_scene(project_id)
-    run_all_marking_speakers(pipeline, project_id, scene)
+    produce(pipeline, project_id, scene, marked=True)
     return scene
 
 
@@ -457,7 +457,7 @@ def test_a_shot_with_lip_sync_turned_off_shows_its_video(pipeline, project_id, k
     pipeline.set_settings(project_id, scene, "lipsync", {"speaker": speaker, "needed": False}, shot="shot_02")
 
     assert states(pipeline, project_id, scene, "assembly") == {("assembly", None): "stale"}
-    pipeline.run_all(project_id, scene)
+    produce(pipeline, project_id, scene)
     assert "lipsync/shot_02" not in assembly_inputs(pipeline, project_id, scene)
     data = pipeline.read_take(project_id, scene, "assembly")
     assert near(color_at(data, 5, 4, 4), KIT_VIDEO_COLOR)
@@ -553,7 +553,7 @@ def test_a_dissolve_overlaps_the_shots(pipeline, project_id, kit):
 
     stale = {step for (step, _), state in states(pipeline, project_id, scene).items() if state == "stale"}
     assert stale == {"subtitles", "assembly"}
-    pipeline.run_all(project_id, scene)
+    produce(pipeline, project_id, scene)
     assert len(kit.calls) == calls_before
     assert pipeline.slot(project_id, scene, "assembly").selected_take().duration_seconds == 7
     assert mp4_shape(pipeline.read_take(project_id, scene, "assembly")) == (7.0, 160, 90)
@@ -576,8 +576,7 @@ def test_a_dissolve_cant_run_over_a_line(pipeline, project_id, kit):
 def test_black_before_the_scene_moves_everything_later(pipeline, project_id, kit):
     scene = made_scene(pipeline, project_id, kit)
     pipeline.set_edges(project_id, scene, Edge(fade_seconds=0.5, black_seconds=1), Edge(black_seconds=2))
-    pipeline.run_all(project_id, scene)
-
+    produce(pipeline, project_id, scene)
     assert pipeline.scene_length(project_id, scene).seconds == 11
     data = pipeline.read_take(project_id, scene, "assembly")
     assert mp4_shape(data) == (11.0, 160, 90)

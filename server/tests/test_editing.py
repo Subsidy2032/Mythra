@@ -5,7 +5,7 @@ import json
 import re
 
 import pytest
-from conftest import kit_mp3, run_all_marking_speakers, script_dict, shot, states
+from conftest import kit_mp3, produce, script_dict, shot, states
 
 from server.constants.ai_platforms import ModelType
 from server.production.models import BedEdit, Cut, Editing, EffectEdit, ShotEdit
@@ -33,7 +33,7 @@ def scene(pipeline, project_id, kit):
     """A scene made from SCENE, put together."""
     kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(SCENE)
     number = pipeline.new_scene(project_id)
-    run_all_marking_speakers(pipeline, project_id, number)
+    produce(pipeline, project_id, number, marked=True)
     return number
 
 
@@ -102,7 +102,7 @@ def test_trimming_a_shot_shortens_the_scene_and_keeps_its_sound_with_its_picture
     ]
     assert params["spoken"] == [[0.0, 3.0], [7.0, 10.0]]
 
-    pipeline.run_all(project_id, scene)
+    produce(pipeline, project_id, scene)
     assert len(kit.calls) == calls_before
     assert pipeline.slot(project_id, scene, "assembly").selected_take().duration_seconds == 11
     captions = pipeline.read_take(project_id, scene, "subtitles").decode()
@@ -159,7 +159,7 @@ def test_moving_an_effect_leaves_the_script_as_it_is_and_only_the_scene_stale(pi
     assert pipeline.script(project_id, scene).shots[1].sounds[0].start_seconds == 3.0
     assert pipeline.timeline(project_id, scene).shots[1].effects[0].start == 2.25
     assert stale(pipeline, project_id, scene) == {"subtitles", "assembly"}
-    pipeline.run_all(project_id, scene)
+    produce(pipeline, project_id, scene)
     assert len(kit.calls) == calls_before
     assert "sfx_02\n00:00:06.250" in pipeline.read_take(project_id, scene, "subtitles").decode()
 
@@ -220,7 +220,7 @@ def test_an_effect_is_shortened_from_either_end(pipeline, project_id, scene, kit
         ["effect/shot_01/sfx_01", 1.0, -3.0, 0.25, 1, 0.5], ["effect/shot_02/sfx_02", 7.0, -3.0],
     ]
     assert stale(pipeline, project_id, scene) == {"subtitles", "assembly"}
-    pipeline.run_all(project_id, scene)
+    produce(pipeline, project_id, scene)
     assert len(kit.calls) == calls_before
     assert states(pipeline, project_id, scene, "sound_effect")[("sound_effect", "sfx_01")] == "done"
     # Its caption lasts as long as what's left of it: 0.75 of its 2 seconds.
@@ -249,7 +249,7 @@ def test_a_removed_effect_is_left_out_of_the_scene_and_its_captions_and_put_back
         "voice/shot_01", "effect/shot_01/sfx_01", "voice/shot_03",
     ]
     assert stale(pipeline, project_id, scene) == {"subtitles", "assembly"}
-    pipeline.run_all(project_id, scene)
+    produce(pipeline, project_id, scene)
     assert len(kit.calls) == calls_before
     assert "sfx_02" not in pipeline.read_take(project_id, scene, "subtitles").decode()
     # It stays in the script, with its sound as it was made.
@@ -282,7 +282,7 @@ def test_an_effects_length_is_its_files_not_its_plans(pipeline, project_id, kit)
     kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(SCENE)
     kit.handlers[ModelType.SOUND] = lambda request: kit_mp3(f"long: {request.prompt[:20]}", 3.0)
     number = pipeline.new_scene(project_id)
-    run_all_marking_speakers(pipeline, project_id, number)
+    produce(pipeline, project_id, number, marked=True)
 
     door = pipeline.timeline(project_id, number).shots[1].effects[0]
     assert door.seconds == pytest.approx(3.0, abs=0.05)
@@ -304,7 +304,7 @@ def test_the_music_and_the_ambience_play_where_they_are_placed(pipeline, project
         ["ambience", -20.0, True, False, 0, 12, 0, 1.0, 0.75],
         ["music", -12.0, False, True, 2, 9, 1.0, 3, 1.5],
     ]
-    pipeline.run_all(project_id, scene)
+    produce(pipeline, project_id, scene)
     assert len(kit.calls) == calls_before
     # The music is captioned as it comes in.
     assert "music\n00:00:02.000 --> 00:00:05.000" in pipeline.read_take(project_id, scene, "subtitles").decode()

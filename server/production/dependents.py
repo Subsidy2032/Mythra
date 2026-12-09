@@ -8,14 +8,23 @@ reference image, which every scene can use (Pipeline.asset_dependents).
 """
 
 from collections.abc import Iterable
+from dataclasses import dataclass
 
 from server.production.context import StepContext
 from server.production.target import Action
 
 
-def in_scene(ctx: StepContext, output: Action) -> list[Action]:
+@dataclass(frozen=True)
+class Dependent(Action):
+    """An output another take puts out of date, and what it then asks of the user again, said for them to read (see
+    Step.asks_again), or None."""
+
+    asks: str | None = None
+
+
+def in_scene(ctx: StepContext, output: Action) -> list[Dependent]:
     """The context's scene's outputs made from output, directly or through others, that have a take in use, in step
-    order."""
+    order, each with what it asks of the user again."""
     outputs = [Action(step.NAME, target) for step in ctx.workflow.steps for target in step.targets(ctx)]
     made_from: dict[Action, list[Action]] = {}
     for each in outputs:
@@ -28,10 +37,15 @@ def in_scene(ctx: StepContext, output: Action) -> list[Action]:
             if each not in reached:
                 reached.add(each)
                 queue.append(each)
-    return [each for each in outputs if each in reached and ctx.selected_take(each.step, each.target) is not None]
+    changed = reached | {output}
+    return [
+        Dependent(each.step, each.target, ctx.workflow.step(each.step).asks_again(ctx, each.target, changed))
+        for each in outputs
+        if each in reached and ctx.selected_take(each.step, each.target) is not None
+    ]
 
 
-def in_scenes(scene_ctxs: Iterable[StepContext], output: Action) -> list[Action]:
+def in_scenes(scene_ctxs: Iterable[StepContext], output: Action) -> list[Dependent]:
     """The dependents of output (one every scene can use, such as a reference image) in each scene, in the contexts'
     order."""
     return [found for ctx in scene_ctxs for found in in_scene(ctx, output)]

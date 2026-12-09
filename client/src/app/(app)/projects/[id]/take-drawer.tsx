@@ -544,8 +544,8 @@ function SpeakerMarker({
  * What changing a take of an image or a video by describing the change needs and does: media, which it is; possible,
  * whether the step's model (model, "platform/id") can change one (an image model that takes an image, a video model
  * that changes videos, up to maxSeconds long); dependents, what the new take, in use once it's made, puts out of date,
- * in words (null for nothing); speakerMarked, whether one of them is marked on the take's picture (lip sync's speaker on
- * a keyframe, or on a video's first frame for a shot without one), so it's asked for again; maxChars, the longest
+ * in words (null for nothing); asks, what those outputs then ask of the user again, in the API's words (marking a
+ * speaker on the new keyframe); maxChars, the longest
  * description; references, the images a change can send with it (see ChangeReferences), by take for those suggested.
  */
 export type ChangeInfo = {
@@ -554,7 +554,7 @@ export type ChangeInfo = {
   model: string | null;
   maxSeconds: number;
   dependents: string | null;
-  speakerMarked: boolean;
+  asks: string[];
   maxChars: number;
   references: { max: number; suggested: Record<number, ChangeImage[]>; available: ChangeImage[] };
 };
@@ -709,10 +709,7 @@ function ChangeForm({
         <p className={controls.hint} data-testid="change-dependents">
           The new take is used once it&apos;s made, which puts out of date: {change.dependents}. Making them again calls
           their models, at a cost.
-          {change.speakerMarked &&
-            (video
-              ? " The speaker's face has to be marked again on the new video's first frame."
-              : " The speaker's face has to be marked again on the new keyframe.")}
+          {change.asks.map((each) => ` ${each}`)}
         </p>
       )}
       {mustMatch && (

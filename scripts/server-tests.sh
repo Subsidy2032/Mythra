@@ -16,6 +16,8 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 NAME=mythra-tests
+# compose.dev.yaml for its mount of server/, without .env's COMPOSE_FILE: the tests need no GPU. This builds nothing,
+# and the image it runs has whatever extras MYTHRA_SERVER_EXTRAS gave it.
 COMPOSE=(docker compose -f compose.yaml -f compose.dev.yaml)
 
 keep=false

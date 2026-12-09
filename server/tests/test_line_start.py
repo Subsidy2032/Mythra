@@ -7,7 +7,7 @@ import wave
 import numpy as np
 import pydantic
 import pytest
-from conftest import kit_lipsync, run_all_marking_speakers, script_dict, shot, states
+from conftest import kit_lipsync, produce, script_dict, shot, states
 
 from server.constants.ai_platforms import ModelType
 from server.production import assembly as assembly_module
@@ -29,7 +29,7 @@ def script_with(*shots):
 def produced(pipeline, project_id, kit, script):
     kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script)
     scene = pipeline.new_scene(project_id)
-    run_all_marking_speakers(pipeline, project_id, scene)
+    produce(pipeline, project_id, scene, marked=True)
     return scene
 
 

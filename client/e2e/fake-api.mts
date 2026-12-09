@@ -920,11 +920,11 @@ function changeReferencesOf(project: Project, scene: FakeScene | null, step: str
 }
 
 /**
- * The scene's outputs made from one, with a take in use, in step order, as Pipeline.dependents finds them, as far as
- * the fake pipeline goes: a keyframe's video and lip sync, a reference image's keyframes, videos and lip sync of the
- * shots that show its entry, and the scene put together from them.
+ * The scene's outputs made from one, with a take in use, in step order, with what each asks of the user again, as
+ * Pipeline.dependents finds them, as far as the fake pipeline goes: a keyframe's video and lip sync, a reference
+ * image's keyframes, videos and lip sync of the shots that show its entry, and the scene put together from them.
  */
-function dependentsOf(scene: FakeScene, step: string, at: FakeTarget): { step: string; target: FakeTarget }[] {
+function dependentsOf(scene: FakeScene, step: string, at: FakeTarget): { step: string; target: FakeTarget; asks: string | null }[] {
   const entries = (shot: FakeShot): (string | null)[] =>
     ({ character: shot.characters, location: [shot.location], prop: shot.props })[at.asset_kind as "character" | "location" | "prop"];
   const shows = (shot: FakeShot) =>
@@ -935,7 +935,12 @@ function dependentsOf(scene: FakeScene, step: string, at: FakeTarget): { step: s
     ...steps.flatMap((name) => shots.map((shot) => ({ step: name, target: target({ scene: scene.number, shot: shot.id! }) }))),
     ...(shots.length ? [{ step: "assembly", target: target({ scene: scene.number }) }] : []),
   ];
-  return found.filter((each) => scene.slots[slotKey(each.step, each.target)]?.selected);
+  // A speaker marked on the keyframe is asked for again on the new one (the fake's shots all have keyframes).
+  const asks = (each: { step: string; target: FakeTarget }) =>
+    each.step === "lipsync" && step !== "video" && scene.slots[slotKey("lipsync", each.target)]?.settings.speaker
+      ? "The speaker's face has to be marked again on the new keyframe."
+      : null;
+  return found.filter((each) => scene.slots[slotKey(each.step, each.target)]?.selected).map((each) => ({ ...each, asks: asks(each) }));
 }
 
 const fields = (step: string, at: FakeTarget) => ({

@@ -23,6 +23,7 @@ from server.api.schemas import (
     TakeChoice,
     TargetLength,
 )
+from server.production.dependents import Dependent
 from server.production.editor import Timeline
 from server.production.jobs import Job
 from server.production.models import ChangeReferences, Cut, SceneState, Script, Slot
@@ -196,9 +197,9 @@ def change_references(
 @router.get(SLOT + "/dependents")
 def dependents(
     project_id: str, scene: int, step: str, pipeline: PipelineDep, shot: str | None = None, effect: str | None = None
-) -> list[Action]:
+) -> list[Dependent]:
     """The scene's outputs made from this one, directly or through others, that have a take in use: what another take
-    of it puts out of date."""
+    of it puts out of date, each with what it then asks of the user again (asks), or null."""
     return pipeline.dependents(project_id, scene, step, shot=shot, effect=effect)
 
 

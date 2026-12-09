@@ -146,15 +146,18 @@ class StepContext:
 
     def made_from(self, step: Step, plan: Plan, recorded: str) -> bool:
         """Whether a take (or skip) that recorded this hash was made from the plan's request: it has the plan's hash,
-        or the one takes got before the model was left out of it, with any model of the step's type (whichever made
-        it). Those are only worked out when the plan's hash doesn't match, so up-to-date takes cost nothing more."""
-        basis = _hash_basis(plan)
-        if recorded == _digest(basis):
+        or that of one of the step's older plans for the same inputs (Step.older_plans), or, for any of them, the one
+        takes got before the model was left out of it, with any model of the step's type (whichever made it). Those
+        are only worked out when the plan's hash doesn't match, so up-to-date takes cost nothing more."""
+        if recorded == self.plan_hash(plan):
+            return True
+        bases = [_hash_basis(each) for each in [plan, *step.older_plans(plan)]]
+        if any(recorded == _digest(basis) for basis in bases[1:]):
             return True
         models = [None] if step.MODEL_TYPE is None else [
             str(model) for model in self.catalog.models(model_type=step.MODEL_TYPE, include_retired=True)
         ]
-        return any(recorded == _digest({**basis, "model": model}) for model in models)
+        return any(recorded == _digest({**basis, "model": model}) for basis in bases for model in models)
 
     def old_plan_hash(self, plan: Plan, model: str | None) -> str:
         """The hash a take made from the plan by model ("platform/id", None for a step without one) got before the

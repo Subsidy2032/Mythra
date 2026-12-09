@@ -12,6 +12,7 @@ before it can run is its needs().
 """
 
 from abc import ABC, abstractmethod
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, get_args
 
@@ -19,7 +20,7 @@ from server.clients.payloads import ImageInput, MusicInput, SoundInput, VideoInp
 from server.clients.usage import Size
 from server.constants.ai_platforms import Model, ModelType
 from server.production.models import Record, Shot, Take, TakeSource
-from server.production.target import Target
+from server.production.target import Action, Target
 
 if TYPE_CHECKING:
     from server.production.context import StepContext
@@ -177,6 +178,19 @@ class Step(ABC):
         it out of date or asks something of the user again: its dependencies, and any it reads without waiting for
         them (Pipeline.dependents)."""
         return self.dependencies(ctx, target)
+
+    def older_plans(self, plan: Plan) -> list[Plan]:
+        """The plans that takes made before the step planned as it does now were made from, for the same inputs as
+        plan: a take made from one counts as made from plan, so a change to how the step plans doesn't put existing
+        takes out of date. A change that would adds what plan was before it here, saying what changed and when, so
+        plan() says only what the step does now. None by default (StepContext.made_from)."""
+        return []
+
+    def asks_again(self, ctx: "StepContext", target: Target, changed: Collection[Action]) -> str | None:
+        """What the user is asked for again once the outputs in changed (which it's made from, directly or through
+        others) have new takes, said for them to read before they ask for one, such as lip sync's speaker when it's
+        marked on a keyframe that changes; None for nothing, as for most steps (Pipeline.dependents)."""
+        return None
 
     @abstractmethod
     def plan(self, ctx: "StepContext", target: Target) -> Plan:

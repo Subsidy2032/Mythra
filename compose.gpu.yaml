@@ -4,8 +4,10 @@
 #
 #   docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
 #
-# or with COMPOSE_FILE=compose.yaml:compose.gpu.yaml in .env. Each process loads its own copy of a model, so
-# don't scale the workers up with it.
+# or with COMPOSE_FILE=compose.yaml:compose.gpu.yaml in .env. Set MYTHRA_SERVER_EXTRAS=local in .env too: the image
+# is built with it whichever compose files a build is given, so a build without this file (such as
+# `docker compose -f compose.yaml -f compose.dev.yaml build`) still makes an image the local models can run in.
+# Each process loads its own copy of a model, so don't scale the workers up with it.
 #
 # The GPU is given as a CDI device (nvidia.com/gpu=all, from the spec the toolkit writes to /var/run/cdi), not with
 # `gpus: all`: with Docker's systemd cgroup driver, a `systemctl daemon-reload` (which package upgrades run) took the
@@ -29,7 +31,7 @@ services:
   migrate:
     build:
       args:
-        MYTHRA_SERVER_EXTRAS: local
+        MYTHRA_SERVER_EXTRAS: ${MYTHRA_SERVER_EXTRAS:-local}
 
   # Image, text and voice suggestions run in the API.
   api: *gpu

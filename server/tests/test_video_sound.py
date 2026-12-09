@@ -5,7 +5,7 @@ import json
 
 import av
 import pytest
-from conftest import kit_project, run_all_marking_speakers, script_dict, shot, states
+from conftest import kit_project, produce, script_dict, shot, states
 
 from server.clients.payloads import SpokenLine, TimedSound, VideoSound
 from server.constants.ai_platforms import ModelType
@@ -33,7 +33,7 @@ def produced(pipeline, kit, **choices) -> tuple[str, int]:
     project_id = kit_project(pipeline, "Sounds", workflow_choices=choices)
     kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(SCENE)
     scene = pipeline.new_scene(project_id)
-    run_all_marking_speakers(pipeline, project_id, scene)
+    produce(pipeline, project_id, scene, marked=True)
     return project_id, scene
 
 
@@ -111,8 +111,7 @@ def test_lines_spoken_in_the_video_need_no_voice_or_lip_sync(pipeline, kit, kit_
     scene = pipeline.new_scene(project_id)
     pipeline.run(project_id, scene, "script")
     pipeline.set_voice(project_id, "hero", "kit", "kit-deep")
-    pipeline.run_all(project_id, scene)
-
+    produce(pipeline, project_id, scene)
     assert not {"voice", "lipsync"} & made_steps(pipeline, project_id, scene)
     assert not kit.calls_of(ModelType.SPEECH) and not kit.calls_of(ModelType.LIPSYNC)
     sounds = [request.sound.lines for request in kit.calls_of(ModelType.VIDEO)]
@@ -137,7 +136,7 @@ def spoken_in_the_video(pipeline, kit) -> tuple[str, int]:
     scene = pipeline.new_scene(project_id)
     pipeline.run(project_id, scene, "script")
     pipeline.set_voice(project_id, "hero", "kit", "kit-deep")
-    pipeline.run_all(project_id, scene)
+    produce(pipeline, project_id, scene)
     return project_id, scene
 
 
@@ -158,7 +157,7 @@ def test_where_the_clip_has_a_sound_can_be_marked_for_its_caption(pipeline, kit,
     [thunder] = first.effects
     assert (thunder.start, thunder.seconds, thunder.planned_start, thunder.planned_seconds) == (1, 0.5, 0.5, 2.0)
 
-    pipeline.run_all(project_id, scene)
+    produce(pipeline, project_id, scene)
     cues = pipeline.take_file(project_id, scene, "subtitles").path.read_text()
     assert "shot_01\n00:00:00.400 --> 00:00:01.600\n" in cues
     assert "sfx_01\n00:00:01.000 --> 00:00:01.500\n" in cues
@@ -203,7 +202,7 @@ def test_an_effect_the_clip_doesnt_have_can_be_left_out_of_the_captions(pipeline
     # Its mark is kept, for when it's put back.
     assert (thunder.removed, thunder.start, thunder.seconds) == (True, 3, 2)
 
-    pipeline.run_all(project_id, scene)
+    produce(pipeline, project_id, scene)
     cues = pipeline.take_file(project_id, scene, "subtitles").path.read_text()
     assert "sfx_01" not in cues and "shot_01\n" in cues
 
@@ -227,8 +226,7 @@ def test_a_new_voice_puts_a_clip_that_speaks_out_of_date(pipeline, kit, kit_cata
     project_id = kit_project(pipeline, "Voices", workflow_choices={"lines": "video"})
     kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(SCENE)
     scene = pipeline.new_scene(project_id)
-    pipeline.run_all(project_id, scene)
-
+    produce(pipeline, project_id, scene)
     pipeline.set_voice(project_id, "hero", "kit", "kit-bright")
     assert states(pipeline, project_id, scene, "video") == {("video", "shot_01"): "done", ("video", "shot_02"): "stale"}
 
@@ -263,8 +261,7 @@ def test_a_single_clip_can_make_its_whole_soundtrack(pipeline, kit, kit_catalog)
         music_needed=True,
     ))
     scene = pipeline.new_scene(project_id)
-    pipeline.run_all(project_id, scene)
-
+    produce(pipeline, project_id, scene)
     assert made_steps(pipeline, project_id, scene) == {
         "script", "reference_image", "keyframe", "video", "subtitles", "assembly",
     }

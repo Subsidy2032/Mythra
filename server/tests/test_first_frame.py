@@ -2,7 +2,7 @@
 
 import json
 
-from conftest import script_dict, shot, states
+from conftest import produce, script_dict, shot, states
 
 from server.constants.ai_platforms import ModelType
 from server.production.models import Shot
@@ -15,7 +15,7 @@ ACTION = "Noa wipes her mouth and grins, then closes the cap"
 def produced(pipeline, project_id, kit, *shots):
     kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots=list(shots)))
     scene = pipeline.new_scene(project_id)
-    pipeline.run_all(project_id, scene)
+    produce(pipeline, project_id, scene)
     return scene
 
 

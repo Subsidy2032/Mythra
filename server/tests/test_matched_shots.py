@@ -4,7 +4,7 @@ the same from shot to shot."""
 import json
 
 import pytest
-from conftest import script_dict, shot, states
+from conftest import produce, script_dict, shot, states
 
 from server.constants.ai_platforms import Model, ModelType
 from server.production.models import LeftOutInput, TakeInput
@@ -30,7 +30,7 @@ def two_shots(**close):
 def produced(pipeline, project_id, kit, *shots):
     scripted(kit, *shots)
     scene = pipeline.new_scene(project_id)
-    pipeline.run_all(project_id, scene)
+    produce(pipeline, project_id, scene)
     return scene
 
 

@@ -13,14 +13,16 @@ Mythra makes short films and commercials from a premise: a script, reference ima
 ## Running it
 
 ```sh
-docker compose -f compose.yaml -f compose.dev.yaml up -d --build
+docker compose up -d --build
 ```
+
+with `COMPOSE_FILE` in `.env` saying which compose files to use (`compose.yaml:compose.dev.yaml`, plus `compose.gpu.yaml` for local models; see `.env.example`). Don't pass `-f` to commands that build: `.env`'s `COMPOSE_FILE` is then ignored. The image's extras come from `MYTHRA_SERVER_EXTRAS` in `.env` whatever the files, so a build still keeps the GPU models' libraries, but the services lose whatever the left-out files add.
 
 In development the client hot-reloads, but **the server doesn't**. After changing server code, run `docker compose restart api worker`, or the running app keeps the old code. A field that the API doesn't know yet is refused with a 422. Migrations and dependency changes are covered at the top of `compose.dev.yaml`.
 
 ## Tests
 
-- **Server:** in Docker, never in the host's `.venv`. Run `scripts/server-tests.sh` (see the `server-tests` skill). The full run takes about 3 minutes, so run it in the background and keep working.
+- **Server:** in Docker, never in the host's `.venv`. Run `scripts/server-tests.sh` (see the `server-tests` skill). The full run takes about 3 minutes, so run it in the background and keep working. Tests make a scene through `produce()` in `server/tests/conftest.py`, never by calling `run_all` for it, so a new rule about what the user does between runs goes there, in one place.
 - **Client:** on the host, from `client/`: `npm test` (Vitest), `npm run lint`, `npx tsc --noEmit`, and `npx playwright test` for the end-to-end tests against a fake API (`e2e/fake-api.mts`).
 
 Tests are deterministic. Never assert on random output: replace the randomness (seeds, references) and assert on what it was given.

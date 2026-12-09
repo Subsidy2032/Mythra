@@ -428,9 +428,14 @@ def mark_speakers(pipeline, project_id, scene):
                 pipeline.set_settings(project_id, scene, "lipsync", {"speaker": speaker}, shot=shot)
 
 
-def run_all_marking_speakers(pipeline, project_id, scene):
-    """Run the whole scene, marking the speakers (mark_speakers) once the pictures they're marked on are made and
-    before lip sync runs, as a user who marks every speaker does: each output is made once."""
+def produce(pipeline, project_id, scene, *, marked=False):
+    """Make the whole scene, or what's left of it, as a user does: every output a run makes, and whatever the user is
+    asked for between runs. Tests produce scenes only through this, so a new rule about what a run needs from the user
+    is followed here, in one place. marked: mark every speaker (mark_speakers) once the pictures they're marked on are
+    made and before lip sync runs, so each output is made once, from the marks."""
+    if not marked:
+        pipeline.run_all(project_id, scene)
+        return
     names = [step.NAME for step in pipeline._context(project_id, scene).workflow.steps]
     for name in names[: names.index("lipsync")] if "lipsync" in names else names:
         pipeline.run(project_id, scene, name)

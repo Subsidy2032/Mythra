@@ -1,7 +1,7 @@
 import logging
 
 import pytest
-from conftest import kit_project, states, wav
+from conftest import kit_project, produce, states, wav
 from sqlalchemy import func, select
 
 from server.db.tables import CharacterRow, LocationRow, ModelChoiceRow, SceneRow, SlotRow, TakeRow
@@ -14,7 +14,7 @@ from server.production.target import Target
 
 def produce_scene(pipeline, project_id):
     scene = pipeline.new_scene(project_id)
-    pipeline.run_all(project_id, scene)
+    produce(pipeline, project_id, scene)
     return scene
 
 

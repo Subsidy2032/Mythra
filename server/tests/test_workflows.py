@@ -5,7 +5,7 @@ import shutil
 import textwrap
 
 import pytest
-from conftest import kit_project, run_all_marking_speakers, script_dict, shot, states
+from conftest import kit_project, produce, script_dict, shot, states
 
 from server.constants.ai_platforms import ModelType
 from server.paths import WORKFLOWS_DIR
@@ -206,8 +206,7 @@ def test_a_workflow_without_lip_sync_plays_the_videos(pipeline, workflows, kit, 
     workflows("test", NO_LIP_SYNC)
     project_id = kit_project(pipeline, "Plain", workflow="test")
     scene = pipeline.new_scene(project_id)
-    pipeline.run_all(project_id, scene)
-
+    produce(pipeline, project_id, scene)
     # The scene has no sound effects to make, and no shot ends on an end frame.
     assert {step for step, _ in states(pipeline, project_id, scene)} == (
         set(FILM_STEPS) - {"lipsync", "sound_effect", "end_frame"}
@@ -222,8 +221,7 @@ def test_without_keyframes_the_video_starts_from_its_description(pipeline, workf
     workflows("test", toml(steps=[name for name in FILM_STEPS if name not in ("keyframe", "end_frame", "lipsync")]))
     project_id = kit_project(pipeline, "No keyframes", workflow="test")
     scene = pipeline.new_scene(project_id)
-    pipeline.run_all(project_id, scene)
-
+    produce(pipeline, project_id, scene)
     assert [request.first_frame for request in kit.calls_of(ModelType.VIDEO)] == [None, None]
     assert "first_frame" not in kit.calls_of(ModelType.TEXT)[0]
     assert set(states(pipeline, project_id, scene).values()) <= {"done", "skipped"}
@@ -239,8 +237,7 @@ def test_a_workflow_without_lines_or_sound_only_pictures_the_scene(pipeline, wor
         shots=[shot("The town at dawn", location="town"), shot("The hero walks", characters=["hero"])],
     ))
     scene = pipeline.new_scene(project_id)
-    pipeline.run_all(project_id, scene)
-
+    produce(pipeline, project_id, scene)
     [prompt] = kit.calls_of(ModelType.TEXT)
     for field in ('"line"', '"sounds"', '"music"', '"ambience"', "The project's own audio"):
         assert field not in prompt
@@ -261,7 +258,7 @@ def test_a_one_shot_workflow_asks_for_one_shot_and_refuses_more(pipeline, workfl
                     line_kind="dialogue")],
     ))
     scene = pipeline.new_scene(project_id)
-    run_all_marking_speakers(pipeline, project_id, scene)
+    produce(pipeline, project_id, scene, marked=True)
 
     [prompt] = kit.calls_of(ModelType.TEXT)
     assert "Tell the scene in a single shot, a continuous clip without cuts, with at most one spoken line." in prompt
@@ -294,7 +291,7 @@ def test_takes_of_steps_left_out_come_back_with_them(pipeline, workflows, kit, k
     workflows("test", NO_LIP_SYNC)
     project_id = kit_project(pipeline, "Switch")
     scene = pipeline.new_scene(project_id)
-    run_all_marking_speakers(pipeline, project_id, scene)
+    produce(pipeline, project_id, scene, marked=True)
     lip_synced = states(pipeline, project_id, scene, "lipsync")
 
     pipeline.set_workflow(project_id, "test")
@@ -331,8 +328,7 @@ def test_a_voice_over_campaign_writes_and_voices_lines_over_the_picture(pipeline
         shot("The hero drinks", characters=["hero"], location="town", line="Ahh.", speaker="hero"),
     ]))
     scene = pipeline.new_scene(project_id)
-    pipeline.run_all(project_id, scene)
-
+    produce(pipeline, project_id, scene)
     [prompt] = kit.calls_of(ModelType.TEXT)
     assert prompt.startswith("You are writing the next spot of a campaign.")
     assert "Every line is a voice-over" in prompt

@@ -179,6 +179,9 @@ export type Target = {
 /** One output: a step's for a target (the API's Action). */
 export type Output = { step: string; target: Target };
 
+/** An output another take puts out of date, and what it then asks of the user again, in words (null for nothing). */
+export type Dependent = Output & { asks: string | null };
+
 /**
  * Where one output of a step stands. ready: what it needs is done, so it can run. message: why it failed, why it's
  * stale, or what it can't be made from yet. takes: how many it has.
@@ -1104,7 +1107,7 @@ export function getReferenceDependents(
   kind: EntryKind,
   assetId: string,
   image: string | null,
-): Promise<Output[]> {
+): Promise<Dependent[]> {
   return request(`${assetPath(projectId, kind, assetId)}/dependents${query({ image })}`, { token });
 }
 
@@ -1400,7 +1403,7 @@ export function getChangeReferences(token: string, projectId: string, slot: Slot
 }
 
 /** The scene's outputs made from this one, with a take in use: what another take of it puts out of date. */
-export function getDependents(token: string, projectId: string, slot: SlotRef): Promise<Output[]> {
+export function getDependents(token: string, projectId: string, slot: SlotRef): Promise<Dependent[]> {
   return request(`${slotPath(projectId, slot)}/dependents${slotQuery(slot)}`, { token });
 }
 

@@ -436,6 +436,11 @@ test("a keyframe take is changed by describing the change, saying first what tha
   await expect(warning).toContainText("puts out of date: Video, Lip sync and Scene, in scene 1");
   // Lip sync finds the speaker on the new keyframe by itself: only a marked face has to be marked again.
   await expect(warning).not.toContainText("has to be marked again");
+  await call("PUT", "/projects/night-signal/scenes/1/slots/lipsync/settings?shot=shot_02", {
+    data: { speaker: { x: 0.5, y: 0.4, keyframe: 1 } },
+  });
+  await page.reload();
+  await expect(warning).toContainText("The speaker's face has to be marked again on the new keyframe.");
   await drawer(page).getByLabel(/Change take 1/).fill("Remove the water drops");
   await drawer(page).getByRole("button", { name: "Change take 1" }).click();
   await expect(drawer(page).getByRole("button", { name: "Change take 1" })).toBeDisabled();

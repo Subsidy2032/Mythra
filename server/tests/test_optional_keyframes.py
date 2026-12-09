@@ -4,7 +4,7 @@ from its description and reference images."""
 import json
 
 import pytest
-from conftest import script_dict, shot, states
+from conftest import produce, script_dict, shot, states
 
 from server.constants.ai_platforms import ModelType
 from server.production.pipeline import StepFailedError
@@ -40,8 +40,7 @@ def test_a_shot_without_a_keyframe_is_made_from_its_description_and_references(p
     scripted(kit, without_keyframe(), shot("The square at dawn", location="town"))
     scene = pipeline.new_scene(project_id)
 
-    pipeline.run_all(project_id, scene)
-
+    produce(pipeline, project_id, scene)
     current = states(pipeline, project_id, scene)
     assert ("keyframe", "shot_01") not in current
     assert current[("keyframe", "shot_02")] == "done"
@@ -59,8 +58,7 @@ def test_its_speaker_is_marked_on_the_video(pipeline, project_id, kit):
     optional(pipeline, project_id)
     scripted(kit, without_keyframe(TALK, line="I'm home.", speaker="hero", line_kind="dialogue"))
     scene = pipeline.new_scene(project_id)
-    pipeline.run_all(project_id, scene)
-
+    produce(pipeline, project_id, scene)
     # Unmarked, lip sync found the speaker in the video by their reference image.
     assert states(pipeline, project_id, scene)[("lipsync", "shot_01")] == "done"
     with pytest.raises(ValueError, match="Video take 1 is in use"):
@@ -71,8 +69,11 @@ def test_its_speaker_is_marked_on_the_video(pipeline, project_id, kit):
     assert pipeline.slot(project_id, scene, "lipsync", shot="shot_01").settings["speaker"] == {
         "x": 0.5, "y": 0.5, "video": 1,
     }
-    pipeline.run_all(project_id, scene)
+    produce(pipeline, project_id, scene)
     assert states(pipeline, project_id, scene)[("lipsync", "shot_01")] == "done"
+    [lipsync] = [each for each in pipeline.dependents(project_id, scene, "video", shot="shot_01")
+                 if each.step == "lipsync"]
+    assert lipsync.asks == "The speaker's face has to be marked again on the new video's first frame."
 
     pipeline.redo(project_id, scene, "video", "shot_01")
     [lipsync] = [status for status in pipeline.status(project_id, scene) if status.step == "lipsync"]

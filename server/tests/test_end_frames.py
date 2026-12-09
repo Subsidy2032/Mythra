@@ -4,7 +4,7 @@ from the keyframe to it."""
 import json
 
 import pytest
-from conftest import script_dict, shot, states
+from conftest import produce, script_dict, shot, states
 
 from server.constants.ai_platforms import Model, ModelType
 from server.production.models import LeftOutInput, TakeInput
@@ -18,7 +18,7 @@ ACTION = "Noa crosses the room to the window"
 def produced(pipeline, project_id, kit, *shots):
     kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots=list(shots)))
     scene = pipeline.new_scene(project_id)
-    pipeline.run_all(project_id, scene)
+    produce(pipeline, project_id, scene)
     return scene
 
 

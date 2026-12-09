@@ -5,7 +5,9 @@
 #
 #   docker compose -f compose.yaml -f compose.dev.yaml up -d --build
 #
-# or with COMPOSE_FILE=compose.yaml:compose.dev.yaml in .env, so every docker compose command uses it.
+# or with COMPOSE_FILE=compose.yaml:compose.dev.yaml in .env, so every docker compose command uses it (with
+# compose.gpu.yaml added for local models; passing -f then leaves .env's list out). The image's extras come from
+# MYTHRA_SERVER_EXTRAS in .env, whichever files a build is given.
 #
 # After changing the server's code, restart it (the worker first finishes the job it's running); after adding a
 # migration or changing a client's models, run migrate (the migrations, then the catalog sync) before restarting;

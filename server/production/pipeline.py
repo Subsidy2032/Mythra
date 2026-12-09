@@ -42,6 +42,7 @@ from server.production import changes, costs, dependents
 from server.production.audio import read_audio
 from server.production.captions import read_webvtt, render_srt
 from server.production.context import SeedSource, StepContext, client_for
+from server.production.dependents import Dependent
 from server.production.editor import Timeline, edit_problems, timeline
 from server.production.failures import Failure, failure_of
 from server.production.graphics import read_graphic
@@ -1697,10 +1698,10 @@ class Pipeline:
     @_logged
     def dependents(
         self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, effect: str | None = None
-    ) -> list[Action]:
+    ) -> list[Dependent]:
         """The scene's outputs made from this one's take in use, directly or through others, that have a take in use
-        themselves, in step order: what another take of it puts out of date, or asks something of the user for again
-        (marking the speaker on a keyframe; see Step.affected_by)."""
+        themselves, in step order: what another take of it puts out of date, each with what it then asks of the user
+        again (marking the speaker on the new keyframe; see Step.affected_by and Step.asks_again)."""
         ctx = self._context(project_id, scene)
         return dependents.in_scene(ctx, Action(step_name, self._target(ctx, step_name, scene, shot, effect)))
 
@@ -1714,7 +1715,7 @@ class Pipeline:
     @_logged
     def asset_dependents(
         self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None
-    ) -> list[Action]:
+    ) -> list[Dependent]:
         """What another take of a reference image puts out of date (see dependents), in every scene, in scene order."""
         ctx = self._context(project_id)
         action = Action("reference_image", asset_target(ctx.project, kind, asset_id, image))
@@ -1921,7 +1922,7 @@ class Pipeline:
                 # take still counts as made from the current inputs, like one made with a random seed.
                 model = None if step.MODEL_TYPE is None else ctx.model(step)
                 seedable = model is not None and model.supports_seed
-                if seedable and (plan.seed is None or _made_with(slot, input_hash, plan.seed, str(model))):
+                if seedable and (plan.seed is None or _made_with(ctx, step, slot, plan, str(model))):
                     plan = replace(plan, seed=_new_seed())
                 output = step.produce(ctx, target, plan)
                 generated = output.source == "generated"
@@ -2097,11 +2098,12 @@ def _check_seed(seed: int) -> None:
         raise ValueError(f"A seed is a whole number from 0 to {MAX_SEED}")
 
 
-def _made_with(slot: Slot, input_hash: str, seed: int, model: str) -> bool:
-    """Whether a generated take of the slot was made from these inputs with this seed, by this model (another model
-    makes another take with the same seed)."""
+def _made_with(ctx: StepContext, step: Step, slot: Slot, plan: Plan, model: str) -> bool:
+    """Whether a generated take of the slot was made from the plan's inputs with its seed, by this model (another
+    model makes another take with the same seed)."""
     return any(
-        take.source == "generated" and take.input_hash == input_hash and take.seed == seed and take.model == model
+        take.source == "generated" and take.seed == plan.seed and take.model == model
+        and ctx.made_from(step, plan, take.input_hash)
         for take in slot.takes
     )
 

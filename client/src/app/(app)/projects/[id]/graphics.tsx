@@ -10,16 +10,16 @@ import { capitalized } from "@/lib/workflow";
 import { graphicUrl } from "@/lib/files";
 import { graphicName } from "@/lib/graphics";
 import { imageError } from "@/lib/project-form";
+import { EDITS_WAIT } from "@/lib/scene-board";
 
 import { addGraphic, removeProjectGraphic, renameProjectGraphic, replaceProjectGraphic } from "./actions";
 import styles from "./project.module.css";
 
-const BUSY = "Wait for the running jobs to finish, or stop them";
 
 /**
  * The project's graphics: logos and cards that scenes' end cards show, drawn over the scene as they are rather than
- * made by a model. Each can be renamed, given another image or deleted, and more uploaded. busy: a job runs, so
- * changes wait.
+ * made by a model. Each can be renamed, given another image or deleted, and more uploaded. busy: a script is being
+ * written, so changes wait.
  */
 export function Graphics({
   projectId,
@@ -61,7 +61,7 @@ export function Graphics({
   }
 
   const disabled = pending || busy;
-  const title = busy ? BUSY : undefined;
+  const title = busy ? EDITS_WAIT : undefined;
   return (
     <>
       {graphics.length ? (

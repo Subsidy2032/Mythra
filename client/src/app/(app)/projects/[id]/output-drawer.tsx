@@ -23,7 +23,7 @@ import {
 import { capitalized, keyframeStep } from "@/lib/workflow";
 import { referenceUrl, takeUrl } from "@/lib/files";
 import { sceneLabels, scenePlace } from "@/lib/numbering";
-import { cellState, describeOutputs, outputKey, parseOutputKey, slotOf, turnedOff } from "@/lib/scene-board";
+import { cellState, describeOutputs, editsWait, outputKey, parseOutputKey, slotOf, turnedOff } from "@/lib/scene-board";
 
 import { TakeDrawer, type ChangeImage, type MadeFrom, type SeedInUse, type SpeakerPicture } from "./take-drawer";
 
@@ -259,7 +259,7 @@ export async function OutputDrawer({
       urls={urls}
       poster={poster ? takeUrl(project.id, slotOf(poster.step, poster.target), poster.selected) : null}
       closeHref={closeHref}
-      busy={jobs.some((job) => job.status === "running")}
+      busy={editsWait(jobs)}
       generates={!mustMatch}
       mustMatch={mustMatch}
       change={

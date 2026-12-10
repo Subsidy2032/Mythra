@@ -9,6 +9,7 @@ from server.clients.payloads import SpeechInput
 from server.constants.ai_platforms import ModelType
 from server.production import speaker_faces
 from server.production.pipeline import VOICE_SAMPLE_LINE
+from server.production.target import Action, Target
 
 SCENE_1 = "/projects/test-movie/scenes/1"
 
@@ -721,20 +722,46 @@ def test_cancelling_jobs(client, project_id):
     assert client.get("/projects/nope/jobs").status_code == 404
 
 
-def test_a_running_job_blocks_edits_but_not_reads_or_queuing(client, queue, project_id):
-    client.post(f"/projects/{project_id}/scenes", json={})
+def test_edits_wait_only_for_what_a_running_job_is_making(client, queue, project_id):
+    project = f"/projects/{project_id}"
+    client.post(project + "/scenes", json={})
+    client.post(project + "/characters", json={"name": "Hero", "description": "Tired"})
+    client.post(project + "/characters", json={"name": "Guard", "description": "Bored"})
     job = client.post(SCENE_1 + "/jobs", json={"action": "run_all"}).json()
-    queue.claim("elsewhere")
+    running = queue.claim("elsewhere")
+    voice = Action("voice", Target.for_shot(1, "shot_01"))
+    hero = Action("reference_image", Target.for_asset("character", "hero"))
+    for action in (voice, hero):
+        assert queue.start_generation(running, action, None, exclusive=False) is None
 
-    busy = client.put(SCENE_1 + "/direction", json={"direction": "Rain"})
-    assert busy.status_code == 409
-    assert client.put(SCENE_1 + "/target-length", json={"target_seconds": 20}).status_code == 409
-    assert busy.json()["detail"] == (
-        f"Project 'test-movie' is busy running job {job['id']}; wait for it to finish or cancel it"
+    # What it isn't making can be edited, and files uploaded.
+    assert client.put(SCENE_1 + "/direction", json={"direction": "Rain"}).status_code == 204
+    assert client.post(project + "/documents", json={"name": "Brief", "text": "Keep it short"}).status_code == 201
+    guard = client.post(project + "/assets/character/guard/takes", files={"file": ("guard.png", b"drawn", "image/png")})
+    assert guard.status_code == 201
+    assert client.patch(project + "/characters/hero", json={"description": "Very tired"}).status_code == 200
+
+    # Not what it's making, nor what holds that.
+    busy = client.put(SCENE_1 + "/slots/voice/seed", params={"shot": "shot_01"}, json={"seed": 7})
+    assert (busy.status_code, busy.json()["detail"]) == (
+        409, f"Job {job['id']} is making the voice this changes; try again once it's done"
     )
-    assert client.delete(f"/projects/{project_id}").status_code == 409
-    assert client.post(f"/projects/{project_id}/characters", json={"name": "A", "description": "B"}).status_code == 409
+    assert client.post(project + "/assets/character/hero/takes", files={"file": ("h.png", b"x")}).status_code == 409
+    assert client.delete(project + "/characters/hero").status_code == 409
+    assert client.delete(SCENE_1).status_code == 409
+    assert client.delete(project).status_code == 409
 
+    # Nothing, while it writes the script.
+    for action in (voice, hero):
+        queue.finish_generation(running, action, done=True)
+    assert queue.start_generation(running, Action("script", Target.for_scene(1)), None, exclusive=True) is None
+    busy = client.post(project + "/documents", json={"name": "Notes", "text": "Later"})
+    assert (busy.status_code, busy.json()["detail"]) == (
+        409, f"Job {job['id']} is making the script, and nothing else can be changed until it's done"
+    )
+    assert client.get(project + "/jobs").json()[0]["exclusive"] is True
+
+    # Reading, queuing more and cancelling still work.
     assert client.get(SCENE_1 + "/status").status_code == 200
     assert client.post(SCENE_1 + "/jobs", json={"step": "script"}).status_code == 202
     assert client.post(f"/jobs/{job['id']}/cancel").json()["cancel_requested"] is True

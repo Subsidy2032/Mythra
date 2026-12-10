@@ -44,7 +44,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
 const NO_TARGET: Target = { scene: 2, shot: null, effect: null, asset_kind: null, asset_id: null, image: null };
 const EFFECT = { step: "sound_effect", target: { ...NO_TARGET, shot: "shot_01", effect: "sfx_02" } };
 const SIDE_VIEW = { step: "reference_image", target: { ...NO_TARGET, scene: null, asset_kind: "character" as const, asset_id: "mara", image: "side" } };
-const BUSY = new ApiError(409, "Project 'night-signal' is busy running job 4; wait for it to finish or cancel it");
+const BUSY = new ApiError(409, "Job 4 is making the script, and nothing else can be changed until it's done");
 
 beforeEach(() => {
   vi.clearAllMocks();

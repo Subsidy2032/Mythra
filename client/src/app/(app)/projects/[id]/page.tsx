@@ -25,7 +25,7 @@ import {
 import { describeCosts } from "@/lib/costs";
 import { takeUrl } from "@/lib/files";
 import { hueOf } from "@/lib/hue";
-import { progressOf } from "@/lib/scene-board";
+import { editsWait, progressOf } from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
 import { capitalized, rulesFor } from "@/lib/workflow";
 
@@ -117,7 +117,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
               models garble lettering.
             </p>
           </header>
-          <Graphics projectId={project.id} graphics={project.graphics} rules={rules} busy={jobs.length > 0} />
+          <Graphics projectId={project.id} graphics={project.graphics} rules={rules} busy={editsWait(jobs)} />
         </section>
 
         <NumberingProvider numbering={numbering}>

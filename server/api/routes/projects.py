@@ -5,7 +5,15 @@ from typing import Annotated
 from fastapi import APIRouter, Form, UploadFile
 from fastapi.responses import FileResponse
 
-from server.api.deps import CurrentUserDep, Idle, PipelineDep
+from server.api.deps import (
+    CharacterFree,
+    CurrentUserDep,
+    Editable,
+    LocationFree,
+    PipelineDep,
+    ProjectFree,
+    PropFree,
+)
 from server.api.schemas import (
     BibleEntryCreate,
     BibleEntryUpdate,
@@ -89,41 +97,41 @@ def shot_references(project_id: str, body: ShotReferencesRequest, pipeline: Pipe
     return ShotReferencesOut.of(pipeline.shot_references(project_id, shots))
 
 
-@router.patch(PROJECT, dependencies=[Idle])
+@router.patch(PROJECT, dependencies=[Editable])
 def update_project(project_id: str, body: ProjectUpdate, pipeline: PipelineDep) -> Project:
     return pipeline.update_project(project_id, **body.model_dump())
 
 
-@router.delete(PROJECT, status_code=204, dependencies=[Idle])
+@router.delete(PROJECT, status_code=204, dependencies=[ProjectFree])
 def delete_project(project_id: str, pipeline: PipelineDep) -> None:
     """Permanently delete the project: its bible, scenes, takes, media files and queued jobs."""
     pipeline.delete_project(project_id)
 
 
-@router.post(PROJECT + "/characters", status_code=201, dependencies=[Idle])
+@router.post(PROJECT + "/characters", status_code=201, dependencies=[Editable])
 def add_character(project_id: str, body: BibleEntryCreate, pipeline: PipelineDep) -> Character:
     return pipeline.add_character(project_id, body.name, body.description, character_id=body.id)
 
 
-@router.patch(PROJECT + "/characters/{character_id}", dependencies=[Idle])
+@router.patch(PROJECT + "/characters/{character_id}", dependencies=[Editable])
 def update_character(project_id: str, character_id: str, body: BibleEntryUpdate, pipeline: PipelineDep) -> Character:
     return pipeline.update_character(project_id, character_id, name=body.name, description=body.description)
 
 
-@router.put(PROJECT + "/characters/{character_id}/seed", status_code=204, dependencies=[Idle])
+@router.put(PROJECT + "/characters/{character_id}/seed", status_code=204, dependencies=[Editable])
 def set_character_seed(project_id: str, character_id: str, body: SeedChoice, pipeline: PipelineDep) -> None:
     """Set the seed of the character's reference images, over the project's image seed, or with null, use that."""
     pipeline.set_entry_seed(project_id, "character", character_id, body.seed)
 
 
-@router.put(PROJECT + "/characters/{character_id}/voices/{platform}", status_code=204, dependencies=[Idle])
+@router.put(PROJECT + "/characters/{character_id}/voices/{platform}", status_code=204, dependencies=[Editable])
 def set_character_voice(
     project_id: str, character_id: str, platform: str, body: VoiceChoice, pipeline: PipelineDep
 ) -> None:
     pipeline.set_voice(project_id, character_id, platform, body.voice_id)
 
 
-@router.put(PROJECT + "/narrator/voices/{platform}", status_code=204, dependencies=[Idle])
+@router.put(PROJECT + "/narrator/voices/{platform}", status_code=204, dependencies=[Editable])
 def set_narrator_voice(project_id: str, platform: str, body: VoiceChoice, pipeline: PipelineDep) -> None:
     pipeline.set_voice(project_id, None, platform, body.voice_id)
 
@@ -132,7 +140,7 @@ def set_narrator_voice(project_id: str, platform: str, body: VoiceChoice, pipeli
 Consent = Annotated[bool, Form()]
 
 
-@router.put(PROJECT + "/characters/{character_id}/voice-sample", dependencies=[Idle])
+@router.put(PROJECT + "/characters/{character_id}/voice-sample", dependencies=[Editable])
 def clone_character_voice(
     project_id: str, character_id: str, file: UploadFile, consent: Consent, pipeline: PipelineDep, user: CurrentUserDep
 ) -> ClonedVoiceOut:
@@ -143,7 +151,7 @@ def clone_character_voice(
     return ClonedVoiceOut.of(cloned)
 
 
-@router.put(PROJECT + "/narrator/voice-sample", dependencies=[Idle])
+@router.put(PROJECT + "/narrator/voice-sample", dependencies=[Editable])
 def clone_narrator_voice(
     project_id: str, file: UploadFile, consent: Consent, pipeline: PipelineDep, user: CurrentUserDep
 ) -> ClonedVoiceOut:
@@ -163,64 +171,64 @@ def narrator_voice_sample(project_id: str, pipeline: PipelineDep) -> FileRespons
     return FileResponse(pipeline.voice_sample_path(project_id, None))
 
 
-@router.delete(PROJECT + "/characters/{character_id}", status_code=204, dependencies=[Idle])
+@router.delete(PROJECT + "/characters/{character_id}", status_code=204, dependencies=[CharacterFree])
 def delete_character(project_id: str, character_id: str, pipeline: PipelineDep) -> None:
     """Delete the character with its reference images and voice recording. Scripts that use it go stale (see
     /script-uses)."""
     pipeline.delete_entry(project_id, "character", character_id)
 
 
-@router.post(PROJECT + "/locations", status_code=201, dependencies=[Idle])
+@router.post(PROJECT + "/locations", status_code=201, dependencies=[Editable])
 def add_location(project_id: str, body: BibleEntryCreate, pipeline: PipelineDep) -> Location:
     return pipeline.add_location(project_id, body.name, body.description, location_id=body.id)
 
 
-@router.patch(PROJECT + "/locations/{location_id}", dependencies=[Idle])
+@router.patch(PROJECT + "/locations/{location_id}", dependencies=[Editable])
 def update_location(project_id: str, location_id: str, body: BibleEntryUpdate, pipeline: PipelineDep) -> Location:
     return pipeline.update_location(project_id, location_id, name=body.name, description=body.description)
 
 
-@router.put(PROJECT + "/locations/{location_id}/seed", status_code=204, dependencies=[Idle])
+@router.put(PROJECT + "/locations/{location_id}/seed", status_code=204, dependencies=[Editable])
 def set_location_seed(project_id: str, location_id: str, body: SeedChoice, pipeline: PipelineDep) -> None:
     """Set the seed of the location's reference images, like a character's."""
     pipeline.set_entry_seed(project_id, "location", location_id, body.seed)
 
 
-@router.delete(PROJECT + "/locations/{location_id}", status_code=204, dependencies=[Idle])
+@router.delete(PROJECT + "/locations/{location_id}", status_code=204, dependencies=[LocationFree])
 def delete_location(project_id: str, location_id: str, pipeline: PipelineDep) -> None:
     """Delete the location with its reference images; see delete_entry."""
     pipeline.delete_entry(project_id, "location", location_id)
 
 
-@router.post(PROJECT + "/props", status_code=201, dependencies=[Idle])
+@router.post(PROJECT + "/props", status_code=201, dependencies=[Editable])
 def add_prop(project_id: str, body: PropCreate, pipeline: PipelineDep) -> Prop:
     """A product, prop or logo. A must-match prop's reference image has to be uploaded; it's never generated."""
     return pipeline.add_prop(project_id, body.name, body.description, must_match=body.must_match, prop_id=body.id)
 
 
-@router.patch(PROJECT + "/props/{prop_id}", dependencies=[Idle])
+@router.patch(PROJECT + "/props/{prop_id}", dependencies=[Editable])
 def update_prop(project_id: str, prop_id: str, body: PropUpdate, pipeline: PipelineDep) -> Prop:
     return pipeline.update_prop(project_id, prop_id, **body.model_dump())
 
 
-@router.put(PROJECT + "/props/{prop_id}/seed", status_code=204, dependencies=[Idle])
+@router.put(PROJECT + "/props/{prop_id}/seed", status_code=204, dependencies=[Editable])
 def set_prop_seed(project_id: str, prop_id: str, body: SeedChoice, pipeline: PipelineDep) -> None:
     """Set the seed of the prop's reference images, like a character's; a must-match prop takes none."""
     pipeline.set_entry_seed(project_id, "prop", prop_id, body.seed)
 
 
-@router.delete(PROJECT + "/props/{prop_id}", status_code=204, dependencies=[Idle])
+@router.delete(PROJECT + "/props/{prop_id}", status_code=204, dependencies=[PropFree])
 def delete_prop(project_id: str, prop_id: str, pipeline: PipelineDep) -> None:
     """Delete the prop with its reference images; see delete_entry."""
     pipeline.delete_entry(project_id, "prop", prop_id)
 
 
-@router.put(PROJECT + "/models/{step}", status_code=204, dependencies=[Idle])
+@router.put(PROJECT + "/models/{step}", status_code=204, dependencies=[Editable])
 def set_model(project_id: str, step: str, body: ModelChoiceIn, pipeline: PipelineDep) -> None:
     pipeline.set_model(project_id, step, body.platform, body.model_id)
 
 
-@router.put(PROJECT + "/seeds/{model_type}", status_code=204, dependencies=[Idle])
+@router.put(PROJECT + "/seeds/{model_type}", status_code=204, dependencies=[Editable])
 def set_project_seed(project_id: str, model_type: ModelType, body: SeedChoice, pipeline: PipelineDep) -> None:
     """Set the seed of every output made by a model of the type, unless its entry or the output has its own, or with
     null, a new one each run. Outputs that use it go stale."""

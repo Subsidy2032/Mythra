@@ -16,7 +16,7 @@ from server.constants.ai_platforms import ModelType, Platform
 from server.db.engine import make_session_factory
 from server.db.tables import ChargeRow, LimitUseRow, ModelRow, PlatformRow, ProjectRow
 from server.production.context import StepContext
-from server.production.jobs import DailyLimitError, JobFinishedError, JobQueue
+from server.production.jobs import DailyLimitError, JobFinishedError, JobQueue, ProjectBusyError
 from server.production.limits import Limit, Limits
 from server.production.media import MediaStore
 from server.production.models import Slot
@@ -72,6 +72,22 @@ def test_a_whole_save_of_a_copy_loaded_before_an_output_was_saved_conflicts(pipe
     stale.direction = "Slower"
     with pytest.raises(ConcurrentEditError):
         store.save_scene(project_id, stale)
+
+
+def test_an_output_saves_beside_edits_made_since_its_run_loaded_the_scene(pipeline, store, project_id):
+    scene = scripted_scene(pipeline, project_id)
+    run = store.load_scene(project_id, scene)
+    # Edits a person makes while the run generates: the scene's direction, another output's take, the library.
+    pipeline.set_direction(project_id, scene, "Slower")
+    pipeline.upload(project_id, scene, "voice", b"line", shot="shot_02", duration_seconds=2.0)
+    pipeline.add_document(project_id, "Brief", "Keep it short")
+
+    store.save_slot(project_id, "voice", SHOT_1, voice_take(store, project_id, run, SHOT_1))
+
+    saved = store.load_scene(project_id, scene)
+    assert saved.direction == "Slower"
+    assert [saved.slots[target.slot_key("voice")].selected for target in (SHOT_1, SHOT_2)] == [1, 1]
+    assert [document.name for document in store.load_project(project_id).documents] == ["Brief"]
 
 
 def test_saving_a_reference_image_counts_as_a_change_to_the_project(pipeline, store, project_id):
@@ -181,6 +197,27 @@ def test_an_exclusive_generation_runs_alone_in_its_project(pipeline, queue, proj
         "Waits while the script is made, since nothing else in the film runs beside it"
     )
     assert queue.start_generation(elsewhere, VOICE_1, None, exclusive=False) is None
+
+
+def test_edits_wait_only_for_the_script_or_an_output_they_change_being_made(pipeline, queue, project_id):
+    (job,) = running_jobs(queue, pipeline, project_id, count=1)
+    # Running, but generating nothing yet: it loads the project as it starts each target.
+    queue.ensure_editable(project_id, lambda action: True)
+
+    assert queue.start_generation(job, VOICE_1, None, exclusive=False) is None
+    queue.ensure_editable(project_id)
+    queue.ensure_editable(project_id, lambda action: action == VOICE_2)
+    with pytest.raises(ProjectBusyError) as caught:
+        queue.ensure_editable(project_id, lambda action: action == VOICE_1)
+    assert str(caught.value) == f"Job {job.id} is making the voice this changes; try again once it's done"
+    assert not queue.get(job.id).exclusive
+
+    queue.finish_generation(job, VOICE_1, done=True)
+    assert queue.start_generation(job, SCRIPT, None, exclusive=True) is None
+    with pytest.raises(ProjectBusyError) as caught:
+        queue.ensure_editable(project_id)
+    assert str(caught.value) == f"Job {job.id} is making the script, and nothing else can be changed until it's done"
+    assert queue.get(job.id).exclusive
 
 
 def age_uses(db_sessions, key, age):

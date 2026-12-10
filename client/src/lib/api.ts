@@ -466,6 +466,9 @@ export type Job = {
   // The targets it finished, those it's working on now, and those it waits to start (a model's limit, say).
   progress: JobTarget[];
   current: JobTarget[];
+  // Whether one of those is an exclusive step's (the script): no edit of the project is saved beside it. Otherwise
+  // only edits of what it's making (or deleting what holds that) wait.
+  exclusive: boolean;
   waiting: JobWait[];
   error: string | null;
 };

@@ -8,7 +8,7 @@ from sqlalchemy import func, select, update
 from server.constants.ai_platforms import ModelType
 from server.db.tables import JOB_KINDS, JOB_STATUSES, JobRow
 from server.production import failures, speaker_faces
-from server.production.jobs import JobFinishedError, JobKind, JobNotFoundError, JobStatus, ProjectBusyError, _params
+from server.production.jobs import JobFinishedError, JobKind, JobNotFoundError, JobStatus, _params
 from server.production.models import TakeInput
 from server.production.store import ProjectNotFoundError, SceneNotFoundError
 
@@ -291,19 +291,6 @@ def test_jobs_are_listed_per_project_and_status(pipeline, queue, project_id):
     assert [job.id for job in queue.for_project(project_id)] == [first.id, second.id]
     assert [job.id for job in queue.for_project(project_id, ["cancelled"])] == [second.id]
     assert [job.id for job in queue.for_project(project_id, ["queued", "running"])] == [first.id]
-
-
-def test_a_running_job_makes_the_project_busy(pipeline, queue, project_id):
-    job = queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run_all")
-    # Queued jobs don't: they load the project when they start.
-    queue.ensure_idle(project_id)
-
-    queue.claim("w")
-    with pytest.raises(ProjectBusyError, match=f"busy running job {job.id}"):
-        queue.ensure_idle(project_id)
-
-    queue.finish(job.id, "succeeded")
-    queue.ensure_idle(project_id)
 
 
 def test_deleting_a_scene_or_project_deletes_its_jobs(pipeline, queue, db_sessions, project_id):

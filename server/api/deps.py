@@ -1,14 +1,16 @@
-"""What routes get injected: the app's pipeline, job queue and users, the check that a project isn't busy, and the
-logged-in user (required on every route but logging in, see create_app)."""
+"""What routes get injected: the app's pipeline, job queue and users, the checks that an edit can be saved beside what
+the project's jobs are generating, and the logged-in user (required on every route but logging in, see create_app)."""
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from server.auth.users import AuthenticationError, PasswordChangeRequiredError, User, UserStore
 from server.production.jobs import JobQueue
+from server.production.models import AssetKind
 from server.production.pipeline import Pipeline
+from server.production.target import Action, Target
 
 
 def get_pipeline(request: Request) -> Pipeline:
@@ -28,13 +30,64 @@ QueueDep = Annotated[JobQueue, Depends(get_queue)]
 UsersDep = Annotated[UserStore, Depends(get_users)]
 
 
-def require_idle(project_id: str, queue: QueueDep) -> None:
-    """Refuse edits while one of the project's jobs runs: its save would fail and its paid output would be lost."""
-    queue.ensure_idle(project_id)
+def require_editable(project_id: str, queue: QueueDep) -> None:
+    """Refuse edits while the script step runs in the project (see JobQueue.ensure_editable)."""
+    queue.ensure_editable(project_id)
 
 
-# Add to the dependencies of every route that changes a project's state.
-Idle = Depends(require_idle)
+def require_output_free(
+    project_id: str, scene: int, step: str, queue: QueueDep, shot: str | None = None, effect: str | None = None
+) -> None:
+    """Also refuse an edit of a scene's output (its takes, selection, seed or settings) while it's being generated."""
+    output = Action(step, Target(scene=scene, shot=shot, effect=effect))
+    queue.ensure_editable(project_id, lambda action: action == output)
+
+
+def require_asset_free(
+    project_id: str, kind: AssetKind, asset_id: str, queue: QueueDep, image: str | None = None
+) -> None:
+    """Also refuse an edit of a reference image (?image= for an extra one) while it's being generated."""
+    target = Target.for_asset(kind, asset_id, image)
+    queue.ensure_editable(project_id, lambda action: action.target == target)
+
+
+def require_scene_free(project_id: str, scene: int, queue: QueueDep) -> None:
+    """Also refuse deleting a scene while one of its outputs is being generated."""
+    queue.ensure_editable(project_id, lambda action: action.target.scene == scene)
+
+
+def require_project_free(project_id: str, queue: QueueDep) -> None:
+    """Also refuse deleting a project while anything in it is being generated."""
+    queue.ensure_editable(project_id, lambda action: True)
+
+
+def require_extra_image_free(project_id: str, kind: AssetKind, asset_id: str, image_id: str, queue: QueueDep) -> None:
+    """Also refuse deleting an extra reference image while it's being generated."""
+    require_asset_free(project_id, kind, asset_id, queue, image_id)
+
+
+def _entry_free(kind: AssetKind, param: str) -> Any:
+    """Also refuse deleting a bible entry (its ID in the path parameter param) while one of its reference images is
+    being generated."""
+
+    def require_entry_free(project_id: str, request: Request, queue: QueueDep) -> None:
+        entry = (kind, request.path_params[param])
+        queue.ensure_editable(project_id, lambda action: (action.target.asset_kind, action.target.asset_id) == entry)
+
+    return Depends(require_entry_free)
+
+
+# One of these is in the dependencies of every route that changes a project's state: Editable, or for one that changes
+# or deletes outputs, the check for them, which includes it.
+Editable = Depends(require_editable)
+OutputFree = Depends(require_output_free)
+AssetFree = Depends(require_asset_free)
+SceneFree = Depends(require_scene_free)
+ProjectFree = Depends(require_project_free)
+ExtraImageFree = Depends(require_extra_image_free)
+CharacterFree = _entry_free("character", "character_id")
+LocationFree = _entry_free("location", "location_id")
+PropFree = _entry_free("prop", "prop_id")
 
 # Not auto_error: a missing token is an AuthenticationError (401) like a wrong one, not FastAPI's 403.
 _bearer = HTTPBearer(auto_error=False)

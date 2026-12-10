@@ -334,20 +334,41 @@ test("a failed job says why, and stopping cancels what waits", async ({ page, re
   ]);
 });
 
-test("a running job holds back edits, and a scene can be deleted after", async ({ page, request }) => {
+test("a running job holds back deleting the scene it makes in, not other edits, and a scene can be deleted after", async ({ page, request }) => {
   await project(request, { scripted: true });
   const call = await asAlice(request);
   await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
   await moveJobs(request, "start");
   await openScene(page);
-  await expect(page.getByRole("button", { name: "Delete" })).toBeDisabled();
+  const remove = page.getByRole("button", { name: "Delete" });
+  await expect(remove).toBeDisabled();
+  await expect(remove).toHaveAttribute("title", "Wait until what's being made in it is done");
+  // The direction isn't what it's making, so it can be changed meanwhile.
+  await page.getByRole("button", { name: "Change direction" }).click();
+  await expect(page.getByRole("button", { name: "Save direction" })).toBeEnabled();
+  await page.getByRole("button", { name: "Cancel" }).click();
 
   await moveJobs(request, "finish");
-  await expect(page.getByRole("button", { name: "Delete" })).toBeEnabled();
-  await page.getByRole("button", { name: "Delete" }).click();
+  await expect(remove).toBeEnabled();
+  await remove.click();
   await page.getByRole("dialog", { name: "Delete scene 1?" }).getByRole("button", { name: "Delete" }).click();
   await expect(page).toHaveURL("/projects/night-signal");
   await expect(page.getByRole("link", { name: /Scene 01/ })).toHaveCount(0);
+});
+
+test("writing a script holds back every edit until it's done", async ({ page, request }) => {
+  const call = await project(request);
+  await call("POST", "/projects/night-signal/scenes", { data: { direction: "Mara hears the signal" } });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "script" } });
+  await moveJobs(request, "start");
+  await openScene(page);
+  await page.getByRole("button", { name: "Change direction" }).click();
+  const save = page.getByRole("button", { name: "Save direction" });
+  await expect(save).toBeDisabled();
+  await expect(save).toHaveAttribute("title", "Wait until the script being written is done");
+
+  await moveJobs(request, "finish");
+  await expect(save).toBeEnabled();
 });
 
 test("scenes and shots are numbered by their places, whatever was deleted or written again", async ({ page, request }) => {

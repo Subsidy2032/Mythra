@@ -14,6 +14,7 @@ import {
   type BibleEntry,
   type Script,
 } from "@/lib/api";
+import { editsWait } from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
 
 import { saveSceneScript } from "./actions";
@@ -67,7 +68,7 @@ export default async function ScriptPage({ params }: PageProps<"/projects/[id]/s
             tracks: project.tracks.map(({ id: trackId, name, kind }) => ({ id: trackId, name, kind })),
           }}
           stills={{ optionalKeyframes: workflow.optional_keyframes, video }}
-          busy={jobs.length > 0}
+          busy={editsWait(jobs)}
           action={saveSceneScript.bind(null, project.id, scene)}
         />
       </NumberingProvider>

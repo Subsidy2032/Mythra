@@ -8,6 +8,7 @@ import { useSceneLabels } from "@/components/numbering";
 import type { BedName, CardPosition, ProjectRules, Timeline, TimelineShot } from "@/lib/api";
 import { graphicName, isColor } from "@/lib/graphics";
 import { imageError } from "@/lib/project-form";
+import { EDITS_WAIT } from "@/lib/scene-board";
 import {
   bedPlace,
   edgeHere,
@@ -50,7 +51,7 @@ import { BED_LABELS, type Selection } from "./tracks";
  * change shows on the timeline and is heard at once. only: a shot's own editor, which has no scene to show. What
  * starts and ends also has "Start here" and "End here", which put its start or end at the time the timeline stands
  * at (onHere does it; see edgeHere); bedSeconds: how long the music's and ambience's files last, where the preview
- * knows. graphics: the project's, for the end card, which onAddGraphic adds to (not while busy: a job runs).
+ * knows. graphics: the project's, for the end card, which onAddGraphic adds to (not while busy: a script is being written).
  */
 export function Inspector({
   timeline,
@@ -606,7 +607,7 @@ function EndCardPanel({
         type="button"
         className={controls.secondary}
         disabled={uploading || busy}
-        title={busy ? "Wait for the running job to finish, or stop it" : undefined}
+        title={busy ? EDITS_WAIT : undefined}
         onClick={() => file.current?.click()}
       >
         {uploading ? "Uploading…" : "Upload…"}

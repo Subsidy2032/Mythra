@@ -22,7 +22,7 @@ import {
 } from "@/lib/api";
 import { costsByOutput, describeCosts, formatCost, habitsNote, runCost } from "@/lib/costs";
 import { sceneLabels } from "@/lib/numbering";
-import { buildBoard, runSummary, waitingOnUser } from "@/lib/scene-board";
+import { buildBoard, editsWait, makingInScene, runSummary, waitingOnUser } from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
 import { rulesFor } from "@/lib/workflow";
 
@@ -88,8 +88,9 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
   const shotCosts = Object.fromEntries(
     costs.shots.map((each) => [each.shot, describeCosts(each, costs.currency)]),
   );
-  // Edits wait while a job runs (the API refuses them); queuing more doesn't.
-  const busy = jobs.some((job) => job.status === "running");
+  // Every edit waits while the script is written (the API refuses them); an output's own edits wait while it's being
+  // made, which its drawer knows. Queuing more doesn't wait.
+  const busy = editsWait(jobs);
   const context = { projectId: project.id, scene: number, busy };
   const here = `/projects/${encodeURIComponent(project.id)}/scenes/${number}`;
   return (
@@ -113,6 +114,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
             waiting={waitingOnUser(board, labels)}
             scripted={script !== null}
             running={jobs.some((job) => job.scene === number)}
+            making={makingInScene(jobs, number)}
           />
           <ScriptCard {...context} project={project} script={script} cell={board.script} />
           <StepStrip {...context} progress={board.progress} />

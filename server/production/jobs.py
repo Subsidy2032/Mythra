@@ -13,7 +13,7 @@ worker that stopped; it's marked failed, not queued again, so paid work isn't re
 
 import dataclasses
 import logging
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
@@ -64,7 +64,7 @@ class JobFinishedError(Exception):
 
 
 class ProjectBusyError(Exception):
-    """The project has a running job, so it can't be edited until the job finishes."""
+    """A job is generating something an edit can't be saved beside (see JobQueue.ensure_editable)."""
 
 
 class DailyLimitError(Exception):
@@ -101,6 +101,9 @@ class Job(Record):
     progress: list[dict]
     # The targets a running job is generating now, the same way, in the order they started; none once it's finished.
     current: list[dict] = []
+    # Whether one of those is an exclusive step's (the script), which no edit of the project is saved beside (see
+    # JobQueue.ensure_editable); edits of anything but what it's generating are, otherwise.
+    exclusive: bool = False
     # What a running job waits to start, the same way with why, such as {"step": "video", "scene": 1, "shot": "s2",
     # "reason": "Waits for kling/kling-4.0, which runs 1 at a time"}.
     waiting: list[dict] = []
@@ -274,24 +277,36 @@ class JobQueue:
                 query = query.where(JobRow.status.in_(statuses))
             return _jobs(session, session.scalars(query))
 
-    def running_job(self, project_id: str) -> int | None:
-        """The oldest of the project's running jobs, or None."""
-        with self.sessions() as session:
-            query = select(JobRow.id).where(JobRow.project_id == project_id, JobRow.status == "running")
-            return session.scalar(query.order_by(JobRow.id).limit(1))
-
     def generations(self, project_id: str) -> list[tuple[int, Action]]:
         """What the project's jobs are generating now, as (job ID, action), in the order they started."""
         with self.sessions() as session:
             query = select(GenerationRow).where(GenerationRow.project_id == project_id).order_by(GenerationRow.id)
             return [(row.job_id, _generation_action(row)) for row in session.scalars(query)]
 
-    def ensure_idle(self, project_id: str) -> None:
-        """Raise ProjectBusyError if a job is running in the project, since saving an edit would make it fail."""
-        job_id = self.running_job(project_id)
-        if job_id is not None:
+    def ensure_editable(self, project_id: str, changes: Callable[[Action], bool] = lambda action: False) -> None:
+        """Raise ProjectBusyError if an edit couldn't be saved beside what the project's jobs are generating now.
+
+        Nothing can be while an exclusive step's output is (the script): its run saves the project and its scene whole,
+        so an edit saved meanwhile would make that save fail and its paid output be lost. Nor can an edit of an output
+        being generated, or deleting what holds it (changes says which outputs the edit changes or deletes): the run
+        saves the output from the copy it loaded, which would undo the edit or clash with its take.
+
+        Anything else can: a run saves only its output, and an edit of something it's made from leaves its take stale,
+        as the edit would just after it. Queued jobs don't matter, since a job loads the project as it starts each
+        target.
+        """
+        with self.sessions() as session:
+            query = select(GenerationRow).where(GenerationRow.project_id == project_id).order_by(GenerationRow.id)
+            rows = list(session.scalars(query))
+        alone = next((row for row in rows if row.exclusive), None)
+        if alone is not None:
             raise ProjectBusyError(
-                f"Project {project_id!r} is busy running job {job_id}; wait for it to finish or cancel it"
+                f"Job {alone.job_id} is making the {alone.step}, and nothing else can be changed until it's done"
+            )
+        changed = next((row for row in rows if changes(_generation_action(row))), None)
+        if changed is not None:
+            raise ProjectBusyError(
+                f"Job {changed.job_id} is making the {changed.step} this changes; try again once it's done"
             )
 
     # Cancelling
@@ -518,10 +533,13 @@ def _jobs(session: Session, rows: Iterable[JobRow]) -> list[Job]:
     """Jobs from their rows, with what they're generating now."""
     rows = list(rows)
     current: dict[int, list[dict]] = {row.id: [] for row in rows}
+    exclusive: set[int] = set()
     query = select(GenerationRow).where(GenerationRow.job_id.in_(current)).order_by(GenerationRow.id)
     for generation in session.scalars(query):
         current[generation.job_id].append(_action_fields(_generation_action(generation)))
-    return [_job(row, current[row.id]) for row in rows]
+        if generation.exclusive:
+            exclusive.add(generation.job_id)
+    return [_job(row, current[row.id], row.id in exclusive) for row in rows]
 
 
 def _params(**values: object) -> dict:
@@ -540,7 +558,7 @@ def _json(value: object) -> object:
     return value
 
 
-def _job(row: JobRow, current: list[dict]) -> Job:
+def _job(row: JobRow, current: list[dict], exclusive: bool) -> Job:
     # Validated from a dict, which turns the stored strings into their Literal types.
     return Job.model_validate(dict(
         id=row.id,
@@ -559,6 +577,7 @@ def _job(row: JobRow, current: list[dict]) -> Job:
         cancel_requested=row.cancel_requested,
         progress=row.progress,
         current=current,
+        exclusive=exclusive,
         waiting=row.waiting,
         error=row.error,
         worker=row.worker,

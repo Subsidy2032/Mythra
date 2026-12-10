@@ -8,6 +8,8 @@ import {
   describeJob,
   describeOutputs,
   describeWaits,
+  editsWait,
+  makingInScene,
   outputKey,
   parseOutputKey,
   progressOf,
@@ -167,6 +169,18 @@ it("counts what running the scene would make, by step", () => {
     ["sound_effect", 1],
     ["music", 1],
   ]);
+});
+
+it("holds up every edit only while the script is written, and deleting a scene while it's being made", () => {
+  const video = job({ status: "running", current: [{ step: "video", scene: 1, shot: "shot_01" }] });
+  const script = job({ id: 2, scene: 2, status: "running", current: [{ step: "script", scene: 2 }], exclusive: true });
+
+  expect(editsWait([video])).toBe(false);
+  expect(editsWait([video, script])).toBe(true);
+  // A queued job makes nothing yet.
+  expect(editsWait([{ ...script, status: "queued", current: [] }])).toBe(false);
+  expect([1, 2, 3].map((scene) => makingInScene([video, script], scene))).toEqual([true, true, false]);
+  expect(makingInScene([{ ...video, status: "succeeded", current: [] }], 1)).toBe(false);
 });
 
 it("shows what a job is making, and what it will make", () => {

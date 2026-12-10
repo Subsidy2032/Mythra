@@ -65,8 +65,8 @@ export type Stills = { optionalKeyframes: boolean; video: Pick<Model, "supports_
 /**
  * The scene's script as a form: its summary, its music and ambience, and a card per shot (what it shows, who and what
  * is in it, its line and its sound effects), which can be added, moved and removed. Only what's in the bible can be
- * chosen. Saving makes a new take of the script, and what changed shots made goes out of date. busy: a job runs, so
- * saving waits.
+ * chosen. Saving makes a new take of the script, and what changed shots made goes out of date. busy: a script is being
+ * written, so saving waits.
  */
 export function ScriptForm({
   projectId,
@@ -213,7 +213,7 @@ export function ScriptForm({
 
         <ActionBar
           error={invalid ?? state?.error}
-          summary={`${input.shots.length} shot${input.shots.length === 1 ? "" : "s"}${busy ? " · wait for the running job to save" : ""}`}
+          summary={`${input.shots.length} shot${input.shots.length === 1 ? "" : "s"}${busy ? " · wait until the script being written is done to save" : ""}`}
         >
           <Link href={back} className={controls.secondary}>
             Cancel

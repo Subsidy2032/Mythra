@@ -8,12 +8,12 @@ import { useNames } from "@/components/names";
 import { useSceneLabels } from "@/components/numbering";
 import type { SaveState } from "@/lib/action-errors";
 import type { Cut, CutKind, Editing } from "@/lib/api";
+import { EDITS_WAIT } from "@/lib/scene-board";
 import { CUT_KINDS, cutLabel, edgeDraft, edgesLabel } from "@/lib/transitions";
 
 import { saveCut, saveEdges } from "./actions";
 import styles from "./scene.module.css";
 
-const BUSY = "Wait for the running job to finish, or stop it";
 /** What changing a transition or an edge makes again, with what the workflow calls a scene. */
 const changes = (scene: string) => `Only the captions and the whole ${scene} change; nothing is made again.`;
 
@@ -37,8 +37,8 @@ function useSave() {
 
 /**
  * The row between two shots of the storyboard, saying how the shot (by its ID) follows the one before it, and changing
- * that. columns: how many columns the board has. maxSeconds: the longest a transition can be. busy: a job runs, so it
- * waits.
+ * that. columns: how many columns the board has. maxSeconds: the longest a transition can be. busy: a script is
+ * being written, so it waits.
  */
 export function CutRow({
   projectId,
@@ -106,7 +106,7 @@ export function CutRow({
               <button type="button" className={controls.secondary} onClick={() => setOpen(false)}>
                 Cancel
               </button>
-              <button type="submit" className={controls.primary} disabled={pending || busy} title={busy ? BUSY : undefined}>
+              <button type="submit" className={controls.primary} disabled={pending || busy} title={busy ? EDITS_WAIT : undefined}>
                 {pending ? "Saving…" : "Save"}
               </button>
             </div>
@@ -138,7 +138,7 @@ export function CutRow({
 
 /**
  * How the scene opens and ends (its fades and the black before and after it), and changing that. maxFade and
- * maxBlack: the longest each can be. busy: a job runs, so it waits.
+ * maxBlack: the longest each can be. busy: a script is being written, so it waits.
  */
 export function EdgesForm({
   projectId,
@@ -219,7 +219,7 @@ export function EdgesForm({
         <button type="button" className={controls.secondary} onClick={() => setOpen(false)}>
           Cancel
         </button>
-        <button type="submit" className={controls.primary} disabled={pending || busy} title={busy ? BUSY : undefined}>
+        <button type="submit" className={controls.primary} disabled={pending || busy} title={busy ? EDITS_WAIT : undefined}>
           {pending ? "Saving…" : "Save"}
         </button>
       </div>

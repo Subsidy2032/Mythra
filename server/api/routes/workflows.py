@@ -3,7 +3,7 @@ scenes are called, and the choices it offers; and the one each project runs."""
 
 from fastapi import APIRouter, Request
 
-from server.api.deps import Idle, PipelineDep
+from server.api.deps import Editable, PipelineDep
 from server.api.schemas import ResolvedWorkflowOut, WorkflowChoiceIn, WorkflowOut
 from server.production.workflow import workflow_file
 
@@ -31,7 +31,7 @@ def project_workflow(project_id: str, pipeline: PipelineDep) -> ResolvedWorkflow
     return ResolvedWorkflowOut.of(pipeline.workflow(project_id))
 
 
-@router.put(PROJECT + "/workflow", dependencies=[Idle])
+@router.put(PROJECT + "/workflow", dependencies=[Editable])
 def set_project_workflow(project_id: str, body: WorkflowChoiceIn, pipeline: PipelineDep) -> ResolvedWorkflowOut:
     """Change the workflow the project runs, or the options it picked. Nothing is deleted: takes of steps it no
     longer runs come back if it runs them again, and outputs whose requests change go stale."""

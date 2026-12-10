@@ -23,7 +23,7 @@ import type {
 } from "@/lib/api";
 import { describeSpent, formatCost } from "@/lib/costs";
 import { modelKey, modelRef } from "@/lib/project-form";
-import { needsWork, type CellState } from "@/lib/scene-board";
+import { EDITS_WAIT, needsWork, type CellState } from "@/lib/scene-board";
 import { pointIn } from "@/lib/speaker";
 
 import {
@@ -87,7 +87,8 @@ const ACCEPT: Record<StepInfo["media"], string> = {
  * by describing the change needs and does (see ChangeInfo); null for other outputs. scriptChange: for a scene's script,
  * what changing a take of it needs (see ScriptChangeForm); null for other outputs. models: those that can run of the
  * step's model type (none for a step made without one); model: the one the project's step uses. seedable: whether the step's model takes a seed; seed: the one the next run uses, if any,
- * with where it comes from (inherited, when it isn't the output's own). busy: a job of the project runs, so edits wait.
+ * with where it comes from (inherited, when it isn't the output's own). busy: a script is being written, so edits wait;
+ * they wait while this output is being made too (state), since its run would undo them.
  * speakerPicture: for an output whose step has the speaker setting (lip sync), the picture the speaker is marked on
  * (the shot's keyframe in use, or for a shot without one, its video's); undefined for other outputs. foundSpeaker:
  * where lip sync finds the speaker on that picture by their reference images, or null when it couldn't be asked.
@@ -186,7 +187,8 @@ export function TakeDrawer({
     });
   }
 
-  const busyTitle = busy ? "Wait for the running jobs to finish, or stop them" : undefined;
+  const editsWait = busy || state === "making";
+  const busyTitle = busy ? EDITS_WAIT : state === "making" ? "Wait until the take being made is done" : undefined;
   return (
     <dialog
       ref={dialog}
@@ -218,7 +220,7 @@ export function TakeDrawer({
           <NeededToggle
             label={step.label}
             needed={slot.settings.needed ?? true}
-            disabled={pending || busy}
+            disabled={pending || editsWait}
             title={busyTitle}
             onChange={(on) => run(() => saveSettings(projectId, output, { ...slot.settings, needed: on }))}
           />
@@ -229,7 +231,7 @@ export function TakeDrawer({
             picture={speakerPicture}
             mark={slot.settings.speaker ?? null}
             found={foundSpeaker ?? null}
-            disabled={pending || busy}
+            disabled={pending || editsWait}
             title={busyTitle}
             onMark={(mark) => run(() => saveSettings(projectId, output, { ...slot.settings, speaker: mark }))}
           />
@@ -282,7 +284,7 @@ export function TakeDrawer({
               <button
                 type="button"
                 className={controls.primary}
-                disabled={pending || busy}
+                disabled={pending || editsWait}
                 title={busyTitle}
                 onClick={() => run(() => chooseTake(projectId, output, take.number))}
               >
@@ -294,7 +296,7 @@ export function TakeDrawer({
               <button
                 type="button"
                 className={controls.secondary}
-                disabled={pending || busy}
+                disabled={pending || editsWait}
                 title={busyTitle ?? "Keep the take in use although what it was made from changed"}
                 onClick={() => run(() => keepTake(projectId, output))}
               >
@@ -362,7 +364,7 @@ export function TakeDrawer({
               Upload a take <span className={controls.optional}>made elsewhere</span>
               <input type="file" name="file" accept={ACCEPT[step.media]} required />
             </label>
-            <button type="submit" className={controls.secondary} disabled={pending || busy} title={busyTitle}>
+            <button type="submit" className={controls.secondary} disabled={pending || editsWait} title={busyTitle}>
               <Icon name="upload" size={16} />
               Upload
             </button>
@@ -374,7 +376,7 @@ export function TakeDrawer({
             step={step}
             models={models}
             chosen={model}
-            disabled={pending || busy}
+            disabled={pending || editsWait}
             title={busyTitle}
             onChoose={(choice) => run(() => chooseModel(projectId, step.name, choice))}
           />
@@ -386,7 +388,7 @@ export function TakeDrawer({
             inUse={seed}
             looked={take}
             max={maxSeed}
-            disabled={pending || busy}
+            disabled={pending || editsWait}
             onPin={(pin) => run(() => pinSeed(projectId, output, pin))}
           />
         )}

@@ -117,6 +117,23 @@ function covers(job: Job, status: SlotStatus): boolean {
   );
 }
 
+/**
+ * Whether a job is making an exclusive step's output (the script), which the API saves no edit of the project beside.
+ * Otherwise edits wait only for an output being made (cellState "making"), and deleting a scene for any of its outputs
+ * (makingInScene): the run would undo the edit, as JobQueue.ensure_editable in server/production/jobs.py says.
+ */
+export function editsWait(jobs: Job[]): boolean {
+  return jobs.some((job) => job.status === "running" && job.exclusive);
+}
+
+/** Why a control is disabled while editsWait. */
+export const EDITS_WAIT = "Wait until the script being written is done";
+
+/** Whether a job is making one of the scene's outputs now, so deleting the scene waits. */
+export function makingInScene(jobs: Job[], scene: number): boolean {
+  return jobs.some((job) => job.status === "running" && job.current.some((each) => each.scene === scene));
+}
+
 /** What the board shows for an output, given the project's jobs that haven't finished. */
 export function cellState(status: SlotStatus, jobs: Job[]): CellState {
   // Not needed whatever a job does: a run of it only says so again.

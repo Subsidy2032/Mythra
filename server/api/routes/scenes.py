@@ -8,7 +8,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Body, Form, UploadFile
 from fastapi.responses import FileResponse, Response
 
-from server.api.deps import CurrentUserDep, Idle, PipelineDep, QueueDep
+from server.api.deps import CurrentUserDep, Editable, OutputFree, PipelineDep, QueueDep, SceneFree
 from server.api.schemas import (
     ChangeRequest,
     Direction,
@@ -52,7 +52,7 @@ def numbering(project_id: str, pipeline: PipelineDep) -> list[SceneNumberingOut]
     return [SceneNumberingOut.of(scene) for scene in pipeline.numbering(project_id)]
 
 
-@router.post(SCENES, status_code=201, dependencies=[Idle])
+@router.post(SCENES, status_code=201, dependencies=[Editable])
 def new_scene(project_id: str, body: SceneCreate, pipeline: PipelineDep) -> SceneCreated:
     return SceneCreated(number=pipeline.new_scene(project_id, body.direction, body.target_seconds))
 
@@ -62,37 +62,37 @@ def get_scene(project_id: str, scene: int, pipeline: PipelineDep) -> SceneState:
     return pipeline.load_scene(project_id, scene)
 
 
-@router.delete(SCENE, status_code=204, dependencies=[Idle])
+@router.delete(SCENE, status_code=204, dependencies=[SceneFree])
 def delete_scene(project_id: str, scene: int, pipeline: PipelineDep) -> None:
     """Permanently delete the scene with its takes, media files and queued jobs. Other scenes keep their numbers."""
     pipeline.delete_scene(project_id, scene)
 
 
-@router.put(SCENE + "/direction", status_code=204, dependencies=[Idle])
+@router.put(SCENE + "/direction", status_code=204, dependencies=[Editable])
 def set_direction(project_id: str, scene: int, body: Direction, pipeline: PipelineDep) -> None:
     pipeline.set_direction(project_id, scene, body.direction)
 
 
-@router.put(SCENE + "/target-length", status_code=204, dependencies=[Idle])
+@router.put(SCENE + "/target-length", status_code=204, dependencies=[Editable])
 def set_target_length(project_id: str, scene: int, body: TargetLength, pipeline: PipelineDep) -> None:
     pipeline.set_target_seconds(project_id, scene, body.target_seconds)
 
 
-@router.put(SCENE + "/edges", status_code=204, dependencies=[Idle])
+@router.put(SCENE + "/edges", status_code=204, dependencies=[Editable])
 def set_edges(project_id: str, scene: int, body: Edges, pipeline: PipelineDep) -> None:
     """How the scene opens and ends: fading from and to black over its first and last shot, and black held before and
     after it. Only the subtitles and the assembled scene change."""
     pipeline.set_edges(project_id, scene, body.opening, body.ending)
 
 
-@router.put(SCENE + "/cuts/{shot}", status_code=204, dependencies=[Idle])
+@router.put(SCENE + "/cuts/{shot}", status_code=204, dependencies=[Editable])
 def set_cut(project_id: str, scene: int, shot: str, body: Cut, pipeline: PipelineDep) -> None:
     """How a shot begins after the one before it: a cut, a dissolve or a fade through black. Only the subtitles and the
     assembled scene change."""
     pipeline.set_cut(project_id, scene, shot, body)
 
 
-@router.put(SCENE + "/editing", status_code=204, dependencies=[Idle])
+@router.put(SCENE + "/editing", status_code=204, dependencies=[Editable])
 def edit_scene(project_id: str, scene: int, body: SceneEdit, pipeline: PipelineDep) -> None:
     """How the scene is put together, all of it at once, as its editor saves it: its transitions, where the music and
     ambience play, and for each shot's video take its trims, when its line and sound effects start and their levels.
@@ -130,7 +130,7 @@ def get_script(project_id: str, scene: int, pipeline: PipelineDep) -> Script:
     return pipeline.script(project_id, scene)
 
 
-@router.put(SCENE + "/script", status_code=204, dependencies=[Idle])
+@router.put(SCENE + "/script", status_code=204, dependencies=[Editable])
 def edit_script(project_id: str, scene: int, body: Script, pipeline: PipelineDep) -> None:
     """Save an edited script as a new take. Shots keep their IDs; shots without one get a new ID."""
     pipeline.edit_script(project_id, scene, body)
@@ -143,7 +143,7 @@ def get_slot(
     return pipeline.slot(project_id, scene, step, shot=shot, effect=effect)
 
 
-@router.post(SLOT + "/takes", status_code=201, dependencies=[Idle])
+@router.post(SLOT + "/takes", status_code=201, dependencies=[OutputFree])
 def upload_take(
     project_id: str,
     scene: int,
@@ -213,7 +213,7 @@ def found_speaker(project_id: str, scene: int, shot: str, pipeline: PipelineDep)
     return pipeline.found_speaker(project_id, scene, shot)
 
 
-@router.put(SLOT + "/selected", status_code=204, dependencies=[Idle])
+@router.put(SLOT + "/selected", status_code=204, dependencies=[OutputFree])
 def select_take(
     project_id: str,
     scene: int,
@@ -226,7 +226,7 @@ def select_take(
     pipeline.select_take(project_id, scene, step, body.take, shot=shot, effect=effect)
 
 
-@router.post(SLOT + "/accept", status_code=204, dependencies=[Idle])
+@router.post(SLOT + "/accept", status_code=204, dependencies=[OutputFree])
 def accept(
     project_id: str, scene: int, step: str, pipeline: PipelineDep, shot: str | None = None, effect: str | None = None
 ) -> None:
@@ -234,7 +234,7 @@ def accept(
     pipeline.accept(project_id, scene, step, shot=shot, effect=effect)
 
 
-@router.put(SLOT + "/seed", status_code=204, dependencies=[Idle])
+@router.put(SLOT + "/seed", status_code=204, dependencies=[OutputFree])
 def set_seed(
     project_id: str,
     scene: int,
@@ -249,7 +249,7 @@ def set_seed(
     pipeline.set_seed(project_id, scene, step, body.seed, shot=shot, effect=effect)
 
 
-@router.put(SLOT + "/settings", status_code=204, dependencies=[Idle])
+@router.put(SLOT + "/settings", status_code=204, dependencies=[OutputFree])
 def set_settings(
     project_id: str,
     scene: int,

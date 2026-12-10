@@ -11,6 +11,7 @@ import type { Graphic, ProjectRules, SceneEdit, Timeline } from "@/lib/api";
 import type { SaveState } from "@/lib/action-errors";
 import { scenePlace } from "@/lib/numbering";
 import { andList } from "@/lib/project-form";
+import { EDITS_WAIT } from "@/lib/scene-board";
 import { capitalized } from "@/lib/workflow";
 import {
   cardAt,
@@ -65,14 +66,13 @@ const DRIFT_PAUSED = 0.03;
 // How long before the preview's end the picture is taken from, once it has stopped there.
 const LAST_FRAME = 0.02;
 
-const BUSY = "Wait for the running job to finish, or stop it";
 
 /**
  * The editor of a scene, or of one of its shots (only): the picture, a timeline of everything in it, and the values of
  * what's selected, over the whole window. Changes are seen and heard at once, played in the browser from the scene's
  * own files, and saved together; the page behind then shows what went out of date. save: the action that saves an
  * edit, and with steps, queues those to put the scene together again. assemble: those steps, or null when something
- * else has to be made first. busy: a job runs, so saving waits. addGraphic: uploads a graphic for the end card.
+ * else has to be made first. busy: a script is being written, so saving waits. addGraphic: uploads a graphic for the end card.
  */
 export function Editor({
   scene,
@@ -197,7 +197,7 @@ export function Editor({
   }
 
   const title = only ? labels.shot(only) : `${capitalized(names.scene)} ${scenePlace(numbering, scene)}`;
-  const busyTitle = busy ? BUSY : undefined;
+  const busyTitle = busy ? EDITS_WAIT : undefined;
   return (
     <dialog
       ref={dialog}

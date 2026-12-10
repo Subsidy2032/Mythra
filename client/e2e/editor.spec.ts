@@ -394,7 +394,7 @@ test("an edit that doesn't fit says why, and closing with changes asks first", a
   expect((await sceneOf(request)).editing.cuts).toEqual({});
 });
 
-test("a scene still being made can be edited, and saving waits while a job runs", async ({ page, request }) => {
+test("a scene still being made can be edited and saved while its outputs are made", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
   await moveJobs(request, "start");
@@ -406,13 +406,8 @@ test("a scene still being made can be edited, and saving waits while a job runs"
   await editor.getByRole("region", { name: "How the scene opens and ends" }).getByLabel("Black before").fill("1");
   await expect(editor.getByLabel("Time", { exact: true })).toHaveText("0:00.0 / 0:09.0");
   await expect(editor.getByRole("button", { name: "Save and put together" })).toHaveCount(0);
+  // The voices being made don't hold up the scene's edit, which only the script being written would.
   const save = editor.getByRole("button", { name: "Save", exact: true });
-  await expect(save).toBeDisabled();
-  await expect(save).toHaveAttribute("title", "Wait for the running job to finish, or stop it");
-
-  // The page behind follows the job, and the editor keeps what was changed.
-  await moveJobs(request, "finish");
-  await expect(save).toBeEnabled();
   await save.click();
   await expect(editor).toBeHidden();
   expect((await sceneOf(request)).editing.opening).toEqual({ fade_seconds: 0, black_seconds: 1 });

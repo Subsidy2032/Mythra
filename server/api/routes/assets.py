@@ -7,7 +7,7 @@ An asset has a main image and may have extra ones (a side view, an open box). Th
 from fastapi import APIRouter, UploadFile
 from fastapi.responses import FileResponse
 
-from server.api.deps import CurrentUserDep, Idle, PipelineDep, QueueDep
+from server.api.deps import AssetFree, CurrentUserDep, Editable, ExtraImageFree, PipelineDep, QueueDep
 from server.api.schemas import AssetOut, ChangeRequest, ExtraImageCreate, ExtraImageUpdate, SeedChoice, TakeChoice
 from server.production.dependents import Dependent
 from server.production.jobs import Job
@@ -26,7 +26,7 @@ def list_assets(project_id: str, pipeline: PipelineDep) -> list[SlotStatus]:
     return pipeline.references(project_id)
 
 
-@router.post(ASSET + "/images", status_code=201, dependencies=[Idle])
+@router.post(ASSET + "/images", status_code=201, dependencies=[Editable])
 def add_extra_image(
     project_id: str, kind: AssetKind, asset_id: str, body: ExtraImageCreate, pipeline: PipelineDep
 ) -> ExtraImage:
@@ -34,14 +34,14 @@ def add_extra_image(
     return pipeline.add_extra_image(project_id, kind, asset_id, body.label, image_id=body.id)
 
 
-@router.patch(ASSET + "/images/{image_id}", dependencies=[Idle])
+@router.patch(ASSET + "/images/{image_id}", dependencies=[Editable])
 def update_extra_image(
     project_id: str, kind: AssetKind, asset_id: str, image_id: str, body: ExtraImageUpdate, pipeline: PipelineDep
 ) -> ExtraImage:
     return pipeline.update_extra_image(project_id, kind, asset_id, image_id, body.label)
 
 
-@router.delete(ASSET + "/images/{image_id}", status_code=204, dependencies=[Idle])
+@router.delete(ASSET + "/images/{image_id}", status_code=204, dependencies=[ExtraImageFree])
 def delete_extra_image(project_id: str, kind: AssetKind, asset_id: str, image_id: str, pipeline: PipelineDep) -> None:
     """Delete the extra image with its takes. Scripts whose shots chose it go stale (see /script-uses)."""
     pipeline.delete_extra_image(project_id, kind, asset_id, image_id)
@@ -106,7 +106,7 @@ def dependents(
     return pipeline.asset_dependents(project_id, kind, asset_id, image=image)
 
 
-@router.post(ASSET + "/takes", status_code=201, dependencies=[Idle])
+@router.post(ASSET + "/takes", status_code=201, dependencies=[AssetFree])
 def upload_take(
     project_id: str, kind: AssetKind, asset_id: str, file: UploadFile, pipeline: PipelineDep, image: str | None = None
 ) -> Slot:
@@ -114,19 +114,19 @@ def upload_take(
     return pipeline.asset_slot(project_id, kind, asset_id, image=image)
 
 
-@router.put(ASSET + "/selected", status_code=204, dependencies=[Idle])
+@router.put(ASSET + "/selected", status_code=204, dependencies=[AssetFree])
 def select_take(
     project_id: str, kind: AssetKind, asset_id: str, body: TakeChoice, pipeline: PipelineDep, image: str | None = None
 ) -> None:
     pipeline.select_asset_take(project_id, kind, asset_id, body.take, image=image)
 
 
-@router.post(ASSET + "/accept", status_code=204, dependencies=[Idle])
+@router.post(ASSET + "/accept", status_code=204, dependencies=[AssetFree])
 def accept(project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep, image: str | None = None) -> None:
     pipeline.accept_asset(project_id, kind, asset_id, image=image)
 
 
-@router.put(ASSET + "/seed", status_code=204, dependencies=[Idle])
+@router.put(ASSET + "/seed", status_code=204, dependencies=[AssetFree])
 def set_seed(
     project_id: str, kind: AssetKind, asset_id: str, body: SeedChoice, pipeline: PipelineDep, image: str | None = None
 ) -> None:

@@ -467,6 +467,7 @@ type FakeJob = {
   cancel_requested: boolean;
   progress: Record<string, unknown>[];
   current: Record<string, unknown>[];
+  exclusive: boolean;
   waiting: Record<string, unknown>[];
   error: string | null;
 };
@@ -1019,6 +1020,8 @@ function startJob(): FakeJob {
   job.status = "running";
   const next = nextTarget(job, projectOf(job.project_id));
   job.current = next ? [fields(next.step, next.target)] : [];
+  // The script runs alone in its project, as on the real API.
+  job.exclusive = next?.step === "script";
   return job;
 }
 
@@ -1027,20 +1030,30 @@ function enqueue(projectId: string, fieldsGiven: Partial<FakeJob>): FakeJob {
     ...{ id: jobs.length + 1, project_id: projectId, scene: null, kind: "run", step: null, shot: null, effect: null },
     ...{ asset_kind: null, asset_id: null, asset_image: null, take: null, change: null, references: [] },
     ...{ status: "queued", cancel_requested: false, progress: [] },
-    ...{ current: [], waiting: [], error: null },
+    ...{ current: [], exclusive: false, waiting: [], error: null },
     ...fieldsGiven,
   };
   jobs.push(job);
   return job;
 }
 
-/** Edits wait while one of the project's jobs runs, as on the real API. */
-function ensureIdle(projectId: string): void {
-  const running = jobs.find((job) => job.project_id === projectId && job.status === "running");
-  if (running) {
-    throw new HttpError(409, `Project '${projectId}' is busy running job ${running.id}; wait for it to finish or cancel it`);
+/**
+ * Edits wait while one of the project's jobs makes the script, and an edit of an output, or deleting what holds it,
+ * while that's being made (changes says which of a job's current targets the edit changes), as on the real API.
+ */
+function ensureEditable(projectId: string, changes: (current: Record<string, unknown>) => boolean = () => false): void {
+  for (const job of jobs.filter((each) => each.project_id === projectId && each.status === "running")) {
+    if (job.exclusive) {
+      throw new HttpError(409, `Job ${job.id} is making the ${job.current[0].step}, and nothing else can be changed until it's done`);
+    }
+    const changed = job.current.find(changes);
+    if (changed) throw new HttpError(409, `Job ${job.id} is making the ${changed.step} this changes; try again once it's done`);
   }
 }
+
+/** Whether a job's current target is the output. */
+const isOutput = (step: string, at: FakeTarget) => (current: Record<string, unknown>) =>
+  JSON.stringify(current) === JSON.stringify(fields(step, at));
 
 /** The scene and target of a slot route: ?shot= and ?effect= pick a shot's or a sound effect's. */
 function slotTarget(sceneNumber: string, query: string | undefined): FakeTarget {
@@ -1370,7 +1383,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/rules$/,
     async (request, [projectId]) => {
       const project = projectOf(projectId);
-      ensureIdle(projectId);
+      ensureEditable(projectId);
       const rules = ((await readJson(request)).rules as string[]).map((rule) => rule.trim());
       if (rules.some((rule) => !rule)) throw new HttpError(400, "A rule can't be empty");
       project.rules = rules;
@@ -1617,7 +1630,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/graphics$/,
     async (request, [projectId]) => {
       const project = projectOf(projectId);
-      ensureIdle(projectId);
+      ensureEditable(projectId);
       const form = await new Response(new Uint8Array(await readBody(request)), {
         headers: { "Content-Type": request.headers["content-type"]! },
       }).formData();
@@ -1644,7 +1657,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/graphics\/(\w+)$/,
     async (_request, [projectId, id]) => {
       const project = projectOf(projectId);
-      ensureIdle(projectId);
+      ensureEditable(projectId);
       const index = project.graphics.findIndex((other) => other.id === id);
       if (index < 0) throw new HttpError(404, `No graphic '${id}'`);
       project.graphics.splice(index, 1);
@@ -1676,7 +1689,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         else make(project, scene, next.step, next.target);
         job.progress.push(fields(next.step, next.target));
       }
-      Object.assign(job, { status: "succeeded", current: [] });
+      Object.assign(job, { status: "succeeded", current: [], exclusive: false });
       return [200, job];
     },
     "public",
@@ -1689,7 +1702,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const { error } = (await readJson(request)) as { error: string };
       const { step, ...at } = job.current[0] ?? {};
       if (job.scene !== null && step) slotOf(sceneOf(job.project_id, job.scene), slotKey(String(step), target(at))).error = error;
-      Object.assign(job, { status: "failed", current: [], error });
+      Object.assign(job, { status: "failed", current: [], exclusive: false, error });
       return [200, job];
     },
     "public",
@@ -1733,7 +1746,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/scenes$/,
     async (request, [projectId]) => {
       projectOf(projectId);
-      ensureIdle(projectId);
+      ensureEditable(projectId);
       const body = (await readJson(request)) as { direction?: string | null; target_seconds?: number | null };
       const { direction = null, target_seconds = null } = body;
       const byNumber = scenes.get(projectId) ?? new Map<number, FakeScene>();
@@ -1762,7 +1775,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/scenes\/(\d+)$/,
     async (_request, [projectId, number]) => {
       sceneOf(projectId, Number(number));
-      ensureIdle(projectId);
+      ensureEditable(projectId, (current) => current.scene === Number(number));
       scenes.get(projectId)!.delete(Number(number));
       jobs = jobs.filter((job) => !(job.project_id === projectId && job.scene === Number(number)));
       return [204];
@@ -1774,7 +1787,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/scenes\/(\d+)\/direction$/,
     async (request, [projectId, number]) => {
       const scene = sceneOf(projectId, Number(number));
-      ensureIdle(projectId);
+      ensureEditable(projectId);
       scene.direction = ((await readJson(request)) as { direction: string | null }).direction;
       // The script was written from it.
       if (scene.slots.script?.selected) scene.slots.script.stale = true;
@@ -1787,7 +1800,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/scenes\/(\d+)\/edges$/,
     async (request, [projectId, number]) => {
       const scene = sceneOf(projectId, Number(number));
-      ensureIdle(projectId);
+      ensureEditable(projectId);
       const { opening, ending } = (await readJson(request)) as { opening: FakeEdge; ending: FakeEdge };
       scene.editing = { ...scene.editing, opening, ending };
       markEdited(scene);
@@ -1800,7 +1813,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/scenes\/(\d+)\/cuts\/(\w+)$/,
     async (request, [projectId, number, shot]) => {
       const scene = sceneOf(projectId, Number(number));
-      ensureIdle(projectId);
+      ensureEditable(projectId);
       const shots = scriptOf(scene)?.shots.map((each) => each.id) ?? [];
       if (!shots.includes(shot)) throw new HttpError(404, `Scene ${number}'s script has no shot '${shot}'`);
       if (shot === shots[0]) throw new HttpError(400, `${shot} is the scene's first shot, so no shot comes before it`);
@@ -1817,7 +1830,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/scenes\/(\d+)\/target-length$/,
     async (request, [projectId, number]) => {
       const scene = sceneOf(projectId, Number(number));
-      ensureIdle(projectId);
+      ensureEditable(projectId);
       const seconds = ((await readJson(request)) as { target_seconds: number | null }).target_seconds;
       if (seconds !== null && !(Number.isInteger(seconds) && seconds > 0)) {
         return [422, { detail: [{ msg: "Input should be greater than 0" }] }];
@@ -1857,7 +1870,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/scenes\/(\d+)\/editing$/,
     async (request, [projectId, number]) => {
       const scene = sceneOf(projectId, Number(number));
-      ensureIdle(projectId);
+      ensureEditable(projectId);
       const script = scriptOf(scene);
       if (!script) throw new HttpError(409, `Scene ${number} has no script yet`);
       const body = (await readJson(request)) as {
@@ -1913,7 +1926,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/scenes\/(\d+)\/script$/,
     async (request, [projectId, number]) => {
       const scene = sceneOf(projectId, Number(number));
-      ensureIdle(projectId);
+      ensureEditable(projectId);
       const before = scriptOf(scene);
       const script = prepareScript(scene, (await readJson(request)) as FakeScript);
       if (!Array.isArray(script.shots)) return [422, { detail: [{ msg: "Field required" }] }];
@@ -2106,7 +2119,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)\/selected(?:\?(.*))?$/,
     async (request, [projectId, number, step, query]) => {
       const scene = sceneOf(projectId, Number(number));
-      ensureIdle(projectId);
+      ensureEditable(projectId, isOutput(step, slotTarget(number, query)));
       const slot = slotOf(scene, slotKey(step, slotTarget(number, query)));
       const { take } = (await readJson(request)) as { take: number };
       if (!slot.takes[take - 1]) throw new HttpError(404, `No take ${take}`);
@@ -2120,7 +2133,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)\/accept(?:\?(.*))?$/,
     async (_request, [projectId, number, step, query]) => {
       const scene = sceneOf(projectId, Number(number));
-      ensureIdle(projectId);
+      ensureEditable(projectId, isOutput(step, slotTarget(number, query)));
       Object.assign(slotOf(scene, slotKey(step, slotTarget(number, query))), { stale: false, error: null });
       return [204];
     },
@@ -2131,7 +2144,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)\/seed(?:\?(.*))?$/,
     async (request, [projectId, number, step, query]) => {
       const scene = sceneOf(projectId, Number(number));
-      ensureIdle(projectId);
+      ensureEditable(projectId, isOutput(step, slotTarget(number, query)));
       const { seed } = (await readJson(request)) as { seed: number | null };
       const slot = slotOf(scene, slotKey(step, slotTarget(number, query)));
       slot.seed = seed;
@@ -2145,7 +2158,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)\/settings(?:\?(.*))?$/,
     async (request, [projectId, number, step, query]) => {
       const scene = sceneOf(projectId, Number(number));
-      ensureIdle(projectId);
+      ensureEditable(projectId, isOutput(step, slotTarget(number, query)));
       if (!stepOf(step)?.settings.length) throw new HttpError(400, `${step} takes no settings`);
       const at = slotTarget(number, query);
       const settings = (await readJson(request)) as FakeSlot["settings"];
@@ -2180,7 +2193,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)\/takes(?:\?(.*))?$/,
     async (_request, [projectId, number, step, query]) => {
       const scene = sceneOf(projectId, Number(number));
-      ensureIdle(projectId);
+      ensureEditable(projectId, isOutput(step, slotTarget(number, query)));
       if (step === "script") throw new HttpError(400, "Use edit_script for scripts");
       const slot = slotOf(scene, slotKey(step, slotTarget(number, query)));
       addTake(slot, "uploaded");
@@ -2214,9 +2227,9 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   [
     "PUT",
     /^\/projects\/([\w-]+)\/assets\/(character|location|prop)\/([\w-]+)\/(selected|seed)(?:\?image=([\w-]+))?$/,
-    async (_request, [projectId, kind, id]) => {
+    async (_request, [projectId, kind, id, , image]) => {
       entryOf(projectOf(projectId), kind, id);
-      ensureIdle(projectId);
+      ensureEditable(projectId, isOutput("reference_image", target({ asset_kind: kind, asset_id: id, image: image ?? null })));
       return [204];
     },
     "active",

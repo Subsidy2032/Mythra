@@ -10,13 +10,15 @@ import { useNames } from "@/components/names";
 import { useNumbering } from "@/components/numbering";
 import type { SaveState } from "@/lib/action-errors";
 import { scenePlace } from "@/lib/numbering";
+import { EDITS_WAIT } from "@/lib/scene-board";
 import { lengthNote } from "@/lib/scene-length";
 import { capitalized } from "@/lib/workflow";
 
 import { removeScene, runScene, saveDirection } from "./actions";
 import styles from "./scene.module.css";
 
-const BUSY = "Wait for the running job to finish, or stop it";
+const MAKING = "Wait until what's being made in it is done";
+
 
 /**
  * The scene's number and direction (what happens in it, which the script is written from) with about how long it
@@ -25,8 +27,8 @@ const BUSY = "Wait for the running job to finish, or stop it";
  * what one take of each costs; runCost: the same for the whole run. costs: what the scene has cost and is expected to,
  * and how that was worked out.
  * scripted: the scene has a script, so the summary counts its shots' outputs. waiting: the outputs a run stops before,
- * since they need the user first. running: one of the scene's jobs hasn't finished. busy: a job of the project runs,
- * so edits wait.
+ * since they need the user first. running: one of the scene's jobs hasn't finished. busy: a script is being written, so
+ * edits wait. making: one of the scene's outputs is being made, so deleting the scene waits.
  */
 export function SceneHeader({
   projectId,
@@ -41,6 +43,7 @@ export function SceneHeader({
   waiting,
   scripted,
   running,
+  making,
 }: {
   projectId: string;
   scene: number;
@@ -54,6 +57,7 @@ export function SceneHeader({
   waiting: { output: string; needs: string }[];
   scripted: boolean;
   running: boolean;
+  making: boolean;
 }) {
   const names = useNames();
   // Its place among the project's scenes, which is how people number it.
@@ -101,7 +105,7 @@ export function SceneHeader({
               <button type="button" className={controls.secondary} onClick={() => setEditing(false)}>
                 Cancel
               </button>
-              <button type="submit" className={controls.primary} disabled={pending || busy} title={busy ? BUSY : undefined}>
+              <button type="submit" className={controls.primary} disabled={pending || busy} title={busy ? EDITS_WAIT : undefined}>
                 {pending ? "Saving…" : "Save direction"}
               </button>
             </div>
@@ -144,7 +148,7 @@ export function SceneHeader({
           confirm="Delete"
           onConfirm={() => act(() => removeScene(projectId, scene))}
           trigger={(open) => (
-            <button type="button" className={controls.secondary} onClick={open} disabled={busy} title={busy ? BUSY : undefined}>
+            <button type="button" className={controls.secondary} onClick={open} disabled={busy || making} title={busy ? EDITS_WAIT : making ? MAKING : undefined}>
               Delete
             </button>
           )}

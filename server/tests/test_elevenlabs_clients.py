@@ -7,8 +7,8 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from conftest import use_api_keys
 
-from server import config
 from server.clients.base_client import BaseClient, MissingApiKeyError
 from server.clients.elevenlabs_client import elevenlabs_api
 from server.clients.elevenlabs_client.elevenlabs_music_client import ElevenLabsMusicClient
@@ -43,10 +43,9 @@ class Response(io.BytesIO):
 
 
 @pytest.fixture(autouse=True)
-def api_key(monkeypatch, tmp_path):
-    """ELEVENLABS_API_KEY set to "test-key", and an empty .env instead of the repo's."""
-    monkeypatch.setattr(config, "ENV_FILE", tmp_path / ".env")
-    monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+def api_key(monkeypatch):
+    """elevenlabs's API key is "test-key"."""
+    use_api_keys(monkeypatch, elevenlabs="test-key")
 
 
 @pytest.fixture
@@ -151,10 +150,11 @@ def test_says_when_elevenlabs_isnt_reachable(monkeypatch):
 
 
 def test_without_a_key_says_where_to_set_it(api, monkeypatch):
-    monkeypatch.delenv("ELEVENLABS_API_KEY")
+    use_api_keys(monkeypatch)
 
-    with pytest.raises(MissingApiKeyError, match=r"Set ELEVENLABS_API_KEY in \.env to use elevenlabs models"):
+    with pytest.raises(MissingApiKeyError) as caught:
         ElevenLabsSpeechClient(MODEL).generate(SpeechInput("Hi", "voice"))
+    assert caught.value.message == "ElevenLabs's API key isn't set. Add it in Settings to use its models."
     assert not api.sent
 
 

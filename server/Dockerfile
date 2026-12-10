@@ -15,7 +15,8 @@ ENV PYTHONPATH=/app \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    MYTHRA_MEDIA_DIR=/data/media
+    MYTHRA_MEDIA_DIR=/data/media \
+    MYTHRA_SECRET_KEY_FILE=/data/secret/secret.key
 
 WORKDIR /app
 
@@ -58,11 +59,12 @@ for path, digest in files.items():
     (folder / pathlib.Path(path).name).write_bytes(data)
 EOF
 
-# The media and model weights folders are created here, owned by the app user, so new volumes mounted on them
-# are writable.
+# The media, secret key and model weights folders are created here, owned by the app user, so new volumes mounted on
+# them are writable; only the app user can read the secret key's.
 RUN useradd --create-home --uid 1000 mythra \
-    && mkdir -p /data/media /data/huggingface \
-    && chown mythra:mythra /data/media /data/huggingface
+    && mkdir -p /data/media /data/secret /data/huggingface \
+    && chown mythra:mythra /data/media /data/secret /data/huggingface \
+    && chmod 700 /data/secret
 
 COPY server server
 

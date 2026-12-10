@@ -24,7 +24,9 @@ class ProviderError(RuntimeError):
     """A provider couldn't make what it was asked for. detail: what it said (str() of the error); reason: its own
     words on why, when they're the only way to know what to change (only kept for refused and failed); provider: its
     name, where the class doesn't say it (PROVIDER); out_of_credit: whether the provider said Mythra's account ran out
-    of credit or quota, or is in arrears (only kept for setup), so the person is told what has to be done."""
+    of credit or quota, or is in arrears (only kept for setup), so the person is told what has to be done; api_key:
+    that the platform's API key isn't set ("missing") or can't be read ("unreadable"), which the person can fix on the
+    settings page (only kept for setup)."""
 
     # The provider's name, as the person making the film knows it.
     PROVIDER: ClassVar[str] = "The model's provider"
@@ -37,12 +39,14 @@ class ProviderError(RuntimeError):
         *,
         provider: str | None = None,
         out_of_credit: bool = False,
+        api_key: Literal["missing", "unreadable"] | None = None,
     ) -> None:
         super().__init__(detail)
         self.kind: ProblemKind = kind
         self.provider = provider or self.PROVIDER
         self.reason = reason.strip().rstrip(".") if reason and kind in ("refused", "failed") else None
         self.out_of_credit = out_of_credit and kind == "setup"
+        self.api_key = api_key if kind == "setup" else None
 
     @property
     def message(self) -> str:
@@ -54,6 +58,13 @@ class ProviderError(RuntimeError):
                 return f"{provider} refused to make this{said}. Change what it's asked for and try again."
             case "busy":
                 return f"{provider} is busy or can't be reached right now. Try again in a few minutes."
+            case "setup" if self.api_key == "missing":
+                return f"{provider}'s API key isn't set. Add it in Settings to use its models."
+            case "setup" if self.api_key == "unreadable":
+                return (
+                    f"{provider}'s API key can't be read: Mythra's secret key file changed since it was saved. "
+                    "Enter it again in Settings."
+                )
             case "setup" if self.out_of_credit:
                 return f"{provider} can't be used right now: Mythra's account with it is out of credit."
             case "setup":

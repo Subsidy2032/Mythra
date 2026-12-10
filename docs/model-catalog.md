@@ -21,8 +21,12 @@ A client needs nothing outside its own files but its prices (see What a model co
 
 ```python
 # google_client.py: the platform's shared base
-class GoogleClient(BaseClient[InputT, OutputT], platform="google", api_key_env="GEMINI_API_KEY"):
+class GoogleClient(BaseClient[InputT, OutputT], KeyCheck, platform="google", api_key=ApiKey("Google")):
     """Shared base for clients of Google's models."""
+
+    @classmethod
+    def check_key(cls, key: str) -> None:
+        gemini_api.list_models(key)   # a call that makes nothing and costs nothing
 
 # google_video_client.py: one client per model type
 class GoogleVideoClient(GoogleClient[VideoInput, bytes], model_type=ModelType.VIDEO):
@@ -33,10 +37,11 @@ class GoogleVideoClient(GoogleClient[VideoInput, bytes], model_type=ModelType.VI
     )
 
     def generate(self, input_data: VideoInput, seed: int | None = None) -> bytes:
-        ...  # self.api_key() is the key from GEMINI_API_KEY
+        ...  # self.api_key() is the key set for google on the settings page
 ```
 
-- **Platform details** are keywords next to `platform=`: `api_key_env`, the environment variable holding the platform's API key, and `default_voice`, the voice for speakers without one (see below). `self.api_key()` reads the key from the environment or `.env` when it's called, and fails with "Set GEMINI_API_KEY in .env to use google models" without it. In Docker Compose, `.env` reaches the containers as environment variables when they're created, so after adding a key run `docker compose up -d`, not a restart.
+- **Platform details** are keywords next to `platform=`: `api_key`, that the platform takes an API key (`ApiKey` in `server/clients/api_keys.py`, with the provider's name for the settings page and, where it helps, what kind of key), and `default_voice`, the voice for speakers without one (see below). The key is set on the settings page and kept in the database, encrypted (`server/deployment/keys.py`); `self.api_key()` asks for it when it's called, so a key changed there is used from the next call on, and fails without one, telling the person to add it in Settings. A platform's models can't be chosen until its key is set (`GET /models` says why in `unavailable`).
+- **Checking a key.** A shared base that's also a `KeyCheck` gives `check_key(key)`: a call to the provider that makes nothing and costs nothing (listing models, reading the account), raising the provider's error, of kind `setup` for a key it refuses. It can return a note for the person about a key the provider took (a permission it lacks, and what that means). The settings page's Test button, and saving a key, use it.
 - **`MODELS`** lists each model the client runs, with the capabilities in the table below. A model's platform and type must be the client's, and its ID unique on the platform. Leave `retired` and `is_default` unset: the database decides those.
 - **Libraries** go in a `requirements.txt` in the package. The Docker image installs every client's, so add `--build` when you add or change one (`docker compose up -d --build`). In the venv, install them with:
 

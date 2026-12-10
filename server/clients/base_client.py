@@ -14,12 +14,13 @@ only a model type:
     class VeoClient(GoogleClient[str, bytes], model_type=ModelType.VIDEO): ...
 
 A client package needs nothing outside its own files. Next to platform=, a class
-can name the environment variable holding the platform's API key (api_key_env)
-and the voice for speakers without one (default_voice). Each registered client
-lists the models it runs in MODELS, with their capabilities; the catalog in the
-database is synced from them (server/catalog_sync.py):
+can say that the platform takes an API key (api_key, with its provider's name for
+the settings page, see server/clients/api_keys.py) and give the voice for speakers
+without one (default_voice). Each registered client lists the models it runs in
+MODELS, with their capabilities; the catalog in the database is synced from them
+(server/catalog_sync.py):
 
-    class GoogleClient(BaseClient[InputT, OutputT], platform="google", api_key_env="GEMINI_API_KEY"): ...
+    class GoogleClient(BaseClient[InputT, OutputT], platform="google", api_key=ApiKey("Google")): ...
     class VeoClient(GoogleClient[str, bytes], model_type=ModelType.VIDEO):
         MODELS = (Model("google", "veo-4", ModelType.VIDEO, clip_seconds=(4, 6, 8), notes="Verified ..."),)
 
@@ -30,11 +31,12 @@ before returning or raising.
 """
 
 from abc import ABC, abstractmethod
-from typing import Any, ClassVar, Generic, TypeVar
+from collections.abc import Callable
+from typing import Any, ClassVar, Generic, Literal, TypeVar
 
+from server.clients.api_keys import ApiKey, KeyCheck, KeySource, NoKeys, UnreadableApiKeyError
 from server.clients.errors import ProviderError
 from server.clients.usage import DEFAULT_METERS, Size, Usage, default_usage
-from server.config import env_secret
 from server.constants.ai_platforms import Model, ModelType, Platform
 
 InputT = TypeVar("InputT")
@@ -66,10 +68,11 @@ class DeclaredModelError(ClientRegistrationError):
 
 
 class MissingApiKeyError(ProviderError):
-    """The platform's API key isn't set, or its clients don't say which variable holds it."""
+    """The platform's API key isn't set, or can't be read (missing is "unreadable"), or its clients don't say it takes
+    one (missing is None)."""
 
-    def __init__(self, platform: str, detail: str) -> None:
-        super().__init__("setup", detail, provider=platform)
+    def __init__(self, provider: str, detail: str, missing: Literal["missing", "unreadable"] | None = None) -> None:
+        super().__init__("setup", detail, provider=provider, api_key=missing)
 
 
 class ClientNotFoundError(LookupError):
@@ -85,7 +88,10 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
     _registry: ClassVar[dict[tuple[str, ModelType], type["BaseClient"]]] = {}
     # The details clients declare for their platform, by platform name.
     _platforms: ClassVar[dict[str, Platform]] = {}
-    _api_key_envs: ClassVar[dict[str, str]] = {}
+    # The platforms that take an API key, by name.
+    _api_keys: ClassVar[dict[str, ApiKey]] = {}
+    # Where clients get their platform's key: the process gives it when it starts (use_key_source).
+    _key_source: ClassVar[KeySource] = NoKeys()
 
     platform: ClassVar[str]
     model_type: ClassVar[ModelType]
@@ -99,7 +105,7 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
         cls,
         platform: str | None = None,
         model_type: ModelType | None = None,
-        api_key_env: str | None = None,
+        api_key: ApiKey | None = None,
         default_voice: str | None = None,
         **kwargs: Any,
     ) -> None:
@@ -111,10 +117,10 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
                     f"{cls.__name__} declares platform {platform} but inherits {inherited_platform}"
                 )
             cls.platform = platform
-        if api_key_env is not None or default_voice is not None:
+        if api_key is not None or default_voice is not None:
             if platform is None:
                 raise PlatformDetailsError(f"{cls.__name__} sets platform details without declaring its platform")
-            _declare_platform_details(cls.__name__, platform, api_key_env, default_voice)
+            _declare_platform_details(cls.__name__, platform, api_key, default_voice)
 
         # Without a model type the subclass is a shared base and isn't registered.
         if model_type is None:
@@ -163,16 +169,36 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
         return default_usage(self.model.type, size)
 
     def api_key(self) -> str:
-        """The platform's API key, from the environment variable its clients name (api_key_env)."""
-        name = BaseClient._api_key_envs.get(self.platform)
-        if name is None:
-            raise MissingApiKeyError(
-                self.platform, f"No {self.platform} client names the variable holding its API key (api_key_env)"
-            )
-        key = env_secret(name)
+        """The platform's API key, as set on the settings page (from the process's key source)."""
+        declared = BaseClient._api_keys.get(self.platform)
+        if declared is None:
+            raise MissingApiKeyError(self.platform, f"No {self.platform} client says it takes an API key (api_key)")
+        try:
+            key = BaseClient._key_source.key_for(self.platform)
+        except UnreadableApiKeyError as error:
+            raise MissingApiKeyError(declared.provider, str(error), "unreadable") from error
         if key is None:
-            raise MissingApiKeyError(self.platform, f"Set {name} in .env to use {self.platform} models")
+            raise MissingApiKeyError(declared.provider, f"{self.platform} has no API key set", "missing")
         return key
+
+    @classmethod
+    def use_key_source(cls, source: KeySource) -> None:
+        """Where every client in this process gets its platform's API key from now on."""
+        BaseClient._key_source = source
+
+    @classmethod
+    def key_platforms(cls) -> dict[str, ApiKey]:
+        """The platforms whose clients take an API key, by name, sorted."""
+        return dict(sorted(BaseClient._api_keys.items()))
+
+    @classmethod
+    def key_check(cls, platform: str) -> Callable[[str], str | None] | None:
+        """How to check a key with the platform's provider (KeyCheck.check_key), or None when none of its clients
+        can."""
+        for (registered, _), client in sorted(BaseClient._registry.items(), key=lambda item: item[0][1].value):
+            if registered == platform and issubclass(client, KeyCheck):
+                return client.check_key
+        return None
 
     @classmethod
     def get_client_class(cls, platform: str, model_type: ModelType) -> type["BaseClient"]:
@@ -195,18 +221,18 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
         """
 
 
-def _declare_platform_details(client: str, platform: str, api_key_env: str | None, default_voice: str | None) -> None:
+def _declare_platform_details(client: str, platform: str, api_key: ApiKey | None, default_voice: str | None) -> None:
     """Record a platform's details; another client may repeat them, but not change them."""
-    declared_key = BaseClient._api_key_envs.get(platform)
+    declared_key = BaseClient._api_keys.get(platform)
     declared_voice = BaseClient._platforms.get(platform, Platform(platform)).default_voice
-    if api_key_env is not None and declared_key not in (None, api_key_env):
-        raise PlatformDetailsError(f"{client} names {api_key_env} for {platform}'s API key, but it's {declared_key}")
+    if api_key is not None and declared_key not in (None, api_key):
+        raise PlatformDetailsError(f"{client} gives {platform}'s API key as {api_key}, but it's {declared_key}")
     if default_voice is not None and declared_voice not in (None, default_voice):
         raise PlatformDetailsError(
             f"{client} gives {platform} the default voice {default_voice}, but it's {declared_voice}"
         )
-    if api_key_env is not None:
-        BaseClient._api_key_envs[platform] = api_key_env
+    if api_key is not None:
+        BaseClient._api_keys[platform] = api_key
     if default_voice is not None:
         BaseClient._platforms[platform] = Platform(platform, default_voice)
 

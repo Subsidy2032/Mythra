@@ -4,8 +4,8 @@ import anthropic
 import httpx2
 import pytest
 from anthropic.types.beta import BetaMessage
+from conftest import use_api_keys
 
-from server import config
 from server.clients.anthropic_client import anthropic_text_client
 from server.clients.anthropic_client.anthropic_text_client import (
     FALLBACK_BETA,
@@ -38,10 +38,9 @@ def text(value):
 
 
 @pytest.fixture(autouse=True)
-def api_key(monkeypatch, tmp_path):
-    """ANTHROPIC_API_KEY set to "test-key", and an empty .env instead of the repo's."""
-    monkeypatch.setattr(config, "ENV_FILE", tmp_path / ".env")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+def api_key(monkeypatch):
+    """anthropic's API key is "test-key"."""
+    use_api_keys(monkeypatch, anthropic="test-key")
 
 
 @pytest.fixture
@@ -177,10 +176,11 @@ def test_says_when_the_api_isnt_reachable(claude):
 
 
 def test_without_a_key_says_where_to_set_it(claude, monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    use_api_keys(monkeypatch)
 
-    with pytest.raises(MissingApiKeyError, match=r"Set ANTHROPIC_API_KEY in \.env to use anthropic models"):
+    with pytest.raises(MissingApiKeyError) as caught:
         AnthropicTextClient(OPUS).generate(TextInput("Write"))
+    assert caught.value.message == "Anthropic's API key isn't set. Add it in Settings to use its models."
     assert not claude.requests
 
 

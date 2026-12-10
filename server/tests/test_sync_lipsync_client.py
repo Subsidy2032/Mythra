@@ -8,8 +8,8 @@ from email.parser import BytesParser
 from types import SimpleNamespace
 
 import pytest
+from conftest import use_api_keys
 
-from server import config
 from server.clients.base_client import BaseClient, MissingApiKeyError
 from server.clients.mock_client.mock_client import silent_mp3
 from server.clients.mock_client.mock_mp4 import mp4, panning
@@ -41,10 +41,9 @@ def status(state, **fields):
 
 
 @pytest.fixture(autouse=True)
-def api_key(monkeypatch, tmp_path):
-    """SYNC_API_KEY set to "test-key", and an empty .env instead of the repo's."""
-    monkeypatch.setattr(config, "ENV_FILE", tmp_path / ".env")
-    monkeypatch.setenv("SYNC_API_KEY", "test-key")
+def api_key(monkeypatch):
+    """sync's API key is "test-key"."""
+    use_api_keys(monkeypatch, sync="test-key")
 
 
 @pytest.fixture
@@ -212,10 +211,11 @@ def test_other_refused_requests_stay_a_problem_in_mythra(monkeypatch):
 
 
 def test_without_a_key_says_where_to_set_it(api, monkeypatch):
-    monkeypatch.delenv("SYNC_API_KEY")
+    use_api_keys(monkeypatch)
 
-    with pytest.raises(MissingApiKeyError, match=r"Set SYNC_API_KEY in \.env to use sync models"):
+    with pytest.raises(MissingApiKeyError) as caught:
         SyncLipSyncClient(PRO).generate(LipSyncInput(VIDEO, AUDIO))
+    assert caught.value.message == "sync.so's API key isn't set. Add it in Settings to use its models."
     assert not api.requests
 
 

@@ -24,6 +24,9 @@ POLL_SECONDS = 5
 TASK_TIMEOUT_SECONDS = 1800
 REQUEST_TIMEOUT_SECONDS = 120
 FINISHED = {"succeeded", "failed", "cancelled", "expired"}
+# The task asked for when checking a key, which never exists, and what the refusal of a task that doesn't exist says.
+CHECK_TASK_ID = "cgt-mythra-key-check"
+NOT_FOUND = "(HTTP 404)"
 
 # What ModelArk's error codes say, by the start of the code ("RateLimitExceeded.EndpointRPMExceeded" is a
 # RateLimitExceeded): the account (its key, its balance, a model not activated, the trial quota or the Safe
@@ -73,6 +76,17 @@ def wait_for(key: str, task_id: str) -> dict[str, Any]:
         if time.monotonic() > deadline:
             raise ModelArkApiError("busy", f"BytePlus task {task_id} didn't finish in {TASK_TIMEOUT_SECONDS} s")
         time.sleep(POLL_SECONDS)
+
+
+def check_key(key: str) -> None:
+    """Asks for a task that doesn't exist, which costs nothing: ModelArk checks the key first, so a key it takes gets
+    "not found" and one it refuses an AuthenticationError."""
+    try:
+        _request(key, f"{API_URL}{TASKS_PATH}/{CHECK_TASK_ID}")
+    except ModelArkApiError as error:
+        if error.kind != "setup" and NOT_FOUND in str(error):
+            return
+        raise
 
 
 def download(url: str) -> bytes:

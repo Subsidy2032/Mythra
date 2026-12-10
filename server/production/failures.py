@@ -35,13 +35,15 @@ def new_reference() -> str:
 def failure_of(error: BaseException) -> Failure:
     """How an error that stopped something is told and logged.
 
-    A provider's error is told by its kind (see ProviderError.message). A StepError, and a ValueError, are problems
+    A provider's error is told by its kind (see ProviderError.message); an API key that isn't set or can't be read is
+    expected, since the message says to set it in Settings. A StepError, and a ValueError, are problems
     with the project, written for the person (a shot without a voice, a line too long for the model), and are told as
     they are; a ValueError may still be a bug, so it's logged as one. Anything else is a problem in Mythra.
     """
     detail = str(error) or type(error).__name__
     if isinstance(error, ProviderError):
-        if error.kind not in NEEDS_ATTENTION:
+        # A key that isn't set, or can't be read, says where to set it: nobody has to look in the log.
+        if error.kind not in NEEDS_ATTENTION or error.api_key is not None:
             return Failure(error.message, detail, None, True)
         ref = new_reference()
         return Failure(f"{error.message} (ref {ref})", detail, ref, False)
@@ -51,3 +53,32 @@ def failure_of(error: BaseException) -> Failure:
     if isinstance(error, ValueError):
         return Failure(f"{detail} (ref {ref})", detail, ref, False)
     return Failure(f"{UNEXPECTED} (ref {ref})", f"{type(error).__name__}: {detail}", ref, False)
+
+
+@dataclass(frozen=True)
+class KeyCheckResult:
+    """What checking an API key with its provider found. works: the provider took it (True), refused it (False), or its
+    answer didn't say (None); message: what the person is told; ref: for an answer whoever runs Mythra has to look
+    into, its reference in the log."""
+
+    works: bool | None
+    message: str
+    ref: str | None = None
+
+
+def key_check(provider: str, error: ProviderError | None, note: str | None = None) -> KeyCheckResult:
+    """What a key check tells the person: the provider took the key (error None, with the note its client had about
+    it, or an account out of credit, which it took the key to say), refused it, couldn't be reached, or answered
+    something else."""
+    if error is None:
+        return KeyCheckResult(True, f"{provider} took the key." + (f" {note}" if note else ""))
+    if error.kind == "setup" and error.out_of_credit:
+        return KeyCheckResult(True, f"{provider} took the key, but says Mythra's account with it is out of credit.")
+    if error.kind == "setup":
+        return KeyCheckResult(
+            False, f"{provider} refused the key. Check that it was copied whole and is still active."
+        )
+    if error.kind == "busy":
+        return KeyCheckResult(None, f"{provider} couldn't be reached to check the key. Try again in a few minutes.")
+    ref = new_reference()
+    return KeyCheckResult(None, f"{provider}'s answer didn't say whether the key works (ref {ref}).", ref)

@@ -3,17 +3,15 @@
 Real environment variables override values in .env.
 """
 
-import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
-from dotenv import dotenv_values
 from pydantic import PositiveFloat, PositiveInt, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
-from server.paths import ENV_FILE, MEDIA_DIR
+from server.paths import ENV_FILE, MEDIA_DIR, SECRET_KEY_FILE
 
 
 class Settings(BaseSettings):
@@ -28,6 +26,9 @@ class Settings(BaseSettings):
 
     # Where generated media files are stored; set it to a mounted volume on a server.
     mythra_media_dir: Path = MEDIA_DIR
+    # The secret key providers' API keys are encrypted with in the database (server/deployment/secret.py); outside the
+    # media folder, and backed up with the database.
+    mythra_secret_key_file: Path = SECRET_KEY_FILE
 
     # How long a worker waits before checking again when no job is queued.
     mythra_worker_poll_seconds: PositiveFloat = 1.0
@@ -49,7 +50,7 @@ class Settings(BaseSettings):
     # Where the Ollama service that runs local text models listens (see docs/local-models.md).
     mythra_ollama_url: str = "http://127.0.0.1:11434"
 
-    # Providers' API keys aren't settings: each platform's clients name the variable they read (env_secret).
+    # Providers' API keys aren't settings: they're set on the settings page (server/deployment/keys.py).
 
     @classmethod
     def load(cls, env_file: Path | None = ENV_FILE, **values: Any) -> "Settings":
@@ -75,13 +76,3 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     return Settings.load()
 
-
-def env_secret(name: str, env_file: Path | None = None) -> str | None:
-    """A secret by its variable's name, such as a provider's API key: from the environment, else from env_file (the
-    repo's .env by default), read each time so a key added there is used without a restart. None when it's unset or
-    empty."""
-    value = os.environ.get(name)
-    env_file = env_file or ENV_FILE
-    if not value and env_file.is_file():
-        value = dotenv_values(env_file).get(name)
-    return value or None

@@ -42,9 +42,11 @@ OUT_OF_CREDIT_STATUSES = ("quota_exceeded", "payment_required")
 
 
 class ElevenLabsApiError(ProviderError):
-    """The ElevenLabs API couldn't be reached, or refused the request."""
+    """The ElevenLabs API couldn't be reached, or refused the request. status: its answer's detail.status, such as
+    missing_permissions, when it gave one."""
 
     PROVIDER = "ElevenLabs"
+    status: str | None = None
 
 
 @dataclass(frozen=True)
@@ -113,7 +115,9 @@ def _exchange(
         kind = STATUS_KINDS.get(status or "") or http_kind(error.code)
         out_of_credit = status in OUT_OF_CREDIT_STATUSES or http_out_of_credit(error.code)
         detail = f"ElevenLabs refused the request (HTTP {error.code}): {text}"
-        raise ElevenLabsApiError(kind, detail, text, out_of_credit=out_of_credit) from error
+        refusal = ElevenLabsApiError(kind, detail, text, out_of_credit=out_of_credit)
+        refusal.status = status
+        raise refusal from error
     except OSError as error:
         raise ElevenLabsApiError("busy", f"ElevenLabs {not_reached(error)}") from error
 

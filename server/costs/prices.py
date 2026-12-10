@@ -32,8 +32,10 @@ from server.production.models import Id, Record
 
 # Every amount is in this currency.
 CURRENCY = "USD"
-# How long a plan read from a provider is used before it's asked again.
+# How long a plan read from a provider is used before it's asked again, and how long a failed read is (a key not set
+# yet, say) before trying again.
 SUBSCRIPTION_SECONDS = 3600
+FAILED_SUBSCRIPTION_SECONDS = 300
 
 Billing = Literal["per_use", "allowance", "free", "fake"]
 ModelName = Annotated[str, Field(pattern=r"^[^/\s]+/[^/\s]+$")]
@@ -176,12 +178,15 @@ class Prices:
         return _decimal(price) / _decimal(allowance), None
 
     def _subscription(self, model: Model) -> Subscription | None:
-        """The platform's plan as its provider reports it, read at most once in SUBSCRIPTION_SECONDS; None when it
-        can't be read."""
+        """The platform's plan as its provider reports it, read at most once in SUBSCRIPTION_SECONDS (once in
+        FAILED_SUBSCRIPTION_SECONDS while it can't be read); None when it can't be read."""
         with self._lock:
             cached = self._subscriptions.get(model.platform)
-            if cached is not None and self._clock() - cached[0] < SUBSCRIPTION_SECONDS:
-                return cached[1]
+            if cached is not None:
+                read_at, subscription = cached
+                fresh_for = SUBSCRIPTION_SECONDS if subscription is not None else FAILED_SUBSCRIPTION_SECONDS
+                if self._clock() - read_at < fresh_for:
+                    return subscription
         try:
             subscription = self._subscription_of(model)
         except Exception:

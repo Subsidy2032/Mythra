@@ -5,7 +5,14 @@ from conftest import KIT_MODELS
 
 from server.clients.base_client import BaseClient
 from server.clients.usage import Subscription
-from server.costs.prices import SUBSCRIPTION_SECONDS, Priced, Prices, PricesConfigError, load_prices
+from server.costs.prices import (
+    FAILED_SUBSCRIPTION_SECONDS,
+    SUBSCRIPTION_SECONDS,
+    Priced,
+    Prices,
+    PricesConfigError,
+    load_prices,
+)
 
 MODELS = {model.id: model for model in KIT_MODELS}
 SAMPLE = {
@@ -101,6 +108,25 @@ def test_a_reported_plan_is_asked_for_again_only_after_an_hour():
     prices.cost(MODELS["kit-speech"], {"credits": 1})
 
     assert asked == [1000.0, 1000.0 + SUBSCRIPTION_SECONDS]
+
+
+def test_a_plan_that_couldnt_be_read_is_asked_for_again_sooner():
+    now = [1000.0]
+    asked = []
+
+    def subscription_of(model):
+        asked.append(now[0])
+        raise RuntimeError("no key yet")
+
+    prices = Prices.parse(allowance(plan_price=700, allowance=5000), subscription_of=subscription_of,
+                          clock=lambda: now[0])
+    prices.cost(MODELS["kit-speech"], {"credits": 1})
+    now[0] += FAILED_SUBSCRIPTION_SECONDS - 1
+    prices.cost(MODELS["kit-speech"], {"credits": 1})
+    now[0] += 1
+    prices.cost(MODELS["kit-speech"], {"credits": 1})
+
+    assert asked == [1000.0, 1000.0 + FAILED_SUBSCRIPTION_SECONDS]
 
 
 def test_overrides_set_what_they_give_and_keep_the_rest():

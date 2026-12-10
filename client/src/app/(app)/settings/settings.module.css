@@ -80,3 +80,51 @@
   font-weight: 400;
   color: var(--muted);
 }
+
+/* API keys: a row per provider. */
+
+.keys {
+  display: grid;
+  gap: 12px;
+}
+
+.key {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.keyHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.keyState {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+/* The new key's field, with its buttons beside it. */
+.keyForm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+
+.keyForm label {
+  flex: 1 1 260px;
+}
+
+/* A provider took the key. */
+.works {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--success);
+}

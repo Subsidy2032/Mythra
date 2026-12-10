@@ -12,7 +12,7 @@ docker compose up -d --scale worker=3   # more workers (one runs several jobs at
 docker compose logs -f api worker
 ```
 
-The API is on http://127.0.0.1:8000 (`MYTHRA_API_PORT` changes the port), with interactive docs at `/docs`. The `migrate` service brings the schema up to date, syncs the model catalog with the clients (`docs/model-catalog.md`) and exits, and the API and workers only start once it has succeeded. Generated media lives in the `media` volume, which the workers write and the API serves.
+The API is on http://127.0.0.1:8000 (`MYTHRA_API_PORT` changes the port), with interactive docs at `/docs`. The `migrate` service makes the secret key file on the first start, brings the schema up to date, syncs the model catalog with the clients (`docs/model-catalog.md`) and exits, and the API and workers only start once it has succeeded. Generated media lives in the `media` volume, which the workers write and the API serves. The secret key, which providers' API keys are encrypted with in the database, lives in the `secret` volume (`MYTHRA_SECRET_KEY_FILE`; `server/data/secret.key` from the venv): back it up with the database, since without it the keys have to be entered again. The API and workers refuse to start when it can't be read.
 
 To run models on this machine's GPU (the Local platform), add `compose.gpu.yaml`; see `docs/local-models.md`.
 
@@ -22,7 +22,7 @@ From the venv instead, for development (the tests also use the venv):
 
 ```sh
 docker compose up -d postgres
-.venv/bin/python -m server.db.upgrade      # the migrations, then the catalog sync
+.venv/bin/python -m server.db.upgrade      # the secret key file, the migrations, then the catalog sync
 .venv/bin/uvicorn --factory server.api.app:app_from_settings --port 8000   # --host and --port change where it listens
 .venv/bin/python -m server.production.worker
 ```
@@ -164,6 +164,7 @@ Every model call is recorded with what it used and what it cost (`server/costs/`
 
 What applies to every project and to the deployment's accounts with providers, under `/settings` (`server/api/routes/settings.py`), shown on the client's settings page. Any logged-in user can change them for now (see More users in `docs/backlog.md`).
 
+- **API keys.** Each platform whose clients take a key (`api_key`, see `docs/model-catalog.md`) has one set here, kept in the database encrypted with the deployment's secret key file (`server/deployment/keys.py`) and read on every call, so the API and workers use a changed key from the next call on. A key is never sent back. `GET /settings/keys` lists the platforms as `{"platform", "provider", "note", "is_set", "readable", "hint", "updated_at", "updated_by", "can_test"}`: whether it's set, whether the secret key file can read it (one saved with another can't, and is entered again), its last 4 characters (`hint`, null for a key of 8 characters or fewer), when and by whom it was set, and whether its provider can check one. `PUT /settings/keys/{platform}` with `{"key"}` sets it (whitespace around it is dropped; a key with a space or a line break inside is 400) and returns the same; `DELETE` removes it (204); a platform that takes no key is 404. `POST /settings/keys/{platform}/test`, with `{"key"}` or `{}` for the saved one, asks the provider whether it takes it, with a call that makes nothing and costs nothing (listing models, reading the account; it isn't recorded in the costs), and returns `{"works", "message"}`: `true` when it took it (also when it says the account is out of credit, or that the key may not do what the check asked, such as an ElevenLabs key without the User: Read permission, which the message says along with what that means), `false` when it refused it, null when it couldn't be reached or its answer didn't say (with a `ref` in the message). Without a saved key, or one that can't be read, it's 400. What the provider said is logged, never the key. A model whose platform's key isn't set, or can't be read, can't run: `GET /models` says so in its `unavailable`, and choosing it (for a project, a step, the default, a suggestion or a voice sample) is 400. Steps that use one fail saying to set the key in Settings.
 - **Default models.** `GET /settings/default-models` returns every model type in turn, as `{"type", "model"}`: the model new projects take for it (as `GET /models` shows a model), or null when the type has none. `PUT /settings/default-models/{type}` with `{"platform", "model_id"}` makes a model the default of its type, replacing the one before, and returns the same. It must be of the type, not retired, and have a client (400 otherwise; 404 for a model the catalog doesn't have). Only new projects take it: a project gets a model for every step that uses one when it's created, and keeps those. A default that can't run any more (its client is gone, which the catalog sync allows rather than leave its type without one) says why in its `unavailable`.
 
 ## Project rules
@@ -263,7 +264,7 @@ A failed step's `error` (in its scene's status) and a failed job's `error` are w
 |---|---|---|
 | `refused` | A content or moderation refusal, a music prompt naming an artist, sync.so unable to follow the speaker it was pointed to | The provider refused, with its reason, and to change what's asked for |
 | `busy` | A rate limit, the provider overloaded, timing out or not reachable | To try again in a few minutes |
-| `setup` | A missing or wrong API key, no credits left, a local model not installed | That Mythra's account or setup with the provider needs attention, with a `ref`; that the account is out of credit, when the provider says so (an out-of-credit or arrears code, or HTTP 402) |
+| `setup` | A wrong API key, no credits left, a local model not installed; a key that isn't set or can't be read | That Mythra's account or setup with the provider needs attention, with a `ref`; that the account is out of credit, when the provider says so (an out-of-credit or arrears code, or HTTP 402); that the provider's key isn't set, or can't be read, and to set it in Settings, without a `ref` |
 | `invalid` | The provider refused a request Mythra built | That it's a problem in Mythra, with a `ref` |
 | `failed` | The provider's task failed, or it gave back nothing usable | To try again, with the provider's reason when it gave one |
 

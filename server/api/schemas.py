@@ -8,11 +8,14 @@ from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from server.clients.api_keys import ApiKey
+from server.clients.base_client import BaseClient
 from server.clients.payloads import AudioOutput, Voice
 from server.constants.ai_platforms import Model, ModelType
 from server.costs.estimates import Costs, OutputCost, OutputCosts, ProjectCosts, SceneCosts
 from server.costs.ledger import Spent
 from server.costs.prices import CURRENCY
+from server.deployment.keys import MAX_API_KEY_CHARS, StoredKey
 from server.production.assembly import (
     CARD_MARGIN,
     DUCK_DB,
@@ -651,6 +654,55 @@ class ModelOut(Model):
     def of(cls, model: Model, default_voice: str | None = None, unavailable: str | None = None) -> "ModelOut":
         has_voices = model.type is ModelType.SPEECH or model.max_voices > 0
         return cls(**vars(model), default_voice=default_voice, has_voices=has_voices, unavailable=unavailable)
+
+
+class ApiKeyOut(BaseModel):
+    """A platform's API key as the settings page shows it: never the key itself."""
+
+    platform: str
+    # The provider's name, and what kind of key it takes where that needs saying.
+    provider: str
+    note: str
+    is_set: bool
+    # Whether it can be decrypted with the deployment's secret key file; one that can't is entered again.
+    readable: bool
+    # Its last few characters; None when none is set or it's too short to show any of.
+    hint: str | None
+    updated_at: datetime | None
+    updated_by: str | None
+    # Whether its provider can be asked whether it takes a key (POST .../test).
+    can_test: bool
+
+    @classmethod
+    def of(cls, platform: str, declared: ApiKey, stored: StoredKey | None) -> "ApiKeyOut":
+        return cls(
+            platform=platform,
+            provider=declared.provider,
+            note=declared.note,
+            is_set=stored is not None,
+            readable=stored is not None and stored.readable,
+            hint=stored and stored.hint,
+            updated_at=stored and stored.updated_at,
+            updated_by=stored and stored.updated_by,
+            can_test=BaseClient.key_check(platform) is not None,
+        )
+
+
+class ApiKeyIn(Body):
+    key: Annotated[str, Field(min_length=1, max_length=MAX_API_KEY_CHARS)]
+
+
+class KeyTestIn(Body):
+    """The key to check; None for the saved one."""
+
+    key: Annotated[str, Field(min_length=1, max_length=MAX_API_KEY_CHARS)] | None = None
+
+
+class KeyTestOut(BaseModel):
+    """What a provider said of a key: it took it (True), refused it (False), or its answer didn't say (None)."""
+
+    works: bool | None
+    message: str
 
 
 class DefaultModelOut(BaseModel):

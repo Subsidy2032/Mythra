@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from server.api.deps import LoggedIn
 from server.api.routes import route_modules
 from server.auth.users import AuthenticationError, PasswordChangeRequiredError, UserStore
-from server.clients.base_client import ClientNotFoundError
+from server.clients.base_client import BaseClient, ClientNotFoundError
 from server.clients.errors import ProviderError
 from server.logs import configure_logging, log_event
 from server.production import failures
@@ -51,6 +51,8 @@ def create_app(
     app.state.pipeline = pipeline or Pipeline()
     app.state.queue = queue or JobQueue(app.state.pipeline.store.sessions)
     app.state.users = users or UserStore(app.state.pipeline.store.sessions)
+    # Clients get their providers' keys from the ones set on the settings page.
+    BaseClient.use_key_source(app.state.pipeline.keys)
     for error_class, status_code in ERROR_STATUS.items():
         app.add_exception_handler(error_class, _error_response(status_code))
     app.add_exception_handler(ProviderError, _provider_error)
@@ -65,11 +67,14 @@ def app_from_settings() -> FastAPI:
     """The app uvicorn serves: logging set up from the settings, and the database and media folder from them.
 
     On the first start it also creates the "mythra" user and logs its generated password. A workflow file that can't
-    run stops it from starting, saying why (server/production/workflow.py).
+    run, or a secret key file that can't be read, stops it from starting, saying why (server/production/workflow.py,
+    server/deployment/secret.py).
     """
     configure_logging()
     workflow_files()
     app = create_app()
+    # A secret key file that can't be read stops it from starting, saying why, rather than when a key is first needed.
+    app.state.pipeline.keys.check()
     app.state.users.ensure_admin()
     return app
 

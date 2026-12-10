@@ -108,6 +108,8 @@ let jobs: FakeJob[] = [];
 // The default model of each type, as "<platform>/<id>", which the settings page changes.
 // Set from MODELS once they're defined, below, and again by each reset.
 let defaults: Record<string, string> = {};
+// The API keys set on the settings page, by platform: only their last characters, as the real API keeps them shown.
+let apiKeys: Record<string, { hint: string | null; updated_at: string }> = {};
 
 // The models that can run. Those that aren't the default of their type are there to be chosen instead.
 const MODELS = [
@@ -133,7 +135,13 @@ const MODELS = [
   },
   { platform: "fake", id: "fake-music", type: "music", aspect_ratios: [], is_default: true, max_seconds: 120 },
   { platform: "fake", id: "fake-sound", type: "sound", aspect_ratios: [], is_default: true, max_seconds: 30 },
+  // A provider's model, which can only run once its platform's key is set.
+  { platform: "keyed", id: "keyed-video", type: "video", aspect_ratios: ["16:9"], is_default: false },
 ];
+// The platforms that take an API key, as GET /settings/keys lists them.
+const KEY_PLATFORMS = [{ platform: "keyed", provider: "Keyed", note: "A test key" }];
+// The key the fake provider takes when one is tested.
+const GOOD_KEY = "good-key-1234";
 // The types the settings page lists, in the API's order (ModelType).
 const MODEL_TYPES = ["text", "image", "video", "speech", "music", "sound", "lipsync"];
 
@@ -152,8 +160,35 @@ function listedModels(type?: string) {
   return MODELS.filter((model) => !type || model.type === type).map((model) => ({
     ...model,
     is_default: defaults[model.type] === modelName(model),
-    unavailable: null,
+    unavailable: keyProblem(model.platform),
   }));
+}
+
+/** Why a platform's models can't run for want of a key, as the real API words it; null when they can. */
+function keyProblem(platform: string): string | null {
+  const declared = KEY_PLATFORMS.find((each) => each.platform === platform);
+  return declared && !apiKeys[platform] ? `${declared.provider}'s API key isn't set. Add it in Settings to use its models.` : null;
+}
+
+/** Every platform that takes a key, as GET /settings/keys gives them. */
+function keyInfos() {
+  return KEY_PLATFORMS.map(({ platform, provider, note }) => ({
+    platform,
+    provider,
+    note,
+    is_set: platform in apiKeys,
+    readable: platform in apiKeys,
+    hint: apiKeys[platform]?.hint ?? null,
+    updated_at: apiKeys[platform]?.updated_at ?? null,
+    updated_by: platform in apiKeys ? "alice" : null,
+    can_test: true,
+  }));
+}
+
+function keyPlatform(platform: string) {
+  const declared = KEY_PLATFORMS.find((each) => each.platform === platform);
+  if (!declared) throw new HttpError(404, `No ${platform} client takes an API key`);
+  return declared;
 }
 
 /** The default model of each type, as GET /settings/default-models gives them. */
@@ -1163,7 +1198,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       200,
       {
         ...{ projects: [...projects.values()], deletedProjects, suggestions, voiceLists, spokenSamples, jobs },
-        ...{ scenes: sceneState(), workflowChanges, defaults },
+        ...{ scenes: sceneState(), workflowChanges, defaults, apiKeys },
       },
     ],
     "public",
@@ -1187,6 +1222,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       scenes = new Map();
       jobs = [];
       defaults = initialDefaults();
+      apiKeys = {};
       failUploads = Boolean(body.failUploads);
       return [204];
     },
@@ -1259,6 +1295,45 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   ["GET", /^\/models\?type=(\w+)$/, async (_request, [type]) => [200, listedModels(type)], "active"],
   ["GET", /^\/models$/, async () => [200, listedModels()], "active"],
   ["GET", /^\/settings\/default-models$/, async () => [200, defaultModels()], "active"],
+  ["GET", /^\/settings\/keys$/, async () => [200, keyInfos()], "active"],
+  [
+    "PUT",
+    /^\/settings\/keys\/([\w-]+)$/,
+    async (request, [platform]) => {
+      keyPlatform(platform);
+      const key = String((await readJson(request)).key ?? "").trim();
+      if (!key) throw new HttpError(400, "The key is empty");
+      if (/\s/.test(key)) throw new HttpError(400, "The key has a space or a line break in it; paste the key alone");
+      apiKeys[platform] = { hint: key.length >= 9 ? key.slice(-4) : null, updated_at: new Date(0).toISOString() };
+      return [200, keyInfos().find((each) => each.platform === platform)];
+    },
+    "active",
+  ],
+  [
+    "DELETE",
+    /^\/settings\/keys\/([\w-]+)$/,
+    async (_request, [platform]) => {
+      keyPlatform(platform);
+      delete apiKeys[platform];
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "POST",
+    /^\/settings\/keys\/([\w-]+)\/test$/,
+    async (request, [platform]) => {
+      const { provider } = keyPlatform(platform);
+      const given = (await readJson(request)).key as string | undefined;
+      if (given === undefined && !apiKeys[platform]) throw new HttpError(400, `No key is set for ${provider}`);
+      // The fake keeps only the hint, so the saved key works when it ends as the good one does.
+      const works = given !== undefined ? given === GOOD_KEY : apiKeys[platform].hint === GOOD_KEY.slice(-4);
+      return works
+        ? [200, { works: true, message: `${provider} took the key.` }]
+        : [200, { works: false, message: `${provider} refused the key. Check that it was copied whole and is still active.` }];
+    },
+    "active",
+  ],
   [
     "PUT",
     /^\/settings\/default-models\/(\w+)$/,

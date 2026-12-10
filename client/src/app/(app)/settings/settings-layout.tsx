@@ -7,7 +7,10 @@ import { RailLayout, type RailItem } from "@/components/rail";
 import styles from "./settings.module.css";
 
 // The page's sections, in order, for the rail beside them.
-const SECTIONS: RailItem[] = [{ id: "default-models", label: "Default models", icon: "models" }];
+const SECTIONS: RailItem[] = [
+  { id: "api-keys", label: "API keys", icon: "key" },
+  { id: "default-models", label: "Default models", icon: "models" },
+];
 
 /** The settings page: its heading and sections, beside the rail that lists them. */
 export function SettingsLayout({ children }: { children: ReactNode }) {

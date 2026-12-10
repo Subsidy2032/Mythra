@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+
 import { Icon } from "@/components/icon";
 import { Section } from "@/components/section";
 import type { Model } from "@/lib/api";
@@ -47,7 +49,12 @@ export function ModelChooser({
       id="models"
       icon="models"
       title="Models"
-      hint="Which model makes each part of the movie, and the seed it makes everything with. Only models that can run are offered."
+      hint={
+        <>
+          Which model makes each part of the movie, and the seed it makes everything with. A provider&apos;s models can
+          be chosen once its API key is set in <Link href="/settings#api-keys">Settings</Link>.
+        </>
+      }
     >
       <div className={styles.models}>
         {types.map((type) => {
@@ -71,8 +78,9 @@ export function ModelChooser({
                     .map((model) => {
                       const key = modelKey({ platform: model.platform, modelId: model.id });
                       return (
-                        <option key={key} value={key}>
+                        <option key={key} value={key} disabled={model.unavailable !== null}>
                           {model.id} ({model.platform}){model.is_default ? ", default" : ""}
+                          {model.unavailable !== null ? ", needs an API key" : ""}
                         </option>
                       );
                     })}

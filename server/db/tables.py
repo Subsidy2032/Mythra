@@ -468,3 +468,20 @@ class ChargeRow(Base):
     cost: Mapped[Decimal | None] = mapped_column(Numeric)
     succeeded: Mapped[bool] = mapped_column(Boolean)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ApiKeyRow(Base):
+    """A provider's API key, as set on the settings page (server/deployment/keys.py): encrypted with the deployment's
+    secret key file, which stays outside the database."""
+
+    __tablename__ = "api_keys"
+
+    # The platform whose clients use it. Not a foreign key: only platforms whose clients take a key are set.
+    platform: Mapped[str] = mapped_column(Id, primary_key=True)
+    # The key, encrypted (a Fernet token).
+    ciphertext: Mapped[str] = mapped_column(Text)
+    # Its last few characters, for the page to show which key it is; NULL for a key too short to show any of.
+    hint: Mapped[str | None] = mapped_column(String(8))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Who set it; NULL when that user is gone.
+    updated_by: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"))

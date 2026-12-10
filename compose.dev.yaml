@@ -16,8 +16,9 @@
 #   docker compose restart api worker
 #   docker compose run --rm migrate && docker compose restart api worker
 #
-# Settings and API keys in .env reach the containers when they're created, so after changing .env, recreate them
-# (up -d recreates only the services whose settings changed):
+# Settings in .env reach the containers when they're created, so after changing .env, recreate them (up -d recreates
+# only the services whose settings changed); providers' API keys are set on the client's settings page instead, and
+# need nothing restarted:
 #
 #   docker compose up -d
 #

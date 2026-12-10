@@ -10,6 +10,8 @@ dependencies = [
     "alembic==1.20.0",
     # Reads and rewrites the videos models make (server/clients/video_files.py); its wheels include FFmpeg.
     "av==19.0.2",
+    # Encrypts providers' API keys in the database (server/deployment/secret.py).
+    "cryptography==51.0.1",
     "fastapi==0.143.2",
     "mutagen==1.48.1",
     # Mixes a scene's sound when it's assembled (server/production/assembly.py).
@@ -19,7 +21,7 @@ dependencies = [
     "psycopg[binary]==3.3.6",
     "pydantic==2.14.1",
     "pydantic-settings==2.16.0",
-    # Reads providers' API keys from .env by name (server/config.py's env_secret).
+    # Reads .env for pydantic-settings (server/config.py).
     "python-dotenv==1.2.4",
     "python-multipart==0.0.32",
     "sqlalchemy==2.1.4",

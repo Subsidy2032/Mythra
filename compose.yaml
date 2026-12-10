@@ -19,8 +19,11 @@ x-server: &server
     MYTHRA_DB_HOST: postgres
     MYTHRA_DB_PORT: 5432
     MYTHRA_MEDIA_DIR: /data/media
+    MYTHRA_SECRET_KEY_FILE: /data/secret/secret.key
   volumes:
     - media:/data/media
+    # Read-only: only migrate writes it, once.
+    - secret:/data/secret:ro
   restart: unless-stopped
   depends_on:
     migrate:
@@ -58,7 +61,9 @@ services:
         # build makes the same image, whichever compose files it's given.
         MYTHRA_SERVER_EXTRAS: ${MYTHRA_SERVER_EXTRAS:-}
     command: ["python", "-m", "server.db.upgrade"]
-    volumes: []
+    # It makes the secret key on the first start.
+    volumes:
+      - secret:/data/secret
     restart: "no"
     depends_on:
       postgres:
@@ -116,6 +121,9 @@ volumes:
   postgres-data:
   # Generated media, written by workers and served by the API.
   media:
+  # The secret key providers' API keys are encrypted with in the database (server/deployment/secret.py), made by
+  # migrate on the first start. Back it up with the database: without it, the keys have to be entered again.
+  secret:
   # Caddy's local CA and the certificates it issued; deleting it makes a new CA that has to be trusted again.
   caddy-data:
   caddy-config:

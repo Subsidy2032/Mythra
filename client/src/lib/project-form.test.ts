@@ -526,6 +526,13 @@ describe("models", () => {
     });
   });
 
+  it("doesn't start a type with a model that can't run, even its default", () => {
+    const keyless = { unavailable: "Kling's API key isn't set. Add it in Settings to use its models." };
+    const offered = [apiModel({ type: "video", id: "kling", is_default: true, ...keyless }), model("video", "clip")];
+    expect(initialModels(offered, ["video"])).toEqual({ video: { platform: "fake", modelId: "clip" } });
+    expect(initialModels([offered[0]], ["video"])).toEqual({});
+  });
+
   it("finds the model a choice refers to", () => {
     expect(chosenModel(models, { platform: "fake", modelId: "small" })).toBe(models[0]);
     expect(chosenModel(models, { platform: "other", modelId: "small" })).toBeUndefined();

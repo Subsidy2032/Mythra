@@ -1125,8 +1125,9 @@ function ModelChoice({
             </option>
           )}
           {models.map((model) => (
-            <option key={keyOf(model)} value={keyOf(model)}>
+            <option key={keyOf(model)} value={keyOf(model)} disabled={model.unavailable !== null}>
               {model.id} ({model.platform}){model.is_default ? ", default" : ""}
+              {model.unavailable !== null ? ", needs an API key" : ""}
             </option>
           ))}
         </select>

@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import av
 import pytest
+from conftest import use_api_keys
 
-from server import config
 from server.clients.base_client import BaseClient, MissingApiKeyError
 from server.clients.kling_client import kling_api
 from server.clients.kling_client.kling_video_client import KlingVideoClient
@@ -60,10 +60,9 @@ def json_response(body) -> Response:
 
 
 @pytest.fixture(autouse=True)
-def api_key(monkeypatch, tmp_path):
-    """KLING_API_KEY set to "test-key", an empty .env instead of the repo's, and polling without waiting."""
-    monkeypatch.setattr(config, "ENV_FILE", tmp_path / ".env")
-    monkeypatch.setenv("KLING_API_KEY", "test-key")
+def api_key(monkeypatch):
+    """kling's API key is "test-key", and polling without waiting."""
+    use_api_keys(monkeypatch, kling="test-key")
     monkeypatch.setattr(kling_api.time, "sleep", lambda seconds: None)
 
 
@@ -265,8 +264,9 @@ def test_says_when_the_api_isnt_reachable(monkeypatch):
 
 
 def test_without_a_key_says_where_to_set_it(api, monkeypatch):
-    monkeypatch.delenv("KLING_API_KEY")
+    use_api_keys(monkeypatch)
 
-    with pytest.raises(MissingApiKeyError, match=r"Set KLING_API_KEY in \.env to use kling models"):
+    with pytest.raises(MissingApiKeyError) as caught:
         KlingVideoClient(MODEL).generate(VideoInput("A mug", 3))
+    assert caught.value.message == "Kling's API key isn't set. Add it in Settings to use its models."
     assert not api.requests

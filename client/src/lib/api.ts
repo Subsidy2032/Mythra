@@ -604,6 +604,26 @@ export type Model = {
 /** The model new projects take for a type; null when the type has none. */
 export type DefaultModel = { type: ModelType; model: Model | null };
 
+/** A platform's API key as the settings page shows it: never the key itself. */
+export type ApiKeyInfo = {
+  platform: string;
+  // The provider's name, and what kind of key it takes, where that needs saying.
+  provider: string;
+  note: string;
+  is_set: boolean;
+  // Whether the key can be read; one saved with another secret key file can't, and has to be entered again.
+  readable: boolean;
+  // The key's last characters; null when none is set, or it's too short to show any.
+  hint: string | null;
+  updated_at: string | null;
+  updated_by: string | null;
+  // Whether a key can be checked with its provider (Test).
+  can_test: boolean;
+};
+
+/** What a provider said of a key: it took it (true), refused it (false), or couldn't say (null). */
+export type KeyTest = { works: boolean | null; message: string };
+
 /** What a project and a scene of a workflow are called, in lowercase. */
 export type Names = { project: string; projects: string; scene: string; scenes: string };
 
@@ -1672,6 +1692,27 @@ export function getDefaultModels(token: string): Promise<DefaultModel[]> {
 /** Makes a model the one new projects take for its type; existing projects keep theirs. */
 export function setDefaultModel(token: string, type: ModelType, model: ApiModelChoice): Promise<DefaultModel> {
   return request(`/settings/default-models/${encodeURIComponent(type)}`, { method: "PUT", token, body: model });
+}
+
+/** Every platform that takes an API key, with whether it has one. */
+export function listApiKeys(token: string): Promise<ApiKeyInfo[]> {
+  return request("/settings/keys", { token });
+}
+
+/** Sets a platform's API key, replacing the one before. */
+export function setApiKey(token: string, platform: string, key: string): Promise<ApiKeyInfo> {
+  return request(`/settings/keys/${encodeURIComponent(platform)}`, { method: "PUT", token, body: { key } });
+}
+
+/** Removes a platform's API key. */
+export function deleteApiKey(token: string, platform: string): Promise<void> {
+  return request(`/settings/keys/${encodeURIComponent(platform)}`, { method: "DELETE", token });
+}
+
+/** Asks the provider whether it takes the platform's saved key, or key when given. */
+export function testApiKey(token: string, platform: string, key?: string): Promise<KeyTest> {
+  const path = `/settings/keys/${encodeURIComponent(platform)}/test`;
+  return request(path, { method: "POST", token, body: key === undefined ? {} : { key } });
 }
 
 /** The voices a speech model offers. */

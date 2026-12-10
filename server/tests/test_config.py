@@ -1,7 +1,7 @@
 import pydantic
 import pytest
 
-from server.config import Settings, env_secret, get_settings
+from server.config import Settings, get_settings
 from server.paths import MEDIA_DIR
 from server.production.store import ProjectStore
 
@@ -12,7 +12,6 @@ MYTHRA_DB_USER=user
 MYTHRA_DB_PASSWORD=file-password
 MYTHRA_DB_NAME=main
 MYTHRA_TEST_DB_NAME=main_test
-ANTHROPIC_API_KEY=secret-key
 """
 
 
@@ -22,8 +21,6 @@ def env_file(tmp_path, monkeypatch):
     for name in ("HOST", "PORT", "USER", "PASSWORD", "NAME"):
         monkeypatch.delenv(f"MYTHRA_DB_{name}", raising=False)
     monkeypatch.delenv("MYTHRA_TEST_DB_NAME", raising=False)
-    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "EMPTY_API_KEY", "NEW_API_KEY"):
-        monkeypatch.delenv(name, raising=False)
     path = tmp_path / ".env"
     path.write_text(ENV_FILE)
     return path
@@ -44,28 +41,6 @@ def test_environment_variables_override_the_file(env_file, monkeypatch):
     assert Settings.load(env_file).database_url().password == "env-password"
 
 
-def test_secrets_are_read_by_name_from_the_env_file(env_file):
-    assert env_secret("ANTHROPIC_API_KEY", env_file) == "secret-key"
-    assert env_secret("OPENAI_API_KEY", env_file) is None
-
-
-def test_secrets_in_the_environment_override_the_file(env_file, monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "env-key")
-    assert env_secret("ANTHROPIC_API_KEY", env_file) == "env-key"
-
-
-def test_empty_or_missing_secrets_are_none(env_file, monkeypatch, tmp_path):
-    env_file.write_text(ENV_FILE + "EMPTY_API_KEY=\n")
-    assert env_secret("EMPTY_API_KEY", env_file) is None
-    assert env_secret("ANTHROPIC_API_KEY", tmp_path / "missing.env") is None
-
-
-def test_a_secret_added_to_the_file_is_read_at_once(env_file):
-    assert env_secret("NEW_API_KEY", env_file) is None
-    env_file.write_text(ENV_FILE + "NEW_API_KEY=new-key\n")
-    assert env_secret("NEW_API_KEY", env_file) == "new-key"
-
-
 def test_missing_value_names_the_variable(env_file, monkeypatch):
     env_file.write_text(ENV_FILE.replace("MYTHRA_DB_HOST=db.example\n", ""))
     with pytest.raises(pydantic.ValidationError, match="mythra_db_host"):
@@ -74,7 +49,6 @@ def test_missing_value_names_the_variable(env_file, monkeypatch):
 
 def test_secrets_are_hidden_when_printed(env_file):
     settings = Settings.load(env_file)
-    assert "secret-key" not in repr(settings)
     assert "file-password" not in repr(settings)
 
 

@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from alembic import command
 from alembic.config import Config
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from sqlalchemy import Connection
 from sqlalchemy.exc import OperationalError
@@ -20,6 +21,7 @@ from sqlalchemy.orm import sessionmaker
 from server.api.app import create_app
 from server.auth.users import UserStore
 from server.catalog_sync import sync_catalog
+from server.clients.api_keys import NoKeys, StaticKeys
 from server.clients.base_client import BaseClient
 from server.clients.mock_client.mock_client import silent_mp3
 from server.clients.mock_client.mock_mp4 import frame_size, mp3_seconds, mp4, mp4_shape, panning, talking
@@ -29,6 +31,7 @@ from server.config import get_settings
 from server.constants.ai_platforms import Model, ModelType, Platform
 from server.costs.prices import Prices
 from server.db.engine import make_engine, make_session_factory
+from server.deployment.keys import ApiKeyStore
 from server.logs import ROOT_LOGGER
 from server.paths import ALEMBIC_INI_FILE
 from server.production import speaker_faces
@@ -38,6 +41,21 @@ from server.production.media import MediaStore
 from server.production.pipeline import STEPS_BY_NAME, Pipeline
 from server.production.store import ProjectStore
 from server.production.worker import Worker
+
+# The secret key tests encrypt providers' API keys with: fixed, so nothing depends on a file.
+TEST_SECRET = Fernet(b"bXl0aHJhLXRlc3Qtc2VjcmV0LWtleS0zMi1ieXRlcyE=")
+
+
+@pytest.fixture(autouse=True)
+def no_api_keys(monkeypatch):
+    """No platform has an API key unless a test gives one (use_api_keys), and whatever a test's app sets as the key
+    source is put back afterwards."""
+    monkeypatch.setattr(BaseClient, "_key_source", NoKeys())
+
+
+def use_api_keys(monkeypatch, **keys: str) -> None:
+    """Give the platforms these API keys (by platform name), for the rest of the test; none for none."""
+    monkeypatch.setattr(BaseClient, "_key_source", StaticKeys(keys))
 
 
 @pytest.fixture(autouse=True)
@@ -369,14 +387,20 @@ KIT_PRICES = {
 
 
 @pytest.fixture
-def pipeline(store):
-    return Pipeline(store)
+def keys(db_sessions):
+    """Providers' API keys, encrypted with TEST_SECRET."""
+    return ApiKeyStore(db_sessions, TEST_SECRET)
 
 
 @pytest.fixture
-def priced(store):
+def pipeline(store, keys):
+    return Pipeline(store, keys=keys)
+
+
+@pytest.fixture
+def priced(store, keys):
     """A pipeline whose kit models have prices (KIT_PRICES)."""
-    return Pipeline(store, prices=Prices.parse(KIT_PRICES))
+    return Pipeline(store, prices=Prices.parse(KIT_PRICES), keys=keys)
 
 
 @pytest.fixture

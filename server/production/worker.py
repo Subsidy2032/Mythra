@@ -21,6 +21,7 @@ import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 
+from server.clients.base_client import BaseClient
 from server.clients.errors import ProviderError
 from server.config import get_settings
 from server.logs import configure_logging, log_context, log_event
@@ -415,6 +416,10 @@ def main() -> None:
     # A workflow file that can't run stops the worker from starting, saying why.
     workflow_files()
     pipeline = Pipeline()
+    # Clients get their providers' keys from the settings page's; a secret key file that can't be read stops the
+    # worker from starting, saying why.
+    pipeline.keys.check()
+    BaseClient.use_key_source(pipeline.keys)
     settings = get_settings()
     worker = Worker(pipeline, JobQueue(pipeline.store.sessions), threads=settings.mythra_worker_threads,
                     limits=load_limits())

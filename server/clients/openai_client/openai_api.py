@@ -1,6 +1,7 @@
 """Calls the OpenAI API over HTTP with JSON requests.
 
-See https://developers.openai.com/api/reference/resources/images/methods/generate and .../edit.
+See https://developers.openai.com/api/reference/resources/images/methods/generate and .../edit, and .../models for
+checking a key.
 """
 
 import json
@@ -35,9 +36,20 @@ class OpenAIApiError(ProviderError):
 
 def post(path: str, body: dict[str, Any], key: str) -> dict[str, Any]:
     """The API's answer to a JSON request to path (such as "/images/generations")."""
+    return _request(path, key, body, str(body.get("model")))
+
+
+def get(path: str, key: str) -> dict[str, Any]:
+    """The API's answer to a GET of path (such as "/models")."""
+    return _request(path, key, None, path.strip("/"))
+
+
+def _request(path: str, key: str, body: dict[str, Any] | None, asked: str) -> dict[str, Any]:
+    """The API's answer to a request for asked (a model's ID, or what's listed), with body as JSON when there is
+    one."""
     request = urllib.request.Request(
         API_URL + path,
-        data=json.dumps(body).encode(),
+        data=None if body is None else json.dumps(body).encode(),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
     )
     try:
@@ -47,7 +59,7 @@ def post(path: str, body: dict[str, Any], key: str) -> dict[str, Any]:
         code, message = _error_text(error)
         kind = CODE_KINDS.get(code or "") or http_kind(error.code)
         said = f"{message} ({code})" if code else message
-        detail = f"The OpenAI API refused {body.get('model')} (HTTP {error.code}): {said}"
+        detail = f"The OpenAI API refused {asked} (HTTP {error.code}): {said}"
         out_of_credit = code in OUT_OF_CREDIT_CODES or http_out_of_credit(error.code)
         raise OpenAIApiError(kind, detail, message, out_of_credit=out_of_credit) from error
     except OSError as error:

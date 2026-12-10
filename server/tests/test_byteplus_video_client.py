@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import av
 import pytest
+from conftest import use_api_keys
 
-from server import config
 from server.clients.base_client import BaseClient, MissingApiKeyError
 from server.clients.byteplus_client import modelark_api
 from server.clients.byteplus_client.byteplus_video_client import BytePlusVideoClient
@@ -58,10 +58,9 @@ def json_response(body) -> Response:
 
 
 @pytest.fixture(autouse=True)
-def api_key(monkeypatch, tmp_path):
-    """BYTEPLUS_API_KEY set to "test-key", an empty .env instead of the repo's, and polling without waiting."""
-    monkeypatch.setattr(config, "ENV_FILE", tmp_path / ".env")
-    monkeypatch.setenv("BYTEPLUS_API_KEY", "test-key")
+def api_key(monkeypatch):
+    """byteplus's API key is "test-key", and polling without waiting."""
+    use_api_keys(monkeypatch, byteplus="test-key")
     monkeypatch.setattr(modelark_api.time, "sleep", lambda seconds: None)
 
 
@@ -280,8 +279,9 @@ def test_says_when_the_api_isnt_reachable(monkeypatch):
 
 
 def test_without_a_key_says_where_to_set_it(api, monkeypatch):
-    monkeypatch.delenv("BYTEPLUS_API_KEY")
+    use_api_keys(monkeypatch)
 
-    with pytest.raises(MissingApiKeyError, match=r"Set BYTEPLUS_API_KEY in \.env to use byteplus models"):
+    with pytest.raises(MissingApiKeyError) as caught:
         BytePlusVideoClient(MODEL).generate(VideoInput("A mug", 4))
+    assert caught.value.message == "BytePlus's API key isn't set. Add it in Settings to use its models."
     assert not api.requests

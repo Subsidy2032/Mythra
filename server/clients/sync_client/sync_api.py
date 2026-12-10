@@ -57,6 +57,17 @@ def wait_for(key: str, generation: dict[str, Any]) -> dict[str, Any]:
     return generation
 
 
+def check_key(key: str) -> None:
+    """Asks for a job that doesn't exist, which costs nothing: sync.so checks the key first, so a key it takes gets
+    "not found" (404) and one it refuses 401."""
+    try:
+        _request(key, f"{API_URL}/generate/{uuid.UUID(int=0)}")
+    except SyncApiError as error:
+        if error.kind != "setup" and "(HTTP 404)" in str(error):
+            return
+        raise
+
+
 def download(url: str) -> bytes:
     """A finished job's output, from the URL it gives (no key needed)."""
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})

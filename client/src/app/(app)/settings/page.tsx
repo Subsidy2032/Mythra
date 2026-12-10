@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 
-import { getDefaultModels, listModels } from "@/lib/api";
+import { getDefaultModels, listApiKeys, listModels } from "@/lib/api";
 import { getSessionToken, requireUser } from "@/lib/session";
 
+import { ApiKeys } from "./api-keys";
 import { DefaultModels } from "./default-models";
 import { SettingsLayout } from "./settings-layout";
 
@@ -14,9 +15,10 @@ export const metadata: Metadata = {
 export default async function SettingsPage() {
   await requireUser();
   const token = (await getSessionToken())!;
-  const [defaults, models] = await Promise.all([getDefaultModels(token), listModels(token)]);
+  const [keys, defaults, models] = await Promise.all([listApiKeys(token), getDefaultModels(token), listModels(token)]);
   return (
     <SettingsLayout>
+      <ApiKeys keys={keys} />
       <DefaultModels defaults={defaults} models={models} />
     </SettingsLayout>
   );

@@ -11,11 +11,16 @@ router = APIRouter(tags=["models"])
 
 @router.get("/models")
 def available_models(pipeline: PipelineDep, type: ModelType | None = None) -> list[ModelOut]:
-    """Models that can be chosen: not retired, and with a client to run them. Speech models also say their platform's
-    default voice."""
+    """Models that can be chosen: not retired, and with a client to run them. Each says why it can't run now, if it
+    can't (its platform's API key isn't set). Speech models also say their platform's default voice."""
     catalog = pipeline.store.load_catalog()
+    keys = pipeline.keys.status()
     return [
-        ModelOut.of(model, catalog.platform(model.platform).default_voice if model.type is ModelType.SPEECH else None)
+        ModelOut.of(
+            model,
+            catalog.platform(model.platform).default_voice if model.type is ModelType.SPEECH else None,
+            pipeline.unavailable(model, keys),
+        )
         for model in pipeline.available_models(type)
     ]
 

@@ -6,8 +6,8 @@ import urllib.request
 from email.message import Message
 
 import pytest
+from conftest import use_api_keys
 
-from server import config
 from server.clients.base_client import BaseClient, MissingApiKeyError
 from server.clients.openai_client import openai_api
 from server.clients.openai_client.openai_image_client import SIZES, OpenAIImageClient
@@ -39,10 +39,9 @@ class Response(io.BytesIO):
 
 
 @pytest.fixture(autouse=True)
-def api_key(monkeypatch, tmp_path):
-    """OPENAI_API_KEY set to "test-key", and an empty .env instead of the repo's."""
-    monkeypatch.setattr(config, "ENV_FILE", tmp_path / ".env")
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+def api_key(monkeypatch):
+    """openai's API key is "test-key"."""
+    use_api_keys(monkeypatch, openai="test-key")
 
 
 @pytest.fixture
@@ -149,10 +148,11 @@ def test_says_when_the_api_isnt_reachable(monkeypatch):
 
 
 def test_without_a_key_says_where_to_set_it(requests, monkeypatch):
-    monkeypatch.delenv("OPENAI_API_KEY")
+    use_api_keys(monkeypatch)
 
-    with pytest.raises(MissingApiKeyError, match=r"Set OPENAI_API_KEY in \.env to use openai models"):
+    with pytest.raises(MissingApiKeyError) as caught:
         OpenAIImageClient(SUNBURST).generate(ImageInput("A bottle"))
+    assert caught.value.message == "OpenAI's API key isn't set. Add it in Settings to use its models."
     assert not requests
 
 

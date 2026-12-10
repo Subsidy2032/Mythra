@@ -18,7 +18,7 @@ import random
 import re
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import Enum
@@ -28,7 +28,7 @@ from typing import Any, Literal
 import pydantic
 
 from server.catalog import Catalog
-from server.clients.base_client import BaseClient
+from server.clients.base_client import BaseClient, MissingApiKeyError
 from server.clients.errors import ProviderError
 from server.clients.logged_client import Call
 from server.clients.payloads import AudioOutput, SpeechInput, TextInput, Voice
@@ -37,6 +37,7 @@ from server.constants.ai_platforms import Model, ModelType
 from server.costs.estimates import OutputCosts, ProjectCosts, SceneCosts
 from server.costs.ledger import ChargeKind, Ledger
 from server.costs.prices import Prices, load_prices
+from server.deployment.keys import ApiKeyStore
 from server.logs import log_context, log_event
 from server.production import changes, costs, dependents
 from server.production.audio import read_audio
@@ -312,12 +313,20 @@ def _info(message: str, **fields) -> None:
 
 class Pipeline:
     def __init__(
-        self, store: ProjectStore | None = None, *, prices: Prices | None = None, ledger: Ledger | None = None
+        self,
+        store: ProjectStore | None = None,
+        *,
+        prices: Prices | None = None,
+        ledger: Ledger | None = None,
+        keys: ApiKeyStore | None = None,
     ) -> None:
         self.store = store or ProjectStore.from_settings()
         # What model calls cost, and the record of every call (server/costs/).
         self.prices = prices or load_prices()
         self.ledger = ledger or Ledger(self.store.sessions, self.prices)
+        # Providers' API keys, as set on the settings page. Clients get theirs once the process gives the store to
+        # BaseClient.use_key_source (the API and the worker do when they start).
+        self.keys = keys or ApiKeyStore(self.store.sessions)
 
     # Projects and the bible
 
@@ -353,7 +362,9 @@ class Pipeline:
             _check_seed(seed)
         picked = _picked(workflow, workflow_choices or {})
         catalog = self.store.load_catalog()
-        chosen = {model_type: _chosen(catalog, model_type, choice) for model_type, choice in (models or {}).items()}
+        chosen = {
+            model_type: _chosen(catalog, model_type, choice, self.keys) for model_type, choice in (models or {}).items()
+        }
         defaults = {
             step.NAME: chosen.get(step.MODEL_TYPE) or catalog.default_model(step.MODEL_TYPE)
             for step in STEPS_BY_NAME.values()
@@ -891,7 +902,9 @@ class Pipeline:
         step = _step(step_name)
         if step.MODEL_TYPE is None:
             raise ValueError(f"{step_name} doesn't use a model")
-        model = _usable(self.store.load_catalog().model(platform_name, model_id), step.MODEL_TYPE, step_name)
+        model = _usable(
+            self.store.load_catalog().model(platform_name, model_id), step.MODEL_TYPE, step_name, self.keys
+        )
         project = self.store.load_project(project_id)
         project.model_choices[step_name] = ModelChoice(platform=platform_name, model_id=model_id)
         self.store.save_project(project)
@@ -962,7 +975,7 @@ class Pipeline:
         choice = request.models.get(step.MODEL_TYPE)
         if choice is None:
             return catalog.default_model(step.MODEL_TYPE)
-        return _chosen(catalog, step.MODEL_TYPE, choice)
+        return _chosen(catalog, step.MODEL_TYPE, choice, self.keys)
 
     def available_models(self, model_type: ModelType | None = None) -> list[Model]:
         """Catalog models that can be chosen: not retired, and with a client to run them."""
@@ -972,13 +985,14 @@ class Pipeline:
             if BaseClient.has_client(model.platform, model.type)
         ]
 
-    def unavailable(self, model: Model) -> str | None:
-        """Why a model can't run now, in words for the person; None when it can."""
+    def unavailable(self, model: Model, keys: Mapping[str, bool] | None = None) -> str | None:
+        """Why a model can't run now, in words for the person; None when it can. keys: the API keys' status
+        (ApiKeyStore.status()), read once for a list of models."""
         if model.retired:
             return f"{model} is retired"
         if not BaseClient.has_client(model.platform, model.type):
             return f"No client runs {model} any more"
-        return None
+        return _key_problem(model.platform, self.keys, keys)
 
     def default_models(self) -> dict[ModelType, Model]:
         """The model new projects take for each type that has a default."""
@@ -987,7 +1001,7 @@ class Pipeline:
     def set_default_model(self, model_type: ModelType, platform: str, model_id: str) -> Model:
         """Make a model the one new projects take for its type. Existing projects keep their own choices."""
         model = self.store.load_catalog().model(platform, model_id)
-        _usable(model, model_type, f"The default {model_type.value} model")
+        _usable(model, model_type, f"The default {model_type.value} model", self.keys)
         self.store.set_default_model(platform, model_id)
         return self.store.load_catalog().model(platform, model_id)
 
@@ -1004,7 +1018,9 @@ class Pipeline:
 
         It runs the model, so for a voice with a recording from its provider (sample_url), play that instead.
         """
-        model = _usable(self.store.load_catalog().model(platform, model_id), ModelType.SPEECH, "A voice sample")
+        model = _usable(
+            self.store.load_catalog().model(platform, model_id), ModelType.SPEECH, "A voice sample", self.keys
+        )
         if voice_id not in {voice.id for voice in _voices(model)}:
             raise LookupError(f"{model} has no voice {voice_id!r}")
         calls: list[Call] = []
@@ -2314,19 +2330,36 @@ def _step(name: str) -> Step:
         raise ValueError(f"Unknown step {name!r}; steps are {', '.join(STEPS_BY_NAME)}") from None
 
 
-def _usable(model: Model, model_type: ModelType, user: str) -> Model:
-    """The model, if user (a step, or what a choice is for) can use it: of the type, not retired, and with a client."""
+def _usable(model: Model, model_type: ModelType, user: str, keys: ApiKeyStore) -> Model:
+    """The model, if user (a step, or what a choice is for) can use it: of the type, not retired, with a client, and
+    with its platform's API key set where it takes one."""
     if model.type is not model_type:
         raise ValueError(f"{user} needs a {model_type.value} model, not {model.type.value}")
     if model.retired:
         raise ValueError(f"{model} is retired")
     BaseClient.get_client_class(model.platform, model.type)
+    problem = _key_problem(model.platform, keys)
+    if problem is not None:
+        raise ValueError(f"{model} can't run: {problem}")
     return model
 
 
-def _chosen(catalog: Catalog, model_type: ModelType, choice: ModelChoice) -> Model:
+def _chosen(catalog: Catalog, model_type: ModelType, choice: ModelChoice, keys: ApiKeyStore) -> Model:
     """The model chosen for the steps of a type, which must be able to use it."""
-    return _usable(catalog.model(choice.platform, choice.model_id), model_type, f"The {model_type.value} model")
+    model = catalog.model(choice.platform, choice.model_id)
+    return _usable(model, model_type, f"The {model_type.value} model", keys)
+
+
+def _key_problem(platform: str, keys: ApiKeyStore, status: Mapping[str, bool] | None = None) -> str | None:
+    """Why the platform's models can't run for want of an API key, in words for the person; None when it takes none or
+    its key is set and can be read. status: the keys' status (ApiKeyStore.status()), when already read."""
+    declared = BaseClient.key_platforms().get(platform)
+    if declared is None:
+        return None
+    status = keys.status() if status is None else status
+    if status.get(platform):
+        return None
+    return MissingApiKeyError(declared.provider, "", "unreadable" if platform in status else "missing").message
 
 
 def _voices(model: Model) -> list[Voice]:

@@ -1,7 +1,8 @@
 import pytest
+from conftest import use_api_keys
 
-from server import config
 from server.clients import base_client
+from server.clients.api_keys import ApiKey, KeyCheck, UnreadableApiKeyError
 from server.clients.base_client import BaseClient, InputT, OutputT
 from server.constants import ai_platforms
 
@@ -22,7 +23,7 @@ def isolated_registry(monkeypatch):
     """Give each test its own copy of the registries so test clients don't leak between tests."""
     monkeypatch.setattr(BaseClient, "_registry", dict(BaseClient._registry))
     monkeypatch.setattr(BaseClient, "_platforms", dict(BaseClient._platforms))
-    monkeypatch.setattr(BaseClient, "_api_key_envs", dict(BaseClient._api_key_envs))
+    monkeypatch.setattr(BaseClient, "_api_keys", dict(BaseClient._api_keys))
 
 
 @pytest.fixture
@@ -210,7 +211,7 @@ def client_listing(platform, *models, model_type=VIDEO, name="Listing"):
 
 
 def test_declared_models_and_their_platforms(platform, other_platform):
-    class PlatformBase(BaseClient, platform=platform, default_voice="calm", api_key_env="ALPHA_API_KEY"):
+    class PlatformBase(BaseClient, platform=platform, default_voice="calm", api_key=ApiKey("Alpha")):
         pass
 
     type("AlphaVideo", (PlatformBase,), {"MODELS": (video_model(platform),)}, model_type=VIDEO)
@@ -263,51 +264,72 @@ def test_platform_details_need_a_declared_platform(platform):
 
 
 def test_clients_may_repeat_but_not_change_platform_details(platform):
-    type("First", (BaseClient,), {}, platform=platform, api_key_env="ALPHA_API_KEY", default_voice="calm")
-    type("Repeating", (BaseClient,), {}, platform=platform, api_key_env="ALPHA_API_KEY", default_voice="calm")
+    type("First", (BaseClient,), {}, platform=platform, api_key=ApiKey("Alpha"), default_voice="calm")
+    type("Repeating", (BaseClient,), {}, platform=platform, api_key=ApiKey("Alpha"), default_voice="calm")
 
-    with pytest.raises(base_client.PlatformDetailsError, match="ALPHA_KEY"):
-        type("OtherKey", (BaseClient,), {}, platform=platform, api_key_env="ALPHA_KEY")
+    with pytest.raises(base_client.PlatformDetailsError, match="Alpha Inc"):
+        type("OtherKey", (BaseClient,), {}, platform=platform, api_key=ApiKey("Alpha Inc"))
     with pytest.raises(base_client.PlatformDetailsError, match="default voice loud"):
         type("OtherVoice", (BaseClient,), {}, platform=platform, default_voice="loud")
 
 
-@pytest.fixture
-def env_file(monkeypatch, tmp_path):
-    """An empty .env in place of the repo's, and no ALPHA_API_KEY in the environment."""
-    path = tmp_path / ".env"
-    path.write_text("")
-    monkeypatch.setattr(config, "ENV_FILE", path)
-    monkeypatch.delenv("ALPHA_API_KEY", raising=False)
-    return path
-
-
-def keyed_client(platform):
-    class PlatformBase(BaseClient[InputT, OutputT], platform=platform, api_key_env="ALPHA_API_KEY"):
+def keyed_client(platform, check=None):
+    class PlatformBase(BaseClient[InputT, OutputT], platform=platform, api_key=ApiKey("Alpha", "A test key")):
         pass
 
-    class VideoClient(PlatformBase[str, str], model_type=VIDEO):
-        def generate(self, input_data, seed=None):
-            return input_data
-
+    bases = (PlatformBase, KeyCheck) if check else (PlatformBase,)
+    methods: dict[str, object] = {"generate": lambda self, input_data, seed=None: input_data}
+    if check:
+        methods["check_key"] = classmethod(lambda cls, key: check(key))
+    VideoClient = type("VideoClient", bases, methods, model_type=VIDEO)
     return VideoClient(video_model(platform))
 
 
-def test_api_key_comes_from_the_environment(platform, env_file, monkeypatch):
-    monkeypatch.setenv("ALPHA_API_KEY", "env-key")
-    assert keyed_client(platform).api_key() == "env-key"
+def test_api_key_comes_from_the_key_source(platform, monkeypatch):
+    use_api_keys(monkeypatch, alpha="saved-key")
+    assert keyed_client(platform).api_key() == "saved-key"
 
 
-def test_api_key_comes_from_the_env_file(platform, env_file):
-    env_file.write_text("ALPHA_API_KEY=file-key\n")
-    assert keyed_client(platform).api_key() == "file-key"
-
-
-def test_a_missing_api_key_says_which_variable_to_set(platform, env_file):
-    with pytest.raises(base_client.MissingApiKeyError, match=r"Set ALPHA_API_KEY in \.env to use alpha models"):
+def test_a_missing_api_key_says_to_set_it_in_settings(platform):
+    with pytest.raises(base_client.MissingApiKeyError) as caught:
         keyed_client(platform).api_key()
+    assert (caught.value.kind, caught.value.api_key) == ("setup", "missing")
+    assert caught.value.message == "Alpha's API key isn't set. Add it in Settings to use its models."
 
 
-def test_a_platform_without_a_key_variable_says_so(platform, env_file):
-    with pytest.raises(base_client.MissingApiKeyError, match="api_key_env"):
+def test_a_key_that_cant_be_read_says_to_enter_it_again(platform, monkeypatch):
+    class Unreadable:
+        def key_for(self, platform):
+            raise UnreadableApiKeyError("encrypted with another secret key file")
+
+    monkeypatch.setattr(BaseClient, "_key_source", Unreadable())
+    with pytest.raises(base_client.MissingApiKeyError) as caught:
+        keyed_client(platform).api_key()
+    assert caught.value.api_key == "unreadable"
+    assert "Enter it again in Settings" in caught.value.message
+
+
+def test_a_platform_that_takes_no_key_says_so(platform):
+    with pytest.raises(base_client.MissingApiKeyError, match="api_key"):
         make_video_client(platform)(video_model(platform)).api_key()
+
+
+def test_the_platforms_that_take_keys_and_how_to_check_one(platform, other_platform):
+    checked = []
+    keyed_client(platform, check=checked.append)
+    make_video_client(other_platform)
+
+    assert BaseClient.key_platforms()[platform] == ApiKey("Alpha", "A test key")
+    assert other_platform not in BaseClient.key_platforms()
+    check = BaseClient.key_check(platform)
+    assert check is not None
+    check("typed-key")
+    assert checked == ["typed-key"]
+    assert BaseClient.key_check(other_platform) is None
+
+
+def test_every_platform_that_takes_a_key_can_check_it():
+    assert set(BaseClient.key_platforms()) == {
+        "anthropic", "byteplus", "elevenlabs", "google", "kling", "openai", "sync",
+    }
+    assert all(BaseClient.key_check(platform) for platform in BaseClient.key_platforms())

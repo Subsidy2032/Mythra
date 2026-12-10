@@ -125,6 +125,7 @@ Scenes, shots and sound effects are numbered by their places, never by the scene
 
 `/settings` (`src/app/(app)/settings/`) is what applies to every project and to the deployment's accounts with providers (Settings in `docs/api.md`), in sections beside a rail like the project form's.
 
+- **API keys.** A row per provider (`api-keys.tsx`): whether its key is set, with its last 4 characters and who saved it when (never the key), or that it can't be read and has to be entered again; a password field to set another, which saves the key and then tests it with the provider, saying whether it took it (a key it refuses stays saved, to be entered again); Test for the saved key; and Remove, which asks first. The project form and the take panel show a provider's models without a key as options that can't be chosen ("needs an API key"), and a new project doesn't start on one.
 - **Default models.** A select per model type, the model a new project starts with, saved as soon as another is chosen. Only models that can run are offered; a default that can't run any more stays shown, saying why, until another is chosen. Projects that exist keep their models. The types' names and what each makes (`MODEL_LABELS` in `src/lib/models.ts`) are the project form's too.
 
 ## Sessions

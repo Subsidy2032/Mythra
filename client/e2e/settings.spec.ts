@@ -35,3 +35,43 @@ test("a new default model is what new projects start with, and projects that exi
   const existing = await call("GET", "/projects/night-signal");
   expect(existing.model_choices.keyframe).toEqual({ platform: "fake", model_id: "fake-image" });
 });
+
+test("a provider's key is saved, tested, shown by its end and removed, and its models can run meanwhile", async ({ page, request }) => {
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+  await page.goto("/projects/new");
+  const video = section(page, "Models").getByLabel(/^Video/);
+  // Playwright reads an option's state from its select, so the attribute is checked.
+  await expect(video.locator("option", { hasText: "keyed-video" })).toHaveAttribute("disabled", "");
+  await expect(video.locator("option", { hasText: "keyed-video" })).toHaveText("keyed-video (keyed), needs an API key");
+
+  await page.goto("/settings");
+  const keyed = section(page, "API keys").getByRole("group", { name: "Keyed" });
+  await expect(keyed.getByTestId("key-state")).toHaveText("Not set, so its models can't run.");
+  await keyed.getByLabel("Key").fill("wrong-key-9999");
+  await keyed.getByRole("button", { name: "Save" }).click();
+  await expect(keyed.getByRole("status")).toHaveText(
+    "Keyed refused the key. Check that it was copied whole and is still active.",
+  );
+  await expect(keyed.getByTestId("key-state")).toContainText("Set, ending in …9999.");
+
+  await keyed.getByLabel("Another key").fill("good-key-1234");
+  await keyed.getByRole("button", { name: "Save" }).click();
+  await expect(keyed.getByRole("status")).toHaveText("Keyed took the key.");
+  await expect(keyed.getByTestId("key-state")).toContainText("Set, ending in …1234. Saved by alice");
+  await expect(keyed.getByLabel("Another key")).toHaveValue("");
+  expect((await apiState(request)).apiKeys.keyed.hint).toBe("1234");
+  await keyed.getByRole("button", { name: "Test" }).click();
+  await expect(keyed.getByRole("status")).toHaveText("Keyed took the key.");
+
+  await page.goto("/projects/new");
+  await expect(section(page, "Models").getByLabel(/^Video/).locator("option", { hasText: "keyed-video" })).not.toHaveAttribute(
+    "disabled",
+  );
+
+  await page.goto("/settings");
+  await keyed.getByRole("button", { name: "Remove" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Remove" }).click();
+  await expect(keyed.getByTestId("key-state")).toHaveText("Not set, so its models can't run.");
+  expect((await apiState(request)).apiKeys).toEqual({});
+});

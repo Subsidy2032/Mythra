@@ -2,6 +2,8 @@
 
 from conftest import KIT_PLATFORM, kit_project
 
+from server.clients.errors import ProviderError
+from server.clients.kling_client.kling_client import KlingClient
 from server.constants.ai_platforms import Model, ModelType
 
 
@@ -78,3 +80,81 @@ def test_a_default_that_cant_run_says_why(client, store):
     unavailable = client.get("/models/unavailable").json()
     assert next(model for model in unavailable if model["id"] == "some-video")["unavailable"] == video["model"][
         "unavailable"]
+
+
+# API keys
+
+
+def test_every_platform_that_takes_a_key_is_listed(client):
+    listed = client.get("/settings/keys").json()
+
+    assert [each["platform"] for each in listed] == [
+        "anthropic", "byteplus", "elevenlabs", "google", "kling", "openai", "sync",
+    ]
+    kling = next(each for each in listed if each["platform"] == "kling")
+    assert kling == {
+        "platform": "kling", "provider": "Kling", "note": "", "is_set": False, "readable": False, "hint": None,
+        "updated_at": None, "updated_by": None, "can_test": True,
+    }
+
+
+def test_a_key_is_set_and_never_shown(client):
+    saved = client.put("/settings/keys/kling", json={"key": "kling-secret-1a2b"})
+
+    assert saved.status_code == 200
+    assert (saved.json()["is_set"], saved.json()["readable"], saved.json()["hint"]) == (True, True, "1a2b")
+    assert saved.json()["updated_by"] == "tester"
+    listed = client.get("/settings/keys")
+    assert "kling-secret" not in saved.text + listed.text
+    assert client.delete("/settings/keys/kling").status_code == 204
+    assert next(each for each in client.get("/settings/keys").json() if each["platform"] == "kling")["is_set"] is False
+
+
+def test_what_a_key_cant_be_or_where(client):
+    assert client.put("/settings/keys/mock", json={"key": "a-key"}).status_code == 404
+    assert client.put("/settings/keys/kling", json={"key": "two words"}).json()["detail"] == (
+        "The key has a space or a line break in it; paste the key alone"
+    )
+    assert client.put("/settings/keys/kling", json={"key": ""}).status_code == 422
+    assert client.delete("/settings/keys/mock").status_code == 404
+
+
+def test_a_model_whose_key_isnt_set_cant_be_chosen(client, project_id):
+    def kling():
+        return next(model for model in client.get("/models?type=video").json() if model["platform"] == "kling")
+
+    assert kling()["unavailable"] == "Kling's API key isn't set. Add it in Settings to use its models."
+    refused = client.put(f"/projects/{project_id}/models/video", json={"platform": "kling", "model_id": "kling-4.0"})
+    assert (refused.status_code, refused.json()["detail"]) == (
+        400, "kling/kling-4.0 can't run: Kling's API key isn't set. Add it in Settings to use its models.",
+    )
+    assert client.put("/settings/default-models/video", json={"platform": "kling",
+                                                              "model_id": "kling-4.0"}).status_code == 400
+
+    client.put("/settings/keys/kling", json={"key": "kling-secret-1a2b"})
+
+    assert kling()["unavailable"] is None
+    assert client.put(f"/projects/{project_id}/models/video", json={"platform": "kling",
+                                                                    "model_id": "kling-4.0"}).status_code == 204
+
+
+def test_a_key_is_tested_with_its_provider(client, monkeypatch, caplog):
+    asked = []
+
+    def check(cls, key):
+        asked.append(key)
+        if key == "typo":
+            raise ProviderError("setup", "HTTP 401: invalid key", provider="Kling")
+
+    monkeypatch.setattr(KlingClient, "check_key", classmethod(check))
+    client.put("/settings/keys/kling", json={"key": "kling-secret-1a2b"})
+
+    assert client.post("/settings/keys/kling/test", json={}).json() == {
+        "works": True, "message": "Kling took the key.",
+    }
+    assert client.post("/settings/keys/kling/test", json={"key": "typo"}).json() == {
+        "works": False, "message": "Kling refused the key. Check that it was copied whole and is still active.",
+    }
+    assert asked == ["kling-secret-1a2b", "typo"]
+    assert "kling-secret" not in caplog.text
+    assert client.post("/settings/keys/sync/test", json={}).json()["detail"] == "No key is set for sync.so"

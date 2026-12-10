@@ -25,19 +25,19 @@ Each step's model is chosen per project. A step's outputs are kept as takes, so 
 
 ## Models
 
-Each platform has a client in `server/clients/`, which lists the models it runs:
+Each platform has a client in `server/clients/`, which lists the models it runs. A provider's models can run once its API key is set on the settings page:
 
-| Platform | API key |
+| Platform | Needs an API key |
 |---|---|
-| Anthropic | `ANTHROPIC_API_KEY` |
-| OpenAI | `OPENAI_API_KEY` |
-| Google | `GEMINI_API_KEY` |
-| ElevenLabs | `ELEVENLABS_API_KEY` |
-| Kling | `KLING_API_KEY` |
-| sync.so | `SYNC_API_KEY` |
-| BytePlus ModelArk | `BYTEPLUS_API_KEY` |
-| Local (open-weight models on your GPU) | none |
-| Mock (placeholder media, for trying it out) | none |
+| Anthropic | yes |
+| OpenAI | yes |
+| Google (Gemini) | yes |
+| ElevenLabs | yes |
+| Kling | yes |
+| sync.so | yes |
+| BytePlus ModelArk | yes |
+| Local (open-weight models on your GPU) | no |
+| Mock (placeholder media, for trying it out) | no |
 
 Mythra records what each call costs, from the prices in `server/model_prices.toml`, and shows what a scene is expected to cost before you run it.
 
@@ -50,14 +50,14 @@ You need Docker with Compose.
 ```sh
 git clone https://github.com/Subsidy2032/Mythra.git
 cd Mythra
-cp .env.example .env            # change the database password, and add the API keys you have
+cp .env.example .env            # change the database password
 docker compose up -d --build
 docker compose logs api | grep "first user"   # the generated password of the mythra user
 ```
 
 Open https://localhost:9743, log in as `mythra` with that password, and choose a new one. The certificate comes from Caddy's own local CA, so the browser warns until you trust it; `docs/client.md` (HTTPS) shows how.
 
-New projects start on the Mock platform, so you can walk through a whole project without any API keys. Choose real models in a project's form once you've added their keys to `.env`, then run `docker compose up -d` so the containers get them; the settings page (the gear in the app bar) chooses the models new projects start with.
+New projects start on the Mock platform, so you can walk through a whole project without any API keys. Add the keys you have on the settings page (the gear in the app bar), which tests each with its provider; their models can then be chosen in a project's form, with nothing to restart. The settings page also chooses the models new projects start with. Keys are kept in the database, encrypted with a secret key that `migrate` makes on the first start in the `secret` volume: back it up with the database, since without it the keys have to be entered again.
 
 To run local models, add `compose.gpu.yaml` (it needs the NVIDIA Container Toolkit), and set `MYTHRA_SERVER_EXTRAS=local` in `.env` so every build of the server image has their libraries:
 

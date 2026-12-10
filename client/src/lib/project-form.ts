@@ -618,7 +618,8 @@ export function apiModels(models: ModelChoices): Record<string, ApiModelChoice> 
 export function initialModels(models: Model[], modelTypes: ModelType[]): ModelChoices {
   const choices: ModelChoices = {};
   for (const type of modelTypes) {
-    const offered = models.filter((model) => model.type === type);
+    // A model that can't run (its provider's API key isn't set) isn't chosen for the user.
+    const offered = models.filter((model) => model.type === type && model.unavailable === null);
     const model = offered.find((candidate) => candidate.is_default) ?? offered[0];
     if (model) choices[type] = { platform: model.platform, modelId: model.id };
   }

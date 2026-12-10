@@ -23,7 +23,7 @@ from server.clients.sync_client import sync_api
 from server.constants.ai_platforms import ModelType
 from server.logs import ROOT_LOGGER
 from server.production import failures
-from server.production.failures import failure_of
+from server.production.failures import KeyCheckResult, failure_of, key_check
 from server.production.pipeline import StepFailedError
 from server.production.steps.base_step import StepError
 
@@ -135,6 +135,14 @@ def test_geminis_statuses_say_more_than_its_http_status(monkeypatch, status, sai
     assert raised(lambda: gemini_api.create_interaction({"model": "m"}, "key")).kind == kind
 
 
+def test_a_gemini_key_that_isnt_valid_is_a_setup_problem(monkeypatch):
+    # Google answers a key that isn't valid with 400 INVALID_ARGUMENT, like a request that isn't; its reason says which.
+    reason = {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID"}
+    answering(monkeypatch, 400, {"error": {"message": "API key not valid", "status": "INVALID_ARGUMENT",
+                                           "details": [reason]}})
+    assert raised(lambda: gemini_api.create_interaction({"model": "m"}, "key")).kind == "setup"
+
+
 def test_sync_goes_by_its_http_status(monkeypatch):
     answering(monkeypatch, 402, {"message": "Out of credits"})
     assert raised(lambda: sync_api.create_generation("key", {}, {})).kind == "setup"
@@ -220,9 +228,34 @@ def test_the_person_is_told_what_they_can_act_on_and_the_log_what_the_provider_s
     assert ProviderError("failed", "task-1 failed", None).message == (
         "The model's provider couldn't make it this time. Try again."
     )
-    assert MissingApiKeyError("kling", "Set KLING_API_KEY in .env").message == (
-        "kling can't be used right now: Mythra's account or setup with it needs attention."
+    assert MissingApiKeyError("Kling", "kling has no API key set", "missing").message == (
+        "Kling's API key isn't set. Add it in Settings to use its models."
     )
+    assert MissingApiKeyError("Kling", "encrypted with another secret key file", "unreadable").message == (
+        "Kling's API key can't be read: Mythra's secret key file changed since it was saved. Enter it again in "
+        "Settings."
+    )
+
+
+def test_a_missing_key_needs_no_reference_to_the_log():
+    failure = failure_of(MissingApiKeyError("Kling", "kling has no API key set", "missing"))
+
+    assert (failure.ref, failure.expected) == (None, True)
+    assert failure.message == "Kling's API key isn't set. Add it in Settings to use its models."
+    assert ProviderError("refused", "nope", api_key="missing").api_key is None
+
+
+def test_what_a_key_check_says():
+    assert key_check("Kling", None) == KeyCheckResult(True, "Kling took the key.")
+    poor = ProviderError("setup", "HTTP 402", out_of_credit=True)
+    assert key_check("Kling", poor).works is True
+    assert key_check("Kling", ProviderError("setup", "HTTP 401")) == KeyCheckResult(
+        False, "Kling refused the key. Check that it was copied whole and is still active."
+    )
+    assert key_check("Kling", ProviderError("busy", "HTTP 503")).works is None
+    odd = key_check("Kling", ProviderError("invalid", "HTTP 400"))
+    assert (odd.works, odd.ref is not None) == (None, True)
+    assert odd.message.startswith("Kling's answer didn't say whether the key works (ref ")
 
 
 def test_only_a_setup_problem_is_out_of_credit():
@@ -236,9 +269,9 @@ def test_what_whoever_runs_mythra_has_to_look_into_gets_a_reference_to_the_log()
     busy = failure_of(ProviderError("busy", "HTTP 429"))
     assert (busy.ref, busy.expected, busy.detail) == (None, True, "HTTP 429")
 
-    setup = failure_of(ProviderError("setup", "Set KLING_API_KEY in .env"))
+    setup = failure_of(ProviderError("setup", "HTTP 401"))
     assert setup.message.endswith(f"needs attention. (ref {REF})")
-    assert (setup.ref, setup.expected, setup.detail) == (REF, False, "Set KLING_API_KEY in .env")
+    assert (setup.ref, setup.expected, setup.detail) == (REF, False, "HTTP 401")
     assert failure_of(ProviderError("invalid", "HTTP 400: bad field")).ref == REF
 
 

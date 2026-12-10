@@ -268,6 +268,20 @@ def test_a_plan_whose_reported_name_isnt_priced_says_so(db_sessions):
     assert enterprise.price is None
 
 
+def test_a_reported_end_is_the_plans_unless_one_was_entered(db_sessions):
+    package = Subscription("Trial pack", 64, used=10, ends_at=datetime(2027, 1, 9, 9, 44, tzinfo=UTC))
+    plans = Plans(lambda model: package if model.platform == "kling" else None)
+    settings = DeploymentSettings(db_sessions, plans=plans)
+    settings.set_platform("kling", {"billing": "allowance", "plan_price": 0})
+    settings.set_rates(KLING, "allowance", {"seconds": 1})
+
+    assert plan_of(settings, "kling", date(2027, 1, 5)).warnings == ["Kling says it ends on 2027-01-09."]
+    assert plan_of(settings, "kling", date(2027, 1, 10)).warnings == [
+        "Kling says the plan ended on 2027-01-09: calls aren't priced until it's switched to per use or the new plan "
+        "is entered.",
+    ]
+
+
 def test_platforms_billed_per_use_without_reports_have_no_plan(settings):
     assert "sync" not in {each.platform for each in settings.plan_table(date(2027, 1, 1))}
 

@@ -450,8 +450,13 @@ class DeploymentSettings:
             if unpriced:
                 warnings.append(f"No rates are set by allowance for {', '.join(unpriced)}.")
         if reported is not None:
-            if reported.ends_at is not None and (reported.ends_at.date() - today).days < ENDS_SOON_DAYS:
-                warnings.append(f"{provider} says it ends on {reported.ends_at.date().isoformat()}.")
+            ends = reported.ends_at.date() if reported.ends_at is not None else None
+            entered_end = allowance and entry is not None and entry.ends_on is not None
+            if ends is not None and today > ends and allowance and not entered_end:
+                warnings.append(f"{provider} says the plan ended on {ends.isoformat()}: calls aren't priced until it's "
+                                "switched to per use or the new plan is entered.")
+            elif ends is not None and today <= ends and (ends - today).days < ENDS_SOON_DAYS:
+                warnings.append(f"{provider} says it ends on {ends.isoformat()}.")
             if reported.left is not None and reported.left < reported.allowance * LOW_SHARE:
                 renews = f"; it renews on {reported.renews_at.date().isoformat()}" if reported.renews_at else ""
                 warnings.append(f"{provider} reports {reported.left:,.0f} of {reported.allowance:,.0f} left{renews}.")

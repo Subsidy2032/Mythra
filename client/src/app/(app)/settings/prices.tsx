@@ -5,7 +5,7 @@ import { Suspense, use, useState, type FormEvent, type ReactNode } from "react";
 import controls from "@/components/controls.module.css";
 import { Section } from "@/components/section";
 import type { Billing, ModelPrices, PlanInfo, PlatformPrices, PriceTable } from "@/lib/api";
-import { BILLING_LABELS, perUnit, rateUnit, sentRate, shownRate } from "@/lib/settings";
+import { BILLING_LABELS, perUnit, rateUnit, reportedTerms, sentRate, shownRate } from "@/lib/settings";
 
 import { resetPlan, resetRates, saveAllRates, savePlan } from "./actions";
 import styles from "./settings.module.css";
@@ -100,13 +100,18 @@ function PlatformCard({ info, currency, plans }: { info: PlatformPrices; currenc
     if (current === null && rows.length === 0) return null;
     return (
       <div className={styles.plans}>
-        {current !== null && (
-          <p className={styles.keyState} data-testid="account-plan">
-            {info.provider} reports the account is on the <strong>{current}</strong> plan
-            {reported?.price != null
-              ? `, priced at ${money.format(reported.price)}.`
-              : ", which has no price here: add it below."}
-          </p>
+        {current !== null && reported?.reported && (
+          <>
+            <p className={styles.keyState} data-testid="account-plan">
+              {info.provider} reports the account is on the <strong>{current}</strong> plan
+              {reported.price != null
+                ? `, priced at ${money.format(reported.price)}.`
+                : `. It doesn't say what the plan costs: enter its price ${rows.length ? "below" : "above"}.`}
+            </p>
+            <p className={styles.hint} data-testid="reported-terms">
+              {reportedTerms(info.provider, reported.reported, allowance, endsOn)}
+            </p>
+          </>
         )}
         {rows.length > 0 && (
           <table className={styles.planTable} aria-label="Plans by name">
@@ -148,13 +153,15 @@ function PlatformCard({ info, currency, plans }: { info: PlatformPrices; currenc
             </tbody>
           </table>
         )}
-        <button
-          type="button"
-          className={`${controls.secondary} ${styles.small}`}
-          onClick={() => change(setRows)([...rows, { name: "", price: "" }])}
-        >
-          Add a plan by name
-        </button>
+        {rows.length > 0 && (
+          <button
+            type="button"
+            className={`${controls.secondary} ${styles.small}`}
+            onClick={() => change(setRows)([...rows, { name: "", price: "" }])}
+          >
+            Add a plan by name
+          </button>
+        )}
       </div>
     );
   };
@@ -220,7 +227,7 @@ function PlatformCard({ info, currency, plans }: { info: PlatformPrices; currenc
               <input
                 inputMode="decimal"
                 value={allowance}
-                placeholder="Read from the provider"
+                placeholder="As the provider reports"
                 onChange={(event) => change(setAllowance)(event.target.value)}
               />
             </label>

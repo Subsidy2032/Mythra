@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pytest
@@ -96,6 +96,24 @@ def test_a_plan_that_ended_prices_nothing_from_the_day_after():
     )
     with pytest.raises(PricesConfigError, match="plans are only for allowance billing"):
         Prices.parse({"platforms": {"kit": {"billing": "per_use", "ends_on": "2027-03-07"}}})
+
+
+def test_a_reported_plan_gives_its_units_and_its_end_when_they_arent_entered():
+    package = Subscription("Trial pack", 64, used=10, ends_at=datetime(2027, 1, 9, 9, 44, tzinfo=UTC))
+    data = allowance(plan_price=10)
+
+    before = Prices.parse(data, subscription_of=lambda model: package, today=lambda: date(2027, 1, 9))
+    after = Prices.parse(data, subscription_of=lambda model: package, today=lambda: date(2027, 1, 10))
+    entered = Prices.parse(allowance(plan_price=10, ends_on="2027-02-01"), subscription_of=lambda model: package,
+                           today=lambda: date(2027, 1, 10))
+
+    # $10 for the package's 64 units.
+    assert before.cost(MODELS["kit-speech"], {"credits": 32}) == Priced(Decimal("5"))
+    assert after.cost(MODELS["kit-speech"], {"credits": 32}) == Priced(None, (
+        "kit's plan ended on 2027-01-09, as its provider reports: switch it to per use in Settings, or enter the new "
+        "plan"
+    ))
+    assert entered.cost(MODELS["kit-speech"], {"credits": 32}) == Priced(Decimal("5"))
 
 
 def test_without_a_reported_plan_the_files_plan_is_used():

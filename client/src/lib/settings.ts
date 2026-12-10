@@ -1,7 +1,7 @@
 // What the settings page works out from the API's values: rates as shown (per a million tokens, say) and as sent (per
 // one unit, as the API keeps them).
 
-import type { Billing } from "@/lib/api";
+import type { Billing, ReportedPlan } from "@/lib/api";
 
 /** A number without the float noise that scaling adds (0.000004 * 1e6 is 3.9999999999999996). */
 function clean(value: number): number {
@@ -38,3 +38,32 @@ export const BILLING_LABELS: Record<Billing, string> = {
   free: "Free (runs on this machine)",
   fake: "Free (placeholder media)",
 };
+
+const DAY = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeZone: "UTC" });
+const COUNT = new Intl.NumberFormat("en");
+
+/**
+ * What the provider reports of a plan's terms (its units, and when it renews or ends), and which of them are used: an
+ * empty Allowance or Last day takes the report's.
+ */
+export function reportedTerms(provider: string, plan: ReportedPlan, allowance: string, endsOn: string): string {
+  const when = plan.ends_at
+    ? `, until ${DAY.format(new Date(plan.ends_at))}`
+    : plan.renews_at
+      ? `, renewing on ${DAY.format(new Date(plan.renews_at))}`
+      : "";
+  const said = `${provider} reports ${COUNT.format(plan.allowance)} units${when}.`;
+  const fromReport = [!allowance.trim() && "its units", plan.ends_at && !endsOn && "its last day"].filter(Boolean);
+  const entered = [allowance.trim() && "the allowance", plan.ends_at && endsOn && "the last day"].filter(Boolean);
+  return [
+    said,
+    fromReport.length
+      ? `With nothing entered for ${fromReport.length > 1 ? "them" : "it"}, ${fromReport.join(" and ")} ${fromReport.length > 1 || fromReport[0] === "its units" ? "come" : "comes"} from the report.`
+      : "",
+    entered.length ? `${capitalize(entered.join(" and "))} entered here ${entered.length > 1 ? "are" : "is"} used instead.` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);

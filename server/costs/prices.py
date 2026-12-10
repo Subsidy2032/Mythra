@@ -216,6 +216,11 @@ class Prices:
         isn't changed by a report it doesn't match."""
         subscription = None if entry.allowance is not None and entry.plan_price is not None else self._plans.of(model)
         if subscription is not None:
+            # A plan the provider says ends (a package) ends then, unless a last day was entered.
+            ends = subscription.ends_at.date() if subscription.ends_at and entry.ends_on is None else None
+            if ends is not None and self._today() > ends:
+                return None, (f"{model.platform}'s plan ended on {ends.isoformat()}, as its provider reports: switch "
+                              "it to per use in Settings, or enter the new plan")
             price = entry.plan_prices.get(subscription.name, entry.plan_price)
             if price is None:
                 return None, f"{model.platform}'s account is on the {subscription.name} plan, whose price isn't set"

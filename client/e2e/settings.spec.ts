@@ -171,6 +171,14 @@ test("plans priced by name show which one the account is on, cheapest first", as
 
   const keyed = section(page, "Prices").getByRole("group", { name: "Keyed", exact: true });
   await expect(keyed.getByTestId("account-plan")).toHaveText("Keyed reports the account is on the starter plan, priced at $5.00.");
+  await expect(keyed.getByTestId("reported-terms")).toHaveText(
+    "Keyed reports 1,000 units, renewing on Jan 15, 2027. With nothing entered for it, its units come from the report.",
+  );
+  await keyed.getByLabel("Allowance (units)").fill("1200");
+  await expect(keyed.getByTestId("reported-terms")).toHaveText(
+    "Keyed reports 1,000 units, renewing on Jan 15, 2027. The allowance entered here is used instead.",
+  );
+  await keyed.getByLabel("Allowance (units)").fill("");
   const rows = keyed.getByRole("table", { name: "Plans by name" }).getByRole("row");
   await expect(rows).toHaveCount(4);
   const names = keyed.getByLabel(/^Plan \d's name$/);

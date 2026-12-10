@@ -173,7 +173,7 @@ test("plans priced by name show which one the account is on, cheapest first", as
   const names = keyed.getByLabel(/^Plan \d's name$/);
   for (const [index, name] of ["free", "starter", "pro"].entries()) await expect(names.nth(index)).toHaveValue(name);
   await expect(rows.nth(2)).toContainText("The account's plan");
-  await expect(keyed.getByLabel("Price of a plan not named below (USD)")).toBeVisible();
+  await expect(keyed.getByLabel("Other plans' price (USD)")).toBeVisible();
 
   await keyed.getByLabel("starter's price").fill("6");
   await keyed.getByRole("button", { name: "Save billing" }).click();

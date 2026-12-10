@@ -144,7 +144,11 @@ function PlatformCard({ info, currency, plans }: { info: PlatformPrices; currenc
             </tbody>
           </table>
         )}
-        <button type="button" className={controls.secondary} onClick={() => setRows([...rows, { name: "", price: "" }])}>
+        <button
+          type="button"
+          className={`${controls.secondary} ${styles.small}`}
+          onClick={() => setRows([...rows, { name: "", price: "" }])}
+        >
           Add a plan by name
         </button>
       </div>
@@ -197,7 +201,7 @@ function PlatformCard({ info, currency, plans }: { info: PlatformPrices; currenc
         {billing === "allowance" && (
           <>
             <label>
-              {rows.length ? `Price of a plan not named below (${currency})` : `Plan price (${currency})`}
+              {rows.length ? `Other plans' price (${currency})` : `Plan price (${currency})`}
               <input inputMode="decimal" value={planPrice} onChange={(event) => setPlanPrice(event.target.value)} />
             </label>
             <label>

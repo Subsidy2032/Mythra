@@ -62,7 +62,7 @@ export async function Plans({ plans: request, currency }: { plans: Promise<PlanI
                   {warning}
                 </p>
               ))}
-              <CheckPlan platform={plan.platform} />
+              {(plan.reported || plan.report_error) && <CheckPlan platform={plan.platform} />}
             </div>
           ))}
         </div>

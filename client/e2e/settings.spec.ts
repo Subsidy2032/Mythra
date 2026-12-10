@@ -81,14 +81,15 @@ test("a negotiated rate and a resource pack are saved over the list's prices, an
   await expect(page).toHaveURL("/");
   await page.goto("/settings");
   const keyed = section(page, "Prices").getByRole("group", { name: "Keyed", exact: true });
-  await expect(keyed.getByTestId("plan-source")).toHaveText("The list price");
+  await expect(keyed.getByTestId("plan-source")).toHaveText("The list's");
   await expect(section(page, "Prices")).toContainText("Fake: free, so there's nothing to set.");
 
   const video = keyed.getByRole("group", { name: "keyed-video" });
-  await expect(video.getByLabel("$ per second")).toHaveAttribute("placeholder", "0.1");
+  await expect(video.getByRole("cell").nth(1)).toHaveText("0.1");
+  await expect(keyed.getByRole("button", { name: "Save rates" })).toHaveCount(0);
   await video.getByLabel("$ per second").fill("0.08");
-  await video.getByRole("button", { name: "Save rates" }).click();
-  await expect(video).toContainText("In use: 0.08");
+  await keyed.getByRole("button", { name: "Save rates" }).click();
+  await expect(video.getByTestId("rate-in-use")).toHaveText("0.08");
   expect((await apiState(request)).ownRates).toEqual({ "keyed/keyed-video": { per_use: { seconds: 0.08 } } });
 
   await keyed.getByLabel("Billing").selectOption("allowance");
@@ -99,13 +100,13 @@ test("a negotiated rate and a resource pack are saved over the list's prices, an
   await expect(keyed.getByTestId("plan-source")).toContainText("This deployment's, set by alice");
   expect((await apiState(request)).ownPlatforms.keyed).toEqual({ billing: "allowance", plan_price: 32, allowance: 5000 });
   // By allowance, the per-use rate doesn't count, so the model isn't priced until it has one in the plan's units.
-  await expect(video).toContainText("Not priced");
+  await expect(video.getByTestId("rate-in-use")).toHaveText("Not priced");
   await expect(video.getByLabel("Plan units per second")).toBeVisible();
 
   await keyed.getByRole("button", { name: "Use the list's billing" }).click();
-  await expect(keyed.getByTestId("plan-source")).toHaveText("The list price");
+  await expect(keyed.getByTestId("plan-source")).toHaveText("The list's");
   await video.getByRole("button", { name: "Use the list's rates" }).click();
-  await expect(video).toContainText("In use: 0.1");
+  await expect(video.getByTestId("rate-in-use")).toHaveText("0.1");
   const state = await apiState(request);
   expect([state.ownPlatforms, state.ownRates]).toEqual([{}, {}]);
 });
@@ -117,6 +118,7 @@ test("a group's and a model's limits are saved over the list's, and reset", asyn
   const gpu = section(page, "Limits").getByRole("group", { name: "gpu" });
   await expect(gpu).toContainText("Shared by fake/fake-image, fake/fake-video");
   await expect(gpu.getByLabel("At once")).toHaveAttribute("placeholder", "1");
+  await expect(gpu.getByRole("button", { name: "Save" })).toHaveCount(0);
   await gpu.getByLabel("At once").fill("3");
   await gpu.getByLabel("Per minute").fill("20");
   await gpu.getByRole("button", { name: "Save" }).click();
@@ -127,8 +129,9 @@ test("a group's and a model's limits are saved over the list's, and reset", asyn
   await gpu.getByRole("button", { name: "Save" }).click();
   await expect(gpu.getByRole("alert")).toHaveText("A limit is a whole number, 1 or more.");
 
+  await gpu.getByLabel("Per minute").fill("20");
   await gpu.getByRole("button", { name: "Use the list's" }).click();
-  await expect(gpu).toContainText("The list price");
+  await expect(gpu).not.toContainText("This deployment's");
   expect((await apiState(request)).ownLimits).toEqual({});
 });
 
@@ -168,7 +171,7 @@ test("plans priced by name show which one the account is on, cheapest first", as
 
   const keyed = section(page, "Prices").getByRole("group", { name: "Keyed", exact: true });
   await expect(keyed.getByTestId("account-plan")).toHaveText("Keyed reports the account is on the starter plan, priced at $5.00.");
-  const rows = keyed.getByRole("table").getByRole("row");
+  const rows = keyed.getByRole("table", { name: "Plans by name" }).getByRole("row");
   await expect(rows).toHaveCount(4);
   const names = keyed.getByLabel(/^Plan \d's name$/);
   for (const [index, name] of ["free", "starter", "pro"].entries()) await expect(names.nth(index)).toHaveValue(name);

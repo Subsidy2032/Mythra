@@ -7,7 +7,7 @@ import { Section } from "@/components/section";
 import type { Billing, ModelPrices, PlanInfo, PlatformPrices, PriceTable } from "@/lib/api";
 import { BILLING_LABELS, perUnit, rateUnit, sentRate, shownRate } from "@/lib/settings";
 
-import { resetPlan, resetRates, savePlan, saveRates } from "./actions";
+import { resetPlan, resetRates, saveAllRates, savePlan } from "./actions";
 import styles from "./settings.module.css";
 import { Unused } from "./unused";
 import { useSave } from "./use-save";
@@ -17,7 +17,7 @@ const MONEY = (currency: string) => new Intl.NumberFormat("en", { style: "curren
 
 /** Who set a value and when, or that it's the list's. */
 export function sourceOf(own: unknown, updatedBy: string | null, updatedAt: string | null): string {
-  if (!own) return "The list price";
+  if (!own) return "The list's";
   const by = updatedBy ? ` by ${updatedBy}` : "";
   const on = updatedAt ? ` on ${DATE.format(new Date(updatedAt))}` : "";
   return `This deployment's, set${by}${on}`;
@@ -88,12 +88,16 @@ function PlatformCard({ info, currency, plans }: { info: PlatformPrices; currenc
       .sort(([, a], [, b]) => a - b)
       .map(([name, price]) => ({ name, price: String(price) })),
   );
-  const setRow = (index: number, change: Partial<PlanRow>) =>
-    setRows(rows.map((each, at) => (at === index ? { ...each, ...change } : each)));
+  const setRow = (index: number, edit: Partial<PlanRow>) => {
+    setRows(rows.map((each, at) => (at === index ? { ...each, ...edit } : each)));
+    setChanged(true);
+  };
   const money = MONEY(currency);
   /** The plans by name, the one the provider reports the account is on marked, with what it says. */
   const planTable = (reported: PlanInfo | null) => {
     const current = reported?.reported?.name ?? null;
+    // Plans by name are for providers that say which plan the account is on.
+    if (current === null && rows.length === 0) return null;
     return (
       <div className={styles.plans}>
         {current !== null && (
@@ -105,7 +109,7 @@ function PlatformCard({ info, currency, plans }: { info: PlatformPrices; currenc
           </p>
         )}
         {rows.length > 0 && (
-          <table className={styles.planTable}>
+          <table className={styles.planTable} aria-label="Plans by name">
             <thead>
               <tr>
                 <th scope="col">Plan</th>
@@ -147,7 +151,7 @@ function PlatformCard({ info, currency, plans }: { info: PlatformPrices; currenc
         <button
           type="button"
           className={`${controls.secondary} ${styles.small}`}
-          onClick={() => setRows([...rows, { name: "", price: "" }])}
+          onClick={() => change(setRows)([...rows, { name: "", price: "" }])}
         >
           Add a plan by name
         </button>
@@ -155,9 +159,15 @@ function PlatformCard({ info, currency, plans }: { info: PlatformPrices; currenc
     );
   };
   const [problem, setProblem] = useState<string | null>(null);
+  // Whether anything about the billing was changed here, so Save shows only when there's something to save.
+  const [changed, setChanged] = useState(false);
+  const change = <T,>(set: (value: T) => void) => (value: T) => {
+    set(value);
+    setChanged(true);
+  };
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (billing !== "allowance") return save(() => savePlan(info.platform, { billing }));
+    if (billing !== "allowance") return save(() => savePlan(info.platform, { billing }), () => setChanged(false));
     const price = number(planPrice);
     const allows = number(allowance);
     const prices = Object.fromEntries(
@@ -176,6 +186,7 @@ function PlatformCard({ info, currency, plans }: { info: PlatformPrices; currenc
         ...(Object.keys(prices).length && { plan_prices: prices as Record<string, number> }),
         ...(endsOn && { ends_on: endsOn }),
       }),
+      () => setChanged(false),
     );
   }
   return (
@@ -190,7 +201,7 @@ function PlatformCard({ info, currency, plans }: { info: PlatformPrices; currenc
       <form className={styles.planForm} onSubmit={submit}>
         <label>
           Billing
-          <select value={billing} disabled={pending} onChange={(event) => setBilling(event.target.value as Billing)}>
+          <select value={billing} disabled={pending} onChange={(event) => change(setBilling)(event.target.value as Billing)}>
             {(["per_use", "allowance"] as const).map((each) => (
               <option key={each} value={each}>
                 {BILLING_LABELS[each]}
@@ -202,7 +213,7 @@ function PlatformCard({ info, currency, plans }: { info: PlatformPrices; currenc
           <>
             <label>
               {rows.length ? `Other plans' price (${currency})` : `Plan price (${currency})`}
-              <input inputMode="decimal" value={planPrice} onChange={(event) => setPlanPrice(event.target.value)} />
+              <input inputMode="decimal" value={planPrice} onChange={(event) => change(setPlanPrice)(event.target.value)} />
             </label>
             <label>
               Allowance (units)
@@ -210,12 +221,12 @@ function PlatformCard({ info, currency, plans }: { info: PlatformPrices; currenc
                 inputMode="decimal"
                 value={allowance}
                 placeholder="Read from the provider"
-                onChange={(event) => setAllowance(event.target.value)}
+                onChange={(event) => change(setAllowance)(event.target.value)}
               />
             </label>
             <label>
               Last day it can be used
-              <input type="date" value={endsOn} onChange={(event) => setEndsOn(event.target.value)} />
+              <input type="date" value={endsOn} onChange={(event) => change(setEndsOn)(event.target.value)} />
             </label>
             <Suspense fallback={planTable(null)}>
               <Reported plans={plans} platform={info.platform}>
@@ -224,14 +235,17 @@ function PlatformCard({ info, currency, plans }: { info: PlatformPrices; currenc
             </Suspense>
           </>
         )}
+        {(changed || info.own) && (
         <div className={styles.actions}>
-          <button type="submit" className={controls.primary} disabled={pending}>
-            Save billing
-          </button>
+          {changed && (
+            <button type="submit" className={controls.primary} disabled={pending}>
+              Save billing
+            </button>
+          )}
           {info.own && (
             <button
               type="button"
-              className={controls.secondary}
+              className={`${controls.secondary} ${styles.small}`}
               disabled={pending}
               onClick={() => save(() => resetPlan(info.platform))}
             >
@@ -239,6 +253,7 @@ function PlatformCard({ info, currency, plans }: { info: PlatformPrices; currenc
             </button>
           )}
         </div>
+        )}
       </form>
       {billing !== plan?.billing && (
         <p className={styles.hint}>
@@ -251,79 +266,133 @@ function PlatformCard({ info, currency, plans }: { info: PlatformPrices; currenc
           {problem || error}
         </p>
       )}
-      {plan &&
-        info.models.map((model) => (
-          <ModelRates key={model.model_id} platform={info.platform} model={model} billing={plan.billing} currency={currency} />
-        ))}
+      {plan && info.models.length > 0 && (
+        <RatesTable platform={info.platform} models={info.models} billing={plan.billing} currency={currency} />
+      )}
     </div>
   );
 }
 
-function ModelRates({
+/** The key of a model's meter in the table's state. */
+const rateKey = (model: string, meter: string) => `${model}:${meter}`;
+
+/**
+ * The platform's models' rates under the billing in use, a row per meter: the list's, this deployment's (empty for the
+ * list's) and the one in use. Save shows once a rate was changed, and saves every model changed.
+ */
+function RatesTable({
   platform,
-  model,
+  models,
   billing,
   currency,
 }: {
   platform: string;
-  model: ModelPrices;
+  models: ModelPrices[];
   billing: Billing;
   currency: string;
 }) {
   const { pending, error, save } = useSave();
-  const [values, setValues] = useState<Record<string, string>>(
-    Object.fromEntries(model.meters.map((meter) => [meter.meter, meter.own === null ? "" : String(shownRate(meter.own, meter.per))])),
+  const initial = Object.fromEntries(
+    models.flatMap((model) =>
+      model.meters.map((meter) => [
+        rateKey(model.model_id, meter.meter),
+        meter.own === null ? "" : String(shownRate(meter.own, meter.per)),
+      ]),
+    ),
   );
+  const [values, setValues] = useState<Record<string, string>>(initial);
   const [problem, setProblem] = useState<string | null>(null);
   const unit = rateUnit(billing, currency);
+  const changedModels = models.filter((model) =>
+    model.meters.some((meter) => values[rateKey(model.model_id, meter.meter)] !== initial[rateKey(model.model_id, meter.meter)]),
+  );
   function submit(event: FormEvent) {
     event.preventDefault();
-    const rates: Record<string, number> = {};
-    for (const meter of model.meters) {
-      const value = number(values[meter.meter] ?? "");
-      if (value === null) continue;
-      if (Number.isNaN(value) || value < 0) return setProblem("A rate is a number, 0 or more.");
-      rates[meter.meter] = sentRate(value, meter.per);
+    const byModel: Record<string, Record<string, number>> = {};
+    for (const model of changedModels) {
+      const rates: Record<string, number> = {};
+      for (const meter of model.meters) {
+        const value = number(values[rateKey(model.model_id, meter.meter)] ?? "");
+        if (value === null) continue;
+        if (Number.isNaN(value) || value < 0) return setProblem("A rate is a number, 0 or more.");
+        rates[meter.meter] = sentRate(value, meter.per);
+      }
+      byModel[model.model_id] = rates;
     }
     setProblem(null);
-    save(() => saveRates(platform, model.model_id, billing, rates));
+    save(() => saveAllRates(platform, billing, byModel));
   }
   return (
-    <form className={styles.rates} onSubmit={submit} role="group" aria-label={model.model_id}>
-      <span className={styles.modelName}>{model.model_id}</span>
-      {model.problem && <p className={styles.warning}>Its rates can&apos;t be used: {model.problem}</p>}
-      {model.meters.map((meter) => (
-        <label key={meter.meter} className={styles.rate}>
-          <span>
-            {unit} {perUnit(meter.label, meter.per)}
-          </span>
-          <input
-            inputMode="decimal"
-            value={values[meter.meter] ?? ""}
-            placeholder={meter.file === null ? "Not set" : String(shownRate(meter.file, meter.per))}
-            disabled={pending}
-            onChange={(event) => setValues({ ...values, [meter.meter]: event.target.value })}
-          />
-          <span className={styles.modelMakes}>
-            {meter.rate === null ? "Not priced" : `In use: ${shownRate(meter.rate, meter.per)}`}
-          </span>
-        </label>
-      ))}
-      <div className={styles.actions}>
-        <button type="submit" className={controls.secondary} disabled={pending}>
-          Save rates
-        </button>
-        {model.own_billings.length > 0 && (
-          <button
-            type="button"
-            className={controls.secondary}
-            disabled={pending}
-            onClick={() => save(() => resetRates(platform, model.model_id))}
-          >
-            Use the list&apos;s rates
+    <form className={styles.rates} onSubmit={submit} aria-label={`${platform}'s rates`}>
+      <table className={styles.rateTable}>
+        <thead>
+          <tr>
+            <th scope="col">Model</th>
+            <th scope="col">Rate</th>
+            <th scope="col">List</th>
+            <th scope="col">This deployment&apos;s</th>
+            <th scope="col">In use</th>
+            <th scope="col">
+              <span className={styles.hidden}>Back to the list&apos;s</span>
+            </th>
+          </tr>
+        </thead>
+        {models.map((model) => (
+          <tbody key={model.model_id} role="group" aria-label={model.model_id}>
+            {model.meters.map((meter, index) => {
+              const key = rateKey(model.model_id, meter.meter);
+              const label = `${unit} ${perUnit(meter.label, meter.per)}`;
+              return (
+                <tr key={meter.meter}>
+                  {index === 0 && (
+                    <th scope="rowgroup" rowSpan={model.meters.length} className={styles.rateModel}>
+                      {model.model_id}
+                      {model.problem && <span className={styles.warning}>Can&apos;t be used: {model.problem}</span>}
+                    </th>
+                  )}
+                  <td className={styles.rateLabel}>{label}</td>
+                  <td>{meter.file === null ? "—" : shownRate(meter.file, meter.per)}</td>
+                  <td>
+                    <input
+                      aria-label={label}
+                      inputMode="decimal"
+                      value={values[key] ?? ""}
+                      placeholder={meter.file === null ? "Not set" : "The list's"}
+                      disabled={pending}
+                      onChange={(event) => setValues({ ...values, [key]: event.target.value })}
+                    />
+                  </td>
+                  <td data-testid="rate-in-use">{meter.rate === null ? "Not priced" : shownRate(meter.rate, meter.per)}</td>
+                  {index === 0 && (
+                    <td rowSpan={model.meters.length}>
+                      {model.own_billings.length > 0 && (
+                        <button
+                          type="button"
+                          className={`${controls.secondary} ${styles.small}`}
+                          disabled={pending}
+                          onClick={() => save(() => resetRates(platform, model.model_id))}
+                        >
+                          Use the list&apos;s rates
+                        </button>
+                      )}
+                    </td>
+                  )}
+                </tr>
+              );
+            })}
+          </tbody>
+        ))}
+      </table>
+      {changedModels.length > 0 && (
+        <div className={styles.actions}>
+          <button type="submit" className={controls.primary} disabled={pending}>
+            Save rates
           </button>
-        )}
-      </div>
+          <button type="button" className={controls.secondary} disabled={pending} onClick={() => setValues(initial)}>
+            Undo
+          </button>
+        </div>
+      )}
       {(problem || error) && (
         <p className={styles.error} role="alert">
           {problem || error}

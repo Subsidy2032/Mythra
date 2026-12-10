@@ -59,7 +59,10 @@
 }
 
 .model select {
+  width: 100%;
+  min-width: 0;
   margin-top: 6px;
+  text-overflow: ellipsis;
 }
 
 .modelName {
@@ -225,23 +228,59 @@
   grid-column: 1 / -1;
 }
 
+/* A platform's rates: a row per model's meter. */
 .rates {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  align-items: end;
   gap: 10px;
   padding-top: 12px;
+  overflow-x: auto;
   border-top: 1px solid var(--border);
 }
 
-.rates > .modelName,
-.rates > .warning,
-.rates > .error {
-  grid-column: 1 / -1;
+.rateTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.88rem;
 }
 
-.rate {
-  gap: 4px;
+.rateTable thead th {
+  padding: 0 10px 6px 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-align: left;
+  color: var(--muted);
+}
+
+.rateTable td,
+.rateTable tbody th {
+  padding: 4px 10px 4px 0;
+  vertical-align: middle;
+}
+
+.rateTable tbody + tbody tr:first-child > * {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.rateTable input {
+  width: 120px;
+  padding: 6px 10px;
+}
+
+.rateModel {
+  display: table-cell;
+  font-weight: 600;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.rateModel .warning {
+  display: block;
+  font-weight: 400;
+}
+
+.rateLabel {
+  color: var(--muted);
 }
 
 /* Settings that can't be used now. */
@@ -265,28 +304,53 @@
   gap: 8px;
 }
 
+/* The columns of the limits' rows, and of their header. */
+.limitHead,
 .limit {
   display: grid;
-  grid-template-columns: minmax(0, 1.6fr) repeat(3, minmax(0, 1fr)) auto;
-  align-items: end;
-  gap: 10px 12px;
-  padding: 12px 14px;
-  background: var(--surface-raised);
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  grid-template-columns: minmax(0, 2.4fr) repeat(3, minmax(0, 1fr)) 9rem;
+  align-items: center;
+  gap: 8px 12px;
 }
 
-.limit > div:first-child {
+.limitHead {
+  padding: 0 14px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+/* Each field's own label shows on small screens, where there's no header; it names the field either way. */
+.limitLabel {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.limitActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.limitName {
   display: grid;
-  align-self: center;
   gap: 2px;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.limit > .actions {
-  grid-column: auto;
-  flex-wrap: nowrap;
+.limitName .modelName {
+  display: block;
+}
+
+.limit {
+  padding: 10px 14px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 12px;
 }
 
 .limit > .error {
@@ -294,13 +358,29 @@
 }
 
 @media (max-width: 900px) {
-  .limit {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+  .limitHead {
+    display: none;
   }
 
-  .limit > div:first-child,
-  .limit > .actions {
+  .limit {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: end;
+  }
+
+  .limitLabel {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+  }
+
+  .limitName,
+  .limitActions {
     grid-column: 1 / -1;
+  }
+
+  .limitActions {
+    justify-content: flex-start;
   }
 }
 

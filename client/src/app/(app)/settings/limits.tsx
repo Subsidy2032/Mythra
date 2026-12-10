@@ -33,6 +33,13 @@ export function Limits({ table }: { table: LimitTable }) {
     >
       <Unused settings={table.unused.filter((each) => each.kind === "limit")} />
       <div className={`${styles.limits} ${controls.fields}`}>
+        <div className={styles.limitHead} aria-hidden>
+          <span>Group or model</span>
+          {FIELDS.map(({ key, label }) => (
+            <span key={key}>{label}</span>
+          ))}
+          <span />
+        </div>
         {[...table.groups, ...table.models].map((info) => (
           <LimitRow key={info.name} info={info} />
         ))}
@@ -43,9 +50,9 @@ export function Limits({ table }: { table: LimitTable }) {
 
 function LimitRow({ info }: { info: LimitInfo }) {
   const { pending, error, save } = useSave();
-  const [values, setValues] = useState<Record<string, string>>(
-    Object.fromEntries(FIELDS.map(({ key }) => [key, info.own?.[key] == null ? "" : String(info.own[key])])),
-  );
+  const initial = Object.fromEntries(FIELDS.map(({ key }) => [key, info.own?.[key] == null ? "" : String(info.own[key])]));
+  const [values, setValues] = useState<Record<string, string>>(initial);
+  const changed = FIELDS.some(({ key }) => values[key] !== initial[key]);
   const [problem, setProblem] = useState<string | null>(null);
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -62,15 +69,27 @@ function LimitRow({ info }: { info: LimitInfo }) {
   }
   return (
     <form className={styles.limit} onSubmit={submit} role="group" aria-label={info.name}>
-      <div>
-        <span className={styles.modelName}>{info.name}</span>
+      <div className={styles.limitName}>
+        <span className={styles.modelName}>
+          {/* A model's name may break after its platform, before the rest has to break anywhere. */}
+          {info.name.split("/").map((part, index) => (
+            <span key={index}>
+              {index > 0 && (
+                <>
+                  /<wbr />
+                </>
+              )}
+              {part}
+            </span>
+          ))}
+        </span>
         {info.models.length > 0 && <span className={styles.modelMakes}>Shared by {info.models.join(", ")}</span>}
-        <span className={styles.modelMakes}>{sourceOf(info.own, info.updated_by, info.updated_at)}</span>
+        {info.own && <span className={styles.modelMakes}>{sourceOf(info.own, info.updated_by, info.updated_at)}</span>}
         {info.problem && <span className={styles.warning}>{info.problem}</span>}
       </div>
       {FIELDS.map(({ key, label }) => (
         <label key={key}>
-          {label}
+          <span className={styles.limitLabel}>{label}</span>
           <input
             inputMode="numeric"
             value={values[key]}
@@ -80,12 +99,19 @@ function LimitRow({ info }: { info: LimitInfo }) {
           />
         </label>
       ))}
-      <div className={styles.actions}>
-        <button type="submit" className={controls.secondary} disabled={pending}>
-          Save
-        </button>
-        {info.own && (
-          <button type="button" className={controls.secondary} disabled={pending} onClick={() => save(() => clearLimit(info.name))}>
+      <div className={styles.limitActions}>
+        {changed && (
+          <button type="submit" className={`${controls.primary} ${styles.small}`} disabled={pending}>
+            Save
+          </button>
+        )}
+        {info.own && !changed && (
+          <button
+            type="button"
+            className={`${controls.secondary} ${styles.small}`}
+            disabled={pending}
+            onClick={() => save(() => clearLimit(info.name))}
+          >
             Use the list&apos;s
           </button>
         )}

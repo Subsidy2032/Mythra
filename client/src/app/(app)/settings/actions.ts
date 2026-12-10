@@ -85,6 +85,17 @@ export async function saveRates(
   return act((token) => setModelRates(token, platform, modelId, billing, rates));
 }
 
+/** Sets the rates of each model given, for the billing in use, one after another; stops at the first refused. */
+export async function saveAllRates(
+  platform: string,
+  billing: Billing,
+  byModel: Record<string, Record<string, number>>,
+): Promise<SaveState> {
+  return act(async (token) => {
+    for (const [modelId, rates] of Object.entries(byModel)) await setModelRates(token, platform, modelId, billing, rates);
+  });
+}
+
 /** Goes back to the list's rates for a model. */
 export async function resetRates(platform: string, modelId: string): Promise<SaveState> {
   return act((token) => resetModelRates(token, platform, modelId));

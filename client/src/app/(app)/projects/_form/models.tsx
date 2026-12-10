@@ -1,8 +1,9 @@
 "use client";
 
-import { Icon, type IconName } from "@/components/icon";
+import { Icon } from "@/components/icon";
 import { Section } from "@/components/section";
 import type { Model } from "@/lib/api";
+import { modelLabel } from "@/lib/models";
 import {
   chosenModel,
   modelKey,
@@ -16,18 +17,6 @@ import {
 import styles from "./project-form.module.css";
 import { useRules } from "./rules";
 import { SeedField } from "./suggestions";
-
-// What each type's model makes (the steps that use it, in server/production/steps/). A type without a label here is
-// shown by its name.
-const MODEL_LABELS: Record<ModelType, { name: string; makes: string; icon: IconName }> = {
-  text: { name: "Text", makes: "Scripts and suggestions", icon: "document" },
-  image: { name: "Image", makes: "Reference images and keyframes", icon: "image" },
-  video: { name: "Video", makes: "Shots from keyframes", icon: "video" },
-  speech: { name: "Speech", makes: "Voices", icon: "narrator" },
-  music: { name: "Music", makes: "Music tracks", icon: "track" },
-  sound: { name: "Sound", makes: "Effects and ambience", icon: "sound" },
-  lipsync: { name: "Lip sync", makes: "Mouths matched to speech", icon: "lipsync" },
-};
 
 /**
  * A model for each type that has one that can run; every step of the type uses it. Each type has a seed too, which
@@ -63,7 +52,7 @@ export function ModelChooser({
       <div className={styles.models}>
         {types.map((type) => {
           const choice = chosen[type];
-          const label = MODEL_LABELS[type] ?? { name: type, makes: "", icon: "models" };
+          const label = modelLabel(type);
           const seedable = !!chosenModel(models, choice)?.supports_seed;
           return (
             <div key={type} className={styles.model}>

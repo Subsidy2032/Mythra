@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 
 import { ApiError } from "@/lib/api";
 import { InvalidImageError, toPng } from "@/lib/images";
+import { getSessionToken } from "@/lib/session";
 
 // What the Server Actions share besides the actions themselves, which a "use server" file can only export.
 
@@ -46,4 +47,15 @@ export function errorState(error: unknown): { error: string } {
     if (error.status === 502 && error.info.kind) return { error: error.message };
   }
   throw error;
+}
+
+/** Runs the call with the session's token, as an action's result: nothing, or why it failed. */
+export async function act(call: (token: string) => Promise<unknown>): Promise<SaveState> {
+  const token = await getSessionToken();
+  if (!token) redirect("/login");
+  try {
+    await call(token);
+  } catch (error) {
+    return errorState(error);
+  }
 }

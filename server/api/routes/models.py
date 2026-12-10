@@ -23,7 +23,7 @@ def available_models(pipeline: PipelineDep, type: ModelType | None = None) -> li
 @router.get("/models/unavailable")
 def models_without_clients(pipeline: PipelineDep) -> list[ModelOut]:
     """Current models that can't run yet because no client is registered for them."""
-    return [ModelOut.of(model) for model in pipeline.models_without_clients()]
+    return [ModelOut.of(model, unavailable=pipeline.unavailable(model)) for model in pipeline.models_without_clients()]
 
 
 @router.get("/models/{platform}/{model_id}/voices")

@@ -644,11 +644,20 @@ class ModelOut(Model):
     # Whether speakers choose from its voices when it speaks their lines (GET .../voices): a speech model's, or a
     # video model's that takes voices.
     has_voices: bool = False
+    # Why it can't run now, in words for the person; None when it can.
+    unavailable: str | None = None
 
     @classmethod
-    def of(cls, model: Model, default_voice: str | None = None) -> "ModelOut":
+    def of(cls, model: Model, default_voice: str | None = None, unavailable: str | None = None) -> "ModelOut":
         has_voices = model.type is ModelType.SPEECH or model.max_voices > 0
-        return cls(**vars(model), default_voice=default_voice, has_voices=has_voices)
+        return cls(**vars(model), default_voice=default_voice, has_voices=has_voices, unavailable=unavailable)
+
+
+class DefaultModelOut(BaseModel):
+    """The model new projects take for a type; None when the type has no default."""
+
+    type: ModelType
+    model: ModelOut | None
 
 
 class VoiceOut(BaseModel):

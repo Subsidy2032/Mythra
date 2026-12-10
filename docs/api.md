@@ -141,7 +141,7 @@ Besides characters and locations, a project has four more kinds of material, for
 
 ## Models
 
-`GET /models` lists the models that can run (with a client for their platform and type, not retired), optionally of one `type`. Speech models include their platform's `default_voice` (null when each speaker needs a voice), so a client knows whether a voice is required without listing the voices. `has_voices` says whether speakers choose from the model's voices when it speaks their lines (a speech model, or a video model with `max_voices`), and video models say whether they can make their clip's sound (`supports_sound`). `GET /models/unavailable` lists the ones that can't run yet.
+`GET /models` lists the models that can run (with a client for their platform and type, not retired), optionally of one `type`. Speech models include their platform's `default_voice` (null when each speaker needs a voice), so a client knows whether a voice is required without listing the voices. `has_voices` says whether speakers choose from the model's voices when it speaks their lines (a speech model, or a video model with `max_voices`), and video models say whether they can make their clip's sound (`supports_sound`). `GET /models/unavailable` lists the ones that can't run yet. Each model's `unavailable` says why it can't run now, null when it can. `is_default` marks the model new projects take for its type (see Settings).
 
 - **On creation.** `POST /projects` takes `"models"`: a model for each type, as `{"<type>": {"platform", "model_id"}}`. Every step of that type uses it, so the `image` model makes both reference images and keyframes, and the `sound` model makes both sound effects and ambience. Types left out get the catalog's default model. A model of the wrong type, a retired one or one without a client is 400, and nothing is created.
 - **Later.** `PUT /projects/{id}/models/{step}` with `{"platform", "model_id"}` changes the model of one step. To change a type's model, change it for each step of the type: `GET /project-rules` lists them (`model_steps`).
@@ -159,6 +159,12 @@ Every model call is recorded with what it used and what it cost (`server/costs/`
 - `GET /projects/{id}/costs` returns `{"currency", "total", "scenes", "references", "other"}`: everything spent on the project with what its scenes and reference images are expected to cost, each scene's costs (`{"number", ...costs}`), the reference images', and what was spent on neither (suggestions, outputs since deleted).
 - `GET .../scenes/{n}/slots/{step}/costs` (with `?shot=` and `?effect=`) and `GET /projects/{id}/assets/{kind}/{asset_id}/costs` (with `?image=`) return `{"currency", "output", "takes"}`: the output's costs as above, and `[{"take", "cost"}]` for each take whose calls were recorded (`cost` null without a price). A take a model made that isn't listed was made before costs were recorded.
 - A suggestion's response has its call's `cost` and `currency` (see Suggestions).
+
+## Settings
+
+What applies to every project and to the deployment's accounts with providers, under `/settings` (`server/api/routes/settings.py`), shown on the client's settings page. Any logged-in user can change them for now (see More users in `docs/backlog.md`).
+
+- **Default models.** `GET /settings/default-models` returns every model type in turn, as `{"type", "model"}`: the model new projects take for it (as `GET /models` shows a model), or null when the type has none. `PUT /settings/default-models/{type}` with `{"platform", "model_id"}` makes a model the default of its type, replacing the one before, and returns the same. It must be of the type, not retired, and have a client (400 otherwise; 404 for a model the catalog doesn't have). Only new projects take it: a project gets a model for every step that uses one when it's created, and keeps those. A default that can't run any more (its client is gone, which the catalog sync allows rather than leave its type without one) says why in its `unavailable`.
 
 ## Project rules
 

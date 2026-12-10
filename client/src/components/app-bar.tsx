@@ -7,6 +7,7 @@ import type { Theme } from "@/lib/theme";
 import { capitalized, DEFAULT_NAMES } from "@/lib/workflow";
 
 import { AppIcon } from "./app-icon";
+import { Icon } from "./icon";
 import styles from "./app-bar.module.css";
 import { useShownNames } from "./names";
 import { ThemeSwitch } from "./theme-switch";
@@ -15,6 +16,7 @@ import { ThemeSwitch } from "./theme-switch";
 // calls a project and a scene; a page without one shows the app's name alone.
 const TITLES: [RegExp, (project: string, scene: string) => string][] = [
   [/^\/projects\/new$/, () => "New project"],
+  [/^\/settings$/, () => "Settings"],
   [/^\/projects\/[^/]+$/, (project) => capitalized(project)],
   [/^\/projects\/[^/]+\/edit$/, (project) => `Edit ${project}`],
   [/^\/projects\/[^/]+\/scenes\/(\d+)$/, (_, scene) => `${capitalized(scene)} $1`],
@@ -22,7 +24,8 @@ const TITLES: [RegExp, (project: string, scene: string) => string][] = [
 ];
 
 /**
- * The bar at the top of the logged-in pages: the app's name, which leads home, the page's, and the theme switch.
+ * The bar at the top of the logged-in pages: the app's name, which leads home, the page's, the link to the settings, and
+ * the theme switch.
  * theme: the one the user chose, if any.
  */
 export function AppBar({ theme }: { theme: Theme | null }) {
@@ -37,7 +40,18 @@ export function AppBar({ theme }: { theme: Theme | null }) {
         Mythra
       </Link>
       {title && <span className={styles.crumb}>{title}</span>}
-      <ThemeSwitch chosen={theme} />
+      <nav className={styles.nav} aria-label="App">
+        <Link
+          href="/settings"
+          className={styles.navLink}
+          aria-label="Settings"
+          title="Settings"
+          aria-current={pathname === "/settings" ? "page" : undefined}
+        >
+          <Icon name="settings" size={18} />
+        </Link>
+        <ThemeSwitch chosen={theme} />
+      </nav>
     </header>
   );
 }

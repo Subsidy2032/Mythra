@@ -90,7 +90,7 @@ Every call of a model is recorded with what it used and what it cost (`server/co
 - **A model's type** can't change: projects use it as the type it was. Give the new one another ID.
 
 ## Change the default model
-New projects use the model marked `is_default` for each type (one per type, never a retired one). It's the database's choice, so the sync never changes it. Switch it with a data migration that clears the old default and sets the new one, in that order (or `ProjectStore.set_default_model`). On a real deployment, this is how projects stop starting on Mock.
+New projects use the model marked `is_default` for each type (one per type, never a retired one). It's the database's choice, so the sync never changes it. Choose it on the client's settings page (`PUT /settings/default-models/{type}`, see Settings in `docs/api.md`), which offers only models that can run; on a real deployment, this is how projects stop starting on Mock. To ship a new default with the code instead, write a data migration that clears the old default and sets the new one, in that order.
 
 Write migration rows as literal values with a table defined inside the migration. **Don't import app code** (such as `server.db.tables` or `server.constants`): a migration must keep doing exactly what it did when it was written, even after that code changes. Create one from the `server` folder with `../.venv/bin/alembic revision -m "..."`.
 

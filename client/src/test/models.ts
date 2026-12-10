@@ -16,6 +16,7 @@ export function apiModel(fields: Partial<Model> & Pick<Model, "id" | "type">): M
     supports_first_frame: false,
     supports_last_frame: false,
     has_voices: false,
+    unavailable: null,
     ...fields,
   };
 }

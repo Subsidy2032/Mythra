@@ -33,11 +33,45 @@
   color: var(--border-strong);
 }
 
+/* The links and controls at the bar's end. */
+.nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* An icon that leads to a page, such as the settings; lit on that page. */
+.navLink {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  color: var(--muted);
+  border-radius: 10px;
+  transition:
+    color 0.15s,
+    background 0.15s;
+}
+
+.navLink:hover {
+  color: var(--text);
+}
+
+.navLink[aria-current="page"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.navLink:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 /* Light, dark or the system's: a segmented control, the choice lit. */
 .themeSwitch {
   display: flex;
   gap: 2px;
-  margin-left: auto;
   padding: 3px;
   border: 1px solid var(--border);
   border-radius: 10px;

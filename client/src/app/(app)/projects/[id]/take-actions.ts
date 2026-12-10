@@ -1,8 +1,6 @@
 "use server";
 
-import { redirect } from "next/navigation";
-
-import { errorState, readablePng, type SaveState } from "@/lib/action-errors";
+import { act, readablePng, type SaveState } from "@/lib/action-errors";
 import {
   acceptReference,
   acceptTake,
@@ -25,23 +23,11 @@ import {
   type TakeInput,
 } from "@/lib/api";
 import { slotOf } from "@/lib/scene-board";
-import { getSessionToken } from "@/lib/session";
 
 // What the take panel does to one output: a scene's, a shot's or a sound effect's (by its scene slot), or an entry's
 // reference image (by its asset). Each returns why it failed, if it did; the panel refreshes the page after.
 
 export type { Output };
-
-/** Runs the call with the session's token, as an action's result. */
-async function act(call: (token: string) => Promise<unknown>): Promise<SaveState> {
-  const token = await getSessionToken();
-  if (!token) redirect("/login");
-  try {
-    await call(token);
-  } catch (error) {
-    return errorState(error);
-  }
-}
 
 const asset = ({ target }: Output) => [target.asset_kind!, target.asset_id!, target.image] as const;
 

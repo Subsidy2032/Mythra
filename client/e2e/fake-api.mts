@@ -105,6 +105,9 @@ let spokenSamples: string[] = [];
 let scenes = new Map<string, Map<number, FakeScene>>();
 // Every job, in the order it was queued.
 let jobs: FakeJob[] = [];
+// The default model of each type, as "<platform>/<id>", which the settings page changes.
+// Set from MODELS once they're defined, below, and again by each reset.
+let defaults: Record<string, string> = {};
 
 // The models that can run. Those that aren't the default of their type are there to be chosen instead.
 const MODELS = [
@@ -131,6 +134,36 @@ const MODELS = [
   { platform: "fake", id: "fake-music", type: "music", aspect_ratios: [], is_default: true, max_seconds: 120 },
   { platform: "fake", id: "fake-sound", type: "sound", aspect_ratios: [], is_default: true, max_seconds: 30 },
 ];
+// The types the settings page lists, in the API's order (ModelType).
+const MODEL_TYPES = ["text", "image", "video", "speech", "music", "sound", "lipsync"];
+
+function initialDefaults(): Record<string, string> {
+  return Object.fromEntries(MODELS.filter((model) => model.is_default).map((model) => [model.type, modelName(model)]));
+}
+
+function modelName(model: { platform: string; id: string }): string {
+  return `${model.platform}/${model.id}`;
+}
+
+defaults = initialDefaults();
+
+/** The models as GET /models lists them, each the default of its type or not, as the settings say. */
+function listedModels(type?: string) {
+  return MODELS.filter((model) => !type || model.type === type).map((model) => ({
+    ...model,
+    is_default: defaults[model.type] === modelName(model),
+    unavailable: null,
+  }));
+}
+
+/** The default model of each type, as GET /settings/default-models gives them. */
+function defaultModels() {
+  return MODEL_TYPES.map((type) => ({
+    type,
+    model: listedModels(type).find((model) => model.is_default) ?? null,
+  }));
+}
+
 // The steps a film runs, and which makes each kind of sound.
 const FILM_STEPS = [
   "script", "reference_image", "voice", "keyframe", "end_frame", "video", "lipsync", "sound_effect", "ambience", "music",
@@ -243,7 +276,7 @@ function publicProject(project: Project) {
 function stepModels(models: Project["models"]): Kept["steps"] {
   return Object.fromEntries(
     Object.entries(PROJECT_RULES.model_steps).flatMap(([step, type]) => {
-      const fallback = MODELS.find((model) => model.type === type && model.is_default);
+      const fallback = listedModels(type).find((model) => model.is_default);
       const choice = models[type] ?? (fallback && { platform: fallback.platform, model_id: fallback.id });
       return choice ? [[step, choice]] : [];
     }),
@@ -1130,7 +1163,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       200,
       {
         ...{ projects: [...projects.values()], deletedProjects, suggestions, voiceLists, spokenSamples, jobs },
-        ...{ scenes: sceneState(), workflowChanges },
+        ...{ scenes: sceneState(), workflowChanges, defaults },
       },
     ],
     "public",
@@ -1153,6 +1186,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       spokenSamples = [];
       scenes = new Map();
       jobs = [];
+      defaults = initialDefaults();
       failUploads = Boolean(body.failUploads);
       return [204];
     },
@@ -1222,8 +1256,24 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     },
     "user",
   ],
-  ["GET", /^\/models\?type=(\w+)$/, async (_request, [type]) => [200, MODELS.filter((model) => model.type === type)], "active"],
-  ["GET", /^\/models$/, async () => [200, MODELS], "active"],
+  ["GET", /^\/models\?type=(\w+)$/, async (_request, [type]) => [200, listedModels(type)], "active"],
+  ["GET", /^\/models$/, async () => [200, listedModels()], "active"],
+  ["GET", /^\/settings\/default-models$/, async () => [200, defaultModels()], "active"],
+  [
+    "PUT",
+    /^\/settings\/default-models\/(\w+)$/,
+    async (request, [type]) => {
+      const body = await readJson(request);
+      const model = MODELS.find((each) => each.platform === body.platform && each.id === body.model_id);
+      if (!model) throw new HttpError(404, `${body.platform} has no model '${body.model_id}'`);
+      if (model.type !== type) {
+        throw new HttpError(400, `The default ${type} model needs a ${type} model, not ${model.type}`);
+      }
+      defaults[type] = modelName(model);
+      return [200, defaultModels().find((each) => each.type === type)];
+    },
+    "active",
+  ],
   ["GET", /^\/project-rules$/, async () => [200, PROJECT_RULES], "active"],
   ["GET", /^\/workflows$/, async () => [200, WORKFLOWS], "active"],
   [

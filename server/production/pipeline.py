@@ -972,6 +972,25 @@ class Pipeline:
             if BaseClient.has_client(model.platform, model.type)
         ]
 
+    def unavailable(self, model: Model) -> str | None:
+        """Why a model can't run now, in words for the person; None when it can."""
+        if model.retired:
+            return f"{model} is retired"
+        if not BaseClient.has_client(model.platform, model.type):
+            return f"No client runs {model} any more"
+        return None
+
+    def default_models(self) -> dict[ModelType, Model]:
+        """The model new projects take for each type that has a default."""
+        return self.store.load_catalog().defaults()
+
+    def set_default_model(self, model_type: ModelType, platform: str, model_id: str) -> Model:
+        """Make a model the one new projects take for its type. Existing projects keep their own choices."""
+        model = self.store.load_catalog().model(platform, model_id)
+        _usable(model, model_type, f"The default {model_type.value} model")
+        self.store.set_default_model(platform, model_id)
+        return self.store.load_catalog().model(platform, model_id)
+
     def voices(self, platform: str, model_id: str) -> list[Voice]:
         """The voices a speech model, or a video model that takes voices, offers, for characters and the narrator to
         choose from."""

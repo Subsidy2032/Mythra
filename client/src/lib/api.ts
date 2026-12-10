@@ -597,7 +597,12 @@ export type Model = {
   // Whether speakers choose from its voices when it speaks their lines: a speech model, or a video model that takes
   // voices.
   has_voices: boolean;
+  // Why it can't run now, in words for the person; null when it can.
+  unavailable: string | null;
 };
+
+/** The model new projects take for a type; null when the type has none. */
+export type DefaultModel = { type: ModelType; model: Model | null };
 
 /** What a project and a scene of a workflow are called, in lowercase. */
 export type Names = { project: string; projects: string; scene: string; scenes: string };
@@ -1657,6 +1662,16 @@ export function getProjectRules(token: string): Promise<ProjectRules> {
 /** Models that can run, of one type or of every type. */
 export function listModels(token: string, type?: string): Promise<Model[]> {
   return request(type ? `/models?type=${encodeURIComponent(type)}` : "/models", { token });
+}
+
+/** The model new projects take for each type, every type in turn. */
+export function getDefaultModels(token: string): Promise<DefaultModel[]> {
+  return request("/settings/default-models", { token });
+}
+
+/** Makes a model the one new projects take for its type; existing projects keep theirs. */
+export function setDefaultModel(token: string, type: ModelType, model: ApiModelChoice): Promise<DefaultModel> {
+  return request(`/settings/default-models/${encodeURIComponent(type)}`, { method: "PUT", token, body: model });
 }
 
 /** The voices a speech model offers. */

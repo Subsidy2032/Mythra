@@ -52,3 +52,8 @@ class Catalog:
             if model.is_default:
                 return model
         raise ModelNotFoundError(f"No default {model_type.value} model; mark one with is_default")
+
+    def defaults(self) -> dict[ModelType, Model]:
+        """The default model of each type that has one, including a default no client lists any more (the catalog
+        sync keeps it rather than leave its type without one)."""
+        return {model.type: model for model in self.models() if model.is_default}

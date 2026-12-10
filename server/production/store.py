@@ -116,8 +116,9 @@ class ProjectStore:
             ]
             return Catalog(models, platforms)
 
-    # The catalog comes from the clients' MODELS (server/catalog_sync.py, docs/model-catalog.md); these are for tests
-    # and the future API.
+    # The catalog comes from the clients' MODELS (server/catalog_sync.py, docs/model-catalog.md). These change it
+    # beside that: the default of each type is chosen on the settings page (PUT /settings/default-models/{type}); the
+    # others are for tests.
 
     def add_platform(self, platform: Platform) -> None:
         with self.sessions.begin() as session:
@@ -162,6 +163,9 @@ class ProjectStore:
                 raise ModelNotFoundError(f"{platform} has no model {model_id!r}")
             if row.retired:
                 raise ValueError(f"{platform}/{model_id} is retired, so it can't be the default")
+            # Lock the type's rows, so two defaults chosen at once wait for each other rather than clash on the
+            # one-default-per-type index.
+            session.scalars(select(ModelRow).where(ModelRow.type == row.type).with_for_update()).all()
             session.execute(update(ModelRow).where(ModelRow.type == row.type).values(is_default=False))
             session.flush()
             row.is_default = True

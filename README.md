@@ -57,7 +57,7 @@ docker compose logs api | grep "first user"   # the generated password of the my
 
 Open https://localhost:9743, log in as `mythra` with that password, and choose a new one. The certificate comes from Caddy's own local CA, so the browser warns until you trust it; `docs/client.md` (HTTPS) shows how.
 
-New projects start on the Mock platform, so you can walk through a whole project without any API keys. Choose real models in a project's form once you've added their keys to `.env`, then run `docker compose up -d` so the containers get them.
+New projects start on the Mock platform, so you can walk through a whole project without any API keys. Choose real models in a project's form once you've added their keys to `.env`, then run `docker compose up -d` so the containers get them; the settings page (the gear in the app bar) chooses the models new projects start with.
 
 To run local models, add `compose.gpu.yaml` (it needs the NVIDIA Container Toolkit), and set `MYTHRA_SERVER_EXTRAS=local` in `.env` so every build of the server image has their libraries:
 

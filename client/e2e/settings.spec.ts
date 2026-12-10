@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { ALICE_PASSWORD, apiState, logIn, project, resetApi } from "./helpers";
+import { ALICE_PASSWORD, apiState, asAlice, logIn, project, resetApi } from "./helpers";
 
 test.beforeEach(async ({ request }) => {
   await resetApi(request);
@@ -148,11 +148,35 @@ test("a plan billed by allowance shows what its provider reports, when it ends, 
 
   const plan = section(page, "Plans").getByRole("group", { name: "Keyed's plan" });
   await expect(plan).toContainText("Billed by its plan's allowance, until Mar 7, 2027");
-  await expect(plan).toContainText("Keyed reports the starter plan: 50 of 1,000 left, renewing on Jan 15, 2027.");
+  await expect(plan).toContainText("Keyed reports the starter plan ($32.00): 50 of 1,000 left, renewing on Jan 15, 2027.");
   await expect(plan.getByRole("alert")).toHaveText([
     "The plan ends on 2027-03-07.",
     "Keyed reports 50 of 1,000 left; it renews on 2027-01-15.",
   ]);
   await plan.getByRole("button", { name: "Check again" }).click();
   await expect.poll(async () => (await apiState(request)).planChecks.keyed).toBe(1);
+});
+
+test("plans priced by name show which one the account is on, cheapest first", async ({ page, request }) => {
+  const call = await asAlice(request);
+  await call("PUT", "/settings/prices/platforms/keyed", {
+    data: { billing: "allowance", plan_prices: { pro: 99, free: 0, starter: 5 } },
+  });
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+  await page.goto("/settings");
+
+  const keyed = section(page, "Prices").getByRole("group", { name: "Keyed", exact: true });
+  await expect(keyed.getByTestId("account-plan")).toHaveText("Keyed reports the account is on the starter plan, priced at $5.00.");
+  const rows = keyed.getByRole("table").getByRole("row");
+  await expect(rows).toHaveCount(4);
+  const names = keyed.getByLabel(/^Plan \d's name$/);
+  for (const [index, name] of ["free", "starter", "pro"].entries()) await expect(names.nth(index)).toHaveValue(name);
+  await expect(rows.nth(2)).toContainText("The account's plan");
+  await expect(keyed.getByLabel("Price of a plan not named below (USD)")).toBeVisible();
+
+  await keyed.getByLabel("starter's price").fill("6");
+  await keyed.getByRole("button", { name: "Save billing" }).click();
+  await expect(keyed.getByTestId("account-plan")).toHaveText("Keyed reports the account is on the starter plan, priced at $6.00.");
+  expect((await apiState(request)).ownPlatforms.keyed.plan_prices).toEqual({ free: 0, starter: 6, pro: 99 });
 });

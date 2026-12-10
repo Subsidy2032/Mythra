@@ -1,10 +1,10 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { Suspense, use, useState, type FormEvent, type ReactNode } from "react";
 
 import controls from "@/components/controls.module.css";
 import { Section } from "@/components/section";
-import type { Billing, ModelPrices, PlatformPrices, PriceTable } from "@/lib/api";
+import type { Billing, ModelPrices, PlanInfo, PlatformPrices, PriceTable } from "@/lib/api";
 import { BILLING_LABELS, perUnit, rateUnit, sentRate, shownRate } from "@/lib/settings";
 
 import { resetPlan, resetRates, savePlan, saveRates } from "./actions";
@@ -13,6 +13,7 @@ import { Unused } from "./unused";
 import { useSave } from "./use-save";
 
 const DATE = new Intl.DateTimeFormat("en", { dateStyle: "medium" });
+const MONEY = (currency: string) => new Intl.NumberFormat("en", { style: "currency", currency });
 
 /** Who set a value and when, or that it's the list's. */
 export function sourceOf(own: unknown, updatedBy: string | null, updatedAt: string | null): string {
@@ -30,9 +31,10 @@ const number = (value: string) => (value.trim() === "" ? null : Number(value));
 /**
  * What each platform's models cost: how it's billed (and for an allowance, the plan's price and what it allows), and
  * each model's rates. The list prices come with Mythra; what's set here is this deployment's, used from the next call
- * on. Calls already made keep what they cost.
+ * on. Calls already made keep what they cost. plans: the plans the providers report, which come later (reading them can
+ * call the providers), to mark the one each account is on.
  */
-export function Prices({ table }: { table: PriceTable }) {
+export function Prices({ table, plans }: { table: PriceTable; plans: Promise<PlanInfo[]> }) {
   const free = table.platforms.filter((platform) => !platform.editable);
   return (
     <Section
@@ -46,7 +48,7 @@ export function Prices({ table }: { table: PriceTable }) {
         {table.platforms
           .filter((platform) => platform.editable)
           .map((platform) => (
-            <PlatformCard key={platform.platform} info={platform} currency={table.currency} />
+            <PlatformCard key={platform.platform} info={platform} currency={table.currency} plans={plans} />
           ))}
       </div>
       {free.length > 0 && (
@@ -60,16 +62,94 @@ export function Prices({ table }: { table: PriceTable }) {
 
 type PlanRow = { name: string; price: string };
 
-function PlatformCard({ info, currency }: { info: PlatformPrices; currency: string }) {
+/** What the provider reports of the platform's plan, once the plans have come; null until then or without one. */
+function Reported({
+  plans,
+  platform,
+  children,
+}: {
+  plans: Promise<PlanInfo[]>;
+  platform: string;
+  children: (plan: PlanInfo | null) => ReactNode;
+}) {
+  return children(use(plans).find((each) => each.platform === platform) ?? null);
+}
+
+function PlatformCard({ info, currency, plans }: { info: PlatformPrices; currency: string; plans: Promise<PlanInfo[]> }) {
   const { pending, error, save } = useSave();
   const plan = info.plan;
   const [billing, setBilling] = useState<Billing>(plan?.billing ?? "per_use");
   const [planPrice, setPlanPrice] = useState(text(plan?.plan_price));
   const [allowance, setAllowance] = useState(text(plan?.allowance));
   const [endsOn, setEndsOn] = useState(plan?.ends_on ?? "");
+  // Cheapest first, as providers list their plans.
   const [rows, setRows] = useState<PlanRow[]>(
-    Object.entries(plan?.plan_prices ?? {}).map(([name, price]) => ({ name, price: String(price) })),
+    Object.entries(plan?.plan_prices ?? {})
+      .sort(([, a], [, b]) => a - b)
+      .map(([name, price]) => ({ name, price: String(price) })),
   );
+  const setRow = (index: number, change: Partial<PlanRow>) =>
+    setRows(rows.map((each, at) => (at === index ? { ...each, ...change } : each)));
+  const money = MONEY(currency);
+  /** The plans by name, the one the provider reports the account is on marked, with what it says. */
+  const planTable = (reported: PlanInfo | null) => {
+    const current = reported?.reported?.name ?? null;
+    return (
+      <div className={styles.plans}>
+        {current !== null && (
+          <p className={styles.keyState} data-testid="account-plan">
+            {info.provider} reports the account is on the <strong>{current}</strong> plan
+            {reported?.price != null
+              ? `, priced at ${money.format(reported.price)}.`
+              : ", which has no price here: add it below."}
+          </p>
+        )}
+        {rows.length > 0 && (
+          <table className={styles.planTable}>
+            <thead>
+              <tr>
+                <th scope="col">Plan</th>
+                <th scope="col">Price ({currency})</th>
+                <th scope="col">
+                  <span className={styles.hidden}>The account&apos;s</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row, index) => {
+                const mine = current !== null && row.name.trim() === current;
+                return (
+                  <tr key={index} className={mine ? styles.currentPlan : undefined}>
+                    <td>
+                      <input
+                        aria-label={`Plan ${index + 1}'s name`}
+                        value={row.name}
+                        disabled={pending}
+                        onChange={(event) => setRow(index, { name: event.target.value })}
+                      />
+                    </td>
+                    <td>
+                      <input
+                        aria-label={`${row.name || `Plan ${index + 1}`}'s price`}
+                        inputMode="decimal"
+                        value={row.price}
+                        disabled={pending}
+                        onChange={(event) => setRow(index, { price: event.target.value })}
+                      />
+                    </td>
+                    <td>{mine && <span className={styles.badge}>The account&apos;s plan</span>}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+        <button type="button" className={controls.secondary} onClick={() => setRows([...rows, { name: "", price: "" }])}>
+          Add a plan by name
+        </button>
+      </div>
+    );
+  };
   const [problem, setProblem] = useState<string | null>(null);
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -117,7 +197,7 @@ function PlatformCard({ info, currency }: { info: PlatformPrices; currency: stri
         {billing === "allowance" && (
           <>
             <label>
-              Plan price ({currency})
+              {rows.length ? `Price of a plan not named below (${currency})` : `Plan price (${currency})`}
               <input inputMode="decimal" value={planPrice} onChange={(event) => setPlanPrice(event.target.value)} />
             </label>
             <label>
@@ -133,28 +213,11 @@ function PlatformCard({ info, currency }: { info: PlatformPrices; currency: stri
               Last day it can be used
               <input type="date" value={endsOn} onChange={(event) => setEndsOn(event.target.value)} />
             </label>
-            {rows.map((row, index) => (
-              <div key={index} className={styles.planRow} role="group" aria-label={`Plan ${index + 1}`}>
-                <label>
-                  Plan name
-                  <input
-                    value={row.name}
-                    onChange={(event) => setRows(rows.map((each, at) => (at === index ? { ...each, name: event.target.value } : each)))}
-                  />
-                </label>
-                <label>
-                  Its price ({currency})
-                  <input
-                    inputMode="decimal"
-                    value={row.price}
-                    onChange={(event) => setRows(rows.map((each, at) => (at === index ? { ...each, price: event.target.value } : each)))}
-                  />
-                </label>
-              </div>
-            ))}
-            <button type="button" className={controls.secondary} onClick={() => setRows([...rows, { name: "", price: "" }])}>
-              Add a plan by name
-            </button>
+            <Suspense fallback={planTable(null)}>
+              <Reported plans={plans} platform={info.platform}>
+                {planTable}
+              </Reported>
+            </Suspense>
           </>
         )}
         <div className={styles.actions}>

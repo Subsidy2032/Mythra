@@ -226,7 +226,9 @@ def test_a_plan_says_what_its_provider_reports_and_warns_when_little_is_left(db_
     eleven = plan_of(settings, "elevenlabs")
 
     assert eleven.reported is not None
-    assert (eleven.billing, eleven.reported.name, eleven.reported.left) == ("allowance", "creator", 5_000)
+    assert (eleven.billing, eleven.reported.name, eleven.reported.left, eleven.price) == (
+        "allowance", "creator", 5_000, 22,
+    )
     assert eleven.warnings == ["ElevenLabs reports 5,000 of 100,000 left; it renews on 2027-01-15."]
 
 
@@ -261,7 +263,9 @@ def test_a_pack_that_ends_is_warned_of_and_one_that_ended_says_its_calls_arent_p
 def test_a_plan_whose_reported_name_isnt_priced_says_so(db_sessions):
     settings = DeploymentSettings(db_sessions, plans=plans_reporting(Subscription("enterprise", 5_000_000, used=0)))
 
-    assert plan_of(settings, "elevenlabs").warnings == ["The account is on the enterprise plan, whose price isn't set."]
+    enterprise = plan_of(settings, "elevenlabs")
+    assert enterprise.warnings == ["The account is on the enterprise plan, whose price isn't set."]
+    assert enterprise.price is None
 
 
 def test_platforms_billed_per_use_without_reports_have_no_plan(settings):

@@ -262,6 +262,7 @@ function plans() {
       billing: "allowance",
       ends_on: own.ends_on ?? null,
       reported: { name: "starter", allowance: 1000, used: 950, left: 50, renews_at: "2027-01-15T00:00:00Z", ends_at: null, read_seconds_ago: 0 },
+      price: ((own.plan_prices as Record<string, number> | undefined)?.starter ?? own.plan_price ?? null) as number | null,
       report_error: null,
       warnings: [
         ...(own.ends_on ? [`The plan ends on ${own.ends_on}.`] : []),

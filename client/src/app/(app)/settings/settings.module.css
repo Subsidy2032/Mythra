@@ -152,8 +152,56 @@
   gap: 10px;
 }
 
-.planRow {
-  display: contents;
+/* Plans by name, the account's marked: a table across the card. */
+.plans {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  grid-column: 1 / -1;
+}
+
+.planTable {
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.planTable th {
+  padding: 0 10px 6px 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-align: left;
+  color: var(--muted);
+}
+
+.planTable td {
+  padding: 3px 10px 3px 0;
+}
+
+.planTable input {
+  width: 150px;
+  padding: 6px 10px;
+}
+
+.currentPlan input {
+  border-color: var(--accent);
+}
+
+.badge {
+  padding: 2px 8px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 999px;
+}
+
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .actions {

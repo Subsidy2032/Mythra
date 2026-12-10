@@ -1,6 +1,5 @@
 import { Section } from "@/components/section";
-import { getPlans } from "@/lib/api";
-import { getSessionToken } from "@/lib/session";
+import type { PlanInfo } from "@/lib/api";
 
 import { CheckPlan } from "./check-plan";
 import styles from "./settings.module.css";
@@ -13,8 +12,9 @@ const NUMBER = new Intl.NumberFormat("en");
  * left and when it renews or ends, and what to know (it ended, little is left, its price isn't set). Its own section,
  * loaded after the rest of the page, since reading a provider's report can take a moment.
  */
-export async function Plans() {
-  const plans = await getPlans((await getSessionToken())!);
+export async function Plans({ plans: request, currency }: { plans: Promise<PlanInfo[]>; currency: string }) {
+  const plans = await request;
+  const money = new Intl.NumberFormat("en", { style: "currency", currency });
   return (
     <Section
       id="plans"
@@ -39,6 +39,7 @@ export async function Plans() {
                 <>
                   <p className={styles.keyState}>
                     {plan.provider} reports the {plan.reported.name} plan
+                    {plan.price !== null && ` (${money.format(plan.price)})`}
                     {plan.reported.left !== null &&
                       `: ${NUMBER.format(Math.round(plan.reported.left))} of ${NUMBER.format(plan.reported.allowance)} left`}
                     {plan.reported.renews_at && `, renewing on ${DATE.format(new Date(plan.reported.renews_at))}`}

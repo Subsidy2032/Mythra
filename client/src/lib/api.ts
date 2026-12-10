@@ -655,6 +655,8 @@ export type PlanInfo = {
   billing: Billing | null;
   ends_on: string | null;
   reported: ReportedPlan | null;
+  // What the reported plan costs as this deployment prices it; null when it has no price.
+  price: number | null;
   report_error: string | null;
   warnings: string[];
 };

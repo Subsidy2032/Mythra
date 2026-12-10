@@ -3,7 +3,7 @@ import { Suspense } from "react";
 
 import { Section } from "@/components/section";
 
-import { getDefaultModels, getLimits, getPrices, listApiKeys, listModels } from "@/lib/api";
+import { getDefaultModels, getLimits, getPlans, getPrices, listApiKeys, listModels, type PlanInfo } from "@/lib/api";
 import { getSessionToken, requireUser } from "@/lib/session";
 
 import { ApiKeys } from "./api-keys";
@@ -22,6 +22,8 @@ export const metadata: Metadata = {
 export default async function SettingsPage() {
   await requireUser();
   const token = (await getSessionToken())!;
+  // Asked for at once but not waited for: reading a plan can call its provider, so the rest of the page comes first.
+  const plans = getPlans(token);
   const [keys, defaults, models, prices, limits] = await Promise.all([
     listApiKeys(token),
     getDefaultModels(token),
@@ -33,7 +35,7 @@ export default async function SettingsPage() {
     <SettingsLayout>
       <ApiKeys keys={keys} />
       <DefaultModels defaults={defaults} models={models} />
-      <Prices table={prices} />
+      <Prices table={prices} plans={plans.catch((): PlanInfo[] => [])} />
       <Suspense
         fallback={
           <Section id="plans" icon="calendar" title="Plans">
@@ -41,7 +43,7 @@ export default async function SettingsPage() {
           </Section>
         }
       >
-        <Plans />
+        <Plans plans={plans} currency={prices.currency} />
       </Suspense>
       <Limits table={limits} />
     </SettingsLayout>

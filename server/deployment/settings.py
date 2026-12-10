@@ -163,6 +163,9 @@ class PlanView:
     billing: str | None
     ends_on: date | None
     reported: ReportedPlan | None
+    # What the reported plan costs, as this deployment prices it (its price by name, else the one price); None when
+    # it isn't billed by allowance, nothing is reported, or the plan has no price.
+    price: float | None
     # Why the provider's report couldn't be read, in words for the person.
     report_error: str | None
     warnings: list[str]
@@ -452,8 +455,11 @@ class DeploymentSettings:
             if reported.left is not None and reported.left < reported.allowance * LOW_SHARE:
                 renews = f"; it renews on {reported.renews_at.date().isoformat()}" if reported.renews_at else ""
                 warnings.append(f"{provider} reports {reported.left:,.0f} of {reported.allowance:,.0f} left{renews}.")
+        price = None
+        if allowance and entry is not None and reported is not None:
+            price = entry.plan_prices.get(reported.name, entry.plan_price)
         return PlanView(platform, provider, entry.billing if entry else None, entry.ends_on if entry else None,
-                        reported, report_error, warnings)
+                        reported, price, report_error, warnings)
 
     def limit_table(self) -> tuple[list[LimitView], list[LimitView]]:
         """The groups' limits, and every other model's, each with the file's, this deployment's and the one in use."""

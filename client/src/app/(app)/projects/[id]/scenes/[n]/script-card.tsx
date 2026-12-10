@@ -5,6 +5,7 @@ import { Icon } from "@/components/icon";
 import { StateBadge } from "@/components/state-badge";
 import type { Project, Script } from "@/lib/api";
 import { needsWork, type Cell } from "@/lib/scene-board";
+import { rulesNotKept } from "@/lib/script-change";
 
 import { ActionButton } from "../../action-button";
 import { runScene } from "./actions";
@@ -25,7 +26,8 @@ function cue(
 
 /**
  * The scene's script: its summary, its music and ambience, and where it stands, with ways to write it (by the text
- * model or by hand), edit it, or write another; its takes open from the badge.
+ * model or by hand), edit it, write another, or have the text model change it (in its takes' panel); its takes open
+ * from the badge. A script written before some of the project's rules says so, with a way to apply them.
  */
 export function ScriptCard({
   projectId,
@@ -44,6 +46,7 @@ export function ScriptCard({
   const editor = `/projects/${encodeURIComponent(projectId)}/scenes/${scene}/script`;
   const run = (action: "run" | "redo") => runScene.bind(null, projectId, scene, { action, step: "script" });
   const queued = cell?.state === "queued" || cell?.state === "making";
+  const notKept = rulesNotKept(script, project.rules);
   return (
     <section className={styles.scriptCard} aria-labelledby="script">
       <header className={styles.cardHeader}>
@@ -83,11 +86,23 @@ export function ScriptCard({
         </p>
       )}
       {cell?.status.message && needsWork(cell.status.state) && <p className={styles.message}>{cell.status.message}</p>}
+      {script && notKept.length > 0 && (
+        <p className={styles.message} data-testid="script-rules">
+          {notKept.length === 1 ? "Written before a rule: " : `Written before ${notKept.length} of the project's rules: `}
+          {notKept.map((rule) => `“${rule}”`).join(", ")}.{" "}
+          <Link href="?output=script" scroll={false}>
+            Apply {notKept.length === 1 ? "it" : "them"}
+          </Link>
+        </p>
+      )}
       <div className={styles.cardActions}>
         {script ? (
           <>
             <Link href={editor} className={controls.secondary}>
               Edit script
+            </Link>
+            <Link href="?output=script" scroll={false} className={controls.secondary}>
+              Ask for a change
             </Link>
             {cell && needsWork(cell.status.state) ? (
               <ActionButton action={run("run")} className={controls.primary} pendingLabel="Queuing…" disabled={queued}>

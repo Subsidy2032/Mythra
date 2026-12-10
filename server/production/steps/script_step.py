@@ -11,6 +11,9 @@ from server.clients.payloads import TextInput
 from server.constants.ai_platforms import ModelType
 from server.production.models import (
     MAIN_IMAGE,
+    MAX_CHANGE_CHARS,
+    MAX_RULE_CHARS,
+    MAX_RULES,
     WORDS_PER_SECOND,
     AssetKind,
     LineKind,
@@ -173,7 +176,8 @@ class ScriptStep(Step):
                 ends=_takes_end_frames(ctx, rules),
             ),
             # The bible, earlier scenes and the video model are context; only these make a script outdated.
-            # Documents are instructions, like the premise.
+            # Documents are instructions, like the premise. The project's rules aren't: a script written before one
+            # stays as it is (it records those it was written with, Script.rules) until the user applies it.
             hash_basis=hash_basis,
         )
 
@@ -193,6 +197,7 @@ class ScriptStep(Step):
         reply = ctx.client(self, plan).generate(TextInput(plan.prompt, reasoning=True))
         script = parse_script(reply)
         script = prepare_script(ctx.project, ctx.current_scene, script, keep_ids=False, rules=writes(ctx.workflow))
+        script.rules = list(ctx.project.rules)
         return StepOutput(content=script.model_dump(mode="json"))
 
     def check_take(self, ctx, take: Take):
@@ -286,29 +291,43 @@ def parse_script(reply: str) -> Script:
     The model names the earlier shot a shot matches by its number, since shots get their IDs when the script is
     prepared: each shot gets a provisional ID by its place, and a match by number becomes that ID, which
     prepare_script carries over to the shot's new one."""
+    data = _json_reply(reply)
+    shots = data.get("shots") if isinstance(data, dict) else None
+    shots = shots if isinstance(shots, list) else []
+    for place, shot in enumerate(shots, start=1):
+        if isinstance(shot, dict):
+            _as_parsed(shot, _provisional_id(place), _provisional_id)
+    if isinstance(data, dict):
+        # Only the server records which rules a script was written with.
+        data.pop("rules", None)
+    try:
+        return Script.model_validate(data)
+    except pydantic.ValidationError as error:
+        raise StepError(f"The model's script isn't valid: {error}") from error
+
+
+def _json_reply(reply: str) -> object:
+    """A model's JSON reply, tolerating a surrounding Markdown code fence."""
     text = reply.strip()
     if text.startswith("```"):
         text = text.split("\n", 1)[1] if "\n" in text else ""
         text = text.rsplit("```", 1)[0]
     try:
-        data = json.loads(text)
+        return json.loads(text)
     except json.JSONDecodeError as error:
         raise StepError(f"The model's script isn't JSON: {error}") from error
-    shots = data.get("shots") if isinstance(data, dict) else None
-    shots = shots if isinstance(shots, list) else []
-    for place, shot in enumerate(shots, start=1):
-        if not isinstance(shot, dict):
-            continue
-        if not shot.get("line") and shot.get("line_kind") not in get_args(LineKind):
-            shot["line_kind"] = "narration"
-        shot["id"] = _provisional_id(place)
-        match = shot.get("match_shot")
-        if isinstance(match, int | str) and not isinstance(match, bool) and str(match).strip().isdigit():
-            shot["match_shot"] = _provisional_id(int(match))
-    try:
-        return Script.model_validate(data)
-    except pydantic.ValidationError as error:
-        raise StepError(f"The model's script isn't valid: {error}") from error
+
+
+def _as_parsed(shot: dict, shot_id: str, match_id) -> None:
+    """A shot as the model wrote it, made ready to validate: its ID, any line_kind for a shot without a line taken as
+    narration, and the earlier shot it matches turned from its number into an ID by match_id (None for a number that
+    names no shot)."""
+    if not shot.get("line") and shot.get("line_kind") not in get_args(LineKind):
+        shot["line_kind"] = "narration"
+    shot["id"] = shot_id
+    match = shot.get("match_shot")
+    if isinstance(match, int | str) and not isinstance(match, bool) and str(match).strip().isdigit():
+        shot["match_shot"] = match_id(int(match))
 
 
 def _provisional_id(place: int) -> str:
@@ -562,10 +581,21 @@ def _matches(rules: Writes) -> bool:
     return rules.first_frames and rules.max_shots != 1
 
 
-def _rules(rules: Writes, reference_limit: int, length: str, ends: bool = False) -> list[str]:
+def _rules(
+    rules: Writes, reference_limit: int, length: str, ends: bool = False, project_rules: bool = False
+) -> list[str]:
     """The prompt's instructions, a paragraph each, for what the script writes. ends: whether shots can have end
-    frames."""
+    frames; project_rules: whether the project has rules for every shot to keep to."""
     paragraphs = [f"{_shots_rule(rules)} {length}"]
+    if project_rules:
+        pictured = ["visual"] + ["first_frame"] * rules.first_frames + ["last_frame"] * ends
+        fields = pictured[0] if len(pictured) == 1 else f"{', '.join(pictured[:-1])} and {pictured[-1]}"
+        paragraphs.append(
+            "Every shot keeps to each of the project's rules, and none contradicts one. The pictures are drawn from "
+            f"each shot's {fields} alone, without the rules, so write what a rule decides into every shot it bears "
+            "on (where each person seen sits, say, and who is beside or across from them). Check each shot against "
+            "every rule before you reply."
+        )
     if rules.lines:
         paragraphs.append(
             "A line starts when its shot does, unless line_start_seconds says how many seconds later. Start it "
@@ -716,6 +746,27 @@ def _prompt(
     *,
     ends: bool = False,
 ) -> str:
+    called = names()
+    return f"""You are writing the next {called.scene} of a {called.project}.
+
+{_brief(project, summaries, direction, reference_limit, length, rules, ends=ends)}
+
+Reply with only a JSON object in this format:
+{json.dumps(_example(rules, ends), indent=2)}"""
+
+
+def _brief(
+    project: Project,
+    summaries: list[tuple[int, str]],
+    direction: str | None,
+    reference_limit: int,
+    length: str,
+    rules: Writes,
+    *,
+    ends: bool,
+) -> str:
+    """What writing a scene's script or changing it goes by: the project and its bible, the story so far, the scene's
+    direction, the project's rules and how a script is written."""
     characters = "\n".join(f"- {c.id}: {c.name}, {c.description}{_images(c)}" for c in project.characters)
     locations = "\n".join(f"- {loc.id}: {loc.name}, {loc.description}{_images(loc)}" for loc in project.locations)
     props = "\n".join(
@@ -738,10 +789,12 @@ def _prompt(
     called = names()
     story = "\n".join(f"{called.capital_scene} {number}: {summary}" for number, summary in summaries)
     story = story or f"This is the first {called.scene}."
-    instructions = "\n".join(_rules(rules, reference_limit, length, ends))
-    return f"""You are writing the next {called.scene} of a {called.project}.
-
-Premise: {project.premise}
+    must = "".join(
+        f"\n{place}. {rule}" for place, rule in enumerate(project.rules, start=1)
+    )
+    must = f"\nRules every shot must keep to:{must}\n" if must else ""
+    instructions = "\n".join(_rules(rules, reference_limit, length, ends, project_rules=bool(project.rules)))
+    return f"""Premise: {project.premise}
 Visual style: {project.style or "Not specified."}
 {documents}
 Characters:
@@ -757,8 +810,144 @@ Props (products, objects and logos):
 {story}
 
 Direction for this {called.scene}: {direction or "Continue the story naturally."}
+{must}
+{instructions}"""
 
-{instructions}
 
-Reply with only a JSON object in this format:
-{json.dumps(_example(rules, ends), indent=2)}"""
+# Script changes: a new take of the script, some of its shots rewritten by the text model as the user described, or
+# to keep to the project's rules (Pipeline.change_take).
+
+
+def check_script_change(
+    project: Project, script: Script, shots: list[str] | None, change: str, keep_as_rule: bool
+) -> tuple[list[str], str]:
+    """The shots a change of the script rewrites, by ID in the script's order (every shot without shots), and the
+    change in words, raising ValueError for a shot the script doesn't have, words that are too long, or none where
+    nothing else asks for a change (a rule kept from words needs them; without words, the change applies the
+    project's rules)."""
+    change = change.strip()
+    if len(change) > MAX_CHANGE_CHARS:
+        raise ValueError(f"A change can be described in at most {MAX_CHANGE_CHARS} characters")
+    if keep_as_rule:
+        if not change:
+            raise ValueError("Describe the rule to keep")
+        if len(change) > MAX_RULE_CHARS:
+            raise ValueError(f"A rule can have at most {MAX_RULE_CHARS} characters; shorten it to keep it as one")
+        if len(project.rules) >= MAX_RULES and change not in project.rules:
+            raise ValueError(f"A project can have at most {MAX_RULES} rules")
+    elif not change and not project.rules:
+        raise ValueError("Describe the change to make")
+    ids = [shot.assigned_id for shot in script.shots]
+    if not ids:
+        raise ValueError("The script has no shots to change")
+    if shots is None:
+        return ids, change
+    if not shots:
+        raise ValueError("Choose the shots to change")
+    unknown = [shot for shot in shots if shot not in ids]
+    if unknown:
+        raise ValueError(f"The script has no shot {unknown[0]!r}")
+    return [shot for shot in ids if shot in shots], change
+
+
+def kept_rules(project: Project, change: str, keep_as_rule: bool) -> list[str]:
+    """The project's rules once a change kept as a rule is added to them (once)."""
+    if keep_as_rule and change not in project.rules:
+        return [*project.rules, change]
+    return list(project.rules)
+
+
+def script_change_prompt(ctx, script: Script, shots: list[str], change: str) -> str:
+    """What the text model is asked to rewrite the script's shots (by ID) with: what writing the script goes by, the
+    script as the model writes one, and the change, or with none, to keep the shots to the project's rules."""
+    rules = writes(ctx.workflow)
+    ends = _takes_end_frames(ctx, rules)
+    length = _length_rule(ctx.current_scene.target_seconds, ctx.model(ctx.workflow.picture).clip_seconds, rules)
+    brief = _brief(
+        ctx.project, ctx.previous_summaries(), ctx.current_scene.direction, _reference_limit(ctx), length, rules,
+        ends=ends,
+    )
+    places = [place for place, shot in enumerate(script.shots, start=1) if shot.assigned_id in shots]
+    which = (
+        "every shot" if len(places) == len(script.shots)
+        else f"only shot {places[0]}" if len(places) == 1
+        else f"only shots {', '.join(str(place) for place in places[:-1])} and {places[-1]}"
+    )
+    asked = f"The change to make: {change}" if change else "Make the shots keep to the project's rules."
+    called = names()
+    task = (
+        f"Rewrite {which} to make it, and keep {'them' if len(places) > 1 else 'it'} to every rule. Change only what "
+        f"that needs, keeping the rest of each shot as it is, and keep the shots before and after in mind so the "
+        f"{called.scene} still flows. Don't add, remove or reorder shots."
+    )
+    example = _example(rules, ends)
+    [shot_example] = example["shots"]
+    reply = {
+        "shots": [{"number": "the shot's number in the script (1 for the first)", **shot_example}],
+        **{key: example[key] for key in ("new_characters", "new_locations", "new_props")},
+    }
+    return f"""You are changing the script of a {called.scene} of a {called.project}.
+
+{brief}
+
+The script now, its shots in order (shot 1 is the first; match_shot gives an earlier shot's number):
+{json.dumps(_as_written(script), indent=2)}
+
+{asked}
+{task}
+
+Reply with only a JSON object in this format, with each shot you rewrote whole (leave out a shot that needs no change):
+{json.dumps(reply, indent=2)}"""
+
+
+def _as_written(script: Script) -> dict:
+    """The script in the format the model writes one: shots without IDs, an earlier shot matched by its number, and
+    without what only the server keeps."""
+    places = {shot.id: place for place, shot in enumerate(script.shots, start=1)}
+    written = script.model_dump(mode="json", exclude={"rules"})
+    for shot in written["shots"]:
+        shot.pop("id")
+        for sound in shot["sounds"]:
+            sound.pop("id")
+        if shot["match_shot"] is not None:
+            shot["match_shot"] = places.get(shot["match_shot"])
+    return written
+
+
+def changed_script(script: Script, reply: str, shots: list[str]) -> Script:
+    """The script with the shots (by ID) the model rewrote in its reply in their place, each keeping its ID, and its
+    sound effects theirs by their place in the shot, so what was made for a shot stays with it; the new entries the
+    reply adds are added too. Raises StepError for a reply that rewrites a shot it wasn't asked to, or isn't valid."""
+    data = _json_reply(reply)
+    if not isinstance(data, dict) or not isinstance(data.get("shots"), list):
+        raise StepError("The model's change isn't a JSON object with shots")
+    ids = [shot.assigned_id for shot in script.shots]
+    changed = script.model_copy(deep=True)
+    rewritten: set[int] = set()
+    for written in data["shots"]:
+        if not isinstance(written, dict):
+            raise StepError("The model's change has a shot that isn't a JSON object")
+        number = written.pop("number", None)
+        if not isinstance(number, int) or isinstance(number, bool) or not 1 <= number <= len(ids):
+            raise StepError(f"The model's change rewrites a shot by number {number!r}, which isn't in the script")
+        if ids[number - 1] not in shots:
+            raise StepError(f"The model's change rewrites Shot {number}, which it wasn't asked to change")
+        if number in rewritten:
+            raise StepError(f"The model's change rewrites Shot {number} twice")
+        rewritten.add(number)
+        _as_parsed(written, ids[number - 1], lambda place: ids[place - 1] if 1 <= place <= len(ids) else None)
+        try:
+            shot = Shot.model_validate(written)
+        except pydantic.ValidationError as error:
+            raise StepError(f"The model's Shot {number} isn't valid: {error}") from error
+        before = script.shots[number - 1].sounds
+        for place, sound in enumerate(shot.sounds):
+            sound.id = before[place].id if place < len(before) else None
+        changed.shots[number - 1] = shot
+    for field in ("new_characters", "new_locations", "new_props"):
+        try:
+            entries = Script.model_validate({"summary": "", "shots": [], field: data.get(field) or []})
+        except pydantic.ValidationError as error:
+            raise StepError(f"The model's {field} isn't valid: {error}") from error
+        getattr(changed, field).extend(getattr(entries, field))
+    return changed

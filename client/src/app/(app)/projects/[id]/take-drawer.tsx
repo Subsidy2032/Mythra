@@ -28,6 +28,7 @@ import { pointIn } from "@/lib/speaker";
 
 import {
   changeOutputTake,
+  changeScriptTake,
   chooseModel,
   chooseTake,
   keepTake,
@@ -37,6 +38,7 @@ import {
   uploadOutputTake,
   type Output,
 } from "./take-actions";
+import { ScriptChangeForm, type ScriptChangeInfo } from "./script-change";
 import styles from "./take-drawer.module.css";
 
 const DATE = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
@@ -82,7 +84,8 @@ const ACCEPT: Record<StepInfo["media"], string> = {
  * costs: what each take cost, what the output cost in all, and what another take costs.
  * urls: each take's file; poster: the image a video is shown by. generates: whether the model can make it (a must-match prop's image can only be
  * uploaded); mustMatch: whether it's a must-match prop's image. change: for an image or a video, what changing a take
- * by describing the change needs and does (see ChangeInfo); null for other outputs. models: those that can run of the
+ * by describing the change needs and does (see ChangeInfo); null for other outputs. scriptChange: for a scene's script,
+ * what changing a take of it needs (see ScriptChangeForm); null for other outputs. models: those that can run of the
  * step's model type (none for a step made without one); model: the one the project's step uses. seedable: whether the step's model takes a seed; seed: the one the next run uses, if any,
  * with where it comes from (inherited, when it isn't the output's own). busy: a job of the project runs, so edits wait.
  * speakerPicture: for an output whose step has the speaker setting (lip sync), the picture the speaker is marked on
@@ -106,6 +109,7 @@ export function TakeDrawer({
   generates,
   mustMatch,
   change,
+  scriptChange = null,
   models,
   model,
   seedable,
@@ -130,6 +134,7 @@ export function TakeDrawer({
   generates: boolean;
   mustMatch: boolean;
   change: ChangeInfo | null;
+  scriptChange?: ScriptChangeInfo | null;
   models: Model[];
   model: ApiModelChoice | null;
   seedable: boolean;
@@ -333,6 +338,20 @@ export function TakeDrawer({
                 if (!result) form.reset();
                 return result;
               })
+            }
+          />
+        )}
+
+        {scriptChange && take?.content && output.target.scene != null && !off && (
+          <ScriptChangeForm
+            key={take.number}
+            take={take.number}
+            script={take.content as Script}
+            info={scriptChange}
+            disabled={pending || making}
+            title={making ? "Wait for the script being written" : undefined}
+            onChange={(words, shots, keepAsRule) =>
+              run(() => changeScriptTake(projectId, output.target.scene!, take.number, words, shots, keepAsRule))
             }
           />
         )}

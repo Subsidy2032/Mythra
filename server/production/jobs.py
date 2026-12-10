@@ -42,7 +42,7 @@ from server.production.target import Action, Target
 
 logger = logging.getLogger(__name__)
 
-# change_take: a new take of an image or video output, changed from one of its takes as the user described.
+# change_take: a new take of an image, video or script output, changed from one of its takes as the user described.
 JobKind = Literal["run", "redo", "run_all", "generate_asset", "change_take"]
 JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
 FINISHED: tuple[JobStatus, ...] = ("succeeded", "failed", "cancelled")
@@ -86,10 +86,13 @@ class Job(Record):
     asset_image: str | None = None
     # What a job of its kind is given besides its target, kept together in its row's params (see _params), so a new
     # one is a field here and nothing in the database. A change_take job's: the take it changes, the change as the
-    # user described it, and the takes of other images sent with the take it changes, in order.
+    # user described it, and the takes of other images sent with the take it changes, in order; for a script, the
+    # shots it rewrites (by ID; None for every shot) and whether the words are kept as one of the project's rules.
     take: int | None = None
     change: str | None = None
     references: list[TakeInput] = []
+    shots: list[str] | None = None
+    keep_as_rule: bool = False
     # Who queued it, whose calls its generations are (server/costs/); None for a job no one queued through the API.
     user_id: int | None = None
     status: JobStatus
@@ -213,13 +216,19 @@ class JobQueue:
         change: str,
         *,
         references: Collection[TakeInput] = (),
+        shots: list[str] | None = None,
+        keep_as_rule: bool = False,
         user_id: int | None = None,
     ) -> Job:
-        """Queue a new take of an image or video output, changed from one of its takes as described, with the takes
-        of other images given as references. The pipeline checks the output, the take and the references first
-        (Pipeline.change_action), and again when the job runs."""
-        if not change.strip():
-            raise ValueError("Describe the change to make")
+        """Queue a new take of an image, video or script output, changed from one of its takes as described, with the
+        takes of other images given as references, or for a script, the shots it rewrites. The pipeline checks the
+        output, the take and the rest first (Pipeline.change_action), and again when the job runs. Only a script's
+        change can be made without words: it then keeps the shots to the project's rules."""
+        if action.step != "script":
+            if not change.strip():
+                raise ValueError("Describe the change to make")
+            if shots is not None or keep_as_rule:
+                raise ValueError("Only a script's change chooses shots or keeps a rule")
         target = action.target
         with self.sessions.begin() as session:
             _require_project(session, project_id)
@@ -235,7 +244,10 @@ class JobQueue:
                 asset_kind=target.asset_kind,
                 asset_id=target.asset_id,
                 asset_image=target.image,
-                params=_params(take=take, change=change.strip(), references=list(references)),
+                params=_params(
+                    take=take, change=change.strip(), references=list(references), shots=shots,
+                    keep_as_rule=keep_as_rule,
+                ),
                 user_id=user_id,
             )
             return self._add(session, row)

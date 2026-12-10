@@ -96,6 +96,8 @@ export type ProjectInput = {
   props: EntryInput[];
   tracks: TrackInput[];
   documents: DocumentInput[];
+  // What every script must keep to, in order (Project.rules), such as where each person sits at a table.
+  rules: string[];
   // Like characters' voices: "" uses the platform's default voice.
   narratorVoice: string;
   narratorVoiceSample: File | null;
@@ -351,7 +353,21 @@ export function validateProject(
   if (characters > rules.max_total_document_chars) {
     return `The documents add up to more than ${rules.max_total_document_chars} characters`;
   }
+  const ruleProblem = rulesProblem(input.rules, rules);
+  if (ruleProblem) return ruleProblem;
   return voiceProblem(input, rules, voiceRequired);
+}
+
+/** What's wrong with a project's rules, as the API checks them (each is kept without the space around it), or null. */
+export function rulesProblem(rules: string[], limits: Pick<ProjectRules, "max_rules" | "max_rule_chars">): string | null {
+  const trimmed = rules.map((rule) => rule.trim());
+  if (trimmed.length > limits.max_rules) return `A project can have at most ${limits.max_rules} rules`;
+  for (const [index, rule] of trimmed.entries()) {
+    if (!rule) return `Rule ${index + 1} is empty`;
+    if (rule.length > limits.max_rule_chars) return `Rule ${index + 1} is longer than ${limits.max_rule_chars} characters`;
+    if (trimmed.indexOf(rule) < index) return `Rule ${index + 1} is the same as rule ${trimmed.indexOf(rule) + 1}`;
+  }
+  return null;
 }
 
 /**
@@ -359,7 +375,8 @@ export function validateProject(
  * model.<type> ("<platform>/<model ID>"), seed.<type>, workflow, choice.<choice ID> (the option); character.<n>.name / .description / .image / .seed /
  * .extra.<m>.label / .extra.<m>.image / .voice / .voice_sample / .voice_consent (and location, and prop with
  * .must_match, without .seed when it's set);
- * track.<n>.name / .description / .kind / .owner ("<kind>.<n>") / .seconds / .file; document.<n>.name / .text.
+ * track.<n>.name / .description / .kind / .owner ("<kind>.<n>") / .seconds / .file; document.<n>.name / .text;
+ * rule.<n>.text.
  * Saved items also have .id, and saved images .has_image.
  */
 export function toFormData(input: ProjectInput): FormData {
@@ -411,6 +428,7 @@ export function toFormData(input: ProjectInput): FormData {
     data.set(`document.${index}.text`, document.text);
     if (document.id) data.set(`document.${index}.id`, document.id);
   }
+  for (const [index, rule] of input.rules.entries()) data.set(`rule.${index}.text`, rule);
   return data;
 }
 
@@ -492,6 +510,7 @@ export function fromFormData(data: FormData): ProjectInput {
       text: text(`document.${index}.text`),
       ...saved(`document.${index}`),
     })),
+    rules: indexes("rule", "text").map((index) => text(`rule.${index}.text`)),
     narratorVoice: text("narrator_voice"),
     narratorVoiceSample: file("narrator_voice_sample"),
     narratorVoiceConsent: data.get("narrator_voice_consent") === "on",

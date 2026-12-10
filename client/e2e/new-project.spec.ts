@@ -98,6 +98,7 @@ test("creates the project with its characters, locations and images, then goes h
       tracks: [],
       graphics: [],
       documents: [],
+      rules: [],
       // None chosen: the default voice speaks.
       voices: {},
       voiceSamples: {},

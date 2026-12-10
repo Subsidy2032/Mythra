@@ -507,3 +507,73 @@ button.input {
   height: 18px;
   accent-color: var(--accent);
 }
+
+/* Changing a script take: the rules it was written before, the shots to rewrite, and the project's rules. */
+.inline {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-weight: 400;
+}
+
+.inline input {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  flex: none;
+  accent-color: var(--accent);
+}
+
+.scriptShots {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.scriptShots legend {
+  padding: 0 4px;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.scriptShots ul {
+  display: grid;
+  gap: 6px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85rem;
+}
+
+.rulesNotKept {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--warning);
+  border-radius: 10px;
+  font-size: 0.85rem;
+}
+
+.rulesNotKept p,
+.rulesNotKept ul,
+.projectRules ol {
+  margin: 0;
+}
+
+.rulesNotKept ul,
+.projectRules ol {
+  padding-left: 20px;
+}
+
+.projectRules > summary {
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.projectRules ol {
+  margin-top: 6px;
+  font-size: 0.85rem;
+}

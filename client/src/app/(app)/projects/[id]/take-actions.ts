@@ -7,6 +7,7 @@ import {
   acceptReference,
   acceptTake,
   changeReferenceTake,
+  changeScript,
   changeTake,
   queueReference,
   queueSceneJob,
@@ -114,6 +115,25 @@ export async function changeOutputTake(
       ? changeReferenceTake(token, projectId, ...asset(output), take, words, references)
       : changeTake(token, projectId, slotOf(output.step, output.target), take, words, references),
   );
+}
+
+/**
+ * Queues a new take of the scene's script, made from take with the shots chosen (every shot with null) rewritten by
+ * the text model as described, or without words, to keep to the project's rules; keepAsRule keeps the words as one of
+ * the project's rules too.
+ */
+export async function changeScriptTake(
+  projectId: string,
+  scene: number,
+  take: number,
+  change: string,
+  shots: string[] | null,
+  keepAsRule: boolean,
+): Promise<SaveState> {
+  const words = change.trim();
+  if (keepAsRule && !words) return { error: "Describe the rule to keep" };
+  if (shots && !shots.length) return { error: "Choose the shots to change" };
+  return act((token) => changeScript(token, projectId, scene, take, words, shots, keepAsRule));
 }
 
 /**

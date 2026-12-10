@@ -65,6 +65,7 @@ export type SavedProject = {
   props: SavedEntry[];
   tracks: SavedTrack[];
   documents: { id: string; name: string; text: string }[];
+  rules: string[];
 };
 
 /** The URL of a reference image's take in use, or null without one. */
@@ -138,5 +139,6 @@ export async function loadSavedProject(token: string, projectId: string, rules: 
       scenes: scenesOf(uses, "track", id),
     })),
     documents: project.documents.map(({ id, name, text }) => ({ id, name, text })),
+    rules: project.rules,
   };
 }

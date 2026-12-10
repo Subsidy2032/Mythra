@@ -234,6 +234,7 @@ class ProjectStore:
                     for p in props
                 ],
                 documents=[Document(id=d.id, name=d.name, text=d.text) for d in documents],
+                rules=row.rules,
                 tracks=[
                     # Validated from a dict, which turns the stored strings into their Literal types.
                     Track.model_validate(dict(
@@ -277,6 +278,7 @@ class ProjectStore:
                 row.narrator_voices = project.narrator_voices
                 row.narrator_voice_sample = _json(project.narrator_voice_sample)
                 row.seeds = {model_type.value: seed for model_type, seed in project.seeds.items()}
+                row.rules = project.rules
                 row.version = project.version + 1
                 _flush(session, f"Project {project.id!r} was created by someone else at the same time")
 

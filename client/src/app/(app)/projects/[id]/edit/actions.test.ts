@@ -18,6 +18,7 @@ import {
   setEntrySeed,
   setNarratorVoice,
   setProjectSeed,
+  setRules,
   setStepModel,
   updateBibleEntry,
   updateDocument,
@@ -72,6 +73,7 @@ const SAVED: Project = apiProject({
     { id: "brief", name: "Brief", text: "Keep it quiet." },
     { id: "old", name: "Old", text: "Gone." },
   ],
+  rules: ["Mara sits at the head of the table."],
   narrator_voices: { fake: "warm" },
   model_choices: {
     reference_image: OLD_IMAGE,
@@ -107,6 +109,7 @@ const UNCHANGED: ProjectInput = {
     { id: "brief", name: "Brief", text: "Keep it quiet." },
     { id: "old", name: "Old", text: "Gone." },
   ],
+  rules: ["Mara sits at the head of the table."],
   narratorVoice: "warm",
   narratorVoiceSample: null,
   narratorVoiceConsent: false,
@@ -263,6 +266,20 @@ it("deletes the tracks and documents removed first, then changes and adds the ot
   expect(deleteDocument).toHaveBeenCalledWith("t1", "night-signal", "old");
   expect(updateDocument).toHaveBeenCalledWith("t1", "night-signal", "brief", { text: "Keep it quieter." });
   expect(addDocument).toHaveBeenCalledWith("t1", "night-signal", { name: "Notes", text: "More." });
+});
+
+it("replaces the rules only when they changed, as the API keeps them", async () => {
+  expect(await redirectOf(save({ ...UNCHANGED, rules: [" Mara sits at the head of the table. "] }))).toBe(
+    "/projects/night-signal",
+  );
+  expect(setRules).not.toHaveBeenCalled();
+
+  const rules = ["Mara sits at the head of the table.", " The keeper never smiles."];
+  expect(await redirectOf(save({ ...UNCHANGED, rules }))).toBe("/projects/night-signal");
+  expect(setRules).toHaveBeenCalledWith("t1", "night-signal", [
+    "Mara sits at the head of the table.",
+    "The keeper never smiles.",
+  ]);
 });
 
 it("deletes the entries and extra images removed, before adding others", async () => {

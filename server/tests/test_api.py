@@ -560,8 +560,13 @@ def test_changing_a_take_by_describing_the_change(client, project_id, produced, 
     assert (video.status_code, video.json()["step"]) == (202, "video")
     missing = client.post(SCENE_1 + "/slots/keyframe/changes", params=keyframe, json={"take": 9, "change": "More"})
     assert missing.status_code == 404
-    blank = client.post(SCENE_1 + "/slots/keyframe/changes", params=keyframe, json={"take": 1, "change": ""})
-    assert blank.status_code == 422
+    # Only a script's change can be without words.
+    blank = client.post(SCENE_1 + "/slots/keyframe/changes", params=keyframe, json={"take": 1, "change": " "})
+    assert (blank.status_code, blank.json()["detail"]) == (400, "Describe the change to make")
+    shots = client.post(SCENE_1 + "/slots/keyframe/changes", params=keyframe, json={
+        "take": 1, "change": "More", "shots": ["shot_02"],
+    })
+    assert (shots.status_code, shots.json()["detail"]) == (400, "Only a script's change chooses shots or keeps a rule")
 
 
 def test_changing_a_reference_image(client, project_id, worker):

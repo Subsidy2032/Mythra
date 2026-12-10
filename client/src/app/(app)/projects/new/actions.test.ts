@@ -13,6 +13,7 @@ import {
   setCharacterVoice,
   setEntrySeed,
   setNarratorVoice,
+  setRules,
   uploadReferenceImage,
   uploadTrack,
 } from "@/lib/api";
@@ -43,6 +44,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   cloneVoice: vi.fn(),
   setNarratorVoice: vi.fn(),
   setEntrySeed: vi.fn(),
+  setRules: vi.fn(),
 }));
 
 const PROJECT: ProjectInput = {
@@ -56,6 +58,7 @@ const PROJECT: ProjectInput = {
   props: [],
   tracks: [],
   documents: [],
+  rules: [],
   narratorVoice: "",
   narratorVoiceSample: null,
   narratorVoiceConsent: false,
@@ -278,6 +281,15 @@ it("creates props, then tracks, then documents", async () => {
   expect(effectName).toBe("generated.mp3");
   // The text goes as it is: whitespace can matter in Markdown.
   expect(addDocument).toHaveBeenCalledWith("t1", "night-signal", { name: "Brief", text: "  Be bold.\n" });
+});
+
+it("sets the rules last, and none when there are none", async () => {
+  expect(await redirectOf(submit(PROJECT))).toBe("/projects/night-signal");
+  expect(setRules).not.toHaveBeenCalled();
+
+  const rules = ["Mara sits at the head of the table.", "The keeper never smiles."];
+  expect(await redirectOf(submit({ ...PROJECT, rules }))).toBe("/projects/night-signal");
+  expect(setRules).toHaveBeenCalledWith("t1", "night-signal", rules);
 });
 
 it("removes the project when a track is refused", async () => {

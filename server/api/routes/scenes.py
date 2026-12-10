@@ -175,12 +175,15 @@ def change_take(
     effect: str | None = None,
 ) -> Job:
     """Queue a new take of an image or video output, made from one of its takes changed as described, with takes of
-    other images as references; it's in use once made."""
+    other images as references; or of the script, the shots chosen rewritten by the text model. It's in use once
+    made."""
     action = pipeline.change_action(
-        project_id, scene, step, body.take, shot=shot, effect=effect, references=body.references
+        project_id, scene, step, body.take, shot=shot, effect=effect, references=body.references, change=body.change,
+        shots=body.shots, keep_as_rule=body.keep_as_rule,
     )
     return queue.enqueue_change(
-        project_id, action, body.take, body.change, references=body.references, user_id=user.id
+        project_id, action, body.take, body.change, references=body.references, shots=body.shots,
+        keep_as_rule=body.keep_as_rule, user_id=user.id,
     )
 
 

@@ -283,6 +283,11 @@ export async function OutputDrawer({
             }
           : null
       }
+      scriptChange={
+        step.media === "script" && !target.asset_kind
+          ? { rules: project.rules, maxChars: rules.max_change_chars, maxRuleChars: rules.max_rule_chars }
+          : null
+      }
       models={step.model_type ? models.filter((each) => each.type === step.model_type) : []}
       model={choice ?? (model ? { platform: model.platform, model_id: model.id } : null)}
       seedable={!!step.model_type && !!model?.supports_seed}

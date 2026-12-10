@@ -1,0 +1,82 @@
+import { expect, test, type Page } from "@playwright/test";
+
+import { ALICE_PASSWORD, apiState, jobsBar, logIn, moveJobs, openScene, project, resetApi } from "./helpers";
+
+test.beforeEach(async ({ request }) => {
+  await resetApi(request);
+});
+
+const SEATING = "At the table, Mara sits at the head and the keeper on her left.";
+const drawer = (page: Page) => page.getByRole("dialog");
+const scriptCard = (page: Page) => page.getByRole("region", { name: "Script" });
+
+test("a project's rules are written in its form and saved with it", async ({ page, request }) => {
+  await project(request);
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+  await page.goto("/projects/night-signal/edit");
+
+  await page.getByRole("button", { name: "Add rule" }).click();
+  await page.getByRole("textbox", { name: "Rule 1" }).fill(`  ${SEATING}`);
+  await page.getByRole("button", { name: "Add rule" }).click();
+  await page.getByRole("textbox", { name: "Rule 2" }).fill("Nobody smiles.");
+  await page.getByRole("group", { name: "Rule 2" }).getByRole("button", { name: "Remove rule" }).click();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  expect((await apiState(request)).projects[0].rules).toEqual([SEATING]);
+
+  await page.goto("/projects/night-signal/edit");
+  await expect(page.getByRole("textbox", { name: "Rule 1" })).toHaveValue(SEATING);
+});
+
+test("a script written before a rule says so, and the text model applies it to every shot", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("PUT", "/projects/night-signal/rules", { data: { rules: [SEATING] } });
+  await openScene(page);
+
+  const note = scriptCard(page).getByTestId("script-rules");
+  await expect(note).toContainText(`Written before a rule: “${SEATING}”.`);
+  await note.getByRole("link", { name: "Apply it" }).click();
+  await expect(drawer(page).getByTestId("rules-not-kept")).toContainText(SEATING);
+  await drawer(page).getByRole("button", { name: "Apply the rules" }).click();
+  await expect(jobsBar(page)).toContainText("Change of script take 1 · Scene 1");
+  const queued = (await apiState(request)).jobs.at(-1);
+  expect([queued.kind, queued.step, queued.take, queued.change, queued.shots, queued.keep_as_rule]).toEqual([
+    "change_take", "script", 1, "", null, false,
+  ]);
+
+  await moveJobs(request, "finish");
+  await expect(drawer(page).getByRole("button", { name: /Take 2/ })).toContainText("Changed from take 1");
+  await expect(drawer(page).getByTestId("rules-not-kept")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(scriptCard(page).getByTestId("script-rules")).toHaveCount(0);
+});
+
+test("a change of the shots chosen can be kept as a rule for every script after", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  await openScene(page);
+
+  await scriptCard(page).getByRole("link", { name: "Ask for a change" }).click();
+  const form = drawer(page).getByTestId("script-change");
+  // Without rules there's nothing to apply, so it needs words.
+  await expect(form.getByRole("button", { name: "Apply the rules" })).toBeDisabled();
+  await form.getByLabel(/Change take 1/).fill(SEATING);
+  await form.getByLabel("Only the shots chosen").check();
+  await expect(form.getByRole("button", { name: "Change the script" })).toBeDisabled();
+  await form.getByRole("checkbox", { name: /Shot 2/ }).check();
+  await form.getByLabel(/Keep it as a rule/).check();
+  await form.getByRole("button", { name: "Change the script" }).click();
+  await expect(jobsBar(page)).toContainText("Change of script take 1 · Scene 1");
+  const queued = (await apiState(request)).jobs.at(-1);
+  expect([queued.take, queued.change, queued.shots, queued.keep_as_rule]).toEqual([1, SEATING, ["shot_02"], true]);
+
+  await moveJobs(request, "finish");
+  const take = drawer(page).getByRole("button", { name: /Take 2/ });
+  await expect(take).toContainText("Changed from take 1");
+  const shots = drawer(page).getByRole("listitem").filter({ hasText: /^Shot \d/ });
+  await expect(shots.nth(0)).not.toContainText(SEATING);
+  await expect(shots.nth(1)).toContainText(SEATING);
+  expect((await apiState(request)).projects[0].rules).toEqual([SEATING]);
+  // Only shot 2 was checked against the rule, so the script still says it was written before it.
+  await expect(drawer(page).getByTestId("rules-not-kept")).toContainText(SEATING);
+});

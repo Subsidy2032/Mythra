@@ -8,6 +8,8 @@ export const RULES: ProjectRules = {
   max_track_bytes: 30 * 1024 * 1024,
   max_voice_sample_bytes: 10 * 1024 * 1024,
   max_change_chars: 2000,
+  max_rules: 30,
+  max_rule_chars: 1000,
   audio_extensions: [".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac"],
   max_transition_seconds: 3,
   max_black_seconds: 5,

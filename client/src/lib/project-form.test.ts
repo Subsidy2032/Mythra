@@ -49,6 +49,7 @@ const PROJECT: ProjectInput = {
   props: [],
   tracks: [],
   documents: [],
+  rules: [],
   narratorVoice: "",
   narratorVoiceSample: null,
   narratorVoiceConsent: false,
@@ -86,7 +87,7 @@ describe("form data", () => {
     expect(result.props[0].seed).toBeUndefined();
   });
 
-  it("round-trips props, tracks and documents", () => {
+  it("round-trips props, tracks, documents and rules", () => {
     const input = {
       ...PROJECT,
       props: [
@@ -98,6 +99,7 @@ describe("form data", () => {
         track("Whisper", file("w.wav", "audio/wav"), { kind: "effect", owner: { kind: "prop", index: 1 }, seconds: 2 }),
       ],
       documents: [{ name: "Brief", text: "Be bold.\nNever sarcastic." }],
+      rules: ["Mara sits at the head of the table.\nThe keeper on her left.", "Nobody smiles."],
     };
     const result = fromFormData(toFormData(input));
     expect(result).toEqual({
@@ -317,6 +319,16 @@ describe("validation", () => {
     [{ locations: [entry("Harbour"), entry("?!")] }, "Location 2's name needs at least one Latin letter or digit"],
   ])("refuses %o", (change, message) => {
     expect(validateProject({ ...PROJECT, ...change }, RULES)).toBe(message);
+  });
+
+  it("refuses rules the API would: empty, too long, given twice or too many", () => {
+    const rules = (...each: string[]) => validateProject({ ...PROJECT, rules: each }, RULES);
+    expect(rules(" Nobody smiles. ", "Mara sits at the head.")).toBeNull();
+    expect(rules("Nobody smiles.", "  ")).toBe("Rule 2 is empty");
+    expect(rules("x".repeat(RULES.max_rule_chars + 1))).toBe(`Rule 1 is longer than ${RULES.max_rule_chars} characters`);
+    expect(rules("Nobody smiles.", " Nobody smiles.")).toBe("Rule 2 is the same as rule 1");
+    const many = Array.from({ length: RULES.max_rules + 1 }, (_, index) => `Rule ${index}`);
+    expect(rules(...many)).toBe(`A project can have at most ${RULES.max_rules} rules`);
   });
 
   it("refuses names the API would turn into the same ID", () => {

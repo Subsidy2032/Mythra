@@ -174,6 +174,15 @@ A shot starts from its keyframe, can end on an end frame (`last_frame`), can be 
 - **Local video.** LTX-2.5 takes no last frame (its pipeline could condition on more frames), and refuses a clip without a first frame, so a shot without a keyframe fails on it. A capability for it would let the script and editor not offer such shots.
 - **Google's tags.** Google's Omni guide now asks for each image's part in words rather than the `<FIRST_FRAME>` and `<IMAGE_REF_n>` tags the client sends, which it says future models won't take; the last frame is already told in words, and the first frame and references could follow.
 
+### Rules
+A project's rules reach the script step and script changes (Rules and Changing a script in `docs/api.md`). What's left:
+- **Checking a script against the rules.** The model is told to check every shot against every rule, but nothing checks that it did. A second call after a script is written or changed could list the shots that break a rule, for the user to apply them to, at the cost of a text call per script.
+- **Rules of a place or a character.** A rule applies to every shot it bears on by its words ("At the boardroom table, …"). A rule could belong to a location or a character, like a track, and reach only the scripts and shots that show them.
+- **Every scene at once.** A rule added is applied one scene's script at a time. "Apply to every scene" would queue a change of each script written before it.
+- **A hand edit that keeps to a rule.** An edit by hand keeps the rules of the take it was made from, so a script fixed by hand still says it was written before the rule until it's applied by the model. The editor could let the user say it keeps to them.
+- **More from a change.** A change rewrites shots in place: it can't add, remove or reorder shots, nor change the summary, music or ambience, which the script editor does. A shot's row could also open the change with only that shot chosen.
+- **Suggestions.** Text suggestions in the project form follow the documents, not the rules.
+
 ### Keep later scenes in sync with earlier ones
 A scene's script is written using the summaries of earlier scenes, but changing an earlier scene doesn't mark later scripts as stale yet.
 

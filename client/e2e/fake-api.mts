@@ -59,6 +59,8 @@ type Project = {
   tracks: Track[];
   graphics: FakeGraphic[];
   documents: Document[];
+  // What every script keeps to, in order.
+  rules: string[];
   // Model type -> the model chosen for it.
   models: Record<string, { platform: string; model_id: string }>;
   // Model type -> the seed of everything its model makes.
@@ -231,6 +233,7 @@ function publicProject(project: Project) {
     })),
     graphics: project.graphics.map((graphic) => ({ ...graphic, media_key: `${id}/graphics/${graphic.id}/graphic.png` })),
     documents: project.documents,
+    rules: project.rules,
     narrator_voices: project.voices.narrator ?? {},
     narrator_voice_sample: sample("narrator"),
   };
@@ -435,7 +438,14 @@ type FakeShot = {
   sounds: { id?: string; description: string; start_seconds: number; duration_seconds: number }[];
   seconds?: number | null;
 };
-type FakeScript = { summary: string; music: { needed: boolean }; ambience: { needed: boolean }; shots: FakeShot[] };
+type FakeScript = {
+  summary: string;
+  music: { needed: boolean };
+  ambience: { needed: boolean };
+  shots: FakeShot[];
+  // The project's rules it was written with, or last changed with for every shot.
+  rules?: string[];
+};
 type FakeJob = {
   id: number;
   project_id: string;
@@ -450,6 +460,9 @@ type FakeJob = {
   take: number | null;
   change: string | null;
   references: { output: string; take: number }[];
+  // A script change's shots (null for every shot), and whether its words are kept as a rule.
+  shots?: string[] | null;
+  keep_as_rule?: boolean;
   status: string;
   cancel_requested: boolean;
   progress: Record<string, unknown>[];
@@ -685,6 +698,7 @@ function writtenScript(project: Project, scene: FakeScene): FakeScript {
     new_characters: [],
     new_locations: [],
     new_props: [],
+    rules: [...project.rules],
   } as FakeScript);
 }
 
@@ -874,11 +888,35 @@ function make(project: Project, scene: FakeScene | null, step: string, at: FakeT
 function change(project: Project, scene: FakeScene | null, job: FakeJob, at: FakeTarget): void {
   const step = job.step!;
   if (!scene) return make(project, null, step, at);
+  if (step === "script") return changeScript(project, scene, job);
   const slot = slotOf(scene, slotKey(step, at));
   const inputs = [{ output: slotKey(step, at), take: job.take! }, ...job.references];
   addTake(slot, "changed", null, { inputs, left_out: [] });
   slot.takes.at(-1)!.prompt = `${job.change}\n\nKeep everything else in the ${step === "video" ? "video" : "image"} as it is.`;
   for (const each of dependentsOf(scene, step, at)) scene.slots[slotKey(each.step, each.target)].stale = true;
+}
+
+/**
+ * Makes a changed take of a script, in use, as Pipeline.change_take does for one: the words kept as a rule first, if
+ * asked, then each shot chosen "rewritten" (its visual says what it was changed for), which puts what's made from it
+ * out of date. A change of every shot records the project's rules; one of some keeps the take's.
+ */
+function changeScript(project: Project, scene: FakeScene, job: FakeJob): void {
+  const words = job.change ?? "";
+  if (job.keep_as_rule && !project.rules.includes(words)) project.rules.push(words);
+  const slot = slotOf(scene, "script");
+  const source = structuredClone(slot.takes[job.take! - 1].content as FakeScript);
+  const chosen = job.shots ?? source.shots.map((shot) => shot.id!);
+  for (const shot of source.shots) {
+    if (!chosen.includes(shot.id!)) continue;
+    shot.visual = `${shot.visual} (${words || "kept to the rules"})`;
+    for (const name of ["keyframe", "video", "lipsync"]) {
+      const output = scene.slots[`${name}/${shot.id}`];
+      if (output?.selected) output.stale = true;
+    }
+  }
+  if (!job.shots) source.rules = [...project.rules];
+  addTake(slot, "changed", source as unknown as Record<string, unknown>, { inputs: [{ output: "script", take: job.take! }], left_out: [] });
 }
 
 /**
@@ -1185,7 +1223,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       if (projects.has(id)) throw new HttpError(400, `Project '${id}' already exists`);
       const project = {
         ...{ id, title, premise, style, aspect_ratio, loudness, models, seeds, workflow, workflowChoices },
-        ...{ characters: [], locations: [], props: [], tracks: [], graphics: [], documents: [], voices: {}, voiceSamples: {}, extraImages: {}, images: {} },
+        ...{ characters: [], locations: [], props: [], tracks: [], graphics: [], documents: [], rules: [], voices: {}, voiceSamples: {}, extraImages: {}, images: {} },
       };
       projects.set(id, project);
       // Created a second apart, so the newest is first whatever the clock.
@@ -1324,6 +1362,19 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       project.tracks.push(track);
       kept.get(projectId)!.files[`track/${track.id}`] = { data: Buffer.from(await file.arrayBuffer()), type: "audio/mpeg" };
       return [201, { ...track, duration_seconds: 1 }];
+    },
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/projects\/([\w-]+)\/rules$/,
+    async (request, [projectId]) => {
+      const project = projectOf(projectId);
+      ensureIdle(projectId);
+      const rules = ((await readJson(request)).rules as string[]).map((rule) => rule.trim());
+      if (rules.some((rule) => !rule)) throw new HttpError(400, "A rule can't be empty");
+      project.rules = rules;
+      return [200, rules];
     },
     "active",
   ],
@@ -1888,9 +1939,18 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async (request, [projectId, number, step, query]) => {
       const scene = sceneOf(projectId, Number(number));
       const at = slotTarget(number, query);
-      type Body = { take: number; change?: string; references?: FakeJob["references"] };
-      const { take, change: words = "", references = [] } = (await readJson(request)) as Body;
-      if (!words.trim()) throw new HttpError(422, "change: String should have at least 1 character");
+      type Body = { take: number; change?: string; references?: FakeJob["references"]; shots?: string[] | null; keep_as_rule?: boolean };
+      const { take, change: words = "", references = [], shots = null, keep_as_rule = false } = (await readJson(request)) as Body;
+      if (step === "script") {
+        const script = slotOf(scene, "script").takes[take - 1]?.content as FakeScript | undefined;
+        if (!script) throw new HttpError(404, `The script of scene ${number} has no take ${take}`);
+        if (keep_as_rule && !words.trim()) throw new HttpError(400, "Describe the rule to keep");
+        if (!words.trim() && !projectOf(projectId).rules.length) throw new HttpError(400, "Describe the change to make");
+        if (shots && !shots.length) throw new HttpError(400, "Choose the shots to change");
+        const fieldsGiven = { scene: scene.number, kind: "change_take", step, take, change: words.trim(), shots, keep_as_rule };
+        return [202, enqueue(projectId, fieldsGiven)];
+      }
+      if (!words.trim()) throw new HttpError(400, "Describe the change to make");
       const info = stepOf(step);
       if (!info?.changeable) {
         throw new HttpError(400, `Only images and videos can be changed by describing the change, not a ${info?.label.toLowerCase() ?? step} take`);

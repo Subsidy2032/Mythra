@@ -21,6 +21,7 @@ import {
   setNarratorVoice,
   setProjectSeed,
   setProjectWorkflow,
+  setRules,
   setStepModel,
   updateBibleEntry,
   updateDocument,
@@ -264,5 +265,11 @@ async function saveChanges(
     const saved = document.id ? project.documents.find((other) => other.id === document.id) : undefined;
     if (!saved) await addDocument(token, projectId, info);
     else if (!isEmpty(changed(info, saved))) await updateDocument(token, projectId, saved.id, changed(info, saved));
+  }
+
+  // The API keeps each rule without the space around it.
+  const rules = input.rules.map((rule) => rule.trim());
+  if (rules.length !== project.rules.length || rules.some((rule, index) => rule !== project.rules[index])) {
+    await setRules(token, projectId, rules);
   }
 }

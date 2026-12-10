@@ -31,7 +31,7 @@ from server.catalog import Catalog
 from server.clients.base_client import BaseClient
 from server.clients.errors import ProviderError
 from server.clients.logged_client import Call
-from server.clients.payloads import AudioOutput, SpeechInput, Voice
+from server.clients.payloads import AudioOutput, SpeechInput, TextInput, Voice
 from server.clients.voices import VoiceCloning, Voices
 from server.constants.ai_platforms import Model, ModelType
 from server.costs.estimates import OutputCosts, ProjectCosts, SceneCosts
@@ -76,6 +76,7 @@ from server.production.models import (
     TrackKind,
     VoiceSample,
     check_document_sizes,
+    check_rules,
 )
 from server.production.names import Names, with_names
 from server.production.outputs import output_key
@@ -88,7 +89,17 @@ from server.production.steps.reference_image_step import (
     shot_references,
 )
 from server.production.steps.registry import all_steps
-from server.production.steps.script_step import ScriptStep, ScriptUse, prepare_script, script_uses, writes
+from server.production.steps.script_step import (
+    ScriptStep,
+    ScriptUse,
+    changed_script,
+    check_script_change,
+    kept_rules,
+    prepare_script,
+    script_change_prompt,
+    script_uses,
+    writes,
+)
 from server.production.steps.tracks import track_steps
 from server.production.store import ProjectNotFoundError, ProjectStore
 from server.production.suggestions import (
@@ -614,6 +625,16 @@ class Pipeline:
         self.store.save_project(project)
         _info("document updated", document=document_id)
         return updated
+
+    @_logged
+    def set_rules(self, project_id: str, rules: list[str]) -> list[str]:
+        """Replace the project's rules, which every script written or changed from now on keeps to. Scripts written
+        before stay as they are (see Project.rules)."""
+        project = self.store.load_project(project_id)
+        project.rules = check_rules(rules)
+        self.store.save_project(project)
+        _info("rules set", rules=len(project.rules))
+        return project.rules
 
     @_logged
     def delete_document(self, project_id: str, document_id: str) -> None:
@@ -1286,7 +1307,10 @@ class Pipeline:
     def edit_script(self, project_id: str, scene: int, script: Script) -> None:
         """Save an edited script as a new take. Shots keep their IDs; shots without one get a new ID."""
         ctx = self._context(project_id, scene)
-        take = self._add_script_take(ctx, script)
+        # Editing by hand applies no rule: the edit keeps to those the take in use was written with.
+        in_use = ctx.selected_take(ScriptStep.NAME, Target.for_scene(scene))
+        rules = [] if in_use is None or in_use.content is None else Script.model_validate(in_use.content).rules
+        take = self._add_script_take(ctx, script.model_copy(update={"rules": rules}))
         ctx.save()
         _info("script edited", take=take.number)
 
@@ -1575,15 +1599,37 @@ class Pipeline:
         shot: str | None = None,
         effect: str | None = None,
         references: Sequence[TakeInput] = (),
+        change: str = "",
+        shots: list[str] | None = None,
+        keep_as_rule: bool = False,
     ) -> Action:
         """What changing a take of a scene's output runs (see change_take), raising ValueError for an output or a model
-        that can't change one, or references it can't be sent, and LookupError for a take it doesn't have."""
+        that can't change one, references it can't be sent, or for a script, a change it can't make (see
+        check_script_change), and LookupError for a take it doesn't have."""
         ctx = self._context(project_id, scene)
         step = ctx.workflow.step(step_name)
         target = self._made_target(ctx, step_name, scene, shot, effect)
+        if step.NAME == ScriptStep.NAME:
+            if references:
+                raise ValueError("A script is changed with words alone, without images")
+            self._script_change(ctx, target, take, shots, change, keep_as_rule)
+            return Action(step.NAME, target)
         changes.change_source(ctx, step, target, take)
         changes.chosen_references(ctx, step, target, references)
         return Action(step.NAME, target)
+
+    def _script_change(
+        self, ctx: StepContext, target: Target, take: int, shots: list[str] | None, change: str, keep_as_rule: bool
+    ) -> tuple[Take, Script, list[str], str]:
+        """The script take a change is made from, as a script, with the shots it rewrites and the change in words
+        (see check_script_change), raising LookupError for a take the scene's script doesn't have."""
+        try:
+            source = ctx.slot(ScriptStep.NAME, target).take(take)
+        except LookupError:
+            raise LookupError(f"The script of {ctx.describe(target)} has no take {take}") from None
+        script = Script.model_validate(source.content)
+        chosen, words = check_script_change(ctx.project, script, shots, change, keep_as_rule)
+        return source, script, chosen, words
 
     @_logged
     def asset_change_action(
@@ -1635,12 +1681,15 @@ class Pipeline:
         take: int,
         change: str,
         references: Sequence[TakeInput] = (),
+        shots: list[str] | None = None,
+        keep_as_rule: bool = False,
         user_id: int | None = None,
     ) -> None:
         """Make a new take of an image or video output (in the scene, or a bible asset's with None) from one of its
         takes, changed as described, such as "remove the water": the step's model gets the take with the words and
         the takes of other images given as references (each named in the words by what it shows), and the take stays
-        as it was. An image model gets the take as its first reference image; a video model gets the clip.
+        as it was. An image model gets the take as its first reference image; a video model gets the clip. A script is
+        changed by the text model instead (see _change_script): shots and keep_as_rule are for it.
 
         The new take is in use from then on. Like an uploaded take, it counts as made from what the step is made from
         now, so it stays done until that changes. It records the take it was changed from as its first input, so a
@@ -1651,6 +1700,9 @@ class Pipeline:
         ctx = self._context(project_id, scene, user_id=user_id)
         step, target = ctx.workflow.step(action.step), action.target
         with log_context(step=step.NAME, target=target.describe()):
+            if step.NAME == ScriptStep.NAME:
+                self._change_script(ctx, step, target, take, change, shots, keep_as_rule)
+                return
             source = changes.change_source(ctx, step, target, take)
             chosen = changes.chosen_references(ctx, step, target, references)
             change = changes.checked_words(change)
@@ -1662,18 +1714,7 @@ class Pipeline:
             seed = _new_seed() if model.supports_seed else None
             request = step.change_request(ctx, plan, source, [(each.name, each.take) for each in chosen], change)
             started = time.perf_counter()
-            _info("take change started", take=take)
-            try:
-                data = client_for(model, seed, ctx.calls.append).generate(request)
-            except Exception as error:
-                costs.record_take(self.ledger, ctx, step, target, None, kind="change")
-                failure = failure_of(error)
-                log_event(logger, logging.WARNING if failure.expected else logging.ERROR, "take change failed",
-                          exc_info=_traceback(error, failure), seconds=_since(started), error=failure.detail,
-                          ref=failure.ref)
-                raise StepFailedError(
-                    f"Changing take {take} of {step.NAME} for {ctx.describe(target)} failed: {failure.message}"
-                ) from error
+            data = self._call_for_change(ctx, step, target, take, client_for(model, seed, ctx.calls.append), request)
             slot = ctx.slot(step.NAME, target)
             new = self.store.add_take(
                 ctx.project.id,
@@ -1694,6 +1735,83 @@ class Pipeline:
             )
             self._save_recording(ctx, step, target, new, kind="change")
             _info("take changed", take=new.number, changed_from=source.number, seconds=_since(started))
+
+    def _call_for_change(self, ctx: StepContext, step: Step, target: Target, take: int, client, request) -> Any:
+        """The model's reply to a change of a take, raising StepFailedError, with what the person is told, when the
+        call fails; the failed call's cost is recorded without a take."""
+        started = time.perf_counter()
+        _info("take change started", take=take)
+        try:
+            return client.generate(request)
+        except Exception as error:
+            costs.record_take(self.ledger, ctx, step, target, None, kind="change")
+            failure = failure_of(error)
+            log_event(logger, logging.WARNING if failure.expected else logging.ERROR, "take change failed",
+                      exc_info=_traceback(error, failure), seconds=_since(started), error=failure.detail,
+                      ref=failure.ref)
+            raise StepFailedError(
+                f"Changing take {take} of {step.NAME} for {ctx.describe(target)} failed: {failure.message}"
+            ) from error
+
+    def _change_script(
+        self,
+        ctx: StepContext,
+        step: Step,
+        target: Target,
+        take: int,
+        change: str,
+        shots: list[str] | None,
+        keep_as_rule: bool,
+    ) -> None:
+        """Make a new take of the scene's script from one of its takes, the shots chosen (every shot without shots)
+        rewritten by the text model as described, or with no words, to keep to the project's rules; the other shots
+        stay exactly as they are, and every shot keeps its ID, so only what's made from a rewritten shot goes stale.
+        With keep_as_rule, the words are added to the project's rules first, so the model keeps to them, and this and
+        every later script with them. A change of every shot records the project's rules as those the script keeps
+        to; one of some shots keeps the source's, since the others weren't checked against them.
+
+        Like a generated script, it's checked as it's prepared (prepare_script), and it adds the entries it brings to
+        the bible. It counts as made from what the script step is made from now, so it stays done until that changes,
+        and records the take it was changed from as its input."""
+        source, script, chosen, words = self._script_change(ctx, target, take, shots, change, keep_as_rule)
+        ctx.project.rules = check_rules(kept_rules(ctx.project, words, keep_as_rule))
+        try:
+            plan = ctx.plan(step, target)
+        except StepError as error:
+            raise StepNotReadyError(f"Can't change {step.NAME} for {ctx.describe(target)} yet: {error}") from error
+        model = ctx.model(step)
+        seed = _new_seed() if model.supports_seed else None
+        prompt = script_change_prompt(ctx, script, chosen, words)
+        started = time.perf_counter()
+        client = client_for(model, seed, ctx.calls.append)
+        reply = self._call_for_change(ctx, step, target, take, client, TextInput(prompt, reasoning=True))
+        try:
+            changed = changed_script(script, reply, chosen)
+            prepared = prepare_script(
+                ctx.project, ctx.current_scene, changed, keep_ids=True, rules=writes(ctx.workflow)
+            )
+        except StepError as error:
+            costs.record_take(self.ledger, ctx, step, target, None, kind="change")
+            log_event(logger, logging.WARNING, "take change failed", seconds=_since(started), error=str(error))
+            message = f"Changing take {take} of the script for {ctx.describe(target)} failed: {error}"
+            raise StepFailedError(message) from error
+        prepared.rules = list(ctx.project.rules) if len(chosen) == len(script.shots) else script.rules
+        new = self.store.add_take(
+            ctx.project.id,
+            step.NAME,
+            target,
+            ctx.slot(step.NAME, target),
+            content=prepared.model_dump(mode="json"),
+            input_hash=ctx.plan_hash(plan),
+            prompt=prompt,
+            source="changed",
+            seed=seed,
+            model=str(model),
+            inputs=[TakeInput(output=output_key(step.NAME, target, target.scene), take=source.number)],
+        )
+        self._save_recording(ctx, step, target, new, kind="change")
+        _info("take changed", take=new.number, changed_from=source.number, shots=len(chosen),
+              rule_kept=keep_as_rule, seconds=_since(started))
 
     @_logged
     def dependents(

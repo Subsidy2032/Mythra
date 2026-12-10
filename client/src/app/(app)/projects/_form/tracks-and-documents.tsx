@@ -36,6 +36,8 @@ export type Track = Omit<TrackInput, "owner"> & {
   scenes?: number[];
 };
 export type Document = DocumentInput & { key: number };
+// One of the project's rules, by its key in the form.
+export type Rule = { key: number; text: string };
 // The characters, locations and props a track can belong to, by kind, in the form's order.
 export type Owners = Record<EntryKind, { key: number; name: string }[]>;
 // What generating a track's audio (or suggesting its name or description) needs, by its kind.
@@ -60,6 +62,7 @@ const newTrack = ({ track_kinds: [first] }: ProjectRules): Track => ({
   file: null,
 });
 const newDocument = (): Document => ({ key: newKey(), name: "", text: "" });
+const newRule = (): Rule => ({ key: newKey(), text: "" });
 
 const OWNER_GROUPS: Record<EntryKind, string> = { character: "Characters", location: "Locations", prop: "Props" };
 
@@ -362,6 +365,65 @@ export function DocumentList({
       <button type="button" className={styles.add} onClick={() => onChange([...documents, newDocument()])}>
         <Icon name="plus" />
         Add document
+      </button>
+    </Section>
+  );
+}
+
+/**
+ * What every script must keep to, in the user's words, such as where each person sits at a table. Unlike a document,
+ * changing them leaves the scripts already written as they are: a scene's script offers to apply a rule it wasn't
+ * written with.
+ */
+export function RuleList({ rules, onChange }: { rules: Rule[]; onChange: (rules: Rule[]) => void }) {
+  const { max_rules: maxRules, max_rule_chars: maxChars } = useRules();
+  const update = updater(rules, onChange);
+  return (
+    <Section
+      id="rules"
+      icon="rule"
+      title="Rules"
+      hint="What every shot of every script must keep to, such as where each person sits. Scripts already written stay as they are until you apply a rule to them from the scene's script."
+    >
+      {rules.map((rule, index) => (
+        <fieldset key={rule.key} className={styles.item}>
+          <legend>
+            <Icon name="rule" size={14} />
+            Rule {index + 1}
+          </legend>
+          <label>
+            Rule
+            <textarea
+              aria-label={`Rule ${index + 1}`}
+              value={rule.text}
+              onChange={(event) => update(rule.key, { text: event.target.value })}
+              rows={3}
+              placeholder="At the boardroom table, Victor sits at the head; Thomas, Margaret and Daniel down his left, in that order"
+              required
+            />
+          </label>
+          {rule.text.length > maxChars && (
+            <p className={styles.error}>
+              {rule.text.length.toLocaleString("en")} / {maxChars.toLocaleString("en")} characters
+            </p>
+          )}
+          <button
+            type="button"
+            className={styles.remove}
+            onClick={() => onChange(rules.filter((other) => other.key !== rule.key))}
+          >
+            Remove rule
+          </button>
+        </fieldset>
+      ))}
+      <button
+        type="button"
+        className={styles.add}
+        disabled={rules.length >= maxRules}
+        onClick={() => onChange([...rules, newRule()])}
+      >
+        <Icon name="plus" />
+        Add rule
       </button>
     </Section>
   );

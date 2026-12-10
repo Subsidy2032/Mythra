@@ -66,6 +66,9 @@ export type Project = {
   tracks: Track[];
   graphics: Graphic[];
   documents: Document[];
+  // What every script must keep to, in the user's words, in order: the script step and script changes keep every
+  // shot to them. Changing them leaves scripts already written as they are (see Script.rules).
+  rules: string[];
   // The narrator's voice by speech platform, and the recording one was cloned from, if any.
   narrator_voices: Record<string, string>;
   narrator_voice_sample: object | null;
@@ -450,10 +453,13 @@ export type Job = {
   asset_kind: EntryKind | null;
   asset_id: string | null;
   asset_image: string | null;
-  // A change_take job's take, the change as described, and the takes of other images sent with it.
+  // A change_take job's take, the change as described, and the takes of other images sent with it; for a script, the
+  // shots it rewrites (null for every shot) and whether the words are kept as one of the project's rules.
   take: number | null;
   change: string | null;
   references: TakeInput[];
+  shots?: string[] | null;
+  keep_as_rule?: boolean;
   status: JobStatus;
   // A running job starts no more targets once cancelled, and stops when those it's working on finish.
   cancel_requested: boolean;
@@ -519,6 +525,9 @@ export type Script = {
   new_characters: unknown[];
   new_locations: unknown[];
   new_props: unknown[];
+  // The project's rules it was written with, or last changed with for every shot; the server sets them, and an edit by
+  // hand keeps those of the take it was made from. Scripts written before rules were kept have none.
+  rules?: string[];
 };
 
 /**
@@ -658,6 +667,9 @@ export type ProjectRules = {
   max_voice_sample_bytes: number;
   // The longest description of a change to a take.
   max_change_chars: number;
+  // How many rules a project can have, and the longest one.
+  max_rules: number;
+  max_rule_chars: number;
   // The longest a transition or a scene's fade can be, and the longest black held before or after a scene.
   max_transition_seconds: number;
   max_black_seconds: number;
@@ -1230,6 +1242,11 @@ export function deleteDocument(token: string, projectId: string, documentId: str
   return request(path, { method: "DELETE", token });
 }
 
+/** Replaces the project's rules, in order; returns them as the API keeps them, each without the space around it. */
+export function setRules(token: string, projectId: string, rules: string[]): Promise<string[]> {
+  return request(`/projects/${encodeURIComponent(projectId)}/rules`, { method: "PUT", token, body: { rules } });
+}
+
 const scenesPath = (projectId: string) => `/projects/${encodeURIComponent(projectId)}/scenes`;
 
 export function listScenes(token: string, projectId: string): Promise<SceneSummary[]> {
@@ -1395,6 +1412,24 @@ export function changeTake(
 ): Promise<Job> {
   const body = { take, change, references };
   return request(`${slotPath(projectId, slot)}/changes${slotQuery(slot)}`, { method: "POST", token, body });
+}
+
+/**
+ * Queues a new take of the scene's script, made from its take with the shots chosen (by ID; every shot with null)
+ * rewritten by the text model as described, or without words, to keep to the project's rules; keepAsRule adds the
+ * words to the project's rules first. In use once made.
+ */
+export function changeScript(
+  token: string,
+  projectId: string,
+  scene: number,
+  take: number,
+  change: string,
+  shots: string[] | null,
+  keepAsRule: boolean,
+): Promise<Job> {
+  const body = { take, change, shots, keep_as_rule: keepAsRule };
+  return request(`${scenesPath(projectId)}/${scene}/slots/script/changes`, { method: "POST", token, body });
 }
 
 /** The images a change of one of the output's takes can send as references. */

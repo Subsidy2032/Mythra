@@ -27,6 +27,9 @@ Seed = Annotated[int, Field(ge=0, le=MAX_SEED)]
 # Documents go into text prompts whole, so they're kept to a size prompts can hold.
 MAX_DOCUMENT_CHARS = 20_000
 MAX_TOTAL_DOCUMENT_CHARS = 60_000
+# A project's rules go into every script prompt and script change whole, so they're short and few.
+MAX_RULES = 30
+MAX_RULE_CHARS = 1000
 LineKind = Literal["narration", "dialogue"]
 # What a project's track is for: a scene's music, a sound effect in a shot, or a scene's background ambience.
 TrackKind = Literal["music", "effect", "ambience"]
@@ -298,6 +301,10 @@ class Project(Record):
     locations: list[Location] = []
     props: list[Prop] = []
     documents: list[Document] = []
+    # What every script must keep to, in the user's words, such as where each person sits at a table: the script step
+    # and script changes are told to keep every shot to them (see check_rules). Changing them leaves scripts as they
+    # are; a script records the rules it was written with (Script.rules).
+    rules: list[str] = []
     tracks: list[Track] = []
     graphics: list[Graphic] = []
     model_choices: dict[str, ModelChoice] = {}
@@ -427,6 +434,9 @@ class Script(Record):
     new_characters: list[Character] = []
     new_locations: list[Location] = []
     new_props: list[Prop] = []
+    # The project's rules it was written with, or changed with for every shot (see Project.rules), so a rule added or
+    # reworded since can be applied to it. Set by the server: an edit by hand keeps those of the take it was made from.
+    rules: list[str] = []
 
 
 class Cut(Record):
@@ -573,6 +583,23 @@ class SceneState(Record):
     next_effect_number: int = 1
     slots: dict[str, Slot] = {}
     version: int = 0
+
+
+def check_rules(rules: list[str]) -> list[str]:
+    """A project's rules as they're kept: each without the space around it. Raises ValueError for an empty one, one
+    given twice, one too long, or too many."""
+    checked = [rule.strip() for rule in rules]
+    if any(not rule for rule in checked):
+        raise ValueError("A rule can't be empty")
+    if len(checked) > MAX_RULES:
+        raise ValueError(f"A project can have at most {MAX_RULES} rules")
+    long = next((place for place, rule in enumerate(checked, start=1) if len(rule) > MAX_RULE_CHARS), None)
+    if long is not None:
+        raise ValueError(f"Rule {long} is longer than {MAX_RULE_CHARS} characters")
+    twice = next((rule for place, rule in enumerate(checked) if rule in checked[:place]), None)
+    if twice is not None:
+        raise ValueError(f"The rule {twice!r} is given twice")
+    return checked
 
 
 def check_document_sizes(texts: list[str]) -> None:

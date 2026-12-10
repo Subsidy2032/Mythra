@@ -47,9 +47,11 @@ import { RulesProvider } from "./rules";
 import { SuggestImage, SuggestText, type HeldSeed } from "./suggestions";
 import {
   DocumentList,
+  RuleList,
   TrackList,
   trackInput,
   type Document,
+  type Rule,
   type Owners,
   type Track,
   type TrackMaking,
@@ -193,7 +195,8 @@ function startingLists(saved: SavedProject | undefined, speech: SpeechModel | nu
     },
   );
   const documents = (saved?.documents ?? []).map((document): Document => ({ key: startingKey(), ...document }));
-  return { characters, locations, props, tracks, documents };
+  const rules = (saved?.rules ?? []).map((text): Rule => ({ key: startingKey(), text }));
+  return { characters, locations, props, tracks, documents, rules };
 }
 
 /**
@@ -240,6 +243,7 @@ export default function ProjectForm({
   const [props, setProps] = useState<Entry[]>(starting.props);
   const [tracks, setTracks] = useState<Track[]>(starting.tracks);
   const [documents, setDocuments] = useState<Document[]>(starting.documents);
+  const [projectRules, setProjectRules] = useState<Rule[]>(starting.rules);
   const [narrator, setNarrator] = useState<VoiceValue>({
     voice: (speech && saved?.narratorVoices[speech.platform]) ?? "",
     sample: null,
@@ -276,6 +280,7 @@ export default function ProjectForm({
     props,
     tracks: tracks.map((track) => trackInput(track, owners)),
     documents,
+    rules: projectRules.map(({ text }) => text),
     narratorVoice: narrator.voice,
     narratorVoiceSample: narrator.sample,
     narratorVoiceConsent: narrator.consent,
@@ -377,6 +382,7 @@ export default function ProjectForm({
     { id: "props", label: "Props", icon: "prop", count: props.length },
     { id: "tracks", label: "Music and sounds", icon: "track", count: tracks.length },
     { id: "documents", label: "Documents", icon: "document", count: documents.length },
+    { id: "rules", label: "Rules", icon: "rule", count: projectRules.length },
   ];
   return (
     <RulesProvider value={rules}>
@@ -558,6 +564,7 @@ export default function ProjectForm({
           />
           <TrackList tracks={tracks} onChange={setTracks} owners={owners} making={trackMaking} />
           <DocumentList documents={documents} onChange={setDocuments} />
+          <RuleList rules={projectRules} onChange={setProjectRules} />
 
           <ActionBar
             error={error}

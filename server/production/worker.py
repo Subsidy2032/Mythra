@@ -196,7 +196,7 @@ class Worker:
                 )]
             return [self.pipeline.change_action(
                 job.project_id, target.scene_number, action.step, take, shot=target.shot, effect=target.effect,
-                references=job.references,
+                references=job.references, change=job.change or "", shots=job.shots, keep_as_rule=job.keep_as_rule,
             )]
         raise ValueError(f"Unknown job kind {job.kind!r}")
 
@@ -360,9 +360,11 @@ class Worker:
         try:
             with log_context(job=job.id, project=job.project_id, scene=job.scene):
                 if job.kind == "change_take":
-                    take, change = required(job.take, "A change has a take"), required(job.change, "A change has words")
+                    # A script's change can be without words (see JobQueue.enqueue_change).
+                    take, change = required(job.take, "A change has a take"), job.change or ""
                     self.pipeline.change_take(job.project_id, job.scene, action, take=take, change=change,
-                                              references=job.references, user_id=job.user_id)
+                                              references=job.references, shots=job.shots,
+                                              keep_as_rule=job.keep_as_rule, user_id=job.user_id)
                 else:
                     self.pipeline.run_target(job.project_id, job.scene, action, redo=redo, user_id=job.user_id)
             done = True

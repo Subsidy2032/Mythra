@@ -15,6 +15,7 @@ import {
   setCharacterVoice,
   setEntrySeed,
   setNarratorVoice,
+  setRules,
   uploadReferenceImage,
   uploadTrack,
 } from "@/lib/api";
@@ -127,6 +128,7 @@ export async function createNewProject(_state: SaveState, formData: FormData): P
     for (const document of input.documents) {
       await addDocument(token, projectId, { name: document.name.trim(), text: document.text });
     }
+    if (input.rules.length) await setRules(token, projectId, input.rules);
   } catch (error) {
     // Nothing half-made is left behind: the form still has everything, to fix and send again.
     const removed = await deleteProject(token, projectId).then(

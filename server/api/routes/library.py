@@ -1,5 +1,5 @@
-"""A project's documents (a brief, brand guidelines), its own tracks (music, sound effects and ambience) and its
-graphics (logos and end cards)."""
+"""A project's documents (a brief, brand guidelines), its rules, its own tracks (music, sound effects and ambience)
+and its graphics (logos and end cards)."""
 
 from typing import Annotated
 
@@ -7,12 +7,19 @@ from fastapi import APIRouter, Form, UploadFile
 from fastapi.responses import FileResponse
 
 from server.api.deps import Idle, PipelineDep
-from server.api.schemas import DocumentCreate, DocumentUpdate, GraphicUpdate, TrackUpdate
+from server.api.schemas import DocumentCreate, DocumentUpdate, GraphicUpdate, RulesUpdate, TrackUpdate
 from server.production.models import AssetKind, Document, Graphic, Id, Owner, Track, TrackKind
 from server.production.pipeline import Keep
 
 router = APIRouter(tags=["documents, tracks and graphics"])
 PROJECT = "/projects/{project_id}"
+
+
+@router.put(PROJECT + "/rules", dependencies=[Idle])
+def set_rules(project_id: str, body: RulesUpdate, pipeline: PipelineDep) -> list[str]:
+    """Replace the project's rules, which every script written or changed from now on keeps to; scripts already
+    written stay as they are. Returns them as kept, each without the space around it."""
+    return pipeline.set_rules(project_id, body.rules)
 
 
 @router.post(PROJECT + "/documents", status_code=201, dependencies=[Idle])

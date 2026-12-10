@@ -32,6 +32,8 @@ from server.production.models import (
     MAX_DOCUMENT_CHARS,
     MAX_END_CARD_SECONDS,
     MAX_GAIN_DB,
+    MAX_RULE_CHARS,
+    MAX_RULES,
     MAX_SEED,
     MAX_TOTAL_DOCUMENT_CHARS,
     MAX_TRANSITION_SECONDS,
@@ -315,11 +317,23 @@ class SeedChoice(Body):
 
 class ChangeRequest(Body):
     """A new take of an image or video output, made from one of its takes changed as described ("Remove the water"),
-    with takes of other images as references, in order, by their outputs' slot keys (see GET .../change-references)."""
+    with takes of other images as references, in order, by their outputs' slot keys (see GET .../change-references).
+
+    A script's take is changed by the text model instead: shots are the shots it rewrites, by ID (every shot when
+    left out), keep_as_rule adds the words to the project's rules, and without words it keeps the shots to the
+    rules. Only a script's change can be without words."""
 
     take: int
-    change: str = Field(min_length=1, max_length=MAX_CHANGE_CHARS)
+    change: str = Field(default="", max_length=MAX_CHANGE_CHARS)
     references: list[TakeInput] = []
+    shots: list[Id] | None = None
+    keep_as_rule: bool = False
+
+
+class RulesUpdate(Body):
+    """Every rule of a project, in order, replacing those it has."""
+
+    rules: list[str] = Field(max_length=MAX_RULES)
 
 
 class RunRequest(Body):
@@ -815,6 +829,9 @@ class ProjectRulesOut(BaseModel):
     max_voice_sample_bytes: int
     # The longest description of a change to a take (POST .../changes).
     max_change_chars: int
+    # How many rules a project can have, and the longest one (PUT /projects/{id}/rules).
+    max_rules: int
+    max_rule_chars: int
     # The longest a transition between shots or a fade at a scene's start or end can be, and the longest black held
     # before or after a scene.
     max_transition_seconds: float
@@ -859,6 +876,8 @@ class ProjectRulesOut(BaseModel):
             max_track_bytes=MAX_TRACK_BYTES,
             max_voice_sample_bytes=MAX_VOICE_SAMPLE_BYTES,
             max_change_chars=MAX_CHANGE_CHARS,
+            max_rules=MAX_RULES,
+            max_rule_chars=MAX_RULE_CHARS,
             max_transition_seconds=MAX_TRANSITION_SECONDS,
             max_black_seconds=MAX_BLACK_SECONDS,
             min_shot_seconds=MIN_SHOT_SECONDS,

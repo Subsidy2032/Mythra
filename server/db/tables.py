@@ -103,6 +103,8 @@ class ProjectRow(Base):
     narrator_voice_sample: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     # The seed of every output made by a model of a type, by type; a type left out gets a new seed each run.
     seeds: Mapped[dict] = mapped_column(JSONB, server_default="{}")
+    # What every script must keep to, in order (Project.rules).
+    rules: Mapped[list] = mapped_column(JSONB, server_default="[]")
     version: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

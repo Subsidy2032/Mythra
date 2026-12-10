@@ -627,7 +627,11 @@ def _rules(
         paragraphs.append(
             "Each shot's video starts from a still picture of its first frame, drawn from first_frame: describe the "
             "moment the shot opens on, before its action, as one picture. Carry on from where the shot before ends, "
-            "so an action already shown isn't shown again (after a drink, the bottle is already lowered)."
+            "so an action already shown isn't shown again (after a drink, the bottle is already lowered). The picture "
+            "shows only what first_frame describes and whoever the shot lists, so a place it doesn't fill is drawn "
+            "empty: describe everyone who'd be seen in the frame, even far off or out of focus, and list them in "
+            "characters. Frame a detail shot (a speaker, a screen) tightly on its detail, or say who is seen around "
+            "it."
         )
     if ends:
         paragraphs.append(
@@ -638,17 +642,21 @@ def _rules(
         )
     if _matches(rules):
         paragraphs.append(
-            "A shot that shows the same place or people as an earlier shot of this scene, from another angle or "
-            "closer (a reverse angle in the same room, the same moment from nearer), can match it: set match_shot to "
-            "that shot's number in this scene's list (1 for the first), so its picture is drawn with the earlier "
-            "one's and keeps its place, clothes and light. Leave it null otherwise. Set crop to true as well when "
-            "the shot is that shot's moment seen nearer from the same angle, with everything it shows already in "
-            "that shot's picture (a closer two-shot of people seated in the wide shot): its picture is then cropped "
-            "out of the earlier one, exactly as it is. Leave crop false for another angle, or a moment that's "
-            "changed. A crop is at most about twice as close as the earlier picture (half its width), so it suits a "
-            "medium shot or two-shot of people already seen in a wide shot, not a tight close-up. When a shot only "
-            "needs to show people or things already in an earlier wide picture from nearer, prefer that shot's angle "
-            "and crop it: a picture drawn again rarely keeps every seat, prop and light the same."
+            "A shot that shows the same place or people as an earlier shot of this scene, from another angle or closer "
+            "(a reverse angle in the same room, the same moment from nearer, a detail of the room such as a screen on "
+            "its wall), can match it: set match_shot to that shot's number in this scene's list (1 for the first), so "
+            "its picture is drawn with the earlier one's and keeps its place, clothes and light. Leave it null "
+            "otherwise. Of the shots it could match, match the latest whose picture is most like the one this shot "
+            "opens on: once something has changed (people woke, a screen lit up), a later shot that shows the change, "
+            "not the first one. Set crop to true as well when the picture this shot opens on is a nearer view, from "
+            "the same angle, of the earlier shot's picture as it is, with everything it shows already there in the "
+            "same state, poses and light (a closer two-shot of people seated in the wide shot); what happens after it "
+            "is acted out by the video. Its picture is then cropped out of the earlier one, exactly as it is. Leave "
+            "crop false for another angle, or when this shot opens on something the earlier picture doesn't show as it "
+            "is. A crop is at most about twice as close as the earlier picture (half its width), so it suits a medium "
+            "shot or two-shot of people already seen in a wide shot, not a tight close-up. When a shot only needs to "
+            "show people or things already in an earlier wide picture from nearer, prefer that shot's angle and crop "
+            "it: a picture drawn again rarely keeps every seat, prop and light the same."
         )
     if rules.optional_keyframes:
         paragraphs.append(

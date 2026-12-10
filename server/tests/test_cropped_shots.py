@@ -212,6 +212,9 @@ def test_the_script_is_asked_whether_a_matched_shot_is_cropped(pipeline, project
     # It's told how close a crop can come, and to prefer one where it fits.
     assert "at most about twice as close as the earlier picture" in prompt
     assert "prefer that shot's angle and crop it" in prompt
+    # It matches the latest shot like the picture it opens on, so a crop isn't ruled out by an earlier moment.
+    assert "match the latest whose picture is most like the one this shot opens on" in prompt
+    assert "what happens after it is acted out by the video" in prompt
 
 
 def test_the_api_says_where_a_crop_is_placed_and_takes_one_drawn(client, made):

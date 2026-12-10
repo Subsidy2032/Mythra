@@ -72,4 +72,7 @@ def test_the_script_is_asked_for_first_frames_and_few_actions_per_shot(pipeline,
     assert '"first_frame"' in prompt
     assert "Carry on from where the shot before ends" in prompt
     assert "about one action for every two or three seconds" in prompt
+    # A place the first frame doesn't fill is drawn empty, so everyone seen is described and listed.
+    assert "a place it doesn't fill is drawn empty" in prompt
+    assert "Frame a detail shot (a speaker, a screen) tightly on its detail" in prompt
     assert pipeline.script(project_id, scene).shots[0].first_frame == OPENING

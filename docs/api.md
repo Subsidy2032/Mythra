@@ -254,7 +254,7 @@ A failed step's `error` (in its scene's status) and a failed job's `error` are w
 |---|---|---|
 | `refused` | A content or moderation refusal, a music prompt naming an artist, sync.so unable to follow the speaker it was pointed to | The provider refused, with its reason, and to change what's asked for |
 | `busy` | A rate limit, the provider overloaded, timing out or not reachable | To try again in a few minutes |
-| `setup` | A missing or wrong API key, no credits left, a local model not installed | That Mythra's account or setup with the provider needs attention, with a `ref` |
+| `setup` | A missing or wrong API key, no credits left, a local model not installed | That Mythra's account or setup with the provider needs attention, with a `ref`; that the account is out of credit, when the provider says so (an out-of-credit or arrears code, or HTTP 402) |
 | `invalid` | The provider refused a request Mythra built | That it's a problem in Mythra, with a `ref` |
 | `failed` | The provider's task failed, or it gave back nothing usable | To try again, with the provider's reason when it gave one |
 

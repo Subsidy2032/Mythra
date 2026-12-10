@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from server.clients.errors import ProblemKind, ProviderError, http_kind, not_reached
+from server.clients.errors import ProblemKind, ProviderError, http_kind, http_out_of_credit, not_reached
 
 API_URL = "https://api.elevenlabs.io"
 # MP3, which the voice, music and sound steps save their takes as, at the best quality every plan gets.
@@ -37,6 +37,8 @@ STATUS_KINDS: dict[str, ProblemKind] = {
     "rate_limit_exceeded": "busy",
     "bad_prompt": "refused",
 }
+# The statuses among those that say the account is out of credit.
+OUT_OF_CREDIT_STATUSES = ("quota_exceeded", "payment_required")
 
 
 class ElevenLabsApiError(ProviderError):
@@ -109,7 +111,9 @@ def _exchange(
     except urllib.error.HTTPError as error:
         status, text = _error_text(error)
         kind = STATUS_KINDS.get(status or "") or http_kind(error.code)
-        raise ElevenLabsApiError(kind, f"ElevenLabs refused the request (HTTP {error.code}): {text}", text) from error
+        out_of_credit = status in OUT_OF_CREDIT_STATUSES or http_out_of_credit(error.code)
+        detail = f"ElevenLabs refused the request (HTTP {error.code}): {text}"
+        raise ElevenLabsApiError(kind, detail, text, out_of_credit=out_of_credit) from error
     except OSError as error:
         raise ElevenLabsApiError("busy", f"ElevenLabs {not_reached(error)}") from error
 

@@ -8,7 +8,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from server.clients.errors import ProblemKind, ProviderError, http_kind, not_reached
+from server.clients.errors import ProblemKind, ProviderError, http_kind, http_out_of_credit, not_reached
 
 API_URL = "https://api.openai.com/v1"
 # OpenAI says a complex image can take up to 2 minutes; this leaves room for a busy day.
@@ -23,6 +23,8 @@ CODE_KINDS: dict[str, ProblemKind] = {
     "billing_hard_limit_reached": "setup",
     "invalid_api_key": "setup",
 }
+# The codes among those that say the account is out of credit.
+OUT_OF_CREDIT_CODES = ("insufficient_quota", "billing_hard_limit_reached")
 
 
 class OpenAIApiError(ProviderError):
@@ -46,7 +48,8 @@ def post(path: str, body: dict[str, Any], key: str) -> dict[str, Any]:
         kind = CODE_KINDS.get(code or "") or http_kind(error.code)
         said = f"{message} ({code})" if code else message
         detail = f"The OpenAI API refused {body.get('model')} (HTTP {error.code}): {said}"
-        raise OpenAIApiError(kind, detail, message) from error
+        out_of_credit = code in OUT_OF_CREDIT_CODES or http_out_of_credit(error.code)
+        raise OpenAIApiError(kind, detail, message, out_of_credit=out_of_credit) from error
     except OSError as error:
         raise OpenAIApiError("busy", f"The OpenAI API {not_reached(error)}") from error
 

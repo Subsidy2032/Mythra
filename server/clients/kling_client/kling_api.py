@@ -11,7 +11,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from server.clients.errors import ProblemKind, ProviderError, http_kind, not_reached
+from server.clients.errors import ProblemKind, ProviderError, http_kind, http_out_of_credit, not_reached
 
 API_URL = "https://api-singapore.klingai.com"
 # The API has no long-poll, so the task's status is asked for this often.
@@ -33,6 +33,8 @@ CODE_KINDS: tuple[tuple[range, ProblemKind], ...] = (
     (range(1304, 1305), "setup"),
     (range(5000, 6000), "busy"),
 )
+# The account's codes that say it's out of credit: in arrears (1101), or its balance or resource pack used up (1102).
+OUT_OF_CREDIT_CODES = (1101, 1102)
 
 
 class KlingApiError(ProviderError):
@@ -97,7 +99,12 @@ def _refusal(status: int | None, answer: dict[str, Any] | None, fallback: str | 
             kind = coded
     http = f" (HTTP {status})" if status is not None else ""
     said = _message(answer) if answer else fallback or "no details"
-    return KlingApiError(kind, f"Kling refused the request{http}: {said}", answer.get("message") if answer else None)
+    return KlingApiError(
+        kind,
+        f"Kling refused the request{http}: {said}",
+        answer.get("message") if answer else None,
+        out_of_credit=code in OUT_OF_CREDIT_CODES or (status is not None and http_out_of_credit(status)),
+    )
 
 
 def _error_answer(error: urllib.error.HTTPError) -> dict[str, Any] | None:

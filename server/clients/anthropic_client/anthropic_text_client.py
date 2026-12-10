@@ -18,7 +18,7 @@ import anthropic
 from anthropic.types.beta import BetaMessage, BetaUsage
 
 from server.clients.anthropic_client.anthropic_client import AnthropicClient
-from server.clients.errors import ProviderError, http_kind
+from server.clients.errors import ProviderError, http_kind, http_out_of_credit
 from server.clients.payloads import TextInput
 from server.clients.usage import Usage
 from server.constants.ai_platforms import Model, ModelType
@@ -67,10 +67,13 @@ class AnthropicTextClient(AnthropicClient[TextInput, str], model_type=ModelType.
             with client.beta.messages.stream(**request_params(self.model.id, input_data)) as stream:
                 message = stream.get_final_message()
         except anthropic.APIStatusError as error:
-            # Running out of credits is a 400 like a request that isn't valid.
-            kind = "setup" if "credit balance" in error.message.lower() else http_kind(error.status_code)
+            # Running out of credits is a 400 like a request that isn't valid, recognized by its wording.
+            out_of_credit = "credit balance" in error.message.lower() or http_out_of_credit(error.status_code)
+            kind = "setup" if out_of_credit else http_kind(error.status_code)
             raise ClaudeApiError(
-                kind, f"The Claude API refused {self.model.id} (HTTP {error.status_code}): {error.message}"
+                kind,
+                f"The Claude API refused {self.model.id} (HTTP {error.status_code}): {error.message}",
+                out_of_credit=out_of_credit,
             ) from error
         except anthropic.APIConnectionError as error:
             raise ClaudeApiError("busy", f"The Claude API isn't reachable: {error}") from error

@@ -8,7 +8,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from server.clients.errors import ProblemKind, ProviderError, http_kind, not_reached
+from server.clients.errors import ProblemKind, ProviderError, http_kind, http_out_of_credit, not_reached
 
 INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 # A video takes from about 10 seconds to several minutes when the API is busy.
@@ -49,7 +49,7 @@ def create_interaction(body: dict[str, Any], key: str) -> dict[str, Any]:
         if "safety" in message.lower():
             raise GeminiApiError("refused", detail, message.split(". ")[0]) from error
         kind = STATUS_KINDS.get(status or "") or http_kind(error.code)
-        raise GeminiApiError(kind, detail) from error
+        raise GeminiApiError(kind, detail, out_of_credit=http_out_of_credit(error.code)) from error
     except OSError as error:
         raise GeminiApiError("busy", f"The Gemini API {not_reached(error)}") from error
 

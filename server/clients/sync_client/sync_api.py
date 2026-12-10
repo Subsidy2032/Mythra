@@ -11,7 +11,7 @@ import urllib.request
 import uuid
 from typing import Any
 
-from server.clients.errors import ProviderError, http_kind, not_reached
+from server.clients.errors import ProviderError, http_kind, http_out_of_credit, not_reached
 
 API_URL = "https://api.sync.so/v2"
 # Each status request waits up to this long for the job to change (the API's longest long-poll).
@@ -75,7 +75,7 @@ def _request(key: str, url: str, body: bytes | None = None, content_type: str | 
             return response.read()
     except urllib.error.HTTPError as error:
         detail = f"sync.so refused the request (HTTP {error.code}): {_error_text(error)}"
-        raise SyncApiError(http_kind(error.code), detail) from error
+        raise SyncApiError(http_kind(error.code), detail, out_of_credit=http_out_of_credit(error.code)) from error
     except OSError as error:
         raise SyncApiError("busy", f"sync.so {not_reached(error)}") from error
 

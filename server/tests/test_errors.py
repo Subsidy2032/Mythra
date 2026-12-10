@@ -147,6 +147,32 @@ def test_ollama_without_the_model_or_not_answering_is_mythras_setup(monkeypatch)
     assert raised(lambda: ollama_text.chat("qwen", "Hi", None, think=False)).kind == "setup"
 
 
+def openai_images():
+    return openai_api.post("/images/generations", {"model": "m"}, "key")
+
+
+@pytest.mark.parametrize(("call", "status", "body", "out_of_credit"), [
+    (lambda: kling_api.get("key", "/v1/anything"), 429, {"code": 1102, "message": "Account balance not enough"}, True),
+    (lambda: kling_api.get("key", "/v1/anything"), 429, {"code": 1101, "message": "Account in arrears"}, True),
+    (lambda: kling_api.get("key", "/v1/anything"), 401, {"code": 1002, "message": "Wrong key"}, False),
+    (lambda: elevenlabs_api.subscription("key"), 401, {"detail": {"status": "quota_exceeded", "message": "X"}}, True),
+    (lambda: elevenlabs_api.subscription("key"), 401, {"detail": {"status": "invalid_api_key"}}, False),
+    (openai_images, 429, {"error": {"message": "X", "code": "insufficient_quota"}}, True),
+    (openai_images, 401, {"error": {"message": "X", "code": "invalid_api_key"}}, False),
+    (lambda: modelark_api.create_task("key", {}), 403, {"error": {"code": "AccountOverdueError"}}, True),
+    (lambda: modelark_api.create_task("key", {}), 429, {"error": {"code": "QuotaExceeded.Trial"}}, True),
+    (lambda: modelark_api.create_task("key", {}), 404, {"error": {"code": "ModelNotOpen"}}, False),
+    (lambda: gemini_api.create_interaction({"model": "m"}, "key"), 402, {"error": {"message": "Pay"}}, True),
+    (lambda: sync_api.create_generation("key", {}, {}), 402, {"message": "Out of credits"}, True),
+    (lambda: sync_api.create_generation("key", {}, {}), 401, {"message": "Wrong key"}, False),
+])
+def test_a_provider_saying_the_account_is_out_of_credit_is_told_so(monkeypatch, call, status, body, out_of_credit):
+    answering(monkeypatch, status, body)
+    error = raised(call)
+    assert (error.kind, error.out_of_credit) == ("setup", out_of_credit)
+    assert error.message.endswith("is out of credit." if out_of_credit else "needs attention.")
+
+
 PROVIDER_CALLS = [
     lambda: kling_api.get("key", "/v1/anything"),
     lambda: elevenlabs_api.subscription("key"),
@@ -197,6 +223,13 @@ def test_the_person_is_told_what_they_can_act_on_and_the_log_what_the_provider_s
     assert MissingApiKeyError("kling", "Set KLING_API_KEY in .env").message == (
         "kling can't be used right now: Mythra's account or setup with it needs attention."
     )
+
+
+def test_only_a_setup_problem_is_out_of_credit():
+    assert ProviderError("setup", "HTTP 402", provider="Kling", out_of_credit=True).message == (
+        "Kling can't be used right now: Mythra's account with it is out of credit."
+    )
+    assert not ProviderError("busy", "HTTP 429", out_of_credit=True).out_of_credit
 
 
 def test_what_whoever_runs_mythra_has_to_look_into_gets_a_reference_to_the_log():

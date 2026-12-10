@@ -158,6 +158,17 @@ def test_a_refused_request_gives_the_apis_message(claude):
         AnthropicTextClient(OPUS).generate(TextInput("Write"))
 
 
+def test_running_out_of_credit_is_mythras_setup_though_it_comes_as_a_400(claude):
+    response = httpx2.Response(400, request=REQUEST)
+    low = "Your credit balance is too low to access the Anthropic API."
+    claude.answer = anthropic.BadRequestError(low, response=response, body=None)
+
+    with pytest.raises(ClaudeApiError) as caught:
+        AnthropicTextClient(OPUS).generate(TextInput("Write"))
+    assert (caught.value.kind, caught.value.out_of_credit) == ("setup", True)
+    assert caught.value.message == "Claude can't be used right now: Mythra's account with it is out of credit."
+
+
 def test_says_when_the_api_isnt_reachable(claude):
     claude.answer = anthropic.APIConnectionError(request=REQUEST)
 

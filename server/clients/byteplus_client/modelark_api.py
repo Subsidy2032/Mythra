@@ -10,9 +10,10 @@ import json
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Iterable
 from typing import Any
 
-from server.clients.errors import ProblemKind, ProviderError, http_kind, not_reached
+from server.clients.errors import ProblemKind, ProviderError, http_kind, http_out_of_credit, not_reached
 
 # Singapore (ap-southeast-1), where the account's key and models are. A key only works in its own region.
 API_URL = "https://ark.ap-southeast.bytepluses.com/api/v3"
@@ -47,6 +48,8 @@ CODE_KINDS: dict[str, ProblemKind] = {
     "OutputAudioSensitiveContentDetected": "refused",
     "InputMediaMayContainRealPerson": "refused",
 }
+# The codes among those that say the account is out of credit: in arrears, or its trial quota used up.
+OUT_OF_CREDIT_CODES = ("AccountOverdueError", "ServiceOverdue", "QuotaExceeded")
 
 
 class ModelArkApiError(ProviderError):
@@ -83,11 +86,15 @@ def download(url: str) -> bytes:
 
 def code_kind(code: Any, fallback: ProblemKind) -> ProblemKind:
     """The kind of problem an error code says, or fallback for a code it doesn't know (or none)."""
-    if isinstance(code, str):
-        for known, kind in CODE_KINDS.items():
-            if code == known or code.startswith(known + "."):
-                return kind
+    for known, kind in CODE_KINDS.items():
+        if _coded(code, (known,)):
+            return kind
     return fallback
+
+
+def _coded(code: Any, known: Iterable[str]) -> bool:
+    """Whether an error code is one of known, or starts with one ("QuotaExceeded.Trial" is a QuotaExceeded)."""
+    return isinstance(code, str) and any(code == each or code.startswith(each + ".") for each in known)
 
 
 def _request(key: str, url: str, body: bytes | None = None) -> Any:
@@ -107,7 +114,10 @@ def _refusal(status: int, error: dict[str, Any], fallback: str) -> ModelArkApiEr
     code, message = error.get("code"), error.get("message")
     said = f"{message or fallback or 'no details'} ({code or 'no code'})"
     return ModelArkApiError(
-        code_kind(code, http_kind(status)), f"BytePlus refused the request (HTTP {status}): {said}", message
+        code_kind(code, http_kind(status)),
+        f"BytePlus refused the request (HTTP {status}): {said}",
+        message,
+        out_of_credit=_coded(code, OUT_OF_CREDIT_CODES) or http_out_of_credit(status),
     )
 
 

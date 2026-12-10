@@ -128,3 +128,113 @@
   font-size: 0.85rem;
   color: var(--success);
 }
+
+/* Prices: a card per platform, with its billing and its models' rates. */
+
+.cards {
+  display: grid;
+  gap: 12px;
+}
+
+.card {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.planForm {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  align-items: end;
+  gap: 10px;
+}
+
+.planRow {
+  display: contents;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  grid-column: 1 / -1;
+}
+
+.rates {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  align-items: end;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.rates > .modelName,
+.rates > .warning,
+.rates > .error {
+  grid-column: 1 / -1;
+}
+
+.rate {
+  gap: 4px;
+}
+
+/* Settings that can't be used now. */
+.unused {
+  padding: 12px 14px;
+  font-size: 0.9rem;
+  color: var(--warning);
+  border: 1px solid var(--warning);
+  border-radius: 12px;
+}
+
+.unused p,
+.unused ul {
+  margin: 0 0 6px;
+}
+
+/* Limits: a row per group or model. */
+
+.limits {
+  display: grid;
+  gap: 8px;
+}
+
+.limit {
+  display: grid;
+  grid-template-columns: minmax(180px, 1.4fr) repeat(3, minmax(90px, 0.6fr)) auto;
+  align-items: end;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.limit > div:first-child {
+  display: grid;
+  gap: 2px;
+}
+
+.limit > .actions {
+  grid-column: auto;
+  flex-wrap: nowrap;
+}
+
+.limit > .error {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 720px) {
+  .limit {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .limit > div:first-child,
+  .limit > .actions {
+    grid-column: 1 / -1;
+  }
+}

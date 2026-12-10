@@ -6,7 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, NonNegativeFloat, PositiveFloat, PositiveInt
 
 from server.clients.api_keys import ApiKey
 from server.clients.base_client import BaseClient
@@ -14,8 +14,9 @@ from server.clients.payloads import AudioOutput, Voice
 from server.constants.ai_platforms import Model, ModelType
 from server.costs.estimates import Costs, OutputCost, OutputCosts, ProjectCosts, SceneCosts
 from server.costs.ledger import Spent
-from server.costs.prices import CURRENCY
+from server.costs.prices import CURRENCY, PaidBilling
 from server.deployment.keys import MAX_API_KEY_CHARS, StoredKey
+from server.deployment.settings import LimitView, PlatformPricesView, Unused
 from server.production.assembly import (
     CARD_MARGIN,
     DUCK_DB,
@@ -703,6 +704,47 @@ class KeyTestOut(BaseModel):
 
     works: bool | None
     message: str
+
+
+class PlanIn(Body):
+    """A platform's billing and plan, replacing the file's entry whole (see server/costs/prices.py)."""
+
+    billing: PaidBilling
+    plan_prices: dict[str, NonNegativeFloat] = {}
+    plan_price: NonNegativeFloat | None = None
+    allowance: PositiveFloat | None = None
+
+    def value(self) -> dict:
+        """As the prices file would give it: only the plan fields set."""
+        return {key: value for key, value in self.model_dump().items() if value is not None and value != {}}
+
+
+class RatesIn(Body):
+    """A model's rates for a billing, by meter: dollars per use, plan units by allowance. None for a billing goes back
+    to the file's."""
+
+    billing: PaidBilling
+    rates: dict[str, NonNegativeFloat]
+
+
+class LimitIn(Body):
+    """A limit's fields over the file's; null clears one (at_once back to one at a time)."""
+
+    at_once: PositiveInt | None = None
+    per_minute: PositiveInt | None = None
+    per_day: PositiveInt | None = None
+
+
+class PricesOut(BaseModel):
+    currency: str = CURRENCY
+    platforms: list[PlatformPricesView]
+    unused: list[Unused]
+
+
+class LimitsOut(BaseModel):
+    groups: list[LimitView]
+    models: list[LimitView]
+    unused: list[Unused]
 
 
 class DefaultModelOut(BaseModel):

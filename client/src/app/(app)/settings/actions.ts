@@ -3,7 +3,23 @@
 import { redirect } from "next/navigation";
 
 import { act, errorState, type SaveState } from "@/lib/action-errors";
-import { deleteApiKey, setApiKey, setDefaultModel, testApiKey, type ApiModelChoice, type KeyTest } from "@/lib/api";
+import {
+  deleteApiKey,
+  resetLimit,
+  resetModelRates,
+  resetPlatformPrices,
+  setApiKey,
+  setDefaultModel,
+  setLimit,
+  setModelRates,
+  setPlatformPrices,
+  testApiKey,
+  type ApiModelChoice,
+  type Billing,
+  type KeyTest,
+  type LimitFields,
+  type PlanEntry,
+} from "@/lib/api";
 import type { ModelType } from "@/lib/project-form";
 import { getSessionToken } from "@/lib/session";
 
@@ -46,4 +62,49 @@ export async function checkApiKey(platform: string): Promise<KeyState> {
 /** Removes a platform's API key; its models can't run until another is set. */
 export async function removeApiKey(platform: string): Promise<SaveState> {
   return act((token) => deleteApiKey(token, platform));
+}
+
+/** Sets a platform's billing and plan, over the list's. */
+export async function savePlan(platform: string, plan: Partial<PlanEntry>): Promise<SaveState> {
+  return act((token) => setPlatformPrices(token, platform, plan));
+}
+
+/** Goes back to the list's billing and plan. */
+export async function resetPlan(platform: string): Promise<SaveState> {
+  return act((token) => resetPlatformPrices(token, platform));
+}
+
+/** Sets a model's rates for the billing in use, per one unit; none go back to the list's. */
+export async function saveRates(
+  platform: string,
+  modelId: string,
+  billing: Billing,
+  rates: Record<string, number>,
+): Promise<SaveState> {
+  return act((token) => setModelRates(token, platform, modelId, billing, rates));
+}
+
+/** Goes back to the list's rates for a model. */
+export async function resetRates(platform: string, modelId: string): Promise<SaveState> {
+  return act((token) => resetModelRates(token, platform, modelId));
+}
+
+/** Sets a group's or a model's limit, over the list's; none set goes back to it. */
+export async function saveLimit(name: string, fields: Partial<LimitFields>): Promise<SaveState> {
+  return act((token) => (Object.keys(fields).length ? setLimit(token, name, fields) : resetLimit(token, name)));
+}
+
+/** Goes back to the list's limit. */
+export async function clearLimit(name: string): Promise<SaveState> {
+  return act((token) => resetLimit(token, name));
+}
+
+/** Forgets a setting that can't be used now, by its kind and name, so the list's is used without a warning. */
+export async function forgetSetting(kind: string, name: string): Promise<SaveState> {
+  return act((token) => {
+    if (kind === "limit") return resetLimit(token, name);
+    if (kind === "platform_price") return resetPlatformPrices(token, name);
+    const [platform, ...id] = name.split("/");
+    return resetModelRates(token, platform, id.join("/"));
+  });
 }

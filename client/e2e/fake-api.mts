@@ -110,6 +110,11 @@ let jobs: FakeJob[] = [];
 let defaults: Record<string, string> = {};
 // The API keys set on the settings page, by platform: only their last characters, as the real API keeps them shown.
 let apiKeys: Record<string, { hint: string | null; updated_at: string }> = {};
+// This deployment's own prices and limits, as the settings page saved them: platforms' entries, models' rates by billing
+// ("platform/id"), and limits by group or model.
+let ownPlatforms: Record<string, Record<string, unknown>> = {};
+let ownRates: Record<string, Record<string, Record<string, number>>> = {};
+let ownLimits: Record<string, Record<string, number>> = {};
 
 // The models that can run. Those that aren't the default of their type are there to be chosen instead.
 const MODELS = [
@@ -142,6 +147,13 @@ const MODELS = [
 const KEY_PLATFORMS = [{ platform: "keyed", provider: "Keyed", note: "A test key" }];
 // The key the fake provider takes when one is tested.
 const GOOD_KEY = "good-key-1234";
+// The list prices, as server/model_prices.toml gives them: the keyed platform per use, the fake one fake.
+const LIST_PLATFORMS: Record<string, { billing: string }> = { keyed: { billing: "per_use" }, fake: { billing: "fake" } };
+const LIST_RATES: Record<string, Record<string, number>> = { "keyed/keyed-video": { seconds: 0.1 } };
+// The list limits, as server/model_limits.toml gives them.
+const LIST_GROUPS: Record<string, { models: string[]; at_once: number }> = {
+  gpu: { models: ["fake/fake-image", "fake/fake-video"], at_once: 1 },
+};
 // The types the settings page lists, in the API's order (ModelType).
 const MODEL_TYPES = ["text", "image", "video", "speech", "music", "sound", "lipsync"];
 
@@ -183,6 +195,82 @@ function keyInfos() {
     updated_by: platform in apiKeys ? "alice" : null,
     can_test: true,
   }));
+}
+
+/** The prices table, as GET /settings/prices gives it, worked out as the real API does. */
+function priceTable() {
+  const plan = (entry: Record<string, unknown>): Record<string, unknown> => ({
+    plan_prices: {},
+    plan_price: null,
+    allowance: null,
+    ...entry,
+  });
+  return {
+    currency: "USD",
+    unused: [],
+    platforms: Object.entries(LIST_PLATFORMS).map(([platform, listed]) => {
+      const own = ownPlatforms[platform] ?? null;
+      const inUse = plan(own ?? listed);
+      const billing = inUse.billing as string;
+      return {
+        platform,
+        provider: KEY_PLATFORMS.find((each) => each.platform === platform)?.provider ?? "Fake",
+        editable: !["free", "fake"].includes(listed.billing),
+        file: plan(listed),
+        own,
+        plan: inUse,
+        updated_at: own ? new Date(0).toISOString() : null,
+        updated_by: own ? "alice" : null,
+        problem: null,
+        models: MODELS.filter((model) => model.platform === platform && platform === "keyed").map((model) => {
+          const name = modelName(model);
+          const mine = ownRates[name] ?? {};
+          const fromList = listed.billing === billing ? (LIST_RATES[name] ?? {}) : {};
+          const own = mine[billing] ?? {};
+          return {
+            model_id: model.id,
+            type: model.type,
+            own_billings: Object.keys(mine).sort(),
+            updated_at: Object.keys(mine).length ? new Date(0).toISOString() : null,
+            updated_by: Object.keys(mine).length ? "alice" : null,
+            problem: null,
+            meters: ["seconds"].map((meter) => ({
+              meter,
+              label: meter,
+              per: 1,
+              file: fromList[meter] ?? null,
+              own: own[meter] ?? null,
+              rate: own[meter] ?? fromList[meter] ?? null,
+            })),
+          };
+        }),
+      };
+    }),
+  };
+}
+
+/** The limits table, as GET /settings/limits gives it. */
+function limitTable() {
+  const view = (name: string, models: string[], listed: { at_once: number } | null) => {
+    const own = ownLimits[name] ?? null;
+    const file = listed && { at_once: listed.at_once, per_minute: null, per_day: null };
+    return {
+      name,
+      models,
+      file,
+      own,
+      limit: { at_once: 1, per_minute: null, per_day: null, ...file, ...own },
+      updated_at: own ? new Date(0).toISOString() : null,
+      updated_by: own ? "alice" : null,
+      problem: null,
+    };
+  };
+  const grouped = new Set(Object.values(LIST_GROUPS).flatMap((group) => group.models));
+  return {
+    groups: Object.entries(LIST_GROUPS).map(([name, group]) => view(name, group.models, group)),
+    models: MODELS.map(modelName).filter((name) => !grouped.has(name)).map((name) => view(name, [], null)),
+    unused: [],
+  };
 }
 
 function keyPlatform(platform: string) {
@@ -1198,7 +1286,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       200,
       {
         ...{ projects: [...projects.values()], deletedProjects, suggestions, voiceLists, spokenSamples, jobs },
-        ...{ scenes: sceneState(), workflowChanges, defaults, apiKeys },
+        ...{ scenes: sceneState(), workflowChanges, defaults, apiKeys, ownPlatforms, ownRates, ownLimits },
       },
     ],
     "public",
@@ -1223,6 +1311,9 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       jobs = [];
       defaults = initialDefaults();
       apiKeys = {};
+      ownPlatforms = {};
+      ownRates = {};
+      ownLimits = {};
       failUploads = Boolean(body.failUploads);
       return [204];
     },
@@ -1296,6 +1387,80 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   ["GET", /^\/models$/, async () => [200, listedModels()], "active"],
   ["GET", /^\/settings\/default-models$/, async () => [200, defaultModels()], "active"],
   ["GET", /^\/settings\/keys$/, async () => [200, keyInfos()], "active"],
+  ["GET", /^\/settings\/prices$/, async () => [200, priceTable()], "active"],
+  [
+    "PUT",
+    /^\/settings\/prices\/platforms\/([\w-]+)$/,
+    async (request, [platform]) => {
+      const listed = LIST_PLATFORMS[platform];
+      if (!listed) throw new HttpError(404, `No client runs ${platform} models`);
+      if (["free", "fake"].includes(listed.billing)) {
+        throw new HttpError(400, `${platform}'s models cost nothing, so its billing can't be changed`);
+      }
+      const plan = await readJson(request);
+      if (plan.billing === "allowance" && plan.plan_price === undefined && plan.plan_prices === undefined) {
+        throw new HttpError(400, "an allowance needs plan_prices or plan_price");
+      }
+      ownPlatforms[platform] = plan;
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "DELETE",
+    /^\/settings\/prices\/platforms\/([\w-]+)$/,
+    async (_request, [platform]) => {
+      delete ownPlatforms[platform];
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/settings\/prices\/models\/([\w-]+)\/([\w.-]+)$/,
+    async (request, [platform, id]) => {
+      const { billing, rates } = (await readJson(request)) as { billing: string; rates: Record<string, number> };
+      const name = `${platform}/${id}`;
+      const mine = { ...ownRates[name], [billing]: rates };
+      if (!Object.keys(rates).length) delete mine[billing];
+      if (Object.keys(mine).length) ownRates[name] = mine;
+      else delete ownRates[name];
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "DELETE",
+    /^\/settings\/prices\/models\/([\w-]+)\/([\w.-]+)$/,
+    async (_request, [platform, id]) => {
+      delete ownRates[`${platform}/${id}`];
+      return [204];
+    },
+    "active",
+  ],
+  ["GET", /^\/settings\/limits$/, async () => [200, limitTable()], "active"],
+  [
+    "PUT",
+    /^\/settings\/limits\/(?:groups\/([\w-]+)|models\/([\w-]+\/[\w.-]+))$/,
+    async (request, [group, model]) => {
+      const name = group ?? model;
+      if (model && Object.values(LIST_GROUPS).some((each) => each.models.includes(model))) {
+        throw new HttpError(400, `${model} shares its group's limit; set the group's instead`);
+      }
+      ownLimits[name] = (await readJson(request)) as Record<string, number>;
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "DELETE",
+    /^\/settings\/limits\/(?:groups\/([\w-]+)|models\/([\w-]+\/[\w.-]+))$/,
+    async (_request, [group, model]) => {
+      delete ownLimits[group ?? model];
+      return [204];
+    },
+    "active",
+  ],
   [
     "PUT",
     /^\/settings\/keys\/([\w-]+)$/,

@@ -123,7 +123,7 @@ class Estimator:
 
     @classmethod
     def for_user(cls, ledger: Ledger, user_id: int | None) -> "Estimator":
-        return cls(ledger.prices, ledger.takes_per_output(user_id), ledger.typical_usage(user_id))
+        return cls(ledger.prices.current_prices(), ledger.takes_per_output(user_id), ledger.typical_usage(user_id))
 
     def takes_per_output(self, step: str) -> float:
         known = self._takes_per_output.get(step)

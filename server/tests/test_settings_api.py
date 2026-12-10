@@ -158,3 +158,73 @@ def test_a_key_is_tested_with_its_provider(client, monkeypatch, caplog):
     assert asked == ["kling-secret-1a2b", "typo"]
     assert "kling-secret" not in caplog.text
     assert client.post("/settings/keys/sync/test", json={}).json()["detail"] == "No key is set for sync.so"
+
+
+# Prices and limits
+
+
+def test_the_prices_say_where_each_comes_from(client):
+    client.put("/settings/prices/models/kling/kling-4.0", json={"billing": "per_use", "rates": {"seconds": 0.12}})
+
+    prices = client.get("/settings/prices").json()
+
+    assert prices["currency"] == "USD" and prices["unused"] == []
+    kling = next(each for each in prices["platforms"] if each["platform"] == "kling")
+    assert (kling["provider"], kling["editable"], kling["plan"]["billing"]) == ("Kling", True, "per_use")
+    assert kling["models"][0]["meters"] == [
+        {"meter": "seconds", "label": "seconds", "per": 1, "file": 0.157, "own": 0.12, "rate": 0.12},
+    ]
+    assert kling["models"][0]["updated_by"] == "tester"
+
+
+def test_a_platforms_plan_and_a_models_rates_are_set_and_reset(client, pipeline):
+    plan = {"billing": "allowance", "plan_price": 32, "allowance": 5000000}
+    assert client.put("/settings/prices/platforms/byteplus", json=plan).status_code == 204
+    rates = {"billing": "allowance", "rates": {"tokens": 1}}
+    assert client.put("/settings/prices/models/byteplus/dreamina-seedance-2-5-260628", json=rates).status_code == 204
+
+    platforms = client.get("/settings/prices").json()["platforms"]
+    byteplus = next(each for each in platforms if each["platform"] == "byteplus")
+    assert byteplus["own"] == {"billing": "allowance", "plan_price": 32.0, "allowance": 5000000.0}
+    assert byteplus["models"][0]["meters"][0]["rate"] == 1
+
+    assert client.delete("/settings/prices/platforms/byteplus").status_code == 204
+    assert client.delete("/settings/prices/models/byteplus/dreamina-seedance-2-5-260628").status_code == 204
+    assert pipeline.settings.own() == []
+
+
+def test_prices_that_cant_be_set(client):
+    def refused(path, body):
+        response = client.put(path, json=body)
+        return response.status_code, response.json()["detail"]
+
+    assert refused("/settings/prices/platforms/local", {"billing": "per_use"}) == (
+        400, "Local's models cost nothing, so its billing can't be changed",
+    )
+    assert refused("/settings/prices/platforms/kling", {"billing": "allowance"})[1] == (
+        "an allowance needs plan_prices or plan_price"
+    )
+    assert refused("/settings/prices/models/sync/sync-3", {"billing": "per_use", "rates": {"seconds": 1}})[0] == 400
+    assert refused("/settings/prices/models/sync/nope", {"billing": "per_use", "rates": {}})[0] == 404
+    assert client.put("/settings/prices/platforms/kling", json={"billing": "free"}).status_code == 422
+
+
+def test_limits_are_set_and_reset(client, pipeline):
+    assert client.put("/settings/limits/groups/sync", json={"at_once": 3}).status_code == 204
+    own = {"at_once": 2, "per_minute": 10}
+    assert client.put("/settings/limits/models/kling/kling-4.0", json=own).status_code == 204
+
+    limits = client.get("/settings/limits").json()
+
+    sync = next(each for each in limits["groups"] if each["name"] == "sync")
+    assert (sync["file"]["at_once"], sync["own"], sync["limit"]["at_once"]) == (1, {"at_once": 3}, 3)
+    kling = next(each for each in limits["models"] if each["name"] == "kling/kling-4.0")
+    assert (kling["file"], kling["limit"]) == (None, {"at_once": 2, "per_minute": 10, "per_day": None})
+    refused = client.put("/settings/limits/models/sync/sync-3", json={"at_once": 2})
+    assert refused.status_code == 400 and "shares the sync group's limit" in refused.json()["detail"]
+    assert client.put("/settings/limits/groups/cloud", json={"at_once": 2}).status_code == 404
+    assert client.put("/settings/limits/groups/sync", json={"at_once": 0}).status_code == 422
+
+    assert client.delete("/settings/limits/groups/sync").status_code == 204
+    assert client.delete("/settings/limits/models/kling/kling-4.0").status_code == 204
+    assert pipeline.settings.own() == []

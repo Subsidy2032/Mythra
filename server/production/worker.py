@@ -27,7 +27,7 @@ from server.config import get_settings
 from server.logs import configure_logging, log_context, log_event
 from server.production.failures import Failure, failure_of
 from server.production.jobs import HEARTBEAT_SECONDS, DailyLimitError, Job, JobQueue
-from server.production.limits import Limits, load_limits
+from server.production.limits import LimitSource
 from server.production.models import AssetKind, required
 from server.production.pipeline import NEEDS_WORK, Pipeline, StepFailedError, StepNotReadyError
 from server.production.target import Action
@@ -82,13 +82,13 @@ class Worker:
         name: str | None = None,
         *,
         threads: int | None = None,
-        limits: Limits | None = None,
+        limits: LimitSource | None = None,
     ) -> None:
         self.pipeline = pipeline
         self.queue = queue
         self.name = name or f"{socket.gethostname()}:{os.getpid()}"
         self.threads = threads or get_settings().mythra_worker_threads
-        self.limits = limits or load_limits()
+        self.limits: LimitSource = limits or pipeline.settings
         self._runs: dict[int, _Run] = {}
         # The IDs of the jobs held, replaced whole, so the heartbeat thread reads them without a lock.
         self._held: frozenset[int] = frozenset()
@@ -310,12 +310,14 @@ class Worker:
                 raise StepNotReadyError(f"{action.step} can't run yet: {state.blockers.describe(action.target)}")
             startable.append(action)
         free = self._free_threads()
+        # The limits as they are now (the settings page may have changed them), the same for every action here.
+        limits = self.limits.current_limits()
         for action in startable:
             if len(claimed) >= free:
                 waits.append((action, self._busy_reason()))
                 continue
             state = readiness[action]
-            limit = None if state.model is None else self.limits.limit_for(state.model)
+            limit = None if state.model is None else limits.limit_for(state.model)
             try:
                 reason = self.queue.start_generation(job, action, limit, state.exclusive)
             except DailyLimitError as error:
@@ -421,8 +423,7 @@ def main() -> None:
     pipeline.keys.check()
     BaseClient.use_key_source(pipeline.keys)
     settings = get_settings()
-    worker = Worker(pipeline, JobQueue(pipeline.store.sessions), threads=settings.mythra_worker_threads,
-                    limits=load_limits())
+    worker = Worker(pipeline, JobQueue(pipeline.store.sessions), threads=settings.mythra_worker_threads)
     worker.run_forever(settings.mythra_worker_poll_seconds)
 
 

@@ -485,3 +485,34 @@ class ApiKeyRow(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     # Who set it; NULL when that user is gone.
     updated_by: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+
+
+SETTING_KINDS = ("platform_price", "model_price", "limit")
+
+
+class DeploymentSettingRow(Base):
+    """A price or a limit this deployment set on the settings page, over the tracked file's (server/model_prices.toml,
+    server/model_limits.toml); see server/deployment/settings.py. Only what was changed is here."""
+
+    __tablename__ = "deployment_settings"
+    __table_args__ = (CheckConstraint(_one_of("kind", SETTING_KINDS), name="kind"),)
+
+    kind: Mapped[str] = mapped_column(String(16), primary_key=True)
+    # A platform, a model ("platform/id"), or a limits group.
+    name: Mapped[str] = mapped_column(Text, primary_key=True)
+    # As the file would give it: a platform's whole entry, a model's rates by billing, a limit's fields.
+    value: Mapped[dict] = mapped_column(JSONB)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Who set it; NULL when that user is gone.
+    updated_by: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class SettingsVersionRow(Base):
+    """How many times the deployment's settings have changed: one row, counted up with every change, so each process
+    knows to read them again without reading them all every time."""
+
+    __tablename__ = "settings_version"
+    __table_args__ = (CheckConstraint("id = 1", name="one_row"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    version: Mapped[int] = mapped_column(Integer, server_default=text("0"))

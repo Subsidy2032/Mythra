@@ -1,3 +1,5 @@
+import re
+
 import pytest
 from conftest import KIT_MODELS
 
@@ -36,12 +38,12 @@ def test_a_model_that_isnt_listed_runs_one_request_at_a_time_without_limits_per_
     assert Limits.parse({}).limit_for(MODELS["kit-image"]) == Limit("kit/kit-image")
 
 
-def test_overrides_set_what_they_give_and_keep_the_rest():
+def test_own_limits_set_what_they_give_and_keep_the_rest():
     limits = Limits.parse(SAMPLE, {
-        "gpu": 2,
+        "gpu": {"at_once": 2},
         "kit/kit-speech": {"per_minute": 10},
         "kit/kit-text": {"per_day": 5000},
-        "kit/kit-music": 4,
+        "kit/kit-music": {"at_once": 4},
     })
     assert limits.limit_for(MODELS["kit-video"]) == Limit("gpu", at_once=2)
     assert limits.limit_for(MODELS["kit-speech"]) == Limit("kit/kit-speech", at_once=3, per_minute=10)
@@ -72,19 +74,28 @@ def test_invalid_limits_are_refused(data, message):
         Limits.parse(data)
 
 
+def test_null_clears_a_field():
+    limits = Limits.parse(SAMPLE, {"kit/kit-text": {"per_minute": None, "at_once": None}})
+    assert limits.limit_for(MODELS["kit-text"]) == Limit("kit/kit-text", at_once=1, per_day=1000)
+
+
 @pytest.mark.parametrize(
-    "overrides, message",
+    "own, message",
     [
-        ({"kit/kit-image": 2}, "shares the gpu group's limit; set the group's instead"),
-        ({"cpu": 2}, "No group 'cpu'"),
-        ({"gpu": 0}, "gpu.at_once: Input should be greater than or equal to 1"),
+        ({"kit/kit-image": {"at_once": 2}}, "shares the gpu group's limit; set the group's instead"),
+        ({"cpu": {"at_once": 2}}, "No group 'cpu'"),
+        ({"gpu": {"at_once": 0}}, "gpu.at_once: Input should be greater than or equal to 1"),
         ({"gpu": {"per_minute": 0}}, "gpu.per_minute"),
         ({"gpu": {"per_hour": 5}}, "gpu.per_hour: Extra inputs"),
     ],
 )
-def test_invalid_overrides_are_refused(overrides, message):
-    with pytest.raises(LimitsConfigError, match=message):
-        Limits.parse(SAMPLE, overrides)
+def test_own_limits_that_cant_be_used_are_left_out_and_say_why(own, message):
+    limits = Limits.parse(SAMPLE, own)
+
+    [(name, reason)] = limits.unused.items()
+    assert name == next(iter(own))
+    assert re.search(message, reason)
+    assert limits.limit_for(MODELS["kit-image"]) == Limit("gpu", at_once=1)
 
 
 def test_limits_are_loaded_from_a_file(tmp_path):
@@ -94,9 +105,9 @@ def test_limits_are_loaded_from_a_file(tmp_path):
         '[models]\n"kit/kit-speech" = 2\n"kit/kit-text" = { per_minute = 5 }\n'
     )
 
-    limits = load_limits(path, overrides={"gpu": 3})
+    limits = load_limits(path)
 
-    assert limits.limit_for(MODELS["kit-image"]) == Limit("gpu", at_once=3)
+    assert limits.limit_for(MODELS["kit-image"]) == Limit("gpu", at_once=1)
     assert limits.limit_for(MODELS["kit-speech"]) == Limit("kit/kit-speech", at_once=2)
     assert limits.limit_for(MODELS["kit-text"]) == Limit("kit/kit-text", per_minute=5)
 
@@ -109,11 +120,11 @@ def test_a_broken_file_is_named(tmp_path, text, message):
     path = tmp_path / "limits.toml"
     path.write_text(text)
     with pytest.raises(LimitsConfigError, match=message):
-        load_limits(path, overrides={})
+        load_limits(path)
 
 
 def test_the_limits_file_loads_and_names_only_models_clients_declare():
-    named = load_limits(overrides={}).models()
+    named = load_limits().models()
 
     assert named
     assert named <= {str(model) for model in BaseClient.declared_models()}

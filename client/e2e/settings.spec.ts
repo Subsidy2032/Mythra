@@ -75,3 +75,59 @@ test("a provider's key is saved, tested, shown by its end and removed, and its m
   await expect(keyed.getByTestId("key-state")).toHaveText("Not set, so its models can't run.");
   expect((await apiState(request)).apiKeys).toEqual({});
 });
+
+test("a negotiated rate and a resource pack are saved over the list's prices, and reset", async ({ page, request }) => {
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+  await page.goto("/settings");
+  const keyed = section(page, "Prices").getByRole("group", { name: "Keyed", exact: true });
+  await expect(keyed.getByTestId("plan-source")).toHaveText("The list price");
+  await expect(section(page, "Prices")).toContainText("Fake: free, so there's nothing to set.");
+
+  const video = keyed.getByRole("group", { name: "keyed-video" });
+  await expect(video.getByLabel("$ per second")).toHaveAttribute("placeholder", "0.1");
+  await video.getByLabel("$ per second").fill("0.08");
+  await video.getByRole("button", { name: "Save rates" }).click();
+  await expect(video).toContainText("In use: 0.08");
+  expect((await apiState(request)).ownRates).toEqual({ "keyed/keyed-video": { per_use: { seconds: 0.08 } } });
+
+  await keyed.getByLabel("Billing").selectOption("allowance");
+  await expect(keyed).toContainText("Rates are kept for each billing");
+  await keyed.getByLabel(/^Plan price/).fill("32");
+  await keyed.getByLabel(/^Allowance/).fill("5000");
+  await keyed.getByRole("button", { name: "Save billing" }).click();
+  await expect(keyed.getByTestId("plan-source")).toContainText("This deployment's, set by alice");
+  expect((await apiState(request)).ownPlatforms.keyed).toEqual({ billing: "allowance", plan_price: 32, allowance: 5000 });
+  // By allowance, the per-use rate doesn't count, so the model isn't priced until it has one in the plan's units.
+  await expect(video).toContainText("Not priced");
+  await expect(video.getByLabel("Plan units per second")).toBeVisible();
+
+  await keyed.getByRole("button", { name: "Use the list's billing" }).click();
+  await expect(keyed.getByTestId("plan-source")).toHaveText("The list price");
+  await video.getByRole("button", { name: "Use the list's rates" }).click();
+  await expect(video).toContainText("In use: 0.1");
+  const state = await apiState(request);
+  expect([state.ownPlatforms, state.ownRates]).toEqual([{}, {}]);
+});
+
+test("a group's and a model's limits are saved over the list's, and reset", async ({ page, request }) => {
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+  await page.goto("/settings");
+  const gpu = section(page, "Limits").getByRole("group", { name: "gpu" });
+  await expect(gpu).toContainText("Shared by fake/fake-image, fake/fake-video");
+  await expect(gpu.getByLabel("At once")).toHaveAttribute("placeholder", "1");
+  await gpu.getByLabel("At once").fill("3");
+  await gpu.getByLabel("Per minute").fill("20");
+  await gpu.getByRole("button", { name: "Save" }).click();
+  await expect(gpu).toContainText("This deployment's, set by alice");
+  expect((await apiState(request)).ownLimits).toEqual({ gpu: { at_once: 3, per_minute: 20 } });
+
+  await gpu.getByLabel("Per minute").fill("2.5");
+  await gpu.getByRole("button", { name: "Save" }).click();
+  await expect(gpu.getByRole("alert")).toHaveText("A limit is a whole number, 1 or more.");
+
+  await gpu.getByRole("button", { name: "Use the list's" }).click();
+  await expect(gpu).toContainText("The list price");
+  expect((await apiState(request)).ownLimits).toEqual({});
+});

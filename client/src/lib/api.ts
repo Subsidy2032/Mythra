@@ -624,6 +624,76 @@ export type ApiKeyInfo = {
 /** What a provider said of a key: it took it (true), refused it (false), or couldn't say (null). */
 export type KeyTest = { works: boolean | null; message: string };
 
+/** How a platform is billed: per use, by a plan's allowance, free (this machine) or fake (the mock). */
+export type Billing = "per_use" | "allowance" | "free" | "fake";
+
+/** A platform's billing and plan: for an allowance, its price (by the plan's name, or one) and what it allows. */
+export type PlanEntry = {
+  billing: Billing;
+  plan_prices: Record<string, number>;
+  plan_price: number | null;
+  allowance: number | null;
+};
+
+/** A model's rate for one meter under the billing in use, per one unit: the list's, this deployment's, in use. */
+export type MeterPrice = {
+  meter: string;
+  label: string;
+  // How many units the page shows a rate for (a million tokens).
+  per: number;
+  file: number | null;
+  own: number | null;
+  rate: number | null;
+};
+
+export type ModelPrices = {
+  model_id: string;
+  type: string;
+  meters: MeterPrice[];
+  // The billings this deployment set rates for.
+  own_billings: string[];
+  updated_at: string | null;
+  updated_by: string | null;
+  // Why its own rates can't be used, if they can't.
+  problem: string | null;
+};
+
+export type PlatformPrices = {
+  platform: string;
+  provider: string;
+  // Whether its billing can be set here: not a free or fake platform.
+  editable: boolean;
+  file: PlanEntry | null;
+  own: Partial<PlanEntry> | null;
+  plan: PlanEntry | null;
+  updated_at: string | null;
+  updated_by: string | null;
+  problem: string | null;
+  models: ModelPrices[];
+};
+
+/** A setting this deployment saved that can't be used now (its group or model is gone), with why. */
+export type UnusedSetting = { kind: string; name: string; reason: string };
+
+export type PriceTable = { currency: string; platforms: PlatformPrices[]; unused: UnusedSetting[] };
+
+export type LimitFields = { at_once: number; per_minute: number | null; per_day: number | null };
+
+/** A group's or a model's limit: the list's (null: one at a time), this deployment's fields, and the one in use. */
+export type LimitInfo = {
+  name: string;
+  // A group's models; empty for a model.
+  models: string[];
+  file: LimitFields | null;
+  own: Partial<LimitFields> | null;
+  limit: LimitFields;
+  updated_at: string | null;
+  updated_by: string | null;
+  problem: string | null;
+};
+
+export type LimitTable = { groups: LimitInfo[]; models: LimitInfo[]; unused: UnusedSetting[] };
+
 /** What a project and a scene of a workflow are called, in lowercase. */
 export type Names = { project: string; projects: string; scene: string; scenes: string };
 
@@ -1713,6 +1783,62 @@ export function deleteApiKey(token: string, platform: string): Promise<void> {
 export function testApiKey(token: string, platform: string, key?: string): Promise<KeyTest> {
   const path = `/settings/keys/${encodeURIComponent(platform)}/test`;
   return request(path, { method: "POST", token, body: key === undefined ? {} : { key } });
+}
+
+/** Every platform's billing and its models' rates: the list's, this deployment's and those in use. */
+export function getPrices(token: string): Promise<PriceTable> {
+  return request("/settings/prices", { token });
+}
+
+/** Sets a platform's billing and plan, over the list's. */
+export function setPlatformPrices(token: string, platform: string, plan: Partial<PlanEntry>): Promise<void> {
+  return request(`/settings/prices/platforms/${encodeURIComponent(platform)}`, { method: "PUT", token, body: plan });
+}
+
+/** Goes back to the list's billing and plan. */
+export function resetPlatformPrices(token: string, platform: string): Promise<void> {
+  return request(`/settings/prices/platforms/${encodeURIComponent(platform)}`, { method: "DELETE", token });
+}
+
+/** Sets a model's rates for a billing, by meter, per one unit; none go back to the list's. */
+export function setModelRates(
+  token: string,
+  platform: string,
+  modelId: string,
+  billing: Billing,
+  rates: Record<string, number>,
+): Promise<void> {
+  const path = `/settings/prices/models/${encodeURIComponent(platform)}/${encodeURIComponent(modelId)}`;
+  return request(path, { method: "PUT", token, body: { billing, rates } });
+}
+
+/** Goes back to the list's rates for a model, for every billing. */
+export function resetModelRates(token: string, platform: string, modelId: string): Promise<void> {
+  const path = `/settings/prices/models/${encodeURIComponent(platform)}/${encodeURIComponent(modelId)}`;
+  return request(path, { method: "DELETE", token });
+}
+
+/** The groups' limits and every other model's. */
+export function getLimits(token: string): Promise<LimitTable> {
+  return request("/settings/limits", { token });
+}
+
+/** A limit's path: a group's by its name, a model's by "platform/id". */
+function limitPath(name: string): string {
+  const [platform, ...id] = name.split("/");
+  return id.length
+    ? `/settings/limits/models/${encodeURIComponent(platform)}/${encodeURIComponent(id.join("/"))}`
+    : `/settings/limits/groups/${encodeURIComponent(name)}`;
+}
+
+/** Sets a group's or a model's limit: the fields given, over the list's. */
+export function setLimit(token: string, name: string, fields: Partial<LimitFields>): Promise<void> {
+  return request(limitPath(name), { method: "PUT", token, body: fields });
+}
+
+/** Goes back to the list's limit. */
+export function resetLimit(token: string, name: string): Promise<void> {
+  return request(limitPath(name), { method: "DELETE", token });
 }
 
 /** The voices a speech model offers. */

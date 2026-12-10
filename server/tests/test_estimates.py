@@ -175,10 +175,10 @@ def test_a_model_without_a_price_leaves_a_gap(pipeline, project_id, kit, user):
 
     video = outputs(costs)[("video", "shot_01")]
     assert video.per_take is None and video.expected is None and video.needs_work
-    assert "doesn't say how kit is billed" in (video.gap or "")
+    assert "No billing is set for kit" in (video.gap or "")
     assert not costs.total.complete
     # Said once, though every output of the scene has it.
-    assert costs.total.gaps.count("Video: model_prices.toml doesn't say how kit is billed") == 1
+    assert costs.total.gaps.count("Video: No billing is set for kit: set it in Settings") == 1
 
 
 def test_a_must_match_props_image_costs_nothing(priced, pid, kit, user):

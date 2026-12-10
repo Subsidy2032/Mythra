@@ -36,8 +36,9 @@ from server.clients.voices import VoiceCloning, Voices
 from server.constants.ai_platforms import Model, ModelType
 from server.costs.estimates import OutputCosts, ProjectCosts, SceneCosts
 from server.costs.ledger import ChargeKind, Ledger
-from server.costs.prices import Prices, load_prices
+from server.costs.prices import PriceSource
 from server.deployment.keys import ApiKeyStore
+from server.deployment.settings import DeploymentSettings
 from server.logs import log_context, log_event
 from server.production import changes, costs, dependents
 from server.production.audio import read_audio
@@ -316,13 +317,17 @@ class Pipeline:
         self,
         store: ProjectStore | None = None,
         *,
-        prices: Prices | None = None,
+        prices: PriceSource | None = None,
         ledger: Ledger | None = None,
         keys: ApiKeyStore | None = None,
+        settings: DeploymentSettings | None = None,
     ) -> None:
         self.store = store or ProjectStore.from_settings()
+        # The prices and limits this deployment set on the settings page, over the tracked files' (an invalid file
+        # stops the process from starting).
+        self.settings = settings or DeploymentSettings(self.store.sessions)
         # What model calls cost, and the record of every call (server/costs/).
-        self.prices = prices or load_prices()
+        self.prices: PriceSource = prices or self.settings
         self.ledger = ledger or Ledger(self.store.sessions, self.prices)
         # Providers' API keys, as set on the settings page. Clients get theirs once the process gives the store to
         # BaseClient.use_key_source (the API and the worker do when they start).

@@ -1,4 +1,6 @@
-# What models cost, for the costs Mythra records and estimates (server/costs/prices.py). Amounts are in US dollars.
+# What models cost, for the costs Mythra records and estimates (server/costs/prices.py), as a new deployment starts.
+# Amounts are in US dollars. A deployment sets its own on the client's settings page (a negotiated rate, its plan),
+# which are kept in the database over these (server/deployment/settings.py).
 #
 # Each platform is billed one of four ways (billing):
 #   per_use    each call at its model's rates; a subscription the account pays as well isn't counted
@@ -6,13 +8,14 @@
 #              allowance, so the model's rates are in the plan's units. The plan and its allowance are read from the
 #              provider where its client can tell; plan_prices gives each plan's price by the name the provider reports
 #              (plan_price for one price), and allowance how many units a plan allows, for a client that can't tell.
+#              A model's rates here count only while its platform is billed as this file says: rates in dollars and
+#              in plan units aren't the same, so a deployment billed otherwise sets its own.
 #   free       nothing: models that run on this machine
 #   fake       nothing, and their takes don't count toward how many takes you usually make (the mock)
 #
 # A model's rates are per unit of what its client reports it used (its METERS, see docs/model-catalog.md), such as
 # input_tokens, output_tokens, seconds, frames or credits. The numbers are each provider's list prices for its entry
-# plan, from its own pricing page. MYTHRA_MODEL_PRICES overrides any platform or model for this deployment's plans:
-# MYTHRA_MODEL_PRICES='{"elevenlabs": {"plan_price": 99}, "sync/sync-3": {"frames": 0.00508}}'.
+# plan, from its own pricing page.
 
 [platforms.local]
 billing = "free"
@@ -30,8 +33,8 @@ billing = "per_use"
 billing = "per_use"
 
 [platforms.kling]
-# Paid from the account's balance. With a resource package instead, set billing = "allowance", plan_price (what the
-# package cost) and allowance (its units), and give kling-4.0 in units: 1 unit a second at 720p.
+# Paid from the account's balance. With a resource package instead, set it on the settings page: billed by allowance,
+# its price and units, and kling-4.0's rate in units (1 unit a second at 720p).
 billing = "per_use"
 
 [platforms.elevenlabs]
@@ -48,13 +51,10 @@ plan_prices = { free = 0, starter = 5, creator = 22, pro = 99, scale = 330, busi
 billing = "per_use"
 
 [platforms.byteplus]
-# ModelArk charges by the tokens a video is made of. This account's Seedance 2.5 Light resource pack: 5 million tokens
-# for $32 (2026-12-07), for that model only, at up to 720p, for 90 days. Once it's used up or expired, calls are paid
-# from the account's balance at the list price per million tokens instead, which isn't modelled: give that as
-# billing = "per_use" and the model's tokens rate in dollars.
-billing = "allowance"
-plan_price = 32
-allowance = 5_000_000
+# ModelArk charges by the tokens a video is made of, paid from the account's balance. A resource pack (such as Seedance
+# 2.5 Light's, 5 million tokens for $32 for 90 days, 2026-12-07) is set on the settings page: billed by allowance, its
+# price and tokens, and the model's rate of 1 token a token.
+billing = "per_use"
 
 [models."anthropic/claude-opus-5-5"]
 # $4 / $20 per million input / output tokens; output includes thinking (https://platform.claude.com/docs/en/about-claude/pricing).
@@ -87,8 +87,9 @@ seconds = 0.10
 seconds = 0.157
 
 [models."byteplus/dreamina-seedance-2-5-260628"]
-# In the resource pack's tokens: each one is a token.
-tokens = 1
+# $10.70 per million tokens without a video input ($6.40 with one, which isn't sent), at 480p and 720p, as pages quoting
+# ModelArk's price list give it (2026-12-10; its own page is drawn in the browser).
+tokens = 0.0000107
 
 [models."elevenlabs/eleven_v4"]
 # In the plan's credits: the character-cost ElevenLabs reports.

@@ -10,6 +10,8 @@ import styles from "./settings.module.css";
 const SECTIONS: RailItem[] = [
   { id: "api-keys", label: "API keys", icon: "key" },
   { id: "default-models", label: "Default models", icon: "models" },
+  { id: "prices", label: "Prices", icon: "price" },
+  { id: "limits", label: "Limits", icon: "gauge" },
 ];
 
 /** The settings page: its heading and sections, beside the rail that lists them. */

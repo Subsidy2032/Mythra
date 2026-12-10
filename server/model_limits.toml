@@ -6,8 +6,8 @@
 # is at_once.
 #
 # Providers usually limit an account by its plan; the numbers here are those of a provider's entry plan, from its own
-# documentation. MYTHRA_MODEL_LIMITS overrides any group or model for this deployment's accounts, such as
-# MYTHRA_MODEL_LIMITS='{"sync": 3, "anthropic/claude-opus-5-5": {"per_minute": 5000}}'.
+# documentation, as a new deployment starts. A deployment sets its own accounts' on the client's settings page, which are
+# kept in the database over these (server/deployment/settings.py).
 
 # Models in a group share its limits.
 
@@ -60,8 +60,7 @@ models = ["sync/sync-3", "sync/lipsync-2-pro", "sync/lipsync-2"]
 #   give one; there's no limit per minute (https://kling.ai/document-api/api/get-started/concurrency-rules.md). Set
 #   your package's.
 # - openai/gpt-image-2.5-*: OpenAI limits images per minute by usage tier. Its model page couldn't be checked; a copy of
-#   it gives 5 a minute on tier 1. Check yours in the dashboard and set, for example,
-#   MYTHRA_MODEL_LIMITS='{"openai/gpt-image-2.5-flare": {"at_once": 5, "per_minute": 5}}'.
+#   it gives 5 a minute on tier 1. Check yours in the dashboard and set it on the settings page.
 # - google/gemini-omni-1.1-flash: Google limits requests per minute and per day by tier, per project, shown in AI
 #   Studio (https://ai.google.dev/gemini-api/docs/rate-limits); the documentation gives no numbers for video models.
 # - byteplus/dreamina-seedance-2-5-260628: ModelArk's limits on requests a minute and tasks at once couldn't be read

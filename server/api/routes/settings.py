@@ -1,10 +1,23 @@
-"""Settings for every project and for the deployment's accounts with providers: the model each type defaults to in new
-projects, and providers' API keys."""
+"""Settings for every project and for the deployment's accounts with providers: providers' API keys, the model each type
+defaults to in new projects, and the prices and limits this deployment set over the tracked files'."""
 
 from fastapi import APIRouter
 
 from server.api.deps import CurrentUserDep, PipelineDep
-from server.api.schemas import ApiKeyIn, ApiKeyOut, DefaultModelOut, KeyTestIn, KeyTestOut, ModelChoiceIn, ModelOut
+from server.api.schemas import (
+    ApiKeyIn,
+    ApiKeyOut,
+    DefaultModelOut,
+    KeyTestIn,
+    KeyTestOut,
+    LimitIn,
+    LimitsOut,
+    ModelChoiceIn,
+    ModelOut,
+    PlanIn,
+    PricesOut,
+    RatesIn,
+)
 from server.clients.base_client import BaseClient
 from server.constants.ai_platforms import Model, ModelType
 from server.production.pipeline import Pipeline
@@ -58,6 +71,66 @@ def test_api_key(platform: str, body: KeyTestIn, pipeline: PipelineDep) -> KeyTe
     costs nothing. A key it refuses is an answer, not an error: works says which."""
     result = pipeline.keys.test(platform, body.key)
     return KeyTestOut(works=result.works, message=result.message)
+
+
+@router.get("/prices")
+def prices(pipeline: PipelineDep) -> PricesOut:
+    """Every platform a client runs, with its billing and plan and its models' rates: the file's, this deployment's
+    and those in use, and settings that can't be used now."""
+    return PricesOut(platforms=pipeline.settings.price_table(), unused=pipeline.settings.unused())
+
+
+@router.put("/prices/platforms/{platform}", status_code=204)
+def set_platform_prices(platform: str, body: PlanIn, pipeline: PipelineDep, user: CurrentUserDep) -> None:
+    """Set a platform's billing and plan, replacing the file's entry; calls are priced by it from then on."""
+    pipeline.settings.set_platform(platform, body.value(), user_id=user.id)
+
+
+@router.delete("/prices/platforms/{platform}", status_code=204)
+def reset_platform_prices(platform: str, pipeline: PipelineDep, user: CurrentUserDep) -> None:
+    """Go back to the file's billing and plan."""
+    pipeline.settings.reset("platform_price", platform, user_id=user.id)
+
+
+@router.put("/prices/models/{platform}/{model_id}", status_code=204)
+def set_model_rates(platform: str, model_id: str, body: RatesIn, pipeline: PipelineDep, user: CurrentUserDep) -> None:
+    """Set a model's rates for a billing, over the file's; they count while its platform is billed so."""
+    pipeline.settings.set_rates(f"{platform}/{model_id}", body.billing, body.rates, user_id=user.id)
+
+
+@router.delete("/prices/models/{platform}/{model_id}", status_code=204)
+def reset_model_rates(platform: str, model_id: str, pipeline: PipelineDep, user: CurrentUserDep) -> None:
+    """Go back to the file's rates, for every billing."""
+    pipeline.settings.reset("model_price", f"{platform}/{model_id}", user_id=user.id)
+
+
+@router.get("/limits")
+def limits(pipeline: PipelineDep) -> LimitsOut:
+    """The groups' limits and every other model's: the file's, this deployment's and those in use."""
+    groups, models = pipeline.settings.limit_table()
+    return LimitsOut(groups=groups, models=models, unused=pipeline.settings.unused())
+
+
+@router.put("/limits/groups/{group}", status_code=204)
+def set_group_limit(group: str, body: LimitIn, pipeline: PipelineDep, user: CurrentUserDep) -> None:
+    """Set a group's limit, the fields given over the file's; workers use it from their next start of a generation."""
+    pipeline.settings.set_limit(group, body.model_dump(exclude_unset=True), user_id=user.id)
+
+
+@router.delete("/limits/groups/{group}", status_code=204)
+def reset_group_limit(group: str, pipeline: PipelineDep, user: CurrentUserDep) -> None:
+    pipeline.settings.reset("limit", group, user_id=user.id)
+
+
+@router.put("/limits/models/{platform}/{model_id}", status_code=204)
+def set_model_limit(platform: str, model_id: str, body: LimitIn, pipeline: PipelineDep, user: CurrentUserDep) -> None:
+    """Set a model's own limit (not one in a group), the fields given over the file's."""
+    pipeline.settings.set_limit(f"{platform}/{model_id}", body.model_dump(exclude_unset=True), user_id=user.id)
+
+
+@router.delete("/limits/models/{platform}/{model_id}", status_code=204)
+def reset_model_limit(platform: str, model_id: str, pipeline: PipelineDep, user: CurrentUserDep) -> None:
+    pipeline.settings.reset("limit", f"{platform}/{model_id}", user_id=user.id)
 
 
 def _shown(pipeline: Pipeline, model: Model | None) -> ModelOut | None:

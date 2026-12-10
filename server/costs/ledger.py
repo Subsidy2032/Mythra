@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from server.clients.logged_client import Call
 from server.clients.usage import Usage
-from server.costs.prices import Priced, Prices
+from server.costs.prices import Priced, PriceSource
 from server.db.tables import ChargeRow, SlotRow, TakeRow
 from server.production.store import slot_key_of, target_matches
 from server.production.target import Target
@@ -70,8 +70,9 @@ class ProjectSpending:
 
 
 class Ledger:
-    def __init__(self, sessions: sessionmaker[Session], prices: Prices) -> None:
+    def __init__(self, sessions: sessionmaker[Session], prices: PriceSource) -> None:
         self.sessions = sessions
+        # Where the prices in use come from: they can change while the process runs (the settings page).
         self.prices = prices
 
     # Recording
@@ -92,7 +93,8 @@ class Ledger:
         calls = list(calls)
         if not calls:
             return []
-        priced = [self.prices.cost(call.model, call.usage) for call in calls]
+        prices = self.prices.current_prices()
+        priced = [prices.cost(call.model, call.usage) for call in calls]
         with self.sessions.begin() as session:
             slot_id = None
             if project_id is not None and step is not None and target is not None:
@@ -171,6 +173,7 @@ class Ledger:
     def takes_per_output(self, user_id: int | None) -> dict[str, TakesPerOutput]:
         """By step, how many takes the user made of its outputs, over how many outputs. Only calls that made a take
         count, and none of fake models' (the mock)."""
+        fake = self.prices.current_prices().fake_platforms() or {""}
         with self.sessions() as session:
             query = (
                 select(ChargeRow.step, func.count(), func.count(ChargeRow.slot_id.distinct()))
@@ -180,7 +183,7 @@ class Ledger:
                     ChargeRow.take.is_not(None),
                     ChargeRow.slot_id.is_not(None),
                     ChargeRow.step.is_not(None),
-                    func.split_part(ChargeRow.model, "/", 1).not_in(self.prices.fake_platforms() or {""}),
+                    func.split_part(ChargeRow.model, "/", 1).not_in(fake),
                 )
                 .group_by(ChargeRow.step)
             )

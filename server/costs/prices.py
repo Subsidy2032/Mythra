@@ -1,49 +1,49 @@
-"""What model calls cost: read from server/model_prices.toml, with the MYTHRA_MODEL_PRICES setting over it.
+"""What model calls cost: the list prices in server/model_prices.toml, with this deployment's own set on the settings
+page over them (server/deployment/settings.py).
 
 Each platform is billed one of four ways (its `billing`):
     per_use    each call at its model's rates, in dollars; a subscription the account pays as well isn't counted
     allowance  calls use up a plan's allowance (credits, characters, units): a unit costs the plan's price divided by
                its allowance, so a model's rates are in the plan's units. The plan and its allowance are read from the
-               provider where its client can tell (SubscriptionInfo), else given in the file.
+               provider where its client can tell (SubscriptionInfo), else given.
     free       nothing: models that run on this machine
     fake       nothing, and their takes don't count toward how a user works (the mock, for development and tests)
+
+A platform's own entry replaces the file's whole (its billing and plan go together). A model's rates mean dollars under
+per_use and plan units under allowance, so its own rates are kept by billing, and only those of the billing in use
+count; the file's count only while the platform is billed as the file says.
 
     prices = load_prices()
     prices.cost(model, {"seconds": 5})   # Priced(cost=Decimal("0.785"), reason=None)
 """
 
-import threading
-import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import Field, NonNegativeFloat, PositiveFloat, model_validator
 
-from server.clients.base_client import BaseClient
-from server.clients.usage import Subscription, SubscriptionInfo, Usage
-from server.config import get_settings
 from server.config_files import read_toml, validate
 from server.constants.ai_platforms import Model
+from server.costs.plans import Plans, SubscriptionOf
 from server.paths import MODEL_PRICES_FILE
 from server.production.models import Id, Record
 
 # Every amount is in this currency.
 CURRENCY = "USD"
-# How long a plan read from a provider is used before it's asked again, and how long a failed read is (a key not set
-# yet, say) before trying again.
-SUBSCRIPTION_SECONDS = 3600
-FAILED_SUBSCRIPTION_SECONDS = 300
 
 Billing = Literal["per_use", "allowance", "free", "fake"]
+# The billings a deployment can choose on the settings page; free and fake are the file's.
+PaidBilling = Literal["per_use", "allowance"]
 ModelName = Annotated[str, Field(pattern=r"^[^/\s]+/[^/\s]+$")]
 Meter = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")]
+Rates = dict[Meter, NonNegativeFloat]
 
 
 class PricesConfigError(ValueError):
-    """The prices file, or the setting over it, is invalid."""
+    """The prices file, or a price set on the settings page, is invalid."""
 
 
 @dataclass(frozen=True)
@@ -54,7 +54,7 @@ class Priced:
     reason: str | None = None
 
 
-class _Platform(Record):
+class PlatformPrices(Record):
     billing: Billing
     # For an allowance: the plan's price by the name its provider reports, or one price; and how many units it allows,
     # when its client can't ask the provider.
@@ -63,7 +63,7 @@ class _Platform(Record):
     allowance: PositiveFloat | None = None
 
     @model_validator(mode="after")
-    def _plan_for_allowances_only(self) -> "_Platform":
+    def _plan_for_allowances_only(self) -> "PlatformPrices":
         has_plan = bool(self.plan_prices) or self.plan_price is not None or self.allowance is not None
         if self.billing == "allowance" and not self.plan_prices and self.plan_price is None:
             raise ValueError("an allowance needs plan_prices or plan_price")
@@ -73,50 +73,88 @@ class _Platform(Record):
 
 
 class _File(Record):
-    platforms: dict[Id, _Platform] = {}
+    platforms: dict[Id, PlatformPrices] = {}
     # Each model's rate per unit of each meter its client reports.
-    models: dict[ModelName, dict[Meter, NonNegativeFloat]] = {}
+    models: dict[ModelName, Rates] = {}
 
 
-type SubscriptionOf = Callable[[Model], Subscription | None]
+class _OwnRates(Record):
+    # A model's own rates, by the billing they're for.
+    rates: dict[PaidBilling, Rates]
+
+
+class PriceSource(Protocol):
+    def current_prices(self) -> "Prices":
+        """The prices to use now."""
+        ...
 
 
 class Prices:
     def __init__(
         self,
-        platforms: Mapping[str, _Platform],
+        platforms: Mapping[str, PlatformPrices],
         models: Mapping[str, Mapping[str, float]],
         *,
+        plans: Plans | None = None,
         subscription_of: SubscriptionOf | None = None,
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] | None = None,
+        unused: Mapping[tuple[str, str], str] | None = None,
     ) -> None:
         self._platforms = dict(platforms)
         self._models = {name: dict(rates) for name, rates in models.items()}
-        self._subscription_of = subscription_of or _client_subscription
-        self._clock = clock
-        # Plans read from providers, by platform, with when they were read.
-        self._subscriptions: dict[str, tuple[float, Subscription | None]] = {}
-        self._lock = threading.Lock()
+        self._plans = plans or (Plans(subscription_of, clock) if clock else Plans(subscription_of))
+        # This deployment's own prices that couldn't be used, by kind and name, with why.
+        self.unused = dict(unused or {})
 
     @classmethod
-    def parse(cls, data: Mapping, overrides: Mapping[str, Mapping[str, Any]] | None = None, **options: Any) -> "Prices":
-        """Prices from a prices file's contents, with overrides over them: by platform name (setting any of its
-        fields) or model name ("platform/id", setting rates), each keeping what it doesn't set."""
+    def parse(
+        cls,
+        data: Mapping,
+        own_platforms: Mapping[str, Any] | None = None,
+        own_rates: Mapping[str, Any] | None = None,
+        **options: Any,
+    ) -> "Prices":
+        """Prices from a prices file's contents (PricesConfigError when it's invalid), with this deployment's own over
+        them: platforms' entries by name, and models' rates ("platform/id") by billing. An own price that can't be used
+        is left out, and listed in unused with why, rather than refused: what's stored was checked when it was saved."""
         parsed = validate(_File, data, PricesConfigError)
         platforms = dict(parsed.platforms)
-        models = {name: dict(rates) for name, rates in parsed.models.items()}
-        for key, override in (overrides or {}).items():
-            if "/" in key:
-                rates = validate(_File, {"models": {key: override}}, PricesConfigError).models[key]
-                models[key] = {**models.get(key, {}), **rates}
-            else:
-                current = platforms[key].model_dump(exclude_unset=True) if key in platforms else {}
-                platforms[key] = validate(_Platform, {**current, **override}, PricesConfigError, key)
-        return cls(platforms, models, **options)
+        unused: dict[tuple[str, str], str] = {}
+        for name, value in (own_platforms or {}).items():
+            try:
+                platforms[name] = validate(PlatformPrices, value, PricesConfigError)
+            except PricesConfigError as error:
+                unused[("platform_price", name)] = str(error)
+        own: dict[str, dict[PaidBilling, Rates]] = {}
+        for name, value in (own_rates or {}).items():
+            try:
+                validate(_File, {"models": {name: {}}}, PricesConfigError)
+                own[name] = dict(validate(_OwnRates, {"rates": value}, PricesConfigError).rates)
+            except PricesConfigError as error:
+                unused[("model_price", name)] = str(error)
+        models: dict[str, dict[str, float]] = {}
+        for name in {*parsed.models, *own}:
+            platform = name.split("/", 1)[0]
+            entry, listed = platforms.get(platform), parsed.platforms.get(platform)
+            if entry is None:
+                continue
+            rates = dict(parsed.models.get(name, {})) if listed and listed.billing == entry.billing else {}
+            if entry.billing in ("per_use", "allowance"):
+                rates.update(own.get(name, {}).get(entry.billing, {}))  # pyright: ignore[reportArgumentType]
+            if rates:
+                models[name] = rates
+        return cls(platforms, models, unused=unused, **options)
+
+    def current_prices(self) -> "Prices":
+        return self
 
     def billing(self, platform: str) -> Billing | None:
         entry = self._platforms.get(platform)
         return None if entry is None else entry.billing
+
+    def platform(self, platform: str) -> PlatformPrices | None:
+        """The platform's entry in use: its own, else the file's."""
+        return self._platforms.get(platform)
 
     def counts(self, model: Model | str) -> bool:
         """Whether calls of the model count toward how a user works: all but fake models'."""
@@ -130,27 +168,30 @@ class Prices:
         return set(self._platforms)
 
     def rates(self, model: Model | str) -> dict[str, float] | None:
+        """The model's rates in use, by meter."""
         return self._models.get(str(model))
 
     def models(self) -> set[str]:
         return set(self._models)
 
-    def cost(self, model: Model, usage: Usage) -> Priced:
+    def cost(self, model: Model, usage: Mapping[str, float]) -> Priced:
         """What a call that used usage cost, in CURRENCY."""
         entry = self._platforms.get(model.platform)
         if entry is None:
-            return Priced(None, f"model_prices.toml doesn't say how {model.platform} is billed")
+            return Priced(None, f"No billing is set for {model.platform}: set it in Settings")
         if entry.billing in ("free", "fake"):
             return Priced(Decimal(0))
         rates = self._models.get(str(model))
+        under = "per use" if entry.billing == "per_use" else "by allowance"
         if rates is None:
-            return Priced(None, f"model_prices.toml has no prices for {model}")
+            return Priced(None, f"No price is set for {model} billed {under}: set one in Settings")
         total = Decimal(0)
         for meter, amount in usage.items():
             if not amount:
                 continue
             if meter not in rates:
-                return Priced(None, f"model_prices.toml has no price for {model}'s {meter.replace('_', ' ')}")
+                said = meter.replace("_", " ")
+                return Priced(None, f"No price is set for {model}'s {said} billed {under}: set one in Settings")
             total += _decimal(amount) * _decimal(rates[meter])
         if entry.billing == "allowance":
             unit, reason = self._unit_value(model, entry)
@@ -159,56 +200,40 @@ class Prices:
             total *= unit
         return Priced(total)
 
-    def _unit_value(self, model: Model, entry: _Platform) -> tuple[Decimal | None, str | None]:
+    def _unit_value(self, model: Model, entry: PlatformPrices) -> tuple[Decimal | None, str | None]:
         """What one unit of an allowance platform's plan is worth: its price divided by its allowance."""
-        subscription = self._subscription(model)
+        subscription = self._plans.of(model)
         if subscription is not None:
             price = entry.plan_prices.get(subscription.name, entry.plan_price)
             if price is None:
-                return None, (f"{model.platform}'s account is on the {subscription.name} plan, which "
-                              "model_prices.toml doesn't price")
+                return None, f"{model.platform}'s account is on the {subscription.name} plan, whose price isn't set"
             allowance = subscription.allowance
         else:
             price, allowance = entry.plan_price, entry.allowance
             if price is None or allowance is None:
-                return None, (f"{model.platform}'s plan couldn't be read; give its plan_price and allowance in "
-                              "model_prices.toml")
+                return None, f"{model.platform}'s plan couldn't be read: set its price and allowance in Settings"
         if allowance <= 0:
             return None, f"{model.platform}'s plan allows nothing"
         return _decimal(price) / _decimal(allowance), None
 
-    def _subscription(self, model: Model) -> Subscription | None:
-        """The platform's plan as its provider reports it, read at most once in SUBSCRIPTION_SECONDS (once in
-        FAILED_SUBSCRIPTION_SECONDS while it can't be read); None when it can't be read."""
-        with self._lock:
-            cached = self._subscriptions.get(model.platform)
-            if cached is not None:
-                read_at, subscription = cached
-                fresh_for = SUBSCRIPTION_SECONDS if subscription is not None else FAILED_SUBSCRIPTION_SECONDS
-                if self._clock() - read_at < fresh_for:
-                    return subscription
-        try:
-            subscription = self._subscription_of(model)
-        except Exception:
-            subscription = None
-        with self._lock:
-            self._subscriptions[model.platform] = (self._clock(), subscription)
-        return subscription
 
-
-def load_prices(path: Path = MODEL_PRICES_FILE, overrides: Mapping[str, Mapping[str, Any]] | None = None) -> Prices:
-    """The prices in path, with overrides (the MYTHRA_MODEL_PRICES setting by default) over them."""
+def load_prices(path: Path = MODEL_PRICES_FILE, **options: Any) -> Prices:
+    """The prices in path alone, without this deployment's own."""
     data = read_toml(path, PricesConfigError)
     try:
-        return Prices.parse(data, get_settings().mythra_model_prices if overrides is None else overrides)
+        return Prices.parse(data, **options)
     except PricesConfigError as error:
         raise PricesConfigError(f"{path.name}: {error}") from error
 
 
-def _client_subscription(model: Model) -> Subscription | None:
-    """The plan the model's client reads from its provider, or None for a client that can't."""
-    client = BaseClient.get_client_class(model.platform, model.type)(model)
-    return client.subscription() if isinstance(client, SubscriptionInfo) else None
+def meter_scale(meter: str) -> int:
+    """How many units of a meter the settings page shows a rate for, so rates are easy to read: a million tokens, a
+    thousand characters, else one."""
+    if meter == "tokens" or meter.endswith("_tokens"):
+        return 1_000_000
+    if meter == "characters":
+        return 1000
+    return 1
 
 
 def _decimal(value: float) -> Decimal:

@@ -645,7 +645,10 @@ def _rules(
             "the shot is that shot's moment seen nearer from the same angle, with everything it shows already in "
             "that shot's picture (a closer two-shot of people seated in the wide shot): its picture is then cropped "
             "out of the earlier one, exactly as it is. Leave crop false for another angle, or a moment that's "
-            "changed."
+            "changed. A crop is at most about twice as close as the earlier picture (half its width), so it suits a "
+            "medium shot or two-shot of people already seen in a wide shot, not a tight close-up. When a shot only "
+            "needs to show people or things already in an earlier wide picture from nearer, prefer that shot's angle "
+            "and crop it: a picture drawn again rarely keeps every seat, prop and light the same."
         )
     if rules.optional_keyframes:
         paragraphs.append(

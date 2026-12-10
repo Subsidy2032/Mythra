@@ -209,6 +209,9 @@ def test_the_script_is_asked_whether_a_matched_shot_is_cropped(pipeline, project
     [prompt] = kit.calls_of(ModelType.TEXT)
     assert '"crop": false' in prompt
     assert "Set crop to true as well" in prompt
+    # It's told how close a crop can come, and to prefer one where it fits.
+    assert "at most about twice as close as the earlier picture" in prompt
+    assert "prefer that shot's angle and crop it" in prompt
 
 
 def test_the_api_says_where_a_crop_is_placed_and_takes_one_drawn(client, made):

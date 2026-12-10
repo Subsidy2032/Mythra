@@ -24,6 +24,7 @@ export const RULES: ProjectRules = {
   card_positions: ["top_left", "top", "top_right", "left", "center", "right", "bottom_left", "bottom", "bottom_right"],
   card_margin: 0.05,
   max_graphic_bytes: 10 * 1024 * 1024,
+  min_crop_width: 0.2,
   mix: {
     voice_db: 0,
     clip_db: 0,
@@ -86,7 +87,7 @@ export const RULES: ProjectRules = {
     { name: "script", label: "Script", scope: "scene", model_type: "text", media: "script", uploadable: false, changeable: false, settings: [], frame: null },
     { name: "reference_image", label: "Reference images", scope: "asset", model_type: "image", media: "image", uploadable: true, changeable: true, settings: [], frame: null },
     { name: "voice", label: "Voice", scope: "shot", model_type: "speech", media: "audio", uploadable: true, changeable: false, settings: [], frame: null },
-    { name: "keyframe", label: "Keyframe", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, settings: [], frame: "first" },
+    { name: "keyframe", label: "Keyframe", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, settings: ["crop"], frame: "first" },
     { name: "end_frame", label: "End frame", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, settings: [], frame: "last" },
     { name: "video", label: "Video", scope: "shot", model_type: "video", media: "video", uploadable: true, changeable: true, settings: [], frame: null },
     { name: "lipsync", label: "Lip sync", scope: "shot", model_type: "lipsync", media: "video", uploadable: true, changeable: false, settings: ["speaker", "needed"], frame: null },

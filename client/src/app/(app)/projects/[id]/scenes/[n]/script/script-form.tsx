@@ -436,6 +436,16 @@ function ShotCard({
               <span className={controls.hint}>Its keyframe is drawn with that shot&apos;s, keeping its place, clothes and light.</span>
             </label>
           )}
+          {matchable.length > 0 && shot.matchShot && (
+            <label className={`${styles.wide} ${styles.check}`}>
+              <input type="checkbox" checked={shot.crop} onChange={(event) => onChange({ crop: event.target.checked })} />
+              Cropped out of that shot&apos;s keyframe
+              <span className={controls.hint}>
+                For the same moment seen nearer from the same angle: its keyframe is a piece of that one, enlarged, so everything stays exactly as it is
+                there. The keyframe&apos;s panel shows where it&apos;s cut.
+              </span>
+            </label>
+          )}
         </>
       )}
       {frames && <p className={`${styles.wide} ${styles.leftOut}`}>{frames}</p>}

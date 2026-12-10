@@ -145,6 +145,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
             numbering={numbering}
             sceneName={workflow.names.scene}
             picture={workflow.picture}
+            script={script}
           />
           <EditorLoader
             token={token}

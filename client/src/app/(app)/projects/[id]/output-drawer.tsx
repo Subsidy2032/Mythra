@@ -4,6 +4,7 @@ import {
   getAssetSlot,
   getChangeReferences,
   getDependents,
+  getFoundCrop,
   getFoundSpeaker,
   getOutputCosts,
   getReferenceChangeReferences,
@@ -15,17 +16,19 @@ import {
   type Numbering,
   type Project,
   type ProjectRules,
+  type Script,
   type SlotStatus,
   type Take,
   type TakeInput,
   type Target,
 } from "@/lib/api";
+import { aspectOf } from "@/lib/crop";
 import { capitalized, keyframeStep } from "@/lib/workflow";
 import { referenceUrl, takeUrl } from "@/lib/files";
 import { sceneLabels, scenePlace } from "@/lib/numbering";
 import { cellState, describeOutputs, editsWait, outputKey, parseOutputKey, slotOf, turnedOff } from "@/lib/scene-board";
 
-import { TakeDrawer, type ChangeImage, type MadeFrom, type SeedInUse, type SpeakerPicture } from "./take-drawer";
+import { TakeDrawer, type ChangeImage, type CropInfo, type MadeFrom, type SeedInUse, type SpeakerPicture } from "./take-drawer";
 
 /** The character, location or prop a reference image is of. */
 function entryOf(project: Project, { asset_kind, asset_id }: Target) {
@@ -152,6 +155,31 @@ function speakerPicture(
   return { kind, url: takeUrl(project.id, slotOf(status.step, status.target), status.selected), take: status.selected };
 }
 
+/**
+ * Where a cropped shot's keyframe is cut out of (the keyframe step's, step) the keyframe of the shot it matches
+ * (source): that shot's name and its keyframe in use, and where it's placed (found).
+ */
+function cropInfo(
+  project: Project,
+  rules: ProjectRules,
+  statuses: SlotStatus[],
+  step: string,
+  target: Target,
+  source: string,
+  numbering: Numbering,
+  found: CropInfo["found"],
+): CropInfo {
+  const status = statuses.find((each) => each.step === step && each.target.shot === source);
+  const selected = status?.selected ?? null;
+  return {
+    source: sceneLabels(numbering, target.scene!).shot(source),
+    picture: status && selected !== null ? { url: takeUrl(project.id, slotOf(step, status.target), selected), take: selected } : null,
+    found,
+    aspect: aspectOf(project.aspect_ratio),
+    minWidth: rules.min_crop_width,
+  };
+}
+
 /** The seed the output's next run uses, saying where it's inherited from: its entry or the project. */
 function seedOf(project: Project, status: SlotStatus, modelType: string | null): SeedInUse {
   const inherited =
@@ -167,7 +195,8 @@ function seedOf(project: Project, status: SlotStatus, modelType: string | null):
  * The take drawer of the output the page's ?output= names (see outputKey), among the outputs the page shows
  * (statuses); nothing if it names none of them, or one that isn't needed. scene: the page's scene, null on the project's page. closeHref: the
  * page without the drawer. numbering: how the project's scenes, shots and sound effects are numbered. picture: the
- * step that makes each shot's video, which a shot without a keyframe has its speaker marked on.
+ * step that makes each shot's video, which a shot without a keyframe has its speaker marked on. script: the scene's,
+ * by which a shot's keyframe is cropped out of another's; null or left out where there's none.
  */
 export async function OutputDrawer({
   token,
@@ -181,6 +210,7 @@ export async function OutputDrawer({
   numbering,
   sceneName = "scene",
   picture,
+  script = null,
 }: {
   token: string;
   project: Project;
@@ -194,6 +224,7 @@ export async function OutputDrawer({
   // What the project's workflow calls a scene.
   sceneName?: string;
   picture?: string;
+  script?: Script | null;
 }) {
   const parsed = output ? parseOutputKey(output, rules.steps, scene) : null;
   const status = parsed && statuses.find((each) => outputKey(each) === output);
@@ -201,7 +232,11 @@ export async function OutputDrawer({
   if (!parsed || !status || (status.state === "skipped" && !turnedOff(status))) return null;
   const { step, target } = parsed;
   const marksSpeaker = step.settings.includes("speaker") && !!target.shot;
-  const [slot, models, dependents, costs, references, foundSpeaker] = await Promise.all([
+  // A keyframe cropped out of the keyframe of the shot it matches.
+  const cropped = step.settings.includes("crop") && target.shot
+    ? script?.shots.find((each) => each.id === target.shot && each.crop && each.match_shot)
+    : undefined;
+  const [slot, models, dependents, costs, references, foundSpeaker, foundCrop] = await Promise.all([
     target.asset_kind
       ? getAssetSlot(token, project.id, target.asset_kind, target.asset_id!, target.image ?? undefined)
       : getSlot(token, project.id, slotOf(step.name, target)),
@@ -223,6 +258,8 @@ export async function OutputDrawer({
         : getChangeReferences(token, project.id, slotOf(step.name, target)),
     // Where lip sync finds the speaker on the keyframe, shown until they're marked; the panel works without it.
     marksSpeaker ? getFoundSpeaker(token, project.id, slotOf(step.name, target)).catch(() => null) : null,
+    // Where a cropped keyframe is placed around its characters, shown until the user draws it; it works without.
+    cropped ? getFoundCrop(token, project.id, slotOf(step.name, target)).catch(() => null) : null,
   ]);
   const names = inputNames(project, rules, statuses, scene, output!, numbering, sceneName);
   const changeImage = changeImageOf(names, rules, scene, sceneName, numbering);
@@ -296,6 +333,7 @@ export async function OutputDrawer({
       // The speaker is marked on the shot's keyframe in use, which poster is, or for a shot without one, its video.
       speakerPicture={marksSpeaker ? speakerPicture(project, statuses, posterStep?.name, picture, target) : undefined}
       foundSpeaker={foundSpeaker}
+      crop={cropped?.match_shot ? cropInfo(project, rules, statuses, step.name, target, cropped.match_shot, numbering, foundCrop) : undefined}
     />
   );
 }

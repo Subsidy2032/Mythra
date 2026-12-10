@@ -489,6 +489,69 @@ button.input {
   justify-content: flex-start;
 }
 
+/* Where a cropped shot's keyframe is cut out of another's: that keyframe, darkened outside the crop. */
+.crop {
+  display: grid;
+  gap: 8px;
+}
+
+.crop h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.cropImage {
+  position: relative;
+  overflow: hidden;
+  background: #000;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  touch-action: none;
+  user-select: none;
+}
+
+.cropImage img {
+  display: block;
+  width: 100%;
+  height: auto;
+  pointer-events: none;
+}
+
+.cropBox {
+  position: absolute;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6), 0 0 0 9999px rgb(0 0 0 / 0.55);
+  cursor: move;
+}
+
+.cropBox[aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
+.cropBox:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* The corner that resizes it, keeping the aspect ratio. */
+.cropHandle {
+  position: absolute;
+  right: -7px;
+  bottom: -7px;
+  width: 14px;
+  height: 14px;
+  background: var(--accent);
+  border: 2px solid #fff;
+  border-radius: 3px;
+  cursor: nwse-resize;
+}
+
+.cropActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 /* Whether the output is needed: a checkbox the user turns off for one that isn't. */
 .needed {
   display: grid;

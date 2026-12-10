@@ -73,6 +73,9 @@ class Plan:
     # The seed the model is given. Planning sets the slot's pinned seed (an input, so it's hashed); a run without one
     # picks a new seed just before producing.
     seed: int | None = None
+    # Whether the run calls the step's model, which gets the seed; False for a plan carried out without it (a cropped
+    # keyframe), so a seed set for the model doesn't make its take stale, and none is recorded.
+    seeded: bool = True
 
 
 @dataclass(frozen=True)

@@ -26,6 +26,7 @@ const SCRIPT: Script = {
       last_frame: "The lamp lit",
       keyframe: true,
       match_shot: null,
+      crop: false,
       camera: "Wide",
       seconds: 6,
       location: "lighthouse",
@@ -67,7 +68,7 @@ it("goes back to the script it came from, IDs and what the script added included
   expect(input.shots[0].sounds[0]).toMatchObject({ key: -2, id: "sfx_01", start: "0.5", duration: "1.5", track: "" });
   expect(input.shots.map((shot) => shot.seconds)).toEqual(["6", ""]);
   expect(input.shots.map((shot) => shot.lineStart)).toEqual(["1.5", "0"]);
-  // The second shot is from before shots had first frames, end frames and matches.
+  // The second shot is from before shots had first frames, end frames, matches and crops.
   expect(input.shots.map((shot) => shot.firstFrame)).toEqual(["The lighthouse dark against the sky", ""]);
   expect(input.shots.map(({ endFrame, lastFrame, keyframe }) => [endFrame, lastFrame, keyframe])).toEqual([
     [true, "The lamp lit", true],
@@ -77,7 +78,7 @@ it("goes back to the script it came from, IDs and what the script added included
   expect(fromScriptInput(input)).toEqual({
     ...SCRIPT,
     ambience: { ...SCRIPT.ambience, track: null },
-    shots: [first, { ...second, first_frame: "", last_frame: "", keyframe: true, match_shot: null }],
+    shots: [first, { ...second, first_frame: "", last_frame: "", keyframe: true, match_shot: null, crop: false }],
   });
 });
 
@@ -210,6 +211,20 @@ it("asks about a shot's stills by whether it has them, not by their words", () =
   expect(referenceEntries({ ...shot, lastFrame: "At the door" })).toEqual(referenceEntries(shot));
   // A shot without a keyframe has neither.
   expect(referenceEntries({ ...shot, keyframe: false })).toMatchObject({ keyframe: false, last_frame: "", match_shot: null });
+  // Cropped only while it matches a shot.
+  expect(referenceEntries({ ...shot, crop: true })).toMatchObject({ crop: true });
+  expect(referenceEntries({ ...shot, crop: true, matchShot: "" })).toMatchObject({ crop: false });
+});
+
+it("sends a shot as cropped only while it matches one", () => {
+  const input = toScriptInput(SCRIPT);
+  const [first, second] = input.shots;
+  const sent = (shot: typeof second) => fromScriptInput({ ...input, shots: [first, shot] }).shots[1];
+
+  expect(sent({ ...second, matchShot: "shot_01", crop: true })).toMatchObject({ match_shot: "shot_01", crop: true });
+  // Kept in the form for when it matches one again, but not sent.
+  expect(sent({ ...second, matchShot: "", crop: true })).toMatchObject({ match_shot: null, crop: false });
+  expect(toScriptInput({ ...SCRIPT, shots: [SCRIPT.shots[0], { ...SCRIPT.shots[1], match_shot: "shot_01", crop: true }] }).shots[1].crop).toBe(true);
 });
 
 it("checks a shot's end frame and the shot it matches", () => {

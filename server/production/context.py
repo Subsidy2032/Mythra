@@ -117,10 +117,10 @@ class StepContext:
         return calls
 
     def plan(self, step: Step, target: Target) -> Plan:
-        """The step's plan for a target, with its seed (see seed) when there is one."""
+        """The step's plan for a target, with its seed (see seed) when there is one and the plan calls the model."""
         plan = step.plan(self, target)
         seed, _ = self.seed(step, target)
-        return plan if seed is None else dataclasses.replace(plan, seed=seed)
+        return plan if seed is None or not plan.seeded else dataclasses.replace(plan, seed=seed)
 
     def seed(self, step: Step, target: Target) -> tuple[int | None, SeedSource | None]:
         """The seed runs of a target use, and where it comes from: the output's pinned seed, else its entry's (for a

@@ -14,7 +14,8 @@ export type SoundInput = { key: number; id: string | null; description: string; 
  * firstFrame: the picture it opens on, which its keyframe shows instead of visual, "" for none. keyframe: whether its
  * video starts from one (off only where the workflow makes them optional). endFrame: whether it ends on an end frame,
  * which pictures lastFrame (kept while it's off, for when it's turned back on). matchShot: the ID of an earlier saved
- * shot whose keyframe its keyframe is drawn with, "" for none.
+ * shot whose keyframe its keyframe is drawn with, "" for none. crop: whether its keyframe is cropped out of that
+ * shot's instead (kept while it matches none, for when it does again).
  */
 export type ShotInput = {
   key: number;
@@ -25,6 +26,7 @@ export type ShotInput = {
   endFrame: boolean;
   lastFrame: string;
   matchShot: string;
+  crop: boolean;
   camera: string;
   seconds: string;
   location: string;
@@ -58,7 +60,7 @@ export function blankSound(): SoundInput {
 export function blankShot(): ShotInput {
   return {
     ...{ key: newKey(), id: null, visual: "", firstFrame: "", camera: "", seconds: "", location: "", characters: [], props: [], images: {} },
-    ...{ keyframe: true, endFrame: false, lastFrame: "", matchShot: "" },
+    ...{ keyframe: true, endFrame: false, lastFrame: "", matchShot: "", crop: false },
     ...{ lineKind: "narration", speaker: "", line: "", lineStart: "0", sounds: [] },
   };
 }
@@ -98,6 +100,7 @@ export function toScriptInput(script: Script | null): ScriptInput {
       endFrame: Boolean(shot.last_frame?.trim()),
       lastFrame: shot.last_frame ?? "",
       matchShot: shot.match_shot ?? "",
+      crop: shot.crop ?? false,
       camera: shot.camera,
       seconds: shot.seconds == null ? "" : String(shot.seconds),
       location: shot.location ?? "",
@@ -147,6 +150,8 @@ export function fromScriptInput(input: ScriptInput): Script {
       keyframe: shot.keyframe,
       last_frame: shot.keyframe && shot.endFrame ? shot.lastFrame.trim() : "",
       match_shot: shot.keyframe && shot.matchShot ? shot.matchShot : null,
+      // Only a shot that matches one is cropped out of it.
+      crop: shot.keyframe && !!shot.matchShot && shot.crop,
       camera: shot.camera.trim(),
       seconds: shot.seconds.trim() ? Number(shot.seconds) : null,
       ...shotEntries(shot),
@@ -179,6 +184,7 @@ export function referenceEntries(shot: ShotInput): ShotEntries {
     keyframe: shot.keyframe,
     last_frame: shot.keyframe && shot.endFrame ? "yes" : "",
     match_shot: shot.keyframe && shot.matchShot ? shot.matchShot : null,
+    crop: shot.keyframe && !!shot.matchShot && shot.crop,
   };
 }
 

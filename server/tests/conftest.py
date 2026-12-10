@@ -77,6 +77,27 @@ def found_speakers(monkeypatch):
     return fake
 
 
+@pytest.fixture(autouse=True)
+def found_characters(monkeypatch):
+    """A cropped shot's keyframe is placed around its characters' faces on the keyframe it's cropped from, which the
+    fake platforms' pictures don't have, so each character looked for is found in the middle of the picture instead,
+    as a face a tenth of its height. Each call is recorded (image, looked_for, others), so a test can check who was
+    looked for; set boxes to the faces found instead, by character ID, in pixels (left, top, right, bottom)."""
+    fake = SimpleNamespace(calls=[], boxes=None)
+
+    def find_characters(image, looked_for, others=()):
+        fake.calls.append(SimpleNamespace(image=image, looked_for={key: list(each) for key, each in looked_for.items()},
+                                          others=[list(each) for each in others]))
+        width, height = struct.unpack(">II", image[16:24])
+        size = height // 10
+        middle = ((width - size) // 2, (height - size) // 2, (width + size) // 2, (height + size) // 2)
+        boxes = {character: middle for character in looked_for} if fake.boxes is None else dict(fake.boxes)
+        return speaker_faces.Seen(boxes, width, height)
+
+    monkeypatch.setattr(speaker_faces, "find_characters", find_characters)
+    return fake
+
+
 def alembic_config(connection: Connection) -> Config:
     """Alembic configuration that runs migrations on the given connection."""
     config = Config(ALEMBIC_INI_FILE)

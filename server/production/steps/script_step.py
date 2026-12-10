@@ -118,6 +118,7 @@ _EXAMPLE = {
             "last_frame": "The still picture the shot must end on, or empty",
             "keyframe": True,
             "match_shot": "the number of an earlier shot whose picture this one should match, or null",
+            "crop": False,
             "camera": "Framing and movement, e.g. wide, slow push in",
             "location": "a location id",
             "characters": ["character ids visible in the shot"],
@@ -429,7 +430,8 @@ def prepare_script(
 
 def _check_pictures(shots: list[Shot], number: int, rules: Writes) -> None:
     """The shot at number (from 1) may go without a keyframe only where the workflow allows it, and then has no end
-    frame and matches nothing; a shot it matches must come before it and have a keyframe."""
+    frame and matches nothing; a shot it matches must come before it and have a keyframe, and a cropped shot matches
+    one."""
     shot, name = shots[number - 1], f"Shot {number}"
     if not shot.keyframe:
         if not rules.optional_keyframes:
@@ -439,6 +441,8 @@ def _check_pictures(shots: list[Shot], number: int, rules: Writes) -> None:
         if shot.match_shot is not None:
             raise StepError(f"{name} has no keyframe, so it can't match another shot")
     if shot.match_shot is None:
+        if shot.crop:
+            raise StepError(f"{name} is cropped, so it needs a shot to crop from: set match_shot, or clear crop")
         return
     places = {each.id: place for place, each in enumerate(shots, start=1)}
     place = places.get(shot.match_shot)
@@ -637,7 +641,11 @@ def _rules(
             "A shot that shows the same place or people as an earlier shot of this scene, from another angle or "
             "closer (a reverse angle in the same room, the same moment from nearer), can match it: set match_shot to "
             "that shot's number in this scene's list (1 for the first), so its picture is drawn with the earlier "
-            "one's and keeps its place, clothes and light. Leave it null otherwise."
+            "one's and keeps its place, clothes and light. Leave it null otherwise. Set crop to true as well when "
+            "the shot is that shot's moment seen nearer from the same angle, with everything it shows already in "
+            "that shot's picture (a closer two-shot of people seated in the wide shot): its picture is then cropped "
+            "out of the earlier one, exactly as it is. Leave crop false for another angle, or a moment that's "
+            "changed."
         )
     if rules.optional_keyframes:
         paragraphs.append(
@@ -729,6 +737,7 @@ def _example(rules: Writes, ends: bool = False) -> dict:
         del shot["keyframe"]
     if not _matches(rules):
         del shot["match_shot"]
+        del shot["crop"]
     if not rules.effects:
         del shot["sounds"]
     elif "effect" not in rules.tracks:

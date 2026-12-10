@@ -1,4 +1,5 @@
-"""Finds a shot's speaker in its video, frame by frame, so lip sync moves their mouth wherever they're seen.
+"""Finds a shot's speaker in its video, frame by frame, so lip sync moves their mouth wherever they're seen; and a
+shot's characters in a still, so a keyframe cropped out of another shot's is framed around them (find_characters).
 
 A point marked on the first frame isn't enough: the speaker's face may be too small there for the lip sync model to
 follow, or the clip may cut to a closer shot of them (video models sometimes cut within a clip). So every frame's
@@ -16,7 +17,7 @@ down hardly resembles anyone. Faces are found with OpenCV's YuNet. Both models a
 
 import io
 import threading
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 import av
@@ -95,6 +96,16 @@ class Found:
     height: int
 
 
+@dataclass(frozen=True)
+class Seen:
+    """Where each character looked for is in an image, by character ID (one not found is left out), and the image's
+    size in pixels."""
+
+    boxes: dict[str, Box]
+    width: int
+    height: int
+
+
 class NoReferenceFace(ValueError):
     """None of the speaker's reference images shows a face to look for."""
 
@@ -116,7 +127,7 @@ def find_speaker(
     Raises NoReferenceFace when nothing is marked and the speaker's images show no face.
     """
     found = faces_in_video(media, limit=frames) if video else faces_in_image(media)
-    references = [face.feature for face in map(reference_face, map(faces_in_image, speaker)) if face is not None]
+    references = _features(speaker)
     marked = None
     if mark is not None:
         first = found.faces[0] if found.faces else []
@@ -126,12 +137,29 @@ def find_speaker(
         references.append(marked.feature)
     elif not references:
         raise NoReferenceFace("No face was found in the speaker's reference images")
-    other_references = [
-        [face.feature for face in map(reference_face, map(faces_in_image, images)) if face is not None]
-        for images in others
-    ]
+    other_references = [_features(images) for images in others]
     boxes = speaker_boxes(found, references, [each for each in other_references if each], marked=marked)
     return Found(boxes, found.width, found.height)
+
+
+def find_characters(
+    image: bytes, looked_for: Mapping[str, Sequence[bytes]], others: Sequence[Sequence[bytes]] = ()
+) -> Seen:
+    """Where the characters looked for are in an image, by their reference images (looked_for, by character ID).
+
+    others: the reference images of each other character who may be in it, so a face more like one of them isn't
+    taken for one looked for. A character whose images show no face isn't looked for.
+    """
+    found = faces_in_image(image)
+    wanted = {character: features for character, images in looked_for.items() if (features := _features(images))}
+    rest = [features for images in others if (features := _features(images))]
+    faces = found.faces[0] if found.faces else []
+    return Seen(characters_in(faces, wanted, rest, found.width, found.height), found.width, found.height)
+
+
+def _features(images: Sequence[bytes]) -> list[np.ndarray]:
+    """The embeddings of the faces reference images show their character by."""
+    return [face.feature for face in map(reference_face, map(faces_in_image, images)) if face is not None]
 
 
 # Finding faces (OpenCV)
@@ -291,6 +319,32 @@ def speaker_boxes(
                 best[number] = score
                 boxes[number] = _box(face, frames.width, frames.height)
     return boxes
+
+
+def characters_in(
+    faces: Sequence[Face],
+    wanted: Mapping[str, Sequence[np.ndarray]],
+    others: Sequence[Sequence[np.ndarray]],
+    width: int,
+    height: int,
+) -> dict[str, Box]:
+    """The box of each character wanted among the faces of an image, by character ID.
+
+    wanted: embeddings of what each character looks like; others: those of other characters who may be in the image.
+    A face is a character's when it looks like them by MIN_SIMILARITY, more than like anyone else wanted or not; a
+    character with several such faces gets the one most like them.
+    """
+    best: dict[str, tuple[float, Face]] = {}
+    for face in faces:
+        scores = [(likeness([face], references), character) for character, references in wanted.items()]
+        if not scores:
+            break
+        score, character = max(scores)
+        if score < MIN_SIMILARITY or any(likeness([face], other) >= score for other in others):
+            continue
+        if character not in best or score > best[character][0]:
+            best[character] = (score, face)
+    return {character: _box(face, width, height) for character, (_, face) in best.items()}
 
 
 def _box(face: Face, width: int, height: int) -> Box:

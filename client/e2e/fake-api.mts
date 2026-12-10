@@ -339,7 +339,7 @@ type FakeSlot = {
   selected: number | null;
   error: string | null;
   seed: number | null;
-  settings: { speaker?: FakeSpeaker | null; needed?: boolean };
+  settings: { speaker?: FakeSpeaker | null; needed?: boolean; crop?: { x: number; y: number; width: number } | null };
   stale: boolean;
 };
 type FakeEdge = { fade_seconds: number; black_seconds: number };
@@ -435,6 +435,7 @@ type FakeShot = {
   images: Record<string, string[]>;
   last_frame?: string;
   match_shot?: string | null;
+  crop?: boolean;
   sounds: { id?: string; description: string; start_seconds: number; duration_seconds: number }[];
   seconds?: number | null;
 };
@@ -733,6 +734,24 @@ function speakerNeeds(scene: FakeScene, at: FakeTarget): string | null {
   return null;
 }
 
+/** The shot at a target, when its keyframe is cropped out of the keyframe of the shot it matches. */
+function croppedShot(scene: FakeScene, at: FakeTarget) {
+  const shot = scriptOf(scene)?.shots.find((each) => each.id === at.shot);
+  return shot?.crop && shot.match_shot ? shot : undefined;
+}
+
+/**
+ * Where a cropped shot's keyframe is placed, as GET .../slots/keyframe/crop says: the fake places it in the same place
+ * on every keyframe it's cut out of, once that one is made.
+ */
+function foundCropOf(scene: FakeScene, at: FakeTarget) {
+  const shot = croppedShot(scene, at);
+  if (!shot) throw new HttpError(400, `scene ${scene.number}, ${at.shot} isn't cropped out of another shot's keyframe`);
+  const take = scene.slots[slotKey("keyframe", target({ scene: scene.number, shot: shot.match_shot! }))]?.selected ?? null;
+  if (!take) return { source: shot.match_shot, take, box: null, message: "The shot it's cropped from has no keyframe yet" };
+  return { source: shot.match_shot, take, box: [0.25, 0.1, 0.5, 0.5], message: null };
+}
+
 /**
  * Where lip sync finds a dialogue shot's speaker on its keyframe, as GET .../slots/lipsync/speaker says: the fake finds
  * them in the same place on every keyframe, once the speaker's reference image is made.
@@ -876,7 +895,9 @@ function make(project: Project, scene: FakeScene | null, step: string, at: FakeT
     return;
   }
   const content = step === "script" ? (writtenScript(project, scene!) as unknown as Record<string, unknown>) : null;
-  addTake(slotOf(scene!, slotKey(step, at)), "generated", content, madeFrom(scene!, step, at));
+  // A cropped shot's keyframe is cut out of the matched one's, without the model.
+  const cropped = step === "keyframe" && croppedShot(scene!, at);
+  addTake(slotOf(scene!, slotKey(step, at)), cropped ? "cropped" : "generated", content, madeFrom(scene!, step, at));
   // Anything new in the scene puts the scene put together from it out of date.
   const assembled = scene!.slots.assembly;
   if (step !== "assembly" && assembled?.selected) assembled.stale = true;
@@ -2042,6 +2063,12 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   ],
   [
     "GET",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/keyframe\/crop(?:\?(.*))?$/,
+    async (_request, [projectId, number, query]) => [200, foundCropOf(sceneOf(projectId, Number(number)), slotTarget(number, query))],
+    "active",
+  ],
+  [
+    "GET",
     /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/lipsync\/speaker(?:\?(.*))?$/,
     async (_request, [projectId, number, query]) => [
       200,
@@ -2176,7 +2203,14 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         if (!keyframe) throw new HttpError(409, `scene ${number} ${at.shot} has no keyframe to mark the speaker on yet`);
         if (keyframe !== mark.keyframe) throw new HttpError(400, `Keyframe take ${keyframe} is in use; mark the speaker on that one`);
       }
-      const speakerMoved = JSON.stringify(slot.settings.speaker ?? null) !== JSON.stringify(settings.speaker ?? null);
+      if (settings.crop) {
+        if (!croppedShot(scene, at)) throw new HttpError(400, `scene ${number}, ${at.shot} isn't cropped out of another shot's keyframe`);
+        const { x, y, width } = settings.crop;
+        if (width < PROJECT_RULES.min_crop_width || x < 0 || y < 0 || x + width > 1) throw new HttpError(400, "The crop doesn't fit the keyframe");
+      }
+      const speakerMoved =
+        JSON.stringify(slot.settings.speaker ?? null) !== JSON.stringify(settings.speaker ?? null) ||
+        JSON.stringify(slot.settings.crop ?? null) !== JSON.stringify(settings.crop ?? null);
       const wasOff = slot.settings.needed === false;
       slot.settings = settings;
       // Turned off, it's not needed at once, keeping its takes; on again, its last take is back in use, as the

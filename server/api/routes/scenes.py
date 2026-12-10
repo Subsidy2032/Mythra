@@ -28,6 +28,7 @@ from server.production.editor import Timeline
 from server.production.jobs import Job
 from server.production.models import ChangeReferences, Cut, SceneState, Script, Slot
 from server.production.pipeline import CaptionFormat, SlotStatus
+from server.production.steps.keyframe_step import FoundCrop
 from server.production.steps.lipsync_step import FoundSpeaker
 from server.production.target import Action
 
@@ -211,6 +212,14 @@ def found_speaker(project_id: str, scene: int, shot: str, pipeline: PipelineDep)
     """Where lip sync finds a dialogue shot's speaker on the picture they'd be marked on (its keyframe in use, or its
     video's first frame), by their reference images, as it does in each frame of the video when they aren't marked."""
     return pipeline.found_speaker(project_id, scene, shot)
+
+
+@router.get(SCENE + "/slots/keyframe/crop")
+def found_crop(project_id: str, scene: int, shot: str, pipeline: PipelineDep) -> FoundCrop:
+    """Where a cropped shot's keyframe is placed on the keyframe it's cropped from (the matched shot's, in use) around
+    the shot's characters, found by their reference images, as a run places it when the user hasn't drawn it. 400 for
+    a shot that isn't cropped."""
+    return pipeline.found_crop(project_id, scene, shot)
 
 
 @router.put(SLOT + "/selected", status_code=204, dependencies=[OutputFree])

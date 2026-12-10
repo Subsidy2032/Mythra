@@ -81,6 +81,7 @@ from server.production.models import (
 from server.production.names import Names, with_names
 from server.production.outputs import output_key
 from server.production.steps.base_step import Plan, Step, StepError
+from server.production.steps.keyframe_step import FoundCrop, KeyframeStep, find_crop
 from server.production.steps.lipsync_step import FoundSpeaker, LipSyncStep, find_speaker
 from server.production.steps.reference_image_step import (
     must_match,
@@ -1824,6 +1825,13 @@ class Pipeline:
         return dependents.in_scene(ctx, Action(step_name, self._target(ctx, step_name, scene, shot, effect)))
 
     @_logged
+    def found_crop(self, project_id: str, scene: int, shot: str) -> FoundCrop:
+        """Where a cropped shot's keyframe is placed around its characters on the keyframe it's cropped from, as a run
+        places it when the user hasn't drawn it, for them to check or draw instead (see find_crop)."""
+        ctx = self._context(project_id, scene)
+        return find_crop(ctx, self._made_target(ctx, KeyframeStep.NAME, scene, shot))
+
+    @_logged
     def found_speaker(self, project_id: str, scene: int, shot: str) -> FoundSpeaker:
         """Where lip sync finds a dialogue shot's speaker on its keyframe in use (or its video's first frame), as it
         does in each frame of the video, for the user to check before it runs (see find_speaker)."""
@@ -2039,7 +2047,7 @@ class Pipeline:
                 # the set one already made a take of these inputs (it would only make the same take again). The
                 # take still counts as made from the current inputs, like one made with a random seed.
                 model = None if step.MODEL_TYPE is None else ctx.model(step)
-                seedable = model is not None and model.supports_seed
+                seedable = model is not None and model.supports_seed and plan.seeded
                 if seedable and (plan.seed is None or _made_with(ctx, step, slot, plan, str(model))):
                     plan = replace(plan, seed=_new_seed())
                 output = step.produce(ctx, target, plan)

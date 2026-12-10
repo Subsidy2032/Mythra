@@ -109,7 +109,7 @@ The trade-offs, which the film's option descriptions repeat:
 The script step's prompt and its JSON example ask only for what the workflow makes (`Writes` in `server/production/steps/script_step.py`):
 - lines (dialogue only, without narration; voice-over only, without dialogue);
 - sound effects, ambience and music;
-- first frames, where there are keyframes; last frames, where there are end frames and the video model ends on one; the earlier shot each shot matches, where a scene has more than one shot; and with `optional_keyframes`, which shots go without a keyframe;
+- first frames, where there are keyframes; last frames, where there are end frames and the video model ends on one; the earlier shot each shot matches, and whether its keyframe is cropped out of that one, where a scene has more than one shot; and with `optional_keyframes`, which shots go without a keyframe;
 - project tracks, for kinds made by their own step;
 - at most `max_shots` shots.
 

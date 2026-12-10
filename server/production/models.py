@@ -18,7 +18,8 @@ AssetKind = Literal["character", "location", "prop"]
 _ASSET_KIND = TypeAdapter(AssetKind)
 # "track": one of the project's tracks used as it is, as a scene's music or ambience or as a sound effect.
 # "changed": another take of the output, changed by its model as the user described (Pipeline.change_take).
-TakeSource = Literal["generated", "edited", "uploaded", "track", "changed"]
+# "cropped": a shot's keyframe cut out of the keyframe of the shot it matches (Shot.crop), without a model.
+TakeSource = Literal["generated", "edited", "uploaded", "track", "changed", "cropped"]
 # The longest description of a change to a take.
 MAX_CHANGE_CHARS = 2000
 # Seeds stay within a signed 32-bit integer, which every provider that takes one accepts.
@@ -400,6 +401,9 @@ class Shot(Record):
     # An earlier shot of the scene, by ID, whose keyframe this shot's keyframe is drawn with, to keep its place, the
     # clothes and the light (a reverse angle in the same room, the same moment from closer).
     match_shot: Id | None = None
+    # Whether its keyframe is cropped out of match_shot's keyframe instead of drawn with it: the same moment from
+    # nearer and from the same angle, so everything in it stays exactly as that picture has it.
+    crop: bool = False
     camera: str = ""
     location: str | None = None
     characters: list[str] = []

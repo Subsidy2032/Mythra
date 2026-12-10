@@ -665,6 +665,43 @@ test("a shot gets an end frame and matches an earlier shot in the script editor"
   await expect(shots(page).nth(2).getByRole("link", { name: /^End frame: / })).toBeVisible();
 });
 
+test("a shot cropped out of an earlier shot's keyframe shows where it's cut, which can be moved", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await openScene(page);
+  await page.getByRole("link", { name: "Edit script" }).click();
+  const second = page.getByRole("group", { name: "Shot 2", exact: true });
+  await second.getByLabel("Matches").selectOption({ label: "Shot 1" });
+  await second.getByRole("checkbox", { name: "Cropped out of that shot's keyframe" }).check();
+  await page.getByRole("button", { name: "Save script" }).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  const script = (await apiState(request)).scenes["night-signal"]["1"].slots.script.takes[1].content;
+  expect(script.shots[1]).toMatchObject({ match_shot: "shot_01", crop: true });
+  await produceScene(call, request);
+  await page.reload();
+
+  await shots(page).nth(2).getByRole("link", { name: "Keyframe: Done, take 1" }).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1?output=keyframe/shot_02");
+  await expect(drawer(page).getByRole("heading", { name: "Cropped out of Shot 1's keyframe" })).toBeVisible();
+  await expect(drawer(page).getByRole("button", { name: /Take 1/ })).toContainText("Cropped from take 1 of Shot 1's keyframe");
+  await expect(drawer(page)).toContainText("Placed around the shot's characters");
+
+  const box = drawer(page).getByTestId("crop-box");
+  await box.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(drawer(page)).toContainText("Crop to cut the keyframe here.");
+  await drawer(page).getByRole("button", { name: "Crop", exact: true }).click();
+  await expect(jobsBar(page)).toBeVisible();
+  const slot = () => apiState(request).then((state) => state.scenes["night-signal"]["1"].slots["keyframe/shot_02"]);
+  await expect.poll(async () => (await slot()).settings.crop).toEqual({ x: 0.26, y: 0.1, width: 0.5 });
+  await moveJobs(request, "finish");
+  await expect(drawer(page).getByRole("button", { name: /Take 2/ })).toContainText("In use");
+
+  // Cleared, it's placed around the shot's characters again.
+  await drawer(page).getByRole("button", { name: "Let Mythra place it" }).click();
+  await expect(drawer(page)).toContainText("Placed around the shot's characters");
+  expect((await slot()).settings.crop).toBeNull();
+});
+
 test("the script editor says how many reference images each shot has, and what a model leaves out", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await call("POST", "/projects/night-signal/assets/character/mara/images", { data: { label: "Side" } });

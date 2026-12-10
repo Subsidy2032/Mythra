@@ -21,6 +21,7 @@ from server.production.assembly import (
     LOOP_CROSSFADE_SECONDS,
 )
 from server.production.audio import EXTENSIONS as AUDIO_EXTENSIONS
+from server.production.crops import MIN_CROP_WIDTH
 from server.production.graphics import MAX_GRAPHIC_BYTES
 from server.production.loudness import STANDARDS
 from server.production.models import (
@@ -359,10 +360,12 @@ class ShotEntries(Body):
     characters: list[Id] = []
     props: list[Id] = []
     images: dict[Id, list[Id]] = {}
-    # Which stills it has, and the earlier shot it matches (see Shot), which decide what its stills are drawn with.
+    # Which stills it has, the earlier shot it matches, and whether its keyframe is cropped out of that shot's (see
+    # Shot), which decide what its stills are drawn with.
     keyframe: bool = True
     last_frame: str = ""
     match_shot: Id | None = None
+    crop: bool = False
 
 
 class ShotReferencesRequest(Body):
@@ -853,6 +856,9 @@ class ProjectRulesOut(BaseModel):
     card_positions: list[CardPosition]
     card_margin: float
     max_graphic_bytes: int
+    # The narrowest crop the user can draw of the keyframe a cropped shot's keyframe is cut out of, as a share of its
+    # width (the keyframe's crop setting).
+    min_crop_width: float
     mix: MixOut
     # The extensions of the audio formats tracks and voice recordings can be in.
     audio_extensions: list[str]
@@ -891,6 +897,7 @@ class ProjectRulesOut(BaseModel):
             card_positions=list(get_args(CardPosition)),
             card_margin=CARD_MARGIN,
             max_graphic_bytes=MAX_GRAPHIC_BYTES,
+            min_crop_width=MIN_CROP_WIDTH,
             mix=MixOut.current(),
             audio_extensions=list(AUDIO_EXTENSIONS.values()),
             model_types=list(ModelType),

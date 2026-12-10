@@ -216,7 +216,9 @@ def test_project_rules_steps(client):
         "settings": [],
         "frame": None,
     }
-    assert {step["name"]: step["settings"] for step in steps if step["settings"]} == {"lipsync": ["speaker", "needed"]}
+    assert {step["name"]: step["settings"] for step in steps if step["settings"]} == {
+        "keyframe": ["crop"], "lipsync": ["speaker", "needed"],
+    }
     # Images and videos can be changed by describing the change.
     changeable = [step["name"] for step in steps if step["changeable"]]
     assert changeable == ["reference_image", "keyframe", "end_frame", "video"]

@@ -98,7 +98,7 @@ export type ScriptUse = {
  * the model from another take of the output as the user described (its first input is that take, and the others the
  * images sent with it).
  */
-export type TakeSource = "generated" | "edited" | "uploaded" | "track" | "changed";
+export type TakeSource = "generated" | "edited" | "uploaded" | "track" | "changed" | "cropped";
 
 /** A take of another output, by the output's key (see outputKey) and the take's number. */
 export type TakeInput = { output: string; take: number };
@@ -156,7 +156,17 @@ export type SlotSettings = {
   // False when the user turned it off for the output (lip sync for a shot whose speaker's mouth isn't seen), which
   // makes it not needed; its takes are kept, for when it's turned back on.
   needed?: boolean;
+  // Keyframe of a cropped shot: where the user drew the crop on the keyframe it's cut out of; null or left out to have
+  // it placed around the shot's characters.
+  crop?: CropBox | null;
 };
+
+/**
+ * Where a cropped shot's keyframe is cut out of the keyframe of the shot it matches: its left and top edges and its
+ * width, as fractions of that keyframe's width and height from its top left; its height follows from the project's
+ * aspect ratio.
+ */
+export type CropBox = { x: number; y: number; width: number };
 
 /**
  * Where the speaker's face is in a shot, so lip sync moves that face's mouth: fractions of the picture's width and
@@ -502,6 +512,8 @@ export type Shot = {
   keyframe?: boolean;
   // The ID of an earlier shot of the scene whose keyframe this shot's is drawn with, to keep its place and look.
   match_shot?: string | null;
+  // Whether its keyframe is cropped out of match_shot's instead: the same moment from nearer, from the same angle.
+  crop?: boolean;
   camera: string;
   seconds?: number | null;
   location: string | null;
@@ -692,6 +704,8 @@ export type ProjectRules = {
   card_positions: CardPosition[];
   card_margin: number;
   max_graphic_bytes: number;
+  // The narrowest crop the user can draw of the keyframe a cropped shot's is cut out of, as a share of its width.
+  min_crop_width: number;
   mix: Mix;
   // The extensions of the audio formats tracks and voice recordings can be in, such as ".mp3".
   audio_extensions: string[];
@@ -1339,7 +1353,7 @@ export function saveScript(token: string, projectId: string, scene: number, scri
 }
 
 /** What a shot shows, which its reference images come from. */
-export type ShotEntries = Pick<Shot, "location" | "characters" | "props" | "images" | "keyframe" | "last_frame" | "match_shot">;
+export type ShotEntries = Pick<Shot, "location" | "characters" | "props" | "images" | "keyframe" | "last_frame" | "match_shot" | "crop">;
 
 /** A step that sends a shot's reference images to its model, and how many its model takes. */
 export type ReferenceLimit = { step: string; label: string; max_reference_images: number };
@@ -1462,6 +1476,23 @@ export type FoundSpeaker = {
 /** Where lip sync finds the speaker of the shot of a lip sync output (see FoundSpeaker). */
 export function getFoundSpeaker(token: string, projectId: string, slot: SlotRef): Promise<FoundSpeaker> {
   return request(`${slotPath(projectId, slot)}/speaker${slotQuery(slot)}`, { token });
+}
+
+/**
+ * Where a cropped shot's keyframe is placed around its characters on the keyframe it's cut out of, as a run places it
+ * when the user hasn't drawn it: the shot it's cut out of (source) and its keyframe take in use, and the box as
+ * fractions of that keyframe (left, top, width, height), or null with a message saying why it can't be placed.
+ */
+export type FoundCrop = {
+  source: string;
+  take: number | null;
+  box: [number, number, number, number] | null;
+  message: string | null;
+};
+
+/** Where a cropped shot's keyframe is placed (see FoundCrop); slot: the shot's keyframe. */
+export function getFoundCrop(token: string, projectId: string, slot: SlotRef): Promise<FoundCrop> {
+  return request(`${slotPath(projectId, slot)}/crop${slotQuery(slot)}`, { token });
 }
 
 /** What one of a scene's outputs and each of its takes cost, and what another take costs. */

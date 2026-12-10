@@ -15,7 +15,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -26,6 +26,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from server.clients.base_client import BaseClient
+from server.clients.usage import SubscriptionInfo
 from server.config_files import read_toml
 from server.constants.ai_platforms import Model
 from server.costs.plans import Plans
@@ -33,12 +34,16 @@ from server.costs.prices import PaidBilling, PlatformPrices, Prices, PricesConfi
 from server.db.tables import DeploymentSettingRow, SettingsVersionRow, UserRow
 from server.logs import log_event
 from server.paths import MODEL_LIMITS_FILE, MODEL_PRICES_FILE
+from server.production.failures import new_reference
 from server.production.limits import Limit, Limits, LimitsConfigError
 
 logger = logging.getLogger(__name__)
 
 # How often a process checks whether the settings changed, at most.
 SETTINGS_CHECK_SECONDS = 2.0
+# A plan's end this many days away, or less than this share of its allowance left, is warned of.
+ENDS_SOON_DAYS = 7
+LOW_SHARE = 0.1
 
 SettingKind = Literal["platform_price", "model_price", "limit"]
 
@@ -133,6 +138,34 @@ class LimitView:
     updated_at: datetime | None
     updated_by: str | None
     problem: str | None
+
+
+@dataclass(frozen=True)
+class ReportedPlan:
+    """A platform's plan as its provider reports it."""
+
+    name: str
+    allowance: float
+    used: float | None
+    left: float | None
+    renews_at: datetime | None
+    ends_at: datetime | None
+    # How long ago it was read, in seconds.
+    read_seconds_ago: float
+
+
+@dataclass(frozen=True)
+class PlanView:
+    """A platform's plan: how it's billed, when it ends (as entered), what its provider reports, and what to know."""
+
+    platform: str
+    provider: str
+    billing: str | None
+    ends_on: date | None
+    reported: ReportedPlan | None
+    # Why the provider's report couldn't be read, in words for the person.
+    report_error: str | None
+    warnings: list[str]
 
 
 @dataclass(frozen=True)
@@ -360,6 +393,67 @@ class DeploymentSettings:
                 prices.unused.get(("platform_price", platform)), models,
             ))
         return views
+
+    def plan_table(self, today: date | None = None) -> list[PlanView]:
+        """The plan of each platform billed by allowance, or whose provider reports one, with warnings: it ended or
+        ends soon, little is left, its price or its models' rates aren't set. Reading a report can call the provider
+        (at most once in a while, see server/costs/plans.py)."""
+        today = today or datetime.now(UTC).date()
+        prices = self.current_prices()
+        views = []
+        for platform in _platforms():
+            models = _platform_models(platform)
+            entry = prices.platform(platform)
+            reports = any(issubclass(BaseClient.get_client_class(m.platform, m.type), SubscriptionInfo) for m in models)
+            if not models or not (reports or (entry and entry.billing == "allowance")):
+                continue
+            views.append(self._plan(platform, models, prices, today, reports))
+        return views
+
+    def check_plan(self, platform: str) -> PlanView:
+        """The platform's plan, asking its provider again."""
+        if platform not in _platforms():
+            raise UnknownSettingError(f"No client runs {platform} models")
+        self.plans.forget(platform)
+        models = _platform_models(platform)
+        reports = any(issubclass(BaseClient.get_client_class(m.platform, m.type), SubscriptionInfo) for m in models)
+        return self._plan(platform, models, self.current_prices(), datetime.now(UTC).date(), reports)
+
+    def _plan(self, platform: str, models: list[Model], prices: Prices, today: date, reports: bool) -> PlanView:
+        provider, entry = _provider(platform), prices.platform(platform)
+        allowance = entry is not None and entry.billing == "allowance"
+        warnings: list[str] = []
+        reported, report_error = None, None
+        if reports:
+            report = self.plans.report(models[0])
+            if report.subscription is not None:
+                plan = report.subscription
+                reported = ReportedPlan(plan.name, plan.allowance, plan.used, plan.left, plan.renews_at, plan.ends_at,
+                                        round(report.age))
+            else:
+                ref = new_reference()
+                report_error = f"{provider}'s plan couldn't be read (ref {ref})"
+                log_event(logger, logging.WARNING, "plan couldn't be read", platform=platform, ref=ref,
+                          error=str(report.error) if report.error else "no report")
+        if allowance and entry is not None:
+            if entry.ends_on is not None and today > entry.ends_on:
+                warnings.append(f"The plan ended on {entry.ends_on.isoformat()}: calls aren't priced until it's "
+                                "switched to per use or the new plan is entered.")
+            elif entry.ends_on is not None and (entry.ends_on - today).days < ENDS_SOON_DAYS:
+                warnings.append(f"The plan ends on {entry.ends_on.isoformat()}.")
+            if reported and entry.plan_price is None and reported.name not in entry.plan_prices:
+                warnings.append(f"The account is on the {reported.name} plan, whose price isn't set.")
+            unpriced = [model.id for model in models if not prices.rates(model)]
+            if unpriced:
+                warnings.append(f"No rates are set by allowance for {', '.join(unpriced)}.")
+        if reported is not None:
+            if reported.ends_at is not None and (reported.ends_at.date() - today).days < ENDS_SOON_DAYS:
+                warnings.append(f"{provider} says it ends on {reported.ends_at.date().isoformat()}.")
+            if reported.left is not None and reported.left < reported.allowance * LOW_SHARE:
+                renews = f"; it renews on {reported.renews_at.date().isoformat()}" if reported.renews_at else ""
+                warnings.append(f"{provider} reports {reported.left:,.0f} of {reported.allowance:,.0f} left{renews}.")
+        return PlanView(platform, provider, entry.billing if entry else None, entry.ends_on if entry else None,
+                        reported, report_error, warnings)
 
     def limit_table(self) -> tuple[list[LimitView], list[LimitView]]:
         """The groups' limits, and every other model's, each with the file's, this deployment's and the one in use."""

@@ -20,6 +20,7 @@ from server.api.schemas import (
 )
 from server.clients.base_client import BaseClient
 from server.constants.ai_platforms import Model, ModelType
+from server.deployment.settings import PlanView
 from server.production.pipeline import Pipeline
 
 router = APIRouter(prefix="/settings", tags=["settings"])
@@ -102,6 +103,19 @@ def set_model_rates(platform: str, model_id: str, body: RatesIn, pipeline: Pipel
 def reset_model_rates(platform: str, model_id: str, pipeline: PipelineDep, user: CurrentUserDep) -> None:
     """Go back to the file's rates, for every billing."""
     pipeline.settings.reset("model_price", f"{platform}/{model_id}", user_id=user.id)
+
+
+@router.get("/plans")
+def plans(pipeline: PipelineDep) -> list[PlanView]:
+    """The plan of each platform billed by allowance or whose provider reports one: what it reports (what's left, when
+    it renews or ends), its end as entered, and warnings. Reading a provider's report can call it."""
+    return pipeline.settings.plan_table()
+
+
+@router.post("/plans/{platform}/check")
+def check_plan(platform: str, pipeline: PipelineDep) -> PlanView:
+    """The platform's plan, asking its provider again rather than using the report read lately."""
+    return pipeline.settings.check_plan(platform)
 
 
 @router.get("/limits")

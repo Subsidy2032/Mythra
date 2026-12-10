@@ -8,6 +8,7 @@ import {
   resetLimit,
   resetModelRates,
   resetPlatformPrices,
+  checkPlan,
   setApiKey,
   setDefaultModel,
   setLimit,
@@ -107,4 +108,9 @@ export async function forgetSetting(kind: string, name: string): Promise<SaveSta
     const [platform, ...id] = name.split("/");
     return resetModelRates(token, platform, id.join("/"));
   });
+}
+
+/** Asks a platform's provider for its plan again. */
+export async function askForPlan(platform: string): Promise<SaveState> {
+  return act((token) => checkPlan(token, platform));
 }

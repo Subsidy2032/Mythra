@@ -2,7 +2,7 @@
 
 import base64
 import dataclasses
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal, get_args
 
@@ -707,16 +707,18 @@ class KeyTestOut(BaseModel):
 
 
 class PlanIn(Body):
-    """A platform's billing and plan, replacing the file's entry whole (see server/costs/prices.py)."""
+    """A platform's billing and plan, replacing the file's entry whole (see server/costs/prices.py); ends_on, the last
+    day a plan that ends (rather than renews) can be used."""
 
     billing: PaidBilling
     plan_prices: dict[str, NonNegativeFloat] = {}
     plan_price: NonNegativeFloat | None = None
     allowance: PositiveFloat | None = None
+    ends_on: date | None = None
 
     def value(self) -> dict:
         """As the prices file would give it: only the plan fields set."""
-        return {key: value for key, value in self.model_dump().items() if value is not None and value != {}}
+        return {key: value for key, value in self.model_dump(mode="json").items() if value is not None and value != {}}
 
 
 class RatesIn(Body):

@@ -13,6 +13,7 @@ credits) during generate().
 import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from datetime import datetime
 
 from server.clients.payloads import (
     ImageInput,
@@ -101,10 +102,19 @@ def tokens(chars: int) -> int:
 @dataclass(frozen=True)
 class Subscription:
     """An account's plan, by the name its provider reports, and how many units (credits, characters) it allows in a
-    period."""
+    period; and where the provider says, how many of them are used, when the allowance starts again, and when the plan
+    ends."""
 
     name: str
     allowance: float
+    used: float | None = None
+    renews_at: datetime | None = None
+    ends_at: datetime | None = None
+
+    @property
+    def left(self) -> float | None:
+        """How many units are left, where the provider says how many are used."""
+        return None if self.used is None else max(self.allowance - self.used, 0)
 
 
 class SubscriptionInfo(ABC):

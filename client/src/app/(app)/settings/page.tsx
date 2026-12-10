@@ -1,4 +1,7 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
+
+import { Section } from "@/components/section";
 
 import { getDefaultModels, getLimits, getPrices, listApiKeys, listModels } from "@/lib/api";
 import { getSessionToken, requireUser } from "@/lib/session";
@@ -6,8 +9,10 @@ import { getSessionToken, requireUser } from "@/lib/session";
 import { ApiKeys } from "./api-keys";
 import { DefaultModels } from "./default-models";
 import { Limits } from "./limits";
+import { Plans } from "./plans";
 import { Prices } from "./prices";
 import { SettingsLayout } from "./settings-layout";
+import styles from "./settings.module.css";
 
 export const metadata: Metadata = {
   title: "Settings · Mythra",
@@ -29,6 +34,15 @@ export default async function SettingsPage() {
       <ApiKeys keys={keys} />
       <DefaultModels defaults={defaults} models={models} />
       <Prices table={prices} />
+      <Suspense
+        fallback={
+          <Section id="plans" icon="calendar" title="Plans">
+            <p className={styles.hint}>Asking the providers for their plans…</p>
+          </Section>
+        }
+      >
+        <Plans />
+      </Suspense>
       <Limits table={limits} />
     </SettingsLayout>
   );

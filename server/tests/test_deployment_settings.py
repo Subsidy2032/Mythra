@@ -1,5 +1,6 @@
 """The prices and limits a deployment sets over the tracked files' (server/deployment/settings.py)."""
 
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pytest
@@ -199,3 +200,85 @@ def test_a_call_keeps_the_price_it_was_made_at_and_estimates_follow_a_change(sto
         assert session.scalars(select(ChargeRow)).one().cost == made_at
     assert pipeline.ledger.project_spending(project_id).total.cost == made_at
     assert pipeline.prices.current_prices().rates("mock/mock-text") == {"input_tokens": 0.01, "output_tokens": 0.02}
+
+
+# Plans
+
+
+def plans_reporting(subscription):
+    def subscription_of(model):
+        if isinstance(subscription, Exception):
+            raise subscription
+        return subscription if model.platform == "elevenlabs" else None
+
+    return Plans(subscription_of)
+
+
+def plan_of(settings, platform, today=date(2027, 1, 1)):
+    return next(each for each in settings.plan_table(today) if each.platform == platform)
+
+
+def test_a_plan_says_what_its_provider_reports_and_warns_when_little_is_left(db_sessions):
+    renews = datetime(2027, 1, 15, tzinfo=UTC)
+    plan = Subscription("creator", 100_000, used=95_000, renews_at=renews)
+    settings = DeploymentSettings(db_sessions, plans=plans_reporting(plan))
+
+    eleven = plan_of(settings, "elevenlabs")
+
+    assert eleven.reported is not None
+    assert (eleven.billing, eleven.reported.name, eleven.reported.left) == ("allowance", "creator", 5_000)
+    assert eleven.warnings == ["ElevenLabs reports 5,000 of 100,000 left; it renews on 2027-01-15."]
+
+
+def test_a_plan_that_cant_be_read_says_so_without_the_providers_words(db_sessions):
+    settings = DeploymentSettings(db_sessions, plans=plans_reporting(RuntimeError("missing user_read")))
+
+    eleven = plan_of(settings, "elevenlabs")
+
+    assert eleven.reported is None
+    assert eleven.report_error is not None and eleven.report_error.startswith("ElevenLabs's plan couldn't be read")
+    assert "user_read" not in eleven.report_error
+
+
+def test_a_pack_that_ends_is_warned_of_and_one_that_ended_says_its_calls_arent_priced(db_sessions):
+    settings = DeploymentSettings(db_sessions, plans=plans_reporting(None))
+    settings.set_platform("byteplus", {
+        "billing": "allowance", "plan_price": 32, "allowance": 5_000_000, "ends_on": "2027-01-05",
+    })
+
+    soon = plan_of(settings, "byteplus", date(2027, 1, 1))
+    assert soon.ends_on == date(2027, 1, 5)
+    assert soon.warnings == [
+        "The plan ends on 2027-01-05.", "No rates are set by allowance for dreamina-seedance-2-5-260628.",
+    ]
+    settings.set_rates(SEEDANCE, "allowance", {"tokens": 1})
+    ended = plan_of(settings, "byteplus", date(2027, 1, 6))
+    assert ended.warnings == [
+        "The plan ended on 2027-01-05: calls aren't priced until it's switched to per use or the new plan is entered.",
+    ]
+
+
+def test_a_plan_whose_reported_name_isnt_priced_says_so(db_sessions):
+    settings = DeploymentSettings(db_sessions, plans=plans_reporting(Subscription("enterprise", 5_000_000, used=0)))
+
+    assert plan_of(settings, "elevenlabs").warnings == ["The account is on the enterprise plan, whose price isn't set."]
+
+
+def test_platforms_billed_per_use_without_reports_have_no_plan(settings):
+    assert "sync" not in {each.platform for each in settings.plan_table(date(2027, 1, 1))}
+
+
+def test_checking_a_plan_asks_its_provider_again(db_sessions):
+    asked = []
+
+    def subscription_of(model):
+        asked.append(model.platform)
+        return Subscription("creator", 100_000, used=0)
+
+    settings = DeploymentSettings(db_sessions, plans=Plans(subscription_of))
+    settings.plan_table(date(2027, 1, 1))
+    settings.plan_table(date(2027, 1, 1))
+    assert asked.count("elevenlabs") == 1
+
+    settings.check_plan("elevenlabs")
+    assert asked.count("elevenlabs") == 2

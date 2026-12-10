@@ -2,6 +2,7 @@ import io
 import json
 import urllib.error
 import urllib.request
+from datetime import UTC, datetime
 from email.message import Message
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -178,9 +179,15 @@ def test_without_the_header_a_line_costs_a_credit_a_character(api):
                                     ElevenLabsSoundClient(SOUND_MODEL)], ids=["speech", "music", "sound"])
 def test_the_plan_is_the_accounts_tier_and_its_credits(api, client):
     # Every model's calls are priced from the plan, whichever client is asked.
-    api.answers["/v1/user/subscription"] = [{"tier": "creator", "character_limit": 100000, "character_count": 5}]
+    api.answers["/v1/user/subscription"] = [{
+        "tier": "creator", "character_limit": 100000, "character_count": 5,
+        "next_character_count_reset_unix": 1798761600,
+    }]
 
-    assert client.subscription() == Subscription("creator", 100000)
+    plan = client.subscription()
+
+    assert plan == Subscription("creator", 100000, used=5, renews_at=datetime(2027, 1, 1, tzinfo=UTC))
+    assert plan.left == 99995
     assert client.meters() == ("credits",)
 
 

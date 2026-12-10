@@ -1,10 +1,33 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
-import { ApiError, deleteApiKey, setApiKey, setDefaultModel, testApiKey } from "@/lib/api";
+import {
+  ApiError,
+  checkPlan,
+  deleteApiKey,
+  resetLimit,
+  resetModelRates,
+  resetPlatformPrices,
+  setApiKey,
+  setDefaultModel,
+  setLimit,
+  setModelRates,
+  setPlatformPrices,
+  testApiKey,
+} from "@/lib/api";
 import { SESSION_COOKIE } from "@/lib/session-cookie";
 import { jar, redirectOf } from "@/test/next";
 
-import { checkApiKey, chooseDefaultModel, removeApiKey, saveApiKey } from "./actions";
+import {
+  askForPlan,
+  checkApiKey,
+  chooseDefaultModel,
+  forgetSetting,
+  removeApiKey,
+  saveApiKey,
+  saveLimit,
+  savePlan,
+  saveRates,
+} from "./actions";
 
 vi.mock("next/headers", async () => (await import("@/test/next")).headersMock);
 vi.mock("next/navigation", async () => (await import("@/test/next")).navigationMock);
@@ -14,6 +37,13 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   setApiKey: vi.fn(),
   deleteApiKey: vi.fn(),
   testApiKey: vi.fn(),
+  setPlatformPrices: vi.fn(),
+  resetPlatformPrices: vi.fn(),
+  setModelRates: vi.fn(),
+  resetModelRates: vi.fn(),
+  setLimit: vi.fn(),
+  resetLimit: vi.fn(),
+  checkPlan: vi.fn(),
 }));
 
 beforeEach(() => {
@@ -64,4 +94,39 @@ it("tests the saved key, and removes it", async () => {
 
   expect(await removeApiKey("kling")).toBeUndefined();
   expect(deleteApiKey).toHaveBeenCalledWith("t1", "kling");
+});
+
+it("saves a platform's plan and a model's rates, and says why one can't be saved", async () => {
+  const plan = { billing: "allowance" as const, plan_price: 32, allowance: 5_000_000, ends_on: "2027-03-07" };
+  expect(await savePlan("byteplus", plan)).toBeUndefined();
+  expect(setPlatformPrices).toHaveBeenCalledWith("t1", "byteplus", plan);
+
+  expect(await saveRates("sync", "sync-3", "per_use", { frames: 0.005 })).toBeUndefined();
+  expect(setModelRates).toHaveBeenCalledWith("t1", "sync", "sync-3", "per_use", { frames: 0.005 });
+
+  vi.mocked(setPlatformPrices).mockRejectedValue(new ApiError(400, "an allowance needs plan_prices or plan_price"));
+  expect(await savePlan("kling", { billing: "allowance" })).toEqual({ error: "an allowance needs plan_prices or plan_price" });
+});
+
+it("saves a limit, and with nothing set goes back to the list's", async () => {
+  expect(await saveLimit("sync", { at_once: 3 })).toBeUndefined();
+  expect(setLimit).toHaveBeenCalledWith("t1", "sync", { at_once: 3 });
+
+  expect(await saveLimit("kling/kling-4.0", {})).toBeUndefined();
+  expect(resetLimit).toHaveBeenCalledWith("t1", "kling/kling-4.0");
+});
+
+it("forgets a setting that can't be used by its kind", async () => {
+  await forgetSetting("limit", "old-group");
+  await forgetSetting("platform_price", "kling");
+  await forgetSetting("model_price", "sync/sync-3");
+
+  expect(resetLimit).toHaveBeenCalledWith("t1", "old-group");
+  expect(resetPlatformPrices).toHaveBeenCalledWith("t1", "kling");
+  expect(resetModelRates).toHaveBeenCalledWith("t1", "sync", "sync-3");
+});
+
+it("asks a provider for its plan again", async () => {
+  expect(await askForPlan("elevenlabs")).toBeUndefined();
+  expect(checkPlan).toHaveBeenCalledWith("t1", "elevenlabs");
 });

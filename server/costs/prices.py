@@ -19,6 +19,7 @@ count; the file's count only while the platform is billed as the file says.
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol
@@ -61,10 +62,13 @@ class PlatformPrices(Record):
     plan_prices: dict[str, NonNegativeFloat] = {}
     plan_price: NonNegativeFloat | None = None
     allowance: PositiveFloat | None = None
+    # The last day the plan can be used (a resource pack's 90 days), when it ends rather than renews.
+    ends_on: date | None = None
 
     @model_validator(mode="after")
     def _plan_for_allowances_only(self) -> "PlatformPrices":
         has_plan = bool(self.plan_prices) or self.plan_price is not None or self.allowance is not None
+        has_plan = has_plan or self.ends_on is not None
         if self.billing == "allowance" and not self.plan_prices and self.plan_price is None:
             raise ValueError("an allowance needs plan_prices or plan_price")
         if self.billing != "allowance" and has_plan:
@@ -99,12 +103,15 @@ class Prices:
         subscription_of: SubscriptionOf | None = None,
         clock: Callable[[], float] | None = None,
         unused: Mapping[tuple[str, str], str] | None = None,
+        today: Callable[[], date] | None = None,
     ) -> None:
         self._platforms = dict(platforms)
         self._models = {name: dict(rates) for name, rates in models.items()}
         self._plans = plans or (Plans(subscription_of, clock) if clock else Plans(subscription_of))
         # This deployment's own prices that couldn't be used, by kind and name, with why.
         self.unused = dict(unused or {})
+        # Today's date in UTC, by which a plan that ends has ended.
+        self._today = today or (lambda: datetime.now(UTC).date())
 
     @classmethod
     def parse(
@@ -194,6 +201,9 @@ class Prices:
                 return Priced(None, f"No price is set for {model}'s {said} billed {under}: set one in Settings")
             total += _decimal(amount) * _decimal(rates[meter])
         if entry.billing == "allowance":
+            if entry.ends_on is not None and self._today() > entry.ends_on:
+                return Priced(None, (f"{model.platform}'s plan ended on {entry.ends_on.isoformat()}: switch it to per "
+                                     "use in Settings, or enter the new plan"))
             unit, reason = self._unit_value(model, entry)
             if unit is None:
                 return Priced(None, reason)
@@ -201,13 +211,15 @@ class Prices:
         return Priced(total)
 
     def _unit_value(self, model: Model, entry: PlatformPrices) -> tuple[Decimal | None, str | None]:
-        """What one unit of an allowance platform's plan is worth: its price divided by its allowance."""
-        subscription = self._plans.of(model)
+        """What one unit of an allowance platform's plan is worth: its price divided by its allowance. An allowance
+        entered (on the settings page, or in the file) is used over what the provider reports, so a plan set by hand
+        isn't changed by a report it doesn't match."""
+        subscription = None if entry.allowance is not None and entry.plan_price is not None else self._plans.of(model)
         if subscription is not None:
             price = entry.plan_prices.get(subscription.name, entry.plan_price)
             if price is None:
                 return None, f"{model.platform}'s account is on the {subscription.name} plan, whose price isn't set"
-            allowance = subscription.allowance
+            allowance = entry.allowance or subscription.allowance
         else:
             price, allowance = entry.plan_price, entry.allowance
             if price is None or allowance is None:

@@ -1,3 +1,4 @@
+from datetime import date
 from decimal import Decimal
 
 import pytest
@@ -76,6 +77,27 @@ def test_a_plan_that_isnt_priced_says_so():
     )
 
 
+def test_an_entered_allowance_is_used_over_the_reported_one():
+    asked = []
+    prices = Prices.parse(allowance(plan_price=32, allowance=1000), subscription_of=lambda model: asked.append(model))
+
+    assert prices.cost(MODELS["kit-speech"], {"credits": 10}) == Priced(Decimal("0.32"))
+    assert asked == []
+
+
+def test_a_plan_that_ended_prices_nothing_from_the_day_after():
+    data = allowance(plan_price=32, allowance=1000, ends_on="2027-03-07")
+    on_the_day = Prices.parse(data, today=lambda: date(2027, 3, 7))
+    after = Prices.parse(data, today=lambda: date(2027, 3, 8))
+
+    assert on_the_day.cost(MODELS["kit-speech"], {"credits": 10}) == Priced(Decimal("0.32"))
+    assert after.cost(MODELS["kit-speech"], {"credits": 10}) == Priced(
+        None, "kit's plan ended on 2027-03-07: switch it to per use in Settings, or enter the new plan"
+    )
+    with pytest.raises(PricesConfigError, match="plans are only for allowance billing"):
+        Prices.parse({"platforms": {"kit": {"billing": "per_use", "ends_on": "2027-03-07"}}})
+
+
 def test_without_a_reported_plan_the_files_plan_is_used():
     def unreadable(model):
         raise RuntimeError("no key")
@@ -114,8 +136,7 @@ def test_a_plan_that_couldnt_be_read_is_asked_for_again_sooner():
         asked.append(now[0])
         raise RuntimeError("no key yet")
 
-    prices = Prices.parse(allowance(plan_price=700, allowance=5000), subscription_of=subscription_of,
-                          clock=lambda: now[0])
+    prices = Prices.parse(allowance(plan_prices={"creator": 10}), subscription_of=subscription_of, clock=lambda: now[0])
     prices.cost(MODELS["kit-speech"], {"credits": 1})
     now[0] += FAILED_SUBSCRIPTION_SECONDS - 1
     prices.cost(MODELS["kit-speech"], {"credits": 1})

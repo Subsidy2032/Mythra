@@ -15,10 +15,6 @@ Assembly puts each scene together as its own MP4, and nothing joins them, so a f
 - **Which workflows.** A film's scenes make one story; a commercial's scenes are separate spots and a clip project's separate clips, so a workflow file should say whether it offers a whole film.
 - **Later.** Music that carries over a scene change, and the film's own end card (see Typed text on end cards).
 
-### Global settings
-The client's settings page (`/settings`, Settings in `docs/api.md`) sets providers' API keys, the models new projects start with, and this deployment's prices (a platform's billing and plan, a model's rates) and limits, over the tracked files'. What's left is the plan in use:
-- **The active subscription.** Which plan, package or pack the account pays for is set on the page as a platform's billing by allowance, with its price and allowance; ElevenLabs' plan is read from the provider and priced from `plan_prices`. The page should show what's left of its allowance where the provider says (ElevenLabs' credits, Kling's `GET /account/costs`, see Kling packages in More for costs), and when it ends (the Seedance pack's 90 days), and warn when it has ended or runs low; calls after the end are recorded without a cost rather than at the pack's rate. Switching to `per_use` stays a change made on the page (see After the resource pack in Seedance 2.5).
-
 ### A license
 The repository has no `LICENSE`, and the README's License section says "Not chosen yet", so nobody may use, change or share the code, or contribute to it, until one is chosen. It's needed before the project is opened. What bears on the choice:
 - **FFmpeg.** The server reads and writes video with PyAV, whose wheels include FFmpeg under the LGPL. That's fine for any license as long as it stays a separate library, unchanged.
@@ -193,7 +189,6 @@ The project form (new and edit) keeps everything in React state (`useState` in `
 
 ### More for costs
 Each call's cost is recorded in the charges table and priced from `server/model_prices.toml`; expected costs come from how many takes a user usually makes of each step's outputs (`server/costs/`). What's left:
-- **Kling packages.** With a resource package, Kling's units are worth the package's price over its units, given in the file. `GET /account/costs` lists the account's packages with their units (`total_quantity`, `remaining_quantity`), not their price, so a client could read the allowance itself, priced by package name as ElevenLabs' plans are.
 - **Checking against sync.so's own costs.** sync.so has an estimate endpoint (`POST /v2/generations/estimate`, from a duration and frame rate) and the recorded cost of each generation (`GET /v2/generate/{id}/costs`, which can be pending for a while). Comparing them with ours would catch a rate gone out of date, and a credit-billed account's.
 - **Claude's fallback.** A refused Opus request answered by Anthropic's fallback model is priced at Opus's rates; the response's `usage.iterations` has each hop's model and tokens.
 - **Rates that change with the request.** Haiku costs more for prompts over 100K tokens, and Kling and Gemini more at 1080p; the file only prices what the clients ask for now. Prompt caching (see Real provider clients) would need cache write and read rates; until then a call that reports cache tokens has no price.
@@ -224,6 +219,14 @@ Jobs run side by side as far as each model's limit allows (`server/model_limits.
 
 ### One job for a scene's reference images
 "Make the reference images" beside "Run scene" queues a job for each image the scene waits for (`POST /projects/{id}/assets/{kind}/{asset_id}/jobs`), so the jobs bar lists them one by one ("Reference images · mara · 3 more queued", by the entries' IDs rather than their names). A single job for all of them would read better there and cancel as one. It would hold a list of images (in the job's params), and the worker, which outputs a job covers (`Job.covers` and `covers()` in `client/src/lib/scene-board.ts`) and the jobs bar's wording would follow.
+
+### More for the settings page
+The settings page (`/settings`, Settings in `docs/api.md`) sets providers' keys, the default models, this deployment's prices, plans and limits. Left:
+- **Switching billing by itself.** A plan that ended, or whose allowance its provider reports used up, is warned of, and calls after its last day are recorded without a cost; switching the platform back to per use is a change made on the page. It could switch by itself, since a model's rates are already kept for each billing.
+- **What's used of a plan nobody reports.** BytePlus doesn't say what's left of a resource pack. The charges table has every call's tokens, so what's used since the pack was bought could be counted from it, given the day it started.
+- **Kling packages by name.** Kling reports its packages (`GET /account/costs`, read as the plan), but not their price, so a deployment billing Kling by a package enters its price and units by hand, which then win over the report. Several packages at once count as one plan, their units summed, so their prices would need blending.
+- **Warnings outside the page.** A plan that ended or runs low is only said on the settings page; see Telling whoever runs Mythra in Failures.
+- **Clearing a limit the list sets.** The page sets fields over the list's and leaves the rest to it; a limit per minute the list sets can be cleared through the API (null) but not on the page.
 
 ### More for API keys
 Providers' keys are set on the settings page, encrypted with the deployment's secret key file (API keys in Settings, `docs/api.md`). Left:

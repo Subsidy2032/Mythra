@@ -3,6 +3,7 @@ import io
 import json
 import urllib.error
 import urllib.request
+from datetime import UTC, datetime
 from email.message import Message
 from types import SimpleNamespace
 
@@ -12,10 +13,12 @@ from conftest import use_api_keys
 
 from server.clients.base_client import BaseClient, MissingApiKeyError
 from server.clients.kling_client import kling_api
+from server.clients.kling_client.kling_client import packages_plan
 from server.clients.kling_client.kling_video_client import KlingVideoClient
 from server.clients.mock_client.mock_client import silent_mp3
 from server.clients.mock_client.mock_mp4 import mp4, mp4_shape, panning
 from server.clients.payloads import SpokenLine, TimedSound, VideoInput, VideoSound, Voice
+from server.clients.usage import Subscription
 from server.clients.video_sound import SILENCE
 from server.constants.ai_platforms import ModelType
 
@@ -270,3 +273,38 @@ def test_without_a_key_says_where_to_set_it(api, monkeypatch):
         KlingVideoClient(MODEL).generate(VideoInput("A mug", 3))
     assert caught.value.message == "Kling's API key isn't set. Add it in Settings to use its models."
     assert not api.requests
+
+
+def package(status, total, left, ends, name="Video pack"):
+    return {
+        "resource_pack_name": name, "resource_pack_id": "1", "resource_pack_type": "decreasing_total",
+        "total_quantity": total, "remaining_quantity": left, "invalid_time": ends, "status": status,
+    }
+
+
+def test_the_plan_is_the_packages_in_use(monkeypatch):
+    asked = []
+
+    def fake_urlopen(request, timeout):
+        asked.append(request.full_url)
+        return json_response(answer({"code": 0, "msg": "success", "resource_pack_subscribe_infos": [
+            package("online", 100.0, 40.0, 1_800_000_000_000, "Pack A"),
+            package("online", 50.0, 50.0, 1_790_000_000_000, "Pack B"),
+            package("runOut", 64.0, 0.0, 1_700_000_000_000, "Old pack"),
+        ]}))
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    plan = KlingVideoClient(MODEL).subscription()
+
+    assert plan == Subscription(
+        "Pack A, Pack B", 150.0, used=60.0, ends_at=datetime.fromtimestamp(1_790_000_000, UTC)
+    )
+    [url] = asked
+    assert url.startswith(f"{kling_api.API_URL}/account/costs?start_time=") and "&end_time=" in url
+
+
+def test_without_a_package_in_use_the_plan_allows_nothing():
+    assert packages_plan([package("runOut", 64.0, 0.0, 1_700_000_000_000)]) == Subscription(
+        "no package in use", 0, used=0
+    )

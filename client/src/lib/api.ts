@@ -633,6 +633,30 @@ export type PlanEntry = {
   plan_prices: Record<string, number>;
   plan_price: number | null;
   allowance: number | null;
+  // The last day a plan that ends (a resource pack) can be used, as YYYY-MM-DD; null for one that renews.
+  ends_on?: string | null;
+};
+
+/** A platform's plan as its provider reports it. */
+export type ReportedPlan = {
+  name: string;
+  allowance: number;
+  used: number | null;
+  left: number | null;
+  renews_at: string | null;
+  ends_at: string | null;
+  read_seconds_ago: number;
+};
+
+/** A platform's plan: how it's billed, its end as entered, what its provider reports, and what to know about it. */
+export type PlanInfo = {
+  platform: string;
+  provider: string;
+  billing: Billing | null;
+  ends_on: string | null;
+  reported: ReportedPlan | null;
+  report_error: string | null;
+  warnings: string[];
 };
 
 /** A model's rate for one meter under the billing in use, per one unit: the list's, this deployment's, in use. */
@@ -1816,6 +1840,16 @@ export function setModelRates(
 export function resetModelRates(token: string, platform: string, modelId: string): Promise<void> {
   const path = `/settings/prices/models/${encodeURIComponent(platform)}/${encodeURIComponent(modelId)}`;
   return request(path, { method: "DELETE", token });
+}
+
+/** The plans of platforms billed by allowance or whose providers report one; can ask the providers. */
+export function getPlans(token: string): Promise<PlanInfo[]> {
+  return request("/settings/plans", { token });
+}
+
+/** A platform's plan, asking its provider again. */
+export function checkPlan(token: string, platform: string): Promise<PlanInfo> {
+  return request(`/settings/plans/${encodeURIComponent(platform)}/check`, { method: "POST", token });
 }
 
 /** The groups' limits and every other model's. */

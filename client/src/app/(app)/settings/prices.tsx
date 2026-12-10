@@ -66,6 +66,7 @@ function PlatformCard({ info, currency }: { info: PlatformPrices; currency: stri
   const [billing, setBilling] = useState<Billing>(plan?.billing ?? "per_use");
   const [planPrice, setPlanPrice] = useState(text(plan?.plan_price));
   const [allowance, setAllowance] = useState(text(plan?.allowance));
+  const [endsOn, setEndsOn] = useState(plan?.ends_on ?? "");
   const [rows, setRows] = useState<PlanRow[]>(
     Object.entries(plan?.plan_prices ?? {}).map(([name, price]) => ({ name, price: String(price) })),
   );
@@ -89,6 +90,7 @@ function PlatformCard({ info, currency }: { info: PlatformPrices; currency: stri
         ...(price !== null && { plan_price: price }),
         ...(allows !== null && { allowance: allows }),
         ...(Object.keys(prices).length && { plan_prices: prices as Record<string, number> }),
+        ...(endsOn && { ends_on: endsOn }),
       }),
     );
   }
@@ -126,6 +128,10 @@ function PlatformCard({ info, currency }: { info: PlatformPrices; currency: stri
                 placeholder="Read from the provider"
                 onChange={(event) => setAllowance(event.target.value)}
               />
+            </label>
+            <label>
+              Last day it can be used
+              <input type="date" value={endsOn} onChange={(event) => setEndsOn(event.target.value)} />
             </label>
             {rows.map((row, index) => (
               <div key={index} className={styles.planRow} role="group" aria-label={`Plan ${index + 1}`}>

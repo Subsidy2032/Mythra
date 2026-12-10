@@ -11,6 +11,7 @@ const SECTIONS: RailItem[] = [
   { id: "api-keys", label: "API keys", icon: "key" },
   { id: "default-models", label: "Default models", icon: "models" },
   { id: "prices", label: "Prices", icon: "price" },
+  { id: "plans", label: "Plans", icon: "calendar" },
   { id: "limits", label: "Limits", icon: "gauge" },
 ];
 

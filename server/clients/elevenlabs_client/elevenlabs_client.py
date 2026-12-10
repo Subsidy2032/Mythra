@@ -5,6 +5,8 @@ Every call uses up the plan's credits, so each client reports the credits a call
 is on (SubscriptionInfo), for what a credit is worth (server/model_prices.toml).
 """
 
+from datetime import UTC, datetime
+
 from server.clients.api_keys import ApiKey, KeyCheck
 from server.clients.base_client import BaseClient, InputT, OutputT
 from server.clients.elevenlabs_client import elevenlabs_api
@@ -40,7 +42,13 @@ class ElevenLabsClient(
 
     def subscription(self) -> Subscription:
         plan = elevenlabs_api.subscription(self.api_key())
-        return Subscription(str(plan["tier"]), float(plan["character_limit"]))
+        used, renews = plan.get("character_count"), plan.get("next_character_count_reset_unix")
+        return Subscription(
+            str(plan["tier"]),
+            float(plan["character_limit"]),
+            used=float(used) if isinstance(used, (int, float)) else None,
+            renews_at=datetime.fromtimestamp(renews, UTC) if isinstance(renews, (int, float)) and renews else None,
+        )
 
     @staticmethod
     def credits(reported: float | None, expected: float) -> Usage:

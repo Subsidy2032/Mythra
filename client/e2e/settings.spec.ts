@@ -131,3 +131,28 @@ test("a group's and a model's limits are saved over the list's, and reset", asyn
   await expect(gpu).toContainText("The list price");
   expect((await apiState(request)).ownLimits).toEqual({});
 });
+
+test("a plan billed by allowance shows what its provider reports, when it ends, and what to know", async ({ page, request }) => {
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+  await page.goto("/settings");
+  await expect(section(page, "Plans")).toContainText("No platform is billed by a plan");
+
+  const keyed = section(page, "Prices").getByRole("group", { name: "Keyed", exact: true });
+  await keyed.getByLabel("Billing").selectOption("allowance");
+  await keyed.getByLabel(/^Plan price/).fill("32");
+  await keyed.getByLabel("Last day it can be used").fill("2027-03-07");
+  await keyed.getByRole("button", { name: "Save billing" }).click();
+  await expect(keyed.getByTestId("plan-source")).toContainText("This deployment's");
+  expect((await apiState(request)).ownPlatforms.keyed).toEqual({ billing: "allowance", plan_price: 32, ends_on: "2027-03-07" });
+
+  const plan = section(page, "Plans").getByRole("group", { name: "Keyed's plan" });
+  await expect(plan).toContainText("Billed by its plan's allowance, until Mar 7, 2027");
+  await expect(plan).toContainText("Keyed reports the starter plan: 50 of 1,000 left, renewing on Jan 15, 2027.");
+  await expect(plan.getByRole("alert")).toHaveText([
+    "The plan ends on 2027-03-07.",
+    "Keyed reports 50 of 1,000 left; it renews on 2027-01-15.",
+  ]);
+  await plan.getByRole("button", { name: "Check again" }).click();
+  await expect.poll(async () => (await apiState(request)).planChecks.keyed).toBe(1);
+});

@@ -4,7 +4,9 @@ from conftest import KIT_PLATFORM, kit_project
 
 from server.clients.errors import ProviderError
 from server.clients.kling_client.kling_client import KlingClient
+from server.clients.usage import Subscription
 from server.constants.ai_platforms import Model, ModelType
+from server.costs.plans import Plans
 
 
 def defaults(client) -> dict[str, str | None]:
@@ -228,3 +230,29 @@ def test_limits_are_set_and_reset(client, pipeline):
     assert client.delete("/settings/limits/groups/sync").status_code == 204
     assert client.delete("/settings/limits/models/kling/kling-4.0").status_code == 204
     assert pipeline.settings.own() == []
+
+
+# Plans
+
+
+def test_plans_are_listed_and_checked_again(client, pipeline, monkeypatch):
+    asked = []
+
+    def subscription_of(model):
+        asked.append(model.platform)
+        return Subscription("creator", 100_000, used=1_000) if model.platform == "elevenlabs" else None
+
+    monkeypatch.setattr(pipeline.settings, "plans", Plans(subscription_of))
+    client.put("/settings/prices/platforms/byteplus", json={
+        "billing": "allowance", "plan_price": 32, "allowance": 5000000, "ends_on": "2099-03-07",
+    })
+
+    plans = {each["platform"]: each for each in client.get("/settings/plans").json()}
+
+    assert plans["byteplus"]["ends_on"] == "2099-03-07"
+    assert plans["elevenlabs"]["reported"]["left"] == 99_000
+    assert "sync" not in plans
+    checked = client.post("/settings/plans/elevenlabs/check")
+    assert checked.status_code == 200 and checked.json()["reported"]["name"] == "creator"
+    assert asked.count("elevenlabs") == 2
+    assert client.post("/settings/plans/nowhere/check").status_code == 404

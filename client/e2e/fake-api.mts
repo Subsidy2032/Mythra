@@ -249,6 +249,27 @@ function priceTable() {
   };
 }
 
+// How many times the plans were asked for again (POST .../check), by platform.
+let planChecks: Record<string, number> = {};
+
+/** The plans of platforms billed by allowance, as GET /settings/plans gives them: the keyed provider reports one. */
+function plans() {
+  return Object.entries(ownPlatforms)
+    .filter(([, own]) => own.billing === "allowance")
+    .map(([platform, own]) => ({
+      platform,
+      provider: KEY_PLATFORMS.find((each) => each.platform === platform)?.provider ?? platform,
+      billing: "allowance",
+      ends_on: own.ends_on ?? null,
+      reported: { name: "starter", allowance: 1000, used: 950, left: 50, renews_at: "2027-01-15T00:00:00Z", ends_at: null, read_seconds_ago: 0 },
+      report_error: null,
+      warnings: [
+        ...(own.ends_on ? [`The plan ends on ${own.ends_on}.`] : []),
+        "Keyed reports 50 of 1,000 left; it renews on 2027-01-15.",
+      ],
+    }));
+}
+
 /** The limits table, as GET /settings/limits gives it. */
 function limitTable() {
   const view = (name: string, models: string[], listed: { at_once: number } | null) => {
@@ -1286,7 +1307,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       200,
       {
         ...{ projects: [...projects.values()], deletedProjects, suggestions, voiceLists, spokenSamples, jobs },
-        ...{ scenes: sceneState(), workflowChanges, defaults, apiKeys, ownPlatforms, ownRates, ownLimits },
+        ...{ scenes: sceneState(), workflowChanges, defaults, apiKeys, ownPlatforms, ownRates, ownLimits, planChecks },
       },
     ],
     "public",
@@ -1314,6 +1335,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       ownPlatforms = {};
       ownRates = {};
       ownLimits = {};
+      planChecks = {};
       failUploads = Boolean(body.failUploads);
       return [204];
     },
@@ -1439,6 +1461,18 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     "active",
   ],
   ["GET", /^\/settings\/limits$/, async () => [200, limitTable()], "active"],
+  ["GET", /^\/settings\/plans$/, async () => [200, plans()], "active"],
+  [
+    "POST",
+    /^\/settings\/plans\/([\w-]+)\/check$/,
+    async (_request, [platform]) => {
+      const plan = plans().find((each) => each.platform === platform);
+      if (!plan) throw new HttpError(404, `No client runs ${platform} models`);
+      planChecks[platform] = (planChecks[platform] ?? 0) + 1;
+      return [200, plan];
+    },
+    "active",
+  ],
   [
     "PUT",
     /^\/settings\/limits\/(?:groups\/([\w-]+)|models\/([\w-]+\/[\w.-]+))$/,

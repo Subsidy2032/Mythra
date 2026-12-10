@@ -12,6 +12,17 @@ A scene run makes the reference images its shots use along with everything else 
 - **Before the script.** Which entries a scene uses is only known once its script exists, and the script can add characters and locations (`new_characters`, `new_locations`). Running a scene without a script writes it, makes what it can, and leaves the shots with the new entries waiting, with the button offered.
 - **One job or several.** Each asset is a job of its own today, which the jobs bar lists one by one; a single job for all of them would read better there and cancel as one.
 
+### A whole film
+Assembly puts each scene together as its own MP4, and nothing joins them, so a film is only ever seen a scene at a time. The project should be able to put its scenes' assembled videos together in story order as one video, with its captions, to play and download on the project page. Details:
+- **Between scenes.** Each scene already fades in and out of black and holds black before and after itself (its `edges`; a scene ends on a 1 s fade to black unless it's changed), so scenes played back to back already fade from one to the next, and joining them needs no transition of its own. A dissolve from one scene into the next would overlap them and is left for later.
+- **Picture.** Each scene takes the size of its largest clip and the frame rate of its fastest, so scenes can differ. The film takes the largest and fastest of its scenes and fits the others as assembly fits clips (scaled and letterboxed), which means encoding again rather than copying the scenes' streams. Matching clip formats would make that rarer.
+- **Sound.** Each scene is already brought to the project's loudness, but loudness measured over the whole film comes out a little different, so the joined mix is brought to it once more.
+- **Captions.** Each scene's cues, moved by when the scene starts in the film, joined into the MP4's caption track and the VTT and SRT downloads.
+- **When it can be made.** Once every scene's assembly is done and up to date; otherwise it says which scenes aren't. It goes stale when a scene is put together again, a scene is added or deleted, or (once Reordering scenes exists) the order changes.
+- **Where it lives.** It belongs to the project, not to a scene, so it's a project job (like a reference image's, `POST /projects/{id}/...`) with its own takes, not a scene step. It calls no model, so it costs nothing.
+- **Which workflows.** A film's scenes make one story; a commercial's scenes are separate spots and a clip project's separate clips, so a workflow file should say whether it offers a whole film.
+- **Later.** Music that carries over a scene change, and the film's own end card (see Typed text on end cards).
+
 ### Global settings
 A settings page in the client for what applies to every project and to the deployment's accounts with providers, which today can only be changed by editing files or the environment and restarting:
 - **API keys.** Provider keys (such as `GEMINI_API_KEY`, named by each platform's clients with `api_key_env`) are read from the environment or `.env`; in Docker Compose they reach the containers as environment variables when the API and workers start. Setting them from the client means storing them in the database, encrypted with a key that stays outside it. They should be write-only (shown masked, such as the last 4 characters, never sent back in full), and workers should pick up a change without restarting. A "test key" button that makes a cheap call to the provider would catch typos early. Keys are only set there, not in the environment or `.env` any more, so a new deployment runs only its local and mock models until someone adds a key on the page.
@@ -109,7 +120,6 @@ A scene's `editing` (`server/production/models.py`) holds how it's put together,
 
 ### More from assembly
 The assembly step puts a scene together as one MP4, with its captions, mixed to the project's loudness and with its transitions. Also left:
-- **A whole film.** Joining a project's scenes in order into one video, with a fade between scenes.
 - **Video models' own sound.** Assembly uses only the clips' pictures; once "Native video audio" exists, it should mix in a clip's own sound when the project chooses it.
 
 ### Matching clip formats

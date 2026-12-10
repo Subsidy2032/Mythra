@@ -55,7 +55,7 @@ def test_without_history_each_output_is_expected_to_take_one_take(priced, pid, k
     assert by_output[("lipsync", "shot_01")].per_take == 0
     assert by_output[("lipsync", "shot_02")].per_take == Decimal("0.2")
     assert by_output[("music", None)].per_take == 0
-    # The scene's run makes the reference images, but they're the project's.
+    # The scene lists the reference images its shots wait for, but they're the project's.
     assert by_output[("reference_image", "hero")].per_take == Decimal("0.04")
     # The script is made, so the scene expects what it cost.
     assert costs.scene.expected == script_take_cost(kit)

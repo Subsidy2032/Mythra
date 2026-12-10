@@ -161,6 +161,10 @@ class SlotStatus:
     needs: str | None = None
     # What the user set on it for its model (Slot.settings), such as lip sync's speaker, or turning it off.
     settings: dict[str, Any] = field(default_factory=dict)
+    # While it needs work: what a scene run doesn't make that it waits for, directly or through what it's made from.
+    # That's reference images that aren't done (made by their own jobs, see next_actions), and outputs that need the
+    # user first (needs). A scene run stops before an output with any, or with needs of its own.
+    waits_for: list[Action] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -1184,11 +1188,13 @@ class Pipeline:
 
     @_logged
     def next_actions(self, project_id: str, scene: int) -> list[Action]:
-        """Every (step, target) that needs work and can run now, in step order."""
+        """Every (step, target) that a scene run makes, needs work and can run now, in step order. Reference images
+        aren't among them: they're the project's, made by their own jobs and checked before the shots that use them,
+        so what's made from one that isn't done waits for it (SlotStatus.waits_for)."""
         return [
             Action(status.step, status.target)
             for status in self.status(project_id, scene)
-            if status.state in NEEDS_WORK and status.ready
+            if status.state in NEEDS_WORK and status.ready and not status.target.is_asset
         ]
 
     # Running
@@ -1240,7 +1246,8 @@ class Pipeline:
     def run_all(
         self, project_id: str, scene: int, *, on_start: OnAction | None = None, on_done: OnAction | None = None
     ) -> list[Action]:
-        """Run actions until nothing can run; a failure stops it and raises StepFailedError."""
+        """Run actions until nothing can run (next_actions: never reference images, so what waits for one that isn't
+        done is left as it is); a failure stops it and raises StepFailedError."""
         done = []
         started = time.perf_counter()
         while (action := self.run_next(project_id, scene, on_start=on_start)) is not None:
@@ -1950,14 +1957,37 @@ class Pipeline:
         )
 
     def _statuses(self, ctx: StepContext) -> list[SlotStatus]:
-        """The status of every output of the context's scene, in step order."""
-        return [self._status(ctx, step, target) for step in ctx.workflow.steps for target in step.targets(ctx)]
+        """The status of every output of the context's scene, in step order. Each output's dependencies come before
+        it (a step's REQUIRES come first, and a shot only matches earlier ones), so what it waits for is read from
+        theirs."""
+        statuses: dict[Action, SlotStatus] = {}
+        for step in ctx.workflow.steps:
+            for target in step.targets(ctx):
+                statuses[Action(step.NAME, target)] = self._status(ctx, step, target, statuses)
+        return list(statuses.values())
 
-    def _status(self, ctx: StepContext, step: Step, target: Target) -> SlotStatus:
+    def _status(
+        self, ctx: StepContext, step: Step, target: Target, earlier: dict[Action, SlotStatus] | None = None
+    ) -> SlotStatus:
+        """An output's status; earlier: the statuses worked out before it, by output, which it reads what its
+        dependencies wait for from (one not among them is worked out here)."""
         state, message = self._state(ctx, step, target)
         slot = ctx.slot(step.NAME, target)
         seed, seed_from = ctx.seed(step, target)
         blockers = self._blockers(ctx, step, target)
+        waits_for: list[Action] = []
+        if state in NEEDS_WORK:
+            for dependency in blockers.waiting_on:
+                if dependency.target.is_asset:
+                    # A reference image, which a scene run doesn't make.
+                    waits_for.append(dependency)
+                    continue
+                known = (earlier or {}).get(dependency)
+                if known is None:
+                    known = self._status(ctx, ctx.workflow.step(dependency.step), dependency.target, earlier)
+                if known.needs is not None:
+                    waits_for.append(dependency)
+                waits_for += known.waits_for
         return SlotStatus(
             step=step.NAME,
             target=target,
@@ -1970,6 +2000,7 @@ class Pipeline:
             seed_from=seed_from,
             needs=blockers.needs,
             settings=slot.settings,
+            waits_for=list(dict.fromkeys(waits_for)),
         )
 
     def _run(

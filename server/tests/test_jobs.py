@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 from typing import get_args
 
 import pytest
-from conftest import DEFAULT_OUTPUTS, kit_project, states
+from conftest import DEFAULT_OUTPUTS, images_to_make, kit_project, make_references, states
 from sqlalchemy import func, select, update
 
 from server.constants.ai_platforms import ModelType
@@ -47,24 +47,45 @@ def test_jobs_are_claimed_oldest_first_in_one_project_too(pipeline, queue, proje
 
 def test_worker_runs_a_scene_and_records_each_target(pipeline, queue, worker, project_id):
     scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    make_references(pipeline, project_id, scene)
     job = queue.enqueue_run(project_id, scene, "run_all")
 
     finished = worker.run_once()
 
     assert (finished.id, finished.status, finished.error) == (job.id, "succeeded", None)
     assert finished.finished_at is not None
-    # Every slot of the scene that's needed ran once, the script first.
+    # Every slot of the scene that's needed ran once (the reference images were made before it, by their own runs).
     unfinished = {key for key, state in states(pipeline, project_id, scene).items() if state not in ("done", "skipped")}
     assert unfinished == set()
-    assert finished.progress[0] == {"step": "script", "scene": scene}
-    needed = [status for status in pipeline.status(project_id, scene) if status.state != "skipped"]
+    needed = [status for status in pipeline.status(project_id, scene)
+              if status.state != "skipped" and not status.target.is_asset and status.step != "script"]
     assert len(finished.progress) == len(needed)
     assert worker.run_once() is None
+
+
+def test_a_scene_run_after_reference_image_jobs_makes_the_shots_from_their_images(pipeline, queue, worker,
+                                                                                     project_id):
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    images = [queue.enqueue_asset(project_id, each.asset_kind, each.asset_id, each.image)
+              for each in images_to_make(pipeline, project_id, scene)]
+    job = queue.enqueue_run(project_id, scene, "run_all")
+
+    finished = [worker.run_once() for _ in [*images, job]]
+
+    assert [each.status for each in finished] == ["succeeded"] * (len(images) + 1)
+    assert set(states(pipeline, project_id, scene).values()) <= {"done", "skipped"}
+    # The scene run made none of them.
+    assert not any("asset_kind" in each for each in finished[-1].progress)
 
 
 def test_a_job_for_lipsync_whose_speaker_isnt_found_fails_saying_so(pipeline, queue, worker, project_id,
                                                                     found_speakers):
     scene = pipeline.new_scene(project_id)
+    queue.enqueue_run(project_id, scene, "run_all")
+    worker.run_once()
+    make_references(pipeline, project_id, scene)
     queue.enqueue_run(project_id, scene, "run_all")
     worker.run_once()
     found_speakers.finding = lambda call: speaker_faces.Found([None, None], 64, 36)

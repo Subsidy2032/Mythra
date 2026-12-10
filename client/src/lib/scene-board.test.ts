@@ -9,15 +9,19 @@ import {
   describeOutputs,
   describeWaits,
   editsWait,
+  imagesToMake,
   makingInScene,
   outputKey,
   parseOutputKey,
   progressOf,
   runSummary,
+  shotWaitsFor,
   turnedOff,
+  waitingImages,
   waitingOnUser,
 } from "@/lib/scene-board";
 import { apiJob } from "@/test/models";
+import { apiEntry, apiProject } from "@/test/projects";
 import { RULES } from "@/test/rules";
 
 const STEPS = RULES.steps;
@@ -44,6 +48,7 @@ function status(step: string, target: Partial<Target> = {}, fields: Partial<Slot
     settings: {},
     seed: null,
     seed_from: null,
+    waits_for: [],
     ...fields,
   };
 }
@@ -52,6 +57,11 @@ const reference = (id: string, fields: Partial<SlotStatus> = {}) =>
   status("reference_image", { scene: null, asset_kind: "character", asset_id: id }, fields);
 
 const job = apiJob;
+
+const PROJECT = apiProject({
+  characters: [apiEntry({ id: "mara", name: "Mara" })],
+  props: [apiEntry({ id: "fizz", name: "Fizz", must_match: true })],
+});
 
 const shot = (id: string, sounds: string[] = []): Script["shots"][number] => ({
   id,
@@ -154,11 +164,50 @@ it("names the shots' outputs a run stops before, since they need the user first"
   const board = buildBoard(STEPS, statuses, SCRIPT, []);
 
   const labels = sceneLabels([{ number: 1, shots: [{ id: "shot_01", effects: [] }, { id: "shot_02", effects: [] }] }], 1);
-  expect(waitingOnUser(board, labels)).toEqual([{ output: "Lip sync · Shot 2", needs }]);
+  expect(waitingOnUser(board, labels, PROJECT)).toEqual([{ output: "Lip sync · Shot 2", needs }]);
   // It isn't one a run of its step can make now.
   const lipsync = board.progress.find((each) => each.step.name === "lipsync")!;
   expect(lipsync.runnable).toEqual([]);
-  expect(waitingOnUser(buildBoard(STEPS, STATUS, SCRIPT, []), labels)).toEqual([]);
+  expect(waitingOnUser(buildBoard(STEPS, STATUS, SCRIPT, []), labels, PROJECT)).toEqual([]);
+
+  // A must-match prop's image, which has to be uploaded.
+  const upload = "Upload a reference image of Fizz: it must match the real object exactly, so it isn't generated";
+  const fizz = status("reference_image", { scene: null, asset_kind: "prop", asset_id: "fizz" }, {
+    state: "pending", selected: null, takes: 0, ready: false, needs: upload,
+  });
+  expect(waitingOnUser(buildBoard(STEPS, [...STATUS, fizz], SCRIPT, []), labels, PROJECT)).toEqual([
+    { output: "Reference images · Fizz", needs: upload },
+  ]);
+});
+
+it("leaves out of a run what it doesn't make: reference images, and what waits for them or for the user", () => {
+  const mara = { step: "reference_image", target: reference("mara").target };
+  const lipsync = { step: "lipsync", target: { ...NO_TARGET, shot: "shot_02" } };
+  const pending = { state: "pending", selected: null, takes: 0 } as const;
+  const statuses = [
+    status("script"),
+    reference("mara", pending),
+    // Out of date, but what's made from it was made from its take in use, so nothing waits for it.
+    reference("tom", { state: "stale" }),
+    status("voice", { shot: "shot_01" }, pending),
+    status("video", { shot: "shot_01" }, { ...pending, ready: false, waits_for: [mara] }),
+    status("lipsync", { shot: "shot_02" }, { ...pending, ready: false, needs: "Mark the speaker's face on the keyframe" }),
+    status("assembly", {}, { ...pending, ready: false, waits_for: [mara, lipsync] }),
+  ];
+  const board = buildBoard(STEPS, statuses, SCRIPT, []);
+
+  expect(runSummary(board).map(({ step, count }) => [step.name, count])).toEqual([["voice", 1]]);
+  expect(waitingImages(board).map((cell) => cell.key)).toEqual(["reference_image/character/mara"]);
+  expect(imagesToMake(waitingImages(board)).map((cell) => cell.key)).toEqual(["reference_image/character/mara"]);
+  const [second, first] = board.shots;
+  expect(shotWaitsFor(board, first).map((cell) => cell.key)).toEqual(["reference_image/character/mara"]);
+  expect(shotWaitsFor(board, second)).toEqual([]);
+
+  // Queued or being made, it isn't queued again; the shots wait for it all the same.
+  const queued = job({ kind: "generate_asset", scene: null, step: "reference_image", asset_kind: "character", asset_id: "mara" });
+  const meanwhile = buildBoard(STEPS, statuses, SCRIPT, [queued]);
+  expect(waitingImages(meanwhile).map((cell) => cell.state)).toEqual(["queued"]);
+  expect(imagesToMake(waitingImages(meanwhile))).toEqual([]);
 });
 
 it("counts what running the scene would make, by step", () => {

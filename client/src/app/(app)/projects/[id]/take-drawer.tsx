@@ -111,6 +111,7 @@ export function TakeDrawer({
   title,
   status,
   state,
+  waitsFor,
   slot,
   costs,
   madeFrom,
@@ -137,6 +138,7 @@ export function TakeDrawer({
   title: string;
   status: SlotStatus;
   state: CellState;
+  waitsFor: { key: string; name: string }[];
   slot: Slot;
   costs: OutputCosts;
   madeFrom: Record<number, MadeFrom | null>;
@@ -224,9 +226,25 @@ export function TakeDrawer({
 
         <div className={styles.state}>
           <StateBadge state={state} />
-          {message && <p>{message}</p>}
+          {waitsFor.length > 0 && state === "waiting" ? (
+            // In place of the message about the missing take, which names the image by its ID.
+            <p>
+              It waits for reference images, which running the scene doesn&apos;t make:{" "}
+              {waitsFor.map(({ key, name }, index) => (
+                <span key={key}>
+                  {index > 0 && ", "}
+                  <Link href={`?output=${key}`} scroll={false}>
+                    {name}
+                  </Link>
+                </span>
+              ))}
+              .
+            </p>
+          ) : (
+            message && <p>{message}</p>
+          )}
           {needs && <p>{needs}.</p>}
-          {!message && !needs && state === "waiting" && <p>It waits for what it&apos;s made from to be done.</p>}
+          {!message && !needs && !waitsFor.length && state === "waiting" && <p>It waits for what it&apos;s made from to be done.</p>}
         </div>
 
         {step.settings.includes("needed") && (

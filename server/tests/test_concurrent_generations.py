@@ -9,7 +9,16 @@ import threading
 from datetime import UTC, timedelta
 
 import pytest
-from conftest import DEFAULT_OUTPUTS, KIT_MODELS, KIT_PLATFORM, KIT_VOICE, QUIET_PLATFORM, QUIET_SPEECH, kit_project
+from conftest import (
+    DEFAULT_OUTPUTS,
+    KIT_MODELS,
+    KIT_PLATFORM,
+    KIT_VOICE,
+    QUIET_PLATFORM,
+    QUIET_SPEECH,
+    kit_project,
+    make_references,
+)
 from sqlalchemy import delete, func, select, update
 
 from server.constants.ai_platforms import ModelType, Platform
@@ -551,7 +560,8 @@ def test_models_in_a_group_share_its_limit(live_pipeline, live_queue, live_proje
 
 def test_a_scene_run_makes_outputs_of_different_models_side_by_side(live_pipeline, live_queue, live_project, kit):
     scene = scripted_scene(live_pipeline, live_project)
-    # After the script, the lines (speech) and the reference images (image) can all be made.
+    make_references(live_pipeline, live_project, scene)
+    # With the script and the reference images made, the lines (speech) and the keyframes (image) can all be made.
     meeting(kit, ModelType.SPEECH, ModelType.IMAGE)
     job = live_queue.enqueue_run(live_project, scene, "run_all")
 

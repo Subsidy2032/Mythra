@@ -6,7 +6,16 @@ import { StateBadge } from "@/components/state-badge";
 import type { Editing, Project, Shot, StepInfo } from "@/lib/api";
 import { referenceUrl, takeUrl, type TakeFileOptions } from "@/lib/files";
 import type { SceneLabels } from "@/lib/numbering";
-import { slotOf, STATE_LABELS, turnedOff, type Board, type Cell, type ShotRow } from "@/lib/scene-board";
+import {
+  referenceName,
+  shotWaitsFor,
+  slotOf,
+  STATE_LABELS,
+  turnedOff,
+  type Board,
+  type Cell,
+  type ShotRow,
+} from "@/lib/scene-board";
 import { keyframeStep } from "@/lib/workflow";
 
 import styles from "./scene.module.css";
@@ -26,16 +35,6 @@ export function selectedUrl(project: Project, cell: Cell, options?: TakeFileOpti
   if (selected === null) return null;
   if (target.asset_kind) return referenceUrl(project.id, target.asset_kind, target.asset_id!, selected, target.image);
   return takeUrl(project.id, slotOf(step, target), selected, options);
-}
-
-/** A character's, location's or prop's name, and the label of one of its extra images. */
-function entryName(project: Project, cell: Cell): string {
-  const { asset_kind, asset_id, image } = cell.status.target;
-  const entries = { character: project.characters, location: project.locations, prop: project.props };
-  const entry = asset_kind && entries[asset_kind].find((each) => each.id === asset_id);
-  if (!entry) return asset_id ?? "";
-  const extra = image && entry.extra_images.find((each) => each.id === image);
-  return extra ? `${entry.name}: ${extra.label}` : entry.name;
 }
 
 /**
@@ -132,18 +131,21 @@ function EffectList({ cells, shot, labels }: { cells: Cell[]; shot: Shot | null;
 
 /**
  * What the shot shows and says, from the script, with the way into the shot's editor, and what it has cost and is
- * expected to (cost, null for a shot no longer in the script).
+ * expected to (cost, null for a shot no longer in the script). waitsFor: the reference images its outputs wait for,
+ * which running the scene doesn't make, each opening its takes.
  */
 function ShotInfo({
   project,
   row,
   cost,
   labels,
+  waitsFor,
 }: {
   project: Project;
   row: ShotRow;
   cost: string | null;
   labels: SceneLabels;
+  waitsFor: Cell[];
 }) {
   const { shot } = row;
   const speaker = (id: string | null) =>
@@ -166,6 +168,19 @@ function ShotInfo({
           {shot.line && (
             <p className={styles.line}>
               <span>{speaker(shot.speaker)}</span> “{shot.line}”
+            </p>
+          )}
+          {waitsFor.length > 0 && (
+            <p className={styles.waitsFor}>
+              Waits for reference images:{" "}
+              {waitsFor.map((cell, index) => (
+                <Fragment key={cell.key}>
+                  {index > 0 && ", "}
+                  <Link href={`?output=${cell.key}`} scroll={false}>
+                    {referenceName(project, cell.status.target)}
+                  </Link>
+                </Fragment>
+              ))}
             </p>
           )}
         </>
@@ -244,7 +259,13 @@ export function Storyboard({
                     )}
                     <tr>
                       <th scope="row">
-                        <ShotInfo project={project} row={row} cost={shotCosts[row.id] ?? null} labels={labels} />
+                        <ShotInfo
+                          project={project}
+                          row={row}
+                          cost={shotCosts[row.id] ?? null}
+                          labels={labels}
+                          waitsFor={shotWaitsFor(board, row)}
+                        />
                       </th>
                       {board.shotSteps.map((step) => (
                         <td key={step.name} data-label={step.label}>
@@ -306,7 +327,10 @@ export function SceneSound({
   );
 }
 
-/** The reference images the scene's shots use, each opening its takes. */
+/**
+ * The reference images the scene's outputs use, each opening its takes. Running the scene doesn't make them: they're
+ * made from beside "Run scene", or from their own takes, and checked before the shots that use them.
+ */
 export function ReferenceStrip({ project, cells }: { project: Project; cells: Cell[] }) {
   if (!cells.length) return null;
   return (
@@ -328,8 +352,10 @@ export function ReferenceStrip({ project, cells }: { project: Project; cells: Ce
                     <Icon name="image" size={18} />
                   </span>
                 )}
-                <span className={styles.referenceName}>{entryName(project, cell)}</span>
+                <span className={styles.referenceName}>{referenceName(project, cell.status.target)}</span>
                 <StateBadge state={cell.state} compact />
+                {/* What the user has to do first: upload a must-match prop's image. */}
+                {cell.status.needs && <span className={styles.referenceNeeds}>Upload a photo</span>}
               </Link>
             </li>
           );

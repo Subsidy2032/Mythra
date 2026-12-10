@@ -14,15 +14,38 @@ from server.production.target import Action, Target
 SCENE_1 = "/projects/test-movie/scenes/1"
 
 
+def run_job(client, worker, path, **request):
+    """Queue a job at path (POST) and run it, checking it succeeded."""
+    job = client.post(path, **request).json()
+    worker.run_once()
+    assert client.get(f"/jobs/{job['id']}").json()["status"] == "succeeded"
+
+
+def make_references(client, worker, project_id, scene_path):
+    """Queue and run a job for each reference image the scene's outputs wait for, as "Make the reference images"
+    does: a scene run doesn't make them."""
+    waited = {
+        (each["target"]["asset_kind"], each["target"]["asset_id"], each["target"]["image"]): None
+        for status in client.get(scene_path + "/status").json()
+        for each in status["waits_for"]
+        if each["target"]["asset_kind"]
+    }
+    for kind, asset_id, image in waited:
+        params = {} if image is None else {"image": image}
+        run_job(client, worker, f"/projects/{project_id}/assets/{kind}/{asset_id}/jobs", params=params)
+
+
 @pytest.fixture
 def produced(client, project_id, worker):
-    """Scene 1 of the test project, fully produced through run_all jobs, with the dialogue shot's speaker marked
-    after the first, so the second makes its lip sync again from the mark."""
+    """Scene 1 of the test project, fully produced through jobs: a run_all job writes the script and makes what
+    doesn't wait for reference images, a job for each image the shots wait for makes it, and run_all jobs make the
+    rest, with the dialogue shot's speaker marked after the first of them, so the second makes its lip sync again
+    from the mark."""
     assert client.post(f"/projects/{project_id}/scenes", json={}).json() == {"number": 1}
+    run_job(client, worker, SCENE_1 + "/jobs", json={"action": "run_all"})
+    make_references(client, worker, project_id, SCENE_1)
     for _ in range(2):
-        job = client.post(SCENE_1 + "/jobs", json={"action": "run_all"}).json()
-        worker.run_once()
-        assert client.get(f"/jobs/{job['id']}").json()["status"] == "succeeded"
+        run_job(client, worker, SCENE_1 + "/jobs", json={"action": "run_all"})
         keyframe = client.get(SCENE_1 + "/slots/keyframe", params={"shot": "shot_02"}).json()["selected"]
         marked = client.put(SCENE_1 + "/slots/lipsync/settings", params={"shot": "shot_02"},
                             json={"speaker": {"x": 0.5, "y": 0.4, "keyframe": keyframe}})
@@ -277,7 +300,7 @@ def test_producing_a_scene_through_a_job(client, pipeline, project_id, produced)
     assert {status["state"] for status in statuses} <= {"done", "skipped"}
     voice = next(s for s in statuses if s["step"] == "voice" and s["target"]["shot"] == "shot_02")
     assert voice == {"step": "voice", "state": "done", "ready": True, "takes": 1, "selected": 1, "message": None,
-                     "seed": None, "seed_from": None, "needs": None, "settings": {},
+                     "seed": None, "seed_from": None, "needs": None, "settings": {}, "waits_for": [],
                      "target": {"scene": 1, "shot": "shot_02", "effect": None, "asset_kind": None, "asset_id": None,
                                 "image": None}}
     assert client.get(SCENE_1 + "/next").json() == []
@@ -294,6 +317,18 @@ def test_producing_a_scene_through_a_job(client, pipeline, project_id, produced)
          "states": states},
     ]
     assert set(states) == {"done", "skipped"}
+
+
+def test_status_says_which_reference_images_an_output_waits_for(client, project_id, worker):
+    client.post(f"/projects/{project_id}/scenes", json={})
+    run_job(client, worker, SCENE_1 + "/jobs", json={"action": "run_all"})
+
+    statuses = client.get(SCENE_1 + "/status").json()
+    keyframe = next(s for s in statuses if s["step"] == "keyframe" and s["target"]["shot"] == "shot_02")
+    assert (keyframe["state"], keyframe["ready"]) == ("pending", False)
+    assert sorted((each["step"], each["target"]["asset_kind"], each["target"]["asset_id"])
+                  for each in keyframe["waits_for"]) == [("reference_image", "character", "hero"),
+                                                         ("reference_image", "location", "town")]
 
 
 def test_scene_summaries_before_a_script(client, project_id):

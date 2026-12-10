@@ -449,17 +449,39 @@ def mark_speakers(pipeline, project_id, scene):
                 pipeline.set_settings(project_id, scene, "lipsync", {"speaker": speaker}, shot=shot)
 
 
+def images_to_make(pipeline, project_id, scene):
+    """The reference images the scene's outputs wait for that can be made, as "Make the reference images" finds them:
+    every one but a must-match prop's, which is uploaded."""
+    statuses = pipeline.status(project_id, scene)
+    uploaded = {status.target for status in statuses if status.target.is_asset and status.needs is not None}
+    waited = dict.fromkeys(each.target for status in statuses for each in status.waits_for if each.target.is_asset)
+    return [target for target in waited if target not in uploaded]
+
+
+def make_references(pipeline, project_id, scene):
+    """Make each reference image the scene's outputs wait for (images_to_make), as a user does with "Make the reference
+    images" before running the scene again; a scene run doesn't make them."""
+    for target in images_to_make(pipeline, project_id, scene):
+        pipeline.generate_asset(project_id, target.asset_kind, target.asset_id, image=target.image)
+
+
 def produce(pipeline, project_id, scene, *, marked=False):
     """Make the whole scene, or what's left of it, as a user does: every output a run makes, and whatever the user is
-    asked for between runs. Tests produce scenes only through this, so a new rule about what a run needs from the user
-    is followed here, in one place. marked: mark every speaker (mark_speakers) once the pictures they're marked on are
-    made and before lip sync runs, so each output is made once, from the marks."""
+    asked for between runs: the reference images its shots wait for (make_references), once the script says which.
+    Tests produce scenes only through this, so a new rule about what a run needs from the user is followed here, in
+    one place. marked: mark every speaker (mark_speakers) once the pictures they're marked on are made and before lip
+    sync runs, so each output is made once, from the marks."""
     if not marked:
+        pipeline.run_all(project_id, scene)
+        make_references(pipeline, project_id, scene)
         pipeline.run_all(project_id, scene)
         return
     names = [step.NAME for step in pipeline._context(project_id, scene).workflow.steps]
     for name in names[: names.index("lipsync")] if "lipsync" in names else names:
-        pipeline.run(project_id, scene, name)
+        if name == "reference_image":
+            make_references(pipeline, project_id, scene)
+        else:
+            pipeline.run(project_id, scene, name)
     mark_speakers(pipeline, project_id, scene)
     pipeline.run_all(project_id, scene)
 

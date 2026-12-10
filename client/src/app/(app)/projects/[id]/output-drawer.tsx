@@ -26,7 +26,16 @@ import { aspectOf } from "@/lib/crop";
 import { capitalized, keyframeStep } from "@/lib/workflow";
 import { referenceUrl, takeUrl } from "@/lib/files";
 import { sceneLabels, scenePlace } from "@/lib/numbering";
-import { cellState, describeOutputs, editsWait, outputKey, parseOutputKey, slotOf, turnedOff } from "@/lib/scene-board";
+import {
+  cellState,
+  describeOutputs,
+  editsWait,
+  outputKey,
+  parseOutputKey,
+  referenceName,
+  slotOf,
+  turnedOff,
+} from "@/lib/scene-board";
 
 import { TakeDrawer, type ChangeImage, type CropInfo, type MadeFrom, type SeedInUse, type SpeakerPicture } from "./take-drawer";
 
@@ -290,6 +299,10 @@ export async function OutputDrawer({
       title={titleOf(project, status.target, numbering, sceneName)}
       status={status}
       state={cellState(status, jobs)}
+      // The reference images it waits for, which running the scene doesn't make, each to open its takes.
+      waitsFor={status.waits_for
+        .filter((each) => each.target.asset_kind)
+        .map((each) => ({ key: outputKey(each), name: referenceName(project, each.target) }))}
       slot={slot}
       costs={costs}
       madeFrom={Object.fromEntries(slot.takes.map((take) => [take.number, madeFromOf(names, take)]))}

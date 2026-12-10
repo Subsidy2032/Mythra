@@ -9,11 +9,14 @@ import { Icon } from "@/components/icon";
 import { useNames } from "@/components/names";
 import { useNumbering } from "@/components/numbering";
 import type { SaveState } from "@/lib/action-errors";
+import type { Target } from "@/lib/api";
 import { scenePlace } from "@/lib/numbering";
+import { andList } from "@/lib/project-form";
 import { EDITS_WAIT } from "@/lib/scene-board";
 import { lengthNote } from "@/lib/scene-length";
 import { capitalized } from "@/lib/workflow";
 
+import { makeReferences } from "../../actions";
 import { removeScene, runScene, saveDirection } from "./actions";
 import styles from "./scene.module.css";
 
@@ -27,8 +30,12 @@ const MAKING = "Wait until what's being made in it is done";
  * what one take of each costs; runCost: the same for the whole run. costs: what the scene has cost and is expected to,
  * and how that was worked out.
  * scripted: the scene has a script, so the summary counts its shots' outputs. waiting: the outputs a run stops before,
- * since they need the user first. running: one of the scene's jobs hasn't finished. busy: a script is being written, so
- * edits wait. making: one of the scene's outputs is being made, so deleting the scene waits.
+ * since they need the user first. images: the reference images the scene's outputs wait for, which a run doesn't make:
+ * those "Make the reference images" queues (toMake, with their names and what one take of each costs), and whether
+ * others are queued or being made already. shotsWaiting: the shots whose outputs wait for them, with the images' names.
+ * stalled: some of what's left waits, so with nothing a run can make, it isn't all done. running: one of the scene's
+ * jobs hasn't finished. busy: a script is being written, so edits wait. making: one of the scene's outputs is being
+ * made, so deleting the scene waits.
  */
 export function SceneHeader({
   projectId,
@@ -41,6 +48,9 @@ export function SceneHeader({
   runCost,
   costs,
   waiting,
+  images,
+  shotsWaiting,
+  stalled,
   scripted,
   running,
   making,
@@ -55,6 +65,9 @@ export function SceneHeader({
   runCost: string | null;
   costs: { text: string; note: string };
   waiting: { output: string; needs: string }[];
+  images: { toMake: Target[]; names: string[]; cost: string; making: boolean };
+  shotsWaiting: { shot: string; images: string[] }[];
+  stalled: boolean;
   scripted: boolean;
   running: boolean;
   making: boolean;
@@ -69,6 +82,12 @@ export function SceneHeader({
   const length = lengthNote(plannedSeconds, targetSeconds);
   const [pending, startPending] = useTransition();
   const [error, setError] = useState<string | null>(null);
+  const count = images.toMake.length;
+  const imagesTitle = count
+    ? `Makes ${count === 1 ? "the reference image" : `${count} reference images`} the ${names.scene} waits for (` +
+      `${andList(images.names)})${images.cost ? `, ${images.cost}` : ""}. Check each and choose a take before running ` +
+      `the ${names.scene}: running it doesn't make them.`
+    : "The reference images it waits for are being made";
 
   /** Runs an action, then shows its error or what changed. */
   function act(action: () => Promise<SaveState>, then?: () => void) {
@@ -155,8 +174,20 @@ export function SceneHeader({
         >
           <p>Its script, shots and every take made for it are deleted for good, including paid ones. Other {names.scenes} keep their numbers.</p>
         </ConfirmDialog>
+        {(count > 0 || images.making) && (
+          <button
+            type="button"
+            className={controls.secondary}
+            onClick={() => act(() => makeReferences(projectId, images.toMake))}
+            disabled={!count || pending}
+            title={imagesTitle}
+          >
+            <Icon name="image" size={16} />
+            {count ? "Make the reference images" : "Making the reference images…"}
+          </button>
+        )}
         <ConfirmDialog
-          title={`Run scene ${scene}?`}
+          title={`Run ${names.scene} ${place}?`}
           confirm="Run"
           cancel="Not now"
           danger={false}
@@ -167,9 +198,10 @@ export function SceneHeader({
               className={controls.primary}
               onClick={open}
               disabled={running || !summary.length || pending}
+              title={!running && !summary.length && stalled ? "What's left waits for reference images, or for you" : undefined}
             >
               <Icon name="play" size={16} />
-              {running ? "Running…" : summary.length ? `Run ${names.scene}` : "All done"}
+              {running ? "Running…" : summary.length || stalled ? `Run ${names.scene}` : "All done"}
             </button>
           )}
         >
@@ -184,6 +216,21 @@ export function SceneHeader({
             ))}
           </ul>
           {runCost && <p>That&apos;s {runCost}, at one take of each.</p>}
+          {shotsWaiting.length > 0 && (
+            <>
+              <p>
+                It leaves out these shots, and what&apos;s made from them, until the reference images they wait for are
+                made and you&apos;ve checked them; running the {names.scene} doesn&apos;t make them:
+              </p>
+              <ul className={styles.waitingOnYou}>
+                {shotsWaiting.map(({ shot, images }) => (
+                  <li key={shot}>
+                    <span>{shot}</span> {andList(images)}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
           {waiting.length > 0 && (
             <>
               <p>It stops before these, and what&apos;s made from them, until you do what they need:</p>
@@ -199,7 +246,7 @@ export function SceneHeader({
           <p>
             {scripted
               ? "Videos cost the most. The run stops at the first step that fails."
-              : "The script comes first; then each of its shots gets a voice, a keyframe and a video, which cost the most. The run stops at the first step that fails."}
+              : "The script comes first; then each of its shots gets a voice. Its keyframes and videos, which cost the most, wait for the reference images of who and what they show: make those and check them, then run it again. The run stops at the first step that fails."}
           </p>
         </ConfirmDialog>
       </div>

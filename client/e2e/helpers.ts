@@ -68,8 +68,22 @@ export async function project(request: APIRequestContext, { scripted = false } =
 
 type Call = Awaited<ReturnType<typeof asAlice>>;
 
-/** Produces scene 1 whole, with a run; Mara's lip sync finds her by her reference image. */
+/** Makes Mara's and the lighthouse's reference images, a job each, as "Make the reference images" does. */
+export async function makeReferences(call: Call, request: APIRequestContext) {
+  for (const path of ["character/mara", "location/lighthouse"]) {
+    await call("POST", `/projects/night-signal/assets/${path}/jobs`);
+    await moveJobs(request, "finish");
+  }
+}
+
+/**
+ * Produces scene 1 whole, as a user does: a run makes what doesn't wait for reference images, the images are made,
+ * and a second run makes the rest. Mara's lip sync finds her by her reference image.
+ */
 export async function produceScene(call: Call, request: APIRequestContext) {
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await moveJobs(request, "finish");
+  await makeReferences(call, request);
   await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
   await moveJobs(request, "finish");
 }

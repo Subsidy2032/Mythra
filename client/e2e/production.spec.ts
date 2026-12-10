@@ -104,35 +104,58 @@ test("writing the script shows the job, then a row per shot", async ({ page, req
   await expect(shots(page).nth(1).getByRole("link", { name: "Video: Waiting" })).toBeVisible();
 });
 
-test("running the scene says what it will make, then makes it", async ({ page, request }) => {
+test("running the scene says what it will make, and its shots wait for the reference images made beside it", async ({ page, request }) => {
   await project(request, { scripted: true });
   await openScene(page);
 
   await page.getByRole("button", { name: "Run scene" }).click();
   const dialog = page.getByRole("dialog", { name: "Run scene 1?" });
+  // No reference images, nor what's drawn with them: a run doesn't make them.
   await expect(dialog.getByRole("list").first().getByRole("listitem")).toHaveText([
-    "Reference images2about $0.08",
     "Voice2about $0.02",
-    "Keyframe2about $0.08",
-    "Video2about $1.60",
-    "Lip sync1about $0.30",
     "Sound effects1about $0.02",
     "Music1about $0.10",
     "Subtitles1",
-    "Scene1",
   ]);
-  await expect(dialog).toContainText("That's about $2.20, at one take of each.");
+  await expect(dialog).toContainText("That's about $0.14, at one take of each.");
+  await expect(dialog.getByRole("list").nth(1).getByRole("listitem")).toHaveText(["Shot 1 Lighthouse", "Shot 2 Lighthouse and Mara"]);
   await dialog.getByRole("button", { name: "Run" }).click();
   await expect(jobsBar(page)).toContainText("Everything in Scene 1");
-  await expect(page.getByRole("button", { name: "Running…" })).toBeDisabled();
+  await moveJobs(request, "finish");
+
+  await expect(jobsBar(page)).toBeHidden();
+  // What's left waits for the images, which each shot names.
+  await expect(page.getByRole("button", { name: "Run scene" })).toBeDisabled();
+  await expect(shots(page).nth(2)).toContainText("Waits for reference images: Lighthouse, Mara");
+  await expect(shots(page).nth(2).getByRole("link", { name: "Keyframe: Waiting" })).toBeVisible();
+  await expect(shots(page).nth(1).getByRole("link", { name: "Voice: Done, take 1" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Make the reference images" }).click();
+  await expect(page.getByRole("button", { name: "Making the reference images…" })).toBeDisabled();
+  const queued = (await apiState(request)).jobs.slice(-2);
+  expect(queued.map((job: { kind: string; asset_id: string }) => [job.kind, job.asset_id])).toEqual([
+    ["generate_asset", "lighthouse"],
+    ["generate_asset", "mara"],
+  ]);
+  await moveJobs(request, "finish");
+  await moveJobs(request, "finish");
+  await expect(jobsBar(page)).toBeHidden();
+  await expect(page.getByRole("button", { name: /reference images/ })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Run scene" }).click();
+  await expect(dialog.getByRole("list").first().getByRole("listitem")).toHaveText([
+    "Keyframe2about $0.08",
+    "Video2about $1.60",
+    "Lip sync1about $0.30",
+    "Scene1",
+  ]);
+  await dialog.getByRole("button", { name: "Run" }).click();
   await moveJobs(request, "finish");
 
   await expect(jobsBar(page)).toBeHidden();
   await expect(page.getByRole("button", { name: "All done" })).toBeDisabled();
   // Mara's lip sync too: it finds her by her reference image, so nothing waits for her face to be marked.
   await expect(shots(page).nth(2).getByRole("link", { name: "Lip sync: Done, take 1" })).toBeVisible();
-  const [job] = (await apiState(request)).jobs.slice(-1);
-  expect(job.kind).toBe("run_all");
 });
 
 test("lip sync shows where it finds the speaker, and a mark on their face is used instead", async ({ page, request }) => {
@@ -425,9 +448,7 @@ test("a shot's output opens its takes, to make another and choose between them",
 
 test("a take says what the model used and what it left out, each opening its takes", async ({ page, request }) => {
   await project(request, { scripted: true });
-  const call = await asAlice(request);
-  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
-  await moveJobs(request, "finish");
+  await produceScene(await asAlice(request), request);
   await openScene(page);
 
   await shots(page).nth(1).getByRole("link", { name: "Video: Done, take 1" }).click();

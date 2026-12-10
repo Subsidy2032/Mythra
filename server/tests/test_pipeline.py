@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from conftest import DEFAULT_OUTPUTS, kit_mp3, script_dict, shot, states
+from conftest import DEFAULT_OUTPUTS, kit_mp3, make_references, script_dict, shot, states
 
 from server.catalog import ModelNotFoundError, PlatformNotFoundError
 from server.clients.base_client import ClientNotFoundError
@@ -507,6 +507,11 @@ def test_run_all_finishes_the_scene_and_next_actions_empties(pipeline, project_i
     actions = pipeline.run_all(project_id, scene)
 
     assert actions[0].step == "script"
+    # It makes no reference images, so what's made from them waits until they're made by their own runs.
+    assert not any(action.target.is_asset for action in actions)
+    assert pipeline.next_actions(project_id, scene) == []
+    make_references(pipeline, project_id, scene)
+    pipeline.run_all(project_id, scene)
     # The dialogue shot's lip sync too, which finds its speaker by their reference image.
     assert pipeline.next_actions(project_id, scene) == []
     assert {key for key, state in states(pipeline, project_id, scene).items() if state == "pending"} == set()

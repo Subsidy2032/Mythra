@@ -5,7 +5,17 @@ import re
 
 import pydantic
 import pytest
-from conftest import DEFAULT_OUTPUTS, kit_mp3, mark_speakers, produce, script_dict, shot, states
+from conftest import (
+    DEFAULT_OUTPUTS,
+    images_to_make,
+    kit_mp3,
+    make_references,
+    mark_speakers,
+    produce,
+    script_dict,
+    shot,
+    states,
+)
 
 from server.clients.mock_client.mock_mp4 import mp4_shape
 from server.clients.payloads import AudioOutput
@@ -16,7 +26,7 @@ from server.production.models import LeftOutInput, TakeInput
 from server.production.pipeline import STEPS_BY_NAME, StepFailedError, StepNotReadyError
 from server.production.steps.base_step import Plan
 from server.production.steps.shot_prompt import ONE_PICTURE
-from server.production.target import Target
+from server.production.target import Action, Target
 
 # Shot 1: no line, hero + sidekick at the town. Shot 2: hero's dialogue at the town. Shot 3: narration, nobody.
 THREE_SHOTS = script_dict(
@@ -41,10 +51,6 @@ def scene(pipeline, project_id, kit):
     number = pipeline.new_scene(project_id)
     pipeline.run(project_id, number, "script")
     return number
-
-
-def make_references(pipeline, project_id, scene):
-    pipeline.run(project_id, scene, "reference_image")
 
 
 def run_through(pipeline, project_id, scene, *step_names):
@@ -153,6 +159,98 @@ def test_model_without_aspect_ratios_explains_why_it_cant_run(pipeline, project_
 def test_invalid_aspect_ratio_is_rejected(pipeline):
     with pytest.raises(pydantic.ValidationError):
         pipeline.create_project("Wide Movie", "A premise", aspect_ratio="wide")
+
+
+# Reference images before the shots that use them
+
+
+def waits_for(pipeline, project_id, scene):
+    """What each output that waits for something a scene run doesn't make waits for: by (step, shot), each as
+    (step, the shot or the image's entry)."""
+    return {
+        (status.step, status.target.shot): {(each.step, each.target.shot or each.target.asset_id)
+                                            for each in status.waits_for}
+        for status in pipeline.status(project_id, scene)
+        if status.waits_for
+    }
+
+
+def test_a_scene_run_writes_the_script_and_leaves_its_shots_waiting_for_their_images(pipeline, project_id, kit):
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(THREE_SHOTS)
+    scene = pipeline.new_scene(project_id)
+
+    actions = pipeline.run_all(project_id, scene)
+
+    assert actions[0].step == "script"
+    assert not any(action.target.is_asset for action in actions)
+    current = states(pipeline, project_id, scene)
+    # The images of the entries the script added aren't made, so neither is anything drawn with them.
+    assert {key: state for key, state in current.items() if key[0] == "reference_image"} == {
+        ("reference_image", "hero"): "pending",
+        ("reference_image", "sidekick"): "pending",
+        ("reference_image", "town"): "pending",
+    }
+    assert [current[("keyframe", shot)] for shot in ("shot_01", "shot_02", "shot_03")] == ["pending", "pending", "done"]
+    # What uses no image is made all the same, and so is the shot that shows no one, nowhere.
+    assert [current[("voice", "shot_02")], current[("music", None)], current[("video", "shot_03")]] == ["done"] * 3
+    hero, sidekick, town = (("reference_image", each) for each in ("hero", "sidekick", "town"))
+    waiting = waits_for(pipeline, project_id, scene)
+    assert waiting[("keyframe", "shot_01")] == {hero, sidekick, town}
+    assert waiting[("keyframe", "shot_02")] == {hero, town}
+    # Through what it's made from too.
+    assert waiting[("lipsync", "shot_02")] == {hero, town}
+    assert waiting[("assembly", None)] == {hero, sidekick, town}
+    assert not any(shot == "shot_03" for _, shot in waiting)
+    assert pipeline.next_actions(project_id, scene) == []
+
+    make_references(pipeline, project_id, scene)
+    pipeline.run_all(project_id, scene)
+
+    assert set(states(pipeline, project_id, scene).values()) <= {"done", "skipped"}
+    assert waits_for(pipeline, project_id, scene) == {}
+
+
+def test_an_out_of_date_image_holds_back_the_shots_still_to_be_made(pipeline, project_id, scene, kit):
+    make_references(pipeline, project_id, scene)
+    pipeline.update_character(project_id, "hero", description="An old traveller")
+
+    pipeline.run_all(project_id, scene)
+
+    hero = Action("reference_image", Target.for_asset("character", "hero"))
+    keyframes = {each.target.shot: each for each in pipeline.status(project_id, scene) if each.step == "keyframe"}
+    assert [keyframes[shot].state for shot in ("shot_01", "shot_02", "shot_03")] == ["pending", "pending", "done"]
+    assert [keyframes[shot].waits_for for shot in ("shot_01", "shot_02")] == [[hero], [hero]]
+    assert images_to_make(pipeline, project_id, scene) == [hero.target]
+
+
+def test_what_waits_for_the_user_holds_back_what_is_made_from_it(pipeline, project_id, scene, kit):
+    video_made(pipeline, project_id, scene)
+    mark(pipeline, project_id, scene, 0.25)
+
+    # The speaker was marked on the keyframe this replaces.
+    pipeline.redo(project_id, scene, "keyframe", shot="shot_02")
+
+    waiting = waits_for(pipeline, project_id, scene)
+    assert ("lipsync", "shot_02") in waiting[("assembly", None)]
+    assert ("lipsync", "shot_02") not in waiting
+
+
+def test_the_scene_lists_the_images_lip_sync_finds_the_speaker_by(pipeline, project_id, kit,
+                                                                 one_reference_keyframes):
+    # The keyframe takes only the hero's image and the video none, but lip sync looks for the dog by its own.
+    pipeline.set_model(project_id, "video", "kit", "kit-video-basic")
+    barks = shot("The dog barks a greeting", characters=["hero", "sidekick"], location="town", line="Woof!",
+                 speaker="sidekick", line_kind="dialogue")
+    script = script_dict(shots=[barks], new_characters=THREE_SHOTS["new_characters"])
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script)
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+
+    assert states(pipeline, project_id, scene, "reference_image") == {
+        ("reference_image", "hero"): "pending",
+        ("reference_image", "sidekick"): "pending",
+    }
+    assert ("reference_image", "sidekick") in waits_for(pipeline, project_id, scene)[("lipsync", "shot_01")]
 
 
 # Keyframes
@@ -706,8 +804,8 @@ def test_music_is_skipped_when_the_script_says_so(pipeline, project_id, kit):
 # Whole scene
 
 
-def test_run_all_produces_every_output(pipeline, project_id, scene, kit):
-    pipeline.run_all(project_id, scene)
+def test_a_scene_produced_has_every_output(pipeline, project_id, scene, kit):
+    produce(pipeline, project_id, scene)
 
     assert pipeline.next_actions(project_id, scene) == []
     assert set(states(pipeline, project_id, scene).values()) <= {"done", "skipped"}

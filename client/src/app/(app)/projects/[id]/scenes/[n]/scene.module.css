@@ -348,6 +348,13 @@
   text-overflow: ellipsis;
 }
 
+/* What the user has to do before the image can be used: upload a must-match prop's photo. */
+.referenceNeeds {
+  grid-column: 2 / -1;
+  font-size: 0.75rem;
+  color: var(--warning);
+}
+
 /* The board: a row per shot, a column per step. */
 
 .board {
@@ -463,6 +470,16 @@
 .line span {
   font-style: normal;
   font-weight: 600;
+}
+
+/* The reference images a shot's outputs wait for, which running the scene doesn't make. */
+.waitsFor {
+  font-size: 0.78rem;
+  color: var(--warning);
+}
+
+.waitsFor a {
+  color: inherit;
 }
 
 /* One output: its take in use (or an icon for its kind), then its state and takes. */

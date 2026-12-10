@@ -3,6 +3,7 @@ import type {
   JobTarget,
   Numbering,
   Output,
+  Project,
   Script,
   Shot,
   SlotRef,
@@ -39,6 +40,13 @@ const NEEDS_WORK: SlotState[] = ["pending", "failed", "stale"];
 
 /** Whether the API's state needs a run: not made yet, failed, or out of date. */
 export const needsWork = (state: SlotState) => NEEDS_WORK.includes(state);
+
+/**
+ * Whether a scene run stops before the output: it waits, directly or through what it's made from, for reference
+ * images (which a run doesn't make) or for something the user has to do (SlotStatus.waits_for), or needs the user
+ * itself.
+ */
+export const held = (status: SlotStatus) => status.needs !== null || status.waits_for.length > 0;
 
 /**
  * Whether the user turned the output off (its needed setting), so it isn't needed: unlike one the script makes
@@ -248,39 +256,94 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
   return board;
 }
 
+/** Every one of a scene's outputs on the board but its reference images. */
+function sceneOutputs(board: Board): Cell[] {
+  return [
+    ...[board.script, board.sceneVideo].filter((each): each is Cell => each !== null),
+    ...board.shots.flatMap((row) => Object.values(row.cells).flat()),
+    ...board.sceneCells,
+  ];
+}
+
 /**
- * What running the whole scene would make now: each step with outputs that need work, how many, and their keys (see
- * outputKey). Steps after the script only know their outputs once it exists, so before that it's the script and the
- * scene's own outputs.
+ * What running the whole scene would make now: each step with outputs that need work and that the run doesn't stop
+ * before (held), how many, and their keys (see outputKey). Reference images aren't among them: a scene run doesn't make
+ * them. Steps after the script only know their outputs once it exists, so before that it's the script and the scene's
+ * own outputs.
  */
 export function runSummary(board: Board): { step: StepInfo; count: number; keys: string[] }[] {
+  const cells = sceneOutputs(board).filter((each) => needsWork(each.status.state) && !held(each.status));
   return board.progress
     .map(({ step }) => {
-      const ofStep = (each: Cell) => each.status.step === step.name;
-      const cells = [
-        ...[board.script, board.sceneVideo].filter((each): each is Cell => each !== null && ofStep(each)),
-        ...board.references.filter(ofStep),
-        ...board.shots.flatMap((row) => row.cells[step.name] ?? []),
-        ...board.sceneCells.filter(ofStep),
-      ];
-      const keys = cells.filter((each) => needsWork(each.status.state)).map((each) => each.key);
+      const keys = cells.filter((each) => each.status.step === step.name).map((each) => each.key);
       return { step, count: keys.length, keys };
     })
     .filter(({ count }) => count > 0);
 }
 
-/**
- * The shots' outputs that wait for the user before they can be made (SlotStatus.needs), such as lip sync for a shot
- * whose speaker isn't marked: what a run of the whole scene stops before, as "Lip sync · Shot 2", with what to do.
- */
-export function waitingOnUser(board: Board, labels: SceneLabels): { output: string; needs: string }[] {
-  return board.shots.flatMap((row) =>
-    board.shotSteps.flatMap((step) =>
-      (row.cells[step.name] ?? [])
-        .filter((cell) => cell.status.needs !== null && cell.state !== "skipped")
-        .map((cell) => ({ output: `${step.label} · ${labels.shot(row.id)}`, needs: cell.status.needs! })),
-    ),
+/** The reference images that some of cells wait for, by key (see outputKey), in the order they're first waited for. */
+function waitedFor(cells: Cell[]): Set<string> {
+  return new Set(
+    cells.flatMap((cell) => (needsWork(cell.status.state) ? cell.status.waits_for : []))
+      .filter((each) => each.target.asset_kind)
+      .map(outputKey),
   );
+}
+
+/** The scene's reference images that its outputs wait for, in the order the board shows them. */
+export function waitingImages(board: Board): Cell[] {
+  const keys = waitedFor(sceneOutputs(board));
+  return board.references.filter((cell) => keys.has(cell.key));
+}
+
+/**
+ * Of the reference images a scene waits for, those "Make the reference images" queues: not made yet, failed or out of
+ * date. One that's queued or being made is left out, so it isn't queued twice, and so is one the user has to upload
+ * (a must-match prop's, which waits for them).
+ */
+export function imagesToMake(images: Cell[]): Cell[] {
+  return images.filter((cell) => NEEDS_WORK.includes(cell.state as SlotState));
+}
+
+/** The reference images a shot's outputs wait for. */
+export function shotWaitsFor(board: Board, row: ShotRow): Cell[] {
+  const keys = waitedFor(Object.values(row.cells).flat());
+  return board.references.filter((cell) => keys.has(cell.key));
+}
+
+/**
+ * The outputs that wait for the user before they can be made (SlotStatus.needs), with what to do: a shot's, such as
+ * lip sync for a shot whose speaker isn't marked ("Lip sync · Shot 2"), and a reference image that has to be uploaded
+ * ("Reference images · Fizz"). A run of the whole scene stops before them.
+ */
+export function waitingOnUser(board: Board, labels: SceneLabels, project: Project): { output: string; needs: string }[] {
+  const asked = (cell: Cell) => cell.status.needs !== null && cell.state !== "skipped";
+  const referenceStep = board.progress.find(({ step }) => step.scope === "asset")?.step;
+  return [
+    ...board.references
+      .filter(asked)
+      .map((cell) => ({
+        output: [referenceStep?.label, referenceName(project, cell.status.target)].filter(Boolean).join(" · "),
+        needs: cell.status.needs!,
+      })),
+    ...board.shots.flatMap((row) =>
+      board.shotSteps.flatMap((step) =>
+        (row.cells[step.name] ?? [])
+          .filter(asked)
+          .map((cell) => ({ output: `${step.label} · ${labels.shot(row.id)}`, needs: cell.status.needs! })),
+      ),
+    ),
+  ];
+}
+
+/** A reference image by its character's, location's or prop's name, with an extra image's label: "Mara: Side view". */
+export function referenceName(project: Project, target: Target): string {
+  const { asset_kind, asset_id, image } = target;
+  const entries = { character: project.characters, location: project.locations, prop: project.props };
+  const entry = asset_kind && entries[asset_kind].find((each) => each.id === asset_id);
+  if (!entry) return asset_id ?? "";
+  const extra = image && entry.extra_images.find((each) => each.id === image);
+  return extra ? `${entry.name}: ${extra.label}` : entry.name;
 }
 
 /** A scene's outputs by how far along they are, for a progress bar: finished, out of date, failed, and the rest. */

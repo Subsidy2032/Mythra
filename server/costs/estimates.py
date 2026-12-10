@@ -91,8 +91,8 @@ class SceneCosts:
     scene: Costs
     # Each shot of the script, in its order.
     shots: dict[str, Costs]
-    # Every output of the scene, as in its status, with the reference images a run of it makes (they count toward the
-    # project, not the scene).
+    # Every output of the scene, as in its status, with the reference images its outputs wait for (they count toward
+    # the project, not the scene, and a run of it doesn't make them).
     outputs: list[OutputCost]
     # By step, the takes the user usually makes of an output, where they have made any.
     takes_per_output: dict[str, float]

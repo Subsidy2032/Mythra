@@ -22,7 +22,20 @@ import {
 } from "@/lib/api";
 import { costsByOutput, describeCosts, formatCost, habitsNote, runCost } from "@/lib/costs";
 import { sceneLabels } from "@/lib/numbering";
-import { buildBoard, editsWait, makingInScene, runSummary, waitingOnUser } from "@/lib/scene-board";
+import {
+  buildBoard,
+  editsWait,
+  held,
+  imagesToMake,
+  makingInScene,
+  needsWork,
+  referenceName,
+  runSummary,
+  shotWaitsFor,
+  waitingImages,
+  waitingOnUser,
+  type Cell,
+} from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
 import { rulesFor } from "@/lib/workflow";
 
@@ -85,6 +98,14 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
     if (!cost && !unknown) return "";
     return `${unknown ? "at least " : "about "}${formatCost(cost, costs.currency)}`;
   };
+  // The reference images the scene's outputs wait for, which a run doesn't make: "Make the reference images" queues
+  // those it can, and the shots that wait say which.
+  const imageName = (cell: Cell) => referenceName(project, cell.status.target);
+  const waited = waitingImages(board);
+  const toMake = imagesToMake(waited);
+  const shotsWaiting = board.shots
+    .map((row) => ({ shot: labels.shot(row.id), images: shotWaitsFor(board, row).map(imageName) }))
+    .filter(({ images }) => images.length > 0);
   const shotCosts = Object.fromEntries(
     costs.shots.map((each) => [each.shot, describeCosts(each, costs.currency)]),
   );
@@ -111,7 +132,15 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
               text: describeCosts(costs.total, costs.currency),
               note: [habitsNote(costs.takes_per_output, rules.steps), ...new Set(costs.total.gaps)].join(" "),
             }}
-            waiting={waitingOnUser(board, labels)}
+            waiting={waitingOnUser(board, labels, project)}
+            images={{
+              toMake: toMake.map((cell) => cell.status.target),
+              names: toMake.map(imageName),
+              cost: priced(toMake.map((cell) => cell.key)),
+              making: waited.some((cell) => cell.state === "queued" || cell.state === "making"),
+            }}
+            shotsWaiting={shotsWaiting}
+            stalled={statuses.some((each) => !each.target.asset_kind && needsWork(each.state) && held(each))}
             scripted={script !== null}
             running={jobs.some((job) => job.scene === number)}
             making={makingInScene(jobs, number)}

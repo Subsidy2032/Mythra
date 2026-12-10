@@ -132,7 +132,8 @@ class Job(Record):
             )
         if self.scene != target.scene:
             return False
-        # A scene run makes everything that needs work; a redo makes new takes even of what's done.
+        # A scene run makes everything of its scene that needs work (reference images are the project's, made by their
+        # own jobs); a redo makes new takes even of what's done.
         if self.kind == "run_all":
             return needs_work
         return (

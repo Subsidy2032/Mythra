@@ -420,6 +420,7 @@ type FakeStatus = {
   seed_from: string | null;
   needs: string | null;
   settings: FakeSlot["settings"];
+  waits_for: { step: string; target: FakeTarget }[];
 };
 type FakeShot = {
   id?: string;
@@ -771,17 +772,32 @@ function foundSpeakerOf(project: Project, scene: FakeScene, at: FakeTarget) {
 /** Where every output of the scene stands, in the order of the steps, as GET .../status returns it. */
 function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
   const rows: FakeStatus[] = [];
-  const stateOf = (step: string, at: FakeTarget) => rows.find((row) => row.step === step && slotKey(step, row.target) === slotKey(step, at))?.state;
-  const satisfied = (step: string, at: FakeTarget) => SATISFIED.includes(stateOf(step, at) ?? "");
+  // By the whole target: slotKey leaves out a reference image's entry.
+  const keyOf = (step: string, at: FakeTarget) => JSON.stringify([step, at.scene, at.shot, at.effect, at.asset_kind, at.asset_id, at.image]);
+  const rowOf = (step: string, at: FakeTarget) => rows.find((row) => keyOf(row.step, row.target) === keyOf(step, at));
+  const satisfied = (step: string, at: FakeTarget) => SATISFIED.includes(rowOf(step, at)?.state ?? "");
+  // What a scene run doesn't make that an output made from deps waits for, as SlotStatus.waits_for says: reference
+  // images that aren't done, and outputs that need the user, directly or through what it's made from.
+  const waitsFrom = (deps: [string, FakeTarget][]) => {
+    const found = new Map<string, { step: string; target: FakeTarget }>();
+    for (const [step, at] of deps) {
+      const row = rowOf(step, at);
+      if (!row || SATISFIED.includes(row.state)) continue;
+      const waits = step === "reference_image" || row.needs ? [{ step, target: at }, ...row.waits_for] : row.waits_for;
+      for (const each of waits) found.set(keyOf(each.step, each.target), each);
+    }
+    return [...found.values()];
+  };
   // skip: why the output isn't needed, as the real steps say; it's skipped from the start. needs: what the user has
-  // to do first, which keeps it from being ready.
-  const add = (step: string, at: FakeTarget, skip: string | false, ready: boolean, needs: string | null = null) => {
+  // to do first, which keeps it from being ready. deps: what it's made from, for what it waits for.
+  const add = (step: string, at: FakeTarget, skip: string | false, ready: boolean, needs: string | null = null, deps: [string, FakeTarget][] = []) => {
     const slot = scene.slots[slotKey(step, at)];
     const state = skip ? "skipped" : slot?.error ? "failed" : slot?.stale ? "stale" : slot?.selected ? "done" : "pending";
     const message = skip || slot?.error || (slot?.stale ? "What it was made from changed" : null);
     const seed = seedOf(project, step, at, slot?.seed ?? null);
     const row = { step, target: at, state, ready: ready && !needs, takes: slot?.takes.length ?? 0, selected: slot?.selected ?? null };
-    rows.push({ ...row, message, needs, settings: slot?.settings ?? {}, ...seed });
+    const waits_for = NEEDS_WORK.includes(state) ? waitsFrom(deps) : [];
+    rows.push({ ...row, message, needs, settings: slot?.settings ?? {}, waits_for, ...seed });
   };
   const sceneTarget = target({ scene: scene.number });
   add("script", sceneTarget, false, true);
@@ -797,20 +813,37 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
     const [kind, id] = key.split("/");
     const made = project.images[key];
     const at = target({ asset_kind: kind, asset_id: id });
-    rows.push({ step: "reference_image", target: at, state: made ? "done" : "pending", ready: true, takes: made ? 1 : 0,
-                selected: made ? 1 : null, message: null, needs: null, settings: {}, ...seedOf(project, "reference_image", at, null) });
+    // A must-match prop's image is uploaded, never made, so the shots that show it wait for the upload.
+    const entry = entriesOf(project, kind).find((each) => each.id === id);
+    const needs = !made && entry?.must_match
+      ? `Upload a reference image of ${entry.name}: it must match the real object exactly, so it isn't generated`
+      : null;
+    rows.push({ step: "reference_image", target: at, state: made ? "done" : "pending", ready: !needs, takes: made ? 1 : 0,
+                selected: made ? 1 : null, message: null, needs, settings: {}, waits_for: [],
+                ...seedOf(project, "reference_image", at, null) });
   }
+  // A shot's reference images, which its keyframe and video are drawn with and wait for.
+  const imagesOf = (shot: FakeShot): [string, FakeTarget][] => [
+    ...shot.characters.map((id) => target({ asset_kind: "character", asset_id: id })),
+    ...(shot.location ? [target({ asset_kind: "location", asset_id: shot.location })] : []),
+    ...shot.props.map((id) => target({ asset_kind: "prop", asset_id: id })),
+  ].map((at) => ["reference_image", at]);
   for (const shot of shots) {
     const at = target({ scene: scene.number, shot: shot.id });
+    const images = imagesOf(shot);
+    const drawn = images.every(([step, image]) => satisfied(step, image));
     add("voice", at, !shot.line && "The shot has no spoken line", scripted);
-    add("keyframe", at, false, scripted);
+    add("keyframe", at, false, scripted && drawn, null, images);
     // An end frame only for a shot that ends on one, drawn with its keyframe.
-    if (shot.last_frame) add("end_frame", at, false, satisfied("keyframe", at));
+    if (shot.last_frame) add("end_frame", at, false, satisfied("keyframe", at), null, [["keyframe", at]]);
     const ended = !shot.last_frame || satisfied("end_frame", at);
-    add("video", at, false, satisfied("voice", at) && satisfied("keyframe", at) && ended);
+    const frames: [string, FakeTarget][] = [["keyframe", at], ...(shot.last_frame ? [["end_frame", at] as [string, FakeTarget]] : [])];
+    // The fake's video model takes no reference images: its video waits for them through its keyframe.
+    add("video", at, false, satisfied("voice", at) && satisfied("keyframe", at) && ended, null, [["voice", at], ...frames]);
     const turnedOff = scene.slots[slotKey("lipsync", at)]?.settings.needed === false && "Turned off for this shot";
     const lipsync = ((shot.line_kind !== "dialogue" || !shot.line) && "Only dialogue shots need lip sync") || turnedOff;
-    add("lipsync", at, lipsync, satisfied("video", at) && satisfied("voice", at), lipsync ? null : speakerNeeds(scene, at));
+    add("lipsync", at, lipsync, satisfied("video", at) && satisfied("voice", at), lipsync ? null : speakerNeeds(scene, at),
+        [["video", at], ["voice", at]]);
   }
   for (const shot of shots) {
     for (const sound of shot.sounds) {
@@ -823,12 +856,14 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
   add("music", sceneTarget, !!script && !script.music.needed && "The script says this scene doesn't need music", voiced);
   add("subtitles", sceneTarget, false, voiced);
   // The whole scene is put together from every shot's picture and sound, and the scene's ambience and music.
-  const shotsMade = shots.every((shot) => {
+  const shotOutputs: [string, FakeTarget][] = shots.flatMap((shot) => {
     const at = target({ scene: scene.number, shot: shot.id });
-    const effects = shot.sounds.map((sound) => target({ scene: scene.number, shot: shot.id, effect: sound.id }));
-    return ["voice", "video", "lipsync"].every((step) => satisfied(step, at)) && effects.every((each) => satisfied("sound_effect", each));
+    const effects = shot.sounds.map((sound) => ["sound_effect", target({ scene: scene.number, shot: shot.id, effect: sound.id })] as [string, FakeTarget]);
+    return [...["voice", "video", "lipsync"].map((step) => [step, at] as [string, FakeTarget]), ...effects];
   });
-  add("assembly", sceneTarget, false, voiced && shotsMade && satisfied("ambience", sceneTarget) && satisfied("music", sceneTarget));
+  const shotsMade = shotOutputs.every(([step, at]) => satisfied(step, at));
+  add("assembly", sceneTarget, false, voiced && shotsMade && satisfied("ambience", sceneTarget) && satisfied("music", sceneTarget), null,
+      [...shotOutputs, ["ambience", sceneTarget], ["music", sceneTarget], ["subtitles", sceneTarget]]);
   // In step order, as the API lists them.
   const order = PROJECT_RULES.steps.map((step) => step.name);
   return rows.sort((a, b) => order.indexOf(a.step) - order.indexOf(b.step));
@@ -1023,7 +1058,8 @@ function nextTarget(job: FakeJob, project: Project): FakeStatus | undefined {
   const done = (row: FakeStatus) => job.progress.some((each) => JSON.stringify(each) === JSON.stringify(fields(row.step, row.target)));
   return sceneStatus(project, scene).find((row) => {
     if (done(row)) return false;
-    if (job.kind === "run_all") return NEEDS_WORK.includes(row.state) && row.ready;
+    // A scene run doesn't make reference images: they have their own jobs.
+    if (job.kind === "run_all") return NEEDS_WORK.includes(row.state) && row.ready && row.step !== "reference_image";
     return (
       row.step === job.step &&
       (job.shot === null || row.target.shot === job.shot) &&
@@ -2278,8 +2314,11 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
           [null, ...(project.extraImages[`${kind}/${entry.id}`] ?? []).map(({ id }) => id)].map((image) => {
             const made = project.images[[kind, entry.id, image].filter(Boolean).join("/")];
             const at = target({ asset_kind: kind, asset_id: entry.id, image });
-            return { step: "reference_image", target: at, state: made ? "done" : "pending", ready: true,
-                     takes: made ? 1 : 0, selected: made ? 1 : null, message: null,
+            const needs = !made && entry.must_match
+              ? `Upload a reference image of ${entry.name}: it must match the real object exactly, so it isn't generated`
+              : null;
+            return { step: "reference_image", target: at, state: made ? "done" : "pending", ready: !needs,
+                     takes: made ? 1 : 0, selected: made ? 1 : null, message: null, needs, settings: {}, waits_for: [],
                      ...seedOf(project, "reference_image", at, null) };
           }),
         ),

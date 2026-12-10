@@ -239,7 +239,7 @@ def test_a_video_model_without_sound_is_refused(pipeline, kit, kit_catalog):
 
     with pytest.raises(StepFailedError, match="kit/kit-video-basic makes no sound, and this film makes its sound "
                                               "effects with the video; choose a video model that makes sound"):
-        pipeline.run_all(project_id, scene)
+        produce(pipeline, project_id, scene)
 
 
 def test_switching_effects_back_makes_them_on_their_own_again(pipeline, kit, kit_catalog):

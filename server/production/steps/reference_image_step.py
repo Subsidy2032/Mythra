@@ -39,14 +39,33 @@ class ReferenceImageStep(Step):
     REQUIRES = ("script",)
 
     def targets(self, ctx):
-        """The reference images the scene's keyframes and videos send, each listed once: one that no model takes
-        isn't made."""
+        """The reference images the scene's outputs wait for, each listed once, shot by shot: those its keyframes,
+        end frames and videos send (one that no model takes isn't made), then those its other outputs are made from
+        (lip sync's, for finding the speaker, past what the models take). A scene run doesn't make them (they're the
+        project's, made by their own jobs), but lists them, so the scene shows what it waits for."""
+        others = {
+            step: set(step.targets(ctx))
+            for step in ctx.workflow.steps
+            if step.SCOPE == "shot" and not step.SENDS_REFERENCES and step.NAME != self.NAME
+        }
         targets = []
         for shot in ctx.shots():
-            for target, steps in shot_references(ctx, shot):
-                if steps and target not in targets:
+            found = [target for target, steps in shot_references(ctx, shot) if steps]
+            at = Target.for_shot(ctx.current_scene.number, shot.assigned_id)
+            for step, made in others.items():
+                if at in made:
+                    found += [target for name, target in step.dependencies(ctx, at) if name == self.NAME]
+            for target in found:
+                if target not in targets:
                     targets.append(target)
         return targets
+
+    def needs(self, ctx, target):
+        # A must-match prop's image is uploaded, never made, so until there's one in use the shots that show it wait.
+        entry = ctx.project.asset(*target.asset_ref)
+        if must_match(entry) and ctx.selected_take(self.NAME, target) is None:
+            return must_match_message(entry.name)
+        return None
 
     def size(self, ctx, target):
         # A must-match prop's image is uploaded, never made.

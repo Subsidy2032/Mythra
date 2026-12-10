@@ -13,7 +13,7 @@ A project starts from a premise, a style and a bible of its characters, location
 A film runs these steps for each scene:
 
 1. **Script**: the scene's shots and lines.
-2. **Reference images** of the characters, locations and props, so they look the same from shot to shot.
+2. **Reference images** of the characters, locations and props, so they look the same from shot to shot. Running a scene doesn't make them: they're made and checked first, and the shots that use them wait for them.
 3. **Voice**: each line, spoken.
 4. **Keyframe** and **end frame**: the first frame of each shot, and its last where the script gives one.
 5. **Video**: each shot's clip, from its keyframe and reference images.

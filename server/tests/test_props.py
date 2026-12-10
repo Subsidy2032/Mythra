@@ -1,13 +1,14 @@
 import json
 
 import pytest
-from conftest import script_dict, shot
+from conftest import images_to_make, make_references, produce, script_dict, shot, states
 
 from server.constants.ai_platforms import ModelType
 from server.production.models import Prop
-from server.production.pipeline import StepFailedError
+from server.production.pipeline import StepFailedError, StepNotReadyError
 from server.production.steps.shot_prompt import ONE_PICTURE
 from server.production.suggestions import SuggestionRequest, text_prompt
+from server.production.target import Action, Target
 
 # Shot 1 shows the product (must match), a bottle the script made up, the hero and the town; shot 2 only the hero.
 SCRIPT = {
@@ -82,12 +83,33 @@ def test_script_with_an_unknown_prop_fails(pipeline, project_id, kit):
 
 
 def test_must_match_reference_is_never_generated(pipeline, project_id, scene, kit):
-    with pytest.raises(StepFailedError, match="Upload a reference image of Fizz"):
+    with pytest.raises(StepNotReadyError, match="Upload a reference image of Fizz"):
         pipeline.run(project_id, scene, "reference_image")
     assert all("Fizz" not in request.prompt for request in kit.calls_of(ModelType.IMAGE))
+    # It waits for the upload, rather than failing.
     status = pipeline.asset_status(project_id, "prop", "fizz")
-    assert status.state == "failed"
-    assert "it must match the real object exactly" in status.message
+    assert (status.state, status.ready) == ("pending", False)
+    assert "it must match the real object exactly" in status.needs
+
+
+def test_shots_wait_for_a_must_match_props_upload(pipeline, project_id, scene, kit):
+    fizz = Action("reference_image", Target.for_asset("prop", "fizz"))
+    # The run makes what it can, without failing on the image it can't make.
+    pipeline.run_all(project_id, scene)
+    make_references(pipeline, project_id, scene)
+    pipeline.run_all(project_id, scene)
+
+    keyframes = {each.target.shot: each for each in pipeline.status(project_id, scene) if each.step == "keyframe"}
+    assert [keyframes["shot_01"].state, keyframes["shot_01"].waits_for] == ["pending", [fizz]]
+    assert keyframes["shot_02"].state == "done"
+    # The images to make leave it out: it's uploaded.
+    assert images_to_make(pipeline, project_id, scene) == []
+    assert all("Fizz" not in request.prompt for request in kit.calls_of(ModelType.IMAGE))
+
+    pipeline.upload_asset(project_id, "prop", "fizz", b"photo of the can")
+    produce(pipeline, project_id, scene)
+
+    assert set(states(pipeline, project_id, scene).values()) <= {"done", "skipped"}
 
 
 def test_asking_to_generate_a_must_match_reference_leaves_the_uploaded_one_alone(pipeline, project_id, scene, kit,

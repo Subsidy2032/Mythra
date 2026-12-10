@@ -215,6 +215,10 @@ export type SlotStatus = {
   needs: string | null;
   // What the user set on it for its model (as on its slot).
   settings: SlotSettings;
+  // While it needs work: what a scene run doesn't make that it waits for, directly or through what it's made from:
+  // reference images that aren't done, and outputs that need the user first. A scene run stops before an output with
+  // any, or with needs of its own.
+  waits_for: Output[];
 };
 
 /** Where an output's seed comes from: its own pinned one, its entry's, or the project's for its model's type. */

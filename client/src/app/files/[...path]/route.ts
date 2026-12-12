@@ -10,6 +10,8 @@ const FILES = [
   /^[\w-]+\/graphics\/[\w-]+\/file$/,
   /^[\w-]+\/(characters\/[\w-]+|narrator)\/voice-sample\/file$/,
   /^[\w-]+\/scenes\/\d+\/slots\/\w+\/file$/,
+  // The project's own outputs: the whole film's.
+  /^[\w-]+\/slots\/\w+\/file$/,
 ];
 // What's passed on to the API: which extra image, shot or sound effect, and which take; whether it's saved rather than
 // shown (download), and the format captions are converted to.

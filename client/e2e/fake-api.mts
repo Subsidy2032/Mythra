@@ -105,6 +105,8 @@ let spokenSamples: string[] = [];
 let scenes = new Map<string, Map<number, FakeScene>>();
 // Every job, in the order it was queued.
 let jobs: FakeJob[] = [];
+// Each project's own outputs (the whole film's), by step.
+let filmSlots = new Map<string, Record<string, FakeSlot>>();
 // The default model of each type, as "<platform>/<id>", which the settings page changes.
 // Set from MODELS once they're defined, below, and again by each reset.
 let defaults: Record<string, string> = {};
@@ -309,11 +311,12 @@ function defaultModels() {
   }));
 }
 
-// The steps a film runs, and which makes each kind of sound.
+// The steps a film runs, and which makes each kind of sound; only a film's scenes make a whole film (WHOLE_FILM).
 const FILM_STEPS = [
   "script", "reference_image", "voice", "keyframe", "end_frame", "video", "lipsync", "sound_effect", "ambience", "music",
   "subtitles", "assembly",
 ];
+const WHOLE_FILM = ["film_subtitles", "film"];
 const FILM_SOUNDS = { line: "voice", effect: "sound_effect", ambience: "ambience", music: "music" };
 // As the real GET /workflows returns them: the film, with a choice of how its sound effects are made.
 const WORKFLOWS = [
@@ -350,7 +353,7 @@ function resolvedWorkflow(id: string, choices: Record<string, string>) {
   if (!workflow) throw new HttpError(400, `No workflow '${id}'`);
   const picked = Object.fromEntries(workflow.choices.map((choice) => [choice.id, choices[choice.id] ?? choice.default]));
   const effectsInVideo = picked.effects === "video";
-  const steps = FILM_STEPS.filter((step) => !(effectsInVideo && step === "sound_effect"));
+  const steps = [...FILM_STEPS, ...(id === "film" ? WHOLE_FILM : [])].filter((step) => !(effectsInVideo && step === "sound_effect"));
   return {
     ...{ id, name: workflow.name, description: workflow.description, names: workflow.names, choices: picked, steps },
     sounds: { ...FILM_SOUNDS, ...(effectsInVideo && { effect: "video" }) },
@@ -1060,6 +1063,8 @@ const TAKE_COSTS: Record<string, number> = {
   music: 0.1,
   subtitles: 0,
   assembly: 0,
+  film_subtitles: 0,
+  film: 0,
 };
 const NOTHING_SPENT = { cost: 0, unpriced: 0, unrecorded: 0 };
 
@@ -1099,8 +1104,14 @@ function sceneCosts(project: Project, scene: FakeScene) {
   };
 }
 
-/** Makes one output: a new take, selected; a reference image is the project's. */
+/** Makes one output: a new take, selected; a reference image and the whole film's outputs are the project's. */
 function make(project: Project, scene: FakeScene | null, step: string, at: FakeTarget): void {
+  if (WHOLE_FILM.includes(step)) {
+    // Made from each scene's video (its captions, for the film's), recorded as the take's inputs, as on the real API.
+    addTake(filmSlotOf(project.id, step), "generated", null, { inputs: filmInputs(project.id, step), left_out: [] });
+    filmSlotOf(project.id, step).takes.at(-1)!.model = null;
+    return;
+  }
   if (step === "reference_image") {
     const key = [at.asset_kind, at.asset_id, at.image].filter(Boolean).join("/");
     project.images[key] = { bytes: MEDIA_FILES.image.data.length, png: true };
@@ -1216,6 +1227,54 @@ function dependentsOf(scene: FakeScene, step: string, at: FakeTarget): { step: s
   return found.filter((each) => scene.slots[slotKey(each.step, each.target)]?.selected).map((each) => ({ ...each, asks: asks(each) }));
 }
 
+// The whole film: the project's scenes put together, in story order, as one video with its captions.
+
+function filmSlotOf(projectId: string, step: string): FakeSlot {
+  const slots = filmSlots.get(projectId) ?? {};
+  filmSlots.set(projectId, slots);
+  return (slots[step] ??= { takes: [], selected: null, error: null, seed: null, settings: {}, stale: false });
+}
+
+function scenesInOrder(projectId: string): FakeScene[] {
+  return [...(scenes.get(projectId)?.values() ?? [])].sort((a, b) => a.number - b.number);
+}
+
+/** What a film output is made from now: each scene's video in use, or its captions for the film's. */
+function filmInputs(projectId: string, step: string): { output: string; take: number }[] {
+  const from = step === "film" ? "assembly" : "subtitles";
+  return scenesInOrder(projectId).map((scene) => ({ output: `scenes/${scene.number}/${from}`, take: scene.slots[from]?.selected ?? 0 }));
+}
+
+/**
+ * Where the whole film's outputs stand, as GET /projects/{id}/film says, none for a workflow that doesn't make one: a
+ * take is stale once what it was made from (a scene's video in use, the scenes themselves) isn't what it would be made
+ * from now, as the plan's hash decides on the real API. Until every scene is put together, they wait for those that
+ * aren't, which the film's job doesn't make.
+ */
+function filmStatus(project: Project): FakeStatus[] {
+  if (project.workflow !== "film") return [];
+  const all = scenesInOrder(project.id);
+  const waiting = all
+    .filter((scene) => !SATISFIED.includes(sceneStatus(project, scene).find((row) => row.step === "assembly")?.state ?? ""))
+    .map((scene) => ({ step: "assembly", target: target({ scene: scene.number }) }));
+  const unmade = all.findIndex((scene) => !scene.slots.assembly?.selected);
+  const rows: FakeStatus[] = [];
+  for (const step of WHOLE_FILM) {
+    const slot = filmSlots.get(project.id)?.[step];
+    const take = slot?.selected ? slot.takes[slot.selected - 1] : null;
+    const upToDate = unmade < 0 && JSON.stringify(take?.inputs) === JSON.stringify(filmInputs(project.id, step));
+    const state = !all.length ? "skipped" : slot?.error ? "failed" : take ? (upToDate ? "done" : "stale") : "pending";
+    const message = !all.length ? "The film has no scenes yet" : slot?.error ?? (unmade >= 0 ? `Scene ${unmade + 1} isn't put together yet` : null);
+    const captionsDone = step === "film_subtitles" || SATISFIED.includes(rows[0]?.state ?? "");
+    rows.push({
+      step, target: target({}), state, ready: !waiting.length && captionsDone, takes: slot?.takes.length ?? 0,
+      selected: slot?.selected ?? null, message, seed: null, seed_from: null, needs: null, settings: {},
+      waits_for: NEEDS_WORK.includes(state) ? waiting : [],
+    });
+  }
+  return rows;
+}
+
 const fields = (step: string, at: FakeTarget) => ({
   step,
   ...Object.fromEntries(Object.entries(at).filter(([, value]) => value !== null)),
@@ -1231,6 +1290,10 @@ function nextTarget(job: FakeJob, project: Project): FakeStatus | undefined {
   if (job.kind === "generate_asset") {
     const at = target({ asset_kind: job.asset_kind, asset_id: job.asset_id, image: job.asset_image });
     return job.progress.length ? undefined : { step: "reference_image", target: at } as FakeStatus;
+  }
+  if (job.kind === "make_film") {
+    const done = (row: FakeStatus) => job.progress.some((each) => each.step === row.step);
+    return filmStatus(project).find((row) => !done(row) && NEEDS_WORK.includes(row.state));
   }
   const scene = sceneOf(project.id, job.scene!);
   const done = (row: FakeStatus) => job.progress.some((each) => JSON.stringify(each) === JSON.stringify(fields(row.step, row.target)));
@@ -1331,6 +1394,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       spokenSamples = [];
       scenes = new Map();
       jobs = [];
+      filmSlots = new Map();
       defaults = initialDefaults();
       apiKeys = {};
       ownPlatforms = {};
@@ -2157,7 +2221,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/scenes\/(\d+)$/,
     async (_request, [projectId, number]) => {
       sceneOf(projectId, Number(number));
-      ensureEditable(projectId, (current) => current.scene === Number(number));
+      // The whole film is made from every scene's video.
+      ensureEditable(projectId, (current) => current.scene === Number(number) || WHOLE_FILM.includes(String(current.step)));
       scenes.get(projectId)!.delete(Number(number));
       jobs = jobs.filter((job) => !(job.project_id === projectId && job.scene === Number(number)));
       return [204];
@@ -2605,6 +2670,83 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const { action = "run", step = null, shot = null, effect = null } = (await readJson(request)) as Record<string, string>;
       if (action !== "run_all" && !stepOf(step ?? "")) throw new HttpError(400, `Unknown step '${step}'`);
       return [202, enqueue(projectId, { scene: Number(number), kind: action, step, shot, effect })];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/film$/,
+    async (_request, [projectId]) => [200, filmStatus(projectOf(projectId))],
+    "active",
+  ],
+  [
+    "POST",
+    /^\/projects\/([\w-]+)\/film\/jobs$/,
+    async (_request, [projectId]) => {
+      const rows = filmStatus(projectOf(projectId));
+      if (!rows.length) throw new HttpError(400, "This project's workflow doesn't put its scenes together as one");
+      const waiting = [...new Set(rows.flatMap((row) => row.waits_for.map((each) => each.target.scene!)))];
+      const places = scenesInOrder(projectId).map((scene) => scene.number);
+      if (waiting.length) {
+        const listed = waiting.map((number) => places.indexOf(number) + 1).sort((a, b) => a - b).join(" and ");
+        throw new HttpError(409, `Put scene${waiting.length > 1 ? "s" : ""} ${listed} together first`);
+      }
+      if (!rows.some((row) => NEEDS_WORK.includes(row.state))) throw new HttpError(400, "The film is up to date");
+      return [202, enqueue(projectId, { kind: "make_film" })];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/slots\/(film|film_subtitles)$/,
+    async (_request, [projectId, step]) => {
+      projectOf(projectId);
+      const { takes, selected, error, seed, settings } = filmSlotOf(projectId, step);
+      return [200, { takes, selected, error, seed, settings, skipped_hash: null }];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/slots\/(film|film_subtitles)\/costs$/,
+    async (_request, [projectId, step]) => {
+      const status = filmStatus(projectOf(projectId)).find((each) => each.step === step);
+      if (!status) throw new HttpError(400, `This project has no ${step}`);
+      return [200, { currency: "USD", ...outputCost(null, status) }];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/slots\/(film|film_subtitles)\/file(?:\?(.*))?$/,
+    async (_request, [projectId, step, query]) => {
+      projectOf(projectId);
+      const params = new URLSearchParams(query ?? "");
+      const slot = filmSlotOf(projectId, step);
+      const take = Number(params.get("take")) || slot.selected;
+      if (!take || !slot.takes[take - 1]) throw new HttpError(404, `No take ${take ?? ""}`.trim());
+      const srt = params.get("format") === "srt";
+      if (srt && step !== "film_subtitles") throw new HttpError(400, "Only captions can be converted to srt");
+      const media = MEDIA_FILES[step === "film" ? "video" : "captions"];
+      const file = srt ? Buffer.from("1\n00:00:00,000 --> 00:00:02,500\nNobody had lit the lamp in years.\n") : media.data;
+      // Named after the project, as the API names the film's video and captions.
+      const extension = srt ? "srt" : step === "film" ? "mp4" : "vtt";
+      const disposition = params.get("download") === "true" ? `attachment; filename="${projectId}.${extension}"` : undefined;
+      return [200, { file, type: srt ? "application/x-subrip" : media.type, disposition }];
+    },
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/projects\/([\w-]+)\/slots\/(film|film_subtitles)\/selected$/,
+    async (request, [projectId, step]) => {
+      projectOf(projectId);
+      ensureEditable(projectId, isOutput(step, target({})));
+      const slot = filmSlotOf(projectId, step);
+      const { take } = (await readJson(request)) as { take: number };
+      if (!slot.takes[take - 1]) throw new HttpError(404, `No take ${take}`);
+      Object.assign(slot, { selected: take, error: null });
+      return [204];
     },
     "active",
   ],

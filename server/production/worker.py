@@ -185,6 +185,9 @@ class Worker:
             kind: AssetKind = required(job.asset_kind, f"{missing} asset")
             asset_id = required(job.asset_id, f"{missing} asset")
             return [self.pipeline.asset_action(job.project_id, kind, asset_id, image=job.asset_image)]
+        if job.kind == "make_film":
+            # What needs work by the time each could start (a worker skips what's done then).
+            return self.pipeline.film_actions(job.project_id)
         if job.kind == "change_take":
             # Checked again, as when it was queued: the take, the image it's of, or a reference may be gone since.
             take = required(job.take, f"{missing} take")

@@ -500,7 +500,8 @@ def produce(pipeline, project_id, scene, *, marked=False):
         make_references(pipeline, project_id, scene)
         pipeline.run_all(project_id, scene)
         return
-    names = [step.NAME for step in pipeline._context(project_id, scene).workflow.steps]
+    # The scene's steps: those of the project's own outputs (the whole film) aren't made in a scene.
+    names = [step.NAME for step in pipeline._context(project_id, scene).workflow.steps if step.SCOPE != "project"]
     for name in names[: names.index("lipsync")] if "lipsync" in names else names:
         if name == "reference_image":
             make_references(pipeline, project_id, scene)

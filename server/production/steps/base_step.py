@@ -27,7 +27,8 @@ if TYPE_CHECKING:
     from server.production.steps.tracks import TrackKindInfo
     from server.production.workflow import Workflow
 
-Scope = Literal["scene", "shot", "effect", "asset"]
+# What a step's outputs are for (see Target); "project" is the project as a whole, such as the film its scenes make.
+Scope = Literal["scene", "shot", "effect", "asset", "project"]
 # The kinds of sound in a scene: a shot's spoken line, and the kinds of the project's tracks (TrackKind). A project's
 # workflow says which step makes each (server/production/workflow.py).
 SoundKind = Literal["line", "effect", "ambience", "music"]
@@ -116,8 +117,9 @@ class Step(ABC):
     TRACK: ClassVar["TrackKindInfo | None"] = None
     # Whether a file made elsewhere can be uploaded as a take (the script is edited instead).
     UPLOADABLE: ClassVar[bool] = True
-    # Whether the output is part of the finished scene that's handed over (the video and its captions), so a download
-    # is named after the scene alone, and its files share a name, as players expect of a video's captions.
+    # Whether the output is part of the finished scene that's handed over (the video and its captions), or of the whole
+    # film, so a download is named after the scene alone (the project, for the film's), and its files share a name, as
+    # players expect of a video's captions.
     DELIVERABLE: ClassVar[bool] = False
     # Whether producing changes more of the project than the target's output (such as the bible), so a run saves the
     # project and scene whole, and nothing else in the project runs beside it. Other steps save only their output,
@@ -135,7 +137,8 @@ class Step(ABC):
 
     @abstractmethod
     def targets(self, ctx: "StepContext") -> list[Target]:
-        """What this step produces output for in the context's scene."""
+        """What this step produces output for in the context's scene; a step of the project's own outputs ("project"
+        scope) has its targets in a context without a scene, and none in a scene's."""
 
     def check_workflow(self, workflow: "Workflow") -> str | None:
         """What keeps the step from running in a workflow, beyond its REQUIRES (such as lip sync, which needs lines

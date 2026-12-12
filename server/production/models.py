@@ -312,6 +312,7 @@ class Project(Record):
     # The seed every output made by a model of the type uses, unless its entry or the output itself has one; a type
     # without one gets a new seed each run.
     seeds: dict[ModelType, Seed] = {}
+    # The outputs that belong to no scene, by slot key: the bible's reference images, and the whole film.
     project_slots: dict[str, Slot] = {}
     # Incremented on every save; a save from an outdated copy is rejected.
     version: int = 0

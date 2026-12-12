@@ -9,6 +9,7 @@ project at hand (a target describing itself) still says them; each request and j
     f"{names().capital_scene} {ctx.scene_place(number)} has no script yet"   # "Clip 2 has no script yet"
 """
 
+from collections.abc import Sequence
 from contextvars import ContextVar
 
 from pydantic import Field
@@ -51,3 +52,10 @@ def names() -> Names:
 def with_names(current: Names) -> None:
     """Say current's names from now on in this context (a request's or a job's)."""
     _NAMES.set(current)
+
+
+def in_words(items: Sequence[str]) -> str:
+    """Things as a sentence lists them: "Mara", "Mara and Jo", "Mara, Jo and Sam"."""
+    if len(items) <= 2:
+        return " and ".join(items)
+    return f"{', '.join(items[:-1])} and {items[-1]}"

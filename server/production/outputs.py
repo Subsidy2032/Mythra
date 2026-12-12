@@ -1,10 +1,10 @@
 """Output keys: how a take names the takes of other outputs it was made from or given (TakeInput.output).
 
 An output key is its output's slot key (Target.slot_key: "reference_image/character/mara/side_view",
-"keyframe/shot_01"), read in the scene of the take that names it. An output of another scene is named with its scene
-first ("scenes/2/keyframe/shot_01"), so a key always says what it points at. Whether a key is a reference image's or
-a scene output's is its step's scope, not the caller's guess. A slot's own key, in its scene's or the project's
-slots, is a slot key, not an output key: it never names a scene.
+"keyframe/shot_01", "film"), read in the scene of the take that names it. An output of another scene is named with
+its scene first ("scenes/2/keyframe/shot_01"), so a key always says what it points at. Whether a key is a reference
+image's, the project's own or a scene output's is its step's scope, not the caller's guess. A slot's own key, in its
+scene's or the project's slots, is a slot key, not an output key: it never names a scene.
 """
 
 from server.production.steps.base_step import Step
@@ -21,7 +21,7 @@ def output_key(step_name: str, target: Target, scene: int | None) -> str:
     """The key a take of scene (None for one of the project's, such as a reference image's) names an output by: its
     slot key, after the scene it's in when that's another one."""
     key = target.slot_key(step_name)
-    if target.is_asset or target.scene == scene:
+    if target.is_asset or target.is_project or target.scene == scene:
         return key
     return f"{SCENE_PREFIX}/{target.scene}/{key}"
 
@@ -42,6 +42,11 @@ def parse_output_key(key: str, scene: int | None) -> tuple[Step, Target]:
         if len(parts) not in (3, 4):
             raise ValueError(f"No output {key!r}")
         return step, Target.from_slot_key("/".join(parts), None)[1]
+    if step.SCOPE == "project":
+        # The project's own output is in no scene, so a key never names one before it.
+        if len(parts) != 1 or key.startswith(f"{SCENE_PREFIX}/"):
+            raise ValueError(f"No output {key!r}")
+        return step, Target.for_project()
     if scene is None:
         raise ValueError(f"{key!r} is a scene's output, but names no scene")
     if len(parts) != _PARTS[step.SCOPE] + 1:

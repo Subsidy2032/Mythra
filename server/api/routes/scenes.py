@@ -27,7 +27,7 @@ from server.production.dependents import Dependent
 from server.production.editor import Timeline
 from server.production.jobs import Job
 from server.production.models import ChangeReferences, Cut, SceneState, Script, Slot
-from server.production.pipeline import CaptionFormat, SlotStatus
+from server.production.pipeline import CaptionFormat, SlotStatus, TakeFile
 from server.production.steps.keyframe_step import FoundCrop
 from server.production.steps.lipsync_step import FoundSpeaker
 from server.production.target import Action
@@ -289,6 +289,11 @@ def take_file(
     download=true has the browser save it, named after the project and scene; format=srt converts captions to
     SubRip."""
     file = pipeline.take_file(project_id, scene, step, shot=shot, effect=effect, take=take, format=format)
+    return take_response(file, download)
+
+
+def take_response(file: TakeFile, download: bool) -> Response:
+    """A take's file as it's sent: download has the browser save it under its name."""
     if file.path is not None:
         return FileResponse(file.path, filename=file.filename if download else None)
     # The name is made from IDs, so it needs no quoting beyond the quotes.

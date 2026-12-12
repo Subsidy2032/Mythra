@@ -161,6 +161,20 @@ def test_a_take_needs_exactly_one_kind_of_payload(store, project):
         store.add_take(project.id, "voice", Target.for_scene(1), models.Slot(), data=b"x", content={}, input_hash="h")
 
 
+def test_the_projects_own_outputs_are_saved_by_their_slot(store, project):
+    # The whole film's: no scene and no asset, its files under the project.
+    slot = models.Slot()
+    store.add_take(project.id, "film", Target.for_project(), slot, data=b"film", extension=".mp4", input_hash="h")
+    store.save_slot(project.id, "film", Target.for_project(), slot)
+
+    loaded = store.load_project(project.id)
+    assert loaded.project_slots["film"].selected_take().media_key == "test-project/film/take_01.mp4"
+    # Saving it counts as a change to the project, so a copy loaded before it can't be saved whole.
+    assert loaded.version == project.version + 1
+    with pytest.raises(store_module.ConcurrentEditError):
+        store.save_project(project)
+
+
 def test_project_slots_are_saved_with_the_project(store, project):
     slot = project.project_slots.setdefault("reference_image/character/amy", models.Slot())
     store.add_take(project.id, "reference_image", Target.for_asset("character", "amy"), slot, data=b"img",

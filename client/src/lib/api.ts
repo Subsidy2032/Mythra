@@ -178,7 +178,10 @@ export type SpeakerMark = { x: number; y: number } & ({ keyframe: number; video?
 /** done and skipped are finished; pending, failed and stale need work. */
 export type SlotState = "pending" | "done" | "skipped" | "failed" | "stale";
 
-/** What an output is for: a scene, a shot or a sound effect in it, or an entry's reference image. */
+/**
+ * What an output is for: a scene, a shot or a sound effect in it, an entry's reference image, or the project itself
+ * (the whole film), which has every field null.
+ */
 export type Target = {
   scene: number | null;
   shot: string | null;
@@ -452,15 +455,15 @@ export type JobWait = JobTarget & { reason: string };
 
 /**
  * A run queued for a worker: a scene's (run_all, or one step's run or redo, for one shot or effect or every one), a
- * reference image's (generate_asset), or a change of one image or video take (change_take, of a scene's output or a
- * reference image). Jobs run side by side, in one project too, and so do a job's targets, as many at once as their models allow;
+ * reference image's (generate_asset), a change of one image or video take (change_take, of a scene's output or a
+ * reference image), or the whole film's (make_film). Jobs run side by side, in one project too, and so do a job's targets, as many at once as their models allow;
  * a target waits while an earlier job may still remake what it needs.
  */
 export type Job = {
   id: number;
   project_id: string;
   scene: number | null;
-  kind: "run" | "redo" | "run_all" | "generate_asset" | "change_take";
+  kind: "run" | "redo" | "run_all" | "generate_asset" | "change_take" | "make_film";
   step: string | null;
   shot: string | null;
   effect: string | null;
@@ -781,12 +784,13 @@ export type TrackKindRule = {
 
 /**
  * A step of a scene's production. scope: whether it makes one output per scene, shot, sound effect or reference image
- * (asset). media: how its output is shown. uploadable: whether a file can be uploaded as a take.
+ * (asset), or one for the whole project (the whole film, made from every scene). media: how its output is shown.
+ * uploadable: whether a file can be uploaded as a take.
  */
 export type StepInfo = {
   name: string;
   label: string;
-  scope: "scene" | "shot" | "effect" | "asset";
+  scope: "scene" | "shot" | "effect" | "asset" | "project";
   model_type: ModelType | null;
   media: "script" | "image" | "audio" | "video" | "captions";
   uploadable: boolean;
@@ -1502,11 +1506,16 @@ export function getShotReferences(token: string, projectId: string, shots: ShotE
   return request(`/projects/${encodeURIComponent(projectId)}/shot-references`, { method: "POST", token, body: { shots } });
 }
 
-/** Which of a scene's outputs: a step's for the scene, or for a shot (and a sound effect in it). */
-export type SlotRef = { scene: number; step: string; shot?: string | null; effect?: string | null };
+/**
+ * Which output: a step's for a scene, or for a shot (and a sound effect in it); with scene null, the project's own (the
+ * whole film's).
+ */
+export type SlotRef = { scene: number | null; step: string; shot?: string | null; effect?: string | null };
 
 const slotPath = (projectId: string, { scene, step }: SlotRef) =>
-  `${scenesPath(projectId)}/${scene}/slots/${encodeURIComponent(step)}`;
+  scene === null
+    ? `/projects/${encodeURIComponent(projectId)}/slots/${encodeURIComponent(step)}`
+    : `${scenesPath(projectId)}/${scene}/slots/${encodeURIComponent(step)}`;
 const slotQuery = ({ shot, effect }: SlotRef) => query({ shot, effect });
 
 export function getSlot(token: string, projectId: string, slot: SlotRef): Promise<Slot> {
@@ -1638,6 +1647,19 @@ export function getProjectCosts(token: string, projectId: string): Promise<Proje
 /** Queues a run of the scene; poll the job, or the project's jobs, to follow it. */
 export function queueSceneJob(token: string, projectId: string, scene: number, run: RunRequest): Promise<Job> {
   return request(`${scenesPath(projectId)}/${scene}/jobs`, { method: "POST", token, body: run });
+}
+
+/**
+ * Where the whole film's outputs stand, its captions before its video: none when the project's workflow doesn't put its
+ * scenes together as one. While one needs work, waits_for lists the scenes' assembled videos that aren't done.
+ */
+export function getFilm(token: string, projectId: string): Promise<SlotStatus[]> {
+  return request(`/projects/${encodeURIComponent(projectId)}/film`, { token });
+}
+
+/** Queues a job that makes what the whole film needs: refused (409) naming the scenes that aren't put together. */
+export function queueFilm(token: string, projectId: string): Promise<Job> {
+  return request(`/projects/${encodeURIComponent(projectId)}/film/jobs`, { method: "POST", token });
 }
 
 /** The project's jobs, oldest first: those in one of statuses, or every one. */

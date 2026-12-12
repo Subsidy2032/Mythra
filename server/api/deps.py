@@ -51,9 +51,16 @@ def require_asset_free(
     queue.ensure_editable(project_id, lambda action: action.target == target)
 
 
+def require_project_output_free(project_id: str, step: str, queue: QueueDep) -> None:
+    """Also refuse an edit of one of the project's own outputs (the whole film's) while it's being generated."""
+    output = Action(step, Target.for_project())
+    queue.ensure_editable(project_id, lambda action: action == output)
+
+
 def require_scene_free(project_id: str, scene: int, queue: QueueDep) -> None:
-    """Also refuse deleting a scene while one of its outputs is being generated."""
-    queue.ensure_editable(project_id, lambda action: action.target.scene == scene)
+    """Also refuse deleting a scene while one of its outputs is being generated, or the whole film, which reads its
+    video."""
+    queue.ensure_editable(project_id, lambda action: action.target.scene == scene or action.target.is_project)
 
 
 def require_project_free(project_id: str, queue: QueueDep) -> None:
@@ -81,6 +88,7 @@ def _entry_free(kind: AssetKind, param: str) -> Any:
 # or deletes outputs, the check for them, which includes it.
 Editable = Depends(require_editable)
 OutputFree = Depends(require_output_free)
+ProjectOutputFree = Depends(require_project_output_free)
 AssetFree = Depends(require_asset_free)
 SceneFree = Depends(require_scene_free)
 ProjectFree = Depends(require_project_free)

@@ -1,5 +1,6 @@
 """Reading and writing caption files: WebVTT (what the subtitles step makes and the scene page plays), SubRip (.srt,
-which many platforms ask for instead) and plain timed text for the captions track inside a scene's MP4.
+which many platforms ask for instead) and plain timed text for the captions track inside a scene's MP4; and joining
+scenes' captions into a whole film's.
 
 A subtitles take can be uploaded, so reading accepts any valid WebVTT file, not only what the subtitles step writes.
 """
@@ -92,6 +93,32 @@ def plain_segments(cues: list[Cue]) -> list[Cue]:
         else:
             segments.append(Cue(start, end, text))
     return segments
+
+
+@dataclass(frozen=True)
+class Part:
+    """One of the parts captions are joined from (see joined), such as a scene of a film: its cues, timed from its own
+    start, which is start seconds into the whole, and lasting seconds. name starts its cues' IDs."""
+
+    start: float
+    seconds: float
+    name: str
+    cues: list[Cue]
+
+
+def joined(parts: list[Part]) -> list[Cue]:
+    """The captions of parts played one after another, such as a film's scenes: each part's cues moved by when it
+    starts, cut to its length (a cue left with no time is dropped, so none runs into the next part), and their IDs
+    started with its name, since each part's repeat the others' ("shot_01"); in order of their starts, those starting
+    together as they came."""
+    cues = []
+    for part in parts:
+        for cue in part.cues:
+            start, end = max(cue.start, 0.0), min(cue.end, part.seconds)
+            if end > start:
+                cue_id = f"{part.name}-{cue.id}" if cue.id else ""
+                cues.append(Cue(part.start + start, part.start + end, cue.text, cue_id))
+    return sorted(cues, key=lambda cue: cue.start)
 
 
 def timestamp(seconds: float, decimal: str = ".") -> str:

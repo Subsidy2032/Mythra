@@ -8,6 +8,7 @@ import {
   cancelJob,
   createScene,
   deleteGraphic,
+  queueFilm,
   queueReference,
   renameGraphic,
   replaceGraphicFile,
@@ -65,6 +66,17 @@ export async function makeReferences(projectId: string, targets: Target[]): Prom
     for (const { asset_kind, asset_id, image } of targets) {
       await queueReference(token, projectId, asset_kind!, asset_id!, image);
     }
+  } catch (error) {
+    return errorState(error);
+  }
+}
+
+/** Queues the job that makes the whole film from its scenes put together, as far as it needs work. */
+export async function makeFilm(projectId: string): Promise<SaveState> {
+  const token = await getSessionToken();
+  if (!token) redirect("/login");
+  try {
+    await queueFilm(token, projectId);
   } catch (error) {
     return errorState(error);
   }

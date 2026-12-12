@@ -284,6 +284,73 @@ test("the whole scene plays with its captions once its shots are made, and is pu
   expect([job.kind, job.step]).toEqual(["run", "assembly"]);
 });
 
+test("the whole film joins the scenes in order once each is put together, and is made again after one changes", async ({
+  page,
+  request,
+}) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes", { data: { direction: "The ship answers" } });
+  await produceScene(call, request);
+  await openScene(page);
+  await page.goto("/projects/night-signal");
+  const film = page.getByRole("region", { name: "The whole film", exact: true });
+  // Scene 2 isn't put together yet, so the film waits for it, and says where to go.
+  await expect(film).toContainText("Scene 2 needs putting together first.");
+  await expect(film.getByRole("link", { name: "2", exact: true })).toHaveAttribute("href", "/projects/night-signal/scenes/2");
+  await expect(film.getByRole("button", { name: "Make the film" })).toHaveCount(0);
+
+  await produceScene(call, request, 2);
+  await page.reload();
+  await expect(film).toContainText("Every scene is put together: join them to watch the whole film.");
+  await film.getByRole("button", { name: "Make the film" }).click();
+  await expect(jobsBar(page)).toContainText("Film");
+  const [job] = (await apiState(request)).jobs.slice(-1);
+  expect([job.kind, job.scene]).toEqual(["make_film", null]);
+  await moveJobs(request, "finish");
+  await page.reload();
+
+  // It plays with its captions, shown by the first scene's cover until it does, and downloads named after the project.
+  const video = film.getByLabel("The whole film");
+  await expect(video).toHaveAttribute("src", /\/files\/night-signal\/slots\/film\/file\?take=1$/);
+  await expect(video).toHaveAttribute("poster", /\/scenes\/1\/slots\/keyframe\/file\?shot=shot_01/);
+  await expect(video.locator("track")).toHaveAttribute("src", /\/files\/night-signal\/slots\/film_subtitles\/file\?take=1$/);
+  const downloads = film.getByRole("group", { name: "Download" });
+  const [videoFile] = await Promise.all([page.waitForEvent("download"), downloads.getByRole("link", { name: "Video (MP4)" }).click()]);
+  expect(videoFile.suggestedFilename()).toBe("night-signal.mp4");
+  const [srtFile] = await Promise.all([page.waitForEvent("download"), downloads.getByRole("link", { name: "Captions (SRT)" }).click()]);
+  expect(srtFile.suggestedFilename()).toBe("night-signal.srt");
+
+  // Its takes open from its badge; an up-to-date film would only be made the same again.
+  await film.getByRole("link", { name: /Done/ }).click();
+  const drawer = page.getByRole("dialog");
+  await expect(drawer.getByRole("heading", { name: "The whole film" })).toBeVisible();
+  await expect(drawer.getByRole("button", { name: "Make another take" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL("/projects/night-signal");
+
+  // Putting a scene together again puts the film out of date; it still plays until it's made again.
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "assembly" } });
+  await moveJobs(request, "finish");
+  await page.reload();
+  await expect(film).toContainText("Out of date");
+  await expect(video).toBeVisible();
+  await film.getByRole("button", { name: "Make it again" }).click();
+  await expect(jobsBar(page)).toContainText("Film");
+  await moveJobs(request, "finish");
+  await page.reload();
+  await expect(video).toHaveAttribute("src", /\/slots\/film\/file\?take=2$/);
+});
+
+test("a series of clips isn't put together as one", async ({ page, request }) => {
+  const call = await asAlice(request);
+  await call("POST", "/projects", { data: { title: "Night Signal", premise: "Short clips.", aspect_ratio: "9:16", workflow: "clip" } });
+  await call("POST", "/projects/night-signal/scenes", { data: { direction: "The lamp" } });
+  await openScene(page);
+  await page.goto("/projects/night-signal");
+  await expect(page.getByRole("heading", { name: "Clips" })).toBeVisible();
+  await expect(page.getByRole("region", { name: /The whole/ })).toHaveCount(0);
+});
+
 test("shots dissolve into each other, and the scene opens from black, putting only the whole scene out of date", async ({
   page,
   request,

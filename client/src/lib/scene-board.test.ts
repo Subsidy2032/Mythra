@@ -9,6 +9,8 @@ import {
   describeOutputs,
   describeWaits,
   editsWait,
+  filmStep,
+  filmWaitsFor,
   imagesToMake,
   makingInScene,
   outputKey,
@@ -16,6 +18,7 @@ import {
   progressOf,
   runSummary,
   shotWaitsFor,
+  slotOf,
   turnedOff,
   waitingImages,
   waitingOnUser,
@@ -354,4 +357,49 @@ it("tells an output the user turned off from one the script makes unnecessary", 
   expect(turnedOff(status("lipsync", { shot: "shot_01" }, { state: "skipped" }))).toBe(false);
   // Off but not yet skipped (a take was still in use), it shows as it stands.
   expect(turnedOff(status("lipsync", { shot: "shot_02" }, { state: "stale", settings: { needed: false } }))).toBe(false);
+});
+
+// The whole film: the project's own outputs, made from every scene (film_step.py).
+
+const film = (step: string, fields: Partial<SlotStatus> = {}) => status(step, { scene: null }, fields);
+
+it("shows what the film's job will make, and finds the film's outputs by a key of their own", () => {
+  const makeFilm = job({ kind: "make_film", scene: null, step: null });
+  expect(cellState(film("film", { state: "stale" }), [makeFilm])).toBe("queued");
+  // Only as far as it needs work, and never a scene's output.
+  expect(cellState(film("film_subtitles"), [makeFilm])).toBe("done");
+  expect(cellState(STATUS[5], [makeFilm])).toBe("waiting");
+  const making = job({ kind: "make_film", scene: null, step: null, status: "running", current: [{ step: "film" }] });
+  expect(cellState(film("film", { state: "pending" }), [making])).toBe("making");
+
+  expect(outputKey(film("film"))).toBe("film");
+  expect(parseOutputKey("film", STEPS, null)?.target).toEqual({ ...NO_TARGET, scene: null });
+  // Read in a scene's page too, and never as a scene's.
+  expect(parseOutputKey("film_subtitles", STEPS, 2)?.target.scene).toBeNull();
+  expect(parseOutputKey("scenes/2/film", STEPS, null)).toBeNull();
+  expect(parseOutputKey("film/extra", STEPS, null)).toBeNull();
+  expect(slotOf("film", film("film").target)).toEqual({ scene: null, step: "film", shot: null, effect: null });
+});
+
+it("names the film's jobs, and holds up deleting a scene while the film is being made from it", () => {
+  const queued = job({ kind: "make_film", scene: null, step: null });
+  expect(describeJob(queued, STEPS, NUMBERING)).toBe("Film");
+  const running = { ...queued, status: "running" as const, current: [{ step: "film_subtitles" }] };
+  expect(describeJob(running, STEPS, NUMBERING)).toBe("Film subtitles");
+  expect(describeWaits([{ ...running, waiting: [{ step: "film", reason: "Waits for job 3" }] }], STEPS, NUMBERING)).toBe(
+    "Film: Waits for job 3",
+  );
+  expect([1, 2].map((scene) => makingInScene([{ ...running, current: [{ step: "film" }] }], scene))).toEqual([true, true]);
+  expect(makingInScene([queued], 1)).toBe(false);
+  expect(filmStep(STEPS)?.name).toBe("film");
+});
+
+it("lists the scenes the film waits for, in story order", () => {
+  const assembly = (scene: number) => ({ step: "assembly", target: { ...NO_TARGET, scene } });
+  const statuses = [
+    film("film_subtitles", { state: "pending", waits_for: [assembly(4), assembly(2)] }),
+    film("film", { state: "pending", waits_for: [assembly(4)] }),
+  ];
+  expect(filmWaitsFor(statuses)).toEqual([2, 4]);
+  expect(filmWaitsFor([film("film")])).toEqual([]);
 });

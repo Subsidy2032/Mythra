@@ -235,7 +235,8 @@ class SceneRow(Base):
 
 
 class SlotRow(Base):
-    """Every take of one output. Scene and shot outputs have a scene_number; bible assets don't."""
+    """Every take of one output. Scene and shot outputs have a scene_number; bible assets and the project's own outputs
+    (the whole film, with no asset either) don't."""
 
     __tablename__ = "slots"
     __table_args__ = (
@@ -305,7 +306,7 @@ class TakeRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-JOB_KINDS = ("run", "redo", "run_all", "generate_asset", "change_take")
+JOB_KINDS = ("run", "redo", "run_all", "generate_asset", "change_take", "make_film")
 JOB_STATUSES = ("queued", "running", "succeeded", "failed", "cancelled")
 
 
@@ -327,7 +328,7 @@ class JobRow(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     project_id: Mapped[str] = mapped_column(Id, ForeignKey("projects.id", ondelete="CASCADE"))
-    # NULL for bible asset jobs.
+    # NULL for bible asset jobs and the whole film's.
     scene_number: Mapped[int | None] = mapped_column(Integer)
     kind: Mapped[str] = mapped_column(String(16))
     step: Mapped[str | None] = mapped_column(Id)

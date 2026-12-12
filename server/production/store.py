@@ -432,16 +432,16 @@ class ProjectStore:
         """Save one output's slot with its new takes and leave the rest of the project as it is, so runs on different
         outputs save side by side.
 
-        It still counts as a change to its scene (to the project, for a bible asset's output), so a whole save of a
-        copy loaded before it raises ConcurrentEditError. It relies on no one else adding takes to the slot meanwhile,
-        which a job's generations ensure (JobQueue.start_generation): a take number that's been saved since raises
-        ConcurrentEditError.
+        It still counts as a change to its scene (to the project, for a bible asset's output or the project's own), so
+        a whole save of a copy loaded before it raises ConcurrentEditError. It relies on no one else adding takes to
+        the slot meanwhile, which a job's generations ensure (JobQueue.start_generation): a take number that's been
+        saved since raises ConcurrentEditError.
         """
         unsaved = _unsaved_takes({step_name: slot})
         try:
             with self.sessions.begin() as session:
                 # Bumping the version locks the row, so a whole save of it waits for this one.
-                if target.is_asset:
+                if target.scene is None:
                     owner = update(ProjectRow).where(ProjectRow.id == project_id)
                     bumped = owner.values(version=ProjectRow.version + 1).returning(ProjectRow.id)
                     if session.execute(bumped).first() is None:
@@ -462,9 +462,8 @@ class ProjectStore:
                         raise ConcurrentEditError(
                             f"Take {min(taken)} of {step_name} was saved by someone else since it was loaded"
                         )
-                scene_number = None if target.is_asset else target.scene
                 added = _save_slot(
-                    session, project_id, scene_number, target.slot_key(step_name), slot, row, saved_takes
+                    session, project_id, target.scene, target.slot_key(step_name), slot, row, saved_takes
                 )
                 session.flush()
         except Exception as error:
@@ -638,6 +637,9 @@ def _media_key(project_id: str, step_name: str, target: Target, number: int, ext
         folder = f"assets/{target.asset_kind}/{target.asset_id}/{step_name}"
         if target.image is not None:
             folder += f"/{target.image}"
+    elif target.scene is None:
+        # The project's own output, such as the whole film.
+        folder = step_name
     elif target.effect is not None:
         folder = f"{_scene_folder(target.scene_number)}/shots/{target.shot}/{step_name}/{target.effect}"
     elif target.shot is not None:

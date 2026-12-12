@@ -30,6 +30,8 @@ import {
   cellState,
   describeOutputs,
   editsWait,
+  isProject,
+  needsWork,
   outputKey,
   parseOutputKey,
   referenceName,
@@ -53,10 +55,14 @@ function referenceTitle(project: Project, target: Target): string {
   return [entry?.name ?? target.asset_id, extra ? extra.label : target.image ? target.image : "Main image"].join(" · ");
 }
 
-/** What the drawer calls an output: a reference image by its entry (and image), a shot's by the shot, or the scene. */
-function titleOf(project: Project, target: Target, numbering: Numbering, scene = "scene"): string {
+/**
+ * What the drawer calls an output: a reference image by its entry (and image), a shot's by the shot, the scene, or the
+ * whole film (with what the workflow calls a project).
+ */
+function titleOf(project: Project, target: Target, numbering: Numbering, scene = "scene", whole = "project"): string {
   const { shot, effect } = target;
   if (target.asset_kind) return referenceTitle(project, target);
+  if (isProject(target)) return `The whole ${whole}`;
   const labels = sceneLabels(numbering, target.scene!);
   if (shot) return [labels.shot(shot), effect && labels.effect(effect)].filter(Boolean).join(" · ");
   return `${capitalized(scene)} ${scenePlace(numbering, target.scene!)}`;
@@ -85,13 +91,18 @@ function inputNames(
     const elsewhere = itsScene !== null && itsScene !== scene;
     const labels = itsScene === null ? null : sceneLabels(numbering, itsScene);
     const where = elsewhere ? `, ${capitalized(sceneName)} ${scenePlace(numbering, itsScene)}` : "";
+    // Another scene's own output (one of the scenes a whole film is made from): the scene, or the step's of it.
+    const ofScene = elsewhere && !shot && parsed?.step.scope === "scene";
+    const sceneVideo = parsed?.step.media === "video";
     const name = !parsed
       ? key
       : parsed.target.asset_kind
         ? referenceTitle(project, parsed.target)
-        : shot && labels && (shot !== ownShot || elsewhere)
-          ? `${parsed.step.label} of ${labels.shot(shot)}${where}`
-          : parsed.step.label;
+        : ofScene
+          ? `${sceneVideo ? "" : `${parsed.step.label} of `}${capitalized(sceneName)} ${scenePlace(numbering, itsScene)}`
+          : shot && labels && (shot !== ownShot || elsewhere)
+            ? `${parsed.step.label} of ${labels.shot(shot)}${where}`
+            : parsed.step.label;
     return { key, name, href: shown.has(key) && key !== own ? `?output=${key}` : null, own: key === own };
   };
   const imageOf = (key: string, number: number) => {
@@ -205,7 +216,8 @@ function seedOf(project: Project, status: SlotStatus, modelType: string | null):
  * (statuses); nothing if it names none of them, or one that isn't needed. scene: the page's scene, null on the project's page. closeHref: the
  * page without the drawer. numbering: how the project's scenes, shots and sound effects are numbered. picture: the
  * step that makes each shot's video, which a shot without a keyframe has its speaker marked on. script: the scene's,
- * by which a shot's keyframe is cropped out of another's; null or left out where there's none.
+ * by which a shot's keyframe is cropped out of another's; null or left out where there's none. projectName: what the
+ * project's workflow calls a project, for the whole film's outputs.
  */
 export async function OutputDrawer({
   token,
@@ -218,6 +230,7 @@ export async function OutputDrawer({
   closeHref,
   numbering,
   sceneName = "scene",
+  projectName = "project",
   picture,
   script = null,
 }: {
@@ -230,8 +243,9 @@ export async function OutputDrawer({
   scene: number | null;
   closeHref: string;
   numbering: Numbering;
-  // What the project's workflow calls a scene.
+  // What the project's workflow calls a scene and a project.
   sceneName?: string;
+  projectName?: string;
   picture?: string;
   script?: Script | null;
 }) {
@@ -296,7 +310,7 @@ export async function OutputDrawer({
       projectId={project.id}
       output={{ step: step.name, target }}
       step={step}
-      title={titleOf(project, status.target, numbering, sceneName)}
+      title={titleOf(project, status.target, numbering, sceneName, projectName)}
       status={status}
       state={cellState(status, jobs)}
       // The reference images it waits for, which running the scene doesn't make, each to open its takes.
@@ -310,7 +324,8 @@ export async function OutputDrawer({
       poster={poster ? takeUrl(project.id, slotOf(poster.step, poster.target), poster.selected) : null}
       closeHref={closeHref}
       busy={editsWait(jobs)}
-      generates={!mustMatch}
+      // The whole film is made from its scenes without a model, so another take of an up-to-date one would be the same.
+      generates={!mustMatch && (!isProject(target) || needsWork(status.state))}
       mustMatch={mustMatch}
       change={
         step.changeable && references

@@ -7,6 +7,7 @@ import {
   changeReferenceTake,
   changeScript,
   changeTake,
+  queueFilm,
   queueReference,
   queueSceneJob,
   selectReferenceTake,
@@ -24,8 +25,9 @@ import {
 } from "@/lib/api";
 import { slotOf } from "@/lib/scene-board";
 
-// What the take panel does to one output: a scene's, a shot's or a sound effect's (by its scene slot), or an entry's
-// reference image (by its asset). Each returns why it failed, if it did; the panel refreshes the page after.
+// What the take panel does to one output: a scene's, a shot's or a sound effect's (by its scene slot), an entry's
+// reference image (by its asset), or the whole film's (by the project's slot). Each returns why it failed, if it did;
+// the panel refreshes the page after.
 
 export type { Output };
 
@@ -68,18 +70,23 @@ export async function chooseModel(projectId: string, step: string, model: ApiMod
   return act((token) => setStepModel(token, projectId, step, model));
 }
 
-/** Queues a run that makes the output (again, with redo: a new take even if it's done). */
+/**
+ * Queues a run that makes the output (again, with redo: a new take even if it's done). The whole film's outputs are
+ * made together, by the film's job, as far as they need work.
+ */
 export async function makeTake(projectId: string, output: Output, redo: boolean): Promise<SaveState> {
   const { step, target } = output;
   return act((token) =>
     target.asset_kind
       ? queueReference(token, projectId, ...asset(output))
-      : queueSceneJob(token, projectId, target.scene!, {
-          action: redo ? "redo" : "run",
-          step,
-          shot: target.shot ?? undefined,
-          effect: target.effect ?? undefined,
-        }),
+      : target.scene === null
+        ? queueFilm(token, projectId)
+        : queueSceneJob(token, projectId, target.scene, {
+            action: redo ? "redo" : "run",
+            step,
+            shot: target.shot ?? undefined,
+            effect: target.effect ?? undefined,
+          }),
   );
 }
 

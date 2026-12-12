@@ -8,7 +8,7 @@ A workflow is how a kind of project is made. It says:
 - which options a project of it can pick.
 
 Each workflow is a tracked TOML file in `server/workflows/`, named by its ID (`film.toml` is `film`). A project names its workflow (`Project.workflow`) and the option it picked for each choice (`Project.workflow_choices`). `server/production/workflow.py` loads the files and resolves a project's workflow from them. Three ship:
-- **`film`** is the default, and the workflow projects made before workflows run. With its default options it runs exactly what every project ran before.
+- **`film`** is the default, and the workflow projects made before workflows run. With its default options it runs exactly what every project ran before, and its scenes make one story, so it ends with the whole film (`film_subtitles` and `film`, see Steps and sounds).
 - **`commercial`** ("Commercial campaign") is a campaign of spots. It offers "Voice-over only", which leaves out lip sync since nothing is said on screen, besides the film's choices of what makes lines, effects and ambience. The product is a prop marked "must match exactly", a jingle is a track, and the closing logo is each spot's end card.
 - **`clip`** ("Single clip") makes short clips, each a single shot without cuts. Its lines, music and ambience are made on their own unless it makes its whole soundtrack with the video.
 
@@ -23,7 +23,7 @@ name = "Film"
 description = "A film told in scenes, each cut together from shots."
 # Every step it runs, in the order the scene page offers them.
 steps = ["script", "reference_image", "voice", "keyframe", "end_frame", "video", "lipsync",
-         "sound_effect", "ambience", "music", "subtitles", "assembly"]
+         "sound_effect", "ambience", "music", "subtitles", "assembly", "film_subtitles", "film"]
 
 [names]              # what the client and the API's messages call them, in lowercase
 project = "film"
@@ -68,7 +68,8 @@ Top-level keys (`name`, `description`, `steps`) come before the first table, sin
 Steps are declared in code, and say how they fit into a workflow (`server/production/steps/base_step.py`):
 - **`MAKES`**: the kinds of sound the step can make. Voice makes `line`, sound effect makes `effect`, ambience makes `ambience`, music makes `music`, and video makes all four.
 - **`PICTURE`**: the step makes each shot's picture, so any sound it makes is part of the shot's clip. That's the video step. Every workflow has exactly one.
-- **`REQUIRES`**: steps that must come before it in any workflow that runs it. Lip sync needs `keyframe` and `video`; the end frame needs `keyframe`; assembly needs `script` and `video`.
+- **`REQUIRES`**: steps that must come before it in any workflow that runs it. Lip sync needs `keyframe` and `video`; the end frame needs `keyframe`; assembly needs `script` and `video`; the whole film's captions need `subtitles` and `assembly`, and its video `assembly` and its captions.
+- **`SCOPE`**: what each of its outputs is for: a scene, a shot, a sound effect, a bible entry's image (`asset`), or the project as a whole (`project`). The whole film's two steps are the project's: they're made from every scene, by a job of their own, and a scene's status and runs leave them out. Listing them is how a workflow says its scenes make one story, joined in order as one film; a commercial's spots and a series' clips are separate, so those files don't.
 - **`SENDS_REFERENCES`**: the step sends a shot's reference images to its model (keyframe, end frame and video), which it lists with `Step.references`.
 - **`FRAME`**: for a still of one of a shot's frames, which: `first` (the keyframe) or `last` (the end frame).
 - **`check_workflow(workflow)`**: anything else the step needs. Lip sync, for example, needs lines made on their own.

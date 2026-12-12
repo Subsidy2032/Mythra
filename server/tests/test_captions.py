@@ -3,6 +3,8 @@ import pytest
 from server.production.captions import (
     CaptionError,
     Cue,
+    Part,
+    joined,
     plain_segments,
     read_webvtt,
     render_srt,
@@ -83,3 +85,34 @@ def test_overlapping_cues_become_plain_text_one_at_a_time():
 )
 def test_timestamps(seconds, decimal, expected):
     assert timestamp(seconds, decimal) == expected
+
+
+# Joining scenes' captions, as the whole film does
+
+
+def test_joined_captions_move_with_their_scene():
+    second = [Cue(0, 3, "♪ Rain ♪", "ambience"), Cue(1, 2, "<i>Home.</i>", "shot_01")]
+    cues = joined([Part(0, 8, "scene-1", CUES), Part(8, 4, "scene-3", second)])
+
+    assert cues == [
+        Cue(0, 3, "♪ Soft strings ♪", "scene-1-music"),
+        Cue(0, 3, "<i>Nobody expected\nhim back.</i>", "scene-1-shot_01"),
+        Cue(4, 7, "HERO: Fish &amp; chips &lt;tonight&gt;", "scene-1-shot_02"),
+        Cue(8, 11, "♪ Rain ♪", "scene-3-ambience"),
+        Cue(9, 10, "<i>Home.</i>", "scene-3-shot_01"),
+    ]
+    # Each keeps its tags, so the joined file is written as the scenes' were.
+    assert "<i>Home.</i>" in render_webvtt(cues)
+
+
+def test_joined_captions_stay_within_their_scene():
+    # One cue runs past its scene's end and one starts after it: neither runs into the next scene.
+    first = [Cue(1, 6, "Long"), Cue(4.5, 5, "Late")]
+    cues = joined([Part(0, 4, "scene-1", first), Part(4, 2, "scene-2", [Cue(0, 1, "Next")])])
+
+    assert cues == [Cue(1, 4, "Long"), Cue(4, 5, "Next")]
+
+
+def test_joined_captions_without_parts_are_none():
+    assert joined([]) == []
+    assert joined([Part(0, 4, "scene-1", [])]) == []

@@ -96,5 +96,7 @@ export const RULES: ProjectRules = {
     { name: "music", label: "Music", scope: "scene", model_type: "music", media: "audio", uploadable: true, changeable: false, settings: [], frame: null },
     { name: "subtitles", label: "Subtitles", scope: "scene", model_type: null, media: "captions", uploadable: true, changeable: false, settings: [], frame: null },
     { name: "assembly", label: "Scene", scope: "scene", model_type: null, media: "video", uploadable: false, changeable: false, settings: [], frame: null },
+    { name: "film_subtitles", label: "Film subtitles", scope: "project", model_type: null, media: "captions", uploadable: false, changeable: false, settings: [], frame: null },
+    { name: "film", label: "Film", scope: "project", model_type: null, media: "video", uploadable: false, changeable: false, settings: [], frame: null },
   ],
 };

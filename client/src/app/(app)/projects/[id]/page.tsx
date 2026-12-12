@@ -9,6 +9,7 @@ import { NamesProvider } from "@/components/names";
 import { NumberingProvider } from "@/components/numbering";
 import {
   ApiError,
+  getFilm,
   getProject,
   getProjectCosts,
   getProjectRules,
@@ -29,6 +30,7 @@ import { editsWait, progressOf } from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
 import { capitalized, rulesFor } from "@/lib/workflow";
 
+import { FilmPlayer } from "./film-player";
 import { Graphics } from "./graphics";
 import { LiveJobs } from "./live-jobs";
 import { NewScene } from "./new-scene";
@@ -41,18 +43,19 @@ export const metadata: Metadata = {
 };
 
 /**
- * The project's page: its scenes, each opening its storyboard, a way to add the next, its reference images, and its
- * graphics for end cards.
+ * The project's page: its scenes, each opening its storyboard, a way to add the next, the whole film they make (where
+ * the workflow joins them), its reference images, and its graphics for end cards.
  */
 export default async function ProjectPage({ params, searchParams }: PageProps<"/projects/[id]">) {
   await requireUser();
   const { id } = await params;
   const { output } = await searchParams;
   const token = (await getSessionToken())!;
-  const [project, scenes, references, jobs, allRules, workflow, costs, numbering] = await Promise.all([
+  const [project, scenes, references, film, jobs, allRules, workflow, costs, numbering] = await Promise.all([
     getProject(token, id),
     listScenes(token, id),
     listReferences(token, id),
+    getFilm(token, id),
     listJobs(token, id, ["queued", "running"]),
     getProjectRules(token),
     getProjectWorkflow(token, id),
@@ -98,6 +101,15 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
           </ol>
         </section>
 
+        {film.length > 0 && scenes.length > 0 && (
+          <section className={styles.part} aria-labelledby="film">
+            <header className={styles.partHeader}>
+              <h2 id="film">The whole {names.project}</h2>
+            </header>
+            <FilmPlayer project={project} statuses={film} jobs={jobs} steps={rules.steps} scenes={scenes} names={names} />
+          </section>
+        )}
+
         <section className={styles.part} aria-labelledby="references">
           <header className={styles.partHeader}>
             <h2 id="references">References</h2>
@@ -127,13 +139,14 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
           token={token}
           project={project}
           rules={rules}
-          statuses={references}
+          statuses={[...references, ...film]}
           jobs={jobs}
           output={typeof output === "string" ? output : undefined}
           scene={null}
           closeHref={`/projects/${encodeURIComponent(project.id)}`}
           numbering={numbering}
           sceneName={names.scene}
+          projectName={names.project}
         />
       </main>
     </NamesProvider>

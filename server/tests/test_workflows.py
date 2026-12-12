@@ -13,10 +13,12 @@ from server.production import workflow as workflow_module
 from server.production.pipeline import StepFailedError
 from server.production.workflow import WorkflowError, load_workflows, workflow_files
 
+# A film's scene steps; film.toml then makes the whole film (WHOLE_FILM_STEPS), which test workflows leave out.
 FILM_STEPS = [
     "script", "reference_image", "voice", "keyframe", "end_frame", "video", "lipsync", "sound_effect", "ambience",
     "music", "subtitles", "assembly",
 ]
+WHOLE_FILM_STEPS = ["film_subtitles", "film"]
 
 
 def toml(steps=FILM_STEPS, sounds=None, script="", choices="", head=""):
@@ -68,9 +70,18 @@ def test_every_shipped_workflow_and_option_is_valid():
         assert all(file.resolve(combination) for combination in file.combinations())
 
 
+def test_only_a_film_puts_its_scenes_together_as_one():
+    # A commercial's spots and a series' clips are separate, so only a film's scenes make a whole film.
+    offered = {
+        workflow_id: [step.NAME for step in file.resolve().steps if step.SCOPE == "project"]
+        for workflow_id, file in workflow_files().items()
+    }
+    assert offered == {"film": WHOLE_FILM_STEPS, "commercial": [], "clip": []}
+
+
 def test_a_film_runs_every_step_in_order_and_makes_each_sound_on_its_own():
     film = workflow_files()["film"].resolve()
-    assert [step.NAME for step in film.steps] == FILM_STEPS
+    assert [step.NAME for step in film.steps] == [*FILM_STEPS, *WHOLE_FILM_STEPS]
     assert {kind: maker and maker.NAME for kind, maker in film.makers.items()} == {
         "line": "voice", "effect": "sound_effect", "ambience": "ambience", "music": "music",
     }

@@ -41,15 +41,16 @@ export function graphicUrl(projectId: string, graphic: { id: string; content_has
 /** How a take's file is fetched: saved rather than shown (download), and captions as SubRip (format "srt"). */
 export type TakeFileOptions = { download?: boolean; format?: "srt" };
 
-/** The URL of a take of a scene's output: the scene's, a shot's or a sound effect's. Without take, the one in use. */
+/**
+ * The URL of a take of a scene's output (the scene's, a shot's or a sound effect's), or with scene null, of the
+ * project's own (the whole film's). Without take, the one in use.
+ */
 export function takeUrl(
   projectId: string,
   { scene, step, shot, effect }: SlotRef,
   take: number | null,
   { download, format }: TakeFileOptions = {},
 ): string {
-  return (
-    fileUrl(projectId, "scenes", String(scene), "slots", step, "file") +
-    query({ shot, effect, take, download: download ? "true" : null, format })
-  );
+  const slot = scene === null ? ["slots", step] : ["scenes", String(scene), "slots", step];
+  return fileUrl(projectId, ...slot, "file") + query({ shot, effect, take, download: download ? "true" : null, format });
 }

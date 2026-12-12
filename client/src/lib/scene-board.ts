@@ -114,6 +114,8 @@ function covers(job: Job, status: SlotStatus): boolean {
     const { scene, shot, effect, asset_kind, asset_id, asset_image: image } = job;
     return isTarget({ step: job.step ?? "", scene, shot, effect, asset_kind, asset_id, image }, status);
   }
+  // The whole film's: its outputs, as far as they need work, never a scene's.
+  if (job.kind === "make_film") return isProject(target) && needsWork(status.state);
   if (job.scene !== target.scene) return false;
   // A scene run makes everything that needs work; a redo makes new takes even of what's done.
   if (job.kind === "run_all") return needsWork(status.state);
@@ -137,9 +139,19 @@ export function editsWait(jobs: Job[]): boolean {
 /** Why a control is disabled while editsWait. */
 export const EDITS_WAIT = "Wait until the script being written is done";
 
-/** Whether a job is making one of the scene's outputs now, so deleting the scene waits. */
+/**
+ * Whether a job is making one of the scene's outputs now, or the whole film (made from every scene's video), so
+ * deleting the scene waits.
+ */
 export function makingInScene(jobs: Job[], scene: number): boolean {
-  return jobs.some((job) => job.status === "running" && job.current.some((each) => each.scene === scene));
+  return jobs.some(
+    (job) => job.status === "running" && job.current.some((each) => each.scene === scene || isProject(each)),
+  );
+}
+
+/** Whether a target is the project itself (the whole film's outputs): in no scene, and no asset. */
+export function isProject(target: Partial<Target>): boolean {
+  return TARGET_FIELDS.every((field) => (target[field] ?? null) === null);
 }
 
 /** What the board shows for an output, given the project's jobs that haven't finished. */
@@ -155,8 +167,9 @@ export function cellState(status: SlotStatus, jobs: Job[]): CellState {
 
 /**
  * An output's key, as the page's URL names the one whose takes are open: the step, then the shot and sound effect
- * ("video/shot_02", "sound_effect/shot_02/sfx_01", "music"), or the entry and image of a reference image
- * ("reference_image/character/mara", "reference_image/character/mara/side_view").
+ * ("video/shot_02", "sound_effect/shot_02/sfx_01", "music"), the entry and image of a reference image
+ * ("reference_image/character/mara", "reference_image/character/mara/side_view"), or the step alone for the whole
+ * film's ("film").
  */
 export function outputKey({ step, target }: { step: string; target: Target }): string {
   const parts = target.asset_kind
@@ -176,7 +189,11 @@ export function parseOutputKey(
   scene: number | null,
 ): { step: StepInfo; target: Target } | null {
   const inScene = /^scenes\/(\d+)\/(.+)$/.exec(key);
-  if (inScene) return parseOutputKey(inScene[2], steps, Number(inScene[1]));
+  if (inScene) {
+    const parsed = parseOutputKey(inScene[2], steps, Number(inScene[1]));
+    // The whole film's is in no scene, so no key names one before it.
+    return parsed?.step.scope === "project" ? null : parsed;
+  }
   const [name, ...parts] = key.split("/");
   const step = steps.find((each) => each.name === name);
   const empty: Target = { scene, shot: null, effect: null, asset_kind: null, asset_id: null, image: null };
@@ -186,14 +203,16 @@ export function parseOutputKey(
     if (!["character", "location", "prop"].includes(kind) || !id || rest.length) return null;
     return { step, target: { ...empty, scene: null, asset_kind: kind as EntryKind, asset_id: id, image } };
   }
+  // The whole film's is in no scene, wherever it's named from.
+  if (step.scope === "project") return parts.length ? null : { step, target: { ...empty, scene: null } };
   const length = { scene: 0, shot: 1, effect: 2 }[step.scope];
   if (scene === null || parts.length !== length) return null;
   return { step, target: { ...empty, shot: parts[0] ?? null, effect: parts[1] ?? null } };
 }
 
-/** The slot of a scene's output. */
+/** The slot of a scene's output, or of the project's own (the whole film's). */
 export function slotOf(step: string, target: Target): SlotRef {
-  return { scene: target.scene!, step, shot: target.shot, effect: target.effect };
+  return { scene: target.scene, step, shot: target.shot, effect: target.effect };
 }
 
 /** The state that matters most of several, or null for none. */
@@ -356,7 +375,7 @@ export function progressOf(states: Partial<Record<SlotState, number>>) {
 
 /**
  * Where a target is, in words, numbered as people number them (see numbering.ts): "Scene 2, Shot 3, Effect 1", or for
- * a reference image, "mara, side_view".
+ * a reference image, "mara, side_view"; nothing for the whole film's, which its step's label says.
  */
 export function describeTarget(target: Partial<Target>, numbering: Numbering): string {
   if (target.asset_id) return [target.asset_id, target.image].filter(Boolean).join(", ");
@@ -371,14 +390,18 @@ export function describeTarget(target: Partial<Target>, numbering: Numbering): s
     .join(", ");
 }
 
-/** What a job is doing, or will do, in a few words: "Video · Scene 2, Shot 3", or "… and 2 more" while it makes more. */
+/**
+ * What a job is doing, or will do, in a few words: "Video · Scene 2, Shot 3", or "… and 2 more" while it makes more;
+ * "Film" for the whole film's.
+ */
 export function describeJob(job: Job, steps: StepInfo[], numbering: Numbering): string {
   const label = (name: string | null) => steps.find((step) => step.name === name)?.label ?? name ?? "";
   const [first, ...others] = job.status === "running" ? job.current : [];
   if (first) {
     const more = others.length ? ` and ${others.length} more` : "";
-    return `${label(first.step)} · ${describeTarget(first, numbering)}${more}`;
+    return labelled(label(first.step), describeTarget(first, numbering)) + more;
   }
+  if (job.kind === "make_film") return filmStep(steps)?.label ?? "Film";
   const where = describeTarget(
     { scene: job.scene, shot: job.shot, effect: job.effect, asset_id: job.asset_id, image: job.asset_image },
     numbering,
@@ -417,5 +440,26 @@ export function describeWaits(jobs: Job[], steps: StepInfo[], numbering: Numberi
   if (!first) return null;
   const label = steps.find((step) => step.name === first.step)?.label ?? first.step;
   const more = others.length ? ` (and ${others.length} more waiting)` : "";
-  return `${label} · ${describeTarget(first, numbering)}: ${first.reason}${more}`;
+  return `${labelled(label, describeTarget(first, numbering))}: ${first.reason}${more}`;
+}
+
+/** A step's label and where its output is ("Video · Scene 2, Shot 3"), or the label alone for the whole film's. */
+function labelled(label: string, where: string): string {
+  return where ? `${label} · ${where}` : label;
+}
+
+/** The step that makes the whole film's video, or undefined for a workflow that doesn't put its scenes together. */
+export function filmStep(steps: StepInfo[]): StepInfo | undefined {
+  return steps.find((step) => step.scope === "project" && step.media === "video");
+}
+
+/**
+ * The scenes the whole film waits for, by number in story order: those whose assembled video isn't done (not made, or
+ * out of date), from its outputs' statuses.
+ */
+export function filmWaitsFor(statuses: SlotStatus[]): number[] {
+  const scenes = new Set(
+    statuses.flatMap((status) => status.waits_for.flatMap(({ target }) => (target.scene == null ? [] : [target.scene]))),
+  );
+  return [...scenes].sort((a, b) => a - b);
 }

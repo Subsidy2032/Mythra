@@ -23,6 +23,7 @@ from server.clients.usage import Size
 from server.constants.ai_platforms import ModelType
 from server.production import crops, speaker_faces
 from server.production.models import Project, Record, Shot
+from server.production.names import in_words
 from server.production.steps.base_step import InputFile, Plan, Step, StepError, StepOutput
 from server.production.steps.formats import aspect_ratio_for
 from server.production.steps.shot_prompt import (
@@ -332,6 +333,6 @@ def _seen(ctx, shot: Shot, source: bytes, files: Iterable[InputFile]) -> speaker
 
 def _not_found(ctx, shot: Shot, source: Target) -> str:
     names = [entry.name for each in _characters(ctx.project, shot) if (entry := ctx.project.character(each))]
-    who = " and ".join(names) if len(names) <= 2 else f"{', '.join(names[:-1])} and {names[-1]}"
+    who = in_words(names)
     verb = "wasn't" if len(names) == 1 else "weren't"
     return f"{who} {verb} found on {ctx.shot_name(source.shot_id)}'s keyframe; draw the crop on it"

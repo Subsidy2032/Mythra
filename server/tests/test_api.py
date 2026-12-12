@@ -225,7 +225,7 @@ def test_project_rules_steps(client):
     # Every step, the default workflow's first, in its order.
     assert [step["name"] for step in steps] == [
         "script", "reference_image", "voice", "keyframe", "end_frame", "video", "lipsync", "sound_effect", "ambience",
-        "music", "subtitles", "assembly",
+        "music", "subtitles", "assembly", "film_subtitles", "film",
     ]
     by_name = {step["name"]: step for step in steps}
     assert by_name["sound_effect"] == {

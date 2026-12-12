@@ -4,17 +4,6 @@ Work deliberately left out of the first version of the scene production pipeline
 
 ## Next
 
-### A whole film
-Assembly puts each scene together as its own MP4, and nothing joins them, so a film is only ever seen a scene at a time. The project should be able to put its scenes' assembled videos together in story order as one video, with its captions, to play and download on the project page. Details:
-- **Between scenes.** Each scene already fades in and out of black and holds black before and after itself (its `edges`; a scene ends on a 1 s fade to black unless it's changed), so scenes played back to back already fade from one to the next, and joining them needs no transition of its own. A dissolve from one scene into the next would overlap them and is left for later.
-- **Picture.** Each scene takes the size of its largest clip and the frame rate of its fastest, so scenes can differ. The film takes the largest and fastest of its scenes and fits the others as assembly fits clips (scaled and letterboxed), which means encoding again rather than copying the scenes' streams. Matching clip formats would make that rarer.
-- **Sound.** Each scene is already brought to the project's loudness, but loudness measured over the whole film comes out a little different, so the joined mix is brought to it once more.
-- **Captions.** Each scene's cues, moved by when the scene starts in the film, joined into the MP4's caption track and the VTT and SRT downloads.
-- **When it can be made.** Once every scene's assembly is done and up to date; otherwise it says which scenes aren't. It goes stale when a scene is put together again, a scene is added or deleted, or (once Reordering scenes exists) the order changes.
-- **Where it lives.** It belongs to the project, not to a scene, so it's a project job (like a reference image's, `POST /projects/{id}/...`) with its own takes, not a scene step. It calls no model, so it costs nothing.
-- **Which workflows.** A film's scenes make one story; a commercial's scenes are separate spots and a clip project's separate clips, so a workflow file should say whether it offers a whole film.
-- **Later.** Music that carries over a scene change, and the film's own end card (see Typed text on end cards).
-
 ### A license
 The repository has no `LICENSE`, and the README's License section says "Not chosen yet", so nobody may use, change or share the code, or contribute to it, until one is chosen. It's needed before the project is opened. What bears on the choice:
 - **FFmpeg.** The server reads and writes video with PyAV, whose wheels include FFmpeg under the LGPL. That's fine for any license as long as it stays a separate library, unchanged.
@@ -56,7 +45,7 @@ A scene's captions are a track inside its MP4 and separate VTT and SRT downloads
 ### Typed text on end cards
 A scene can end on a card: one of the project's graphics (a logo, or a whole card made elsewhere), drawn over the end of its picture and held after it over a background colour (`EndCard` in `server/production/models.py`, drawn in `server/production/assembly.py`). Commercials also put a tagline and legal lines on the card, which today have to be part of the uploaded image. Typed lines drawn by assembly would need what Burned-in captions needs (Pillow in the main dependencies, a bundled font, line layout within the safe area), so the two should share it. What else is left:
 - **A card for every scene.** A card is set per scene. A project-wide default (which a scene could opt out of), or copying a card to other scenes, would save setting it on each cutdown.
-- **The whole film's end card**, once A whole film exists: one at the end of the joined scenes rather than on each.
+- **The whole film's end card**: one at the end of the joined scenes rather than on each (see More for the whole film).
 - **Logos over the whole spot.** A graphic over the whole scene (a bug in a corner, a "sponsored" label) rather than only its end.
 
 ### Mix levels per scene
@@ -98,6 +87,16 @@ A scene's `editing` (`server/production/models.py`) holds how it's put together,
 - **Where the captions appear.** The editor shows where the end card is and how it looks, but not the captions over the picture.
 - **A fit that's worked out.** Fitting an exact running time by itself (see Exact running time), and exporting the cut to an editing program for an editor to finish (see Export for an editing program).
 
+### More for the whole film
+A film's scenes are put together as one video, with its captions (`server/production/steps/film_step.py`, The whole film in `docs/api.md`). Left:
+- **A dissolve between scenes.** Scenes follow each other whole, each fading out to black and the next in from it. A dissolve would overlap the end of one with the start of the next, which changes where every later scene starts, and each scene's sound would need to fade under the other's.
+- **Music that carries over a scene change.** Each scene's mix is its own, so its music ends with it.
+- **The film's own end card**, rather than each scene's (see Typed text on end cards).
+- **Long films.** The whole mix is held in memory as floats (about 380 KB a second, with copies while it's brought to its loudness), and the finished MP4 too, before it's saved. Fine for short films; an hour-long one would want both streamed.
+- **Copying the scenes' streams.** The picture is encoded again even when every scene has the same size and frame rate, which takes time and a little quality; copying their packets (as `without_audio` in `server/clients/video_files.py` does) would do when they match (see Matching clip formats), though the sound still needs mixing for its loudness.
+- **A scene out of date under a film that's done.** A scene whose assembled video is out of date (an edit since it was put together) leaves the film as it is, since it's made from the take in use, and its status doesn't say so until the scene is put together again. The project's page could say that a scene has changed since.
+- **What another take puts out of date.** `GET .../dependents` lists a scene's outputs, not the film made from its assembled video.
+
 ### More from assembly
 The assembly step puts a scene together as one MP4, with its captions, mixed to the project's loudness and with its transitions. Also left:
 - **Video models' own sound.** Assembly uses only the clips' pictures; once "Native video audio" exists, it should mix in a clip's own sound when the project chooses it.
@@ -109,7 +108,7 @@ Different video models produce different resolutions and frame rates. Assembly c
 Some models' clients follow the provider's documentation but haven't made a real call yet, or have features that haven't: Seedance 2.5's (see Seedance 2.5), Kling 4.0's voices (Checking the Kling voice request, in More for workflows), and Gemini Omni Flash's video changes and its 1.2 version (see Real provider clients). Someone choosing one in the project form, or the take panel, can't tell, and finds out when a step fails or comes out wrong. The catalog could record what's been confirmed, per model and per feature (a capability on `Model`, or a list in a tracked file), with the date it was tried, and the API return it with the models (`GET /models`), so the model chooser marks a model or a feature as untested. Each "still to be tried" in this backlog would then be closed by setting it.
 
 ### Faster status for long projects
-Every status check builds each step's request, and the script's request loads every earlier scene in full (with all their slots and takes) just to read one summary each. With many scenes that's a lot of database reads. Store each scene's script summary on the scene (updated when its script take changes) so earlier scenes don't have to be loaded.
+Every status check builds each step's request, and the script's request loads every earlier scene in full (with all their slots and takes) just to read one summary each. With many scenes that's a lot of database reads. Store each scene's script summary on the scene (updated when its script take changes) so earlier scenes don't have to be loaded. The project's page asks for the whole film's status besides every scene's summary, and the film's plans every scene's assembly again, to tell whether it's done.
 
 ### Characters that change over the story
 A costume change, an injury or aging can already be an extra image of the character ("torn coat, bandaged arm"), which the script can choose for a shot instead of the main image (see Several reference images per entry). What's left for it to work as a look:
@@ -174,7 +173,7 @@ A scene's script is written using the summaries of earlier scenes, but changing 
 Choosing another model for a step doesn't make its outputs stale unless the new model would get another request (`plan_hash` in `server/production/context.py`), so outputs made by the old model stay in use. Each take says which model made it, but nothing gathers them: the page could offer to remake a step's outputs that another model made, with its new one.
 
 ### Reordering scenes
-Scenes are ordered by their number, which never changes, so the story order can't be changed. (People see a scene's place, not its number, so a deleted scene leaves no gap: see `GET /projects/{id}/numbering`.) Give scenes a separate position that can be changed, keeping the number as a fixed ID so media files don't have to move. A script's "story so far" should follow the new order, and reordering should mark scripts that relied on the old order as stale.
+Scenes are ordered by their number, which never changes, so the story order can't be changed. (People see a scene's place, not its number, so a deleted scene leaves no gap: see `GET /projects/{id}/numbering`.) Give scenes a separate position that can be changed, keeping the number as a fixed ID so media files don't have to move. A script's "story so far" should follow the new order, and reordering should mark scripts that relied on the old order as stale. The whole film takes its scenes in the order `ProjectStore.scene_numbers` gives (`film_step.py`), and lists them in its plan in that order, so it goes stale once it follows the new one.
 
 ### Trash for deletions
 Deleting a project or scene is permanent, including generated media that was paid for. Move deleted projects and scenes to a trash first, restorable for a grace period (for example 30 days), and purge them, rows and media files together, after that.

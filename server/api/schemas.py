@@ -183,7 +183,8 @@ class ResolvedWorkflowOut(BaseModel):
     names: NamesOut
     # The option of each choice.
     choices: dict[str, str]
-    # The steps it runs, in the order a scene runs them.
+    # The steps it runs, in the order a scene runs them; those whose scope is "project" make the whole film, from
+    # every scene, rather than a scene's outputs.
     steps: list[str]
     # The step that makes each kind of sound (line, effect, ambience, music), or None for a kind it doesn't have.
     sounds: dict[str, str | None]

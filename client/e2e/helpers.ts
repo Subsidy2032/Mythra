@@ -77,14 +77,14 @@ export async function makeReferences(call: Call, request: APIRequestContext) {
 }
 
 /**
- * Produces scene 1 whole, as a user does: a run makes what doesn't wait for reference images, the images are made,
- * and a second run makes the rest. Mara's lip sync finds her by her reference image.
+ * Produces a scene (scene 1 unless said) whole, as a user does: a run makes what doesn't wait for reference images,
+ * the images are made, and a second run makes the rest. Mara's lip sync finds her by her reference image.
  */
-export async function produceScene(call: Call, request: APIRequestContext) {
-  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+export async function produceScene(call: Call, request: APIRequestContext, scene = 1) {
+  await call("POST", `/projects/night-signal/scenes/${scene}/jobs`, { data: { action: "run_all" } });
   await moveJobs(request, "finish");
   await makeReferences(call, request);
-  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await call("POST", `/projects/night-signal/scenes/${scene}/jobs`, { data: { action: "run_all" } });
   await moveJobs(request, "finish");
 }
 

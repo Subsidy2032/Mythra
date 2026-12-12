@@ -31,10 +31,11 @@ from server.production.assembly import (
     _mix,
     assemble,
 )
-from server.production.captions import Cue
+from server.production.captions import Cue, Part, joined
 from server.production.loudness import STANDARDS, Loudness, measure
 from server.production.models import Cut, Edge, Script
 from server.production.pipeline import StepFailedError, StepNotReadyError
+from server.production.steps.film_step import join
 
 RED, GREEN = (200, 40, 40), (40, 200, 40)
 
@@ -385,6 +386,61 @@ def test_the_scene_has_its_mix_as_sound(files):
         assert (audio.codec_context.name, audio.sample_rate, audio.channels) == ("aac", SAMPLE_RATE, 2)
         assert audio.duration is not None
         assert float(audio.duration * audio.time_base) == pytest.approx(2.0, abs=0.03)
+
+
+# Scenes joined, as the whole film joins them (film_step.join)
+
+
+def scene_video(files, name, picture, sound_at, text):
+    """A scene put together as assembly does: picture, a 2 s clip, with a half-second tone sound_at seconds in and a
+    caption over it, brought to the web's loudness."""
+    tone_file = files(f"{name}.wav", tone(0.5, amplitude=0.3))
+    return files(name, assemble([Clip(picture, 2)], [Sound(tone_file, sound_at, 0)], [], [],
+                                [Cue(sound_at, sound_at + 0.5, text)], STANDARDS["web"].loudness))
+
+
+def test_scenes_join_at_the_largest_size_and_fastest_frame_rate(files):
+    # A wide scene at the mock's 8 frames a second, then a larger, squarer one at 24.
+    wide = scene_video(files, "one.mp4", mock_clip(files, "red.mp4", RED, 2), 0.5, "One")
+    square = np.zeros((48, 180, 240, 3), dtype=np.uint8)
+    square[:] = GREEN
+    larger = scene_video(files, "two.mp4", files("green.mp4", mp4_from_frames(square, 24)), 1.0, "Two")
+    film = join([(wide, 0.0, 2.0), (larger, 2.0, 2.0)], None, STANDARDS["web"].loudness, 4.0)
+
+    assert mp4_shape(film) == (4.0, 240, 180)
+    fps, pictures = frames(film)
+    assert (fps, len(pictures)) == (24, 96)
+    # The wide scene is scaled to the film's width and letterboxed above and below.
+    assert near(color_at(film, 1.0, 120, 4), (0, 0, 0))
+    assert near(color_at(film, 1.0, 6, 28), RED)
+    assert near(color_at(film, 3.0, 4, 4), GREEN)
+
+
+def test_joined_scenes_keep_their_sound_in_time_at_the_films_loudness(files):
+    one = scene_video(files, "one.mp4", mock_clip(files, "red.mp4", RED, 2), 0.5, "One")
+    two = scene_video(files, "two.mp4", mock_clip(files, "green.mp4", GREEN, 2), 1.0, "Two")
+    target = STANDARDS["ebu_r128"].loudness
+    film = join([(one, 0.0, 2.0), (two, 2.0, 2.0)], None, target, 4.0)
+
+    sound = audio_of(film)
+    # Each scene's tone starts where it does in its scene, moved by where the scene starts, and nothing else sounds.
+    loud = np.flatnonzero(np.abs(sound[0]) > 0.01) / SAMPLE_RATE
+    assert loud[0] == pytest.approx(0.5, abs=0.03)
+    assert loud[loud > 1.5][0] == pytest.approx(3.0, abs=0.03)
+    assert level(sound, 1.1, 2.9) < 0.001
+    # The whole film is brought to the project's loudness again, here broadcast's rather than the scenes' web one.
+    measured = measure(sound, SAMPLE_RATE)
+    assert measured.lufs == pytest.approx(target.lufs, abs=0.5)
+    assert measured.true_peak_db <= target.true_peak_db
+
+
+def test_joined_scenes_carry_their_captions_moved_by_where_they_start(files):
+    one = scene_video(files, "one.mp4", mock_clip(files, "red.mp4", RED, 2), 0.5, "One")
+    two = scene_video(files, "two.mp4", mock_clip(files, "green.mp4", GREEN, 2), 1.0, "Two")
+    captions = joined([Part(0, 2, "scene-1", [Cue(0.5, 1, "One")]), Part(2, 2, "scene-2", [Cue(1, 1.5, "Two")])])
+    film = join([(one, 0.0, 2.0), (two, 2.0, 2.0)], captions, STANDARDS["web"].loudness, 4.0)
+
+    assert text_track(film) == [(0.5, 1, "One"), (3, 3.5, "Two")]
 
 
 # The step

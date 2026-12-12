@@ -80,7 +80,7 @@ from server.production.models import (
     check_document_sizes,
     check_rules,
 )
-from server.production.names import Names, with_names
+from server.production.names import Names, in_words, names, with_names
 from server.production.outputs import output_key
 from server.production.steps.base_step import Plan, Step, StepError
 from server.production.steps.keyframe_step import FoundCrop, KeyframeStep, find_crop
@@ -1397,7 +1397,7 @@ class Pipeline:
     def select_take(
         self,
         project_id: str,
-        scene: int,
+        scene: int | None,
         step_name: str,
         take: int,
         *,
@@ -1409,7 +1409,7 @@ class Pipeline:
 
     @_logged
     def accept(
-        self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, effect: str | None = None
+        self, project_id: str, scene: int | None, step_name: str, *, shot: str | None = None, effect: str | None = None
     ) -> None:
         """Keep the selected take as it is even though its inputs changed, so it's no longer stale."""
         ctx = self._context(project_id, scene)
@@ -1496,7 +1496,7 @@ class Pipeline:
     def take_path(
         self,
         project_id: str,
-        scene: int,
+        scene: int | None,
         step_name: str,
         *,
         shot: str | None = None,
@@ -1511,7 +1511,7 @@ class Pipeline:
     def take_file(
         self,
         project_id: str,
-        scene: int,
+        scene: int | None,
         step_name: str,
         *,
         shot: str | None = None,
@@ -1519,13 +1519,15 @@ class Pipeline:
         take: int | None = None,
         format: CaptionFormat | None = None,
     ) -> TakeFile:
-        """A media take's file with the name to save it under (the selected take by default). The scene's video and
-        captions are named after the scene, so they share a name; other outputs add their shot, effect and step.
-        format="srt" converts a captions take to SubRip."""
+        """A media take's file with the name to save it under (the selected take by default), in a scene or with
+        scene None, of the project's own outputs (the whole film). The scene's video and captions are named after the
+        scene, and the film's after the project, so each pair shares a name; other outputs add their shot, effect and
+        step. format="srt" converts a captions take to SubRip."""
         ctx = self._context(project_id, scene)
         step = ctx.workflow.step(step_name)
         path = ctx.media_path(self._take(ctx, step_name, self._target(ctx, step_name, scene, shot, effect), take))
-        parts = [project_id, f"scene-{scene}"]
+        # The whole film's is named after the project alone.
+        parts = [project_id] if scene is None else [project_id, f"scene-{scene}"]
         if not step.DELIVERABLE:
             parts += [part for part in (shot, effect) if part] + [_slug(step.LABEL)]
         name = "-".join(parts)
@@ -1542,7 +1544,7 @@ class Pipeline:
     def read_take(
         self,
         project_id: str,
-        scene: int,
+        scene: int | None,
         step_name: str,
         *,
         shot: str | None = None,
@@ -1556,10 +1558,60 @@ class Pipeline:
 
     @_logged
     def slot(
-        self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, effect: str | None = None
+        self, project_id: str, scene: int | None, step_name: str, *, shot: str | None = None, effect: str | None = None
     ) -> Slot:
         ctx = self._context(project_id, scene)
         return ctx.slot(step_name, self._target(ctx, step_name, scene, shot, effect))
+
+    # The whole film: the project's own outputs, made from every scene (server/production/steps/film_step.py). Their
+    # takes are read, chosen and downloaded with the slot methods above, with no scene.
+
+    @_logged
+    def film(self, project_id: str) -> list[SlotStatus]:
+        """The status of the whole film's outputs, its captions before its video; none when the project's workflow
+        doesn't put its scenes together as one. While one needs work, its waits_for lists the scenes' assembled videos
+        that aren't done, which the film's job doesn't make."""
+        ctx = self._context(project_id)
+        statuses: dict[Action, SlotStatus] = {}
+        for step in _project_steps(ctx):
+            for target in step.targets(ctx):
+                statuses[Action(step.NAME, target)] = self._status(ctx, step, target, statuses)
+        return list(statuses.values())
+
+    @_logged
+    def film_actions(self, project_id: str) -> list[Action]:
+        """What a job making the whole film runs: each of its outputs, its captions before its video, of which a worker
+        leaves out those that don't need work by then. Raises ValueError when the project's workflow doesn't offer a
+        film."""
+        ctx = self._context(project_id)
+        actions = [Action(step.NAME, target) for step in _project_steps(ctx) for target in step.targets(ctx)]
+        if not actions:
+            raise ValueError(_no_film(ctx))
+        return actions
+
+    @_logged
+    def check_film_job(self, project_id: str) -> None:
+        """Refuse a job making the whole film that has nothing to make: ValueError when the project's workflow doesn't
+        offer a film, or it's up to date (it's made from the scenes without a model, so another take would be the
+        same), and StepNotReadyError naming the scenes that aren't put together, or have changed since they were."""
+        statuses = self.film(project_id)
+        if not statuses:
+            raise ValueError(_no_film(self._context(project_id)))
+        if not any(status.state in NEEDS_WORK for status in statuses):
+            skipped = next((status for status in statuses if status.state == "skipped"), None)
+            raise ValueError(skipped.message if skipped and skipped.message else f"The {names().project} is up to date")
+        waiting = {
+            action.target.scene_number
+            for status in statuses
+            if status.state in NEEDS_WORK
+            for action in status.waits_for
+            if action.target.scene is not None
+        }
+        if waiting:
+            places = {number: place for place, number in enumerate(self.store.scene_numbers(project_id), start=1)}
+            listed = sorted(places[number] for number in waiting if number in places)
+            scenes = names().scene if len(listed) == 1 else names().scenes
+            raise StepNotReadyError(f"Put {scenes} {in_words([str(place) for place in listed])} together first")
 
     # Bible assets (reference images), shared by every scene
 
@@ -1915,9 +1967,17 @@ class Pipeline:
             yield StepContext(self.store, project, self.store.load_scene(project.id, number))
 
     def _target(
-        self, ctx: StepContext, step_name: str, scene: int, shot: str | None, effect: str | None = None
+        self, ctx: StepContext, step_name: str, scene: int | None, shot: str | None, effect: str | None = None
     ) -> Target:
+        """The target of a step's output in a scene, or with scene None, of one of the project's own outputs (the whole
+        film's), raising ValueError for one the step doesn't have there."""
         step = ctx.workflow.step(step_name)
+        if step.SCOPE == "project":
+            if scene is not None or shot is not None or effect is not None:
+                raise ValueError(f"{step_name} is the whole {names().project}'s, not a {names().scene}'s")
+            return Target.for_project()
+        if scene is None:
+            raise ValueError(f"{step_name} is made in a {names().scene}, so a {names().scene} is needed")
         if step.SCOPE == "effect":
             if shot is None or effect is None:
                 raise ValueError(f"{step_name} is per sound effect, so a shot and an effect are needed")
@@ -1939,7 +1999,7 @@ class Pipeline:
         return Target.for_scene(scene)
 
     def _made_target(
-        self, ctx: StepContext, step_name: str, scene: int, shot: str | None, effect: str | None = None
+        self, ctx: StepContext, step_name: str, scene: int | None, shot: str | None, effect: str | None = None
     ) -> Target:
         """A target, as _target finds it, that the step makes an output for: a shot's keyframe or end frame only
         where it has one. Its takes stay readable after it stops having one (older takes were made from them), but
@@ -1989,7 +2049,10 @@ class Pipeline:
         """What holds a target back from running, the one place that decides it: see Blockers."""
         return Blockers(
             dependencies={
-                Action(dep_name, dep_target): self._state(ctx, ctx.workflow.step(dep_name), dep_target)[0]
+                # Read in the dependency's own scene: the whole film's are every scene's assembled video.
+                Action(dep_name, dep_target): self._state(
+                    ctx.context_for(dep_target), ctx.workflow.step(dep_name), dep_target
+                )[0]
                 for dep_name, dep_target in step.dependencies(ctx, target)
             },
             needs=step.needs(ctx, target),
@@ -2018,8 +2081,9 @@ class Pipeline:
         waits_for: list[Action] = []
         if state in NEEDS_WORK:
             for dependency in blockers.waiting_on:
-                if dependency.target.is_asset:
-                    # A reference image, which a scene run doesn't make.
+                if dependency.target.is_asset or dependency.target.scene != target.scene:
+                    # A reference image, which a scene run doesn't make, or another scene's output (a scene's
+                    # assembled video, for the whole film), which the film's job doesn't make.
                     waits_for.append(dependency)
                     continue
                 known = (earlier or {}).get(dependency)
@@ -2088,7 +2152,8 @@ class Pipeline:
             if shot is not None:
                 self._shot(ctx, scene, shot)
             targets = [target for target in step.targets(ctx) if shot is None or target.shot == shot]
-        elif shot is not None or effect is not None or step.SCOPE == "scene":
+        elif shot is not None or effect is not None or step.SCOPE in ("scene", "project"):
+            # A project step's output isn't a scene's, so _target refuses it here (see film_actions).
             targets = [self._made_target(ctx, step.NAME, scene, shot, effect)]
         else:
             targets = step.targets(ctx)
@@ -2184,7 +2249,7 @@ class Pipeline:
     def output_costs(
         self,
         project_id: str,
-        scene: int,
+        scene: int | None,
         step_name: str,
         shot: str | None = None,
         *,
@@ -2385,12 +2450,23 @@ def _speaking_step(workflow: Workflow) -> Step:
     return step
 
 
+def _project_steps(ctx: StepContext) -> list[Step]:
+    """The steps of the project's own outputs (the whole film's) that its workflow runs, in order."""
+    return [step for step in ctx.workflow.steps if step.SCOPE == "project"]
+
+
+def _no_film(ctx: StepContext) -> str:
+    return (f"This {names().project}'s workflow ({ctx.workflow.name}) doesn't put its {names().scenes} together as "
+            f"one")
+
+
 def _drop_asset_slots(project: Project, kind: AssetKind, asset_id: str, image: str | None = None) -> None:
     """Remove the slots of an entry's reference images, or with image, of that one extra image. Saving the project
     then deletes them with their takes and files."""
     for key in list(project.project_slots):
         _, target = Target.from_slot_key(key, None)
-        if target.asset_ref == (kind, asset_id) and (image is None or target.image == image):
+        # The project's own outputs (the whole film's) are no entry's.
+        if target.is_asset and target.asset_ref == (kind, asset_id) and (image is None or target.image == image):
             del project.project_slots[key]
 
 

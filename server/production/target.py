@@ -1,4 +1,5 @@
-"""What a step produces output for: a whole scene, one shot, one sound effect in a shot, or a bible asset."""
+"""What a step produces output for: a whole scene, one shot, one sound effect in a shot, a bible asset, or the project
+itself (the whole film)."""
 
 from dataclasses import dataclass
 from typing import get_args
@@ -33,9 +34,18 @@ class Target:
     def for_asset(cls, kind: AssetKind, asset_id: str, image: str | None = None) -> "Target":
         return cls(asset_kind=kind, asset_id=asset_id, image=image)
 
+    @classmethod
+    def for_project(cls) -> "Target":
+        """The project as a whole, such as the film its scenes make together: in no scene, and no asset."""
+        return cls()
+
     @property
     def is_asset(self) -> bool:
         return self.asset_kind is not None
+
+    @property
+    def is_project(self) -> bool:
+        return self == Target()
 
     # The fields a step's scope guarantees its targets, raising ValueError for a target without them.
 
@@ -58,7 +68,8 @@ class Target:
         return required(self.asset_kind, message), required(self.asset_id, message)
 
     def slot_key(self, step_name: str) -> str:
-        """Key of this target's slot, in the scene's slots or, for assets, the project's asset slots."""
+        """Key of this target's slot, in the scene's slots or, for assets and the project's own outputs, the project's
+        slots: the step's name alone for a scene's or the project's own output."""
         if self.is_asset:
             # The main image's key is the one assets had before they had extra images.
             if self.image is None:
@@ -72,9 +83,12 @@ class Target:
 
     @classmethod
     def from_slot_key(cls, key: str, scene: int | None) -> tuple[str, "Target"]:
-        """Step name and target of a slot key; asset slots belong to the project, so they have no scene."""
+        """Step name and target of a slot key; asset slots and the project's own belong to the project, so they have no
+        scene."""
         step_name, *rest = key.split("/")
         if scene is None:
+            if not rest:
+                return step_name, cls.for_project()
             kind, asset_id, *image = rest
             return step_name, cls.for_asset(asset_kind(kind), asset_id, image[0] if image else None)
         if len(rest) == 2:
@@ -90,6 +104,8 @@ class Target:
         if self.is_asset:
             image = "" if self.image is None else f" image {self.image}"
             return f"{self.asset_kind} {self.asset_id}{image}"
+        if self.scene is None:
+            return f"the whole {names().project}"
         scene = f"{names().scene} {self.scene}"
         if self.effect is not None:
             return f"{scene} {self.shot} {self.effect}"

@@ -3,7 +3,9 @@
 
 name = "Film"
 description = "A film told in scenes, each cut together from shots."
-# Every step this workflow runs, in the order the scene page offers them; a step's REQUIRES come before it.
+# Every step this workflow runs, in the order the scene page offers them; a step's REQUIRES come before it. A film's
+# scenes make one story, so it ends with the whole film: its captions and its video, the scenes put together in order
+# (the project's, not a scene's: the project page offers them).
 steps = [
     "script",
     "reference_image",
@@ -17,6 +19,8 @@ steps = [
     "music",
     "subtitles",
     "assembly",
+    "film_subtitles",
+    "film",
 ]
 
 # What the client and the API's messages call a project and a scene.

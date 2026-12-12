@@ -43,7 +43,8 @@ from server.production.target import Action, Target
 logger = logging.getLogger(__name__)
 
 # change_take: a new take of an image, video or script output, changed from one of its takes as the user described.
-JobKind = Literal["run", "redo", "run_all", "generate_asset", "change_take"]
+# make_film: the whole film, its captions and its video, from the scenes put together (see film_step.py).
+JobKind = Literal["run", "redo", "run_all", "generate_asset", "change_take", "make_film"]
 JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
 FINISHED: tuple[JobStatus, ...] = ("succeeded", "failed", "cancelled")
 
@@ -74,7 +75,7 @@ class DailyLimitError(Exception):
 class Job(Record):
     id: int
     project_id: str
-    # None for bible asset jobs.
+    # None for bible asset jobs and the whole film's.
     scene: int | None
     kind: JobKind
     step: str | None
@@ -130,6 +131,9 @@ class Job(Record):
                 and target.asset_id == self.asset_id
                 and target.image == self.asset_image
             )
+        if self.kind == "make_film":
+            # The film's outputs, as far as they need work; never a scene's.
+            return target.is_project and needs_work
         if self.scene != target.scene:
             return False
         # A scene run makes everything of its scene that needs work (reference images are the project's, made by their
@@ -211,6 +215,14 @@ class JobQueue:
             row = JobRow(project_id=project_id, kind="generate_asset", step="reference_image", asset_kind=kind,
                          asset_id=asset_id, asset_image=image, user_id=user_id)
             return self._add(session, row)
+
+    def enqueue_film(self, project_id: str, *, user_id: int | None = None) -> Job:
+        """Queue a run that makes the whole film, its captions and its video, as far as they need work. Whether the
+        project's workflow offers a film, and whether its scenes are put together, is checked before (see
+        Pipeline.check_film_job) and again when it runs."""
+        with self.sessions.begin() as session:
+            _require_project(session, project_id)
+            return self._add(session, JobRow(project_id=project_id, kind="make_film", user_id=user_id))
 
     def enqueue_change(
         self,
@@ -469,6 +481,8 @@ def _check_target_args(step_name: str | None, shot: str | None, effect: str | No
         raise ValueError(f"Unknown step {step_name!r}; steps are {', '.join(STEPS_BY_NAME)}")
     if step.SCOPE == "asset":
         raise ValueError(f"{step_name} is for bible assets; queue an asset job")
+    if step.SCOPE == "project":
+        raise ValueError(f"{step_name} is the whole {names().project}'s; queue a job that makes the film")
     if effect is not None and step.SCOPE != "effect":
         raise ValueError(f"{step_name} isn't per sound effect")
     if effect is not None and shot is None:

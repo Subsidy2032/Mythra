@@ -62,8 +62,14 @@ it("passes on a download, its format and the name to save it under", async () =>
   expect(response.headers.get("Content-Disposition")).toBe('attachment; filename="night-signal-scene-1.srt"');
 });
 
+it("passes on the whole film's takes, which belong to the project", async () => {
+  await get("/files/night-signal/slots/film_subtitles/file?take=1&download=true&format=srt");
+  expect(fetchProjectFile).toHaveBeenCalledWith("t1", "night-signal/slots/film_subtitles/file?take=1&download=true&format=srt", null);
+});
+
 it("refuses the rest of the API", async () => {
-  for (const url of ["/files/night-signal/scenes/2/jobs", "/files/night-signal", "/files/night-signal/scenes/x/slots/video/file"]) {
+  const others = ["/files/night-signal/scenes/2/jobs", "/files/night-signal", "/files/night-signal/scenes/x/slots/video/file"];
+  for (const url of [...others, "/files/night-signal/film/jobs", "/files/night-signal/slots/film"]) {
     expect((await get(url)).status).toBe(404);
   }
   expect(fetchProjectFile).not.toHaveBeenCalled();

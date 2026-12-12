@@ -38,6 +38,8 @@ class StepContext:
         self._scripts: dict[str, Script] = {}
         # Other scenes of the project, loaded to name their shots in messages.
         self._other_scenes: dict[int, SceneState | None] = {}
+        # Contexts of the project's scenes, for one without a scene (see context_for).
+        self._scene_contexts: dict[int, StepContext] = {}
         self._saved_project = _snapshot(project)
         self._saved_scene = _snapshot(scene)
 
@@ -167,8 +169,27 @@ class StepContext:
     # Slots and takes
 
     def slot(self, step_name: str, target: Target) -> Slot:
-        slots = self.project.project_slots if target.is_asset else self._scene_for(target).slots
+        slots = self.project.project_slots if target.scene is None else self._scene_for(target).slots
         return slots.setdefault(target.slot_key(step_name), Slot())
+
+    def context_for(self, target: Target) -> "StepContext":
+        """The context a target's output is read in: this one for a target of the project (its own outputs and the
+        bible's) or of its loaded scene; for another scene's, from a context without a scene (such as the whole
+        film's, which is made from every scene), a context of that scene as it's saved, loaded once. A scene's
+        context doesn't reach other scenes (_scene_for refuses them)."""
+        if target.scene is None or self.scene is not None:
+            return self
+        number = target.scene
+        if number not in self._scene_contexts:
+            try:
+                scene = self.store.load_scene(self.project.id, number)
+            except LookupError as error:
+                raise StepError(f"{names().capital_scene} {self.scene_place(number)} isn't there any more") from error
+            context = StepContext(self.store, self.project, scene, user_id=self.user_id)
+            # Loaded once for the project, not again for each scene.
+            context.__dict__["catalog"] = self.catalog
+            self._scene_contexts[number] = context
+        return self._scene_contexts[number]
 
     def selected_take(self, step_name: str, target: Target) -> Take | None:
         return self.slot(step_name, target).selected_take()

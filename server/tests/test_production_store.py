@@ -161,13 +161,13 @@ def test_a_take_needs_exactly_one_kind_of_payload(store, project):
         store.add_take(project.id, "voice", Target.for_scene(1), models.Slot(), data=b"x", content={}, input_hash="h")
 
 
-def test_asset_slots_are_saved_with_the_project(store, project):
-    slot = project.asset_slots.setdefault("reference_image/character/amy", models.Slot())
+def test_project_slots_are_saved_with_the_project(store, project):
+    slot = project.project_slots.setdefault("reference_image/character/amy", models.Slot())
     store.add_take(project.id, "reference_image", Target.for_asset("character", "amy"), slot, data=b"img",
                    extension=".png", input_hash="h")
     store.save_project(project)
 
-    loaded = store.load_project(project.id).asset_slots["reference_image/character/amy"]
+    loaded = store.load_project(project.id).project_slots["reference_image/character/amy"]
     assert loaded.selected_take().media_key == "test-project/assets/character/amy/reference_image/take_01.png"
 
 
@@ -287,12 +287,12 @@ def test_unknown_fields_are_rejected():
 
 def test_a_take_keeps_the_model_that_made_it(store, project):
     target = Target.for_asset("character", "zed")
-    slot = project.asset_slots.setdefault(target.slot_key("reference_image"), models.Slot())
+    slot = project.project_slots.setdefault(target.slot_key("reference_image"), models.Slot())
     store.add_take(project.id, "reference_image", target, slot, data=b"made", extension=".png", input_hash="h",
                    model="kit/kit-image")
     store.add_take(project.id, "reference_image", target, slot, data=b"uploaded", extension=".png", input_hash="h",
                    source="uploaded")
     store.save_project(project)
 
-    saved = store.load_project(project.id).asset_slots[target.slot_key("reference_image")]
+    saved = store.load_project(project.id).project_slots[target.slot_key("reference_image")]
     assert [take.model for take in saved.takes] == ["kit/kit-image", None]

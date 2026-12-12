@@ -256,12 +256,12 @@ class ProjectStore:
                 model_choices={c.step: ModelChoice(platform=c.platform, model_id=c.model_id) for c in choices},
                 # Validated, which turns the stored type names into ModelTypes.
                 seeds=row.seeds,
-                asset_slots=_load_slots(session, project_id, None),
+                project_slots=_load_slots(session, project_id, None),
                 version=row.version,
             )
 
     def save_project(self, project: Project) -> None:
-        unsaved = _unsaved_takes(project.asset_slots)
+        unsaved = _unsaved_takes(project.project_slots)
         try:
             with self.sessions.begin() as session:
                 row = session.get(ProjectRow, project.id, with_for_update=True)
@@ -323,7 +323,7 @@ class ProjectStore:
                     ModelChoiceRow(project_id=project.id, step=step, platform=c.platform, model_id=c.model_id)
                     for step, c in project.model_choices.items()
                 )
-                added, removed = _save_slots(session, project.id, None, project.asset_slots)
+                added, removed = _save_slots(session, project.id, None, project.project_slots)
         except Exception as error:
             if isinstance(error, ConcurrentEditError):
                 log_event(logger, logging.WARNING, "save conflict", project=project.id, version=project.version,

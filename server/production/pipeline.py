@@ -2388,10 +2388,10 @@ def _speaking_step(workflow: Workflow) -> Step:
 def _drop_asset_slots(project: Project, kind: AssetKind, asset_id: str, image: str | None = None) -> None:
     """Remove the slots of an entry's reference images, or with image, of that one extra image. Saving the project
     then deletes them with their takes and files."""
-    for key in list(project.asset_slots):
+    for key in list(project.project_slots):
         _, target = Target.from_slot_key(key, None)
         if target.asset_ref == (kind, asset_id) and (image is None or target.image == image):
-            del project.asset_slots[key]
+            del project.project_slots[key]
 
 
 def _check_owner(project: Project, owner: Owner | None) -> None:

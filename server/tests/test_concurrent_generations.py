@@ -103,12 +103,12 @@ def test_saving_a_reference_image_counts_as_a_change_to_the_project(pipeline, st
     pipeline.add_character(project_id, "Hero", "A tired traveller")
     stale, fresh = store.load_project(project_id), store.load_project(project_id)
     target = Target.for_asset("character", "hero")
-    slot = fresh.asset_slots.setdefault(target.slot_key("reference_image"), Slot())
+    slot = fresh.project_slots.setdefault(target.slot_key("reference_image"), Slot())
     store.add_take(project_id, "reference_image", target, slot, data=b"image", extension=".png", input_hash="hash")
 
     store.save_slot(project_id, "reference_image", target, slot)
 
-    assert store.load_project(project_id).asset_slots[target.slot_key("reference_image")].selected == 1
+    assert store.load_project(project_id).project_slots[target.slot_key("reference_image")].selected == 1
     with pytest.raises(ConcurrentEditError):
         store.save_project(stale)
 

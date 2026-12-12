@@ -167,7 +167,7 @@ class StepContext:
     # Slots and takes
 
     def slot(self, step_name: str, target: Target) -> Slot:
-        slots = self.project.asset_slots if target.is_asset else self._scene_for(target).slots
+        slots = self.project.project_slots if target.is_asset else self._scene_for(target).slots
         return slots.setdefault(target.slot_key(step_name), Slot())
 
     def selected_take(self, step_name: str, target: Target) -> Take | None:
@@ -350,7 +350,7 @@ def _without(snapshot: dict[str, Any] | None, slot_key: str) -> dict[str, Any] |
     """A snapshot without one slot, whichever of the project's or the scene's slots holds it."""
     if snapshot is None:
         return None
-    slots = "asset_slots" if "asset_slots" in snapshot else "slots"
+    slots = "project_slots" if "project_slots" in snapshot else "slots"
     return {**snapshot, slots: {key: slot for key, slot in snapshot[slots].items() if key != slot_key}}
 
 
@@ -359,6 +359,6 @@ def _snapshot(state: Project | SceneState | None) -> dict[str, Any] | None:
     if state is None:
         return None
     data = state.model_dump(exclude={"version"})
-    slots = "asset_slots" if isinstance(state, Project) else "slots"
+    slots = "project_slots" if isinstance(state, Project) else "slots"
     data[slots] = {key: slot for key, slot in data[slots].items() if slot != _EMPTY_SLOT}
     return data

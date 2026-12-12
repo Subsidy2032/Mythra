@@ -101,4 +101,9 @@ The top of `compose.dev.yaml` covers migrations and dependency changes.
 
 ## License
 
-Not chosen yet.
+Mythra is under the MIT License (see `LICENSE`).
+
+It doesn't cover what Mythra uses but doesn't include:
+- **The local models.** Their weights are downloaded, not shipped, and each comes under its own license. `docs/local-models.md` lists them: Qwen-Image's is for non-commercial use only, LTX-2.5's and Stable Audio 3's have revenue limits, and Stable Audio 3 asks for "Powered by Stability AI" to be shown. That list is a summary and may have mistakes or be out of date, so check each model's license on its own page before relying on it.
+- **FFmpeg.** The server reads and writes video with PyAV, whose wheels include FFmpeg under the LGPL, as a separate, unchanged library.
+- **The providers.** What you make with a provider's models is governed by that provider's terms.

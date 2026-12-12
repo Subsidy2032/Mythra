@@ -13,6 +13,8 @@ The **Local** platform runs open-weight models on this machine instead of callin
 
 They're for trying Mythra out without paying a provider, not for the best results.
 
+Each model's weights come under its own license, which Mythra's MIT License doesn't cover. The License column, and the License note under Stable Audio 3 Medium, are summaries that may have mistakes or be out of date, so check each model's license on its page (the Weights link) before relying on it, above all for commercial use.
+
 ## Qwen-Image-2.1-Turbo
 
 Qwen-Image-2.1 led the open-weight models on the Artificial Analysis text-to-image leaderboard in October 2026. Turbo is the same 7B model distilled to 8 steps. It takes a seed and up to 3 reference images (the model takes 10, capped to keep memory down), and makes images of about one megapixel in the ratios listed in the catalog (`SIZES` in `local_image_client.py`).

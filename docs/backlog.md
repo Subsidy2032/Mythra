@@ -4,12 +4,6 @@ Work deliberately left out of the first version of the scene production pipeline
 
 ## Next
 
-### A license
-The repository has no `LICENSE`, and the README's License section says "Not chosen yet", so nobody may use, change or share the code, or contribute to it, until one is chosen. It's needed before the project is opened. What bears on the choice:
-- **FFmpeg.** The server reads and writes video with PyAV, whose wheels include FFmpeg under the LGPL. That's fine for any license as long as it stays a separate library, unchanged.
-- **The local models' licenses are their own.** Mythra downloads the weights rather than shipping them, and `docs/local-models.md` lists each model's license (Qwen-Image's is non-commercial, LTX-2.5's and Stable Audio 3's have revenue limits, and Stable Audio 3 asks for "Powered by Stability AI"). The README should say that Mythra's license doesn't cover them.
-- **The README and the files.** Its License section names the license, and the server's `pyproject.toml` and the client's `package.json` declare it too.
-
 ### Checks on every change
 Nothing runs the tests except by hand, so once others send changes, nothing checks them. A GitHub Actions workflow (`.github/workflows/`) would run on every pull request and push to `main`:
 - **The server.** `scripts/server-tests.sh` (Ruff, Pyright, pytest) already runs in Docker against the stack's Postgres, so it can run on a GitHub runner as it does here, in about 3 minutes. Its tests use the mock platform and fake clients, so no provider key or GPU is needed.

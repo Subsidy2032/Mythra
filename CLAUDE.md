@@ -23,7 +23,9 @@ In development the client hot-reloads, but **the server doesn't**. After changin
 ## Tests
 
 - **Server:** in Docker, never in the host's `.venv`. Run `scripts/server-tests.sh` (see the `server-tests` skill). The full run takes about 3 minutes, so run it in the background and keep working. Tests make a scene through `produce()` in `server/tests/conftest.py`, never by calling `run_all` for it, so a new rule about what the user does between runs goes there, in one place.
-- **Client:** on the host, from `client/`: `npm test` (Vitest), `npm run lint`, `npx tsc --noEmit`, and `npx playwright test` for the end-to-end tests against a fake API (`e2e/fake-api.mts`).
+- **Client:** on the host, from `client/`: `npm test` (Vitest), `npm run lint`, `npm run typecheck`, and `npx playwright test` for the end-to-end tests against a fake API (`e2e/fake-api.mts`).
+
+GitHub Actions runs both on every pull request and push to `main` (`.github/workflows/checks.yml`), on an image without the GPU extras; a new check goes there too.
 
 Tests are deterministic. Never assert on random output: replace the randomness (seeds, references) and assert on what it was given.
 

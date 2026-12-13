@@ -34,6 +34,7 @@ From the client folder instead, for development (with the API running on http://
 npm install
 npm run dev     # http://localhost:3000, without Caddy
 npm run lint
+npm run typecheck   # tsc, after next typegen writes the types of pages, layouts and routes into .next/types
 npm run build
 ```
 
@@ -46,7 +47,7 @@ npm run test:e2e    # end-to-end tests (Playwright): e2e/*.spec.ts
 
 - **Unit tests** cover `src/lib` and the Server Actions, with Next's `cookies()` and `redirect()` replaced by the fakes in `src/test/next.ts`, and the API calls mocked.
 - **End-to-end tests** build the app, start its standalone server on port 3100, and drive it in Chromium. The app talks to `e2e/fake-api.mts` on port 4010, an in-memory stand-in for the API, so no database is needed. Each test sets the fake's users. Its scenes run a pretend pipeline whose jobs wait until a test moves them on (`moveJobs` in `e2e/helpers.ts`: start, finish or fail), so nothing depends on timing. The real routes are tested with pytest (`server/tests/test_auth.py`); keep the fake's messages and rules in line with them.
-- Playwright needs its browser once: `npx playwright install chromium`. A failed run leaves a trace in `test-results/` (`npx playwright show-trace <trace.zip>`) and a report in `playwright-report/`.
+- Playwright needs its browser once: `npx playwright install chromium`. A failed run leaves a trace in `test-results/` (`npx playwright show-trace <trace.zip>`) and a report in `playwright-report/`. On GitHub Actions (`.github/workflows/checks.yml`), the traces of a failed run are kept with the run as `playwright-traces`.
 
 ## HTTPS
 

@@ -1,0 +1,109 @@
+# The server's and the client's checks, on every pull request and every push to main. They run as they do on a
+# developer's machine (README.md, Tests): the server's in Docker through scripts/server-tests.sh, the client's with
+# npm from client/. Neither needs a provider's key or a GPU: the server's tests use the mock platform and fake
+# clients, and the browser tests a fake API.
+#
+# Failed tests aren't retried: a test that fails by chance should fail here, with its output kept in the job's log
+# (and the browser tests' traces in the run's artifacts), so its cause can be found.
+
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to a pull request replaces the run of the push before it; main's runs all finish.
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      # Compose reads the database's settings from .env, and the services pass it to the server; the image's build
+      # reads its extras from it. The example's settings are the tests' too, and it sets no extras: the GPU models'
+      # libraries are too large for a runner, and the tests don't need them (Pyright only warns of their imports).
+      - name: Settings
+        run: cp .env.example .env
+
+      # The script runs the image the stack already has, so it's built first, as compose.yaml's migrate builds it.
+      # Bake reads that build from compose.yaml, with .env, and keeps its layers in GitHub Actions' cache, so a run
+      # whose dependencies haven't changed doesn't install them again.
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build the server image
+        uses: docker/bake-action@v6
+        with:
+          # The checkout, with its .env, rather than the commit fetched again.
+          source: .
+          files: compose.yaml
+          targets: migrate
+          load: true
+          set: |
+            migrate.cache-from=type=gha
+            migrate.cache-to=type=gha,mode=max
+
+      - name: Ruff, Pyright and pytest
+        run: scripts/server-tests.sh
+
+  client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: client
+    env:
+      NEXT_TELEMETRY_DISABLED: 1
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          # As in client/Dockerfile.
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - name: Install
+        id: install
+        run: npm ci
+
+      # Each check runs once the install has, even when one before it failed, so a run reports every failure.
+      - name: Unit tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm test
+
+      - name: Lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run lint
+
+      - name: Types
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run typecheck
+
+      - name: Install the browser
+        id: browser
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npx playwright install --with-deps chromium
+
+      - name: End-to-end tests
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
+        run: npx playwright test
+
+      # A failed browser test leaves its trace (playwright.config.ts), opened with npx playwright show-trace.
+      - name: Keep the browser tests' traces
+        if: ${{ failure() && steps.browser.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces
+          path: client/test-results/
+          if-no-files-found: ignore
+          retention-days: 30

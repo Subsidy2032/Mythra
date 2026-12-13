@@ -87,7 +87,7 @@ jobs:
 
       - name: Types
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: npx tsc --noEmit
+        run: npm run typecheck
 
       - name: Install the browser
         id: browser

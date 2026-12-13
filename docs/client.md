@@ -34,6 +34,7 @@ From the client folder instead, for development (with the API running on http://
 npm install
 npm run dev     # http://localhost:3000, without Caddy
 npm run lint
+npm run typecheck   # tsc, after next typegen writes the types of pages, layouts and routes into .next/types
 npm run build
 ```
 

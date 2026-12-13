@@ -211,9 +211,10 @@ it("removes the project when a voice is refused", async () => {
 });
 
 it("adds extra images after the main one, uploading those that have a file", async () => {
-  vi.mocked(addExtraImage).mockImplementation(async (_token, _project, _kind, _id, label) => ({
+  vi.mocked(addExtraImage).mockImplementation(async (_token, _project, _kind, _id, label, description = "") => ({
     id: label.toLowerCase().replace(/ /g, "_"),
     label,
+    description,
   }));
   const input: ProjectInput = {
     ...PROJECT,
@@ -224,7 +225,7 @@ it("adds extra images after the main one, uploading those that have a file", asy
         image: await imageFile("mara.png", "png"),
         extraImages: [
           { label: " Side view ", image: await imageFile("side.jpg", "jpeg") },
-          { label: "Back", image: null },
+          { label: "Back", description: " Mara from behind ", image: null },
         ],
       },
     ],
@@ -232,8 +233,8 @@ it("adds extra images after the main one, uploading those that have a file", asy
   expect(await redirectOf(submit(input))).toBe("/projects/night-signal");
 
   expect(vi.mocked(addExtraImage).mock.calls).toEqual([
-    ["t1", "night-signal", "character", "mara_voss", "Side view"],
-    ["t1", "night-signal", "character", "mara_voss", "Back"],
+    ["t1", "night-signal", "character", "mara_voss", "Side view", ""],
+    ["t1", "night-signal", "character", "mara_voss", "Back", "Mara from behind"],
   ]);
   const uploads = vi.mocked(uploadReferenceImage).mock.calls;
   expect(uploads.map(([, , kind, id, png, image]) => [kind, id, isPng(png), image])).toEqual([

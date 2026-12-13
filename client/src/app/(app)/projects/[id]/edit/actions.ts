@@ -217,14 +217,16 @@ async function saveChanges(
       if (entry.image) await uploadReferenceImage(token, projectId, kind, current.id, pngs.get(entry.image)!);
       for (const extra of entry.extraImages ?? []) {
         const label = extra.label.trim();
+        const description = extra.description?.trim() ?? "";
         const savedImage = extra.id ? saved?.extra_images.find((image) => image.id === extra.id) : undefined;
         let imageId: string;
         if (savedImage) {
           imageId = savedImage.id;
-          if (savedImage.label !== label) await updateExtraImage(token, projectId, kind, current.id, imageId, label);
+          const fields = changed({ label, description }, savedImage);
+          if (!isEmpty(fields)) await updateExtraImage(token, projectId, kind, current.id, imageId, fields);
         } else {
           // Added without a file too, to be generated later.
-          imageId = (await addExtraImage(token, projectId, kind, current.id, label)).id;
+          imageId = (await addExtraImage(token, projectId, kind, current.id, label, description)).id;
         }
         if (extra.image) await uploadReferenceImage(token, projectId, kind, current.id, pngs.get(extra.image)!, imageId);
       }

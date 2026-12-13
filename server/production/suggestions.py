@@ -6,7 +6,8 @@ decides whether to use the suggestion, so it's made during the API request rathe
     title, premise, style   suggested by the text model from everything in the draft, documents included
     name, description       of one character, location or prop, also from everything in the draft
     image                   a character's, location's or prop's reference image, drawn from only its name and
-                            description and the project's style (and an extra image's label), with the reference
+                            description and the project's style (and an extra image's label, and its own
+                            description, which stands in for the entry's), with the reference
                             image step's prompt (never for a must-match prop, whose images are of the real object)
     voice                   a character's voice (or, without an entry, the narrator's), chosen by the text model
                             from the voices the speech model offers; the suggestion is the voice's ID
@@ -139,8 +140,10 @@ class SuggestionRequest(Record):
     # For a model that takes one (supports_seed): the same seed and form make the same suggestion. Without it, such a
     # model gets a new seed, returned with the suggestion.
     seed: Seed | None = None
-    # For an image: what an extra image shows (its label); empty for the entry's main image.
+    # For an image: what an extra image shows (its label), and its description, which it's drawn from in place of the
+    # entry's; both empty for the entry's main image.
     image_label: str = ""
+    image_description: str = ""
     # The track, by its position in the draft, whose audio, name or description is suggested.
     track: int | None = Field(default=None, ge=0)
 
@@ -148,8 +151,8 @@ class SuggestionRequest(Record):
     def _check_entry(self) -> "SuggestionRequest":
         if self.project_id is not None and self.models:
             raise ValueError("A project's suggestions use its own models, so models are only for drafts")
-        if self.image_label and self.field != "image":
-            raise ValueError("image_label is only for images")
+        if (self.image_label or self.image_description) and self.field != "image":
+            raise ValueError("image_label and image_description are only for images")
         if self.track is not None:
             if self.field not in ("audio", "name", "description"):
                 raise ValueError(f"A track has no {self.field}")
@@ -232,7 +235,7 @@ def suggest(
             raise ValueError(f"Give the {kind} a name or description before suggesting an image")
         image = reference_request(
             model, kind, entry.name, entry.description, draft.style, draft.aspect_ratio,
-            label=request.image_label.strip(),
+            label=request.image_label.strip(), image_description=request.image_description.strip(),
         )
         return Suggestion(request.field, image=client.generate(image), seed=seed)
     if request.field == "audio":

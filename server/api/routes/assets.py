@@ -30,15 +30,18 @@ def list_assets(project_id: str, pipeline: PipelineDep) -> list[SlotStatus]:
 def add_extra_image(
     project_id: str, kind: AssetKind, asset_id: str, body: ExtraImageCreate, pipeline: PipelineDep
 ) -> ExtraImage:
-    """Add a reference image besides the main one, labelled with what it shows; then upload or generate its takes."""
-    return pipeline.add_extra_image(project_id, kind, asset_id, body.label, image_id=body.id)
+    """Add a reference image besides the main one, labelled with what it shows and optionally described in full; then
+    upload or generate its takes."""
+    return pipeline.add_extra_image(
+        project_id, kind, asset_id, body.label, description=body.description, image_id=body.id
+    )
 
 
 @router.patch(ASSET + "/images/{image_id}", dependencies=[Editable])
 def update_extra_image(
     project_id: str, kind: AssetKind, asset_id: str, image_id: str, body: ExtraImageUpdate, pipeline: PipelineDep
 ) -> ExtraImage:
-    return pipeline.update_extra_image(project_id, kind, asset_id, image_id, body.label)
+    return pipeline.update_extra_image(project_id, kind, asset_id, image_id, body.label, description=body.description)
 
 
 @router.delete(ASSET + "/images/{image_id}", status_code=204, dependencies=[ExtraImageFree])

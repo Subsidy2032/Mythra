@@ -27,7 +27,7 @@ export type SavedEntry = {
   // Its reference images' seed, or null for the image model's.
   seed: number | null;
   image: string | null;
-  extraImages: { id: string; label: string; image: string | null; scenes: Scenes }[];
+  extraImages: { id: string; label: string; description: string; image: string | null; scenes: Scenes }[];
   scenes: Scenes;
   // Characters: their voice by speech platform, and the recording one was cloned from, if any.
   voices: Record<string, string>;
@@ -93,9 +93,10 @@ async function savedEntries(token: string, project: Project, uses: ScriptUse[], 
         seed: entry.seed,
         image: await imageUrl(token, project.id, kind, entry.id),
         extraImages: await Promise.all(
-          entry.extra_images.map(async ({ id, label }) => ({
+          entry.extra_images.map(async ({ id, label, description }) => ({
             id,
             label,
+            description,
             image: await imageUrl(token, project.id, kind, entry.id, id),
             scenes: scenesOf(uses, kind, entry.id, id),
           })),

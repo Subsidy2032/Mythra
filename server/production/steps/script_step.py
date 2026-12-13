@@ -543,10 +543,15 @@ def _length_rule(target_seconds: int | None, clip_seconds: tuple[int, ...], rule
 
 
 def _images(entry) -> str:
-    """An entry's other images, for the prompt's list of the bible."""
+    """An entry's other images, for the prompt's list of the bible: each image's ID and label, and its description
+    when it has one."""
     if not entry.extra_images:
         return ""
-    return f" (other images: {', '.join(f'{image.id}: {image.label}' for image in entry.extra_images)})"
+    images = [
+        f"{image.id}: {image.label}" + (f", {image.description}" if image.description else "")
+        for image in entry.extra_images
+    ]
+    return f" (other images: {'; '.join(images)})"
 
 
 def _track(project: Project, track: Track) -> str:
@@ -675,7 +680,8 @@ def _rules(
         f"{', '.join(named_fields[:-1])} and {named_fields[-1]}, call them by their names, as a viewer would.",
         "Some have other images besides their main one (listed with them, by id). In a shot's images, give the ids "
         "of the images of an entry that fit what the camera sees, such as a side view for a profile shot; an entry "
-        f"left out shows its main image. {_images_rule(reference_limit)}",
+        "left out shows its main image. An image listed with a description shows the entry as that says, rather than "
+        f"as its own description does. {_images_rule(reference_limit)}",
         "Add any character, location or prop not listed above to new_characters, new_locations or new_props with a "
         "new lowercase id. Props marked \"must match exactly\" are real objects, such as the product being "
         "advertised: show them as they are, never redesign, relabel or invent variants of them.",

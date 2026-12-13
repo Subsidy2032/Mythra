@@ -159,7 +159,7 @@ describe("form data", () => {
           mustMatch: false,
           extraImages: [
             { label: "Open can", image: file("open.png", "image/png") },
-            { label: "Back", image: null },
+            { label: "Back", description: "The can's back,\nwith its barcode", image: null },
           ],
         },
       ],
@@ -167,7 +167,7 @@ describe("form data", () => {
     const result = fromFormData(toFormData(input));
     expect(result.props[0].extraImages).toEqual([
       { label: "Open can", image: expect.any(File) },
-      { label: "Back", image: null },
+      { label: "Back", description: "The can's back,\nwith its barcode", image: null },
     ]);
     expect(result.props[0].extraImages?.[0].image?.name).toBe("open.png");
   });
@@ -259,7 +259,14 @@ describe("suggestion requests", () => {
 
   it("sends what an extra image shows when suggesting it", () => {
     const mara = { kind: "character", index: 0 } as const;
-    expect(suggestionRequest(input, "image", { entry: mara, imageLabel: " Side view " }).image_label).toBe("Side view");
+    const side = suggestionRequest(input, "image", { entry: mara, image: { label: " Side view " } });
+    expect(side.image_label).toBe("Side view");
+    expect(side).not.toHaveProperty("image_description");
+    const hooded = { label: "Hooded", description: " Mara, hood up " };
+    expect(suggestionRequest(input, "image", { entry: mara, image: hooded })).toMatchObject({
+      image_label: "Hooded",
+      image_description: "Mara, hood up",
+    });
     expect(suggestionRequest(input, "image", { entry: mara })).not.toHaveProperty("image_label");
   });
 

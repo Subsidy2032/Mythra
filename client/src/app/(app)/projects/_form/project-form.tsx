@@ -29,6 +29,7 @@ import {
   type EntryKind,
   type EntryRef,
   type ExtraImageInput,
+  type ImageShown,
   type ModelChoices,
   type ModelRef,
   type ModelType,
@@ -74,8 +75,8 @@ type Entry = EntryInput & {
 type Seedable = { text: boolean; image: boolean };
 type FallbackSeeds = { text: number | null; image: number | null };
 // Builds a suggestion request from the form as it is when the suggestion is asked for.
-// imageLabel: for an extra image's suggestion, what it shows.
-type RequestFor = (field: SuggestionField, entry?: EntryRef, imageLabel?: string) => SuggestionRequest;
+// image: for an extra image's suggestion, what it shows.
+type RequestFor = (field: SuggestionField, entry?: EntryRef, image?: ImageShown) => SuggestionRequest;
 // seed: its suggestions' own, kept by the form only; without one, they get the entry's.
 type ExtraImage = ExtraImageInput & { key: number; seed?: number | null; imageUrl?: string | null; scenes?: number[] };
 
@@ -169,8 +170,8 @@ function startingLists(saved: SavedProject | undefined, speech: SpeechModel | nu
     image: null,
     hasImage: !!from.image,
     imageUrl: from.image,
-    extraImages: from.extraImages.map(({ id, label, image, scenes }) => ({
-      ...{ key: startingKey(), id, label, image: null },
+    extraImages: from.extraImages.map(({ id, label, description, image, scenes }) => ({
+      ...{ key: startingKey(), id, label, description, image: null },
       ...{ hasImage: !!image, imageUrl: image, scenes },
     })) as ExtraImage[],
     scenes: from.scenes,
@@ -289,7 +290,7 @@ export default function ProjectForm({
     workflow: workflow.id,
     workflowChoices: workflow.choices,
   };
-  const requestFor: RequestFor = (field, entry, imageLabel) => suggestionRequest(input, field, { entry, imageLabel });
+  const requestFor: RequestFor = (field, entry, image) => suggestionRequest(input, field, { entry, image });
   // Each kind of track is made by the chosen model of its type.
   const audioModel = (kind: TrackKind) => chosenModel(models, chosenModels[trackKindRule(rules, kind).model_type]);
   const trackMaking: TrackMaking = {
@@ -740,7 +741,7 @@ function EntryList({
               hasMain={!!(entry.image || entry.imageUrl)}
               images={(entry.extraImages ?? []) as ExtraImage[]}
               onChange={(extraImages) => update(entry.key, { extraImages })}
-              suggest={entry.mustMatch ? null : (label) => requestFor("image", { kind, index }, label)}
+              suggest={entry.mustMatch ? null : (image) => requestFor("image", { kind, index }, image)}
               seedable={seedable.image}
               fallbackSeed={entry.seed ?? fallbackSeeds.image}
             />
@@ -763,9 +764,10 @@ function EntryList({
 }
 
 /**
- * Reference images besides the main one, such as a side view, each with a label saying what it shows. Another can be
- * added once the last image (main, when there are none) has a file or a saved image. fallbackSeed: the seed their
- * suggestions get without one of their own (the entry's, or the image model's).
+ * Reference images besides the main one, such as a side view, each with a label saying what it shows, and optionally a
+ * description of it in full, which stands in for the entry's. Another can be added once the last image (main, when
+ * there are none) has a file or a saved image. fallbackSeed: the seed their suggestions get without one of their own
+ * (the entry's, or the image model's).
  */
 function ExtraImageList({
   hasMain,
@@ -778,7 +780,7 @@ function ExtraImageList({
   hasMain: boolean;
   images: ExtraImage[];
   onChange: (images: ExtraImage[]) => void;
-  suggest: ((label: string) => SuggestionRequest) | null;
+  suggest: ((image: ImageShown) => SuggestionRequest) | null;
   seedable: boolean;
   fallbackSeed: number | null;
 }) {
@@ -799,11 +801,24 @@ function ExtraImageList({
               required
             />
           </label>
+          <label>
+            Described as <span className={styles.optional}>optional</span>
+            <textarea
+              value={extra.description ?? ""}
+              onChange={(event) => update(extra.key, { description: event.target.value })}
+              rows={2}
+              placeholder="Leave empty to draw the description above, showing this"
+            />
+          </label>
+          <p className={styles.hint}>
+            What this image shows, in full. It&apos;s used instead of the description above, for this image and the shots
+            that choose it, so say who or what it is too.
+          </p>
           <ImagePicker
             image={extra.image}
             saved={extra.imageUrl ?? null}
             onChange={(image) => update(extra.key, { image })}
-            suggest={suggest && (() => suggest(extra.label))}
+            suggest={suggest && (() => suggest(extra))}
             seedable={seedable}
             seed={{ seed: extra.seed ?? null, onSeed: (seed) => update(extra.key, { seed }) }}
             fallbackSeed={fallbackSeed}

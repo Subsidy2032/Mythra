@@ -521,8 +521,9 @@ test("adds more than one image to an entry, each labelled with what it shows", a
     '"Mara Voss" has more than one image called "side view!": give them different labels',
   );
   await back.getByLabel("Shows").fill("Back");
+  await back.getByLabel("Described as").fill("Mara Voss seen from behind, her coat torn");
 
-  // Suggesting an extra image draws what it shows.
+  // Suggesting an extra image draws what it shows, from its own description.
   await back.getByRole("button", { name: "Suggest image" }).click();
   await expect(back.getByRole("img", { name: "Suggested image" })).toBeVisible();
 
@@ -531,15 +532,18 @@ test("adds more than one image to an entry, each labelled with what it shows", a
   const { projects, suggestions } = await apiState(request);
   expect(projects[0].extraImages).toEqual({
     "character/mara_voss": [
-      { id: "side_view", label: "Side view" },
-      { id: "back", label: "Back" },
+      { id: "side_view", label: "Side view", description: "" },
+      { id: "back", label: "Back", description: "Mara Voss seen from behind, her coat torn" },
     ],
   });
   expect(projects[0].images).toEqual({
     "character/mara_voss": { bytes: expect.any(Number), png: true },
     "character/mara_voss/side_view": { bytes: expect.any(Number), png: true },
   });
-  expect(suggestions[0]).toMatchObject({ field: "image", image_label: "Back", seed: 77 });
+  expect(suggestions[0]).toMatchObject({
+    ...{ field: "image", image_label: "Back", image_description: "Mara Voss seen from behind, her coat torn" },
+    seed: 77,
+  });
   expect(projects[0].characters[0].seed).toBe(77);
 });
 

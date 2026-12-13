@@ -14,6 +14,12 @@ docker compose up -d --build
 docker compose logs api | grep "first user"   # the generated password of the mythra user
 ```
 
+In Windows PowerShell, which has no `grep`, find the password with `Select-String` instead:
+
+```powershell
+docker compose logs api | Select-String "first user"
+```
+
 Open https://localhost:9743, log in as `mythra` with that password, and choose a new one. The certificate comes from Caddy's own local CA, so the browser warns until you trust it; `docs/client.md` (HTTPS) shows how.
 
 New projects start on the Mock platform, so you can walk through a whole project without any API keys. Add the keys you have on the settings page (the gear in the app bar), which tests each with its provider; their models can then be chosen in a project's form, with nothing to restart. The settings page also chooses the models new projects start with. Keys are kept in the database, encrypted with a secret key that `migrate` makes on the first start in the `secret` volume: back it up with the database, since without it the keys have to be entered again.

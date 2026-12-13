@@ -93,3 +93,9 @@ typeCheckingMode = "standard"
 # The repo's .venv, where the server is installed with its dev extra.
 venvPath = ".."
 venv = ".venv"
+
+# The local models' libraries come with the local extra only, which GitHub Actions' image hasn't (a CUDA torch is
+# too large for it), so imports of them only warn there, and nowhere else.
+[[tool.pyright.executionEnvironments]]
+root = "clients/local_client"
+reportMissingImports = "warning"

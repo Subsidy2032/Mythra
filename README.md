@@ -2,6 +2,30 @@
 
 Mythra makes short films and commercials from a premise. It writes a script and makes reference images, voices, music, sound effects and video clips with AI models, then puts them together scene by scene. You can review and edit each step: accept a take or ask for another, rewrite the script, ask for changes to an image or a video, and recut a scene in the editor.
 
+## Example
+
+*Lost Property* is about a minute long, in two scenes. Mythra made it from a two-sentence premise: on a rainy night, the clerk in a train station's lost property office tells a little girl that nobody keeps a balloon lost a summer ago, then opens the back room, where lost things wait however long it takes. Some takes were fixed by hand in the app; the rest are as the models made them.
+
+https://github.com/user-attachments/assets/3a844968-016e-45f7-9ebc-4b1d67f6b51e
+
+## In the app
+
+**A scene's storyboard.** Each shot is a row with its voice, keyframe, end frame, video, lip sync and sound effects, each with its state, its takes and what the shot has cost so far. The transitions between shots sit between the rows.
+
+![Scene 2's storyboard](docs/screenshots/storyboard.png)
+
+**A take panel.** Every take of an output, with the model that made it, its seed and its cost. A take can be made again, or changed by describing the change, with the reference images the model gets. This is how scene 1's close-ups of Mira were fixed: they're drawn from the office's "Customer side" image instead of its main one.
+
+![The take panel of a shot's video](docs/screenshots/take-panel.png)
+
+**The editor.** The scene's shots, lines, sound effects, ambience and music on a timeline, to trim, move, mix, and set the transitions between shots.
+
+![Scene 2 in the editor](docs/screenshots/editor.png)
+
+**The production bible.** The characters, locations and props, each with reference images that keep it the same from shot to shot. A location can have more than one image, each with a description of what it shows, such as the office seen from the customer's side.
+
+![The locations in the project's bible](docs/screenshots/bible.png)
+
 ## How it works
 
 A project starts from a premise, a style and a bible of its characters, locations and props. Its **workflow** decides which steps make it and in what order. Three come with Mythra (`server/workflows/`):

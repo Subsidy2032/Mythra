@@ -59,7 +59,10 @@ const SAVED: Project = apiProject({
   style: "Muted",
   aspect_ratio: "16:9",
   characters: [
-    apiEntry({ id: "mara", name: "Mara", extra_images: [{ id: "side", label: "Side" }], voices: { fake: "gravel" } }),
+    apiEntry({
+      ...{ id: "mara", name: "Mara", extra_images: [{ id: "side", label: "Side", description: "" }] },
+      voices: { fake: "gravel" },
+    }),
   ],
   locations: [apiEntry({ id: "lighthouse", name: "Lighthouse", description: "White tower" })],
   tracks: [
@@ -132,9 +135,10 @@ beforeEach(() => {
   vi.mocked(updateBibleEntry).mockImplementation(async (_token, _project, _kind, id, fields) =>
     apiEntry({ id, name: "", ...fields }),
   );
-  vi.mocked(addExtraImage).mockImplementation(async (_token, _project, _kind, _entry, label) => ({
+  vi.mocked(addExtraImage).mockImplementation(async (_token, _project, _kind, _entry, label, description = "") => ({
     id: label.toLowerCase(),
     label,
+    description,
   }));
 });
 
@@ -206,7 +210,7 @@ it("changes saved entries, adds new ones, and uploads the images chosen as PNG",
         image: await imageFile("mara.jpg", "jpeg"),
         extraImages: [
           { id: "side", label: "Side view", image: null, hasImage: true },
-          { label: "Back", image: await imageFile("back.png", "png") },
+          { label: "Back", description: " Mara from behind ", image: await imageFile("back.png", "png") },
         ],
       },
       { name: "The Captain", description: "Drowned", image: null, voice: "" },
@@ -218,14 +222,26 @@ it("changes saved entries, adds new ones, and uploads the images chosen as PNG",
     name: "The Captain",
     description: "Drowned",
   });
-  expect(updateExtraImage).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side", "Side view");
-  expect(addExtraImage).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "Back");
+  // Only what changed: the side view's label, not its description.
+  expect(updateExtraImage).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side", {
+    label: "Side view",
+  });
+  expect(addExtraImage).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "Back", "Mara from behind");
   const uploads = vi.mocked(uploadReferenceImage).mock.calls;
   expect(uploads.map(([, , kind, entry, , image]) => [kind, entry, image])).toEqual([
     ["character", "mara", undefined],
     ["character", "mara", "back"],
   ]);
   expect(uploads.every(([, , , , png]) => isPng(png))).toBe(true);
+});
+
+it("sends a saved image's description when only it changed", async () => {
+  const [mara] = UNCHANGED.characters;
+  const side = { id: "side", label: "Side", description: "Mara in profile", image: null, hasImage: true };
+  await redirectOf(save({ ...UNCHANGED, characters: [{ ...mara, extraImages: [side] }] }));
+  expect(updateExtraImage).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side", {
+    description: "Mara in profile",
+  });
 });
 
 it("sets voices that changed, and the platform's default when it's chosen instead of a saved voice", async () => {

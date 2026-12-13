@@ -1280,17 +1280,17 @@ export function getReferenceCosts(
   return request(`${assetPath(projectId, kind, assetId)}/costs${query({ image })}`, { token });
 }
 
-/** Relabels one of an entry's extra images; its ID stays. */
+/** Relabels one of an entry's extra images, or describes it again; what's left out stays, and its ID stays. */
 export function updateExtraImage(
   token: string,
   projectId: string,
   kind: EntryKind,
   assetId: string,
   imageId: string,
-  label: string,
+  fields: { label?: string; description?: string },
 ): Promise<ExtraImage> {
   const path = `${assetPath(projectId, kind, assetId)}/images/${encodeURIComponent(imageId)}`;
-  return request(path, { method: "PATCH", token, body: { label } });
+  return request(path, { method: "PATCH", token, body: fields });
 }
 
 /** Deletes one of an entry's extra images with its takes; shots that chose it show the main image instead. */
@@ -1713,8 +1713,11 @@ export function uploadReferenceImage(
   return request(image ? `${path}?image=${encodeURIComponent(image)}` : path, { method: "POST", token, body });
 }
 
-/** A reference image besides an entry's main one; its ID is made from its label. */
-export type ExtraImage = { id: string; label: string };
+/**
+ * A reference image besides an entry's main one; its ID is made from its label. description: what it shows in full,
+ * in place of the entry's description, or empty to use the entry's.
+ */
+export type ExtraImage = { id: string; label: string; description: string };
 
 /** Adds a reference image besides the entry's main one, labelled with what it shows; its takes come next. */
 export function addExtraImage(
@@ -1723,9 +1726,10 @@ export function addExtraImage(
   kind: EntryKind,
   assetId: string,
   label: string,
+  description = "",
 ): Promise<ExtraImage> {
   const path = `${assetPath(projectId, kind, assetId)}/images`;
-  return request(path, { method: "POST", token, body: { label } });
+  return request(path, { method: "POST", token, body: { label, description } });
 }
 
 /** Adds music, a sound effect or ambience of the project's own; the API reads its format and length. */

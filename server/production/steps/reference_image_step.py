@@ -1,5 +1,6 @@
 """Makes a reference image for a character, location or prop in the bible, so they look the same in every shot:
-its main image, or an extra one showing what the extra image's label says (a side view, an open box).
+its main image, or an extra one showing what the extra image's label says (a side view, an open box), drawn from its
+own description in place of the entry's when it has one.
 
 Must-match props (a real product) are never generated: their reference images have to be uploaded.
 """
@@ -79,15 +80,15 @@ class ReferenceImageStep(Step):
         entry = project.asset(kind, asset_id)
         if entry is None:
             raise StepError(f"No {kind} {asset_id!r} in the bible")
-        label = ""
+        label = image_description = ""
         if target.image is not None:
             image = entry.extra_image(target.image)
             if image is None:
                 raise StepError(f"{entry.name} has no image {target.image!r}")
-            label = image.label
+            label, image_description = image.label, image.description
         request = reference_request(
             ctx.model(self), kind, entry.name, entry.description, project.style, project.aspect_ratio,
-            label=label,
+            label=label, image_description=image_description,
         )
         # An uploaded image of a real object stays right when its description or the style changes.
         hash_basis = {"must_match": True} if must_match(entry) else before_one_picture(request.prompt)
@@ -123,21 +124,26 @@ def reference_request(
     project_aspect_ratio: str,
     *,
     label: str = "",
+    image_description: str = "",
 ) -> ImageInput:
-    """The request for a reference image, an extra one showing label; also used for suggested images
-    (server/production/suggestions.py)."""
-    # The main image's prompt is unchanged from before extra images, so its takes don't go stale.
-    if label:
+    """The request for a reference image, an extra one showing label, and with image_description, drawn as that in
+    place of the entry's description; also used for suggested images (server/production/suggestions.py)."""
+    subject = name
+    if image_description:
+        subject, description = (f"{name}, {label}" if label else name), image_description
+    elif label:
+        # The main image's prompt, and an undescribed extra image's, are unchanged from before, so their takes don't go
+        # stale.
         description = f"{description}. Showing: {label}"
     if kind == "character":
-        prompt = f"Character reference of {name}: {description}. Full body, neutral pose, plain background."
+        prompt = f"Character reference of {subject}: {description}. Full body, neutral pose, plain background."
         # Square suits a character or object reference; otherwise fall back to the project's shape.
         aspect_ratio = aspect_ratio_for(model, "1:1", project_aspect_ratio)
     elif kind == "prop":
-        prompt = f"Reference image of {name}: {description}. The object alone on a plain background."
+        prompt = f"Reference image of {subject}: {description}. The object alone on a plain background."
         aspect_ratio = aspect_ratio_for(model, "1:1", project_aspect_ratio)
     else:
-        prompt = f"Reference image of {name}: {description}. No people."
+        prompt = f"Reference image of {subject}: {description}. No people."
         aspect_ratio = aspect_ratio_for(model, project_aspect_ratio)
     if style:
         prompt += f" Style: {style}"

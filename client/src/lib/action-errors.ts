@@ -11,7 +11,7 @@ import { getSessionToken } from "@/lib/session";
 /** What a form's saving action returns: nothing when it went home, or why it couldn't save. */
 export type SaveState = { error: string } | undefined;
 
-export type ExtraPng = { label: string; png: Uint8Array | null };
+export type ExtraPng = { label: string; description: string; png: Uint8Array | null };
 
 /** The image as PNG, null without one, or undefined when it can't be read. */
 export async function readablePng(image: File | null): Promise<Uint8Array | null | undefined> {

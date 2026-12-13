@@ -70,7 +70,7 @@ type Project = {
   // "character/<id>" or "narrator" -> the recording its voice was cloned from.
   voiceSamples: Record<string, { file: string; bytes: number; consent: boolean }>;
   // "<kind>/<id>" -> its extra images.
-  extraImages: Record<string, { id: string; label: string }[]>;
+  extraImages: Record<string, { id: string; label: string; description: string }[]>;
   // "<kind>/<id>", or "<kind>/<id>/<image>" for an extra image -> the uploaded reference image.
   images: Record<string, { bytes: number; png: boolean }>;
 };
@@ -1787,8 +1787,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/assets\/(character|location|prop)\/(\w+)\/images$/,
     async (request, [projectId, kind, assetId]) => {
       const project = projectOf(projectId);
-      const { label } = (await readJson(request)) as { label: string };
-      const image = { id: slug(label, "_"), label };
+      const { label, description = "" } = (await readJson(request)) as { label: string; description?: string };
+      const image = { id: slug(label, "_"), label, description };
       const images = (project.extraImages[`${kind}/${assetId}`] ??= []);
       if (image.id === "main" || images.some(({ id }) => id === image.id)) {
         throw new HttpError(400, `It already has an image '${image.id}'`);
@@ -2039,7 +2039,10 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async (request, [projectId, kind, id, imageId]) => {
       const image = projectOf(projectId).extraImages[`${kind}/${id}`]?.find((other) => other.id === imageId);
       if (!image) throw new HttpError(404, `No image '${imageId}'`);
-      image.label = String((await readJson(request)).label);
+      // What's left out stays as it is.
+      const { label, description } = (await readJson(request)) as { label?: string; description?: string };
+      if (label !== undefined) image.label = label;
+      if (description !== undefined) image.description = description;
       return [200, image];
     },
     "active",

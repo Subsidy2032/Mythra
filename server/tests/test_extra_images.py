@@ -44,6 +44,20 @@ def test_extra_images_are_added_with_a_label_and_an_id(pipeline, project_id, her
     assert pipeline.update_extra_image(project_id, "character", hero, "rear", "From behind").label == "From behind"
 
 
+def test_extra_images_can_be_described_in_full(pipeline, project_id, hero):
+    hooded = pipeline.add_extra_image(project_id, "character", hero, "Hooded", description=" A traveller, hood up ")
+    assert (hooded.label, hooded.description) == ("Hooded", "A traveller, hood up")
+    assert pipeline.load_project(project_id).character(hero).extra_image("side_view").description == ""
+
+    # Each is changed on its own; what's left out stays as it was.
+    pipeline.update_extra_image(project_id, "character", hero, "hooded", description="A traveller, soaked")
+    pipeline.update_extra_image(project_id, "character", hero, "hooded", "Soaked")
+    image = pipeline.load_project(project_id).character(hero).extra_image("hooded")
+    assert (image.label, image.description) == ("Soaked", "A traveller, soaked")
+    pipeline.update_extra_image(project_id, "character", hero, "hooded", description="")
+    assert pipeline.load_project(project_id).character(hero).extra_image("hooded").description == ""
+
+
 @pytest.mark.parametrize(("label", "image_id", "error"), [
     ("Side view", None, "already has an image 'side_view'"),
     ("Main", None, "already has an image 'main'"),
@@ -70,6 +84,32 @@ def test_each_image_has_its_own_takes(pipeline, project_id, kit, hero):
     assert [take.source for take in side.takes] == ["generated", "uploaded"]
     assert side.takes[0].media_key.startswith(f"{project_id}/assets/character/hero/reference_image/side_view/")
     assert pipeline.asset_take_path(project_id, "character", hero, image="side_view").read_bytes() == b"\x89PNG side"
+
+
+def test_a_described_image_is_drawn_from_its_own_description(pipeline, project_id, kit, hero):
+    pipeline.add_location(project_id, "Office", "A counter under a lamp, a rainy window behind it")
+    pipeline.add_extra_image(project_id, "location", "office", "Customer side", description="A glass door, a bench")
+    pipeline.add_extra_image(project_id, "character", hero, "Hooded", description="A tired traveller, hood up")
+
+    pipeline.generate_asset(project_id, "location", "office", image="customer_side")
+    pipeline.generate_asset(project_id, "character", hero, image="hooded")
+
+    assert image_prompts(kit) == [
+        "Reference image of Office, Customer side: A glass door, a bench. No people. Style: Muted film look"
+        f"\n{ONE_PICTURE}",
+        "Character reference of Hero, Hooded: A tired traveller, hood up. Full body, neutral pose, plain background."
+        f" Style: Muted film look\n{ONE_PICTURE}",
+    ]
+
+
+def test_a_new_description_makes_only_its_image_stale(pipeline, project_id, kit, hero):
+    pipeline.generate_asset(project_id, "character", hero)
+    pipeline.generate_asset(project_id, "character", hero, image="side_view")
+
+    pipeline.update_extra_image(project_id, "character", hero, "side_view", description="A tired traveller, in profile")
+
+    assert pipeline.asset_status(project_id, "character", hero, image="side_view").state == "stale"
+    assert pipeline.asset_status(project_id, "character", hero).state == "done"
 
 
 def test_relabelling_an_image_makes_only_it_stale(pipeline, project_id, kit, hero):
@@ -168,6 +208,44 @@ def test_one_entrys_images_dont_crowd_out_another(pipeline, project_id, kit, her
     assert video.prompt.endswith("\nReference images, in order:\n1. Hero\n2. Guide")
 
 
+def test_shots_describe_what_their_chosen_images_show(pipeline, project_id, kit, hero):
+    pipeline.update_extra_image(project_id, "character", hero, "side_view", description="A tired traveller in profile")
+    pipeline.add_extra_image(project_id, "character", hero, "Back")
+    for image in (None, "side_view", "back"):
+        pipeline.upload_asset(project_id, "character", hero, b"image", image=image)
+    scene = scene_with(
+        pipeline, project_id, kit,
+        shot("Hero in profile", characters=[hero], images={hero: ["side_view"]}),
+        shot("Hero turns", characters=[hero], images={hero: ["main", "side_view"]}),
+        # The main image and one without a description of its own: the hero's description, once.
+        shot("Hero leaves", characters=[hero], images={hero: ["main", "back"]}),
+    )
+
+    pipeline.run(project_id, scene, "keyframe")
+
+    described = [prompt.split("\n")[1] for prompt in image_prompts(kit)]
+    assert described == [
+        "Hero: Side view: A tired traveller in profile",
+        "Hero: A tired traveller. Side view: A tired traveller in profile.",
+        "Hero: A tired traveller",
+    ]
+
+
+def test_a_new_description_makes_the_shots_that_chose_its_image_stale(pipeline, project_id, kit, hero, uploaded):
+    scene = scene_with(
+        pipeline, project_id, kit,
+        shot("Hero in profile", characters=[hero], images={hero: ["side_view"]}),
+        shot("Hero waits", characters=[hero]),
+    )
+    pipeline.run(project_id, scene, "keyframe")
+
+    pipeline.update_extra_image(project_id, "character", hero, "side_view", description="A tired traveller in profile")
+
+    assert states(pipeline, project_id, scene, "keyframe") == {
+        ("keyframe", "shot_01"): "stale", ("keyframe", "shot_02"): "done",
+    }
+
+
 def test_scripts_whose_shots_chose_a_deleted_image_go_stale(pipeline, project_id, kit, hero, uploaded):
     profile = shot("Hero in profile", characters=[hero], images={hero: ["side_view"]})
     scene = scene_with(pipeline, project_id, kit, profile)
@@ -237,6 +315,19 @@ def test_the_script_is_told_about_the_other_images(pipeline, project_id, kit, he
     assert '"images": {' in prompt
 
 
+def test_the_script_is_told_what_described_images_show(pipeline, project_id, kit, hero):
+    pipeline.add_extra_image(project_id, "character", hero, "Hooded", description="A tired traveller, hood up")
+
+    scene_with(pipeline, project_id, kit, shot("Hero waits", characters=[hero]))
+
+    [prompt] = kit.calls_of(ModelType.TEXT)
+    assert (
+        "- hero: Hero, A tired traveller (other images: side_view: Side view; hooded: Hooded, A tired traveller, "
+        "hood up)\n"
+    ) in prompt
+    assert "An image listed with a description shows the entry as that says" in prompt
+
+
 @pytest.mark.parametrize(("keyframe_model", "video_model", "rule"), [
     # The kit image model takes four, the kit video model two.
     ("kit-image", "kit-video", "Only 2 reference images are sure to reach a shot's pictures"),
@@ -273,14 +364,34 @@ def test_suggested_images_can_show_an_extra_images_label(pipeline, project_id, k
         SuggestionRequest.model_validate({"field": "title", "draft": draft, "image_label": "Side view"})
 
 
+def test_suggested_images_can_show_an_extra_images_description(pipeline, project_id, kit):
+    draft = {"style": "Noir", "locations": [{"name": "Office", "description": "A counter under a lamp"}]}
+    request = SuggestionRequest.model_validate({
+        "field": "image", "draft": draft, "entry": {"kind": "location", "index": 0}, "image_label": "Back room",
+        "image_description": " Endless shelves under hanging lamps ", "project_id": project_id,
+    })
+
+    pipeline.suggest(request)
+
+    [prompt] = image_prompts(kit)
+    assert prompt.startswith("Reference image of Office, Back room: Endless shelves under hanging lamps. No people.")
+    with pytest.raises(ValueError, match="only for images"):
+        SuggestionRequest.model_validate({"field": "title", "draft": draft, "image_description": "Shelves"})
+
+
 # API
 
 
 def test_api_extra_images(client, project_id, kit, worker, hero):
     asset = f"/projects/{project_id}/assets/character/{hero}"
     added = client.post(asset + "/images", json={"label": "Back"})
-    assert (added.status_code, added.json()) == (201, {"id": "back", "label": "Back"})
+    assert (added.status_code, added.json()) == (201, {"id": "back", "label": "Back", "description": ""})
     assert client.patch(asset + "/images/back", json={"label": "From behind"}).json()["label"] == "From behind"
+    described = client.patch(asset + "/images/back", json={"description": "A tired traveller, from behind"}).json()
+    assert described == {"id": "back", "label": "From behind", "description": "A tired traveller, from behind"}
+    hooded = client.post(asset + "/images", json={"label": "Hooded", "description": "A tired traveller, hood up"})
+    assert hooded.json() == {"id": "hooded", "label": "Hooded", "description": "A tired traveller, hood up"}
+    assert client.delete(asset + "/images/hooded").status_code == 204
     assert client.post(asset + "/images", json={"label": "Back"}).status_code == 400
 
     uploaded = client.post(asset + "/takes", params={"image": "back"}, files={"file": ("b.png", b"\x89PNG back")})

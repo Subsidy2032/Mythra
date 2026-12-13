@@ -247,12 +247,16 @@ class PropUpdate(BibleEntryUpdate):
 class ExtraImageCreate(Body):
     # What the image shows, such as "side view"; a generated image is drawn as this.
     label: str
+    # What it shows in full, in place of the entry's description (ExtraImage.description).
+    description: str = ""
     # Made from the label when left out.
     id: Id | None = None
 
 
 class ExtraImageUpdate(Body):
-    label: str
+    # Left out, each stays as it is.
+    label: str | None = None
+    description: str | None = None
 
 
 class DocumentCreate(Body):

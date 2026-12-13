@@ -30,9 +30,13 @@ export type ModelChoices = Partial<Record<ModelType, ModelRef>>;
 /** The seed of every output made by a model of a type, by type; a type left out gets a new one each run. */
 export type Seeds = Partial<Record<ModelType, number>>;
 
-/** A reference image besides an entry's main one, such as a side view: what it shows, and its file if chosen. */
+/**
+ * A reference image besides an entry's main one, such as a side view: what it shows, optionally described in full (in
+ * place of the entry's description), and its file if chosen.
+ */
 export type ExtraImageInput = {
   label: string;
+  description?: string;
   image: File | null;
   // Saved: its ID, and whether it has an image, which a chosen file replaces.
   id?: string;
@@ -141,8 +145,10 @@ export type SuggestionRequest = {
   // For a character's, location's or prop's name, description or image, or a character's voice (without one, a
   // voice is the narrator's).
   entry?: EntryRef;
-  // For an image: what an extra image shows; left out for the main image.
+  // For an image: what an extra image shows, and its description, which it's drawn from in place of the entry's; left
+  // out for the main image.
   image_label?: string;
+  image_description?: string;
   // For a track's audio, name or description: its place in the form.
   track?: number;
 };
@@ -373,8 +379,8 @@ export function rulesProblem(rules: string[], limits: Pick<ProjectRules, "max_ru
 /**
  * Fields: title, premise, style, aspect_ratio, loudness, narrator_voice, narrator_voice_sample, narrator_voice_consent,
  * model.<type> ("<platform>/<model ID>"), seed.<type>, workflow, choice.<choice ID> (the option); character.<n>.name / .description / .image / .seed /
- * .extra.<m>.label / .extra.<m>.image / .voice / .voice_sample / .voice_consent (and location, and prop with
- * .must_match, without .seed when it's set);
+ * .extra.<m>.label / .extra.<m>.description / .extra.<m>.image / .voice / .voice_sample / .voice_consent (and location,
+ * and prop with .must_match, without .seed when it's set);
  * track.<n>.name / .description / .kind / .owner ("<kind>.<n>") / .seconds / .file; document.<n>.name / .text;
  * rule.<n>.text.
  * Saved items also have .id, and saved images .has_image.
@@ -406,8 +412,9 @@ export function toFormData(input: ProjectInput): FormData {
       if (entry.voice) data.set(`${kind}.${index}.voice`, entry.voice);
       if (entry.voiceSample) data.set(`${kind}.${index}.voice_sample`, entry.voiceSample);
       if (entry.voiceConsent) data.set(`${kind}.${index}.voice_consent`, "on");
-      for (const [extra, { label, image, id, hasImage }] of (entry.extraImages ?? []).entries()) {
+      for (const [extra, { label, description, image, id, hasImage }] of (entry.extraImages ?? []).entries()) {
         data.set(`${kind}.${index}.extra.${extra}.label`, label);
+        if (description) data.set(`${kind}.${index}.extra.${extra}.description`, description);
         if (image) data.set(`${kind}.${index}.extra.${extra}.image`, image);
         if (id) data.set(`${kind}.${index}.extra.${extra}.id`, id);
         if (hasImage) data.set(`${kind}.${index}.extra.${extra}.has_image`, "on");
@@ -470,6 +477,7 @@ export function fromFormData(data: FormData): ProjectInput {
       const extra = `${kind}.${index}.extra`;
       const extraImages = indexes(extra, "label").map((number) => ({
         label: text(`${extra}.${number}.label`),
+        ...(data.has(`${extra}.${number}.description`) && { description: text(`${extra}.${number}.description`) }),
         image: file(`${extra}.${number}.image`),
         ...saved(`${extra}.${number}`),
       }));
@@ -537,12 +545,13 @@ function entryRef(value: string): EntryRef | null {
 
 /**
  * The request for a suggestion of a project field, of a character's, location's or prop's field (with entry), or of a
- * track's (with track). A voice without entry is the narrator's.
+ * track's (with track). A voice without entry is the narrator's. image: for an extra image's suggestion, what it shows,
+ * and its description.
  */
 export function suggestionRequest(
   input: ProjectInput,
   field: SuggestionField,
-  { entry, imageLabel, track }: { entry?: EntryRef; imageLabel?: string; track?: number } = {},
+  { entry, image, track }: { entry?: EntryRef; image?: ImageShown; track?: number } = {},
 ): SuggestionRequest {
   const text = (entries: EntryInput[]) => entries.map(({ name, description }) => ({ name, description }));
   return {
@@ -569,10 +578,14 @@ export function suggestionRequest(
     workflow: input.workflow,
     workflow_choices: input.workflowChoices,
     ...(entry && { entry }),
-    ...(imageLabel?.trim() && { image_label: imageLabel.trim() }),
+    ...(image?.label.trim() && { image_label: image.label.trim() }),
+    ...(image?.description?.trim() && { image_description: image.description.trim() }),
     ...(track !== undefined && { track }),
   };
 }
+
+/** What an extra image shows, for its suggestion: its label, and its description, which stands in for the entry's. */
+export type ImageShown = Pick<ExtraImageInput, "label" | "description">;
 
 /** A seed from 0 to maxSeed (ProjectRules.max_seed), drawn with random (a number from 0 up to 1, like Math.random's). */
 export function randomSeed(maxSeed: number, random: () => number = Math.random): number {

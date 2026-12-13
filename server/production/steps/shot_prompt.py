@@ -7,7 +7,7 @@ matches, and a shot's own keyframe for its end frame."""
 from collections import Counter
 from typing import TYPE_CHECKING
 
-from server.production.models import MAIN_IMAGE, AssetKind, Project, Shot
+from server.production.models import MAIN_IMAGE, AssetKind, Character, Location, Project, Prop, Shot
 from server.production.steps.base_step import InputFile, LeftOut, Step
 from server.production.target import Target
 
@@ -110,21 +110,46 @@ def _describe(project: Project, shot: Shot, references: list[Target], lines: lis
     for character_id in shot.characters:
         character = project.character(character_id)
         if character is not None:
-            lines.append(f"{character.name}: {character.description}")
+            lines.append(f"{character.name}: {_looks(character, shot)}")
     for prop_id in shot.props:
         prop = project.prop(prop_id)
         if prop is not None:
             name = f"{prop.name} ({MUST_MATCH})" if prop.must_match else prop.name
-            lines.append(f"{name}: {prop.description}")
+            lines.append(f"{name}: {_looks(prop, shot)}")
     location = project.location(shot.location) if shot.location else None
     if location is not None:
-        lines.append(f"Location: {location.name}, {location.description}")
+        lines.append(f"Location: {location.name}, {_looks(location, shot)}")
     if project.style:
         lines.append(f"Style: {project.style}")
     if references:
         lines.append("Reference images, in order:")
         lines += [f"{number}. {_shows(project, shot, reference)}" for number, reference in enumerate(references, 1)]
     return "\n".join(lines)
+
+
+def _looks(entry: Character | Location | Prop, shot: Shot) -> str:
+    """How a shot's text describes an entry in it: by each of its images the shot shows, an extra image with a
+    description of its own by that, after its label as the list of reference images names it ("Side view: ..."), the
+    others by the entry's description. A shot that shows none with a description of its own gets the entry's alone, as
+    before images had them, so its takes stay current."""
+    parts: list[str] = []
+    for image_id in _chosen_images(entry, entry.id, shot):
+        image = entry.extra_image(image_id) if image_id is not None else None
+        part = f"{image.label}: {image.description}" if image is not None and image.description else entry.description
+        if part not in parts:
+            parts.append(part)
+    if len(parts) == 1:
+        return parts[0]
+    return " ".join(part if part.endswith((".", "!", "?")) else f"{part}." for part in parts)
+
+
+def _chosen_images(entry: Character | Location | Prop | None, asset_id: str, shot: Shot) -> list[str | None]:
+    """The images of an entry a shot shows, in the order it chose them: None for the main image, which it shows when
+    it chose none. An ID the entry doesn't have (one meant for another kind of entry with the same ID, or of an entry
+    the bible doesn't have yet) is left out."""
+    chosen = shot.images.get(asset_id) or [MAIN_IMAGE]
+    picked = [image for image in chosen if image == MAIN_IMAGE or (entry and entry.extra_image(image))]
+    return [None if image == MAIN_IMAGE else image for image in dict.fromkeys(picked or [MAIN_IMAGE])]
 
 
 def _shows(project: Project, shot: Shot, reference: Target) -> str:
@@ -145,13 +170,7 @@ def reference_targets(project: Project, shot: Shot) -> list[Target]:
     other props. Each asset gives the images the shot chose for it, or its main image."""
     def images(kind: AssetKind, asset_id: str) -> list[Target]:
         entry = project.asset(kind, asset_id)
-        chosen = shot.images.get(asset_id) or [MAIN_IMAGE]
-        # An ID the entry doesn't have (one meant for another kind of entry with the same ID) falls back to its main.
-        picked = [image for image in chosen if image == MAIN_IMAGE or (entry and entry.extra_image(image))]
-        return [
-            Target.for_asset(kind, asset_id, None if image == MAIN_IMAGE else image)
-            for image in dict.fromkeys(picked or [MAIN_IMAGE])
-        ]
+        return [Target.for_asset(kind, asset_id, image) for image in _chosen_images(entry, asset_id, shot)]
 
     def props(must_match: bool) -> list[Target]:
         return [

@@ -113,8 +113,11 @@ class ExtraImage(Record):
     """A reference image of an entry besides its main one, such as a side view or an open box."""
 
     id: Id
-    # What the image shows; a generated one is drawn as this.
+    # What the image shows, in a few words, such as "side view"; a generated one is drawn as this.
     label: str
+    # What it shows in full, in place of its entry's description, in its own prompt and those of the shots that choose
+    # it (a place seen from its other side, a costume the entry's description contradicts); empty to use the entry's.
+    description: str = ""
 
 
 class Character(Record):

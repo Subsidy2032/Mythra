@@ -554,15 +554,17 @@ class Pipeline:
 
     @_logged
     def add_extra_image(
-        self, project_id: str, kind: AssetKind, asset_id: str, label: str, *, image_id: str | None = None
+        self, project_id: str, kind: AssetKind, asset_id: str, label: str, *, description: str = "",
+        image_id: str | None = None,
     ) -> ExtraImage:
         """Add a reference image of an entry besides its main one, such as a side view; its takes come next, made
-        with the label or uploaded. Scripts can then choose it for the shots it fits."""
+        with the label (and the description, which stands in for the entry's) or uploaded. Scripts can then choose it
+        for the shots it fits."""
         project = self.store.load_project(project_id)
         entry = _require(project.asset(kind, asset_id), f"No {kind} {asset_id!r}")
         if not label.strip():
             raise ValueError("An image needs a label saying what it shows")
-        image = ExtraImage(id=image_id or _slug(label, "_"), label=label.strip())
+        image = ExtraImage(id=image_id or _slug(label, "_"), label=label.strip(), description=description.strip())
         if image.id == MAIN_IMAGE or entry.extra_image(image.id) is not None:
             raise ValueError(f"{entry.name} already has an image {image.id!r}")
         entry.extra_images.append(image)
@@ -572,15 +574,20 @@ class Pipeline:
 
     @_logged
     def update_extra_image(
-        self, project_id: str, kind: AssetKind, asset_id: str, image_id: str, label: str
+        self, project_id: str, kind: AssetKind, asset_id: str, image_id: str, label: str | None = None, *,
+        description: str | None = None,
     ) -> ExtraImage:
-        """Change what an extra image shows; a generated one goes stale."""
+        """Change what an extra image shows, its label or its description (None leaves one as it is). A generated
+        one goes stale, and with a new description, so do the pictures of the shots that chose it."""
         project = self.store.load_project(project_id)
         entry = _require(project.asset(kind, asset_id), f"No {kind} {asset_id!r}")
         image = _require(entry.extra_image(image_id), f"{entry.name} has no image {image_id!r}")
-        if not label.strip():
-            raise ValueError("An image needs a label saying what it shows")
-        image.label = label.strip()
+        if label is not None:
+            if not label.strip():
+                raise ValueError("An image needs a label saying what it shows")
+            image.label = label.strip()
+        if description is not None:
+            image.description = description.strip()
         self.store.save_project(project)
         _info("image updated", asset=f"{kind} {asset_id}", image=image_id)
         return image

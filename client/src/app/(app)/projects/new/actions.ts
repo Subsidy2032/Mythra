@@ -65,10 +65,10 @@ export async function createNewProject(_state: SaveState, formData: FormData): P
       const png = await readablePng(entry.image);
       if (png === undefined) return { error: `The image of ${of} can't be read` };
       const extras: ExtraPng[] = [];
-      for (const { label, image } of entry.extraImages ?? []) {
+      for (const { label, description, image } of entry.extraImages ?? []) {
         const extra = await readablePng(image);
         if (extra === undefined) return { error: `The image "${label.trim()}" of ${of} can't be read` };
-        extras.push({ label: label.trim(), png: extra });
+        extras.push({ label: label.trim(), description: description?.trim() ?? "", png: extra });
       }
       entries.push({ kind, entry, png, extras });
     }
@@ -107,7 +107,7 @@ export async function createNewProject(_state: SaveState, formData: FormData): P
       if (png) await uploadReferenceImage(token, projectId, kind, added.id, png);
       // An extra image without a file is still added, to be generated later.
       for (const extra of extras) {
-        const image = await addExtraImage(token, projectId, kind, added.id, extra.label);
+        const image = await addExtraImage(token, projectId, kind, added.id, extra.label, extra.description);
         if (extra.png) await uploadReferenceImage(token, projectId, kind, added.id, extra.png, image.id);
       }
       const { voice, voiceSample, voiceConsent } = entry;

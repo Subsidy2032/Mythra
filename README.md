@@ -2,6 +2,30 @@
 
 Mythra makes short films and commercials from a premise. It writes a script and makes reference images, voices, music, sound effects and video clips with AI models, then puts them together scene by scene. You can review and edit each step: accept a take or ask for another, rewrite the script, ask for changes to an image or a video, and recut a scene in the editor.
 
+## Running it
+
+You need Docker with Compose.
+
+```sh
+git clone https://github.com/Subsidy2032/Mythra.git
+cd Mythra
+cp .env.example .env            # change the database password
+docker compose up -d --build
+docker compose logs api | grep "first user"   # the generated password of the mythra user
+```
+
+Open https://localhost:9743, log in as `mythra` with that password, and choose a new one. The certificate comes from Caddy's own local CA, so the browser warns until you trust it; `docs/client.md` (HTTPS) shows how.
+
+New projects start on the Mock platform, so you can walk through a whole project without any API keys. Add the keys you have on the settings page (the gear in the app bar), which tests each with its provider; their models can then be chosen in a project's form, with nothing to restart. The settings page also chooses the models new projects start with. Keys are kept in the database, encrypted with a secret key that `migrate` makes on the first start in the `secret` volume: back it up with the database, since without it the keys have to be entered again.
+
+To run local models, add `compose.gpu.yaml` (it needs the NVIDIA Container Toolkit), and set `MYTHRA_SERVER_EXTRAS=local` in `.env` so every build of the server image has their libraries:
+
+```sh
+docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
+```
+
+Everything is published on localhost only. `.env.example` describes every setting, and `docs/client.md` explains how to reach the client from other machines.
+
 ## Example
 
 *Lost Property* is about a minute long, in two scenes. Mythra made it from a two-sentence premise: on a rainy night, the clerk in a train station's lost property office tells a little girl that nobody keeps a balloon lost a summer ago, then opens the back room, where lost things wait however long it takes. Some takes were fixed by hand in the app; the rest are as the models made them.
@@ -66,30 +90,6 @@ Each platform has a client in `server/clients/`, which lists the models it runs.
 Mythra records what each call costs, from the prices in `server/model_prices.toml`, and shows what a scene is expected to cost before you run it.
 
 The **Local** platform runs open-weight models for text, images, speech, music, sound and video on this machine (see `docs/local-models.md`). It needs an NVIDIA GPU; it was measured on one with 16 GB. Some of those models' licenses don't allow commercial use, or only under conditions; the table in that doc lists them.
-
-## Running it
-
-You need Docker with Compose.
-
-```sh
-git clone https://github.com/Subsidy2032/Mythra.git
-cd Mythra
-cp .env.example .env            # change the database password
-docker compose up -d --build
-docker compose logs api | grep "first user"   # the generated password of the mythra user
-```
-
-Open https://localhost:9743, log in as `mythra` with that password, and choose a new one. The certificate comes from Caddy's own local CA, so the browser warns until you trust it; `docs/client.md` (HTTPS) shows how.
-
-New projects start on the Mock platform, so you can walk through a whole project without any API keys. Add the keys you have on the settings page (the gear in the app bar), which tests each with its provider; their models can then be chosen in a project's form, with nothing to restart. The settings page also chooses the models new projects start with. Keys are kept in the database, encrypted with a secret key that `migrate` makes on the first start in the `secret` volume: back it up with the database, since without it the keys have to be entered again.
-
-To run local models, add `compose.gpu.yaml` (it needs the NVIDIA Container Toolkit), and set `MYTHRA_SERVER_EXTRAS=local` in `.env` so every build of the server image has their libraries:
-
-```sh
-docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
-```
-
-Everything is published on localhost only. `.env.example` describes every setting, and `docs/client.md` explains how to reach the client from other machines.
 
 ## Layout
 

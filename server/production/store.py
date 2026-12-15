@@ -177,16 +177,32 @@ class ProjectStore:
         with self.sessions() as session:
             return session.get(ProjectRow, project_id) is not None
 
-    def project_ids(self) -> list[str]:
+    def project_ids(self, owner_id: int | None = None) -> list[str]:
+        """Every project's ID, or with owner_id, those of the projects that user created."""
         with self.sessions() as session:
-            return list(session.scalars(select(ProjectRow.id).order_by(ProjectRow.id)))
+            query = select(ProjectRow.id).order_by(ProjectRow.id)
+            if owner_id is not None:
+                query = query.where(ProjectRow.owner_id == owner_id)
+            return list(session.scalars(query))
 
-    def project_summaries(self) -> list["ProjectSummary"]:
-        """Every project, newest first, without loading the rest of each project."""
+    def project_owner(self, project_id: str) -> int | None:
+        """Who created the project (None for a project made before owners were recorded); ProjectNotFoundError for a
+        project that doesn't exist."""
+        with self.sessions() as session:
+            row = session.execute(select(ProjectRow.owner_id).where(ProjectRow.id == project_id)).first()
+        if row is None:
+            raise ProjectNotFoundError(f"No project {project_id!r}")
+        return row.owner_id
+
+    def project_summaries(self, owner_id: int | None = None) -> list["ProjectSummary"]:
+        """Every project, or with owner_id, the projects that user created, newest first, without loading the rest of
+        each project."""
         with self.sessions() as session:
             query = select(*(getattr(ProjectRow, field) for field in ProjectSummary._fields)).order_by(
                 ProjectRow.created_at.desc(), ProjectRow.id
             )
+            if owner_id is not None:
+                query = query.where(ProjectRow.owner_id == owner_id)
             return [ProjectSummary(*row) for row in session.execute(query)]
 
     def load_project(self, project_id: str) -> Project:
@@ -260,7 +276,8 @@ class ProjectStore:
                 version=row.version,
             )
 
-    def save_project(self, project: Project) -> None:
+    def save_project(self, project: Project, *, owner_id: int | None = None) -> None:
+        """Save the project whole. owner_id: who creates it, when this creates it (an owner never changes)."""
         unsaved = _unsaved_takes(project.project_slots)
         try:
             with self.sessions.begin() as session:
@@ -268,7 +285,7 @@ class ProjectStore:
                 if row is None:
                     if project.version != 0:
                         raise ConcurrentEditError(f"Project {project.id!r} was deleted")
-                    row = ProjectRow(id=project.id)
+                    row = ProjectRow(id=project.id, owner_id=owner_id)
                     session.add(row)
                 elif row.version != project.version:
                     raise ConcurrentEditError(f"Project {project.id!r} was changed by someone else since it was loaded")

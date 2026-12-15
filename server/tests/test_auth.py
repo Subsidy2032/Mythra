@@ -66,6 +66,7 @@ def test_first_login_has_to_change_the_password(client, users, monkeypatch):
     token = log_in(client, ADMIN_USERNAME, "generated-password")
     assert client.get("/auth/me", headers=bearer(token)).json() == {
         "id": users.user_for_token(token).id, "username": ADMIN_USERNAME, "must_change_password": True,
+        "expires_at": None,
     }
     changed = client.post("/auth/password", headers=bearer(token),
                           json={"current_password": "generated-password", "new_password": NEW_PASSWORD})
@@ -141,11 +142,15 @@ def test_store_raises_authentication_errors(users, alice):
         users.user_for_token("made-up-token")
 
 
+# Public besides logging in: what kind of deployment this is, which the login page shows.
+PUBLIC_PATHS = {"/deployment"}
+
+
 def protected_routes(app):
-    """Every route but logging in, from the API schema, with made-up path parameters: the session is checked
-    before they are."""
+    """Every route but logging in and the public ones, from the API schema, with made-up path parameters: the session
+    is checked before they are."""
     for path, operations in app.openapi()["paths"].items():
-        if not path.startswith("/auth"):
+        if not path.startswith("/auth") and path not in PUBLIC_PATHS:
             for method in operations:
                 yield method.upper(), re.sub(r"\{[^}]+\}", "1", path)
 

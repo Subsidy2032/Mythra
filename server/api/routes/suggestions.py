@@ -5,7 +5,7 @@ import dataclasses
 
 from fastapi import APIRouter
 
-from server.api.deps import CurrentUserDep, PipelineDep
+from server.api.deps import CurrentUserDep, PipelineDep, ensure_own_project
 from server.api.schemas import SuggestedVoiceOut, SuggestionOut
 from server.production.suggestions import SuggestionRequest
 
@@ -16,6 +16,9 @@ router = APIRouter(tags=["suggestions"])
 def suggest(body: SuggestionRequest, pipeline: PipelineDep, user: CurrentUserDep) -> SuggestionOut:
     """Suggest a value for one field from the form as it is. It calls the model during the request and saves nothing
     but the record of what it cost."""
+    # The project is named in the body, not the path, so OwnProject doesn't see it.
+    if body.project_id is not None:
+        ensure_own_project(user, body.project_id, pipeline)
     suggestion = pipeline.suggest(body, user_id=user.id)
     image = None if suggestion.image is None else base64.b64encode(suggestion.image).decode()
     audio = None if suggestion.audio is None else base64.b64encode(suggestion.audio).decode()

@@ -125,3 +125,18 @@ body {
   color: var(--error);
   font-size: 0.9rem;
 }
+
+/* A public demo's login page: the account login, folded away under the demo's button. */
+.auth-other {
+  margin-top: 20px;
+  font-size: 0.9rem;
+}
+
+.auth-other summary {
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.auth-other form {
+  margin-top: 16px;
+}

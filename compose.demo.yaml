@@ -1,0 +1,33 @@
+# A public demo (docs/demo.md): anyone can try Mythra as a guest, on the mock models alone, without the settings page,
+# served on a real domain with a certificate from Let's Encrypt. Used on top of compose.yaml, with in .env:
+#
+#   COMPOSE_FILE=compose.yaml:compose.demo.yaml
+#   MYTHRA_CLIENT_HOSTNAME=demo.example.com      # the domain, whose DNS points at this machine
+#
+#   docker compose up -d --build
+#
+# What a guest may use, and for how long, is in server/demo.toml. Start a demo on a database of its own: a new one's
+# default models are the mock ones, and the demo has no settings page to change them. ports: !override needs Docker
+# Compose 2.24 or later.
+
+services:
+  api:
+    environment:
+      MYTHRA_DEMO: "true"
+
+  worker:
+    environment:
+      MYTHRA_DEMO: "true"
+
+  # Published publicly, on the standard ports: 80 for Let's Encrypt's challenge and the redirect to HTTPS, 443 for the
+  # client. The API and the database stay on localhost.
+  caddy:
+    environment:
+      MYTHRA_CLIENT_HOSTNAME: ${MYTHRA_CLIENT_HOSTNAME:?set MYTHRA_CLIENT_HOSTNAME in .env to the demo's domain}
+    ports: !override
+      - "80:80"
+      - "443:443"
+    volumes: !override
+      - ./caddy/Caddyfile.demo:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config

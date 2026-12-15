@@ -8,7 +8,16 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Body, Form, UploadFile
 from fastapi.responses import FileResponse, Response
 
-from server.api.deps import CurrentUserDep, Editable, OutputFree, PipelineDep, QueueDep, SceneFree
+from server.api.deps import (
+    CurrentUserDep,
+    Editable,
+    OutputFree,
+    PipelineDep,
+    QueueDep,
+    SceneFree,
+    SceneRoom,
+    UploadRoom,
+)
 from server.api.schemas import (
     ChangeRequest,
     Direction,
@@ -53,7 +62,7 @@ def numbering(project_id: str, pipeline: PipelineDep) -> list[SceneNumberingOut]
     return [SceneNumberingOut.of(scene) for scene in pipeline.numbering(project_id)]
 
 
-@router.post(SCENES, status_code=201, dependencies=[Editable])
+@router.post(SCENES, status_code=201, dependencies=[Editable, SceneRoom])
 def new_scene(project_id: str, body: SceneCreate, pipeline: PipelineDep) -> SceneCreated:
     return SceneCreated(number=pipeline.new_scene(project_id, body.direction, body.target_seconds))
 
@@ -144,7 +153,7 @@ def get_slot(
     return pipeline.slot(project_id, scene, step, shot=shot, effect=effect)
 
 
-@router.post(SLOT + "/takes", status_code=201, dependencies=[OutputFree])
+@router.post(SLOT + "/takes", status_code=201, dependencies=[OutputFree, UploadRoom])
 def upload_take(
     project_id: str,
     scene: int,

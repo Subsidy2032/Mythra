@@ -25,10 +25,12 @@ const TITLES: [RegExp, (project: string, scene: string) => string][] = [
 
 /**
  * The bar at the top of the logged-in pages: the app's name, which leads home, the page's, the link to the settings, and
- * the theme switch.
- * theme: the one the user chose, if any.
+ * the theme switch. A public demo has no settings: it says it's a demo instead, and where to get Mythra to run it with
+ * real providers.
+ * theme: the one the user chose, if any. demo: in a public demo, what its "Demo" mark says of it and where Mythra's
+ * source is; null otherwise.
  */
-export function AppBar({ theme }: { theme: Theme | null }) {
+export function AppBar({ theme, demo }: { theme: Theme | null; demo: { note: string; sourceUrl: string } | null }) {
   const pathname = usePathname();
   const names = useShownNames() ?? DEFAULT_NAMES;
   const [path, name] = TITLES.find(([path]) => path.test(pathname)) ?? [];
@@ -41,15 +43,26 @@ export function AppBar({ theme }: { theme: Theme | null }) {
       </Link>
       {title && <span className={styles.crumb}>{title}</span>}
       <nav className={styles.nav} aria-label="App">
-        <Link
-          href="/settings"
-          className={styles.navLink}
-          aria-label="Settings"
-          title="Settings"
-          aria-current={pathname === "/settings" ? "page" : undefined}
-        >
-          <Icon name="settings" size={18} />
-        </Link>
+        {demo !== null ? (
+          <>
+            <a href={demo.sourceUrl} className={styles.source} title="Run Mythra yourself with real providers">
+              Run it yourself
+            </a>
+            <span className={styles.demo} title={demo.note}>
+              Demo
+            </span>
+          </>
+        ) : (
+          <Link
+            href="/settings"
+            className={styles.navLink}
+            aria-label="Settings"
+            title="Settings"
+            aria-current={pathname === "/settings" ? "page" : undefined}
+          >
+            <Icon name="settings" size={18} />
+          </Link>
+        )}
         <ThemeSwitch chosen={theme} />
       </nav>
     </header>

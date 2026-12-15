@@ -6,7 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Form, UploadFile
 from fastapi.responses import FileResponse
 
-from server.api.deps import Editable, PipelineDep
+from server.api.deps import Editable, PipelineDep, UploadRoom
 from server.api.schemas import DocumentCreate, DocumentUpdate, GraphicUpdate, RulesUpdate, TrackUpdate
 from server.production.models import AssetKind, Document, Graphic, Id, Owner, Track, TrackKind
 from server.production.pipeline import Keep
@@ -38,7 +38,7 @@ def delete_document(project_id: str, document_id: str, pipeline: PipelineDep) ->
     pipeline.delete_document(project_id, document_id)
 
 
-@router.post(PROJECT + "/tracks", status_code=201, dependencies=[Editable])
+@router.post(PROJECT + "/tracks", status_code=201, dependencies=[Editable, UploadRoom])
 def add_track(
     project_id: str,
     name: Annotated[str, Form()],
@@ -67,7 +67,7 @@ def update_track(project_id: str, track_id: str, body: TrackUpdate, pipeline: Pi
     )
 
 
-@router.put(PROJECT + "/tracks/{track_id}/file", dependencies=[Editable])
+@router.put(PROJECT + "/tracks/{track_id}/file", dependencies=[Editable, UploadRoom])
 def replace_track_file(project_id: str, track_id: str, file: UploadFile, pipeline: PipelineDep) -> Track:
     """Give the track other audio, keeping its ID; scenes that copied the old audio go stale."""
     return pipeline.replace_track_file(project_id, track_id, file.file.read())
@@ -84,7 +84,7 @@ def track_file(project_id: str, track_id: str, pipeline: PipelineDep) -> FileRes
     return FileResponse(pipeline.track_path(project_id, track_id))
 
 
-@router.post(PROJECT + "/graphics", status_code=201, dependencies=[Editable])
+@router.post(PROJECT + "/graphics", status_code=201, dependencies=[Editable, UploadRoom])
 def add_graphic(
     project_id: str,
     name: Annotated[str, Form(min_length=1)],
@@ -101,7 +101,7 @@ def rename_graphic(project_id: str, graphic_id: str, body: GraphicUpdate, pipeli
     return pipeline.rename_graphic(project_id, graphic_id, body.name)
 
 
-@router.put(PROJECT + "/graphics/{graphic_id}/file", dependencies=[Editable])
+@router.put(PROJECT + "/graphics/{graphic_id}/file", dependencies=[Editable, UploadRoom])
 def replace_graphic_file(project_id: str, graphic_id: str, file: UploadFile, pipeline: PipelineDep) -> Graphic:
     """Give the graphic another image, keeping its ID; scenes whose end card shows it go stale."""
     return pipeline.replace_graphic_file(project_id, graphic_id, file.file.read())

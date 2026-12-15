@@ -9,6 +9,8 @@ from server.api.deps import PipelineDep
 from server.production.store import ORPHAN_MIN_AGE
 
 router = APIRouter(tags=["media"])
+# Every project's files, so a public demo leaves these out (create_app); its workers delete orphans themselves.
+DEPLOYMENT_ONLY = True
 
 # Newer files are skipped: a run writes its file just before saving the take that points to it.
 MinAgeHours = Annotated[float, Query(ge=0, description="Skip files newer than this many hours")]

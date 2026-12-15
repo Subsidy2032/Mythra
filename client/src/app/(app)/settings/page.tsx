@@ -1,10 +1,11 @@
 import type { Metadata } from "next";
+import { notFound } from "next/navigation";
 import { Suspense } from "react";
 
 import { Section } from "@/components/section";
 
 import { getDefaultModels, getLimits, getPlans, getPrices, listApiKeys, listModels, type PlanInfo } from "@/lib/api";
-import { getSessionToken, requireUser } from "@/lib/session";
+import { getDemo, getSessionToken, requireUser } from "@/lib/session";
 
 import { ApiKeys } from "./api-keys";
 import { DefaultModels } from "./default-models";
@@ -18,9 +19,10 @@ export const metadata: Metadata = {
   title: "Settings · Mythra",
 };
 
-/** What applies to every project and to this deployment's accounts with providers. */
+/** What applies to every project and to this deployment's accounts with providers; a public demo has none. */
 export default async function SettingsPage() {
   await requireUser();
+  if (await getDemo()) notFound();
   const token = (await getSessionToken())!;
   // Asked for at once but not waited for: reading a plan can call its provider, so the rest of the page comes first.
   const plans = getPlans(token);

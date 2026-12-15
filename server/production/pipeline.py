@@ -348,17 +348,27 @@ class Pipeline:
         seeds: dict[ModelType, int] | None = None,
         workflow: str = DEFAULT_WORKFLOW,
         workflow_choices: dict[str, str] | None = None,
+        owner_id: int | None = None,
+        id_suffix: str | None = None,
     ) -> Project:
-        """Create a project. Every step of a type in models uses the model chosen for it; the others, the catalog's
-        default model of their type. A chosen model must be runnable (see set_model).
+        """Create a project, owned by owner_id (the user who creates it, if one does). Every step of a type in models
+        uses the model chosen for it; the others, the catalog's default model of their type. A chosen model must be
+        runnable (see set_model).
 
         It runs the workflow, with the options picked in workflow_choices and the defaults of its other choices (see
         set_workflow).
 
         Every output made by a model of a type in seeds uses its seed (see set_project_seed); without seeds, each type
         gets one at random, so a project's outputs are repeatable from the start.
+
+        Without project_id, its ID is made from the title, with "-" and id_suffix after it if one is given (a guest's
+        projects get a random one, so guests' titles never clash).
         """
-        project_id = project_id or _slug(title)
+        if project_id is None:
+            project_id = _slug(title)
+            if id_suffix is not None:
+                # Shortened to leave room for it within an ID's 64 characters.
+                project_id = f"{project_id[:63 - len(id_suffix)].rstrip('-')}-{id_suffix}"
         if self.store.project_exists(project_id):
             raise ValueError(f"Project {project_id!r} already exists")
         if seeds is None:
@@ -390,7 +400,7 @@ class Pipeline:
             },
             seeds=seeds,
         )
-        self.store.save_project(project)
+        self.store.save_project(project, owner_id=owner_id)
         _info("project created", project=project.id)
         return project
 
@@ -1004,7 +1014,7 @@ class Pipeline:
             return f"{model} is retired"
         if not BaseClient.has_client(model.platform, model.type):
             return f"No client runs {model} any more"
-        return _key_problem(model.platform, self.keys, keys)
+        return BaseClient.not_run(model.platform) or _key_problem(model.platform, self.keys, keys)
 
     def default_models(self) -> dict[ModelType, Model]:
         """The model new projects take for each type that has a default."""
@@ -2408,14 +2418,14 @@ def _step(name: str) -> Step:
 
 
 def _usable(model: Model, model_type: ModelType, user: str, keys: ApiKeyStore) -> Model:
-    """The model, if user (a step, or what a choice is for) can use it: of the type, not retired, with a client, and
-    with its platform's API key set where it takes one."""
+    """The model, if user (a step, or what a choice is for) can use it: of the type, not retired, with a client that
+    this process runs (not another platform's in a demo), and with its platform's API key set where it takes one."""
     if model.type is not model_type:
         raise ValueError(f"{user} needs a {model_type.value} model, not {model.type.value}")
     if model.retired:
         raise ValueError(f"{model} is retired")
     BaseClient.get_client_class(model.platform, model.type)
-    problem = _key_problem(model.platform, keys)
+    problem = BaseClient.not_run(model.platform) or _key_problem(model.platform, keys)
     if problem is not None:
         raise ValueError(f"{model} can't run: {problem}")
     return model

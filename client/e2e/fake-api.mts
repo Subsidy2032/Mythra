@@ -2,7 +2,8 @@
 // It keeps what the client relies on: status codes, detail messages, the 12-character minimum, ending other
 // sessions on a password change, and IDs made from names. The real routes are tested with pytest.
 //
-// Tests set it up with POST /__reset {"users": [{username, password, must_change_password}], "failUploads"?}, make
+// Tests set it up with POST /__reset {"users": [{username, password, must_change_password}], "failUploads"?, "demo"?}
+// (demo: what a guest may use, as GET /deployment says, to be a public demo, whose guests "Try the demo" starts), make
 // uploads fail later with POST /__fail-uploads, say what a project's scenes' scripts use with POST
 // /__script-uses/<project> (a list as GET /projects/<project>/script-uses returns it), and read what the client
 // created (and the suggestions it asked for) with GET /__state. Projects can also be listed, read and edited, as the
@@ -19,7 +20,14 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 // As the real GET /project-rules returns them: the client's unit tests use the same.
 import { RULES as PROJECT_RULES } from "../src/test/rules.ts";
 
-type User = { id: number; username: string; password: string; must_change_password: boolean };
+type User = {
+  id: number;
+  username: string;
+  password: string;
+  must_change_password: boolean;
+  // A guest's: when they're deleted.
+  expires_at?: string;
+};
 // seed: of its reference images, over the project's image seed.
 type Entry = { id: string; name: string; description: string; must_match?: boolean; seed: number | null };
 type Track = {
@@ -93,6 +101,12 @@ let projects = new Map<string, Project>();
 let kept = new Map<string, Kept & { files: Files }>();
 let deletedProjects: string[] = [];
 let failUploads = false;
+// What a guest may use when this is a public demo, as GET /deployment gives it; null otherwise.
+let demo: Record<string, number> | null = null;
+// When every guest expires: fixed, so the tests are the same every run.
+const GUEST_EXPIRES_AT = "2099-01-01T00:00:00Z";
+// A model of another platform than the mock's (here the fake's), in a demo, as the real API words it.
+const NOT_IN_DEMO = "Not in this demo: only the mock models run here";
 // The bodies of POST /suggestions, in order.
 let suggestions: Suggestion[] = [];
 // The speech models whose voices were listed, as "<platform>/<id>", in order.
@@ -174,7 +188,7 @@ function listedModels(type?: string) {
   return MODELS.filter((model) => !type || model.type === type).map((model) => ({
     ...model,
     is_default: defaults[model.type] === modelName(model),
-    unavailable: keyProblem(model.platform),
+    unavailable: demo && model.platform !== "fake" ? NOT_IN_DEMO : keyProblem(model.platform),
   }));
 }
 
@@ -390,7 +404,12 @@ const SUGGESTED_IMAGE =
   "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEUlEQVR4nGM4sSoPjhiI4wAAEgEeATuJ/TIAAAAASUVORK5CYII=";
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-const publicUser = ({ id, username, must_change_password }: User) => ({ id, username, must_change_password });
+const publicUser = ({ id, username, must_change_password, expires_at }: User) => ({
+  id,
+  username,
+  must_change_password,
+  expires_at: expires_at ?? null,
+});
 
 /** The project as GET /projects/{id} returns it. */
 function publicProject(project: Project) {
@@ -1402,6 +1421,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       ownLimits = {};
       planChecks = {};
       failUploads = Boolean(body.failUploads);
+      demo = (body.demo as Record<string, number> | undefined) ?? null;
       return [204];
     },
     "public",
@@ -1437,6 +1457,21 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const token = `token-${++tokensIssued}`;
       sessions.set(token, username);
       return [200, { token, user: publicUser(user) }];
+    },
+    "public",
+  ],
+  ["GET", /^\/deployment$/, async () => [200, { demo }], "public"],
+  [
+    "POST",
+    /^\/auth\/guest$/,
+    async () => {
+      if (!demo) throw new HttpError(404, "This isn't a demo");
+      const username = `guest-${users.size + 1}`;
+      const user = { id: users.size + 1, username, password: "", must_change_password: false };
+      users.set(username, { ...user, expires_at: GUEST_EXPIRES_AT });
+      const token = `token-${++tokensIssued}`;
+      sessions.set(token, username);
+      return [201, { token, user: publicUser(users.get(username)!) }];
     },
     "public",
   ],

@@ -2,7 +2,9 @@
 
 import Link from "next/link";
 
+import { useDemo } from "@/components/demo";
 import { Icon } from "@/components/icon";
+import { ModelOptions } from "@/components/model-options";
 import { Section } from "@/components/section";
 import type { Model } from "@/lib/api";
 import { modelLabel } from "@/lib/models";
@@ -41,6 +43,7 @@ export function ModelChooser({
   seeds: Seeds;
   onSeed: (type: ModelType, seed: number | null) => void;
 }) {
+  const demo = useDemo();
   const types = useRules().model_types.filter(
     (type) => used.includes(type) && models.some((model) => model.type === type),
   );
@@ -50,10 +53,17 @@ export function ModelChooser({
       icon="models"
       title="Models"
       hint={
-        <>
-          Which model makes each part of the movie, and the seed it makes everything with. A provider&apos;s models can
-          be chosen once its API key is set in <Link href="/settings#api-keys">Settings</Link>.
-        </>
+        demo ? (
+          <>
+            Which model makes each part of the movie, and the seed it makes everything with. This demo runs only the mock
+            models, which make placeholders; the others are listed to show what Mythra works with.
+          </>
+        ) : (
+          <>
+            Which model makes each part of the movie, and the seed it makes everything with. A provider&apos;s models
+            can be chosen once its API key is set in <Link href="/settings#api-keys">Settings</Link>.
+          </>
+        )
       }
     >
       <div className={styles.models}>
@@ -73,17 +83,7 @@ export function ModelChooser({
                   value={choice ? modelKey(choice) : ""}
                   onChange={(event) => onChoose(type, modelRef(event.target.value))}
                 >
-                  {models
-                    .filter((model) => model.type === type)
-                    .map((model) => {
-                      const key = modelKey({ platform: model.platform, modelId: model.id });
-                      return (
-                        <option key={key} value={key} disabled={model.unavailable !== null}>
-                          {model.id} ({model.platform}){model.is_default ? ", default" : ""}
-                          {model.unavailable !== null ? ", needs an API key" : ""}
-                        </option>
-                      );
-                    })}
+                  <ModelOptions models={models.filter((model) => model.type === type)} />
                 </select>
               </label>
               {/* Kept, and still editable, while the model takes none, for when one that does is chosen. */}

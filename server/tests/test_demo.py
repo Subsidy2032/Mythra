@@ -1,0 +1,294 @@
+"""A public demo: guests, what they reach and may use, the mock models alone, and sweeping expired guests."""
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select
+
+from server.api.app import create_app
+from server.api.routes import projects as projects_routes
+from server.clients.base_client import BaseClient, PlatformNotRunError
+from server.constants.ai_platforms import ModelType
+from server.db.tables import ChargeRow, UserRow
+from server.deployment.demo import (
+    DEMO_PLATFORMS,
+    NOT_IN_DEMO,
+    Demo,
+    DemoConfigError,
+    GuestThrottle,
+    TooManyGuestsError,
+    load_demo,
+    sweep_guests,
+)
+from server.paths import DEMO_FILE
+
+DEMO = Demo(source_url="https://example.com/mythra", guest_hours=24, max_guests=10, guests_per_address_per_hour=10,
+            max_projects=3, max_scenes=5, max_project_mb=200)
+NOW = datetime(2026, 12, 15, 12, tzinfo=UTC)
+
+
+def demo_app(pipeline, queue, users, **changes) -> TestClient:
+    return TestClient(create_app(pipeline, queue, users, demo=DEMO.model_copy(update=changes)))
+
+
+def start_guest(client: TestClient, address: str | None = "203.0.113.7") -> dict:
+    response = client.post("/auth/guest", json={"address": address})
+    assert response.status_code == 201, response.json()
+    return response.json()
+
+
+def as_guest(client: TestClient, address: str | None = "203.0.113.7") -> dict:
+    """Headers of a new guest's session."""
+    return {"Authorization": f"Bearer {start_guest(client, address)['token']}"}
+
+
+def create(client: TestClient, headers: dict, title: str = "My Film") -> str:
+    response = client.post("/projects", json={"title": title, "premise": "A test."}, headers=headers)
+    assert response.status_code == 201, response.json()
+    return response.json()["id"]
+
+
+@pytest.fixture
+def suffix(monkeypatch):
+    """Guests' project IDs end with "-abc123"."""
+    monkeypatch.setattr(projects_routes, "guest_id_suffix", lambda: "abc123")
+
+
+# The demo's values
+
+
+def test_the_tracked_demo_file_is_valid():
+    assert load_demo(DEMO_FILE).max_projects >= 1
+
+
+def test_an_invalid_demo_file_says_where(tmp_path):
+    path = tmp_path / "demo.toml"
+    path.write_text('source_url = "https://example.com"\nguest_hours = 0\n')
+    with pytest.raises(DemoConfigError, match=r"demo\.toml: guest_hours"):
+        load_demo(path)
+
+
+def test_the_deployment_says_whether_its_a_demo_without_a_login(pipeline, queue, users):
+    with TestClient(create_app(pipeline, queue, users)) as client:
+        assert client.get("/deployment").json() == {"demo": None}
+    with demo_app(pipeline, queue, users, max_projects=2) as client:
+        assert client.get("/deployment").json() == {
+            "demo": {"source_url": "https://example.com/mythra", "guest_hours": 24, "max_projects": 2, "max_scenes": 5,
+                     "max_project_mb": 200}
+        }
+
+
+# Guests
+
+
+def test_a_guest_is_logged_in_until_they_expire(pipeline, queue, users):
+    with demo_app(pipeline, queue, users) as client:
+        login = start_guest(client)
+        me = client.get("/auth/me", headers={"Authorization": f"Bearer {login['token']}"}).json()
+    assert me["username"].startswith("guest-")
+    assert me["must_change_password"] is False
+    expires = datetime.fromisoformat(me["expires_at"])
+    assert timedelta(hours=23) < expires - datetime.now(UTC) <= timedelta(hours=24)
+
+
+def test_only_a_demo_starts_guests(client):
+    assert client.post("/auth/guest", json={}).status_code == 404
+
+
+def test_a_full_demo_starts_no_more_guests(pipeline, queue, users):
+    with demo_app(pipeline, queue, users, max_guests=1) as client:
+        start_guest(client)
+        response = client.post("/auth/guest", json={"address": "198.51.100.1"})
+    assert response.status_code == 503
+    assert response.json()["detail"] == "The demo is full right now. Try again later."
+
+
+def test_an_address_starts_a_few_guests_an_hour(pipeline, queue, users):
+    with demo_app(pipeline, queue, users, guests_per_address_per_hour=1) as client:
+        start_guest(client, "203.0.113.7")
+        refused = client.post("/auth/guest", json={"address": "203.0.113.7"})
+        start_guest(client, "198.51.100.1")
+    assert refused.status_code == 429
+
+
+def test_the_throttle_forgets_after_an_hour():
+    clock = [1000.0]
+    throttle = GuestThrottle(2, clock=lambda: clock[0])
+    throttle.take("a")
+    throttle.take("a")
+    with pytest.raises(TooManyGuestsError):
+        throttle.take("a")
+    clock[0] += 3600
+    throttle.take("a")
+
+
+# What a guest reaches
+
+
+def test_a_guest_reaches_only_their_own_projects(pipeline, queue, users, suffix):
+    users.create_user("admin", "admin-password")
+    with demo_app(pipeline, queue, users) as client:
+        first, second = as_guest(client), as_guest(client)
+        project = create(client, first)
+        scene = client.post(f"/projects/{project}/scenes", json={}, headers=first).json()["number"]
+        job = client.post(f"/projects/{project}/scenes/{scene}/jobs", json={"step": "script"}, headers=first).json()
+
+        assert [each["id"] for each in client.get("/projects", headers=first).json()] == [project]
+        assert client.get("/projects", headers=second).json() == []
+        for path in (f"/projects/{project}", f"/projects/{project}/scenes", f"/projects/{project}/jobs",
+                     f"/projects/{project}/scenes/{scene}/slots/script/file", f"/jobs/{job['id']}"):
+            response = client.get(path, headers=second)
+            assert response.status_code == 404, path
+        assert client.post(f"/jobs/{job['id']}/cancel", headers=second).status_code == 404
+        assert client.delete(f"/projects/{project}", headers=second).status_code == 404
+        suggest = {"field": "premise", "draft": {}, "project_id": project}
+        suggestion = client.post("/suggestions", json=suggest, headers=second)
+        assert suggestion.status_code == 404
+        assert client.get(f"/projects/{project}", headers=first).status_code == 200
+
+        # Whoever runs the demo sees every project.
+        token = users.login("admin", "admin-password").token
+        listed = client.get("/projects", headers={"Authorization": f"Bearer {token}"}).json()
+    assert [each["id"] for each in listed] == [project]
+
+
+def test_a_guests_project_id_ends_with_a_suffix(pipeline, queue, users, suffix):
+    users.create_user("admin", "admin-password")
+    with demo_app(pipeline, queue, users) as client:
+        assert create(client, as_guest(client)) == "my-film-abc123"
+        token = users.login("admin", "admin-password").token
+        assert create(client, {"Authorization": f"Bearer {token}"}) == "my-film"
+    assert pipeline.store.project_owner("my-film-abc123") != pipeline.store.project_owner("my-film")
+
+
+def test_a_long_title_leaves_room_for_the_suffix(pipeline, queue, users, suffix):
+    with demo_app(pipeline, queue, users) as client:
+        project = create(client, as_guest(client), "A" * 80)
+    assert project == "a" * 57 + "-abc123"
+
+
+# What a guest may use
+
+
+def test_a_guest_keeps_a_few_projects(pipeline, queue, users, suffix):
+    with demo_app(pipeline, queue, users, max_projects=1) as client:
+        guest = as_guest(client)
+        create(client, guest)
+        response = client.post("/projects", json={"title": "Another", "premise": "A test."}, headers=guest)
+    assert response.status_code == 400
+    assert response.json()["detail"] == "A guest can keep 1 projects at once in this demo. Delete one first."
+
+
+def test_a_guests_project_has_a_few_scenes(pipeline, queue, users, suffix):
+    with demo_app(pipeline, queue, users, max_scenes=1) as client:
+        guest = as_guest(client)
+        project = create(client, guest)
+        assert client.post(f"/projects/{project}/scenes", json={}, headers=guest).status_code == 201
+        response = client.post(f"/projects/{project}/scenes", json={}, headers=guest)
+    assert response.status_code == 400
+    assert "1 scenes" in response.json()["detail"]
+
+
+def test_uploads_stop_once_a_project_is_full(pipeline, queue, users, suffix):
+    with demo_app(pipeline, queue, users, max_project_mb=1) as client:
+        guest = as_guest(client)
+        project = create(client, guest)
+        files = {"file": ("logo.png", b"not checked before the room", "image/png")}
+        pipeline.store.media.write(f"{project}/big.bin", bytes(1024 * 1024))
+        response = client.post(f"/projects/{project}/graphics", data={"name": "Logo"}, files=files, headers=guest)
+    assert response.status_code == 400
+    assert "1 MB" in response.json()["detail"]
+
+
+# What a demo leaves out
+
+
+def test_a_demo_has_no_settings_or_media_routes(pipeline, queue, users):
+    users.create_user("admin", "admin-password")
+    with demo_app(pipeline, queue, users) as client:
+        headers = {"Authorization": f"Bearer {users.login('admin', 'admin-password').token}"}
+        for path in ("/settings/keys", "/settings/default-models", "/settings/prices", "/media/orphans"):
+            assert client.get(path, headers=headers).status_code == 404, path
+
+
+def test_a_demo_lists_other_platforms_models_as_not_in_it(pipeline, queue, users):
+    with demo_app(pipeline, queue, users) as client:
+        guest = as_guest(client)
+        models = client.get("/models", headers=guest).json()
+        others = [model for model in models if model["platform"] not in DEMO_PLATFORMS]
+        assert others, "the catalog lists other platforms' models"
+        assert {model["unavailable"] for model in others} == {NOT_IN_DEMO}
+        assert all(model["unavailable"] is None for model in models if model["platform"] == "mock")
+        assert any(model["platform"] == "local" for model in others)
+
+        other = next(model for model in others if model["type"] == "text")
+        response = client.post("/projects", json={
+            "title": "Real", "premise": "A test.", "models": {"text": {"platform": other["platform"],
+                                                                        "model_id": other["id"]}},
+        }, headers=guest)
+    assert response.status_code == 400
+    assert NOT_IN_DEMO in response.json()["detail"]
+
+
+def test_a_demo_makes_no_client_of_another_platform(pipeline, queue, users):
+    with demo_app(pipeline, queue, users):
+        model = next(model for model in pipeline.available_models(ModelType.IMAGE) if model.platform == "local")
+        with pytest.raises(PlatformNotRunError, match=NOT_IN_DEMO):
+            BaseClient.get_client_class(model.platform, model.type)(model)
+        mock = next(model for model in pipeline.available_models(ModelType.IMAGE) if model.platform == "mock")
+        BaseClient.get_client_class(mock.platform, mock.type)(mock)
+    # An app that isn't a demo runs every platform again.
+    create_app(pipeline, queue, users)
+    BaseClient.get_client_class(model.platform, model.type)(model)
+
+
+# Sweeping expired guests
+
+
+def charges(db_sessions, user_id: int) -> int:
+    with db_sessions() as session:
+        return session.scalar(select(func.count()).select_from(ChargeRow).where(ChargeRow.user_id == user_id)) or 0
+
+
+def guest_with_project(pipeline, users, db_sessions, expires_at: datetime, title: str) -> tuple[int, str]:
+    guest = users.create_guest(expires_at).user
+    project = pipeline.create_project(title, "A test.", owner_id=guest.id).id
+    pipeline.store.media.write(f"{project}/file.bin", b"media")
+    with db_sessions.begin() as session:
+        session.add(ChargeRow(user_id=guest.id, project_id=project, kind="suggestion", model="mock/mock-text",
+                              usage={}, succeeded=True))
+    return guest.id, project
+
+
+def test_a_sweep_deletes_expired_guests_with_what_they_made(pipeline, users, queue, db_sessions):
+    gone, old = guest_with_project(pipeline, users, db_sessions, NOW - timedelta(minutes=1), "Old")
+    kept, new = guest_with_project(pipeline, users, db_sessions, NOW + timedelta(hours=1), "New")
+
+    swept = sweep_guests(pipeline, users, queue, NOW)
+
+    assert len(swept) == 1 and swept[0].startswith("guest-")
+    assert not pipeline.store.project_exists(old)
+    assert not pipeline.store.media.path(old).exists()
+    assert charges(db_sessions, gone) == 0
+    with db_sessions() as session:
+        assert session.get(UserRow, gone) is None
+        assert session.get(UserRow, kept) is not None
+    assert pipeline.store.project_exists(new)
+    assert charges(db_sessions, kept) == 1
+
+
+def test_a_sweep_waits_for_a_guests_running_job(pipeline, users, queue, db_sessions):
+    guest, project = guest_with_project(pipeline, users, db_sessions, NOW - timedelta(minutes=1), "Busy")
+    scene = pipeline.new_scene(project)
+    running = queue.enqueue_run(project, scene, "run", step="script", user_id=guest)
+    queue.claim("test-worker")
+    queued = queue.enqueue_run(project, scene, "run", step="voice", user_id=guest)
+
+    assert sweep_guests(pipeline, users, queue, NOW) == []
+
+    assert pipeline.store.project_exists(project)
+    assert queue.get(queued.id).status == "cancelled"
+    assert queue.get(running.id).status == "running"
+    with db_sessions() as session:
+        assert session.get(UserRow, guest) is not None

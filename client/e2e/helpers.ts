@@ -5,8 +5,14 @@ import { API_URL } from "./servers";
 export const GENERATED = "generated-password";
 export const ALICE_PASSWORD = "alice's own password";
 
-/** A fresh fake API: "mythra" still has a generated password, "alice" chose her own. */
-export async function resetApi(request: APIRequestContext, options: { failUploads?: boolean } = {}) {
+// What a guest may use in a public demo, as GET /deployment gives it.
+export const DEMO = { source_url: "https://example.com/mythra", guest_hours: 24, max_projects: 3, max_scenes: 5, max_project_mb: 200 };
+
+/** A fresh fake API: "mythra" still has a generated password, "alice" chose her own; with demo, a public demo's. */
+export async function resetApi(
+  request: APIRequestContext,
+  options: { failUploads?: boolean; demo?: typeof DEMO } = {},
+) {
   await request.post(`${API_URL}/__reset`, {
     data: {
       users: [

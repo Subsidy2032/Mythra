@@ -12,7 +12,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   me: vi.fn(),
 }));
 
-const USER = { id: 1, username: "alice", must_change_password: false };
+const USER = { id: 1, username: "alice", must_change_password: false, expires_at: null };
 
 beforeEach(() => {
   jar.clear();

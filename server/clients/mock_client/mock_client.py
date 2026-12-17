@@ -31,6 +31,12 @@ def pick[T](options: Sequence[T], seed: int | None) -> T:
     return random.choice(options) if seed is None else random.Random(seed).choice(options)
 
 
+def pick_for[T](options: Sequence[T], seed: int | None, prompt: str) -> T:
+    """One of options at random, or the one a seed and a prompt pick together: a project's images share one seed, and
+    as with a real model, what each shows still follows its own prompt."""
+    return random.choice(options) if seed is None else random.Random(f"{seed}\n{prompt}").choice(options)
+
+
 def silent_mp3(seconds: float) -> AudioOutput:
     """A real MP3 of silence, so mock audio can be played and read like a model's."""
     # MPEG-1 Layer III, 32 kbps, 44.1 kHz, mono: each 104-byte frame holds 1152 samples. A frame whose side info and

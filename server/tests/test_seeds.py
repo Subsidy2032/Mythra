@@ -248,7 +248,14 @@ def test_mock_models_take_seeds_and_make_the_same_output_for_the_same_one(store)
     mock, cat = MockImageClient(model), ImageInput(prompt="a cat")
 
     outputs = {mock.generate(cat, seed=seed) for seed in range(20)}
-    assert mock.generate(cat, seed=5) == mock.generate(cat, seed=5) == random.Random(5).choice(mock.OUTPUTS)
+    assert mock.generate(cat, seed=5) == mock.generate(cat, seed=5) == random.Random("5\na cat").choice(mock.OUTPUTS)
+    assert len(outputs) > 1
+
+
+def test_one_seed_gives_mock_images_of_different_prompts_different_colors(store):
+    mock = MockImageClient(store.load_catalog().model("mock", "mock-image"))
+
+    outputs = {mock.generate(ImageInput(prompt=f"Character {number}"), seed=5) for number in range(20)}
     assert len(outputs) > 1
 
 

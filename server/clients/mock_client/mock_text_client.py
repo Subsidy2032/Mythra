@@ -4,7 +4,8 @@ from server.clients.mock_client.mock_client import MockClient, mock_model, pick
 from server.clients.payloads import TextInput
 from server.constants.ai_platforms import ModelType
 
-# Each output is a complete scene script, so the production pipeline can run end to end on Mock.
+# Each output is a complete scene script, so the production pipeline can run end to end on Mock. Its lines are all
+# narration, with no dialogue: a dialogue shot needs lip sync, and a lip sync model finds no face in a mock picture.
 _SCRIPTS = (
     {
         "summary": "Mara drifts toward a glowing planet and decides to answer its signal.",
@@ -36,8 +37,8 @@ _SCRIPTS = (
                 "location": "orbit",
                 "characters": ["mara"],
                 "line": "Then I'll be the first.",
-                "speaker": "mara",
-                "line_kind": "dialogue",
+                "speaker": None,
+                "line_kind": "narration",
                 "sounds": [
                     {"description": "A faint radio signal crackles", "start_seconds": 1.0, "duration_seconds": 1.5},
                 ],
@@ -75,18 +76,18 @@ _SCRIPTS = (
                 "camera": "medium shot",
                 "location": "rooftop",
                 "characters": ["rhea"],
-                "line": "We both lose if we keep this up.",
-                "speaker": "rhea",
-                "line_kind": "dialogue",
+                "line": "Rhea knew they would both lose if they kept this up.",
+                "speaker": None,
+                "line_kind": "narration",
             },
             {
                 "visual": "Kai hesitates, then nods",
                 "camera": "close-up",
                 "location": "rooftop",
                 "characters": ["kai"],
-                "line": "Fine. Until sunrise.",
-                "speaker": "kai",
-                "line_kind": "dialogue",
+                "line": "So Kai agreed to a truce, until sunrise.",
+                "speaker": None,
+                "line_kind": "narration",
             },
         ],
     },

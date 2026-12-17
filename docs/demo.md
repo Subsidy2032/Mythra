@@ -1,6 +1,6 @@
 # Public demo
 
-A deployment can be a public demo: a website where anyone can try Mythra without an account or API keys. Visitors start as guests and make projects as anyone would, from the premise to the finished scene and the editor, but only the mock models run, which make placeholders (plain colours, silence, a moving square, one of three canned scripts, narrated with no dialogue, since there's no face in a mock picture to lip sync). There's no settings page, and what each guest makes is theirs alone and deleted after a while.
+A deployment can be a public demo: a website where anyone can try Mythra without an account or API keys. Visitors start as guests and make projects as anyone would, from the premise to the finished scene and the editor, but only the mock models run, which make placeholders (plain colours, silence, a moving square, one of three canned scripts, narrated with no dialogue, since there's no face in a mock picture to lip sync, and for a suggestion one of a few canned values for its field). There's no settings page, and what each guest makes is theirs alone and deleted after a while.
 
 `MYTHRA_DEMO=true` turns it on, for the API and the workers (`server/config.py`); `compose.demo.yaml` sets it, along with serving the client publicly. The code is in `server/deployment/demo.py`.
 

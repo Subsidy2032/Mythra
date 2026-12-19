@@ -1,0 +1,130 @@
+# Mythra from its ready-made images, with nothing else to download: this file is all it takes. Each release has it
+# attached as compose.yaml, set to that release's images (.github/workflows/release.yml). In a folder of its own:
+#
+#   docker compose up -d                            # the client is on https://localhost:9743
+#   docker compose logs api | grep "first user"     # the generated password of the mythra user
+#
+# Nothing has to be set. A .env file next to it can change the settings .env.example describes, such as
+# MYTHRA_CLIENT_PORT. docs/releases.md covers updating. Needs Docker Compose 2.24 or later (env_file's required).
+#
+# It stands alone, unlike the other compose files, so a change to compose.yaml's services or caddy/Caddyfile may be
+# needed here too. The images don't have the local models' libraries: those are built with compose.gpu.yaml.
+
+# Its own name, whatever the folder's, so its data is found from any folder and kept apart from a stack built from the
+# code.
+name: mythra-release
+
+x-server: &server
+  image: ghcr.io/subsidy2032/mythra-server:${MYTHRA_VERSION:-latest}
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    MYTHRA_DB_HOST: postgres
+    MYTHRA_DB_PORT: 5432
+    MYTHRA_DB_USER: mythra
+    MYTHRA_DB_PASSWORD: mythra
+    MYTHRA_DB_NAME: mythra
+    # Only the tests use it, but the server's settings ask for it.
+    MYTHRA_TEST_DB_NAME: mythra_test
+    MYTHRA_MEDIA_DIR: /data/media
+    MYTHRA_SECRET_KEY_FILE: /data/secret/secret.key
+  volumes:
+    - media:/data/media
+    # Read-only: only migrate writes it, once.
+    - secret:/data/secret:ro
+  restart: unless-stopped
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+
+services:
+  # Not published on the host, so only the services here can reach it, and its password needn't be a secret.
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: mythra
+      POSTGRES_PASSWORD: mythra
+      POSTGRES_DB: mythra
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mythra -d mythra"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+    restart: unless-stopped
+
+  # Brings the schema up to date, syncs the model catalog and makes the secret key on the first start, then exits; the
+  # api and worker start once it has succeeded.
+  migrate:
+    <<: *server
+    command: ["python", "-m", "server.db.upgrade"]
+    volumes:
+      - secret:/data/secret
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *server
+    command: ["uvicorn", "--factory", "server.api.app:app_from_settings", "--host", "0.0.0.0", "--port", "8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/openapi.json')"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  worker:
+    <<: *server
+    command: ["python", "-m", "server.production.worker"]
+    # On SIGTERM the worker finishes its current job first (see docs/api.md).
+    stop_grace_period: 10m
+
+  client:
+    image: ghcr.io/subsidy2032/mythra-client:${MYTHRA_VERSION:-latest}
+    environment:
+      MYTHRA_API_URL: http://api:8000
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+
+  # Published on localhost only; drop the 127.0.0.1: and set MYTHRA_CLIENT_HOSTNAME to reach it from other machines.
+  caddy:
+    image: caddy:2.11-alpine
+    ports:
+      - "127.0.0.1:${MYTHRA_CLIENT_PORT:-9743}:${MYTHRA_CLIENT_PORT:-9743}"
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+    depends_on:
+      - client
+
+configs:
+  # caddy/Caddyfile, which says why each setting is there.
+  caddyfile:
+    content: |
+      {
+        skip_install_trust
+        auto_https disable_redirects
+        default_sni 127.0.0.1
+      }
+
+      ${MYTHRA_CLIENT_HOSTNAME:-localhost}:${MYTHRA_CLIENT_PORT:-9743}, 127.0.0.1:${MYTHRA_CLIENT_PORT:-9743} {
+        tls internal
+        reverse_proxy client:3000
+      }
+
+volumes:
+  postgres-data:
+  media:
+  # The key providers' API keys are encrypted with in the database: back them up together.
+  secret:
+  caddy-data:
+  caddy-config:

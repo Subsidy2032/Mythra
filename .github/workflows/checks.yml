@@ -1,7 +1,7 @@
-# The server's and the client's checks, on every pull request and every push to main. They run as they do on a
-# developer's machine (README.md, Tests): the server's in Docker through scripts/server-tests.sh, the client's with
-# npm from client/. Neither needs a provider's key or a GPU: the server's tests use the mock platform and fake
-# clients, and the browser tests a fake API.
+# The server's and the client's checks, on every pull request and every push to main, and before a release's images are
+# published (release.yml). They run as they do on a developer's machine (README.md, Tests): the server's in Docker
+# through scripts/server-tests.sh, the client's with npm from client/. Neither needs a provider's key or a GPU: the
+# server's tests use the mock platform and fake clients, and the browser tests a fake API.
 #
 # Failed tests aren't retried: a test that fails by chance should fail here, with its output kept in the job's log
 # (and the browser tests' traces in the run's artifacts), so its cause can be found.
@@ -12,6 +12,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_call:
 
 permissions:
   contents: read

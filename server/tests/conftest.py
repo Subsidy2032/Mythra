@@ -49,8 +49,9 @@ TEST_SECRET = Fernet(b"bXl0aHJhLXRlc3Qtc2VjcmV0LWtleS0zMi1ieXRlcyE=")
 @pytest.fixture(autouse=True)
 def no_api_keys(monkeypatch):
     """No platform has an API key unless a test gives one (use_api_keys), and whatever a test's app sets as the key
-    source is put back afterwards."""
+    source, or as the platforms it runs (a demo's), is put back afterwards."""
     monkeypatch.setattr(BaseClient, "_key_source", NoKeys())
+    monkeypatch.setattr(BaseClient, "_runs", None)
 
 
 def use_api_keys(monkeypatch, **keys: str) -> None:

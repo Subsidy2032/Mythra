@@ -24,6 +24,8 @@ from server.deployment.settings import PlanView
 from server.production.pipeline import Pipeline
 
 router = APIRouter(prefix="/settings", tags=["settings"])
+# Whoever runs Mythra's, so a public demo leaves them out (create_app).
+DEPLOYMENT_ONLY = True
 
 
 @router.get("/default-models")

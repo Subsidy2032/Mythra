@@ -7,7 +7,7 @@ from conftest import KIT_PLATFORM, KIT_VOICES, QUIET_SPEECH, wav
 
 from server.clients.mock_client.mock_image_client import MockImageClient
 from server.clients.mock_client.mock_speech_client import MockSpeechClient
-from server.clients.mock_client.mock_text_client import SUGGESTION_PROMPT_OPENING, MockTextClient
+from server.clients.mock_client.mock_text_client import SUGGESTION_PROMPT_OPENING, MockTextClient, suggestions_for
 from server.clients.mock_client.mock_text_client import VOICES_HEADING as MOCK_VOICES_HEADING
 from server.clients.payloads import TextInput
 from server.constants.ai_platforms import Model, ModelType
@@ -291,8 +291,29 @@ def test_mock_text_client_replies_to_suggestions_with_text(store, monkeypatch):
     mock = MockTextClient(model)
     monkeypatch.setattr(random, "choice", lambda options: options[-1])
 
-    assert mock.generate(TextInput(text_prompt(request("title")))) == mock.SUGGESTIONS[-1]
+    assert mock.generate(TextInput(text_prompt(request("title")))) == mock.SUGGESTIONS["a title"][-1]
     assert mock.generate(TextInput("Write the next scene")) == mock.OUTPUTS[-1]
+
+
+@pytest.mark.parametrize(("suggestion", "options"), [
+    (lambda: request("title"), "a title"),
+    (lambda: request("premise"), "the premise"),
+    (lambda: request("style"), "the visual style"),
+    (lambda: request("name", {"kind": "character", "index": 1}), "a name for the marked character"),
+    (lambda: request("description", {"kind": "character", "index": 1}), "a description of the marked character"),
+    (lambda: request("name", {"kind": "location", "index": 0}), "a name for the marked location"),
+    (lambda: request("description", {"kind": "location", "index": 0}), "a description of the marked location"),
+    (lambda: request("name", {"kind": "prop", "index": 0}, props=[{}]), "a name for the marked prop"),
+    (lambda: request("description", {"kind": "prop", "index": 0}, props=[{}]), "a description of the marked prop"),
+    (lambda: track_request("name", 0), "a name for the marked music track"),
+    (lambda: track_request("description", 0), "a description of the marked music track"),
+    (lambda: track_request("name", 1), "a name for the marked sound effect"),
+    (lambda: track_request("description", 1), "a description of the marked sound effect"),
+    (lambda: track_request("name", 2), "a name for the marked ambience"),
+    (lambda: track_request("description", 2), "a description of the marked ambience"),
+])
+def test_mock_text_client_suggests_from_the_fields_own_options(suggestion, options):
+    assert suggestions_for(text_prompt(suggestion())) == MockTextClient.SUGGESTIONS[options]
 
 
 def test_mock_text_client_replies_to_voice_suggestions_with_a_listed_voice(store, monkeypatch):

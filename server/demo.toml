@@ -1,0 +1,21 @@
+# What a guest of a public demo may use, and for how long (server/deployment/demo.py, docs/demo.md). A deployment is a
+# demo when MYTHRA_DEMO is true (compose.demo.yaml sets it). Only the mock models run in a demo, whatever this file says.
+#
+# A demo has no settings page, so these are the demo's values as they are: change them here and restart the API and
+# the workers.
+
+# Where a visitor can get Mythra, to run it themselves with real providers; the login page and the app bar link to it.
+source_url = "https://github.com/Subsidy2032/Mythra"
+
+# How long a guest, and everything they made, lasts from when they start.
+guest_hours = 24
+# How many guests there can be at once; past it, visitors are told the demo is full.
+max_guests = 300
+# How many guests one visitor's address can start in an hour.
+guests_per_address_per_hour = 5
+
+# What one guest can have at once.
+max_projects = 3
+max_scenes = 5
+# The media files of one of their projects, uploaded and generated, in megabytes; uploads past it are refused.
+max_project_mb = 200

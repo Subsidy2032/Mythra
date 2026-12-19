@@ -35,7 +35,10 @@ export class CookieJar {
 
 export const jar = new CookieJar();
 
-export const headersMock = { cookies: async () => jar };
+/** The request's headers, as headers() returns them. Tests that read them set them in beforeEach. */
+export const requestHeaders = { current: new Headers() };
+
+export const headersMock = { cookies: async () => jar, headers: async () => requestHeaders.current };
 
 export const navigationMock = {
   redirect: (url: string): never => {

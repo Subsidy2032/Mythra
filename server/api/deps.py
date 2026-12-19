@@ -1,5 +1,6 @@
 """What routes get injected: the app's pipeline, job queue and users, the checks that an edit can be saved beside what
-the project's jobs are generating, and the logged-in user (required on every route but logging in, see create_app)."""
+the project's jobs are generating, the logged-in user (required on every route but logging in, see create_app), and in
+a public demo, the checks that a guest reaches only their own projects and stays within what they may use."""
 
 from typing import Annotated, Any
 
@@ -7,9 +8,11 @@ from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from server.auth.users import AuthenticationError, PasswordChangeRequiredError, User, UserStore
+from server.deployment.demo import Demo, DemoLimitError
 from server.production.jobs import JobQueue
 from server.production.models import AssetKind
 from server.production.pipeline import Pipeline
+from server.production.store import ProjectNotFoundError
 from server.production.target import Action, Target
 
 
@@ -25,7 +28,13 @@ def get_users(request: Request) -> UserStore:
     return request.app.state.users
 
 
+def get_demo(request: Request) -> Demo | None:
+    """What a guest may use, when this is a public demo; None otherwise."""
+    return request.app.state.demo
+
+
 PipelineDep = Annotated[Pipeline, Depends(get_pipeline)]
+DemoDep = Annotated[Demo | None, Depends(get_demo)]
 QueueDep = Annotated[JobQueue, Depends(get_queue)]
 UsersDep = Annotated[UserStore, Depends(get_users)]
 
@@ -127,3 +136,57 @@ def require_active_user(user: CurrentUserDep) -> User:
 
 # Added to every router but /auth in create_app, so a new route can't be left open by mistake.
 LoggedIn = Depends(require_active_user)
+
+ActiveUserDep = Annotated[User, Depends(require_active_user)]
+
+
+def ensure_own_project(user: User, project_id: str, pipeline: Pipeline) -> None:
+    """A guest reaches only the projects they created: anyone else's is ProjectNotFoundError, as if it didn't exist,
+    so a guest can't tell another guest's project is there. Other users reach every project."""
+    if user.guest and pipeline.store.project_owner(project_id) != user.id:
+        raise ProjectNotFoundError(f"No project {project_id!r}")
+
+
+def require_own_project(request: Request, user: ActiveUserDep, pipeline: PipelineDep, queue: QueueDep) -> None:
+    """The project a route's path names, by its project_id or the project of its job_id, is one the user may reach
+    (ensure_own_project). A route that names a project elsewhere (in its body) checks it itself."""
+    if not user.guest:
+        return
+    project_id = request.path_params.get("project_id")
+    job_id = request.path_params.get("job_id")
+    if project_id is None and job_id is not None:
+        project_id = queue.get(int(job_id)).project_id
+    if project_id is not None:
+        ensure_own_project(user, project_id, pipeline)
+
+
+# Added to every router but /auth in create_app, beside LoggedIn.
+OwnProject = Depends(require_own_project)
+
+
+def require_project_room(user: ActiveUserDep, pipeline: PipelineDep, demo: DemoDep) -> None:
+    """A guest keeps at most the demo's max_projects at once."""
+    if demo is not None and user.guest and len(pipeline.store.project_ids(owner_id=user.id)) >= demo.max_projects:
+        raise DemoLimitError(f"A guest can keep {demo.max_projects} projects at once in this demo. Delete one first.")
+
+
+def require_scene_room(project_id: str, user: ActiveUserDep, pipeline: PipelineDep, demo: DemoDep) -> None:
+    """A guest's project has at most the demo's max_scenes."""
+    if demo is not None and user.guest and len(pipeline.store.scene_numbers(project_id)) >= demo.max_scenes:
+        raise DemoLimitError(f"A project can have {demo.max_scenes} scenes in this demo. Delete one first.")
+
+
+def require_upload_room(project_id: str, user: ActiveUserDep, pipeline: PipelineDep, demo: DemoDep) -> None:
+    """A guest's upload is refused once their project's media files take the demo's max_project_mb. Each file is
+    already limited by its kind (an image to 10 MB, a track to 30 MB), so a project goes over by one file at most."""
+    if demo is not None and user.guest and pipeline.store.media.folder_bytes(project_id) >= demo.max_project_bytes:
+        raise DemoLimitError(
+            f"This project's files take the {demo.max_project_mb} MB a project can have in this demo. Delete some "
+            "uploads, or start another project."
+        )
+
+
+# In the dependencies of POST /projects, of adding a scene, and of every route that takes an upload.
+ProjectRoom = Depends(require_project_room)
+SceneRoom = Depends(require_scene_room)
+UploadRoom = Depends(require_upload_room)

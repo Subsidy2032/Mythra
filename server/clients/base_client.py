@@ -31,7 +31,7 @@ before returning or raising.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any, ClassVar, Generic, Literal, TypeVar
 
 from server.clients.api_keys import ApiKey, KeyCheck, KeySource, NoKeys, UnreadableApiKeyError
@@ -79,6 +79,11 @@ class ClientNotFoundError(LookupError):
     """No client is registered for the requested platform and model type."""
 
 
+class PlatformNotRunError(ClientNotFoundError):
+    """The platform has clients, but this process doesn't run its models (a public demo runs only the mock's, see
+    BaseClient.use_platforms)."""
+
+
 class ModelMismatchError(ValueError):
     """A client was given a model from another platform or of another type."""
 
@@ -92,6 +97,10 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
     _api_keys: ClassVar[dict[str, ApiKey]] = {}
     # Where clients get their platform's key: the process gives it when it starts (use_key_source).
     _key_source: ClassVar[KeySource] = NoKeys()
+    # The platforms whose models this process runs, None for every one; and why the others don't run, in words for the
+    # person (use_platforms).
+    _runs: ClassVar[frozenset[str] | None] = None
+    _not_run_reason: ClassVar[str] = ""
 
     platform: ClassVar[str]
     model_type: ClassVar[ModelType]
@@ -154,6 +163,10 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
     def __init__(self, model: Model) -> None:
         if model.platform != self.platform or model.type is not self.model_type:
             raise ModelMismatchError(f"{model} is not a {self.platform} {self.model_type.value} model")
+        # Every call of a model goes through a client, so this is where a platform this process doesn't run stops.
+        reason = self.not_run(model.platform)
+        if reason is not None:
+            raise PlatformNotRunError(reason)
         self.model = model
         # What the last call used, when the provider reported it (set by generate()).
         self.usage: Usage | None = None
@@ -185,6 +198,21 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
     def use_key_source(cls, source: KeySource) -> None:
         """Where every client in this process gets its platform's API key from now on."""
         BaseClient._key_source = source
+
+    @classmethod
+    def use_platforms(cls, platforms: Collection[str] | None, reason: str = "") -> None:
+        """Run only the models of these platforms in this process from now on (None: every platform's). The others'
+        clients stay registered, so their models are still listed, but making a client of one is refused
+        (PlatformNotRunError), saying reason."""
+        BaseClient._runs = None if platforms is None else frozenset(platforms)
+        BaseClient._not_run_reason = reason
+
+    @classmethod
+    def not_run(cls, platform: str) -> str | None:
+        """Why this process doesn't run the platform's models, in words for the person; None when it does."""
+        if BaseClient._runs is None or platform in BaseClient._runs:
+            return None
+        return BaseClient._not_run_reason or f"This deployment doesn't run {platform}'s models"
 
     @classmethod
     def key_platforms(cls) -> dict[str, ApiKey]:

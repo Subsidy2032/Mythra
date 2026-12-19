@@ -1,0 +1,11 @@
+# HTTPS for a public demo (compose.demo.yaml publishes ports 80 and 443).
+#
+# The certificate comes from Let's Encrypt for MYTHRA_CLIENT_HOSTNAME, whose DNS has to point at this machine, and is
+# kept in the caddy-data volume. Caddy sets X-Forwarded-For to the visitor's address itself, ignoring one a visitor
+# sends, and the client gives it to the API, which counts the guests each address starts (server/demo.toml). Behind a
+# CDN or another proxy, list its addresses in trusted_proxies, or every visitor counts as the proxy.
+
+{$MYTHRA_CLIENT_HOSTNAME} {
+	encode zstd gzip
+	reverse_proxy client:3000
+}

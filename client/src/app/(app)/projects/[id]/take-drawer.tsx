@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, useTransition, type FormEvent, type Keyboa
 
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
+import { ModelOptions } from "@/components/model-options";
 import { StateBadge } from "@/components/state-badge";
 import type { SaveState } from "@/lib/action-errors";
 import type {
@@ -1124,12 +1125,7 @@ function ModelChoice({
               {chosen.model_id} ({chosen.platform}), can&apos;t run
             </option>
           )}
-          {models.map((model) => (
-            <option key={keyOf(model)} value={keyOf(model)} disabled={model.unavailable !== null}>
-              {model.id} ({model.platform}){model.is_default ? ", default" : ""}
-              {model.unavailable !== null ? ", needs an API key" : ""}
-            </option>
-          ))}
+          <ModelOptions models={models} />
         </select>
       </label>
       <p className={controls.hint}>

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError, changePassword, login, me } from "@/lib/api";
+import { ApiError, changePassword, createGuest, getDeployment, login, me } from "@/lib/api";
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -23,7 +23,7 @@ function lastRequest() {
   return { url, ...init, body: init?.body === undefined ? undefined : JSON.parse(String(init.body)) };
 }
 
-const USER = { id: 1, username: "mythra", must_change_password: true };
+const USER = { id: 1, username: "mythra", must_change_password: true, expires_at: null };
 
 describe("requests", () => {
   it("logs in with a JSON body and no token", async () => {
@@ -46,6 +46,24 @@ describe("requests", () => {
       method: "GET",
       headers: { Authorization: "Bearer t1" },
       body: undefined,
+    });
+  });
+
+  it("asks whether this is a demo without a token", async () => {
+    respond(200, { demo: null });
+    expect(await getDeployment()).toEqual({ demo: null });
+    expect(lastRequest()).toMatchObject({ url: "http://api.test/deployment", method: "GET", headers: {} });
+  });
+
+  it("starts a guest with the visitor's address", async () => {
+    const guest = { ...USER, must_change_password: false, expires_at: "2026-12-16T12:00:00Z" };
+    respond(201, { token: "t2", user: guest });
+    expect(await createGuest("203.0.113.7")).toEqual({ token: "t2", user: guest });
+    expect(lastRequest()).toMatchObject({
+      url: "http://api.test/auth/guest",
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: { address: "203.0.113.7" },
     });
   });
 

@@ -386,6 +386,27 @@ class LoginRequest(Body):
     password: Password
 
 
+class GuestRequest(Body):
+    # The visitor's address, as the client saw it; null when it couldn't tell.
+    address: str | None = Field(default=None, max_length=100)
+
+
+class DemoOut(BaseModel):
+    """What a guest of a public demo may use: how long they last, and how much they can make; and where to get Mythra,
+    to run it with real providers."""
+
+    source_url: str
+    guest_hours: int
+    max_projects: int
+    max_scenes: int
+    max_project_mb: int
+
+
+class DeploymentOut(BaseModel):
+    # What a guest may use when this is a public demo; null otherwise.
+    demo: DemoOut | None
+
+
 class PasswordChange(Body):
     current_password: Password
     new_password: Password

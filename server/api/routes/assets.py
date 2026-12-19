@@ -7,7 +7,7 @@ An asset has a main image and may have extra ones (a side view, an open box). Th
 from fastapi import APIRouter, UploadFile
 from fastapi.responses import FileResponse
 
-from server.api.deps import AssetFree, CurrentUserDep, Editable, ExtraImageFree, PipelineDep, QueueDep
+from server.api.deps import AssetFree, CurrentUserDep, Editable, ExtraImageFree, PipelineDep, QueueDep, UploadRoom
 from server.api.schemas import AssetOut, ChangeRequest, ExtraImageCreate, ExtraImageUpdate, SeedChoice, TakeChoice
 from server.production.dependents import Dependent
 from server.production.jobs import Job
@@ -109,7 +109,7 @@ def dependents(
     return pipeline.asset_dependents(project_id, kind, asset_id, image=image)
 
 
-@router.post(ASSET + "/takes", status_code=201, dependencies=[AssetFree])
+@router.post(ASSET + "/takes", status_code=201, dependencies=[AssetFree, UploadRoom])
 def upload_take(
     project_id: str, kind: AssetKind, asset_id: str, file: UploadFile, pipeline: PipelineDep, image: str | None = None
 ) -> Slot:

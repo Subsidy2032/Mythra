@@ -22,6 +22,8 @@ ENV_FILE = SERVER_DIR.parent / ".env"
 ALEMBIC_INI_FILE = SERVER_DIR / "alembic.ini"
 MODEL_LIMITS_FILE = SERVER_DIR / "model_limits.toml"
 MODEL_PRICES_FILE = SERVER_DIR / "model_prices.toml"
+# What a guest of a public demo may use (server/deployment/demo.py).
+DEMO_FILE = SERVER_DIR / "demo.toml"
 # The secret key providers' API keys are encrypted with (server/deployment/secret.py), made by the migrate step when
 # running from the venv; Docker Compose keeps it in a volume of its own instead (MYTHRA_SECRET_KEY_FILE).
 SECRET_KEY_FILE = SERVER_DIR / "data" / "secret.key"

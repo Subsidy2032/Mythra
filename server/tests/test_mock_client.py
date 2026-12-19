@@ -4,7 +4,7 @@ import pytest
 
 from server.clients.base_client import BaseClient
 from server.clients.mock_client.mock_speech_client import MockSpeechClient
-from server.clients.payloads import MusicInput, SoundInput, TextInput
+from server.clients.payloads import ImageInput, MusicInput, SoundInput, TextInput
 from server.constants import ai_platforms
 from server.production.audio import read_audio
 
@@ -40,8 +40,12 @@ class TestMockClientForEveryType:
 
     @pytest.fixture
     def any_input(self, model_type):
-        """An input the client takes; those that pick an output ignore what's in it."""
-        return TextInput("any prompt") if model_type is ai_platforms.ModelType.TEXT else "any prompt"
+        """An input the client takes; those that pick an output ignore what's in it, but for the prompt."""
+        typed = {
+            ai_platforms.ModelType.TEXT: TextInput("any prompt"),
+            ai_platforms.ModelType.IMAGE: ImageInput("any prompt"),
+        }
+        return typed.get(model_type, "any prompt")
 
     def test_has_outputs(self, client):
         assert client.OUTPUTS

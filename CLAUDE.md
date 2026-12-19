@@ -4,10 +4,10 @@ Mythra makes short films and commercials from a premise: a script, reference ima
 
 ## Layout
 
-- `server/`: Python. Includes the HTTP API (`api/`, FastAPI), the production pipeline (`production/`: steps, jobs, the worker, the editor's timing), one client per model provider (`clients/`), the database (`db/`, SQLAlchemy and Alembic), costs (`costs/`), and what a deployment sets for itself on the settings page (`deployment/`: providers' keys, its prices and limits).
+- `server/`: Python. Includes the HTTP API (`api/`, FastAPI), the production pipeline (`production/`: steps, jobs, the worker, the editor's timing), one client per model provider (`clients/`), the database (`db/`, SQLAlchemy and Alembic), costs (`costs/`), and what a deployment sets for itself (`deployment/`: providers' keys, its prices and limits on the settings page, and a public demo's guests).
 - `client/`: the web client, Next.js and React. It talks to the API from server actions (`src/lib/api.ts`). The editor's rules live in `src/lib/timeline.ts`.
-- `docs/`: how it works. `api.md` (the API, jobs, errors), `client.md`, `editor.md`, `workflows.md`, `model-catalog.md`, `local-models.md`, and `backlog.md` for what's deliberately left for later.
-- `compose.yaml`, `compose.dev.yaml`, `compose.gpu.yaml`: everything runs in Docker.
+- `docs/`: how it works. `api.md` (the API, jobs, errors), `client.md`, `editor.md`, `workflows.md`, `model-catalog.md`, `local-models.md`, `demo.md` (a public demo on the mock models), and `backlog.md` for what's deliberately left for later.
+- `compose.yaml`, `compose.dev.yaml`, `compose.gpu.yaml`, `compose.demo.yaml` (a public demo): everything runs in Docker.
 - `scripts/`: helper scripts, such as `server-tests.sh`.
 
 ## Running it

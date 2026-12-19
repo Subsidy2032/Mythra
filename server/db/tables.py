@@ -107,6 +107,8 @@ class ProjectRow(Base):
     rules: Mapped[list] = mapped_column(JSONB, server_default="[]")
     version: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Who created it; NULL for projects made before owners were recorded. A guest sees only their own (docs/demo.md).
+    owner_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), index=True)
 
 
 class CharacterRow(Base):
@@ -411,7 +413,8 @@ class LimitUseRow(Base):
 
 
 class UserRow(Base):
-    """Someone who can log in to the client. The first one, "mythra", is created when the API starts."""
+    """Someone who can log in to the client. The first one, "mythra", is created when the API starts; a public demo
+    creates guests, who expire."""
 
     __tablename__ = "users"
 
@@ -422,6 +425,9 @@ class UserRow(Base):
     # Set for generated passwords: the user has to choose a new one before doing anything else.
     must_change_password: Mapped[bool] = mapped_column(Boolean, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Set for a guest of a public demo: when they're deleted with everything they made (docs/demo.md). NULL for every
+    # other user.
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
 
 
 class SessionRow(Base):

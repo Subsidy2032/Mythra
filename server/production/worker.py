@@ -11,6 +11,9 @@ A target waits, rather than starts, while one of its dependencies is being gener
 before its own: "redo the keyframe", then "make the video", makes the video from the new keyframe. A target whose
 dependencies aren't done, with nothing earlier to make them, fails its job, as running the step directly would. A
 failure or a cancel stops a job from starting more targets; those it started finish, since they're paid for.
+
+In a public demo (MYTHRA_DEMO), it runs only the mock models, and deletes expired guests with everything they made every
+few minutes (server/deployment/demo.py).
 """
 
 import logging
@@ -18,12 +21,16 @@ import os
 import signal
 import socket
 import threading
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
+from server.auth.users import UserStore
 from server.clients.base_client import BaseClient
 from server.clients.errors import ProviderError
 from server.config import get_settings
+from server.deployment.demo import DEMO_PLATFORMS, NOT_IN_DEMO, SWEEP_EVERY, sweep_guests
 from server.logs import configure_logging, log_context, log_event
 from server.production.failures import Failure, failure_of
 from server.production.jobs import HEARTBEAT_SECONDS, DailyLimitError, Job, JobQueue
@@ -83,8 +90,11 @@ class Worker:
         *,
         threads: int | None = None,
         limits: LimitSource | None = None,
+        demo: bool = False,
     ) -> None:
+        """demo: whether this is a public demo's worker, which deletes expired guests as it goes (run_forever)."""
         self.pipeline = pipeline
+        self.demo = demo
         self.queue = queue
         self.name = name or f"{socket.gethostname()}:{os.getpid()}"
         self.threads = threads or get_settings().mythra_worker_threads
@@ -119,8 +129,12 @@ class Worker:
         heartbeat = threading.Thread(target=self._beat, name="heartbeat", daemon=True)
         heartbeat.start()
         log_event(logger, logging.INFO, "worker started", worker=self.name, threads=self.threads)
+        swept: float | None = None
         try:
             while not (self._stopping.is_set() and not self._runs):
+                if self.demo and (swept is None or time.monotonic() - swept >= SWEEP_EVERY.total_seconds()):
+                    self.sweep()
+                    swept = time.monotonic()
                 self.schedule(claim=not self._stopping.is_set())
                 self.wait(poll_seconds)
         finally:
@@ -128,6 +142,15 @@ class Worker:
             heartbeat.join()
             self._pool.shutdown()
         log_event(logger, logging.INFO, "worker stopped", worker=self.name)
+
+    def sweep(self) -> None:
+        """Delete a demo's expired guests with what they made; a failure is logged, and the next sweep tries again."""
+        try:
+            sweep_guests(self.pipeline, UserStore(self.pipeline.store.sessions), self.queue, datetime.now(UTC))
+        except Exception as error:
+            failure = failure_of(error)
+            log_event(logger, logging.ERROR, "sweeping guests failed", error=failure.detail, ref=failure.ref,
+                      exc_info=True)
 
     def stop(self) -> None:
         self._stopping.set()
@@ -426,7 +449,10 @@ def main() -> None:
     pipeline.keys.check()
     BaseClient.use_key_source(pipeline.keys)
     settings = get_settings()
-    worker = Worker(pipeline, JobQueue(pipeline.store.sessions), threads=settings.mythra_worker_threads)
+    # A demo runs only the mock models, as its API does.
+    BaseClient.use_platforms(DEMO_PLATFORMS if settings.mythra_demo else None, NOT_IN_DEMO)
+    worker = Worker(pipeline, JobQueue(pipeline.store.sessions), threads=settings.mythra_worker_threads,
+                    demo=settings.mythra_demo)
     worker.run_forever(settings.mythra_worker_poll_seconds)
 
 

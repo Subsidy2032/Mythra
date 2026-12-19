@@ -10,7 +10,22 @@ export type User = {
   id: number;
   username: string;
   must_change_password: boolean;
+  // ISO 8601: when a guest of a public demo is deleted with everything they made; null for every other user.
+  expires_at: string | null;
 };
+
+/** What a guest of a public demo may use: how long they last, and how much they can make; and where to get Mythra. */
+export type Demo = {
+  // Where a visitor can get Mythra, to run it themselves with real providers.
+  source_url: string;
+  guest_hours: number;
+  max_projects: number;
+  max_scenes: number;
+  max_project_mb: number;
+};
+
+/** What kind of deployment this is: a public demo (what a guest may use there), or not (null). */
+export type Deployment = { demo: Demo | null };
 
 export type Login = {
   token: string;
@@ -1028,6 +1043,16 @@ export function login(username: string, password: string): Promise<Login> {
 
 export function me(token: string): Promise<User> {
   return request("/auth/me", { token });
+}
+
+/** Whether this is a public demo; asked before anyone logs in. */
+export function getDeployment(): Promise<Deployment> {
+  return request("/deployment");
+}
+
+/** A new guest of a public demo. address: the visitor's, as this server saw it, for how many guests it may start. */
+export function createGuest(address: string | null): Promise<Login> {
+  return request("/auth/guest", { method: "POST", body: { address } });
 }
 
 export function changePassword(token: string, currentPassword: string, newPassword: string): Promise<User> {

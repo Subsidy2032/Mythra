@@ -22,7 +22,7 @@ beforeEach(() => {
 });
 
 it("changes the password with the session's token, then goes home", async () => {
-  vi.mocked(changePassword).mockResolvedValue({ id: 1, username: "mythra", must_change_password: false });
+  vi.mocked(changePassword).mockResolvedValue({ id: 1, username: "mythra", must_change_password: false, expires_at: null });
   expect(await redirectOf(changeOwnPassword(undefined, formData(FIELDS)))).toBe("/");
   expect(changePassword).toHaveBeenCalledWith("t1", "generated", "a new password");
 });

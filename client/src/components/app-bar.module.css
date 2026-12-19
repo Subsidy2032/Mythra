@@ -68,6 +68,28 @@
   outline-offset: 1px;
 }
 
+/* A public demo's mark, in place of the settings: its title says what the demo is. */
+.demo {
+  padding: 4px 10px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 999px;
+  cursor: help;
+}
+
+/* Beside a demo's mark: where to get Mythra, to run it with real providers. */
+.source {
+  font-size: 0.85rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.source:hover {
+  color: var(--text);
+}
+
 /* Light, dark or the system's: a segmented control, the choice lit. */
 .themeSwitch {
   display: flex;

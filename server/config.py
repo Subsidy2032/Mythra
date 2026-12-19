@@ -38,6 +38,10 @@ class Settings(BaseSettings):
     # "text" for reading in a terminal, "json" (one object per line) for a log collector.
     mythra_log_format: Literal["text", "json"] = "text"
 
+    # A public demo (docs/demo.md): guests try Mythra on the mock models alone, each seeing only their own projects,
+    # without the settings page. What a guest may use is in server/demo.toml.
+    mythra_demo: bool = False
+
     # Where the Ollama service that runs local text models listens (see docs/local-models.md).
     mythra_ollama_url: str = "http://127.0.0.1:11434"
 

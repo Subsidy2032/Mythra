@@ -150,6 +150,7 @@ test("running the scene says what it will make, and its shots wait for the refer
     "Scene1",
   ]);
   await dialog.getByRole("button", { name: "Run" }).click();
+  await expect(jobsBar(page)).toContainText("Everything in Scene 1");
   await moveJobs(request, "finish");
 
   await expect(jobsBar(page)).toBeHidden();
@@ -552,6 +553,7 @@ test("a keyframe take is changed by describing the change, saying first what tha
   await expect(warning).toContainText("The speaker's face has to be marked again on the new keyframe.");
   await drawer(page).getByLabel(/Change take 1/).fill("Remove the water drops");
   await drawer(page).getByRole("button", { name: "Change take 1" }).click();
+  await expect(jobsBar(page)).toContainText("Change of keyframe take 1 · Scene 1, Shot 2");
   await expect(drawer(page).getByRole("button", { name: "Change take 1" })).toBeDisabled();
   const queued = (await apiState(request)).jobs.at(-1);
   expect([queued.kind, queued.step, queued.shot, queued.take, queued.change]).toEqual([
@@ -596,6 +598,7 @@ test("a video take is changed with reference images: those it was made from firs
 
   await drawer(page).getByLabel(/Change take 1/).fill("Make her turn toward the window");
   await drawer(page).getByRole("button", { name: "Change take 1" }).click();
+  await expect(jobsBar(page)).toContainText("Change of video take 1 · Scene 1, Shot 2");
   await expect(drawer(page).getByRole("button", { name: "Change take 1" })).toBeDisabled();
   const queued = (await apiState(request)).jobs.at(-1);
   expect([queued.kind, queued.step, queued.shot, queued.change, queued.references]).toEqual([

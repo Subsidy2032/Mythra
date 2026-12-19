@@ -12,7 +12,9 @@ from server.api.deps import (
     LocationFree,
     PipelineDep,
     ProjectFree,
+    ProjectRoom,
     PropFree,
+    UploadRoom,
 )
 from server.api.schemas import (
     BibleEntryCreate,
@@ -32,6 +34,7 @@ from server.api.schemas import (
     VoiceChoice,
 )
 from server.constants.ai_platforms import ModelType
+from server.deployment.demo import guest_id_suffix
 from server.production.models import Character, Location, ModelChoice, Project, Prop, Shot
 from server.production.workflow import workflow_files
 
@@ -47,18 +50,20 @@ def project_rules() -> ProjectRulesOut:
 
 
 @router.get("/projects")
-def list_projects(pipeline: PipelineDep) -> list[ProjectSummary]:
-    """Every project, newest first."""
+def list_projects(pipeline: PipelineDep, user: CurrentUserDep) -> list[ProjectSummary]:
+    """Every project, newest first; for a guest of a demo, the projects they created."""
     files = workflow_files()
     return [
         ProjectSummary(**summary._asdict(), workflow_name=files[summary.workflow].name if summary.workflow in files
                        else summary.workflow)
-        for summary in pipeline.store.project_summaries()
+        for summary in pipeline.store.project_summaries(owner_id=user.id if user.guest else None)
     ]
 
 
-@router.post("/projects", status_code=201)
-def create_project(body: ProjectCreate, pipeline: PipelineDep) -> Project:
+@router.post("/projects", status_code=201, dependencies=[ProjectRoom])
+def create_project(body: ProjectCreate, pipeline: PipelineDep, user: CurrentUserDep) -> Project:
+    """A project owned by the user. A guest's ID, made from the title, ends with a random suffix, so guests' titles
+    never clash."""
     models = {model_type: ModelChoice(**choice.model_dump()) for model_type, choice in body.models.items()}
     return pipeline.create_project(
         body.title,
@@ -71,6 +76,8 @@ def create_project(body: ProjectCreate, pipeline: PipelineDep) -> Project:
         seeds=body.seeds,
         workflow=body.workflow,
         workflow_choices=body.workflow_choices,
+        owner_id=user.id,
+        id_suffix=guest_id_suffix() if user.guest else None,
     )
 
 
@@ -140,7 +147,7 @@ def set_narrator_voice(project_id: str, platform: str, body: VoiceChoice, pipeli
 Consent = Annotated[bool, Form()]
 
 
-@router.put(PROJECT + "/characters/{character_id}/voice-sample", dependencies=[Editable])
+@router.put(PROJECT + "/characters/{character_id}/voice-sample", dependencies=[Editable, UploadRoom])
 def clone_character_voice(
     project_id: str, character_id: str, file: UploadFile, consent: Consent, pipeline: PipelineDep, user: CurrentUserDep
 ) -> ClonedVoiceOut:
@@ -151,7 +158,7 @@ def clone_character_voice(
     return ClonedVoiceOut.of(cloned)
 
 
-@router.put(PROJECT + "/narrator/voice-sample", dependencies=[Editable])
+@router.put(PROJECT + "/narrator/voice-sample", dependencies=[Editable, UploadRoom])
 def clone_narrator_voice(
     project_id: str, file: UploadFile, consent: Consent, pipeline: PipelineDep, user: CurrentUserDep
 ) -> ClonedVoiceOut:

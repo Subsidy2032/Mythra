@@ -3,13 +3,16 @@
 Passwords are hashed with scrypt. A login is a random token that the client keeps in a cookie and sends as
 `Authorization: Bearer <token>`; only its SHA-256 is stored. The first user, "mythra", is created with a
 generated password when the API starts (ensure_admin), and has to choose a new one after logging in.
+
+A public demo (docs/demo.md) also has guests: users made by "Try the demo", with no password anyone is given, whose
+session lasts until they expire, when they're deleted with everything they made (server/deployment/demo.py).
 """
 
 import hashlib
 import hmac
 import logging
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta
 from functools import cache
 
 from sqlalchemy import delete, func, select, update
@@ -18,13 +21,15 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from server.config import get_settings
 from server.db.engine import make_engine, make_session_factory
-from server.db.tables import SessionRow, UserRow
+from server.db.tables import ChargeRow, SessionRow, UserRow
 from server.logs import log_event
 from server.production.models import Record
 
 logger = logging.getLogger(__name__)
 
 ADMIN_USERNAME = "mythra"
+# A guest's username is this followed by random hex.
+GUEST_PREFIX = "guest-"
 MIN_PASSWORD_LENGTH = 12
 SESSION_LIFETIME = timedelta(days=14)
 
@@ -45,6 +50,12 @@ class User(Record):
     id: int
     username: str
     must_change_password: bool
+    # When a guest of a public demo is deleted with everything they made; None for every other user.
+    expires_at: datetime | None = None
+
+    @property
+    def guest(self) -> bool:
+        return self.expires_at is not None
 
 
 class Login(Record):
@@ -83,7 +94,8 @@ def _token_hash(token: str) -> str:
 
 
 def _user(row: UserRow) -> User:
-    return User(id=row.id, username=row.username, must_change_password=row.must_change_password)
+    return User(id=row.id, username=row.username, must_change_password=row.must_change_password,
+                expires_at=row.expires_at)
 
 
 def _check_new_password(new_password: str, current_password: str) -> None:
@@ -129,6 +141,40 @@ class UserStore:
             session.add(row)
             session.flush()
             return _user(row)
+
+    def create_guest(self, expires_at: datetime) -> Login:
+        """A new guest, logged in until expires_at, when they're deleted. Their password is random and given to no
+        one, so the session is the only way in."""
+        with self.sessions.begin() as session:
+            row = UserRow(username=GUEST_PREFIX + secrets.token_hex(6),
+                          password_hash=hash_password(secrets.token_urlsafe(32)), expires_at=expires_at)
+            session.add(row)
+            session.flush()
+            token = secrets.token_urlsafe(32)
+            session.add(SessionRow(token_hash=_token_hash(token), user_id=row.id, expires_at=expires_at))
+            return Login(token=token, user=_user(row))
+
+    def count_guests(self, now: datetime) -> int:
+        """How many guests haven't expired yet."""
+        with self.sessions() as session:
+            return session.scalar(select(func.count()).select_from(UserRow).where(UserRow.expires_at > now)) or 0
+
+    def expired_guests(self, now: datetime) -> list[User]:
+        """The guests whose time is up, the longest gone first."""
+        with self.sessions() as session:
+            rows = session.scalars(select(UserRow).where(UserRow.expires_at <= now).order_by(UserRow.expires_at))
+            return [_user(row) for row in rows]
+
+    def delete_guest(self, user_id: int) -> None:
+        """Delete a guest with their sessions and the record of their model calls, which would otherwise outlive them
+        (charges keep a deleted user's). Their projects have to be deleted first, with their media files."""
+        with self.sessions.begin() as session:
+            row = session.get(UserRow, user_id)
+            if row is None or row.expires_at is None:
+                raise ValueError(f"User {user_id} isn't a guest")
+            session.execute(delete(ChargeRow).where(ChargeRow.user_id == user_id))
+            session.delete(row)
+        log_event(logger, logging.INFO, "guest deleted", username=row.username)
 
     def login(self, username: str, password: str) -> Login:
         with self.sessions.begin() as session:

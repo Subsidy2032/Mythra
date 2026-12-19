@@ -32,6 +32,10 @@ docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
 
 Everything is published on localhost only. `.env.example` describes every setting, and `docs/client.md` explains how to reach the client from other machines.
 
+### A public demo
+
+`compose.demo.yaml` runs Mythra as a public website where anyone can try it as a guest, without an account or API keys: only the mock models run, there's no settings page, and each guest sees only their own projects, which are deleted after a day. `docs/demo.md` covers running it and what a guest may use.
+
 ## Example
 
 *Lost Property* is about a minute long, in two scenes. Mythra made it from a two-sentence premise: on a rainy night, the clerk in a train station's lost property office tells a little girl that nobody keeps a balloon lost a summer ago, then opens the back room, where lost things wait however long it takes. Some takes were fixed by hand in the app; the rest are as the models made them.
@@ -102,7 +106,7 @@ The **Local** platform runs open-weight models for text, images, speech, music, 
 - `server/`: Python. The HTTP API (`api/`, FastAPI), the production pipeline (`production/`: steps, jobs, the worker), one client per model provider (`clients/`), the database (`db/`, SQLAlchemy and Alembic) and costs (`costs/`).
 - `client/`: the web client, Next.js and React. It talks to the API from the Next server only.
 - `docs/`: how it works.
-- `compose.yaml`, `compose.dev.yaml`, `compose.gpu.yaml`: PostgreSQL, the API, the workers, the client and Caddy, in Docker.
+- `compose.yaml`, `compose.dev.yaml`, `compose.gpu.yaml`, `compose.demo.yaml`: PostgreSQL, the API, the workers, the client and Caddy, in Docker.
 
 ## Documentation
 
@@ -112,6 +116,7 @@ The **Local** platform runs open-weight models for text, images, speech, music, 
 - [`docs/client.md`](docs/client.md): the web client, and how to run and test it.
 - [`docs/model-catalog.md`](docs/model-catalog.md): the model catalog, adding a client, usage limits and prices.
 - [`docs/local-models.md`](docs/local-models.md): the Local platform's models, and what they need.
+- [`docs/demo.md`](docs/demo.md): running a public demo on the mock models.
 - [`docs/backlog.md`](docs/backlog.md): what's deliberately left for later.
 
 ## Development

@@ -39,6 +39,13 @@ class MediaStore:
         shutil.rmtree(path)
         return files
 
+    def folder_bytes(self, key: str) -> int:
+        """How many bytes the files in a folder of media files (such as a project's) take, 0 for no folder."""
+        path = self.path(key)
+        if not path.is_dir():
+            return 0
+        return sum(item.stat().st_size for item in path.rglob("*") if item.is_file())
+
     def keys(self) -> list[str]:
         """Keys of every media file, skipping hidden files such as .gitkeep."""
         if not self.root.is_dir():

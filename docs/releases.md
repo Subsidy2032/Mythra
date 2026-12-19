@@ -18,6 +18,14 @@ docker compose logs api | grep "first user"   # the generated password of the my
 
 **Its data** is in volumes of the `mythra-release` project, whatever folder the file is in, so it's apart from a stack built from the code. Both use port 9743, so set `MYTHRA_CLIENT_PORT` to run them at once.
 
+**A bad signature error** in the browser (`SEC_ERROR_BAD_SIGNATURE` in Firefox) means it knows an older certificate authority (CA) of the same name. Caddy makes a new one whenever the `caddy-data` volume is new, as after `docker compose down -v`. Remove the old one from the browser's certificate authorities ("Mythra release", or "Caddy Local Authority" for 0.1.0) and restart the browser. An install that began with 0.1.0 keeps its CA, and so its name, until the volume is deleted, which leaves the projects alone:
+
+```sh
+docker compose rm -sf caddy
+docker volume rm mythra-release_caddy-data
+docker compose up -d
+```
+
 Local models can't run on the images: the server image doesn't have their libraries, which would make it over 10 GB, so build it with `compose.gpu.yaml` instead (see `docs/local-models.md`). A public demo is built from the code too (`docs/demo.md`).
 
 ## Making one

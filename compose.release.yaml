@@ -107,13 +107,20 @@ services:
       - client
 
 configs:
-  # caddy/Caddyfile, which says why each setting is there.
+  # caddy/Caddyfile, which says why each setting is there, with a name of its own for the CA. Every Caddy names its CA
+  # the same otherwise, and a browser that knows another one's (a stack built from the code, say) refuses this one's
+  # certificates with a bad signature error, which Firefox gives no way past.
   caddyfile:
     content: |
       {
         skip_install_trust
         auto_https disable_redirects
         default_sni 127.0.0.1
+        pki {
+          ca local {
+            name "Mythra release"
+          }
+        }
       }
 
       ${MYTHRA_CLIENT_HOSTNAME:-localhost}:${MYTHRA_CLIENT_PORT:-9743}, 127.0.0.1:${MYTHRA_CLIENT_PORT:-9743} {

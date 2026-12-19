@@ -17,6 +17,8 @@ docker compose logs api | grep "first user"   # the generated password of the my
 
 Open https://localhost:9743 (`MYTHRA_CLIENT_PORT` changes the port), log in as `mythra` with that password, and choose a new one. It's only published on localhost; to reach it from other machines, drop the `127.0.0.1:` from the caddy port in `compose.yaml` and set `MYTHRA_CLIENT_HOSTNAME` to the name they use.
 
+A release's ready-made images run without the code or a build, on a `compose.yaml` of their own: see `docs/releases.md`.
+
 ### Dev mode
 
 `compose.dev.yaml` runs the client with `next dev` on the mounted `client/` folder, still behind Caddy on the same HTTPS address. Saved changes show up in the browser at once, without rebuilding the image. It also runs the API, the workers and the migrations from the mounted `server/` folder, so a server change only needs `docker compose restart api worker` (and `docker compose run --rm migrate` first for a new migration or a change to a client's models, see `docs/model-catalog.md`); changing the server's dependencies, including a client's `requirements.txt`, still needs `docker compose up -d --build`. Turn it on for every `docker compose` command by setting `COMPOSE_FILE=compose.yaml:compose.dev.yaml` in `.env`; remove that line to go back to the production build. For one run only, pass both files: `docker compose -f compose.yaml -f compose.dev.yaml up -d --build`.

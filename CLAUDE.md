@@ -6,8 +6,8 @@ Mythra makes short films and commercials from a premise: a script, reference ima
 
 - `server/`: Python. Includes the HTTP API (`api/`, FastAPI), the production pipeline (`production/`: steps, jobs, the worker, the editor's timing), one client per model provider (`clients/`), the database (`db/`, SQLAlchemy and Alembic), costs (`costs/`), and what a deployment sets for itself (`deployment/`: providers' keys, its prices and limits on the settings page, and a public demo's guests).
 - `client/`: the web client, Next.js and React. It talks to the API from server actions (`src/lib/api.ts`). The editor's rules live in `src/lib/timeline.ts`.
-- `docs/`: how it works. `api.md` (the API, jobs, errors), `client.md`, `editor.md`, `workflows.md`, `model-catalog.md`, `local-models.md`, `demo.md` (a public demo on the mock models), and `backlog.md` for what's deliberately left for later.
-- `compose.yaml`, `compose.dev.yaml`, `compose.gpu.yaml`, `compose.demo.yaml` (a public demo): everything runs in Docker.
+- `docs/`: how it works. `api.md` (the API, jobs, errors), `client.md`, `editor.md`, `workflows.md`, `model-catalog.md`, `local-models.md`, `demo.md` (a public demo on the mock models), `releases.md` (the ready-made images, and making a release), and `backlog.md` for what's deliberately left for later.
+- `compose.yaml`, `compose.dev.yaml`, `compose.gpu.yaml`, `compose.demo.yaml` (a public demo), `compose.release.yaml` (a release's ready-made images; it stands alone, so it repeats what it needs of `compose.yaml`): everything runs in Docker.
 - `scripts/`: helper scripts, such as `server-tests.sh`.
 
 ## Running it
@@ -25,7 +25,7 @@ In development the client hot-reloads, but **the server doesn't**. After changin
 - **Server:** in Docker, never in the host's `.venv`. Run `scripts/server-tests.sh` (see the `server-tests` skill). The full run takes about 3 minutes, so run it in the background and keep working. Tests make a scene through `produce()` in `server/tests/conftest.py`, never by calling `run_all` for it, so a new rule about what the user does between runs goes there, in one place.
 - **Client:** on the host, from `client/`: `npm test` (Vitest), `npm run lint`, `npm run typecheck`, and `npx playwright test` for the end-to-end tests against a fake API (`e2e/fake-api.mts`).
 
-GitHub Actions runs both on every pull request and push to `main` (`.github/workflows/checks.yml`), on an image without the GPU extras; a new check goes there too.
+GitHub Actions runs both on every pull request and push to `main` (`.github/workflows/checks.yml`), on an image without the GPU extras; a new check goes there too. `release.yml` runs them again before publishing a version's images.
 
 Tests are deterministic. Never assert on random output: replace the randomness (seeds, references) and assert on what it was given.
 

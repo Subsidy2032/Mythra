@@ -4,17 +4,15 @@ Mythra makes short films and commercials from a premise. It writes a script and 
 
 ## Running it
 
-You need Docker with Compose.
+You need Docker with Compose 2.24 or later. In a new folder:
 
 ```sh
-git clone https://github.com/Subsidy2032/Mythra.git
-cd Mythra
-cp .env.example .env            # change the database password
-docker compose up -d --build
+curl -fsSLO https://github.com/Subsidy2032/Mythra/releases/latest/download/compose.yaml
+docker compose up -d
 docker compose logs api | grep "first user"   # the generated password of the mythra user
 ```
 
-In Windows PowerShell, which has no `grep`, find the password with `Select-String` instead:
+In Windows PowerShell, type `curl.exe` instead of `curl`, and find the password with `Select-String` instead of `grep`:
 
 ```powershell
 docker compose logs api | Select-String "first user"
@@ -24,13 +22,24 @@ Open https://localhost:9743, log in as `mythra` with that password, and choose a
 
 New projects start on the Mock platform, so you can walk through a whole project without any API keys. Add the keys you have on the settings page (the gear in the app bar), which tests each with its provider; their models can then be chosen in a project's form, with nothing to restart. The settings page also chooses the models new projects start with. Keys are kept in the database, encrypted with a secret key that `migrate` makes on the first start in the `secret` volume: back it up with the database, since without it the keys have to be entered again.
 
-To run local models, add `compose.gpu.yaml` (it needs the NVIDIA Container Toolkit), and set `MYTHRA_SERVER_EXTRAS=local` in `.env` so every build of the server image has their libraries:
+Everything is published on localhost only, and `docs/client.md` explains how to reach the client from other machines. `docs/releases.md` covers updating to a newer release, and changing settings.
+
+### From the code
+
+To build the images yourself instead, to change the code or run local models:
+
+```sh
+git clone https://github.com/Subsidy2032/Mythra.git
+cd Mythra
+cp .env.example .env            # change the database password
+docker compose up -d --build
+```
+
+`.env.example` describes every setting. To run local models, whose libraries the ready-made images don't have, add `compose.gpu.yaml` (it needs the NVIDIA Container Toolkit), and set `MYTHRA_SERVER_EXTRAS=local` in `.env` so every build of the server image has their libraries:
 
 ```sh
 docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
 ```
-
-Everything is published on localhost only. `.env.example` describes every setting, and `docs/client.md` explains how to reach the client from other machines.
 
 ### A public demo
 
@@ -106,7 +115,7 @@ The **Local** platform runs open-weight models for text, images, speech, music, 
 - `server/`: Python. The HTTP API (`api/`, FastAPI), the production pipeline (`production/`: steps, jobs, the worker), one client per model provider (`clients/`), the database (`db/`, SQLAlchemy and Alembic) and costs (`costs/`).
 - `client/`: the web client, Next.js and React. It talks to the API from the Next server only.
 - `docs/`: how it works.
-- `compose.yaml`, `compose.dev.yaml`, `compose.gpu.yaml`, `compose.demo.yaml`: PostgreSQL, the API, the workers, the client and Caddy, in Docker.
+- `compose.yaml`, `compose.release.yaml`, `compose.dev.yaml`, `compose.gpu.yaml`, `compose.demo.yaml`: PostgreSQL, the API, the workers, the client and Caddy, in Docker.
 
 ## Documentation
 
@@ -117,6 +126,7 @@ The **Local** platform runs open-weight models for text, images, speech, music, 
 - [`docs/model-catalog.md`](docs/model-catalog.md): the model catalog, adding a client, usage limits and prices.
 - [`docs/local-models.md`](docs/local-models.md): the Local platform's models, and what they need.
 - [`docs/demo.md`](docs/demo.md): running a public demo on the mock models.
+- [`docs/releases.md`](docs/releases.md): running a release's ready-made images, and making a release.
 - [`docs/backlog.md`](docs/backlog.md): what's deliberately left for later.
 
 ## Development
@@ -130,7 +140,7 @@ docker compose restart api worker     # after changing server code; the server d
 
 The top of `compose.dev.yaml` covers migrations and dependency changes.
 
-**Tests.** The server's checks (Ruff, Pyright and pytest) run in Docker: `scripts/server-tests.sh` (about 3 minutes). The client's run on the host, from `client/`: `npm test`, `npm run lint`, `npm run typecheck`, and `npx playwright test` for the end-to-end tests, which run against a fake API. GitHub Actions runs both on every pull request and every push to `main` (`.github/workflows/checks.yml`), without retrying a failed test.
+**Tests.** The server's checks (Ruff, Pyright and pytest) run in Docker: `scripts/server-tests.sh` (about 3 minutes). The client's run on the host, from `client/`: `npm test`, `npm run lint`, `npm run typecheck`, and `npx playwright test` for the end-to-end tests, which run against a fake API. GitHub Actions runs both on every pull request and every push to `main` (`.github/workflows/checks.yml`), and before a release's images are published, without retrying a failed test.
 
 `CLAUDE.md` has the project's conventions.
 
@@ -138,7 +148,8 @@ The top of `compose.dev.yaml` covers migrations and dependency changes.
 
 Mythra is under the MIT License (see `LICENSE`).
 
-It doesn't cover what Mythra uses but doesn't include:
+It doesn't cover what Mythra uses, which is under its own terms:
 - **The local models.** Their weights are downloaded, not shipped, and each comes under its own license. `docs/local-models.md` lists them: Qwen-Image's is for non-commercial use only, LTX-2.5's and Stable Audio 3's have revenue limits, and Stable Audio 3 asks for "Powered by Stability AI" to be shown. That list is a summary and may have mistakes or be out of date, so check each model's license on its own page before relying on it.
-- **FFmpeg.** The server reads and writes video with PyAV, whose wheels include FFmpeg under the LGPL, as a separate, unchanged library.
+- **FFmpeg.** The server reads and writes video with PyAV, whose wheels include FFmpeg under the LGPL, as a separate, unchanged library. The server image includes them.
+- **The face models.** The server image includes OpenCV's YuNet (MIT) and SFace (Apache 2.0), unchanged, from [opencv_zoo](https://github.com/opencv/opencv_zoo).
 - **The providers.** What you make with a provider's models is governed by that provider's terms.

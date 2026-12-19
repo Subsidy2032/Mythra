@@ -1,0 +1,175 @@
+# Publishes a version's ready-made images when its tag (v0.1.0) is pushed: mythra-server and mythra-client, on GitHub's
+# container registry, for x86 and ARM machines (Macs with Apple silicon among them). It then attaches
+# compose.release.yaml, which runs them, to the version's release. docs/releases.md says how to make one.
+#
+# The version's own tag and latest are only put on the images at the end, once the checks have passed and the stack has
+# started from them on both kinds of machine. Until then they're only under a tag for each kind (0.1.0-amd64).
+#
+# The server image has no GPU extras: with the local models' libraries it's over 10 GB, so those who run them build it.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    # A fork's tags would try to publish to this repo's images.
+    if: github.repository == 'Subsidy2032/Mythra'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: The tag's version is the code's
+        id: version
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          server=$(python3 -c "import tomllib; print(tomllib.load(open('server/pyproject.toml', 'rb'))['project']['version'])")
+          client=$(jq -r .version client/package.json)
+          if [ "$server" != "$version" ] || [ "$client" != "$version" ]; then
+            echo "::error::The tag is $version, but server/pyproject.toml has $server and client/package.json $client"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  checks:
+    needs: version
+    uses: ./.github/workflows/checks.yml
+
+  images:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          # Built on an ARM machine rather than emulated, which is many times slower.
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ${{ needs.version.outputs.version }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The source label ties the image's page on GitHub to this repo.
+      - name: Server image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server/Dockerfile
+          push: true
+          tags: ghcr.io/subsidy2032/mythra-server:${{ env.TAG }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/Subsidy2032/Mythra
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Client image
+        uses: docker/build-push-action@v6
+        with:
+          context: client
+          push: true
+          tags: ghcr.io/subsidy2032/mythra-client:${{ env.TAG }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/Subsidy2032/Mythra
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      # As someone new would start it (README.md), with no .env: the login page shows once the database is migrated, and
+      # the API, the client and Caddy are up.
+      - name: Start Mythra from the images
+        env:
+          COMPOSE_FILE: compose.release.yaml
+          MYTHRA_VERSION: ${{ env.TAG }}
+        run: |
+          docker compose up -d
+          curl -fsSk -o /dev/null --retry 30 --retry-delay 2 --retry-all-errors https://localhost:9743/login
+          docker compose logs api | grep "first user"
+          docker compose ps --status running --services | grep -x worker
+
+      - name: The stack's logs
+        if: failure()
+        env:
+          COMPOSE_FILE: compose.release.yaml
+          MYTHRA_VERSION: ${{ env.TAG }}
+        run: docker compose ps -a && docker compose logs
+
+  publish:
+    needs: [version, checks, images]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # For the release's file.
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # One tag for both kinds of machine: Docker pulls the one it runs on. A version to try first (0.2.0-rc.1) doesn't
+      # become latest.
+      - name: Tag the version
+        run: |
+          for name in mythra-server mythra-client; do
+            image=ghcr.io/subsidy2032/$name
+            tags=(-t "$image:$VERSION")
+            [[ $VERSION == *-* ]] || tags+=(-t "$image:latest")
+            docker buildx imagetools create "${tags[@]}" "$image:$VERSION-amd64" "$image:$VERSION-arm64"
+          done
+
+      # A new package on GitHub's registry can start out private, and only its settings page can change that.
+      - name: Anyone can pull them
+        run: |
+          DOCKER_CONFIG=$(mktemp -d)
+          export DOCKER_CONFIG
+          for name in mythra-server mythra-client; do
+            if ! docker manifest inspect "ghcr.io/subsidy2032/$name:$VERSION" > /dev/null; then
+              echo "::error::$name is published but can't be pulled without logging in. Make it public in its package settings (docs/releases.md), then run this job again."
+              failed=true
+            fi
+          done
+          [ -z "${failed:-}" ]
+
+      # The file names this version's images, so the two always match. The release is usually a draft with its notes
+      # already written; without one, this makes the draft.
+      - name: Attach compose.yaml to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir release
+          sed "s/MYTHRA_VERSION:-latest/MYTHRA_VERSION:-$VERSION/" compose.release.yaml > release/compose.yaml
+          grep -q "mythra-server:\${MYTHRA_VERSION:-$VERSION}" release/compose.yaml
+          prerelease=()
+          [[ $VERSION != *-* ]] || prerelease=(--prerelease)
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --draft --title "Mythra $VERSION" --notes "" "${prerelease[@]}"
+          gh release upload "$GITHUB_REF_NAME" release/compose.yaml --clobber

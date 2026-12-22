@@ -24,6 +24,7 @@ from server.constants.ai_platforms import ModelType
 from server.production import crops, speaker_faces
 from server.production.models import Project, Record, Shot
 from server.production.names import in_words
+from server.production.steps import layered_keyframe
 from server.production.steps.base_step import InputFile, Plan, Step, StepError, StepOutput
 from server.production.steps.formats import aspect_ratio_for
 from server.production.steps.shot_prompt import (
@@ -39,6 +40,7 @@ from server.production.steps.shot_prompt import (
     reference_file_name,
     reference_targets,
 )
+from server.production.steps.staged import is_staged
 from server.production.target import Target
 
 
@@ -160,13 +162,21 @@ class KeyframeStep(ShotPictureStep):
     def later_pictures(self, ctx, shot):
         return matched_keyframe(ctx, shot)
 
-    # A cropped shot: its keyframe is cut out of the matched shot's, and sends no model anything.
+    # A cropped shot: its keyframe is cut out of the matched shot's, and sends no model anything. A staged shot: it's
+    # drawn in layers on its plate, each character with their own reference images (layered_keyframe.py), and
+    # matches no other shot's keyframe, since the plate keeps the place.
 
     def references(self, ctx, shot):
-        return [] if crop_source(ctx, shot) is not None else super().references(ctx, shot)
+        if crop_source(ctx, shot) is not None:
+            return []
+        if is_staged(ctx, shot):
+            return layered_keyframe.character_references(ctx, self, shot)
+        return super().references(ctx, shot)
 
     def dependencies(self, ctx, target):
         shot, source = _cropped(ctx, target)
+        if shot is not None and source is None and is_staged(ctx, shot):
+            return layered_keyframe.dependencies(ctx, self, target, shot)
         if shot is None or source is None:
             return super().dependencies(ctx, target)
         return [("script", Target.for_scene(target.scene_number)), picture_dependency(source)]
@@ -181,12 +191,17 @@ class KeyframeStep(ShotPictureStep):
         return dependencies + [picture_dependency(each) for each in placed_by(ctx, shot)]
 
     def size(self, ctx, target):
-        if _cropped(ctx, target)[1] is not None:
+        shot, source = _cropped(ctx, target)
+        if source is not None:
             return None
+        if shot is not None and is_staged(ctx, shot):
+            return layered_keyframe.size(ctx, self, shot)
         return super().size(ctx, target)
 
     def plan(self, ctx, target):
         shot, source = _cropped(ctx, target)
+        if shot is not None and source is None and is_staged(ctx, shot):
+            return layered_keyframe.plan(ctx, self, target, shot)
         if shot is None or source is None:
             return super().plan(ctx, target)
         drawn = _drawn(ctx, target)
@@ -202,6 +217,8 @@ class KeyframeStep(ShotPictureStep):
         )
 
     def produce(self, ctx, target, plan):
+        if "people" in plan.params:
+            return StepOutput(layered_keyframe.draw(ctx, self, target, plan))
         if "crop" not in plan.params:
             return super().produce(ctx, target, plan)
         source = plan.files["source"]

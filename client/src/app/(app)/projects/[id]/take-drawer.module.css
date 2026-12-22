@@ -105,6 +105,70 @@
   white-space: pre-wrap;
 }
 
+/* A set's or a staging's take: its pictures, and the layout as written. */
+
+.layout {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  padding: 14px 16px;
+  color: var(--text);
+  font-size: 0.88rem;
+}
+
+.layout p {
+  margin: 0;
+}
+
+.layout pre {
+  max-height: 40vh;
+  margin: 8px 0 0;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  white-space: pre-wrap;
+}
+
+.views {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.views li,
+.views a {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.views img {
+  display: block;
+  width: 100%;
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+/* A staged shot's view, beside its plate's or keyframe's take. */
+
+.staged {
+  display: grid;
+  gap: 8px;
+}
+
+.staged h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.staged p {
+  margin: 0;
+}
+
 .script {
   width: 100%;
   padding: 14px 16px;

@@ -168,8 +168,8 @@ export type SlotSettings = {
   // Lip sync: the speaker's face, marked on the shot's keyframe (or for a shot without one, its video's first frame);
   // null or left out to have lip sync find them by their reference images.
   speaker?: SpeakerMark | null;
-  // False when the user turned it off for the output (lip sync for a shot whose speaker's mouth isn't seen), which
-  // makes it not needed; its takes are kept, for when it's turned back on.
+  // False when the user turned it off for the output (lip sync for a shot whose speaker's mouth isn't seen, a set for a
+  // place that isn't worth one), which makes it not needed; its takes are kept, for when it's turned back on.
   needed?: boolean;
   // Keyframe of a cropped shot: where the user drew the crop on the keyframe it's cut out of; null or left out to have
   // it placed around the shot's characters.
@@ -799,7 +799,8 @@ export type TrackKindRule = {
 
 /**
  * A step of a scene's production. scope: whether it makes one output per scene, shot, sound effect or reference image
- * (asset), or one for the whole project (the whole film, made from every scene). media: how its output is shown.
+ * (asset), or one for the whole project (the whole film, made from every scene). media: how its output is shown
+ * ("layout": a set or a staging, a 3D layout shown by pictures of it).
  * uploadable: whether a file can be uploaded as a take.
  */
 export type StepInfo = {
@@ -807,7 +808,7 @@ export type StepInfo = {
   label: string;
   scope: "scene" | "shot" | "effect" | "asset" | "project";
   model_type: ModelType | null;
-  media: "script" | "image" | "audio" | "video" | "captions";
+  media: "script" | "image" | "audio" | "video" | "captions" | "layout";
   uploadable: boolean;
   // Whether a take can be changed by describing the change (images and videos).
   changeable: boolean;
@@ -1189,6 +1190,16 @@ export function deleteBibleEntry(token: string, projectId: string, kind: EntryKi
 const assetPath = (projectId: string, kind: EntryKind, assetId: string) =>
   `/projects/${encodeURIComponent(projectId)}/assets/${kind}/${encodeURIComponent(assetId)}`;
 
+/**
+ * Which of an entry's outputs the asset routes are about: its reference image (an extra one by image), or another
+ * step's, such as a location's set (step "set").
+ */
+const assetQuery = (image: string | null | undefined, step: string | undefined) =>
+  query({ image, step: step === REFERENCE_STEP ? undefined : step });
+
+/** The step of the bible's reference images, which the asset routes are about unless they're given another. */
+export const REFERENCE_STEP = "reference_image";
+
 /** The takes of an entry's reference image: its main one, or with image, an extra one. */
 export async function getAssetSlot(
   token: string,
@@ -1196,8 +1207,9 @@ export async function getAssetSlot(
   kind: EntryKind,
   assetId: string,
   image?: string,
+  step?: string,
 ): Promise<Slot> {
-  const asset = await request<{ slot: Slot }>(assetPath(projectId, kind, assetId) + query({ image }), { token });
+  const asset = await request<{ slot: Slot }>(assetPath(projectId, kind, assetId) + assetQuery(image, step), { token });
   return asset.slot;
 }
 
@@ -1209,8 +1221,9 @@ export function selectReferenceTake(
   assetId: string,
   image: string | null,
   take: number,
+  step?: string,
 ): Promise<void> {
-  const path = `${assetPath(projectId, kind, assetId)}/selected${query({ image })}`;
+  const path = `${assetPath(projectId, kind, assetId)}/selected${assetQuery(image, step)}`;
   return request(path, { method: "PUT", token, body: { take } });
 }
 
@@ -1221,8 +1234,9 @@ export function acceptReference(
   kind: EntryKind,
   assetId: string,
   image: string | null,
+  step?: string,
 ): Promise<void> {
-  return request(`${assetPath(projectId, kind, assetId)}/accept${query({ image })}`, { method: "POST", token });
+  return request(`${assetPath(projectId, kind, assetId)}/accept${assetQuery(image, step)}`, { method: "POST", token });
 }
 
 /** Pins the seed every take of the reference image is made with, or with null, lets each pick a new one. */
@@ -1233,8 +1247,9 @@ export function setReferenceSeed(
   assetId: string,
   image: string | null,
   seed: number | null,
+  step?: string,
 ): Promise<void> {
-  const path = `${assetPath(projectId, kind, assetId)}/seed${query({ image })}`;
+  const path = `${assetPath(projectId, kind, assetId)}/seed${assetQuery(image, step)}`;
   return request(path, { method: "PUT", token, body: { seed } });
 }
 
@@ -1243,15 +1258,16 @@ export function listReferences(token: string, projectId: string): Promise<SlotSt
   return request(`/projects/${encodeURIComponent(projectId)}/assets`, { token });
 }
 
-/** Queues a new take of an entry's reference image (its main one, or with image, an extra one). */
+/** Queues a new take of an entry's reference image (its main one, or with image, an extra one), or of a set (step). */
 export function queueReference(
   token: string,
   projectId: string,
   kind: EntryKind,
   assetId: string,
   image?: string | null,
+  step?: string,
 ): Promise<Job> {
-  return request(`${assetPath(projectId, kind, assetId)}/jobs${query({ image })}`, { method: "POST", token });
+  return request(`${assetPath(projectId, kind, assetId)}/jobs${assetQuery(image, step)}`, { method: "POST", token });
 }
 
 /**
@@ -1267,8 +1283,9 @@ export function changeReferenceTake(
   take: number,
   change: string,
   references: TakeInput[] = [],
+  step?: string,
 ): Promise<Job> {
-  const path = `${assetPath(projectId, kind, assetId)}/changes${query({ image })}`;
+  const path = `${assetPath(projectId, kind, assetId)}/changes${assetQuery(image, step)}`;
   return request(path, { method: "POST", token, body: { take, change, references } });
 }
 
@@ -1279,8 +1296,9 @@ export function getReferenceChangeReferences(
   kind: EntryKind,
   assetId: string,
   image: string | null,
+  step?: string,
 ): Promise<ChangeReferences> {
-  return request(`${assetPath(projectId, kind, assetId)}/change-references${query({ image })}`, { token });
+  return request(`${assetPath(projectId, kind, assetId)}/change-references${assetQuery(image, step)}`, { token });
 }
 
 /** The outputs of every scene made from the reference image, with a take in use: what another take puts out of date. */
@@ -1290,8 +1308,9 @@ export function getReferenceDependents(
   kind: EntryKind,
   assetId: string,
   image: string | null,
+  step?: string,
 ): Promise<Dependent[]> {
-  return request(`${assetPath(projectId, kind, assetId)}/dependents${query({ image })}`, { token });
+  return request(`${assetPath(projectId, kind, assetId)}/dependents${assetQuery(image, step)}`, { token });
 }
 
 /** What a reference image and each of its takes cost, and what another take costs. */
@@ -1301,8 +1320,9 @@ export function getReferenceCosts(
   kind: EntryKind,
   assetId: string,
   image: string | null,
+  step?: string,
 ): Promise<OutputCosts> {
-  return request(`${assetPath(projectId, kind, assetId)}/costs${query({ image })}`, { token });
+  return request(`${assetPath(projectId, kind, assetId)}/costs${assetQuery(image, step)}`, { token });
 }
 
 /** Relabels one of an entry's extra images, or describes it again; what's left out stays, and its ID stays. */
@@ -1565,6 +1585,30 @@ export function setSlotSeed(token: string, projectId: string, slot: SlotRef, see
 /** Sets what the user sets on the output for its model, all of it at once (see SlotSettings). */
 export function setSlotSettings(token: string, projectId: string, slot: SlotRef, settings: SlotSettings): Promise<void> {
   return request(`${slotPath(projectId, slot)}/settings${slotQuery(slot)}`, { method: "PUT", token, body: settings });
+}
+
+/** Sets what the user sets on an entry's output (step), such as whether a location needs a set. */
+export function setAssetSettings(
+  token: string,
+  projectId: string,
+  kind: EntryKind,
+  assetId: string,
+  step: string,
+  settings: SlotSettings,
+): Promise<void> {
+  const path = `${assetPath(projectId, kind, assetId)}/settings${assetQuery(null, step)}`;
+  return request(path, { method: "PUT", token, body: settings });
+}
+
+/**
+ * A scene's staging in its location's set, for a project staged in 3D, as far as the client shows it: the location
+ * it's at, and the shots it has a camera for, by ID. The rest (where everyone stands) is shown by its views.
+ */
+export type Staging = { location: string; shots: Record<string, unknown> };
+
+/** The scene's staging in use, or null while it has none. */
+export function getStaging(token: string, projectId: string, scene: number): Promise<Staging | null> {
+  return request(`/projects/${encodeURIComponent(projectId)}/scenes/${scene}/staging`, { token });
 }
 
 /** Adds a file made elsewhere as a new take, in use from then on; a voice's length is read from it. */

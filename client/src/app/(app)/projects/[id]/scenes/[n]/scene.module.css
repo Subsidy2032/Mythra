@@ -846,3 +846,48 @@ a.notNeeded:focus-visible {
   color: var(--muted);
   font-size: 0.85rem;
 }
+
+/* The script and, for a scene staged in 3D, its staging, side by side where there's room. */
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+  gap: 20px;
+  margin-bottom: 20px;
+}
+
+.cards > .scriptCard {
+  margin-bottom: 0;
+}
+
+/* A staging's views: the set from above, then each shot's. */
+
+.views {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.views li,
+.views a {
+  display: grid;
+  gap: 4px;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.views img {
+  display: block;
+  width: 100%;
+  aspect-ratio: var(--ratio, 16 / 9);
+  object-fit: cover;
+  background: var(--field);
+  border-radius: 8px;
+}
+
+.views img.above {
+  object-fit: contain;
+}

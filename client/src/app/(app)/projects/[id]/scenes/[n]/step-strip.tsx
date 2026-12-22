@@ -19,7 +19,7 @@ export function StepStrip({ projectId, scene, progress }: { projectId: string; s
           // A run of the whole step fails while some of its outputs wait, so then each that can is run on its own.
           const run =
             step.scope === "asset"
-              ? makeReferences.bind(null, projectId, runnable.map((cell) => cell.status.target))
+              ? makeReferences.bind(null, projectId, runnable.map(({ status }) => ({ step: status.step, target: status.target })))
               : waiting === 0
                 ? runScene.bind(null, projectId, scene, { action: "run", step: step.name })
                 : runTargets.bind(

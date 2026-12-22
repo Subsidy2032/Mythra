@@ -17,8 +17,21 @@
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
-// As the real GET /project-rules returns them: the client's unit tests use the same.
-import { RULES as PROJECT_RULES } from "../src/test/rules.ts";
+// As the real GET /project-rules returns them: the client's unit tests use the same, without the steps of a project
+// staged in 3D (its set, staging and plates), which come before the keyframe.
+import { RULES } from "../src/test/rules.ts";
+
+const STAGING_STEPS = [
+  { name: "set", label: "Set", scope: "asset", model_type: "text", media: "layout", uploadable: false, changeable: true, settings: ["needed"], frame: null },
+  { name: "staging", label: "Staging", scope: "scene", model_type: "text", media: "layout", uploadable: false, changeable: true, settings: [], frame: null },
+  { name: "plate", label: "Plate", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, settings: [], frame: null },
+] as const;
+const KEYFRAME_AT = RULES.steps.findIndex((step) => step.name === "keyframe");
+const PROJECT_RULES = {
+  ...RULES,
+  steps: [...RULES.steps.slice(0, KEYFRAME_AT), ...STAGING_STEPS, ...RULES.steps.slice(KEYFRAME_AT)],
+  model_steps: { ...RULES.model_steps, set: "text", staging: "text", plate: "image" },
+};
 
 type User = {
   id: number;
@@ -81,6 +94,8 @@ type Project = {
   extraImages: Record<string, { id: string; label: string; description: string }[]>;
   // "<kind>/<id>", or "<kind>/<id>/<image>" for an extra image -> the uploaded reference image.
   images: Record<string, { bytes: number; png: boolean }>;
+  // A location's ID -> whether its set is made, for a project staged in 3D (one take at most).
+  sets?: Record<string, boolean>;
 };
 
 // What the API keeps of a project besides what /__state shows: when it was created, its saves, the model of each
@@ -350,6 +365,16 @@ const WORKFLOWS = [
           { id: "video", label: "Made with the video", description: "Part of the clip's sound." },
         ],
       },
+      {
+        id: "staging",
+        label: "Staging",
+        description: "",
+        default: "script",
+        options: [
+          { id: "script", label: "From the script", description: "The image model decides where people stand." },
+          { id: "three_d", label: "In 3D", description: "Each location gets a set, and each scene is staged in it." },
+        ],
+      },
     ],
   },
   {
@@ -367,7 +392,10 @@ function resolvedWorkflow(id: string, choices: Record<string, string>) {
   if (!workflow) throw new HttpError(400, `No workflow '${id}'`);
   const picked = Object.fromEntries(workflow.choices.map((choice) => [choice.id, choices[choice.id] ?? choice.default]));
   const effectsInVideo = picked.effects === "video";
-  const steps = [...FILM_STEPS, ...(id === "film" ? WHOLE_FILM : [])].filter((step) => !(effectsInVideo && step === "sound_effect"));
+  const staged = picked.staging === "three_d";
+  const steps = [...FILM_STEPS, ...(id === "film" ? WHOLE_FILM : [])]
+    .flatMap((step) => (staged && step === "keyframe" ? [...STAGING_STEPS.map(({ name }) => name), step] : [step]))
+    .filter((step) => !(effectsInVideo && step === "sound_effect"));
   return {
     ...{ id, name: workflow.name, description: workflow.description, names: workflow.names, choices: picked, steps },
     sounds: { ...FILM_SOUNDS, ...(effectsInVideo && { effect: "video" }) },
@@ -983,7 +1011,8 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
     for (const [step, at] of deps) {
       const row = rowOf(step, at);
       if (!row || SATISFIED.includes(row.state)) continue;
-      const waits = step === "reference_image" || row.needs ? [{ step, target: at }, ...row.waits_for] : row.waits_for;
+      const bible = step === "reference_image" || step === "set";
+      const waits = bible || row.needs ? [{ step, target: at }, ...row.waits_for] : row.waits_for;
       for (const each of waits) found.set(keyOf(each.step, each.target), each);
     }
     return [...found.values()];
@@ -1028,12 +1057,27 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
     ...(shot.location ? [target({ asset_kind: "location", asset_id: shot.location })] : []),
     ...shot.props.map((id) => target({ asset_kind: "prop", asset_id: id })),
   ].map((at) => ["reference_image", at]);
+  // A project staged in 3D: the scene is staged at the location of its shots, in the location's set; each shot there
+  // gets a plate, which its keyframe is drawn on with its characters' images (not the location's).
+  const location = project.workflowChoices.staging === "three_d" ? shots.find((shot) => shot.location)?.location : undefined;
+  const setAt = location ? target({ asset_kind: "location", asset_id: location }) : null;
+  if (location && setAt) {
+    const image: [string, FakeTarget] = ["reference_image", target({ asset_kind: "location", asset_id: location })];
+    const made = project.sets?.[location] ?? false;
+    const ready = satisfied(...image);
+    rows.push({ step: "set", target: setAt, state: made ? "done" : "pending", ready, takes: made ? 1 : 0,
+                selected: made ? 1 : null, message: null, needs: null, settings: {},
+                waits_for: made || ready ? [] : [{ step: image[0], target: image[1] }], seed: null, seed_from: null });
+    add("staging", sceneTarget, false, scripted && made, null, [["set", setAt]]);
+  }
   for (const shot of shots) {
     const at = target({ scene: scene.number, shot: shot.id });
-    const images = imagesOf(shot);
-    const drawn = images.every(([step, image]) => satisfied(step, image));
+    const staged = !!location && shot.location === location;
+    const images = imagesOf(shot).filter(([, image]) => !staged || image.asset_kind !== "location");
+    if (staged) add("plate", at, false, satisfied("staging", sceneTarget), null, [["staging", sceneTarget], ["set", setAt!]]);
+    const drawn = images.every(([step, image]) => satisfied(step, image)) && (!staged || satisfied("plate", at));
     add("voice", at, !shot.line && "The shot has no spoken line", scripted);
-    add("keyframe", at, false, scripted && drawn, null, images);
+    add("keyframe", at, false, scripted && drawn, null, staged ? [...images, ["plate", at]] : images);
     // An end frame only for a shot that ends on one, drawn with its keyframe.
     if (shot.last_frame) add("end_frame", at, false, satisfied("keyframe", at), null, [["keyframe", at]]);
     const ended = !shot.last_frame || satisfied("end_frame", at);
@@ -1075,6 +1119,9 @@ const TAKE_COSTS: Record<string, number> = {
   reference_image: 0.04,
   voice: 0.01,
   keyframe: 0.04,
+  set: 0.3,
+  staging: 0.1,
+  plate: 0.05,
   video: 0.8,
   lipsync: 0.3,
   sound_effect: 0.02,
@@ -1131,19 +1178,38 @@ function make(project: Project, scene: FakeScene | null, step: string, at: FakeT
     filmSlotOf(project.id, step).takes.at(-1)!.model = null;
     return;
   }
+  if (step === "set") {
+    project.sets = { ...project.sets, [at.asset_id!]: true };
+    return;
+  }
   if (step === "reference_image") {
     const key = [at.asset_kind, at.asset_id, at.image].filter(Boolean).join("/");
     project.images[key] = { bytes: MEDIA_FILES.image.data.length, png: true };
     kept.get(project.id)!.files[key] = MEDIA_FILES.image;
     return;
   }
-  const content = step === "script" ? (writtenScript(project, scene!) as unknown as Record<string, unknown>) : null;
+  const content =
+    step === "script"
+      ? (writtenScript(project, scene!) as unknown as Record<string, unknown>)
+      : step === "staging"
+        ? stagingOf(scene!)
+        : null;
   // A cropped shot's keyframe is cut out of the matched one's, without the model.
   const cropped = step === "keyframe" && croppedShot(scene!, at);
   addTake(slotOf(scene!, slotKey(step, at)), cropped ? "cropped" : "generated", content, madeFrom(scene!, step, at));
   // Anything new in the scene puts the scene put together from it out of date.
   const assembled = scene!.slots.assembly;
   if (step !== "assembly" && assembled?.selected) assembled.stale = true;
+}
+
+/** A staging of the scene's shots: a camera for each, at the location of its first. */
+function stagingOf(scene: FakeScene): Record<string, unknown> {
+  const shots = scriptOf(scene)?.shots ?? [];
+  const location = shots.find((shot) => shot.location)?.location;
+  const camera = { position: [2, 0.2, 1.5], look_at: [2, 4, 1.2], vertical_fov: 45 };
+  return { location, cast: [], extras: [], props: [], shots: Object.fromEntries(
+    shots.filter((shot) => shot.location === location).map((shot) => [shot.id, { camera }]),
+  ) };
 }
 
 /**
@@ -1156,7 +1222,7 @@ function change(project: Project, scene: FakeScene | null, job: FakeJob, at: Fak
   if (step === "script") return changeScript(project, scene, job);
   const slot = slotOf(scene, slotKey(step, at));
   const inputs = [{ output: slotKey(step, at), take: job.take! }, ...job.references];
-  addTake(slot, "changed", null, { inputs, left_out: [] });
+  addTake(slot, "changed", step === "staging" ? stagingOf(scene) : null, { inputs, left_out: [] });
   slot.takes.at(-1)!.prompt = `${job.change}\n\nKeep everything else in the ${step === "video" ? "video" : "image"} as it is.`;
   for (const each of dependentsOf(scene, step, at)) scene.slots[slotKey(each.step, each.target)].stale = true;
 }
@@ -1190,6 +1256,8 @@ function changeScript(project: Project, scene: FakeScene, job: FakeJob): void {
  * (for a scene's output) and of the bible's images; at most as many as the fake models take with a change.
  */
 function changeReferencesOf(project: Project, scene: FakeScene | null, step: string, at: FakeTarget) {
+  // A layout (a set, a staging) is changed by the text model with words alone.
+  if (stepOf(step)?.media === "layout") return { max: 0, suggested: {}, available: [] };
   const own = scene ? slotKey(step, at) : ["reference_image", at.asset_kind, at.asset_id, at.image].filter(Boolean).join("/");
   const frames = scene
     ? (scriptOf(scene)?.shots ?? []).flatMap((shot) =>
@@ -1308,7 +1376,7 @@ function nextTarget(job: FakeJob, project: Project): FakeStatus | undefined {
   }
   if (job.kind === "generate_asset") {
     const at = target({ asset_kind: job.asset_kind, asset_id: job.asset_id, image: job.asset_image });
-    return job.progress.length ? undefined : { step: "reference_image", target: at } as FakeStatus;
+    return job.progress.length ? undefined : { step: job.step ?? "reference_image", target: at } as FakeStatus;
   }
   if (job.kind === "make_film") {
     const done = (row: FakeStatus) => job.progress.some((each) => each.step === row.step);
@@ -1319,7 +1387,7 @@ function nextTarget(job: FakeJob, project: Project): FakeStatus | undefined {
   return sceneStatus(project, scene).find((row) => {
     if (done(row)) return false;
     // A scene run doesn't make reference images: they have their own jobs.
-    if (job.kind === "run_all") return NEEDS_WORK.includes(row.state) && row.ready && row.step !== "reference_image";
+    if (job.kind === "run_all") return NEEDS_WORK.includes(row.state) && row.ready && !["reference_image", "set"].includes(row.step);
     return (
       row.step === job.step &&
       (job.shot === null || row.target.shot === job.shot) &&
@@ -2394,6 +2462,59 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     "GET",
     /^\/projects\/([\w-]+)\/scenes\/(\d+)\/status$/,
     async (_request, [projectId, number]) => [200, sceneStatus(projectOf(projectId), sceneOf(projectId, Number(number)))],
+    "active",
+  ],
+  // A project staged in 3D: a location's set (the asset routes with ?step=set; one take at most), a scene's staging,
+  // and the pictures of them, which are the fake's image.
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/assets\/location\/([\w-]+)\?step=set$/,
+    async (_request, [projectId, id]) => {
+      const project = projectOf(projectId);
+      entryOf(project, "location", id);
+      const made = project.sets?.[id] ?? false;
+      const take = { number: 1, content: { room: { width: 6, depth: 8, height: 3 }, shapes: [] }, prompt: "", source: "generated",
+                     duration_seconds: null, seed: null, model: "fake/pretend", inputs: null, left_out: [], created_at: null };
+      return [200, { status: {}, slot: { takes: made ? [take] : [], selected: made ? 1 : null, error: null, seed: null, settings: {} } }];
+    },
+    "active",
+  ],
+  [
+    "POST",
+    /^\/projects\/([\w-]+)\/assets\/location\/([\w-]+)\/jobs\?step=set$/,
+    async (_request, [projectId, id]) => {
+      entryOf(projectOf(projectId), "location", id);
+      return [202, enqueue(projectId, { kind: "generate_asset", step: "set", asset_kind: "location", asset_id: id, asset_image: null })];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/assets\/location\/([\w-]+)\/(costs|change-references|dependents)\?step=set$/,
+    async (_request, [projectId, id, what]) => {
+      entryOf(projectOf(projectId), "location", id);
+      if (what === "dependents") return [200, []];
+      // A set is changed with words alone.
+      if (what === "change-references") return [200, { max: 0, suggested: {}, available: [] }];
+      const output = { step: "set", target: target({ asset_kind: "location", asset_id: id }), spent: NOTHING_SPENT,
+                       per_take: TAKE_COSTS.set, takes_per_output: 1, expected: 0, needs_work: false, gap: null };
+      return [200, { currency: "USD", output, takes: [] }];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/staging$/,
+    async (_request, [projectId, number]) => {
+      const slot = sceneOf(projectId, Number(number)).slots.staging;
+      return [200, slot?.selected ? slot.takes[slot.selected - 1].content : null];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/(?:scenes\/\d+\/shots\/[\w-]+|locations\/[\w-]+\/set)\/view(?:\?.*)?$/,
+    async () => [200, { file: MEDIA_FILES.image.data, type: MEDIA_FILES.image.type }],
     "active",
   ],
   [

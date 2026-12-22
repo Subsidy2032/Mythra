@@ -110,7 +110,7 @@ A type is more than data: it needs code (a `ModelType` value in `server/constant
 | Field | Meaning |
 |---|---|
 | `type` | `text`, `image`, `video`, `speech`, `music`, `lipsync` or `sound` (sound effects and ambience) |
-| `max_reference_images` | How many reference images the model accepts (0 if none) |
+| `max_reference_images` | How many reference images the model accepts (0 if none); for a text model, how many images it reads with a prompt (`TextInput.images`), such as a location's reference images for its set, which a model that reads none builds from the words alone |
 | `supports_first_frame` | Whether a video model can start from a given image |
 | `supports_references_with_first_frame` | Whether a video model takes reference images in the same request as a first frame; without it, a clip that starts from a keyframe is sent no reference images, which its take lists as left out (the keyframe already shows them) |
 | `supports_last_frame` | Whether a video model can end on a given image (a shot's end frame) after starting from a first frame; without it, the end frame is left out of the request, which its take lists. A request with a last frame is sent no reference images, since no provider is known to take both |

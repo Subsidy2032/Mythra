@@ -83,6 +83,7 @@ const ACCEPT: Record<StepInfo["media"], string> = {
   audio: "audio/*",
   video: "video/*",
   captions: ".vtt,text/vtt",
+  layout: "",
 };
 
 /**
@@ -103,7 +104,8 @@ const ACCEPT: Record<StepInfo["media"], string> = {
  * (the shot's keyframe in use, or for a shot without one, its video's); undefined for other outputs. foundSpeaker:
  * where lip sync finds the speaker on that picture by their reference images, or null when it couldn't be asked.
  * crop: for the keyframe of a shot cropped out of another's, the keyframe it's cut out of and where (see CropInfo);
- * undefined for other outputs.
+ * undefined for other outputs. views: for a set or a staging, the pictures of its take in use; for a staged shot's plate
+ * and keyframe, the shot's view in the staging; none for other outputs.
  */
 export function TakeDrawer({
   projectId,
@@ -124,6 +126,7 @@ export function TakeDrawer({
   mustMatch,
   change,
   scriptChange = null,
+  views = [],
   models,
   model,
   seedable,
@@ -151,6 +154,7 @@ export function TakeDrawer({
   mustMatch: boolean;
   change: ChangeInfo | null;
   scriptChange?: ScriptChangeInfo | null;
+  views?: LayoutView[];
   models: Model[];
   model: ApiModelChoice | null;
   seedable: boolean;
@@ -289,8 +293,25 @@ export function TakeDrawer({
         )}
 
         <div className={styles.preview}>
-          {take ? <Preview take={take} step={step} url={urls[take.number]} poster={poster} /> : <p>No take yet.</p>}
+          {!take ? (
+            <p>No take yet.</p>
+          ) : step.media === "layout" ? (
+            <LayoutPreview take={take} views={views} inUse={take.number === slot.selected} />
+          ) : (
+            <Preview take={take} step={step} url={urls[take.number]} poster={poster} />
+          )}
         </div>
+
+        {step.media !== "layout" && views.length > 0 && (
+          <div className={styles.staged}>
+            <h3>In the staging</h3>
+            <p className={controls.hint}>
+              The shot&apos;s view of the set, each character a plain figure where the staging places them: the plate is
+              drawn from it, and the keyframe on the plate, one person at a time.
+            </p>
+            <Views views={views} label="Its view in the staging" />
+          </div>
+        )}
 
         {slot.takes.length > 0 && (
           <ol className={styles.takes} aria-label="Takes">
@@ -782,7 +803,8 @@ function CropFrame({
 }
 
 /**
- * What changing a take of an image or a video by describing the change needs and does: media, which it is; possible,
+ * What changing a take of an image, a video or a layout (a set or a staging, which the text model changes with words
+ * alone) by describing the change needs and does: media, which it is; possible,
  * whether the step's model (model, "platform/id") can change one (an image model that takes an image, a video model
  * that changes videos, up to maxSeconds long); dependents, what the new take, in use once it's made, puts out of date,
  * in words (null for nothing); asks, what those outputs then ask of the user again, in the API's words (marking a
@@ -790,7 +812,7 @@ function CropFrame({
  * description; references, the images a change can send with it (see ChangeReferences), by take for those suggested.
  */
 export type ChangeInfo = {
-  media: "image" | "video";
+  media: "image" | "video" | "layout";
   possible: boolean;
   model: string | null;
   maxSeconds: number;
@@ -834,6 +856,7 @@ function ChangeForm({
   const { max } = change.references;
   const [chosen, setChosen] = useState(() => suggested.slice(0, max));
   const video = change.media === "video";
+  const layout = change.media === "layout";
   if (!change.possible) {
     return (
       <p className={`${styles.change} ${controls.hint}`}>
@@ -870,7 +893,9 @@ function ChangeForm({
           rows={2}
           maxLength={change.maxChars}
           required
-          placeholder={video ? "Make him turn toward the window" : "Remove the water drops"}
+          placeholder={
+            layout ? "Sit Ada at the window end of the bench" : video ? "Make him turn toward the window" : "Remove the water drops"
+          }
         />
       </label>
       {max > 0 && (
@@ -942,9 +967,11 @@ function ChangeForm({
         </section>
       )}
       <p className={controls.hint}>
-        {video
-          ? `The model gets this clip, your words and the images above, and makes the clip again with the change; this one stays as it is. Its motion, timing and sound may shift. What's edited about the shot in the editor belongs to this take, so the new one plays as the script plans it. It changes clips of up to ${change.maxSeconds} s.`
-          : "The model gets this take, your words and the images above, and makes a new take from it; this one stays as it is. It draws the whole image again, so other things may shift a little."}
+        {layout
+          ? "The text model gets this take and your words, and writes it again with the change; this one stays as it is. Check the new take's pictures before anything is drawn from it."
+          : video
+            ? `The model gets this clip, your words and the images above, and makes the clip again with the change; this one stays as it is. Its motion, timing and sound may shift. What's edited about the shot in the editor belongs to this take, so the new one plays as the script plans it. It changes clips of up to ${change.maxSeconds} s.`
+            : "The model gets this take, your words and the images above, and makes a new take from it; this one stays as it is. It draws the whole image again, so other things may shift a little."}
       </p>
       {change.dependents && (
         <p className={controls.hint} data-testid="change-dependents">
@@ -1037,7 +1064,61 @@ function OutputLink({ href, children }: { href: string | null; children: ReactNo
   );
 }
 
-/** The take: an image, a player, the captions' text, or the script's shots. */
+/**
+ * A picture of a 3D layout (a set's or a staging's): what it shows ("From above", "Shot 2"), where it's loaded from,
+ * and what it opens (a shot's plate), if anything.
+ */
+export type LayoutView = { label: string; url: string; href: string | null };
+
+/** Pictures of a layout, each with what it shows, opening what it's of where there's something to open. */
+function Views({ views, label }: { views: LayoutView[]; label: string }) {
+  return (
+    <ul className={styles.views} aria-label={label}>
+      {views.map((view) => {
+        const content = (
+          <>
+            {/* eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it */}
+            <img src={view.url} alt="" loading="lazy" />
+            <span>{view.label}</span>
+          </>
+        );
+        return (
+          <li key={view.url}>
+            {view.href ? (
+              <Link href={view.href} scroll={false}>
+                {content}
+              </Link>
+            ) : (
+              content
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/**
+ * A take of a set or a staging: its pictures, which are drawn of the take in use (inUse), and the layout itself as
+ * JSON, for the curious.
+ */
+function LayoutPreview({ take, views, inUse }: { take: Take; views: LayoutView[]; inUse: boolean }) {
+  return (
+    <div className={styles.layout}>
+      {inUse ? (
+        <Views views={views} label="Pictures of it" />
+      ) : (
+        <p className={controls.hint}>Its pictures are drawn of the take in use: use this take to see them.</p>
+      )}
+      <details>
+        <summary>The layout, as written</summary>
+        <pre>{JSON.stringify(take.content, null, 1)}</pre>
+      </details>
+    </div>
+  );
+}
+
+/** The take: an image, a player, the captions' text, the script's shots, or a layout's pictures. */
 function Preview({ take, step, url, poster }: { take: Take; step: StepInfo; url?: string; poster: string | null }) {
   if (step.media === "script") return <ScriptPreview script={take.content as Script | null} />;
   if (!url) return null;

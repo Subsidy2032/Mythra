@@ -15,8 +15,10 @@ import {
   selectReferenceTake,
   selectTake,
   setSceneDirection,
+  setAssetSettings,
   setSceneTargetLength,
   setSlotSeed,
+  setSlotSettings,
   uploadReferenceImage,
   uploadTake,
   type Job,
@@ -30,7 +32,16 @@ import { formData, jar, redirectOf } from "@/test/next";
 import { makeReferences, newScene, stopJobs } from "./actions";
 import { removeScene, runScene, runTargets, saveDirection } from "./scenes/[n]/actions";
 import { saveSceneScript } from "./scenes/[n]/script/actions";
-import { changeOutputTake, chooseTake, keepTake, makeTake, pinSeed, uploadOutputTake, type Output } from "./take-actions";
+import {
+  changeOutputTake,
+  chooseTake,
+  keepTake,
+  makeTake,
+  pinSeed,
+  saveSettings,
+  uploadOutputTake,
+  type Output,
+} from "./take-actions";
 
 vi.mock("next/headers", async () => (await import("@/test/next")).headersMock);
 vi.mock("next/navigation", async () => (await import("@/test/next")).navigationMock);
@@ -44,6 +55,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
 const NO_TARGET: Target = { scene: 2, shot: null, effect: null, asset_kind: null, asset_id: null, image: null };
 const EFFECT = { step: "sound_effect", target: { ...NO_TARGET, shot: "shot_01", effect: "sfx_02" } };
 const SIDE_VIEW = { step: "reference_image", target: { ...NO_TARGET, scene: null, asset_kind: "character" as const, asset_id: "mara", image: "side" } };
+const SET = { step: "set", target: { ...NO_TARGET, scene: null, asset_kind: "location" as const, asset_id: "bar" } };
 const BUSY = new ApiError(409, "Job 4 is making the script, and nothing else can be changed until it's done");
 
 beforeEach(() => {
@@ -89,8 +101,8 @@ it("queues the scene's runs: everything, a step, or a step for each target that 
     ["t1", "night-signal", 2, { action: "run", step: "video", shot: "shot_01", effect: undefined }],
     ["t1", "night-signal", 2, { action: "run", step: "video", shot: "shot_03", effect: undefined }],
   ]);
-  await makeReferences("night-signal", [SIDE_VIEW.target]);
-  expect(queueReference).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side");
+  await makeReferences("night-signal", [{ step: "reference_image", target: SIDE_VIEW.target }]);
+  expect(queueReference).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side", "reference_image");
 });
 
 it("sets the direction and length and deletes the scene, saying why it can't while a job runs", async () => {
@@ -125,9 +137,18 @@ it("acts on a scene's output by its slot, and on a reference image by its entry"
   await keepTake("night-signal", SIDE_VIEW);
   await pinSeed("night-signal", SIDE_VIEW, null);
   await makeTake("night-signal", SIDE_VIEW, false);
-  expect(selectReferenceTake).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side", 2);
-  expect(acceptReference).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side");
-  expect(queueReference).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side");
+  expect(selectReferenceTake).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side", 2, "reference_image");
+  expect(acceptReference).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side", "reference_image");
+  expect(queueReference).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side", "reference_image");
+
+  // A location's set is the location's too, by its step; so are its settings.
+  await chooseTake("night-signal", SET, 2);
+  await makeTake("night-signal", SET, false);
+  await saveSettings("night-signal", SET, { needed: false });
+  expect(selectReferenceTake).toHaveBeenLastCalledWith("t1", "night-signal", "location", "bar", null, 2, "set");
+  expect(queueReference).toHaveBeenLastCalledWith("t1", "night-signal", "location", "bar", null, "set");
+  expect(setAssetSettings).toHaveBeenCalledWith("t1", "night-signal", "location", "bar", "set", { needed: false });
+  expect(setSlotSettings).not.toHaveBeenCalled();
 });
 
 it("queues a change of a take, of a scene's output or a reference image", async () => {
@@ -136,7 +157,9 @@ it("queues a change of a take, of a scene's output or a reference image", async 
   expect(changeTake).toHaveBeenCalledWith("t1", "night-signal", { scene: 2, step: "keyframe", shot: "shot_01", effect: null }, 2, "Remove the water", []);
   const hat = [{ output: "reference_image/prop/hat", take: 1 }];
   await changeOutputTake("night-signal", SIDE_VIEW, 1, "Give her a hat", hat);
-  expect(changeReferenceTake).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side", 1, "Give her a hat", hat);
+  expect(changeReferenceTake).toHaveBeenCalledWith(
+    "t1", "night-signal", "character", "mara", "side", 1, "Give her a hat", hat, "reference_image",
+  );
 
   // Words are needed, and the API's refusal comes back as the error.
   expect(await changeOutputTake("night-signal", keyframe, 2, "   ")).toEqual({ error: "Describe the change to make" });

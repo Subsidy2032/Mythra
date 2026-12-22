@@ -170,6 +170,8 @@ class Estimator:
                     usage[meter] = typical[meter]
                 else:
                     unknown.append(meter.replace("_", " "))
+        if size.calls != 1:
+            usage = {meter: value * size.calls for meter, value in usage.items()}
         priced = self.prices.cost(model, usage)
         if priced.cost is None:
             return None, f"{step.LABEL}: {priced.reason}"
@@ -226,21 +228,21 @@ def project_costs(
     project_ctx: StepContext,
     scene_ctxs: Iterable[StepContext],
     steps: Sequence[Step],
-    reference_step: Step,
-    references: Iterable[Target],
+    bible: Iterable[tuple[Step, Target]],
     estimator: Estimator,
     spending: ProjectSpending,
     needs_work: NeedsWork,
 ) -> ProjectCosts:
-    """A project's costs: each scene's (from its loaded context), its reference images' and what's left over."""
+    """A project's costs: each scene's (from its loaded context), its bible's outputs' (reference images, and the
+    locations' sets), and what's left over."""
     scenes = {
         ctx.current_scene.number: scene_costs(ctx, steps, estimator, spending, needs_work).total for ctx in scene_ctxs
     }
     reference_costs = Costs()
-    for target in references:
-        key: OutputKey = (None, target.slot_key(reference_step.NAME))
-        output = estimator.output(project_ctx, reference_step, target, spending.by_output.get(key),
-                                  needs_work(project_ctx, reference_step, target))
+    for bible_step, target in bible:
+        key: OutputKey = (None, target.slot_key(bible_step.NAME))
+        output = estimator.output(project_ctx, bible_step, target, spending.by_output.get(key),
+                                  needs_work(project_ctx, bible_step, target))
         reference_costs.add_output(output)
         reference_costs.spent.add(output.spent)
     total = Costs(spent=Spent().add(spending.total))

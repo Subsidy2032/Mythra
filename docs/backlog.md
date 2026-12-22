@@ -145,6 +145,26 @@ A shot starts from its keyframe, can end on an end frame (`last_frame`), can be 
 - **Local video.** LTX-2.5 takes no last frame (its pipeline could condition on more frames), and refuses a clip without a first frame, so a shot without a keyframe fails on it. A capability for it would let the script and editor not offer such shots.
 - **Google's tags.** Google's Omni guide now asks for each image's part in words rather than the `<FIRST_FRAME>` and `<IMAGE_REF_n>` tags the client sends, which it says future models won't take; the last frame is already told in words, and the first frame and references could follow.
 
+### Staging in 3D
+Phase 1 is built: the server ("Staging: in 3D", see Staging in 3D in `docs/api.md`) and enough client to run it (`docs/client.md`). What's left:
+- **Scripts that know the set.** The first script at a place is written before its set exists: the set is made from the location's reference images, and the location usually comes into the bible with that script. So its left and right are guesses, which the set can contradict: Dorothy's shot 3 has the bar on the left, and the set, built from the bar's picture, has it on the right. Once a location has a set, scripts and script changes could be given it as context (what's where, seen from the entrance), as they're given the bible. A script written before its set could be brought in line by a script change, which keeps its shots' IDs.
+- **Staged shots' video prompts.** A staged shot's video is still told the script's opening frame ("It opens on: … To the left, Sal…"), which can contradict its keyframe, drawn from the staging, and words win over pictures. The opening frame could be left out of it, since the keyframe shows it, with what each person does taken from the staging.
+- **Sets on the project's page.** The scene page shows a location's set (in its reference strip, with "Make the sets"); the project's page lists only reference images, so a set is opened from a scene staged there.
+- **Editing a set or a staging by hand in the client.** It's changed by describing the change; the API also takes one changed by hand (`PUT`), which the 3D editor will use.
+- **The 3D editor**: `three` in the client, a staging page per scene to drag people and cameras, and a set page per location, with the camera maths kept in step with `render.py` by one test scene on both sides.
+- **The real test.** Turning it on for Dorothy in Borderland and drawing the bar's shots 5, 9 and 15 with GPT Image 2.5 Sunburst, against the test's pictures and its cost of about 35 cents a picture. The mock and kit models only show that the pieces fit.
+- **Astra's JSON schema.** GPT-6.3 Astra's replies are read as plain text, like every text model's. Its structured outputs would guarantee the shape, but strict mode needs every field required and no defaults, which the records don't have; a schema written for it could be.
+- **Several places in a scene.** A scene is staged at one location, the one most of its shots are at; its shots elsewhere are drawn as without staging.
+- **Props in the layers.** A placed prop is a box in the plate, named in its prompt, but its reference images aren't sent; a product that must match is better left unplaced for now.
+- **Each person as an output of their own**, so one person can be redrawn or chosen among takes: a target field beside `effect`, a migration and API changes.
+- **Reusing a plate** between shots with the same camera, and **checking a plate's alignment** with its view by itself.
+- **Views of each character from the side and back**, made once; untested whether GPT Image needs them.
+- **The speaker's mark for lip sync**, taken from the 3D model, and **video from a moving 3D layout**.
+- **How many calls a keyframe makes** is estimated before it's drawn from everyone the staging places in the shot; who of them is seen isn't known until the views are drawn.
+
+### Going back to an earlier script
+A new take of a script can bring new characters, locations and props into the bible (`new_characters`, `new_locations` and `new_props`). Going back to an earlier take leaves them in the project, with their reference images, though no script in use has them: they're listed, made and counted in costs for nothing. They could leave the project while no take in use brings or uses them, kept with their takes rather than deleted, and come back when the take that brought them is in use again. An entry another scene's script uses, or one the user has changed since or given images of their own, would stay.
+
 ### Rules
 A project's rules reach the script step and script changes (Rules and Changing a script in `docs/api.md`). What's left:
 - **Checking a script against the rules.** The model is told to check every shot against every rule, but nothing checks that it did. A second call after a script is written or changed could list the shots that break a rule, for the user to apply them to, at the cost of a text call per script.

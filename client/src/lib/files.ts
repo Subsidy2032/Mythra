@@ -54,3 +54,20 @@ export function takeUrl(
   const slot = scene === null ? ["slots", step] : ["scenes", String(scene), "slots", step];
   return fileUrl(projectId, ...slot, "file") + query({ shot, effect, take, download: download ? "true" : null, format });
 }
+
+/**
+ * The URL of a staged shot's view: its location's set from its camera, with its characters as plain figures where the
+ * staging places them. version (the staging's take in use) changes the URL when the staging does; the /files route
+ * drops it.
+ */
+export function shotViewUrl(projectId: string, scene: number, shot: string, version: number | null): string {
+  return fileUrl(projectId, "scenes", String(scene), "shots", shot, "view") + query({ v: version });
+}
+
+/**
+ * The URL of a location's set seen from above, with a scene's staging as it starts when scene is given. version (the
+ * take in use of the set, or of the staging) changes the URL when it does; the /files route drops it.
+ */
+export function setViewUrl(projectId: string, location: string, scene: number | null, version: number | null): string {
+  return fileUrl(projectId, "locations", location, "set", "view") + query({ scene, v: version });
+}

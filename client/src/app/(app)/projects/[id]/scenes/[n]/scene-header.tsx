@@ -9,7 +9,7 @@ import { Icon } from "@/components/icon";
 import { useNames } from "@/components/names";
 import { useNumbering } from "@/components/numbering";
 import type { SaveState } from "@/lib/action-errors";
-import type { Target } from "@/lib/api";
+import type { Output } from "@/lib/api";
 import { scenePlace } from "@/lib/numbering";
 import { andList } from "@/lib/project-form";
 import { EDITS_WAIT } from "@/lib/scene-board";
@@ -22,6 +22,9 @@ import styles from "./scene.module.css";
 
 const MAKING = "Wait until what's being made in it is done";
 
+/** The bible's outputs of one kind that a scene waits for (see SceneHeader's images and sets). */
+type ToMake = { toMake: Output[]; names: string[]; cost: string; making: boolean };
+
 
 /**
  * The scene's number and direction (what happens in it, which the script is written from) with about how long it
@@ -32,7 +35,8 @@ const MAKING = "Wait until what's being made in it is done";
  * scripted: the scene has a script, so the summary counts its shots' outputs. waiting: the outputs a run stops before,
  * since they need the user first. images: the reference images the scene's outputs wait for, which a run doesn't make:
  * those "Make the reference images" queues (toMake, with their names and what one take of each costs), and whether
- * others are queued or being made already. shotsWaiting: the shots whose outputs wait for them, with the images' names.
+ * others are queued or being made already. sets: the same for the sets of a project staged in 3D ("Make the sets"),
+ * which are made from their locations' images. shotsWaiting: the shots whose outputs wait for them, with their names.
  * stalled: some of what's left waits, so with nothing a run can make, it isn't all done. running: one of the scene's
  * jobs hasn't finished. busy: a script is being written, so edits wait. making: one of the scene's outputs is being
  * made, so deleting the scene waits.
@@ -49,6 +53,7 @@ export function SceneHeader({
   costs,
   waiting,
   images,
+  sets,
   shotsWaiting,
   stalled,
   scripted,
@@ -65,7 +70,8 @@ export function SceneHeader({
   runCost: string | null;
   costs: { text: string; note: string };
   waiting: { output: string; needs: string }[];
-  images: { toMake: Target[]; names: string[]; cost: string; making: boolean };
+  images: ToMake;
+  sets: ToMake;
   shotsWaiting: { shot: string; images: string[] }[];
   stalled: boolean;
   scripted: boolean;
@@ -88,6 +94,12 @@ export function SceneHeader({
       `${andList(images.names)})${images.cost ? `, ${images.cost}` : ""}. Check each and choose a take before running ` +
       `the ${names.scene}: running it doesn't make them.`
     : "The reference images it waits for are being made";
+  const setCount = sets.toMake.length;
+  const setsTitle = setCount
+    ? `Makes ${setCount === 1 ? "the set" : `${setCount} sets`} the ${names.scene} is staged in (${andList(sets.names)})` +
+      `${sets.cost ? `, ${sets.cost}` : ""}: a simple 3D model of the place, from its reference images. Check it from ` +
+      `above before staging the ${names.scene}.`
+    : "The sets it waits for are being made";
 
   /** Runs an action, then shows its error or what changed. */
   function act(action: () => Promise<SaveState>, then?: () => void) {
@@ -184,6 +196,18 @@ export function SceneHeader({
           >
             <Icon name="image" size={16} />
             {count ? "Make the reference images" : "Making the reference images…"}
+          </button>
+        )}
+        {(setCount > 0 || sets.making) && (
+          <button
+            type="button"
+            className={controls.secondary}
+            onClick={() => act(() => makeReferences(projectId, sets.toMake))}
+            disabled={!setCount || pending}
+            title={setsTitle}
+          >
+            <Icon name="location" size={16} />
+            {setCount ? "Make the sets" : "Making the sets…"}
           </button>
         )}
         <ConfirmDialog

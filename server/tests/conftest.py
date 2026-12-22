@@ -474,20 +474,24 @@ def mark_speakers(pipeline, project_id, scene):
                 pipeline.set_settings(project_id, scene, "lipsync", {"speaker": speaker}, shot=shot)
 
 
-def images_to_make(pipeline, project_id, scene):
-    """The reference images the scene's outputs wait for that can be made, as "Make the reference images" finds them:
-    every one but a must-match prop's, which is uploaded."""
+def images_to_make(pipeline, project_id, scene, step="reference_image"):
+    """The bible's outputs of a step (reference images, or sets) the scene's outputs wait for that can be made, as
+    "Make the reference images" and "Make the sets" find them: every one but a must-match prop's image, which is
+    uploaded."""
     statuses = pipeline.status(project_id, scene)
     uploaded = {status.target for status in statuses if status.target.is_asset and status.needs is not None}
-    waited = dict.fromkeys(each.target for status in statuses for each in status.waits_for if each.target.is_asset)
+    waited = dict.fromkeys(each.target for status in statuses for each in status.waits_for
+                           if each.target.is_asset and each.step == step)
     return [target for target in waited if target not in uploaded]
 
 
 def make_references(pipeline, project_id, scene):
-    """Make each reference image the scene's outputs wait for (images_to_make), as a user does with "Make the reference
-    images" before running the scene again; a scene run doesn't make them."""
-    for target in images_to_make(pipeline, project_id, scene):
-        pipeline.generate_asset(project_id, target.asset_kind, target.asset_id, image=target.image)
+    """Make each reference image the scene's outputs wait for (images_to_make), then each set, which is made from the
+    location's images, as a user does with "Make the reference images" and "Make the sets" before running the scene
+    again; a scene run makes neither."""
+    for step in ("reference_image", "set"):
+        for target in images_to_make(pipeline, project_id, scene, step):
+            pipeline.generate_asset(project_id, target.asset_kind, target.asset_id, image=target.image, step=step)
 
 
 def produce(pipeline, project_id, scene, *, marked=False):
@@ -506,7 +510,7 @@ def produce(pipeline, project_id, scene, *, marked=False):
     for name in names[: names.index("lipsync")] if "lipsync" in names else names:
         if name == "reference_image":
             make_references(pipeline, project_id, scene)
-        else:
+        elif name != "set":
             pipeline.run(project_id, scene, name)
     mark_speakers(pipeline, project_id, scene)
     pipeline.run_all(project_id, scene)

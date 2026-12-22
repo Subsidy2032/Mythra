@@ -11,6 +11,7 @@ SETTINGS, kept with the output (Slot.settings) and set through one route for eve
 before it can run is its needs().
 """
 
+import json
 from abc import ABC, abstractmethod
 from collections.abc import Collection
 from dataclasses import dataclass, field
@@ -129,6 +130,9 @@ class Step(ABC):
     # one route sets them for every step (Pipeline.set_settings), and the client shows a control for each field it
     # knows. None for a step without any. The plan reads them, so changing one makes the output stale.
     SETTINGS: ClassVar[type[Record] | None] = None
+    # What a client shows its output as, when its EXTENSION doesn't say: a set and a staging are JSON, like a script,
+    # but are a 3D layout, shown by pictures of it ("layout"). None for what the extension says.
+    MEDIA: ClassVar[str | None] = None
 
     @classmethod
     def track_input(cls, description: str, seconds: float) -> MusicInput | SoundInput:
@@ -249,6 +253,23 @@ class Step(ABC):
         return None
 
 
+class ChangesContent(ABC):
+    """A step whose output is JSON content (a set, a staging) that its text model can change as the user describes,
+    given the take with the words (Pipeline.change_take). The script, which rewrites chosen shots, has its own way."""
+
+    @abstractmethod
+    def change_prompt(self, ctx: "StepContext", target: Target, content: dict[str, Any], change: str) -> str:
+        """What the text model is asked: the content as it is, the change, and to give it back whole."""
+
+    @abstractmethod
+    def changed_content(self, ctx: "StepContext", target: Target, reply: str) -> dict[str, Any]:
+        """The model's reply as the output's new content, raising StepError for one that isn't usable."""
+
+    def max_change_references(self, model: Model) -> int:
+        # The text model is given the content and the words, never images.
+        return 0
+
+
 class LineMaker(ABC):
     """A step that can make a shot's spoken line: other steps learn how long it is, and wait for it, through the one
     the project's workflow names (server/production/timing.py), never by its name."""
@@ -260,6 +281,19 @@ class LineMaker(ABC):
     def line_dependencies(self, ctx: "StepContext", target: Target) -> list[tuple[str, Target]]:
         """The slots that have to be done or skipped before line_seconds() knows the line's length."""
         return []
+
+
+def json_reply(reply: str, what: str) -> object:
+    """A text model's JSON reply (what: what it is, such as "script", for the error), tolerating a surrounding Markdown
+    code fence, raising StepError for one that isn't JSON."""
+    text = reply.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1] if "\n" in text else ""
+        text = text.rsplit("```", 1)[0]
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as error:
+        raise StepError(f"The model's {what} isn't JSON: {error}") from error
 
 
 def plan_size(plan: Plan) -> Size | None:

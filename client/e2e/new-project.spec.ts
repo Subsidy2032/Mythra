@@ -88,7 +88,7 @@ test("creates the project with its characters, locations and images, then goes h
       seeds: ANY_SEEDS,
       // The default workflow, with its choices' defaults.
       workflow: "film",
-      workflowChoices: { effects: "separate" },
+      workflowChoices: { effects: "separate", staging: "script" },
       characters: [
         { id: "mara_voss", name: "Mara Voss", description: "A weary keeper", seed: null },
         { id: "the_captain", name: "The Captain", description: "", seed: null },
@@ -124,7 +124,7 @@ test("chooses the project's workflow and its options, which say what the options
   await page.getByRole("button", { name: "Create project" }).click();
   await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
   const [project] = (await apiState(request)).projects;
-  expect([project.workflow, project.workflowChoices]).toEqual(["film", { effects: "video" }]);
+  expect([project.workflow, project.workflowChoices]).toEqual(["film", { effects: "video", staging: "script" }]);
 });
 
 test("says what's missing before sending anything", async ({ page, request }) => {
@@ -241,7 +241,7 @@ test("suggests a field from the form as it is, to use or dismiss", async ({ page
     },
     models: DEFAULT_MODELS,
     workflow: "film",
-    workflow_choices: { effects: "separate" },
+    workflow_choices: { effects: "separate", staging: "script" },
   });
   // The second request has the style that was used.
   expect(suggestions[1].draft.style).toBe("Suggested style");

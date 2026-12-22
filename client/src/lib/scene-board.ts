@@ -76,6 +76,9 @@ export type StepProgress = {
 
 export type Board = {
   script: Cell | null;
+  // The scene's staging in its location's set, for a project staged in 3D.
+  staging: Cell | null;
+  // The bible's outputs the scene uses: reference images, and for a project staged in 3D, its location's set.
   references: Cell[];
   // The steps with a cell per shot (or per sound effect in it), in order: the storyboard's columns.
   shotSteps: StepInfo[];
@@ -226,6 +229,7 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
   const cell = (status: SlotStatus): Cell => ({ status, state: cellState(status, jobs), key: outputKey(status) });
   const board: Board = {
     script: null,
+    staging: null,
     references: [],
     shotSteps: [],
     shots: [],
@@ -247,6 +251,7 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
     const made = cell(status);
     cellsOf.set(step.name, [...(cellsOf.get(step.name) ?? []), made]);
     if (step.scope === "asset") board.references.push(made);
+    else if (step.media === "layout") board.staging = made;
     else if (step.media === "script") board.script = made;
     else if (step.scope === "scene" && step.media === "video") board.sceneVideo = made;
     else if (step.scope === "scene") {
@@ -275,10 +280,10 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
   return board;
 }
 
-/** Every one of a scene's outputs on the board but its reference images. */
+/** Every one of a scene's outputs on the board but its reference images and set. */
 function sceneOutputs(board: Board): Cell[] {
   return [
-    ...[board.script, board.sceneVideo].filter((each): each is Cell => each !== null),
+    ...[board.script, board.staging, board.sceneVideo].filter((each): each is Cell => each !== null),
     ...board.shots.flatMap((row) => Object.values(row.cells).flat()),
     ...board.sceneCells,
   ];
@@ -309,16 +314,22 @@ function waitedFor(cells: Cell[]): Set<string> {
   );
 }
 
-/** The scene's reference images that its outputs wait for, in the order the board shows them. */
+/**
+ * The bible's outputs that the scene's outputs wait for, in the order the board shows them: reference images, sets, and
+ * the reference images a set they wait for is made from (a location's, which a staged shot doesn't send).
+ */
 export function waitingImages(board: Board): Cell[] {
   const keys = waitedFor(sceneOutputs(board));
+  const sets = board.references.filter((cell) => keys.has(cell.key));
+  for (const key of waitedFor(sets)) keys.add(key);
   return board.references.filter((cell) => keys.has(cell.key));
 }
 
 /**
- * Of the reference images a scene waits for, those "Make the reference images" queues: not made yet, failed or out of
- * date. One that's queued or being made is left out, so it isn't queued twice, and so is one the user has to upload
- * (a must-match prop's, which waits for them).
+ * Of the reference images (or sets) a scene waits for, those "Make the reference images" ("Make the sets") queues: not
+ * made yet, failed or out of date. One that's queued or being made is left out, so it isn't queued twice, and so is
+ * one that waits itself: a must-match prop's image, which waits for the user to upload it, and a set, which waits for
+ * its location's images.
  */
 export function imagesToMake(images: Cell[]): Cell[] {
   return images.filter((cell) => NEEDS_WORK.includes(cell.state as SlotState));

@@ -16,6 +16,7 @@ from server.api.deps import (
     QueueDep,
     SceneFree,
     SceneRoom,
+    StagingFree,
     UploadRoom,
 )
 from server.api.schemas import (
@@ -37,6 +38,7 @@ from server.production.editor import Timeline
 from server.production.jobs import Job
 from server.production.models import ChangeReferences, Cut, SceneState, Script, Slot
 from server.production.pipeline import CaptionFormat, SlotStatus, TakeFile
+from server.production.staging import Staging
 from server.production.steps.keyframe_step import FoundCrop
 from server.production.steps.lipsync_step import FoundSpeaker
 from server.production.target import Action
@@ -144,6 +146,28 @@ def get_script(project_id: str, scene: int, pipeline: PipelineDep) -> Script:
 def edit_script(project_id: str, scene: int, body: Script, pipeline: PipelineDep) -> None:
     """Save an edited script as a new take. Shots keep their IDs; shots without one get a new ID."""
     pipeline.edit_script(project_id, scene, body)
+
+
+@router.get(SCENE + "/staging")
+def get_staging(project_id: str, scene: int, pipeline: PipelineDep) -> Staging | None:
+    """The scene's staging in use, for a project staged in 3D: where its people are in its location's set, and each
+    staged shot's camera; null while it has none. Its takes are the staging slot's (/slots/staging)."""
+    return pipeline.staging_of(project_id, scene)
+
+
+@router.put(SCENE + "/staging", status_code=204, dependencies=[StagingFree])
+def edit_staging(project_id: str, scene: int, body: Staging, pipeline: PipelineDep) -> None:
+    """Save a staging changed by hand as a new take, in use. One that doesn't fit the scene (a character it doesn't
+    place, someone outside the room, a staged shot without a camera) is refused with what's wrong."""
+    pipeline.edit_staging(project_id, scene, body)
+
+
+@router.get(SCENE + "/shots/{shot}/view", response_class=Response)
+def shot_view(project_id: str, scene: int, shot: str, pipeline: PipelineDep) -> Response:
+    """A staged shot's view as a PNG: its location's set from its camera, its characters as plain figures in their
+    colours where the staging places them, and the extras in grey. For checking the staging before paying for
+    anything drawn from it."""
+    return Response(pipeline.shot_view(project_id, scene, shot), media_type="image/png")
 
 
 @router.get(SLOT)

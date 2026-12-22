@@ -4,7 +4,7 @@ import base64
 import dataclasses
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated, Literal, get_args
+from typing import Annotated, Literal, cast, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, NonNegativeFloat, PositiveFloat, PositiveInt
 
@@ -873,7 +873,9 @@ class TrackKindOut(BaseModel):
 
 
 # How a client shows each step's output, by the step's file extension.
-StepMedia = Literal["script", "image", "audio", "video", "captions"]
+# How a client shows a step's output: by its extension, or the step's own MEDIA ("layout": a set or a staging, shown by
+# pictures of it).
+StepMedia = Literal["script", "image", "audio", "video", "captions", "layout"]
 MEDIA: dict[str, StepMedia] = {
     ".json": "script",
     ".png": "image",
@@ -905,7 +907,7 @@ class StepOut(BaseModel):
             label=step.LABEL,
             scope=step.SCOPE,
             model_type=step.MODEL_TYPE,
-            media=MEDIA[step.EXTENSION],
+            media=cast(StepMedia, step.MEDIA) if step.MEDIA else MEDIA[step.EXTENSION],
             uploadable=step.UPLOADABLE,
             changeable=step.changeable,
             settings=[] if step.SETTINGS is None else list(step.SETTINGS.model_fields),

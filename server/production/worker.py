@@ -207,7 +207,8 @@ class Worker:
         if job.kind == "generate_asset":
             kind: AssetKind = required(job.asset_kind, f"{missing} asset")
             asset_id = required(job.asset_id, f"{missing} asset")
-            return [self.pipeline.asset_action(job.project_id, kind, asset_id, image=job.asset_image)]
+            step = job.step or "reference_image"
+            return [self.pipeline.asset_action(job.project_id, kind, asset_id, image=job.asset_image, step=step)]
         if job.kind == "make_film":
             # What needs work by the time each could start (a worker skips what's done then).
             return self.pipeline.film_actions(job.project_id)
@@ -219,7 +220,8 @@ class Worker:
             if target.is_asset:
                 kind, asset_id = target.asset_ref
                 return [self.pipeline.asset_change_action(
-                    job.project_id, kind, asset_id, take, image=target.image, references=job.references
+                    job.project_id, kind, asset_id, take, image=target.image, references=job.references,
+                    step=action.step, change=job.change or "",
                 )]
             return [self.pipeline.change_action(
                 job.project_id, target.scene_number, action.step, take, shot=target.shot, effect=target.effect,

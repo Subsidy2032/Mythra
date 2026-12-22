@@ -14,6 +14,8 @@ Each workflow is a tracked TOML file in `server/workflows/`, named by its ID (`f
 
 Each offers "Keyframes": "For every shot" (the default), or "Where they help", which sets `script.optional_keyframes` so the script can leave a shot without a keyframe, its video made from its description and reference images (see Scenes in `docs/api.md`). Each runs the end frame step, which makes a still only for shots whose script gives a last frame.
 
+Each offers "Staging" too: "From the script" (the default) leaves out the `set`, `staging` and `plate` steps, and "In 3D" runs them, so each location gets a simple 3D model, each scene is staged in it, and each staged shot's keyframe is drawn in layers on a picture of the empty place (see Staging in 3D in `docs/api.md`). The keyframe step draws a shot that way whenever the workflow runs the staging step and the shot is staged; nothing else changes for the steps after it.
+
 Adding a workflow means writing a file. Adding a choice means adding a table to a file. A new step is a class in `server/production/steps/` plus a line in the files that use it.
 
 ## A workflow file
@@ -22,8 +24,8 @@ Adding a workflow means writing a file. Adding a choice means adding a table to 
 name = "Film"
 description = "A film told in scenes, each cut together from shots."
 # Every step it runs, in the order the scene page offers them.
-steps = ["script", "reference_image", "voice", "keyframe", "end_frame", "video", "lipsync",
-         "sound_effect", "ambience", "music", "subtitles", "assembly", "film_subtitles", "film"]
+steps = ["script", "reference_image", "voice", "set", "staging", "plate", "keyframe", "end_frame", "video",
+         "lipsync", "sound_effect", "ambience", "music", "subtitles", "assembly", "film_subtitles", "film"]
 
 [names]              # what the client and the API's messages call them, in lowercase
 project = "film"
@@ -68,8 +70,8 @@ Top-level keys (`name`, `description`, `steps`) come before the first table, sin
 Steps are declared in code, and say how they fit into a workflow (`server/production/steps/base_step.py`):
 - **`MAKES`**: the kinds of sound the step can make. Voice makes `line`, sound effect makes `effect`, ambience makes `ambience`, music makes `music`, and video makes all four.
 - **`PICTURE`**: the step makes each shot's picture, so any sound it makes is part of the shot's clip. That's the video step. Every workflow has exactly one.
-- **`REQUIRES`**: steps that must come before it in any workflow that runs it. Lip sync needs `keyframe` and `video`; the end frame needs `keyframe`; assembly needs `script` and `video`; the whole film's captions need `subtitles` and `assembly`, and its video `assembly` and its captions.
-- **`SCOPE`**: what each of its outputs is for: a scene, a shot, a sound effect, a bible entry's image (`asset`), or the project as a whole (`project`). The whole film's two steps are the project's: they're made from every scene, by a job of their own, and a scene's status and runs leave them out. Listing them is how a workflow says its scenes make one story, joined in order as one film; a commercial's spots and a series' clips are separate, so those files don't.
+- **`REQUIRES`**: steps that must come before it in any workflow that runs it. Lip sync needs `keyframe` and `video`; the end frame needs `keyframe`; the set needs `script` and `reference_image`, the staging `script` and `set`, and the plate `staging`; assembly needs `script` and `video`; the whole film's captions need `subtitles` and `assembly`, and its video `assembly` and its captions.
+- **`SCOPE`**: what each of its outputs is for: a scene, a shot, a sound effect, a bible entry's (`asset`: a reference image, or a location's set), or the project as a whole (`project`). The whole film's two steps are the project's: they're made from every scene, by a job of their own, and a scene's status and runs leave them out. Listing them is how a workflow says its scenes make one story, joined in order as one film; a commercial's spots and a series' clips are separate, so those files don't.
 - **`SENDS_REFERENCES`**: the step sends a shot's reference images to its model (keyframe, end frame and video), which it lists with `Step.references`.
 - **`FRAME`**: for a still of one of a shot's frames, which: `first` (the keyframe) or `last` (the end frame).
 - **`check_workflow(workflow)`**: anything else the step needs. Lip sync, for example, needs lines made on their own.

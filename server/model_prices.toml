@@ -66,6 +66,14 @@ output_tokens = 0.00002
 input_tokens = 0.0000001
 output_tokens = 0.0000005
 
+[models."openai/gpt-6.3-astra"]
+# $8 / $0.40 cached / $40 per million input / output tokens, output including reasoning, up to 272K input tokens ($16 /
+# $0.80 / $60 for a whole request above, which isn't modelled) (https://developers.openai.com/api/docs/pricing,
+# 2026-12-22).
+input_tokens = 0.000008
+cache_read_tokens = 0.0000004
+output_tokens = 0.00004
+
 [models."openai/gpt-image-2.5-sunburst"]
 # $8 / $30 per million image tokens in / out (the model's page, 2026-10-28). The text input rate is GPT Image 1's $5 per
 # million; check it on OpenAI's pricing page.

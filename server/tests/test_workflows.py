@@ -197,7 +197,8 @@ def test_projects_run_the_film_unless_they_choose_another(pipeline, workflows, k
     film = pipeline.load_project(kit_project(pipeline, "Film"))
     assert (film.workflow, film.workflow_choices) == (
         "film",
-        {"lines": "voice", "effects": "separate", "ambience": "separate", "narration": "yes", "keyframes": "always"},
+        {"lines": "voice", "effects": "separate", "ambience": "separate", "narration": "yes", "keyframes": "always",
+         "staging": "script"},
     )
     other = pipeline.load_project(kit_project(pipeline, "Other", workflow="test", workflow_choices={"narration": "no"}))
     assert (other.workflow, other.workflow_choices) == ("test", {"narration": "no"})

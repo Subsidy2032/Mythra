@@ -16,7 +16,9 @@ import {
   getSceneStatus,
   getNumbering,
   getScript,
+  getStaging,
   listJobs,
+  REFERENCE_STEP,
   type SceneLength,
   type Script,
 } from "@/lib/api";
@@ -37,7 +39,7 @@ import {
   type Cell,
 } from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
-import { rulesFor } from "@/lib/workflow";
+import { plateStep, rulesFor } from "@/lib/workflow";
 
 import { LiveJobs } from "../../live-jobs";
 import { OutputDrawer } from "../../output-drawer";
@@ -46,6 +48,7 @@ import { SceneHeader } from "./scene-header";
 import styles from "./scene.module.css";
 import { ScenePlayer } from "./scene-player";
 import { ScriptCard } from "./script-card";
+import { StagingCard } from "./staging-card";
 import { StepStrip } from "./step-strip";
 import { ReferenceStrip, SceneSound, Storyboard } from "./storyboard";
 
@@ -88,6 +91,9 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
   // The steps the project's workflow runs, in its order.
   const rules = rulesFor(allRules, workflow);
   const board = buildBoard(rules.steps, statuses, script, jobs);
+  // A project staged in 3D: the scene's staging, which says which shots have a camera, and the step of their plates.
+  const staging = board.staging?.status.selected ? await getStaging(token, id, number) : null;
+  const plates = plateStep(rules.steps)?.name;
   const labels = sceneLabels(numbering, number);
   // A run makes one take of each output it makes, at what a take costs now.
   const outputCosts = costsByOutput(costs);
@@ -98,11 +104,19 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
     if (!cost && !unknown) return "";
     return `${unknown ? "at least " : "about "}${formatCost(cost, costs.currency)}`;
   };
-  // The reference images the scene's outputs wait for, which a run doesn't make: "Make the reference images" queues
-  // those it can, and the shots that wait say which.
+  // The reference images and sets the scene's outputs wait for, which a run doesn't make: "Make the reference images"
+  // and "Make the sets" queue those they can, and the shots that wait say which.
   const imageName = (cell: Cell) => referenceName(project, cell.status.target);
   const waited = waitingImages(board);
-  const toMake = imagesToMake(waited);
+  const toMakeOf = (cells: Cell[]) => {
+    const toMake = imagesToMake(cells);
+    return {
+      toMake: toMake.map(({ status }) => ({ step: status.step, target: status.target })),
+      names: toMake.map(imageName),
+      cost: priced(toMake.map((cell) => cell.key)),
+      making: cells.some((cell) => cell.state === "queued" || cell.state === "making"),
+    };
+  };
   const shotsWaiting = board.shots
     .map((row) => ({ shot: labels.shot(row.id), images: shotWaitsFor(board, row).map(imageName) }))
     .filter(({ images }) => images.length > 0);
@@ -133,22 +147,31 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
               note: [habitsNote(costs.takes_per_output, rules.steps), ...new Set(costs.total.gaps)].join(" "),
             }}
             waiting={waitingOnUser(board, labels, project)}
-            images={{
-              toMake: toMake.map((cell) => cell.status.target),
-              names: toMake.map(imageName),
-              cost: priced(toMake.map((cell) => cell.key)),
-              making: waited.some((cell) => cell.state === "queued" || cell.state === "making"),
-            }}
+            images={toMakeOf(waited.filter((cell) => cell.status.step === REFERENCE_STEP))}
+            sets={toMakeOf(waited.filter((cell) => cell.status.step !== REFERENCE_STEP))}
             shotsWaiting={shotsWaiting}
             stalled={statuses.some((each) => !each.target.asset_kind && needsWork(each.state) && held(each))}
             scripted={script !== null}
             running={jobs.some((job) => job.scene === number)}
             making={makingInScene(jobs, number)}
           />
-          <ScriptCard {...context} project={project} script={script} cell={board.script} />
+          <div className={styles.cards}>
+            <ScriptCard {...context} project={project} script={script} cell={board.script} />
+            {board.staging && (
+              <StagingCard
+                {...context}
+                project={project}
+                script={script}
+                cell={board.staging}
+                staging={staging}
+                plates={plates ? board.shots.flatMap((row) => row.cells[plates] ?? []) : []}
+                labels={labels}
+              />
+            )}
+          </div>
           <StepStrip {...context} progress={board.progress} />
           <ScenePlayer {...context} project={project} board={board} editing={scene.editing} rules={rules} names={workflow.names} />
-          <ReferenceStrip project={project} cells={board.references} />
+          <ReferenceStrip project={project} cells={board.references} steps={rules.steps} />
           <Storyboard
             project={project}
             board={board}

@@ -1,3 +1,4 @@
+import base64
 from types import SimpleNamespace
 
 import anthropic
@@ -208,3 +209,19 @@ def test_cache_tokens_are_reported_only_when_there_are_any(claude):
     client.generate(TextInput("Write"))
 
     assert client.usage == {"input_tokens": 10, "output_tokens": 5, "cache_write_tokens": 300}
+
+
+def test_images_go_before_the_prompt_each_labelled_with_its_number(claude):
+    png, jpeg = b"\x89PNG\r\n\x1a\n one", b"\xff\xd8\xff two"
+    AnthropicTextClient(OPUS).generate(TextInput("Build the set", images=(png, jpeg)))
+
+    [request] = claude.requests
+    assert request["messages"][0]["content"] == [
+        {"type": "text", "text": "Image 1:"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                     "data": base64.b64encode(png).decode()}},
+        {"type": "text", "text": "Image 2:"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                     "data": base64.b64encode(jpeg).decode()}},
+        {"type": "text", "text": "Build the set"},
+    ]

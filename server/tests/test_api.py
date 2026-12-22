@@ -149,6 +149,7 @@ def test_workflows(client):
     resolved = client.get("/workflows/film/resolved", params={"lines": "video", "effects": "video"}).json()
     assert resolved["choices"] == {
         "lines": "video", "effects": "video", "ambience": "separate", "narration": "yes", "keyframes": "always",
+        "staging": "script",
     }
     assert "voice" not in resolved["steps"] and "sound_effect" not in resolved["steps"]
     assert resolved["sounds"] == {"line": "video", "effect": "video", "ambience": "ambience", "music": "music"}
@@ -163,7 +164,7 @@ def test_a_projects_workflow(client, pipeline, kit_catalog):
     })
     assert created.status_code == 201
     assert (created.json()["workflow"], created.json()["workflow_choices"]) == (
-        "clip", {"sound": "video", "keyframes": "always"},
+        "clip", {"sound": "video", "keyframes": "always", "staging": "script"},
     )
     workflow = client.get("/projects/spots/workflow").json()
     assert (workflow["names"]["scene"], workflow["steps"]) == (
@@ -224,8 +225,8 @@ def test_project_rules_steps(client):
     steps = client.get("/project-rules").json()["steps"]
     # Every step, the default workflow's first, in its order.
     assert [step["name"] for step in steps] == [
-        "script", "reference_image", "voice", "keyframe", "end_frame", "video", "lipsync", "sound_effect", "ambience",
-        "music", "subtitles", "assembly", "film_subtitles", "film",
+        "script", "reference_image", "voice", "set", "staging", "plate", "keyframe", "end_frame", "video", "lipsync",
+        "sound_effect", "ambience", "music", "subtitles", "assembly", "film_subtitles", "film",
     ]
     by_name = {step["name"]: step for step in steps}
     assert by_name["sound_effect"] == {
@@ -240,11 +241,11 @@ def test_project_rules_steps(client):
         "frame": None,
     }
     assert {step["name"]: step["settings"] for step in steps if step["settings"]} == {
-        "keyframe": ["crop"], "lipsync": ["speaker", "needed"],
+        "set": ["needed"], "keyframe": ["crop"], "lipsync": ["speaker", "needed"],
     }
-    # Images and videos can be changed by describing the change.
+    # Images and videos can be changed by describing the change, and so can a set and a staging, by the text model.
     changeable = [step["name"] for step in steps if step["changeable"]]
-    assert changeable == ["reference_image", "keyframe", "end_frame", "video"]
+    assert changeable == ["reference_image", "set", "staging", "plate", "keyframe", "end_frame", "video"]
     frames = {step["name"]: step["frame"] for step in steps if step["frame"]}
     assert frames == {"keyframe": "first", "end_frame": "last"}
     assert [by_name[name]["media"] for name in ("script", "keyframe", "video", "subtitles")] == [

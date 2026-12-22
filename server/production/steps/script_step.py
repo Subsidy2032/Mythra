@@ -18,15 +18,17 @@ from server.production.models import (
     AssetKind,
     LineKind,
     Project,
+    Record,
     SceneState,
     Script,
     Shot,
+    SoundEffect,
     Take,
     Track,
     TrackKind,
 )
 from server.production.names import names
-from server.production.steps.base_step import Plan, Step, StepError, StepOutput
+from server.production.steps.base_step import Plan, Step, StepError, StepOutput, json_reply
 from server.production.steps.reference_image_step import picture_steps
 from server.production.steps.tracks import track_kind, track_steps
 from server.production.target import Target
@@ -292,7 +294,7 @@ def parse_script(reply: str) -> Script:
     The model names the earlier shot a shot matches by its number, since shots get their IDs when the script is
     prepared: each shot gets a provisional ID by its place, and a match by number becomes that ID, which
     prepare_script carries over to the shot's new one."""
-    data = _json_reply(reply)
+    data = json_reply(reply, "script")
     shots = data.get("shots") if isinstance(data, dict) else None
     shots = shots if isinstance(shots, list) else []
     for place, shot in enumerate(shots, start=1):
@@ -307,28 +309,28 @@ def parse_script(reply: str) -> Script:
         raise StepError(f"The model's script isn't valid: {error}") from error
 
 
-def _json_reply(reply: str) -> object:
-    """A model's JSON reply, tolerating a surrounding Markdown code fence."""
-    text = reply.strip()
-    if text.startswith("```"):
-        text = text.split("\n", 1)[1] if "\n" in text else ""
-        text = text.rsplit("```", 1)[0]
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError as error:
-        raise StepError(f"The model's script isn't JSON: {error}") from error
-
-
 def _as_parsed(shot: dict, shot_id: str, match_id) -> None:
     """A shot as the model wrote it, made ready to validate: its ID, any line_kind for a shot without a line taken as
-    narration, and the earlier shot it matches turned from its number into an ID by match_id (None for a number that
-    names no shot)."""
+    narration, the earlier shot it matches turned from its number into an ID by match_id (None for a number that
+    names no shot), and empty fields a shot or a sound effect doesn't have left out (GPT-6.3 Astra once gave a shot a
+    sound effect's "track": null). An unknown field with a value is still refused: it may mean something."""
+    _drop_empty_unknown(shot, Shot)
+    for sound in shot.get("sounds") or []:
+        if isinstance(sound, dict):
+            _drop_empty_unknown(sound, SoundEffect)
     if not shot.get("line") and shot.get("line_kind") not in get_args(LineKind):
         shot["line_kind"] = "narration"
     shot["id"] = shot_id
     match = shot.get("match_shot")
     if isinstance(match, int | str) and not isinstance(match, bool) and str(match).strip().isdigit():
         shot["match_shot"] = match_id(int(match))
+
+
+def _drop_empty_unknown(written: dict, record: type[Record]) -> None:
+    """Leave out the fields a record doesn't have that the model left empty (null, "", [] or {}), which say nothing."""
+    empty = [key for key, value in written.items() if key not in record.model_fields and value in (None, "", [], {})]
+    for key in empty:
+        del written[key]
 
 
 def _provisional_id(place: int) -> str:
@@ -944,7 +946,7 @@ def changed_script(script: Script, reply: str, shots: list[str]) -> Script:
     """The script with the shots (by ID) the model rewrote in its reply in their place, each keeping its ID, and its
     sound effects theirs by their place in the shot, so what was made for a shot stays with it; the new entries the
     reply adds are added too. Raises StepError for a reply that rewrites a shot it wasn't asked to, or isn't valid."""
-    data = _json_reply(reply)
+    data = json_reply(reply, "script")
     if not isinstance(data, dict) or not isinstance(data.get("shots"), list):
         raise StepError("The model's change isn't a JSON object with shots")
     ids = [shot.assigned_id for shot in script.shots]

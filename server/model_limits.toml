@@ -60,7 +60,9 @@ models = ["sync/sync-3", "sync/lipsync-2-pro", "sync/lipsync-2"]
 #   give one; there's no limit per minute (https://kling.ai/document-api/api/get-started/concurrency-rules.md). Set
 #   your package's.
 # - openai/gpt-image-2.5-*: OpenAI limits images per minute by usage tier. Its model page couldn't be checked; a copy of
-#   it gives 5 a minute on tier 1. Check yours in the dashboard and set it on the settings page.
+#   it gives 5 a minute on tier 1. Check yours in the dashboard and set it on the settings page. A staged
+#   shot's keyframe is one generation of several calls (one per person, one for the extras, a finishing pass).
+# - openai/gpt-6.3-astra: OpenAI limits requests and tokens per minute by usage tier; check yours in the dashboard.
 # - google/gemini-omni-1.1-flash: Google limits requests per minute and per day by tier, per project, shown in AI
 #   Studio (https://ai.google.dev/gemini-api/docs/rate-limits); the documentation gives no numbers for video models.
 # - byteplus/dreamina-seedance-2-5-260628: ModelArk's limits on requests a minute and tasks at once couldn't be read

@@ -22,8 +22,10 @@ from server.production.staging import (
     Set,
     Shape,
     ShotStaging,
+    Sign,
     Staging,
     check_staging,
+    describe_set,
     look_picture,
     seen_from,
 )
@@ -111,6 +113,69 @@ def test_the_look_comes_from_a_picture_taken_far_enough_round():
     near = Camera(position=(2.5, 0.2, 1.5), look_at=(2.2, 3, 1))
     assert look_picture(CAMERA, [("near", near), ("side", side)]) == "side"
     assert look_picture(CAMERA, [("near", near)]) is None
+
+
+# What a script is told of a set
+
+
+def test_a_set_is_told_in_words_as_seen_from_the_entrance():
+    stool = Shape(name="bar stool", kind="cylinder", size=(0.4, 0.4, 0.8), center=(3.3, 1.0, 0.4), colour="#8e1f22")
+    bar = ROOM.model_copy(update={
+        "shapes": [
+            Shape(name="long counter", size=(0.6, 5.0, 1.05), center=(0.6, 3.0, 0.5), colour="#5f3a1e"),
+            # A booth bench turned across the room, at the back.
+            Shape(name="booth bench", size=(0.5, 3.0, 0.45), center=(2.0, 5.5, 0.2), turn=90, colour="#8e2a24"),
+            stool, stool.model_copy(update={"center": (3.3, 1.6, 0.4)}),
+            stool.model_copy(update={"center": (3.3, 3.0, 0.4)}),
+        ],
+        "signs": [Sign(name="beer neon", wall="right", at=(4.0, 5.2, 2.0), size=(0.9, 0.6), crop=(0, 0, 0.5, 0.5))],
+    })
+    assert describe_set(bar) == [
+        "4 m wide, 6 m deep and 3 m high",
+        "long counter: on the left, from the entrance to the back wall",
+        "booth bench: across the room, at the back",
+        "bar stool: 2 on the right, near the entrance; 1 on the right, halfway back",
+        "beer neon (a sign): on the right wall, at the back",
+    ]
+
+
+def test_scripts_and_their_changes_are_told_the_set(pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    pipeline.run(project_id, scene, "script")
+    # The first script is written before the place has a set.
+    [first] = kit.calls_of(ModelType.TEXT)
+    assert "Its set" not in first
+    produce(pipeline, project_id, scene)
+
+    kit.calls.clear()
+    pipeline.redo(project_id, scene, "script")
+    [again] = kit.calls_of(ModelType.TEXT)
+    assert ("- town: Town, A dusty town square\n  - Its set, seen from the entrance:\n  - 6 m wide, 8 m deep and 3 m "
+            "high\n") in again
+    assert "  - long counter: on the left, from the entrance to the back wall\n" in again
+    assert "A location listed with its set has its pictures drawn in that 3D model" in again
+    # The set is context, as the bible is: a script written before it isn't out of date.
+    assert states(pipeline, project_id, scene)[("script", None)] == "done"
+
+    kit.calls.clear()
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(
+        {"shots": [{"number": 3, **shot("The room, empty, the counter on the left", location="town")}]}
+    )
+    words = "Keep the counter where the set has it"
+    action = pipeline.change_action(project_id, scene, "script", 2, change=words)
+    pipeline.change_take(project_id, scene, action, take=2, change=words)
+    [changed] = kit.calls_of(ModelType.TEXT)
+    assert "  - long counter: on the left, from the entrance to the back wall\n" in changed
+
+
+def test_a_set_turned_off_isnt_told(pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    produce(pipeline, project_id, scene)
+    pipeline.set_asset_settings(project_id, "location", "town", {"needed": False}, step="set")
+    kit.calls.clear()
+    pipeline.redo(project_id, scene, "script")
+    [again] = kit.calls_of(ModelType.TEXT)
+    assert "Its set" not in again
 
 
 # Laying a person in

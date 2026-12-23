@@ -12,6 +12,7 @@ size is (along x, along y, height) before it's turned.
 """
 
 import math
+from collections import Counter
 from collections.abc import Sequence
 from typing import Annotated, Literal
 
@@ -288,6 +289,68 @@ def _name(project: Project, character: str) -> str:
 def _location_name(project: Project, location: str) -> str:
     entry = project.location(location)
     return entry.name if entry is not None else repr(location)
+
+
+# What's where in a set, in words
+
+
+def describe_set(set_: Set) -> list[str]:
+    """What's where in a set, a line each, in words a script is written in: the room's size, then each of its shapes
+    and signs, seen from the entrance (on the left, at the back). Shapes of the same name are told together, with how
+    many are where, so a set's dozen stools take a line."""
+    room = set_.room
+    lines = [f"{room.width:g} m wide, {room.depth:g} m deep and {room.height:g} m high"]
+    placed: dict[str, Counter[str]] = {}
+    for shape in set_.shapes:
+        half_x, half_y = _footprint(shape)
+        across = _zones(shape.center[0] - half_x, shape.center[0] + half_x, shape.center[0], room.width, _ACROSS)
+        back = _zones(shape.center[1] - half_y, shape.center[1] + half_y, shape.center[1], room.depth, _BACK)
+        placed.setdefault(shape.name, Counter())[f"{across}, {back}"] += 1
+    for name, where in placed.items():
+        if len(where) == 1:
+            [(words, count)] = where.items()
+            lines.append(f"{name}{f' ({count})' if count > 1 else ''}: {words}")
+        else:
+            lines.append(f"{name}: " + "; ".join(f"{count} {words}" for words, count in where.items()))
+    for sign in set_.signs:
+        if sign.wall in ("left", "right"):
+            along = _zones(sign.at[1] - sign.size[0] / 2, sign.at[1] + sign.size[0] / 2, sign.at[1], room.depth, _BACK)
+        else:
+            along = _zones(sign.at[0] - sign.size[0] / 2, sign.at[0] + sign.size[0] / 2, sign.at[0], room.width,
+                           _ACROSS)
+        wall = "entrance" if sign.wall == "front" else sign.wall
+        lines.append(f"{sign.name} (a sign): on the {wall} wall, {along}")
+    return lines
+
+
+# The words for where a shape is across the room (along x) and how far back (along y), by the thirds of the room it
+# takes up: the first, the second, the last, the first two, the last two, or all three.
+_ACROSS = {(0,): "on the left", (1,): "in the middle", (2,): "on the right", (0, 1): "from the left to the middle",
+           (1, 2): "from the middle to the right", (0, 1, 2): "across the room"}
+_BACK = {(0,): "near the entrance", (1,): "halfway back", (2,): "at the back", (0, 1): "from the entrance halfway back",
+         (1, 2): "from halfway back to the back wall", (0, 1, 2): "from the entrance to the back wall"}
+
+
+def _footprint(shape: Shape) -> tuple[float, float]:
+    """Half how far a shape reaches along x and along y, turned as it is."""
+    if shape.kind == "cylinder":
+        return shape.size[0] / 2, shape.size[0] / 2
+    turn = math.radians(shape.turn)
+    width, depth = shape.size[0] / 2, shape.size[1] / 2
+    return (abs(width * math.cos(turn)) + abs(depth * math.sin(turn)),
+            abs(width * math.sin(turn)) + abs(depth * math.cos(turn)))
+
+
+def _zones(low: float, high: float, middle: float, size: float, words: dict[tuple[int, ...], str]) -> str:
+    """Where something reaching from low to high (its middle at middle) is in a room of size, in words: the third its
+    middle is in, and every third it takes up more than a tenth of the room of."""
+    thirds = {min(2, max(0, int(middle / size * 3)))}
+    for third in range(3):
+        start, end = third * size / 3, (third + 1) * size / 3
+        if min(high, end) - max(low, start) > size / 10:
+            thirds.add(third)
+    # A long counter that takes up the first and the last third takes up the middle too.
+    return words[tuple(range(min(thirds), max(thirds) + 1))]
 
 
 # How someone is seen from a camera

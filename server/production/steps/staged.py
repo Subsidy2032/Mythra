@@ -83,6 +83,27 @@ def set_take(ctx: "StepContext", location: str) -> Take:
     return take
 
 
+def sets_in_use(ctx: "StepContext") -> dict[str, Set]:
+    """The sets of the bible's locations, by location, while the project stages its scenes: each needed set's take in
+    use, if it has one that reads. What a script is told of its places (see describe_set)."""
+    if not stages(ctx):
+        return {}
+    sets = {}
+    for location in ctx.project.locations:
+        target = set_target(location.id)
+        # Only a location's slot that's there already: looking one up makes it.
+        if target.slot_key(SET) not in ctx.project.project_slots or not set_needed(ctx, location.id):
+            continue
+        take = ctx.selected_take(SET, target)
+        if take is None or take.content is None:
+            continue
+        try:
+            sets[location.id] = read_set(take)
+        except StepError:
+            continue
+    return sets
+
+
 def staging_take(ctx: "StepContext") -> Take:
     """The current scene's staging in use, raising StepError while it has none."""
     take = ctx.selected_take(STAGING, Target.for_scene(ctx.current_scene.number))

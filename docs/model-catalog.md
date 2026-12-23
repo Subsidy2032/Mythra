@@ -66,10 +66,13 @@ A model that isn't listed runs one request at a time, with no limit per minute o
 at_once = 1
 models = ["sync/lipsync-2-pro", "sync/lipsync-2"]
 
+[groups.claude-opus]
+# Claude Opus 5.6 and 5.5 share one limit: 4,000 requests a minute on the Start tier (https://...).
+per_minute = 4000
+models = ["anthropic/claude-opus-5-6", "anthropic/claude-opus-5-5"]
+
 [models]
 "elevenlabs/eleven_v4" = 2
-# 1,000 requests a minute on the Start tier (https://...).
-"anthropic/claude-opus-5-5" = { per_minute = 1000 }
 ```
 
 - **Limits count across workers**, every generation of the model or group (`JobQueue.start_generation`), so they hold however many workers run. Per minute and per day count when generations started, failed ones too, as providers do; those uses (`limit_uses`) are kept for a day.

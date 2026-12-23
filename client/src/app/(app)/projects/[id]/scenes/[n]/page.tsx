@@ -156,7 +156,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
             making={makingInScene(jobs, number)}
           />
           <div className={styles.cards}>
-            <ScriptCard {...context} project={project} script={script} cell={board.script} />
+            <ScriptCard {...context} project={project} script={script} cell={board.script} targetSeconds={scene.target_seconds} />
             {board.staging && (
               <StagingCard
                 {...context}

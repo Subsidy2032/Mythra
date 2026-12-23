@@ -19,7 +19,7 @@ from server.clients.base_client import BaseClient, MissingApiKeyError
 from server.clients.payloads import TextInput
 from server.constants.ai_platforms import ModelType
 
-OPUS, HAIKU = AnthropicTextClient.MODELS
+OPUS_5_6, OPUS, HAIKU = AnthropicTextClient.MODELS
 REQUEST = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
 
 
@@ -81,9 +81,11 @@ def claude(monkeypatch):
     return FakeClaude
 
 
-def test_registered_for_anthropic_text_with_both_models():
+def test_registered_for_anthropic_text_with_its_models():
     assert BaseClient.get_client_class("anthropic", ModelType.TEXT) is AnthropicTextClient
-    assert [model.id for model in AnthropicTextClient.MODELS] == ["claude-opus-5-5", "claude-haiku-5-5"]
+    assert [model.id for model in AnthropicTextClient.MODELS] == [
+        "claude-opus-5-6", "claude-opus-5-5", "claude-haiku-5-5",
+    ]
     assert not any(model.supports_seed for model in AnthropicTextClient.MODELS)
 
 
@@ -100,6 +102,17 @@ def test_opus_reasons_at_high_effort_with_fallbacks(claude):
         "betas": [FALLBACK_BETA],
         "fallbacks": "default",
     }]
+
+
+def test_opus_5_6_is_asked_as_opus_5_5_is(claude):
+    claude.answer = message(text("A reply"), model="claude-opus-5-6")
+
+    AnthropicTextClient(OPUS_5_6).generate(TextInput("Write a scene", reasoning=True))
+
+    [params] = claude.requests
+    assert params["model"] == "claude-opus-5-6"
+    assert (params["output_config"], params["betas"], params["fallbacks"]) == ({"effort": "high"}, [FALLBACK_BETA],
+                                                                                "default")
 
 
 def test_haiku_has_no_fallbacks_and_short_requests_use_low_effort(claude):

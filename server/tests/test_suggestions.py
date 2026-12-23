@@ -12,6 +12,7 @@ from server.clients.mock_client.mock_text_client import VOICES_HEADING as MOCK_V
 from server.clients.payloads import TextInput
 from server.constants.ai_platforms import Model, ModelType
 from server.production.steps.base_step import StepError
+from server.production.steps.reference_image_step import DESCRIPTION_FIRST_STYLED
 from server.production.steps.shot_prompt import ONE_PICTURE
 from server.production.suggestions import (
     PROMPT_OPENING,
@@ -188,7 +189,7 @@ def test_image_suggestion_uses_only_the_entry_and_the_style(pipeline, kit_defaul
     [image] = kit_defaults.calls_of(ModelType.IMAGE)
     assert image.prompt == (
         "Character reference of Elias: An old keeper with a white beard. Full body, neutral pose, plain background."
-        f" Style: Muted film look\n{ONE_PICTURE}"
+        f" Style: Muted film look{DESCRIPTION_FIRST_STYLED}\n{ONE_PICTURE}"
     )
     assert image.aspect_ratio == "1:1"
 
@@ -199,7 +200,7 @@ def test_location_image_suggestion_has_the_projects_aspect_ratio(pipeline, kit_d
     [image] = kit_defaults.calls_of(ModelType.IMAGE)
     assert image.prompt == (
         "Reference image of Lighthouse: A white tower on black rocks. No people. Style: Muted film look"
-        f"\n{ONE_PICTURE}"
+        f"{DESCRIPTION_FIRST_STYLED}\n{ONE_PICTURE}"
     )
     assert image.aspect_ratio == "16:9"
 

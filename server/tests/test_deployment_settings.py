@@ -116,10 +116,10 @@ def test_what_cant_be_set(settings):
 
 
 def test_a_limits_null_clears_the_files_field(settings):
-    settings.set_limit("anthropic/claude-opus-5-5", {"per_minute": None, "at_once": 4})
+    settings.set_limit("anthropic/claude-haiku-5-5", {"per_minute": None, "at_once": 4})
 
-    assert settings.current_limits().limit_for(model("anthropic/claude-opus-5-5")) == Limit(
-        "anthropic/claude-opus-5-5", at_once=4
+    assert settings.current_limits().limit_for(model("anthropic/claude-haiku-5-5")) == Limit(
+        "anthropic/claude-haiku-5-5", at_once=4
     )
 
 
@@ -251,12 +251,15 @@ def test_a_pack_that_ends_is_warned_of_and_one_that_ended_says_its_calls_arent_p
     soon = plan_of(settings, "byteplus", date(2027, 1, 1))
     assert soon.ends_on == date(2027, 1, 5)
     assert soon.warnings == [
-        "The plan ends on 2027-01-05.", "No rates are set by allowance for dreamina-seedance-2-5-260628.",
+        "The plan ends on 2027-01-05.",
+        "No rates are set by allowance for dola-seedream-5-5-261028, dreamina-seedance-2-5-260628.",
     ]
     settings.set_rates(SEEDANCE, "allowance", {"tokens": 1})
     ended = plan_of(settings, "byteplus", date(2027, 1, 6))
+    # Seedream's images aren't in Seedance's pack, so they have no rate in it.
     assert ended.warnings == [
         "The plan ended on 2027-01-05: calls aren't priced until it's switched to per use or the new plan is entered.",
+        "No rates are set by allowance for dola-seedream-5-5-261028.",
     ]
 
 

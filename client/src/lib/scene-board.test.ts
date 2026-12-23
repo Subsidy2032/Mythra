@@ -89,6 +89,7 @@ const SCRIPT: Script = {
   new_characters: [],
   new_locations: [],
   new_props: [],
+  new_images: [],
 };
 
 const STATUS: SlotStatus[] = [

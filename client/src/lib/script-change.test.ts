@@ -11,6 +11,7 @@ const script = (rules?: string[]): Script => ({
   new_characters: [],
   new_locations: [],
   new_props: [],
+  new_images: [],
   ...(rules && { rules }),
 });
 

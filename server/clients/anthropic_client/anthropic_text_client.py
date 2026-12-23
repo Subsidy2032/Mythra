@@ -1,11 +1,11 @@
 """Writes text with Claude, through the Claude API's Messages endpoint.
 
-Both models always think before answering (adaptive thinking; their thinking isn't returned). How much they think
+Every model thinks before answering (adaptive thinking; its thinking isn't returned). How much they think
 is set by effort: high for requests that ask for reasoning, such as a scene's script with its many rules, and low for
 short ones, such as a suggestion. Claude takes no seed, and the API refuses sampling settings, so the same prompt
 can give different replies.
 
-A safety classifier can decline a request (a refusal). For Claude Opus 5.5 the API then retries it on the model
+A safety classifier can decline a request (a refusal). For Claude Opus 5.6 and 5.5 the API then retries it on the model
 Anthropic recommends for that kind of refusal (fallbacks "default"); Claude Haiku 5.5 has no such fallback.
 
 Each call reports the tokens the API billed (its usage): input and output tokens, the output including the thinking. A
@@ -33,7 +33,7 @@ EFFORT = {True: "high", False: "low"}
 # past 20 each image must be smaller (https://platform.claude.com/docs/en/build-with-claude/vision, 2026-12-22).
 MAX_IMAGES = 20
 # Models whose refusals the API can retry on another model (server-side fallback).
-FALLBACK_MODELS = {"claude-opus-5-5"}
+FALLBACK_MODELS = {"claude-opus-5-6", "claude-opus-5-5"}
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 _VERIFIED = "Verified against the Claude API reference bundled with Claude Code (cached 2026-10-06) on 2026-10-27."
@@ -47,6 +47,15 @@ class ClaudeRefusalError(ProviderError):
 
 class AnthropicTextClient(AnthropicClient[TextInput, str], model_type=ModelType.TEXT):
     MODELS = (
+        Model(
+            "anthropic", "claude-opus-5-6", ModelType.TEXT, max_reference_images=MAX_IMAGES,
+            notes="Verified against https://platform.claude.com/docs/en/models/opus-5-6/overview, its migration guide "
+            "and https://platform.claude.com/docs/en/api/rate-limits on 2026-12-23. The current Opus, released "
+            "2026-12-21, at Claude Opus 5.5's prices and request: always thinks; effort sets how much (default "
+            "medium). No seed: sampling settings are refused. Refusals are retried on Anthropic's recommended model "
+            "(fallbacks default). Needs the organization's 30-day data retention: under zero data retention it's "
+            "refused (400) unless Anthropic has allowed it.",
+        ),
         Model(
             "anthropic", "claude-opus-5-5", ModelType.TEXT, max_reference_images=MAX_IMAGES,
             notes=f"{_VERIFIED} Always thinks; effort sets how much "

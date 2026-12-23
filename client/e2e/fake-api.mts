@@ -929,6 +929,7 @@ function writtenScript(project: Project, scene: FakeScene): FakeScript {
     new_characters: [],
     new_locations: [],
     new_props: [],
+    new_images: [],
     rules: [...project.rules],
   } as FakeScript);
 }

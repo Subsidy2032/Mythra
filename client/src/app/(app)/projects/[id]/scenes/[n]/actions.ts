@@ -73,6 +73,29 @@ export async function saveDirection(projectId: string, scene: number, direction:
 }
 
 /**
+ * Writes the scene's script again (action "run" for one out of date, "redo" for another take of one that isn't), first
+ * setting about how long the scene runs to target (in seconds as typed; empty leaves it to the story) when it isn't
+ * already (was): the new take is written to that length.
+ */
+export async function writeScriptAgain(
+  projectId: string,
+  scene: number,
+  action: "run" | "redo",
+  target: string,
+  was: number | null,
+): Promise<SaveState> {
+  const seconds = parseTargetSeconds(target);
+  if (seconds === undefined) return { error: TARGET_SECONDS_ERROR };
+  try {
+    const session = await token();
+    if (seconds !== was) await setSceneTargetLength(session, projectId, scene, seconds);
+    await queueSceneJob(session, projectId, scene, { action, step: "script" });
+  } catch (error) {
+    return errorState(error);
+  }
+}
+
+/**
  * Sets how a shot begins after the one before it: kind, over seconds as typed (unused for a cut), up to max seconds.
  * Only the subtitles and the assembled scene go out of date.
  */

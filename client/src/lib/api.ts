@@ -552,7 +552,8 @@ export type Shot = {
 
 /**
  * A scene's script: its music (new, a track as it is, or a variation on one), its ambience and its shots. The new_*
- * lists are what the script added to the bible, which the client passes on as they are.
+ * lists are what the script added to the bible (entries, and images of entries its shots needed), which the client
+ * passes on as they are.
  */
 export type Script = {
   summary: string;
@@ -562,6 +563,7 @@ export type Script = {
   new_characters: unknown[];
   new_locations: unknown[];
   new_props: unknown[];
+  new_images: unknown[];
   // The project's rules it was written with, or last changed with for every shot; the server sets them, and an edit by
   // hand keeps those of the take it was made from. Scripts written before rules were kept have none.
   rules?: string[];

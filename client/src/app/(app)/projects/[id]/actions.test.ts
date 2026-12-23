@@ -30,7 +30,7 @@ import { imageFile, isPng } from "@/test/images";
 import { formData, jar, redirectOf } from "@/test/next";
 
 import { makeReferences, newScene, stopJobs } from "./actions";
-import { removeScene, runScene, runTargets, saveDirection } from "./scenes/[n]/actions";
+import { removeScene, runScene, runTargets, saveDirection, writeScriptAgain } from "./scenes/[n]/actions";
 import { saveSceneScript } from "./scenes/[n]/script/actions";
 import {
   changeOutputTake,
@@ -118,6 +118,19 @@ it("sets the direction and length and deletes the scene, saying why it can't whi
   expect(await redirectOf(removeScene("night-signal", 2))).toBe("/projects/night-signal");
   vi.mocked(deleteScene).mockRejectedValue(BUSY);
   expect(await removeScene("night-signal", 2)).toEqual({ error: BUSY.message });
+});
+
+it("writes a script again to the length asked, setting it only when it changed", async () => {
+  await writeScriptAgain("night-signal", 2, "redo", " 30 ", 30);
+  expect(setSceneTargetLength).not.toHaveBeenCalled();
+  expect(queueSceneJob).toHaveBeenLastCalledWith("t1", "night-signal", 2, { action: "redo", step: "script" });
+  await writeScriptAgain("night-signal", 2, "run", "", 30);
+  expect(setSceneTargetLength).toHaveBeenCalledWith("t1", "night-signal", 2, null);
+  expect(queueSceneJob).toHaveBeenLastCalledWith("t1", "night-signal", 2, { action: "run", step: "script" });
+  expect(await writeScriptAgain("night-signal", 2, "redo", "soon", null)).toEqual({
+    error: "Give the length as a whole number of seconds, or leave it empty",
+  });
+  expect(queueSceneJob).toHaveBeenCalledTimes(2);
 });
 
 it("acts on a scene's output by its slot, and on a reference image by its entry", async () => {

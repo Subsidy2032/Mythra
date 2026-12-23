@@ -70,6 +70,16 @@ test("a scene's length is set with its direction and shown against its plan", as
   await page.getByLabel(/About how long, in seconds/).fill("soon");
   await page.getByRole("button", { name: "Save direction" }).click();
   await expect(page.getByRole("alert").filter({ hasText: "Give the length as a whole number of seconds" })).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+
+  // Writing it again asks the length first, starting from the scene's.
+  await page.getByRole("button", { name: "Write it again" }).click();
+  const dialog = page.getByRole("dialog", { name: "Write the script again?" });
+  await expect(dialog.getByLabel(/About how long should the scene run/)).toHaveValue("9");
+  await dialog.getByLabel(/About how long should the scene run/).fill("12");
+  await dialog.getByRole("button", { name: "Write it" }).click();
+  await expect(jobsBar(page)).toContainText("Script · Scene 1");
+  await expect(page.getByText(/Runs 8 s as planned, aiming for about 12 s/)).toBeVisible();
 });
 
 test("writing the script shows the job, then a row per shot", async ({ page, request }) => {

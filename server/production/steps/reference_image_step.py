@@ -1,13 +1,17 @@
 """Makes a reference image for a character, location or prop in the bible, so they look the same in every shot:
 its main image, or an extra one showing what the extra image's label says (a side view, an open box), drawn from its
-own description in place of the entry's when it has one.
+own description in place of the entry's when it has one. A character's extra image is drawn with its main image, where
+the image model takes one, so it's the same person: it waits for the main image, and a new take of that puts it out
+of date.
 
 Must-match props (a real product) are never generated: their reference images have to be uploaded.
 """
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, TypeGuard
 
 from server.clients.payloads import ImageInput
+from server.clients.usage import Size
 from server.constants.ai_platforms import Model, ModelType
 from server.production.models import AssetKind, Prop, Shot
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
@@ -57,9 +61,24 @@ class ReferenceImageStep(Step):
                 if at in made:
                     found += [target for name, target in step.dependencies(ctx, at) if name == self.NAME]
             for target in found:
-                if target not in targets:
-                    targets.append(target)
+                # A character's extra image drawn with the main image waits for it, so the main image is listed too.
+                for each in [main, target] if (main := self._drawn_with(ctx, target)) is not None else [target]:
+                    if each not in targets:
+                        targets.append(each)
         return targets
+
+    def _drawn_with(self, ctx: "StepContext", target: Target) -> Target | None:
+        """The main image a character's extra image is drawn with, where the image model takes an image; None for any
+        other reference image, drawn from words alone. A place isn't: its main image would pull another view of it
+        back to its own, and a prop's other images are often of it otherwise (opened, in use)."""
+        kind, asset_id = target.asset_ref
+        if target.image is None or kind != "character" or ctx.model(self).max_reference_images < 1:
+            return None
+        return Target.for_asset(kind, asset_id)
+
+    def dependencies(self, ctx, target):
+        main = self._drawn_with(ctx, target)
+        return [] if main is None else [(self.NAME, main)]
 
     def needs(self, ctx, target):
         # A must-match prop's image is uploaded, never made, so until there's one in use the shots that show it wait.
@@ -72,9 +91,13 @@ class ReferenceImageStep(Step):
         # A must-match prop's image is uploaded, never made.
         if must_match(ctx.project.asset(*target.asset_ref)):
             return None
+        # One drawn with the main image needs its take, which only adds an image.
+        if self._drawn_with(ctx, target) is not None:
+            return Size(chars=len(self._request(ctx, target).prompt), images=1)
         return super().size(ctx, target)
 
-    def plan(self, ctx, target):
+    def _request(self, ctx: "StepContext", target: Target) -> ImageInput:
+        """The request for the target, without the main image it's drawn with, if it is."""
         project = ctx.project
         kind, asset_id = target.asset_ref
         entry = project.asset(kind, asset_id)
@@ -90,15 +113,45 @@ class ReferenceImageStep(Step):
             ctx.model(self), kind, entry.name, entry.description, project.style, project.aspect_ratio,
             label=label, image_description=image_description,
         )
+        if self._drawn_with(ctx, target) is None:
+            return request
+        return replace(request, prompt=drawn_with_main(entry.name, bool(image_description)) + request.prompt)
+
+    def plan(self, ctx, target):
+        request = self._request(ctx, target)
+        main = self._drawn_with(ctx, target)
+        # A run waits for the main image (dependencies), so every take made has it; a photo can be uploaded before.
+        files = {} if main is None or ctx.selected_take(self.NAME, main) is None else {
+            "main": ctx.selected_media(self.NAME, main)
+        }
+        entry = ctx.project.asset(*target.asset_ref)
         # An uploaded image of a real object stays right when its description or the style changes.
         hash_basis = {"must_match": True} if must_match(entry) else before_one_picture(request.prompt)
-        return Plan(prompt=request.prompt, params={"aspect_ratio": request.aspect_ratio}, hash_basis=hash_basis)
+        return Plan(prompt=request.prompt, params={"aspect_ratio": request.aspect_ratio}, files=files,
+                    hash_basis=hash_basis)
+
+    def older_plans(self, plan):
+        # Until 2026-12-23, a request didn't end by saying its description comes first, and a character's extra image
+        # was drawn from words alone; and one uploaded before its main image had a take was made without it. Takes
+        # made from those stay as they are until what they show changes.
+        basis = plan.hash_basis
+        if not isinstance(basis, str):
+            return []
+        if DRAWN_AS not in basis:
+            before = without_description_first(basis)
+            return [] if before is None else [replace(plan, hash_basis=before)]
+        # Drawn from its words alone (by a model that takes no image), with the ending or from before it.
+        words = basis.split(DRAWN_AS, 1)[1]
+        older = [replace(plan, files={}), replace(plan, files={}, hash_basis=words)]
+        before = without_description_first(words)
+        return older + ([] if before is None else [replace(plan, files={}, hash_basis=before)])
 
     def produce(self, ctx, target, plan):
         entry = ctx.project.asset(*target.asset_ref)
         if must_match(entry):
             raise StepError(must_match_message(entry.name))
-        request = ImageInput(prompt=plan.prompt, aspect_ratio=plan.params["aspect_ratio"])
+        images = tuple(ctx.read_media(file.take) for file in plan.files.values())
+        request = ImageInput(prompt=plan.prompt, reference_images=images, aspect_ratio=plan.params["aspect_ratio"])
         return StepOutput(ctx.client(self, plan).generate(request))
 
 
@@ -147,7 +200,44 @@ def reference_request(
         aspect_ratio = aspect_ratio_for(model, project_aspect_ratio)
     if style:
         prompt += f" Style: {style}"
-    return ImageInput(prompt=one_picture(prompt), aspect_ratio=aspect_ratio)
+    return ImageInput(prompt=one_picture(prompt + (DESCRIPTION_FIRST_STYLED if style else DESCRIPTION_FIRST)),
+                      aspect_ratio=aspect_ratio)
+
+
+# What a reference image's request ends on (before asking for one picture): that what its description asks of the
+# picture (a white background, a pose) wins over the request's own words and the project's style, which the image
+# model otherwise follows. A request made before 2026-12-23 ended without it (see without_description_first).
+DESCRIPTION_FIRST = (
+    " Where the description says how the picture should be (its background, pose, framing or look), follow it over "
+    "the rest of this."
+)
+DESCRIPTION_FIRST_STYLED = (
+    " Where the description says how the picture should be (its background, pose, framing or look), follow it over "
+    "the rest of this, the style included."
+)
+
+
+def without_description_first(basis: str) -> str | None:
+    """A reference image's hash basis as its request was before it ended on DESCRIPTION_FIRST, or None for one that
+    doesn't."""
+    for ending in (DESCRIPTION_FIRST_STYLED, DESCRIPTION_FIRST):
+        if basis.endswith(ending):
+            return basis.removesuffix(ending)
+    return None
+
+
+# Where the words about the main image a character's extra image is drawn with end, and its own request starts.
+DRAWN_AS = "Draw them as follows. "
+
+
+def drawn_with_main(name: str, described: bool) -> str:
+    """What a character's extra image drawn with the main image is told of it, before its own request: to keep the
+    person, and unless the image is described in full (a costume, an injury), their clothes too."""
+    clothes = "" if described else " and clothes"
+    return (
+        f"Image 1 is the main reference image of {name}. Keep them the same person, with the same face, hair, skin, "
+        f"build and age{clothes}, in a new reference image. {DRAWN_AS}"
+    )
 
 
 def must_match(entry: object) -> TypeGuard[Prop]:

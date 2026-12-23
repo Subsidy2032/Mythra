@@ -50,7 +50,7 @@ export type ScriptInput = {
   ambience: CueInput;
   shots: ShotInput[];
   // What the script added to the bible, passed on as it was.
-  added: Pick<Script, "new_characters" | "new_locations" | "new_props">;
+  added: Pick<Script, "new_characters" | "new_locations" | "new_props" | "new_images">;
 };
 
 export function blankSound(): SoundInput {
@@ -83,7 +83,7 @@ export function toScriptInput(script: Script | null): ScriptInput {
       music: { mode: "none", description: "", track: "", caption: "" },
       ambience: { mode: "none", description: "", track: "", caption: "" },
       shots: [{ ...blankShot(), key: -1 }],
-      added: { new_characters: [], new_locations: [], new_props: [] },
+      added: { new_characters: [], new_locations: [], new_props: [], new_images: [] },
     };
   }
   let key = 0;
@@ -120,7 +120,12 @@ export function toScriptInput(script: Script | null): ScriptInput {
         track: sound.track ?? "",
       })),
     })),
-    added: { new_characters: script.new_characters, new_locations: script.new_locations, new_props: script.new_props },
+    added: {
+      new_characters: script.new_characters,
+      new_locations: script.new_locations,
+      new_props: script.new_props,
+      new_images: script.new_images,
+    },
   };
 }
 

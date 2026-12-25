@@ -814,6 +814,8 @@ export type StepInfo = {
   uploadable: boolean;
   // Whether a take can be changed by describing the change (images and videos).
   changeable: boolean;
+  // Whether a take can be cropped into a new take (a shot's keyframe and end frame).
+  croppable: boolean;
   // What the user sets on each output for its model (Slot.settings), by name, such as ["speaker"] for lip sync.
   settings: (keyof SlotSettings)[];
   // For a step that makes a still of a shot's frame, which: its keyframe ("first") or its end frame ("last").
@@ -1634,6 +1636,15 @@ export function changeTake(
 ): Promise<Job> {
   const body = { take, change, references };
   return request(`${slotPath(projectId, slot)}/changes${slotQuery(slot)}`, { method: "POST", token, body });
+}
+
+/**
+ * Cuts a new take of a shot's keyframe or end frame out of its take where the crop is drawn, at the project's aspect
+ * ratio, without a model; it's in use at once.
+ */
+export function cropTake(token: string, projectId: string, slot: SlotRef, take: number, crop: CropBox): Promise<Slot> {
+  const body = { take, crop };
+  return request(`${slotPath(projectId, slot)}/crops${slotQuery(slot)}`, { method: "POST", token, body });
 }
 
 /**

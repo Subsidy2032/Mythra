@@ -8,6 +8,7 @@ import {
   changeReferenceTake,
   changeTake,
   createScene,
+  cropTake,
   deleteScene,
   queueReference,
   queueSceneJob,
@@ -35,6 +36,7 @@ import { saveSceneScript } from "./scenes/[n]/script/actions";
 import {
   changeOutputTake,
   chooseTake,
+  cropOutputTake,
   keepTake,
   makeTake,
   pinSeed,
@@ -180,6 +182,16 @@ it("queues a change of a take, of a scene's output or a reference image", async 
   expect(await changeOutputTake("night-signal", keyframe, 2, "More fog")).toEqual({
     error: "fake/plain can't take an image to change",
   });
+});
+
+it("crops a take of a shot's keyframe, saying why the API refused one", async () => {
+  const keyframe: Output = { step: "keyframe", target: { ...NO_TARGET, shot: "shot_01" } };
+  const box = { x: 0.25, y: 0.1, width: 0.5 };
+  expect(await cropOutputTake("night-signal", keyframe, 2, box)).toBeUndefined();
+  expect(cropTake).toHaveBeenCalledWith("t1", "night-signal", { scene: 2, step: "keyframe", shot: "shot_01", effect: null }, 2, box);
+
+  vi.mocked(cropTake).mockRejectedValue(new ApiError(404, "keyframe for shot 1 has no take 9"));
+  expect(await cropOutputTake("night-signal", keyframe, 9, box)).toEqual({ error: "keyframe for shot 1 has no take 9" });
 });
 
 it("uploads takes, images as PNG", async () => {

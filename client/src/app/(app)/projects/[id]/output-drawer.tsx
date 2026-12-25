@@ -331,8 +331,8 @@ export async function OutputDrawer({
       ? getAssetSlot(token, project.id, target.asset_kind, target.asset_id!, target.image ?? undefined, step.name)
       : getSlot(token, project.id, slotOf(step.name, target)),
     listModels(token),
-    // What a changed take, in use once it's made, puts out of date: said before a change is asked for.
-    !step.changeable
+    // What a changed or cropped take, in use once it's made, puts out of date: said before either is asked for.
+    !step.changeable && !step.croppable
       ? []
       : target.asset_kind
         ? getReferenceDependents(token, project.id, target.asset_kind, target.asset_id!, target.image, step.name)
@@ -374,6 +374,9 @@ export async function OutputDrawer({
   const mustMatch = target.asset_kind === "prop" && project.props.some((prop) => prop.id === target.asset_id && prop.must_match);
   const video = step.media === "video";
   const layout = step.media === "layout";
+  const outOfDate = describeOutputs(dependents, rules.steps, numbering);
+  // What the outputs put out of date ask of the user again, such as a marked speaker on the new keyframe.
+  const asks = [...new Set(dependents.flatMap((each) => (each.asks ? [each.asks] : [])))];
   return (
     <TakeDrawer
       // Another output's takes start afresh.
@@ -410,9 +413,8 @@ export async function OutputDrawer({
               possible: layout || (video ? (model?.max_change_seconds ?? 0) > 0 : (model?.max_reference_images ?? 0) > 0),
               model: model ? `${model.platform}/${model.id}` : null,
               maxSeconds: model?.max_change_seconds ?? 0,
-              dependents: describeOutputs(dependents, rules.steps, numbering),
-              // What the outputs put out of date ask of the user again, such as a marked speaker on the new keyframe.
-              asks: [...new Set(dependents.flatMap((each) => (each.asks ? [each.asks] : [])))],
+              dependents: outOfDate,
+              asks,
               maxChars: rules.max_change_chars,
               references: {
                 max: references.max,
@@ -438,6 +440,11 @@ export async function OutputDrawer({
       speakerPicture={marksSpeaker ? speakerPicture(project, statuses, posterStep?.name, picture, target) : undefined}
       foundSpeaker={foundSpeaker}
       crop={cropped?.match_shot ? cropInfo(project, rules, statuses, step.name, target, cropped.match_shot, numbering, foundCrop) : undefined}
+      cropping={
+        step.croppable
+          ? { aspect: aspectOf(project.aspect_ratio), minWidth: rules.min_crop_width, dependents: outOfDate, asks }
+          : undefined
+      }
       views={layoutViews(project, rules, statuses, step, target, slot, numbering, script)}
     />
   );

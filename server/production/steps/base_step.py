@@ -156,6 +156,12 @@ class Step(ABC):
         change_request)."""
         return self.MODEL_TYPE is ModelType.IMAGE
 
+    @property
+    def croppable(self) -> bool:
+        """Whether a take can be cropped into a new take of the same output (Pipeline.crop_take): a still of one of a
+        shot's frames, which is at the project's aspect ratio, as the crop is."""
+        return self.FRAME is not None
+
     def change_refusal(self, ctx: "StepContext", model: Model, source: Take) -> str | None:
         """Why the step's model can't change a take of its output, or None when it can: an image model needs to take
         an image, the take it changes."""

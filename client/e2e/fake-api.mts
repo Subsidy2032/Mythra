@@ -22,9 +22,9 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { RULES } from "../src/test/rules.ts";
 
 const STAGING_STEPS = [
-  { name: "set", label: "Set", scope: "asset", model_type: "text", media: "layout", uploadable: false, changeable: true, settings: ["needed"], frame: null },
-  { name: "staging", label: "Staging", scope: "scene", model_type: "text", media: "layout", uploadable: false, changeable: true, settings: [], frame: null },
-  { name: "plate", label: "Plate", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, settings: [], frame: null },
+  { name: "set", label: "Set", scope: "asset", model_type: "text", media: "layout", uploadable: false, changeable: true, croppable: false, settings: ["needed"], frame: null },
+  { name: "staging", label: "Staging", scope: "scene", model_type: "text", media: "layout", uploadable: false, changeable: true, croppable: false, settings: [], frame: null },
+  { name: "plate", label: "Plate", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, croppable: false, settings: [], frame: null },
 ] as const;
 const KEYFRAME_AT = RULES.steps.findIndex((step) => step.name === "keyframe");
 const PROJECT_RULES = {
@@ -2817,6 +2817,27 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       if (step === "script") throw new HttpError(400, "Use edit_script for scripts");
       const slot = slotOf(scene, slotKey(step, slotTarget(number, query)));
       addTake(slot, "uploaded");
+      const { takes, selected, error, seed } = slot;
+      return [201, { takes, selected, error, seed, skipped_hash: null }];
+    },
+    "active",
+  ],
+  [
+    "POST",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/slots\/(\w+)\/crops(?:\?(.*))?$/,
+    async (request, [projectId, number, step, query]) => {
+      // A take of a shot's keyframe or end frame cut where the crop is drawn, as a new take in use, without a model.
+      const scene = sceneOf(projectId, Number(number));
+      const at = slotTarget(number, query);
+      ensureEditable(projectId, isOutput(step, at));
+      if (!stepOf(step)?.croppable) throw new HttpError(400, `A take of ${step} can't be cropped; only a shot's keyframe and end frame can`);
+      const { take, crop } = (await readJson(request)) as { take: number; crop: { x: number; y: number; width: number } };
+      if (crop.width < PROJECT_RULES.min_crop_width || crop.x < 0 || crop.y < 0 || crop.x + crop.width > 1) {
+        throw new HttpError(422, "The crop doesn't fit the picture");
+      }
+      const slot = slotOf(scene, slotKey(step, at));
+      if (!slot.takes[take - 1]) throw new HttpError(404, `${step} has no take ${take}`);
+      addTake(slot, "cropped", null, { inputs: [{ output: slotKey(step, at), take }], left_out: [] });
       const { takes, selected, error, seed } = slot;
       return [201, { takes, selected, error, seed, skipped_hash: null }];
     },

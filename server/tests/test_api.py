@@ -2,6 +2,8 @@ import base64
 import os
 import time
 
+import cv2
+import numpy as np
 import pytest
 from conftest import kit_mp3, script_dict, wav
 
@@ -237,6 +239,7 @@ def test_project_rules_steps(client):
         "media": "audio",
         "uploadable": True,
         "changeable": False,
+        "croppable": False,
         "settings": [],
         "frame": None,
     }
@@ -246,6 +249,8 @@ def test_project_rules_steps(client):
     # Images and videos can be changed by describing the change, and so can a set and a staging, by the text model.
     changeable = [step["name"] for step in steps if step["changeable"]]
     assert changeable == ["reference_image", "set", "staging", "plate", "keyframe", "end_frame", "video"]
+    # A shot's stills can be cropped into new takes.
+    assert [step["name"] for step in steps if step["croppable"]] == ["keyframe", "end_frame"]
     frames = {step["name"]: step["frame"] for step in steps if step["frame"]}
     assert frames == {"keyframe": "first", "end_frame": "last"}
     assert [by_name[name]["media"] for name in ("script", "keyframe", "video", "subtitles")] == [
@@ -535,6 +540,29 @@ def test_selecting_and_accepting_takes(client, project_id, produced, worker):
     assert client.get(SCENE_1 + "/status").json()[0]["state"] == "stale"
     assert client.post(SCENE_1 + "/slots/script/accept").status_code == 204
     assert client.get(SCENE_1 + "/status").json()[0]["state"] == "done"
+
+
+def test_cropping_a_take(client, project_id, produced):
+    picture = cv2.imencode(".png", np.zeros((720, 1280, 3), np.uint8))[1].tobytes()
+    client.post(SCENE_1 + "/slots/keyframe/takes", params={"shot": "shot_01"},
+                files={"file": ("frame.png", picture, "image/png")})
+
+    crop = {"x": 0.25, "y": 0.25, "width": 0.5}
+    cropped = client.post(SCENE_1 + "/slots/keyframe/crops", params={"shot": "shot_01"}, json={"take": 2, "crop": crop})
+    assert cropped.status_code == 201
+    new = cropped.json()["takes"][-1]
+    assert (cropped.json()["selected"], new["source"], new["inputs"]) == (
+        3, "cropped", [{"output": "keyframe/shot_01", "take": 2}],
+    )
+
+    voice = client.post(SCENE_1 + "/slots/voice/crops", params={"shot": "shot_02"}, json={"take": 1, "crop": crop})
+    assert voice.status_code == 400
+    missing = client.post(SCENE_1 + "/slots/keyframe/crops", params={"shot": "shot_01"}, json={"take": 9, "crop": crop})
+    assert missing.status_code == 404
+    past_the_edge = {"x": 0.75, "y": 0, "width": 0.5}
+    refused = client.post(SCENE_1 + "/slots/keyframe/crops", params={"shot": "shot_01"},
+                          json={"take": 2, "crop": past_the_edge})
+    assert refused.status_code == 422
 
 
 def test_uploading_takes(client, project_id, produced):

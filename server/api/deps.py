@@ -193,7 +193,8 @@ def require_upload_room(project_id: str, user: ActiveUserDep, pipeline: Pipeline
         )
 
 
-# In the dependencies of POST /projects, of adding a scene, and of every route that takes an upload.
+# In the dependencies of POST /projects, of adding a scene, and of every route that takes an upload or crops a take
+# (which adds a file without a model, so a guest's crops count too).
 ProjectRoom = Depends(require_project_room)
 SceneRoom = Depends(require_scene_room)
 UploadRoom = Depends(require_upload_room)

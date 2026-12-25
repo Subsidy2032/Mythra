@@ -7,6 +7,7 @@ import {
   changeReferenceTake,
   changeScript,
   changeTake,
+  cropTake,
   queueFilm,
   queueReference,
   queueSceneJob,
@@ -20,6 +21,7 @@ import {
   uploadReferenceImage,
   uploadTake,
   type ApiModelChoice,
+  type CropBox,
   type Output,
   type SlotSettings,
   type TakeInput,
@@ -114,6 +116,11 @@ export async function changeOutputTake(
       ? changeReferenceTake(token, projectId, ...asset(output), take, words, references, output.step)
       : changeTake(token, projectId, slotOf(output.step, output.target), take, words, references),
   );
+}
+
+/** Cuts a new take of a shot's keyframe or end frame out of take where the crop is drawn; it's in use at once. */
+export async function cropOutputTake(projectId: string, output: Output, take: number, crop: CropBox): Promise<SaveState> {
+  return act((token) => cropTake(token, projectId, slotOf(output.step, output.target), take, crop));
 }
 
 /**

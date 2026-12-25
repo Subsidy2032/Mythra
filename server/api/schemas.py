@@ -25,7 +25,7 @@ from server.production.assembly import (
     LOOP_CROSSFADE_SECONDS,
 )
 from server.production.audio import EXTENSIONS as AUDIO_EXTENSIONS
-from server.production.crops import MIN_CROP_WIDTH
+from server.production.crops import MIN_CROP_WIDTH, Crop
 from server.production.graphics import MAX_GRAPHIC_BYTES
 from server.production.loudness import STANDARDS
 from server.production.models import (
@@ -338,6 +338,14 @@ class ChangeRequest(Body):
     references: list[TakeInput] = []
     shots: list[Id] | None = None
     keep_as_rule: bool = False
+
+
+class CropRequest(Body):
+    """A new take of a keyframe or an end frame, cut out of one of its takes (take) where the user drew the crop,
+    which keeps the project's aspect ratio."""
+
+    take: int
+    crop: Crop
 
 
 class RulesUpdate(Body):
@@ -894,6 +902,8 @@ class StepOut(BaseModel):
     uploadable: bool
     # Whether a take can be changed by describing the change (POST .../changes): images and videos.
     changeable: bool
+    # Whether a take can be cropped into a new take (POST .../crops): a shot's keyframe and end frame.
+    croppable: bool
     # What the user sets on each output for its model (PUT .../slots/{step}/settings), by name, such as ["speaker"]
     # for lip sync; the client shows a control for each it knows.
     settings: list[str]
@@ -910,6 +920,7 @@ class StepOut(BaseModel):
             media=cast(StepMedia, step.MEDIA) if step.MEDIA else MEDIA[step.EXTENSION],
             uploadable=step.UPLOADABLE,
             changeable=step.changeable,
+            croppable=step.croppable,
             settings=[] if step.SETTINGS is None else list(step.SETTINGS.model_fields),
             frame=step.FRAME,
         )

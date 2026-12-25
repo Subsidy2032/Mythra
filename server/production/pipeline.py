@@ -40,7 +40,7 @@ from server.costs.prices import PriceSource
 from server.deployment.keys import ApiKeyStore
 from server.deployment.settings import DeploymentSettings
 from server.logs import log_context, log_event
-from server.production import changes, costs, dependents, layers
+from server.production import changes, costs, crops, dependents, layers
 from server.production.audio import read_audio
 from server.production.captions import read_webvtt, render_srt
 from server.production.context import SeedSource, StepContext, client_for
@@ -1514,6 +1514,52 @@ class Pipeline:
         if not step.UPLOADABLE:
             raise ValueError("Use edit_script for scripts")
         self._upload(ctx, step, self._made_target(ctx, step_name, scene, shot, effect), data, duration_seconds)
+
+    @_logged
+    def crop_take(
+        self, project_id: str, scene: int, step_name: str, take: int, crop: crops.Crop, *, shot: str | None = None
+    ) -> None:
+        """Make a new take of a shot's keyframe or end frame by cutting one of its takes where the user drew the crop,
+        at the project's aspect ratio, enlarged back to the take's size (crops.crop_keyframe), to frame it tighter. No
+        model is called, so it's made at once and costs nothing.
+
+        The new take is in use from then on. Like a changed take, it counts as made from what the step is made from
+        now, so it stays done until that changes, and it records the take it was cut out of as its first input."""
+        ctx = self._context(project_id, scene)
+        step = ctx.workflow.step(step_name)
+        if not step.croppable:
+            raise ValueError(f"A take of {step.NAME} can't be cropped; only a shot's keyframe and end frame can")
+        target = self._made_target(ctx, step_name, scene, shot, None)
+        slot = ctx.slot(step.NAME, target)
+        try:
+            source = slot.take(take)
+        except LookupError:
+            raise LookupError(f"{step.NAME} for {ctx.describe(target)} has no take {take}") from None
+        if source.media_key is None:
+            raise ValueError(f"Take {take} of {step.NAME} for {ctx.describe(target)} has no file to crop")
+        try:
+            input_hash = ctx.plan_hash(ctx.plan(step, target))
+        except StepError as error:
+            raise StepNotReadyError(f"Can't crop {step.NAME} for {ctx.describe(target)} yet: {error}") from error
+        try:
+            data = crops.crop_keyframe(
+                ctx.read_media(source), crop.box, crops.aspect_value(ctx.project.aspect_ratio)
+            )
+        except StepError as error:
+            raise ValueError(str(error)) from error
+        new = self.store.add_take(
+            ctx.project.id,
+            step.NAME,
+            target,
+            slot,
+            data=data,
+            extension=step.EXTENSION,
+            input_hash=input_hash,
+            source="cropped",
+            inputs=[TakeInput(output=output_key(step.NAME, target, target.scene), take=source.number)],
+        )
+        ctx.save()
+        _info("take cropped", step=step.NAME, target=target.describe(), take=new.number, cropped_from=source.number)
 
     @_logged
     def select_take(

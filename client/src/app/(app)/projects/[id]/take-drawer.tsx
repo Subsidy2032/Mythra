@@ -27,13 +27,14 @@ import type {
 import { describeSpent, formatCost } from "@/lib/costs";
 import { centred, moved, resized, sameBox } from "@/lib/crop";
 import { modelKey, modelRef } from "@/lib/project-form";
-import { EDITS_WAIT, needsWork, type CellState } from "@/lib/scene-board";
+import { EDITS_WAIT, needsWork, outputKey, type CellState } from "@/lib/scene-board";
 import { pointIn } from "@/lib/speaker";
 
 import {
   changeOutputTake,
   changeScriptTake,
   chooseModel,
+  cropOutputTake,
   chooseTake,
   keepTake,
   makeTake,
@@ -68,12 +69,16 @@ function costOf(take: Take, costs: OutputCosts): string | null {
 
 /**
  * How a take was made, for the list: a changed take says which take it was changed from, and a cropped one which take
- * of the keyframe it was cut out of (cropFrom: that keyframe's shot, such as "Shot 20"), its first input.
+ * it was cut out of, its first input: one of the output's own (own, its output key), or of the keyframe of the shot it
+ * matches (cropFrom: that shot, such as "Shot 20").
  */
-function sourceOf(take: Take, cropFrom?: string): string {
-  const from = take.inputs?.[0]?.take;
-  if (take.source === "changed" && from !== undefined) return `Changed from take ${from}`;
-  if (take.source === "cropped" && from !== undefined) return `Cropped from take ${from}${cropFrom ? ` of ${cropFrom}'s keyframe` : ""}`;
+function sourceOf(take: Take, own: string, cropFrom?: string): string {
+  const input = take.inputs?.[0];
+  if (take.source === "changed" && input) return `Changed from take ${input.take}`;
+  if (take.source === "cropped" && input) {
+    const of = input.output !== own && cropFrom ? ` of ${cropFrom}'s keyframe` : "";
+    return `Cropped from take ${input.take}${of}`;
+  }
   return SOURCES[take.source];
 }
 // What an upload of each kind of output can be.
@@ -104,7 +109,8 @@ const ACCEPT: Record<StepInfo["media"], string> = {
  * (the shot's keyframe in use, or for a shot without one, its video's); undefined for other outputs. foundSpeaker:
  * where lip sync finds the speaker on that picture by their reference images, or null when it couldn't be asked.
  * crop: for the keyframe of a shot cropped out of another's, the keyframe it's cut out of and where (see CropInfo);
- * undefined for other outputs. views: for a set or a staging, the pictures of its take in use; for a staged shot's plate
+ * undefined for other outputs. cropping: for a shot's keyframe or end frame, what cropping a take of it into a new
+ * take needs and does (see CroppingInfo); undefined for other outputs. views: for a set or a staging, the pictures of its take in use; for a staged shot's plate
  * and keyframe, the shot's view in the staging; none for other outputs.
  */
 export function TakeDrawer({
@@ -135,6 +141,7 @@ export function TakeDrawer({
   speakerPicture,
   foundSpeaker,
   crop,
+  cropping,
 }: {
   projectId: string;
   output: Output;
@@ -163,6 +170,7 @@ export function TakeDrawer({
   speakerPicture?: SpeakerPicture;
   foundSpeaker?: FoundSpeaker | null;
   crop?: CropInfo;
+  cropping?: CroppingInfo;
 }) {
   const { message, needs, ready } = status;
   const needed = needsWork(status.state);
@@ -328,7 +336,7 @@ export function TakeDrawer({
                     {each.number === slot.selected && <span className={styles.inUse}>In use</span>}
                   </span>
                   <span className={styles.takeMeta}>
-                    {sourceOf(each, crop?.source)}
+                    {sourceOf(each, outputKey(output), crop?.source)}
                     {each.model && ` · ${each.model}`}
                     {each.seed !== null && ` · seed ${each.seed}`}
                     {each.created_at && ` · ${DATE.format(new Date(each.created_at))}`}
@@ -413,6 +421,19 @@ export function TakeDrawer({
                 return result;
               })
             }
+          />
+        )}
+
+        {cropping && take && urls[take.number] && !off && (
+          <CropTakeForm
+            // A take looked at starts its own crop; the key differs from the change form's beside it.
+            key={`crop-${take.number}`}
+            take={take.number}
+            url={urls[take.number]}
+            info={cropping}
+            disabled={pending || making || editsWait}
+            title={busyTitle ?? (making ? "Wait for the take being made" : undefined)}
+            onCrop={(box) => run(() => cropOutputTake(projectId, output, take.number, box))}
           />
         )}
 
@@ -674,53 +695,14 @@ function CropFrame({
   onClear: () => void;
 }) {
   const { source, picture, found, aspect, minWidth } = info;
-  const frame = useRef<HTMLDivElement>(null);
-  const area = useRef<HTMLDivElement>(null);
   // The picture's width over its height, once it's loaded; the project's until then.
   const [shape, setShape] = useState(aspect);
   // The box as the user moves it; null until they do.
   const [edited, setEdited] = useState<CropBox | null>(null);
-  const drag = useRef<{ resize: boolean; x: number; y: number; from: CropBox; width: number; height: number } | null>(null);
   const placed = found?.box && found.take === picture?.take ? { x: found.box[0], y: found.box[1], width: found.box[2] } : null;
   const start = drawn ?? placed;
   const box = edited ?? start ?? centred(shape, aspect);
   const changed = edited !== null && !sameBox(edited, start);
-  const height = (box.width * shape) / aspect;
-
-  function begin(resize: boolean, event: PointerEvent<HTMLElement>) {
-    if (disabled || !frame.current || !area.current) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const { width, height } = frame.current.getBoundingClientRect();
-    drag.current = { resize, x: event.clientX, y: event.clientY, from: box, width, height };
-    area.current.setPointerCapture(event.pointerId);
-  }
-
-  function follow(event: PointerEvent<HTMLElement>) {
-    const at = drag.current;
-    if (!at) return;
-    const dx = (event.clientX - at.x) / at.width;
-    const dy = (event.clientY - at.y) / at.height;
-    setEdited(at.resize ? resized(at.from, dx, shape, aspect, minWidth) : moved(at.from, dx, dy, shape, aspect, minWidth));
-  }
-
-  function key(event: KeyboardEvent<HTMLElement>) {
-    const moves: Record<string, [number, number]> = {
-      ArrowLeft: [-CROP_STEP, 0],
-      ArrowRight: [CROP_STEP, 0],
-      ArrowUp: [0, -CROP_STEP],
-      ArrowDown: [0, CROP_STEP],
-    };
-    if (event.key in moves) {
-      const [dx, dy] = moves[event.key];
-      setEdited(moved(box, dx, dy, shape, aspect, minWidth));
-    } else if (event.key === "+" || event.key === "=" || event.key === "-") {
-      setEdited(resized(box, event.key === "-" ? -CROP_STEP * 2 : CROP_STEP * 2, shape, aspect, minWidth));
-    } else {
-      return;
-    }
-    event.preventDefault();
-  }
 
   const hint = changed
     ? "Crop to cut the keyframe here."
@@ -734,35 +716,18 @@ function CropFrame({
       <h3 id="crop-title">Cropped out of {source}&apos;s keyframe</h3>
       {picture ? (
         <>
-          <div className={styles.cropImage} ref={frame}>
-            {/* eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it */}
-            <img
-              src={picture.url}
-              alt={`${source}'s keyframe, take ${picture.take}`}
-              onLoad={(event) => {
-                const { naturalWidth, naturalHeight } = event.currentTarget;
-                if (naturalWidth && naturalHeight) setShape(naturalWidth / naturalHeight);
-              }}
-            />
-            <div
-              ref={area}
-              className={styles.cropBox}
-              style={{ left: `${box.x * 100}%`, top: `${box.y * 100}%`, width: `${box.width * 100}%`, height: `${height * 100}%` }}
-              role="group"
-              aria-label="The crop: drag to move it, or use the arrow keys; + and - resize it"
-              tabIndex={disabled ? -1 : 0}
-              title={title}
-              aria-disabled={disabled}
-              data-testid="crop-box"
-              onPointerDown={(event) => begin(false, event)}
-              onPointerMove={follow}
-              onPointerUp={() => (drag.current = null)}
-              onPointerCancel={() => (drag.current = null)}
-              onKeyDown={disabled ? undefined : key}
-            >
-              <span className={styles.cropHandle} onPointerDown={(event) => begin(true, event)} data-testid="crop-handle" />
-            </div>
-          </div>
+          <CropBoxEditor
+            url={picture.url}
+            alt={`${source}'s keyframe, take ${picture.take}`}
+            box={box}
+            shape={shape}
+            aspect={aspect}
+            minWidth={minWidth}
+            disabled={disabled}
+            title={title}
+            onShape={setShape}
+            onChange={setEdited}
+          />
           <p className={controls.hint}>{hint}</p>
           <div className={styles.cropActions}>
             <button
@@ -798,6 +763,199 @@ function CropFrame({
       ) : (
         <p className={controls.hint}>{source} has no keyframe yet; the crop is drawn on it once it has one.</p>
       )}
+    </section>
+  );
+}
+
+/**
+ * A picture (url, described by alt) with a crop box on it, darkened outside the box, which keeps the project's aspect
+ * ratio (aspect): dragging it moves it, dragging its corner resizes it (no narrower than minWidth, a share of the
+ * picture's width), and the arrow keys move it and + and - resize it, always inside the picture (crop.ts). box: where
+ * it is, as onChange last moved it; shape: the picture's width over its height, which onShape gives once it's loaded.
+ */
+function CropBoxEditor({
+  url,
+  alt,
+  box,
+  shape,
+  aspect,
+  minWidth,
+  disabled,
+  title,
+  onShape,
+  onChange,
+}: {
+  url: string;
+  alt: string;
+  box: CropBox;
+  shape: number;
+  aspect: number;
+  minWidth: number;
+  disabled: boolean;
+  title?: string;
+  onShape: (shape: number) => void;
+  onChange: (box: CropBox) => void;
+}) {
+  const frame = useRef<HTMLDivElement>(null);
+  const area = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ resize: boolean; x: number; y: number; from: CropBox; width: number; height: number } | null>(null);
+  const height = (box.width * shape) / aspect;
+
+  function begin(resize: boolean, event: PointerEvent<HTMLElement>) {
+    if (disabled || !frame.current || !area.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const { width, height } = frame.current.getBoundingClientRect();
+    drag.current = { resize, x: event.clientX, y: event.clientY, from: box, width, height };
+    area.current.setPointerCapture(event.pointerId);
+  }
+
+  function follow(event: PointerEvent<HTMLElement>) {
+    const at = drag.current;
+    if (!at) return;
+    const dx = (event.clientX - at.x) / at.width;
+    const dy = (event.clientY - at.y) / at.height;
+    onChange(at.resize ? resized(at.from, dx, shape, aspect, minWidth) : moved(at.from, dx, dy, shape, aspect, minWidth));
+  }
+
+  function key(event: KeyboardEvent<HTMLElement>) {
+    const moves: Record<string, [number, number]> = {
+      ArrowLeft: [-CROP_STEP, 0],
+      ArrowRight: [CROP_STEP, 0],
+      ArrowUp: [0, -CROP_STEP],
+      ArrowDown: [0, CROP_STEP],
+    };
+    if (event.key in moves) {
+      const [dx, dy] = moves[event.key];
+      onChange(moved(box, dx, dy, shape, aspect, minWidth));
+    } else if (event.key === "+" || event.key === "=" || event.key === "-") {
+      onChange(resized(box, event.key === "-" ? -CROP_STEP * 2 : CROP_STEP * 2, shape, aspect, minWidth));
+    } else {
+      return;
+    }
+    event.preventDefault();
+  }
+
+  return (
+    <div className={styles.cropImage} ref={frame}>
+      {/* eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it */}
+      <img
+        src={url}
+        alt={alt}
+        onLoad={(event) => {
+          const { naturalWidth, naturalHeight } = event.currentTarget;
+          if (naturalWidth && naturalHeight) onShape(naturalWidth / naturalHeight);
+        }}
+      />
+      <div
+        ref={area}
+        className={styles.cropBox}
+        style={{ left: `${box.x * 100}%`, top: `${box.y * 100}%`, width: `${box.width * 100}%`, height: `${height * 100}%` }}
+        role="group"
+        aria-label="The crop: drag to move it, or use the arrow keys; + and - resize it"
+        tabIndex={disabled ? -1 : 0}
+        title={title}
+        aria-disabled={disabled}
+        data-testid="crop-box"
+        onPointerDown={(event) => begin(false, event)}
+        onPointerMove={follow}
+        onPointerUp={() => (drag.current = null)}
+        onPointerCancel={() => (drag.current = null)}
+        onKeyDown={disabled ? undefined : key}
+      >
+        <span className={styles.cropHandle} onPointerDown={(event) => begin(true, event)} data-testid="crop-handle" />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * What cropping a take of a shot's keyframe or end frame into a new take needs and does: aspect, the project's aspect
+ * ratio as a number, which the crop keeps; minWidth, the narrowest crop, as a share of the take's width; dependents,
+ * what the new take, in use at once, puts out of date, in words (null for nothing); asks, what those outputs then ask
+ * of the user again, in the API's words (marking a speaker on the new keyframe).
+ */
+export type CroppingInfo = { aspect: number; minWidth: number; dependents: string | null; asks: string[] };
+
+/**
+ * Cropping the take looked at (take, its picture url) into a new take of the same output, to frame it tighter: the box
+ * is cut out and enlarged back to the take's size without a model (onCrop), so the new take costs nothing and is in
+ * use at once; this one stays as it is. It opens from a button, so the panel isn't crowded, and says first what the new
+ * take puts out of date.
+ */
+function CropTakeForm({
+  take,
+  url,
+  info,
+  disabled,
+  title,
+  onCrop,
+}: {
+  take: number;
+  url: string;
+  info: CroppingInfo;
+  disabled: boolean;
+  title?: string;
+  onCrop: (box: CropBox) => void;
+}) {
+  const { aspect, minWidth, dependents, asks } = info;
+  const [open, setOpen] = useState(false);
+  // The picture's width over its height, once it's loaded; the project's until then.
+  const [shape, setShape] = useState(aspect);
+  // The box as the user moves it; centred until they do.
+  const [edited, setEdited] = useState<CropBox | null>(null);
+  const box = edited ?? centred(shape, aspect);
+  if (!open) {
+    return (
+      <div className={styles.cropTake}>
+        <button type="button" className={controls.secondary} disabled={disabled} title={title} onClick={() => setOpen(true)}>
+          <Icon name="crop" size={16} />
+          Crop take {take}
+        </button>
+      </div>
+    );
+  }
+  return (
+    <section className={`${styles.crop} ${styles.cropTake}`} aria-labelledby={`crop-take-${take}`}>
+      <h3 id={`crop-take-${take}`}>Crop take {take}</h3>
+      <CropBoxEditor
+        url={url}
+        alt={`Take ${take}`}
+        box={box}
+        shape={shape}
+        aspect={aspect}
+        minWidth={minWidth}
+        disabled={disabled}
+        title={title}
+        onShape={setShape}
+        onChange={setEdited}
+      />
+      <p className={controls.hint}>
+        Drag the box over the part to keep, or its corner to resize it. It&apos;s cut out and enlarged back to the
+        take&apos;s size as a new take, without a model, so a tight crop is softer; this take stays as it is.
+      </p>
+      {dependents && (
+        <p className={controls.hint} data-testid="crop-dependents">
+          The new take is used at once, which puts out of date: {dependents}. Making them again calls their models, at a
+          cost.
+          {asks.map((each) => ` ${each}`)}
+        </p>
+      )}
+      <div className={styles.cropActions}>
+        <button type="button" className={controls.primary} disabled={disabled} title={title} onClick={() => onCrop(box)}>
+          Crop
+        </button>
+        <button
+          type="button"
+          className={controls.secondary}
+          onClick={() => {
+            setOpen(false);
+            setEdited(null);
+          }}
+        >
+          Cancel
+        </button>
+      </div>
     </section>
   );
 }

@@ -408,9 +408,9 @@ it("lists the scenes the film waits for, in story order", () => {
 // A workflow staged in 3D runs a set, a staging and a plate before the keyframe.
 const STAGED: StepInfo[] = [
   ...STEPS.slice(0, STEPS.findIndex((step) => step.name === "keyframe")),
-  { name: "set", label: "Set", scope: "asset", model_type: "text", media: "layout", uploadable: false, changeable: true, settings: ["needed"], frame: null },
-  { name: "staging", label: "Staging", scope: "scene", model_type: "text", media: "layout", uploadable: false, changeable: true, settings: [], frame: null },
-  { name: "plate", label: "Plate", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, settings: [], frame: null },
+  { name: "set", label: "Set", scope: "asset", model_type: "text", media: "layout", uploadable: false, changeable: true, croppable: false, settings: ["needed"], frame: null },
+  { name: "staging", label: "Staging", scope: "scene", model_type: "text", media: "layout", uploadable: false, changeable: true, croppable: false, settings: [], frame: null },
+  { name: "plate", label: "Plate", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, croppable: false, settings: [], frame: null },
   ...STEPS.slice(STEPS.findIndex((step) => step.name === "keyframe")),
 ];
 

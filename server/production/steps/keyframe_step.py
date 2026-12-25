@@ -16,8 +16,6 @@ from abc import abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from pydantic import Field, model_validator
-
 from server.clients.payloads import ImageInput
 from server.clients.usage import Size
 from server.constants.ai_platforms import ModelType
@@ -120,30 +118,10 @@ class ShotPictureStep(Step):
         return StepOutput(ctx.client(self, plan).generate(request))
 
 
-class CropBox(Record):
-    """Where the user draws a cropped shot's keyframe on the keyframe it's cropped from: its left and top edges and its
-    width, as fractions of that keyframe's width and height from its top left. Its height follows from the project's
-    aspect ratio. It stays when that keyframe gets another take, which is cropped the same way."""
-
-    x: float = Field(ge=0, lt=1)
-    y: float = Field(ge=0, lt=1)
-    width: float = Field(ge=crops.MIN_CROP_WIDTH, le=1)
-
-    @model_validator(mode="after")
-    def _inside(self) -> "CropBox":
-        if self.x + self.width > 1 + 1e-9:
-            raise ValueError("The crop runs past the right edge of the keyframe")
-        return self
-
-    @property
-    def box(self) -> crops.CropBox:
-        return self.x, self.y, self.width
-
-
 class KeyframeSettings(Record):
-    # Where a cropped shot's keyframe is cut out, when the user draws it; else it's placed around the shot's
-    # characters.
-    crop: CropBox | None = None
+    # Where a cropped shot's keyframe is cut out of the matched keyframe, when the user draws it; else it's placed
+    # around the shot's characters.
+    crop: crops.Crop | None = None
 
 
 class KeyframeStep(ShotPictureStep):
@@ -329,7 +307,7 @@ def _cropped(ctx, target: Target) -> tuple[Shot | None, Target | None]:
     return shot, crop_source(ctx, shot)
 
 
-def _drawn(ctx, target: Target) -> CropBox | None:
+def _drawn(ctx, target: Target) -> crops.Crop | None:
     return KeyframeSettings.model_validate(ctx.slot(KEYFRAME, target).settings).crop
 
 

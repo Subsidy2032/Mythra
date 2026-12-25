@@ -21,6 +21,7 @@ from server.api.deps import (
 )
 from server.api.schemas import (
     ChangeRequest,
+    CropRequest,
     Direction,
     Edges,
     SceneCreate,
@@ -194,6 +195,16 @@ def upload_take(
         project_id, scene, step, file.file.read(), shot=shot, effect=effect, duration_seconds=duration_seconds
     )
     return pipeline.slot(project_id, scene, step, shot=shot, effect=effect)
+
+
+@router.post(SLOT + "/crops", status_code=201, dependencies=[OutputFree, UploadRoom])
+def crop_take(
+    project_id: str, scene: int, step: str, body: CropRequest, pipeline: PipelineDep, shot: str | None = None
+) -> Slot:
+    """Cut one of a shot's keyframe or end frame takes where the crop is drawn, as a new take in use, without a
+    model."""
+    pipeline.crop_take(project_id, scene, step, body.take, body.crop, shot=shot)
+    return pipeline.slot(project_id, scene, step, shot=shot)
 
 
 @router.post(SLOT + "/changes", status_code=202)

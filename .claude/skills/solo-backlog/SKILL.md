@@ -28,7 +28,26 @@ git ls-remote --heads origin <starting branch>   # whether it's on origin, for t
 - **Each item's branch starts from the last item's**, and the first item's from the starting branch: `git switch -c auto/<item-slug> <previous branch>`, where the **previous branch** is the last item's branch, or the starting branch for the first. The items stack, so each one sees the code and the backlog as the items before it left them, and their edits to `docs/backlog.md` don't conflict when the pull requests are merged in order. The cost is that one turned down holds up those after it, which then have to be rebased without it.
 - **A draft isn't built on.** An item whose checks still fail (see When to stop) is left out of the stack: the next item starts from the last branch whose checks passed, so the failure doesn't spread to it.
 - **Keep a log of the run** in the scratchpad (`solo-backlog-log.md`): the starting branch, the head commit it was at, and for each item its branch, the branch it started from, its pull request's link, the effort chosen and the tests' result. Write it as you go. After a long run the conversation is summarized, and the log is what says which items are done.
-- Don't run `docker compose up`, `restart` or `build` on the running stack during the experiment. Its `api` and `worker` run the mounted `server/`, and `migrate` would apply this branch's migrations to the person's own database. The tests need none of that: they make their own database.
+- **Keep the running app in step with the branch**, as "The running app" below says: the person may be using it meanwhile. Don't run `docker compose up`, `build` or `down`.
+
+## The running app
+
+In development the client runs the checked-out branch at once, while `api` and `worker` keep the server code they started with, and the database the migrations it had. So a branch whose client needs something new from the API breaks the person's pages until the server is brought up to date. The tests need none of this: they make their own database.
+
+Do it when an item's checks have passed and it's committed, before starting the next one, and whenever a branch with other server code is checked out. Compare with what the app runs now, not only with the last item (`git diff --name-only <commit it was last brought up to date at> -- server`):
+
+- **Nothing under `server/` changed, or only its tests**: nothing to do.
+- **Server code changed**: `docker compose restart api worker`, or only the one that uses it, when that's certain.
+- **A migration was added, or a client's models changed** (`MODELS`): `docker compose run --rm migrate && docker compose restart api worker`.
+
+Before either:
+
+- **No job may be queued or running.** A restart waits up to 10 minutes for the worker's jobs and then cuts them off, and what they were making may be paid for. Look at the `jobs` table; if there are any, leave the app as it is, go on with the work, and look again later. Never cancel the person's jobs.
+- **Before a migration, back up the database** (`pg_dump` in the `postgres` service) to `~/.local/state/mythra/`, outside the repository, and check that the file isn't empty. The migration is the person's own data changed by a branch they haven't reviewed. Read it first: one that drops or rewrites data isn't run. Leave the app as it is and say so in the pull request and to the person.
+
+Afterwards, check that `api` is healthy and `worker` is up (`docker compose ps`). If they aren't, read their logs and fix the item, or go back to the last commit that worked and restart. Write in the run's log the commit the app now runs, and the migration it was at before and is at now, with the backup's path. Tell the person when a migration was run: checking out a branch without it leaves their database ahead of its code.
+
+Only this session does this, never the planning or implementing agents.
 
 ## 1. Choose the item
 
@@ -96,6 +115,7 @@ The body, in plain prose like the docs:
 - **Planning effort**: the level chosen and why.
 - **What changed**: by area (server, client, docs), and the API's change if any.
 - **Tests**: each check's command and result. Say plainly what wasn't run and why.
+- **After updating**: whether the running app needs a restart or the migrations, when it does.
 - **Left out**: what went back in the backlog.
 - **Notes on the experiment**: the decisions made without asking, where the plan was wrong, what you were unsure of, and anything you'd do differently. Be honest here: this section is what the experiment is for.
 
@@ -103,11 +123,11 @@ End it with the pull request attribution line. Add the item to the run's log, an
 
 ## The next item
 
-Then go straight back to step 1 for another item, on a new branch from the one just made (`git switch -c auto/<next-slug> auto/<item-slug>`), or from the last branch whose checks passed when this one is a draft. The working tree is clean after the commit; if it isn't, find out why before switching.
+Bring the running app up to date if the item needs it (see "The running app"). Then go straight back to step 1 for another item, on a new branch from the one just made (`git switch -c auto/<next-slug> auto/<item-slug>`), or from the last branch whose checks passed when this one is a draft. The working tree is clean after the commit; if it isn't, find out why before switching.
 
 - Choose again from the new branch's backlog, which no longer has the items done; still leave out items other pull requests do.
 - Keep going until no item fits or the session runs out of tokens. When the conversation is summarized, read the run's log before going on.
-- When the run ends, stay on the last branch made, and end with a summary: each pull request's link, item, effort and tests' result, in the order they're to be merged, and the items considered and passed over, with why. Say that `/steward`, run on a pull request's branch, will watch its CI and reviews.
+- When the run ends, stay on the last branch made, with the running app up to date with it, and end with a summary: each pull request's link, item, effort and tests' result, in the order they're to be merged, and the items considered and passed over, with why. Say that `/steward`, run on a pull request's branch, will watch its CI and reviews.
 
 ## When to stop
 

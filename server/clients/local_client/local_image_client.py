@@ -23,6 +23,8 @@ DEFAULT_ASPECT_RATIO = "1:1"
 
 
 class LocalImageClient(LocalClient[ImageInput, bytes], model_type=ModelType.IMAGE):
+    # What qwen_image.py imports to run its models.
+    LIBRARIES = ("torch", "diffusers", "torchao", "transformers", "PIL")
     MODELS = (
         Model(
             "local", "qwen-image-2.1-turbo", ModelType.IMAGE, max_reference_images=3,

@@ -20,6 +20,8 @@ DEFAULT_ASPECT_RATIO = "16:9"
 
 
 class LocalVideoClient(LocalClient[VideoInput, bytes], model_type=ModelType.VIDEO):
+    # What ltx_video.py imports to run its models.
+    LIBRARIES = ("torch", "diffusers", "transformers", "huggingface_hub", "PIL")
     MODELS = (
         Model(
             "local", "ltx-2.5-distilled", ModelType.VIDEO, supports_first_frame=True,

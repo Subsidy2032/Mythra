@@ -2,7 +2,7 @@ import itertools
 import random
 
 import pytest
-from conftest import KIT_PLATFORM
+from conftest import KIT_PLATFORM, kit_png
 
 from server.clients.mock_client.mock_image_client import MockImageClient
 from server.clients.payloads import ImageInput
@@ -69,7 +69,7 @@ def test_a_pinned_seed_is_used_by_every_run_and_is_an_input(pipeline, project_id
 
 
 def test_uploaded_takes_have_no_seed(pipeline, project_id, hero):
-    pipeline.upload_asset(project_id, "character", hero, b"\x89PNG drawn by hand")
+    pipeline.upload_asset(project_id, "character", hero, kit_png("drawn by hand"))
     assert pipeline.asset_slot(project_id, "character", hero).selected_take().seed is None
 
 

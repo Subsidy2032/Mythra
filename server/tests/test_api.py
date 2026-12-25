@@ -5,7 +5,7 @@ import time
 import cv2
 import numpy as np
 import pytest
-from conftest import kit_mp3, script_dict, wav
+from conftest import kit_mp3, kit_png, script_dict, wav
 
 from server.clients.payloads import SpeechInput
 from server.constants.ai_platforms import ModelType
@@ -102,9 +102,9 @@ def test_titles_and_names_can_be_in_any_script(client):
     assert (duplicate.status_code, duplicate.json()["detail"]) == (400, "Project 'לילה' already exists")
 
     dana, yossi = (f"/projects/{project['id']}/assets/character/{each['id']}" for each in added)
-    upload = client.post(dana + "/takes", files={"file": ("dana.png", b"drawn by hand", "image/png")})
+    upload = client.post(dana + "/takes", files={"file": ("dana.png", kit_png("drawn by hand"), "image/png")})
     assert upload.status_code == 201
-    assert client.get(dana + "/file").content == b"drawn by hand"
+    assert client.get(dana + "/file").content == kit_png("drawn by hand")
     assert client.get(yossi).json()["slot"]["takes"] == []
     saved = client.get(f"/projects/{project['id']}").json()
     assert [each["name"] for each in saved["characters"]] == ["דנה", "יוסי"]
@@ -588,13 +588,13 @@ def test_cropping_a_take(client, project_id, produced):
 
 def test_uploading_takes(client, project_id, produced):
     upload = client.post(SCENE_1 + "/slots/keyframe/takes", params={"shot": "shot_01"},
-                         files={"file": ("frame.png", b"my own frame", "image/png")})
+                         files={"file": ("frame.png", kit_png("my own frame"), "image/png")})
     assert upload.status_code == 201
     assert (upload.json()["selected"], upload.json()["takes"][-1]["source"]) == (2, "uploaded")
     download = client.get(SCENE_1 + "/slots/keyframe/file", params={"shot": "shot_01"})
-    assert download.content == b"my own frame"
+    assert download.content == kit_png("my own frame")
     first_take = client.get(SCENE_1 + "/slots/keyframe/file", params={"shot": "shot_01", "take": 1})
-    assert first_take.content != b"my own frame"
+    assert first_take.content != kit_png("my own frame")
 
     # Without a duration, it's read from the file, which then has to be audio.
     read = client.post(SCENE_1 + "/slots/voice/takes", params={"shot": "shot_02"},
@@ -605,7 +605,7 @@ def test_uploading_takes(client, project_id, produced):
     assert not_audio.status_code == 400
     assert not_audio.json()["detail"] == "The file isn't MP3, WAV, M4A, Ogg or FLAC audio"
     voice = client.post(SCENE_1 + "/slots/voice/takes", params={"shot": "shot_02"}, data={"duration_seconds": "2.5"},
-                        files={"file": ("line.mp3", b"audio", "audio/mpeg")})
+                        files={"file": ("line.mp3", kit_mp3("line", 2.0), "audio/mpeg")})
     assert voice.json()["takes"][-1]["duration_seconds"] == 2.5
 
 
@@ -660,7 +660,7 @@ def test_changing_a_take_by_describing_the_change(client, project_id, produced, 
 def test_changing_a_reference_image(client, project_id, worker):
     client.post(f"/projects/{project_id}/characters", json={"name": "Hero", "description": "Tired"})
     asset = f"/projects/{project_id}/assets/character/hero"
-    client.post(asset + "/takes", files={"file": ("hero.png", b"drawn by hand", "image/png")})
+    client.post(asset + "/takes", files={"file": ("hero.png", kit_png("drawn by hand"), "image/png")})
     assert client.get(asset + "/dependents").json() == []
 
     job = client.post(asset + "/changes", json={"take": 1, "change": "Give him a hat"})
@@ -760,11 +760,11 @@ def test_reference_images(client, project_id, worker):
     generated = client.get(asset).json()
     assert (generated["status"]["state"], len(generated["slot"]["takes"])) == ("done", 1)
 
-    upload = client.post(asset + "/takes", files={"file": ("hero.png", b"drawn by hand", "image/png")})
+    upload = client.post(asset + "/takes", files={"file": ("hero.png", kit_png("drawn by hand"), "image/png")})
     assert upload.json()["selected"] == 2
-    assert client.get(asset + "/file").content == b"drawn by hand"
+    assert client.get(asset + "/file").content == kit_png("drawn by hand")
     assert client.put(asset + "/selected", json={"take": 1}).status_code == 204
-    assert client.get(asset + "/file").content != b"drawn by hand"
+    assert client.get(asset + "/file").content != kit_png("drawn by hand")
     assert client.post(asset + "/accept").status_code == 204
 
     assert client.get(f"/projects/{project_id}/assets/character/nobody").status_code == 400
@@ -824,7 +824,8 @@ def test_edits_wait_only_for_what_a_running_job_is_making(client, queue, project
     # What it isn't making can be edited, and files uploaded.
     assert client.put(SCENE_1 + "/direction", json={"direction": "Rain"}).status_code == 204
     assert client.post(project + "/documents", json={"name": "Brief", "text": "Keep it short"}).status_code == 201
-    guard = client.post(project + "/assets/character/guard/takes", files={"file": ("guard.png", b"drawn", "image/png")})
+    guard = client.post(project + "/assets/character/guard/takes",
+                        files={"file": ("guard.png", kit_png("drawn"), "image/png")})
     assert guard.status_code == 201
     assert client.patch(project + "/characters/hero", json={"description": "Very tired"}).status_code == 200
 
@@ -833,7 +834,8 @@ def test_edits_wait_only_for_what_a_running_job_is_making(client, queue, project
     assert (busy.status_code, busy.json()["detail"]) == (
         409, f"Job {job['id']} is making the voice this changes; try again once it's done"
     )
-    assert client.post(project + "/assets/character/hero/takes", files={"file": ("h.png", b"x")}).status_code == 409
+    hero_takes = project + "/assets/character/hero/takes"
+    assert client.post(hero_takes, files={"file": ("h.png", kit_png("x"))}).status_code == 409
     assert client.delete(project + "/characters/hero").status_code == 409
     assert client.delete(SCENE_1).status_code == 409
     assert client.delete(project).status_code == 409

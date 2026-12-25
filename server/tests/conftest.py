@@ -5,6 +5,7 @@ import json
 import logging
 import struct
 import wave
+import zlib
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
@@ -30,6 +31,7 @@ from server.clients.kling_client import kling_api
 from server.clients.local_client import ollama_text
 from server.clients.local_client.local_text_client import TAGS
 from server.clients.mock_client.mock_client import silent_mp3
+from server.clients.mock_client.mock_image_client import MockImageClient
 from server.clients.mock_client.mock_mp4 import frame_size, mp3_seconds, mp4, mp4_shape, panning, talking
 from server.clients.openai_client import openai_text_client
 from server.clients.payloads import AudioOutput, LipSyncInput, TextInput, VideoInput, Voice
@@ -265,6 +267,16 @@ def kit_mp3(label: str, seconds: float) -> bytes:
     text = b"\x03" + label.encode()
     frame = b"TIT2" + syncsafe(len(text)) + b"\0\0" + text
     return b"ID3\x04\0\0" + syncsafe(len(frame)) + frame + silent_mp3(seconds).data
+
+
+def kit_png(label: str) -> bytes:
+    """A small PNG that holds label as its title, so a test can tell which picture it got, while it still opens like
+    one a user uploads."""
+    png = MockImageClient.OUTPUTS[0]
+    title = b"tEXtTitle\0" + label.encode()
+    chunk = struct.pack(">I", len(title) - 4) + title + struct.pack(">I", zlib.crc32(title))
+    # After the signature and the header chunk, which comes first in every PNG.
+    return png[:33] + chunk + png[33:]
 
 
 def kit_video(request: VideoInput) -> bytes:

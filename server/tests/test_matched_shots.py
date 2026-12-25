@@ -4,7 +4,7 @@ the same from shot to shot."""
 import json
 
 import pytest
-from conftest import produce, script_dict, shot, states
+from conftest import kit_png, produce, script_dict, shot, states
 
 from server.constants.ai_platforms import Model, ModelType
 from server.production.models import LeftOutInput, TakeInput
@@ -87,7 +87,7 @@ def test_a_newer_take_of_the_matched_keyframe_makes_only_its_matching_shot_stale
     dependents = pipeline.dependents(project_id, scene, "keyframe", shot="shot_01")
     assert ("keyframe", "shot_02") in [(action.step, action.target.shot) for action in dependents]
 
-    pipeline.upload(project_id, scene, "keyframe", b"another keyframe", shot="shot_01")
+    pipeline.upload(project_id, scene, "keyframe", kit_png("another keyframe"), shot="shot_01")
 
     current = states(pipeline, project_id, scene, "keyframe")
     assert current == {

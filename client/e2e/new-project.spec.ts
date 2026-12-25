@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
 
-import { ALICE_PASSWORD, apiState, formError, GENERATED, logIn, resetApi } from "./helpers";
+import { ALICE_PASSWORD, apiState, asksBeforeLeaving, formError, GENERATED, logIn, resetApi } from "./helpers";
 
 test.beforeEach(async ({ request }) => {
   await resetApi(request);
@@ -200,12 +200,63 @@ test("shows the API's reason when the project already exists", async ({ page }) 
   await expect(formError(page)).toHaveText("Project 'night-signal' already exists");
 });
 
-test("cancel goes home without creating anything", async ({ page, request }) => {
+test("cancel asks first, then goes home without creating anything", async ({ page, request }) => {
   await openForm(page);
   await fillProject(page);
+  const asked = page.getByRole("dialog", { name: "Leave without saving?" });
   await page.getByRole("link", { name: "Cancel" }).click();
+  await expect(asked).toContainText("The project isn't created yet");
+  await asked.getByRole("button", { name: "Keep editing" }).click();
+  await expect(asked).toBeHidden();
+  await expect(page).toHaveURL("/projects/new");
+  await expect(page.getByLabel(/^Title/)).toHaveValue("Night Signal");
+
+  await page.getByRole("link", { name: "Cancel" }).click();
+  await asked.getByRole("button", { name: "Leave" }).click();
   await expect(page).toHaveURL("/");
   expect((await apiState(request)).projects).toEqual([]);
+});
+
+test("cancel on an untouched form goes home at once", async ({ page }) => {
+  await openForm(page);
+  await page.getByRole("link", { name: "Cancel" }).click();
+  await expect(page).toHaveURL("/");
+});
+
+test("doesn't ask before leaving an untouched form", async ({ page }) => {
+  await openForm(page);
+  expect(await asksBeforeLeaving(page)).toBe(false);
+});
+
+test("asks before leaving once something is filled in", async ({ page }) => {
+  await openForm(page);
+  await fillProject(page);
+  expect(await asksBeforeLeaving(page)).toBe(true);
+});
+
+test("asks before leaving a suggestion that isn't used yet, since it was paid for", async ({ page }) => {
+  await openForm(page);
+  await page.getByRole("button", { name: "Suggest style" }).click();
+  await expect(page.getByRole("group", { name: "Suggested style" })).toContainText("Suggested style");
+  expect(await asksBeforeLeaving(page)).toBe(true);
+});
+
+test("doesn't ask before leaving once a suggestion is dismissed", async ({ page }) => {
+  await openForm(page);
+  await page.getByRole("button", { name: "Suggest style" }).click();
+  const suggested = page.getByRole("group", { name: "Suggested style" });
+  await suggested.getByRole("button", { name: "Dismiss" }).click();
+  await expect(suggested).toHaveCount(0);
+  expect(await asksBeforeLeaving(page)).toBe(false);
+});
+
+test("doesn't ask before leaving once the project is created", async ({ page }) => {
+  await openForm(page);
+  await fillProject(page);
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  await expect(page.getByRole("heading", { name: "Night Signal", level: 1 })).toBeVisible();
+  expect(await asksBeforeLeaving(page)).toBe(false);
 });
 
 test("suggests a field from the form as it is, to use or dismiss", async ({ page, request }) => {

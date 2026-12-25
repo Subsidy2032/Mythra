@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { createContext, useContext, useEffect, useState, useTransition } from "react";
 
 import { isSeed, randomSeed, type SuggestionRequest } from "@/lib/project-form";
 
@@ -11,6 +11,12 @@ import { ZoomableImage } from "./zoomable-image";
 
 /** A field's seed kept by the form rather than the field, such as an image's, which images added after it get. */
 export type HeldSeed = { seed: number | null; onSeed: (seed: number | null) => void };
+
+// Each suggestion tells the form while it's shown (made, and neither used nor dismissed): it's kept nowhere else, so
+// leaving the page loses what it cost. Calling the function says it's shown; the function it returns says it's gone.
+const ShownSuggestions = createContext<(() => () => void) | null>(null);
+
+export const ShownSuggestionsProvider = ShownSuggestions.Provider;
 
 /**
  * Asks for a suggestion of the form as it is when asked (request is called then), and keeps the answer. seedable:
@@ -26,9 +32,12 @@ export function useSuggestion(
   const [result, setResult] = useState<SuggestState | null>(null);
   const [pending, startTransition] = useTransition();
   const seed = useSeed(seedable, held, fallback);
+  const show = useContext(ShownSuggestions);
+  const shown = result !== null && !("error" in result);
+  useEffect(() => (shown && show ? show() : undefined), [shown, show]);
   const ask = () =>
     startTransition(async () => {
-      const sent = seed.sent(result !== null && !("error" in result));
+      const sent = seed.sent(shown);
       const next = await suggestField({ ...request(), ...(sent !== null && { seed: sent }) });
       startTransition(() => setResult(next));
     });

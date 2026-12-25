@@ -101,3 +101,22 @@ export async function openScene(page: Page) {
 }
 
 export const jobsBar = (page: Page) => page.getByRole("complementary", { name: "Jobs" });
+
+/**
+ * Whether leaving the page asks first (its beforeunload prompt), found by closing the page as closing its tab would;
+ * a prompt is accepted. The page's heading is clicked first: a browser only asks on a page the user has used. Closing
+ * the page, it's the last thing a test does.
+ */
+export async function asksBeforeLeaving(page: Page): Promise<boolean> {
+  await page.getByRole("heading", { level: 1 }).first().click();
+  let asked = false;
+  page.on("dialog", (dialog) => {
+    if (dialog.type() !== "beforeunload") return;
+    asked = true;
+    void dialog.accept();
+  });
+  const closed = page.waitForEvent("close");
+  await page.close({ runBeforeUnload: true });
+  await closed;
+  return asked;
+}

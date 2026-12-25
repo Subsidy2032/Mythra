@@ -7,6 +7,7 @@ import {
   chosenModel,
   commonAspectRatios,
   FALLBACK_ASPECT_RATIOS,
+  formChanged,
   fromFormData,
   idFromName,
   initialModels,
@@ -590,5 +591,55 @@ describe("IDs and aspect ratios", () => {
   it("offers the ratios both chosen models can make, in the video model's order", () => {
     expect(commonAspectRatios(["1:1", "16:9", "4:3"], ["16:9", "9:16", "1:1"])).toEqual(["16:9", "1:1"]);
     expect(commonAspectRatios([], ["16:9"])).toEqual(FALLBACK_ASPECT_RATIOS);
+  });
+});
+
+describe("unsaved changes", () => {
+  const portrait = file("mara.png", "image/png");
+  const mara: EntryInput = { ...entry("Mara Voss", portrait), extraImages: [{ label: "Side view", image: null }] };
+  const STARTED: ProjectInput = {
+    ...PROJECT,
+    characters: [mara],
+    tracks: [track("Theme", null, { owner: { kind: "character", index: 0 } })],
+    models: { text: { platform: "openai", modelId: "gpt" } },
+    seeds: { image: 7 },
+  };
+
+  it.each<[string, Partial<ProjectInput>]>([
+    // New objects throughout, as the form makes them when something changes, with the same file.
+    [
+      "copied whole",
+      {
+        characters: [{ ...mara, extraImages: [{ label: "Side view", image: null }] }],
+        tracks: [track("Theme", null, { owner: { kind: "character", index: 0 } })],
+        models: { text: { platform: "openai", modelId: "gpt" } },
+        seeds: { image: 7 },
+        workflowChoices: {},
+      },
+    ],
+    ["with a title typed and taken back", { title: "Night Signal" }],
+    // A new list, empty again.
+    ["with an entry added and removed", { locations: [] }],
+    ["with a model chosen again", { models: { text: { platform: "openai", modelId: "gpt" } } }],
+    ["with a seed left out rather than unset", { seeds: { image: 7, text: undefined } }],
+  ])("is as it started %s", (_, change) => {
+    expect(formChanged(STARTED, { ...STARTED, ...change })).toBe(false);
+  });
+
+  it.each<[string, Partial<ProjectInput>]>([
+    ["a title", { title: "Night Signals" }],
+    ["where it will play", { loudness: "broadcast" }],
+    ["an entry added", { locations: [entry("The lighthouse")] }],
+    ["an entry removed", { characters: [] }],
+    ["an extra image's label", { characters: [{ ...mara, extraImages: [{ label: "Back view", image: null }] }] }],
+    ["a track's owner", { tracks: [{ ...STARTED.tracks[0], owner: null }] }],
+    ["a seed set", { seeds: { image: 7, text: 3 } }],
+    ["a workflow's option", { workflowChoices: { sound: "video" } }],
+    ["a file where there was none", { tracks: [{ ...STARTED.tracks[0], file: file("theme.mp3", "audio/mpeg") }] }],
+    // Another file is another choice, even with the same name, type and size.
+    ["a file replaced by one just like it", { characters: [{ ...mara, image: file("mara.png", "image/png") }] }],
+    ["a recording chosen", { narratorVoiceSample: file("voice.wav", "audio/wav") }],
+  ])("has changed with %s", (_, change) => {
+    expect(formChanged(STARTED, { ...STARTED, ...change })).toBe(true);
   });
 });

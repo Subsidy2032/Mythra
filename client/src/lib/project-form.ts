@@ -678,6 +678,36 @@ export function changedStepModels(
 }
 
 /**
+ * Whether the form holds anything it didn't start with: a value typed, chosen, added or removed, or a file chosen.
+ * Values are compared whole, so something typed and taken back leaves the form as it started; files are compared as
+ * themselves, since another file is another choice whatever its name.
+ */
+export function formChanged(start: ProjectInput, now: ProjectInput): boolean {
+  return !sameValue(start, now);
+}
+
+/**
+ * Arrays item by item, plain objects key by key (a missing key is the same as one left undefined), anything else, such
+ * as a file, only as itself: a file has no fields of its own to compare.
+ */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((item, index) => sameValue(item, b[index]));
+  }
+  if (!isPlainObject(a) || !isPlainObject(b)) return false;
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  return [...keys].every((key) => sameValue(a[key], b[key]));
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+/**
  * The type of the model that speaks a workflow's lines, whose voices speakers choose from (speech, or video when the
  * video says them); null for a workflow without lines.
  */

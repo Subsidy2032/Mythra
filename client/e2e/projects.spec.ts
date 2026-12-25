@@ -1,7 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import sharp from "sharp";
 
-import { ALICE_PASSWORD, apiState, asAlice, formError, logIn, resetApi } from "./helpers";
+import { ALICE_PASSWORD, apiState, asAlice, asksBeforeLeaving, formError, logIn, resetApi } from "./helpers";
 import { API_URL } from "./servers";
 
 test.beforeEach(async ({ request }) => {
@@ -240,6 +240,45 @@ test("says what was saved before a change failed", async ({ page, request }) => 
   await expect(page).toHaveURL("/projects/night-signal/edit");
   // The form keeps what was filled in.
   await expect(page.getByLabel(/^Title/)).toHaveValue("Night Signals");
+});
+
+test("the edit form doesn't ask before leaving as it was saved", async ({ page, request }) => {
+  await savedProject(request);
+  await openEditor(page);
+  await expect(page.getByLabel(/^Title/)).toHaveValue("Night Signal");
+  expect(await asksBeforeLeaving(page)).toBe(false);
+});
+
+test("the edit form asks before leaving with a new image", async ({ page, request }) => {
+  await savedProject(request);
+  await openEditor(page);
+  const mara = page.getByRole("group", { name: "Character 1" });
+  const file = { name: "new.png", mimeType: "image/png", buffer: await png() };
+  await mara.locator('input[type=file][accept*="image"]').first().setInputFiles(file);
+  await expect(mara.getByRole("img", { name: "Preview of new.png" })).toBeVisible();
+  expect(await asksBeforeLeaving(page)).toBe(true);
+});
+
+test("the edit form's cancel asks first, and leaving goes back to the project", async ({ page, request }) => {
+  await savedProject(request);
+  await openEditor(page);
+  await page.getByLabel(/^Title/).fill("Night Signals");
+  await page.getByRole("link", { name: "Cancel" }).click();
+  const asked = page.getByRole("dialog", { name: "Leave without saving?" });
+  await expect(asked).toContainText("Your changes aren't saved");
+  await asked.getByRole("button", { name: "Leave" }).click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  expect((await apiState(request)).projects[0].title).toBe("Night Signal");
+});
+
+test("the edit form doesn't ask before leaving once the changes are saved", async ({ page, request }) => {
+  await savedProject(request);
+  await openEditor(page);
+  await page.getByLabel(/^Title/).fill("Night Signals");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  await expect(page.getByRole("heading", { name: "Night Signals", level: 1 })).toBeVisible();
+  expect(await asksBeforeLeaving(page)).toBe(false);
 });
 
 test("a project that isn't there isn't found", async ({ page }) => {

@@ -224,6 +224,10 @@ def test_project_rules(client):
     assert (rules["max_seed"], rules["max_document_chars"], rules["max_track_bytes"]) == (2**31 - 1, 20_000, 30 << 20)
     assert rules["max_change_chars"] == 2000
     assert ".flac" in rules["audio_extensions"]
+    assert rules["upload_extensions"] == {
+        "image": [".png", ".jpg", ".jpeg", ".webp"], "audio": rules["audio_extensions"],
+        "video": [".mp4", ".mov", ".webm", ".mkv"], "captions": [".vtt"],
+    }
     assert rules["model_types"] == [model_type.value for model_type in ModelType]
     assert rules["model_steps"]["reference_image"] == rules["model_steps"]["keyframe"] == "image"
     assert (rules["model_steps"]["sound_effect"], rules["model_steps"]["ambience"]) == ("sound", "sound")
@@ -595,8 +599,13 @@ def test_uploading_takes(client, project_id, produced):
     assert download.content == kit_png("my own frame")
     first_take = client.get(SCENE_1 + "/slots/keyframe/file", params={"shot": "shot_01", "take": 1})
     assert first_take.content != kit_png("my own frame")
+    not_a_picture = client.post(SCENE_1 + "/slots/keyframe/takes", params={"shot": "shot_01"},
+                                files={"file": ("frame.png", b"my own frame", "image/png")})
+    assert (not_a_picture.status_code, not_a_picture.json()["detail"]) == (
+        400, "A picture has to be a PNG, JPEG or WebP image",
+    )
 
-    # Without a duration, it's read from the file, which then has to be audio.
+    # Without a duration, it's read from the file.
     read = client.post(SCENE_1 + "/slots/voice/takes", params={"shot": "shot_02"},
                        files={"file": ("line.wav", wav(1.5), "audio/wav")})
     assert read.json()["takes"][-1]["duration_seconds"] == 1.5

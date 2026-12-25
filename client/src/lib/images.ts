@@ -6,8 +6,8 @@ import sharp from "sharp";
 export class InvalidImageError extends Error {}
 
 /**
- * The image as PNG, which is how the API stores reference images (whatever is uploaded is saved as .png).
- * Turned upright first, as phone photos are often stored sideways with an EXIF orientation.
+ * The image as PNG, which is how the API keeps images (it would convert a JPEG or WebP itself, but not every format
+ * sharp reads). Turned upright first, as phone photos are often stored sideways with an EXIF orientation.
  */
 export async function toPng(image: Blob): Promise<Uint8Array> {
   try {

@@ -10,6 +10,7 @@ from server.api.deps import Editable, PipelineDep, UploadRoom
 from server.api.schemas import DocumentCreate, DocumentUpdate, GraphicUpdate, RulesUpdate, TrackUpdate
 from server.production.models import AssetKind, Document, Graphic, Id, Owner, Track, TrackKind
 from server.production.pipeline import Keep
+from server.production.uploads import MEDIA_TYPES
 
 router = APIRouter(tags=["documents, tracks and graphics"])
 PROJECT = "/projects/{project_id}"
@@ -81,7 +82,8 @@ def delete_track(project_id: str, track_id: str, pipeline: PipelineDep) -> None:
 
 @router.get(PROJECT + "/tracks/{track_id}/file", response_class=FileResponse)
 def track_file(project_id: str, track_id: str, pipeline: PipelineDep) -> FileResponse:
-    return FileResponse(pipeline.track_path(project_id, track_id))
+    path = pipeline.track_path(project_id, track_id)
+    return FileResponse(path, media_type=MEDIA_TYPES.get(path.suffix))
 
 
 @router.post(PROJECT + "/graphics", status_code=201, dependencies=[Editable, UploadRoom])

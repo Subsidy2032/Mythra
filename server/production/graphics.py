@@ -1,4 +1,4 @@
-"""A project's graphics (logos, end cards): reading an uploaded image, and the RGBA pixels assembly draws.
+"""Reading an uploaded image, and a project's graphics (logos, end cards): the RGBA pixels assembly draws of them.
 
 Read with PyAV rather than Pillow, which is only in the local extras.
 """
@@ -13,8 +13,8 @@ from av.error import FFmpegError
 from server.clients.image_files import image_type
 
 MAX_GRAPHIC_BYTES = 10 * 1024 * 1024
-# Wider or taller than this is refused: far past any frame a scene is put together at.
-MAX_GRAPHIC_PIXELS = 8192
+# An image wider or taller than this is refused: far past any frame a scene is put together at.
+MAX_IMAGE_PIXELS = 8192
 
 
 def read_graphic(data: bytes) -> tuple[bytes, int, int]:
@@ -22,19 +22,29 @@ def read_graphic(data: bytes) -> tuple[bytes, int, int]:
     else, or for one that's too big."""
     if len(data) > MAX_GRAPHIC_BYTES:
         raise ValueError(f"A graphic can be at most {MAX_GRAPHIC_BYTES // 1024 // 1024} MB")
+    return read_image(data, "graphic")
+
+
+def read_image(data: bytes, name: str) -> tuple[bytes, int, int]:
+    """An uploaded image as a PNG, with its width and height: a PNG as it is, and a JPEG or WebP converted, turned
+    upright if it's stored on its side (as phone photos are). Raises ValueError, calling it name, for anything else, or
+    for one with too many pixels."""
     try:
         kind = image_type(data)
     except ValueError:
-        raise ValueError("A graphic has to be a PNG, JPEG or WebP image") from None
+        raise ValueError(f"A {name} has to be a PNG, JPEG or WebP image") from None
     try:
         frame = _frame(io.BytesIO(data))
     except (FFmpegError, StopIteration, ValueError):
-        raise ValueError("The graphic can't be read as an image") from None
-    if max(frame.width, frame.height) > MAX_GRAPHIC_PIXELS:
-        raise ValueError(f"A graphic can be at most {MAX_GRAPHIC_PIXELS} pixels wide and tall")
-    if kind != "image/png":
-        data = _png(frame.reformat(format="rgba").to_ndarray())
-    return data, frame.width, frame.height
+        raise ValueError(f"The {name} can't be read as an image") from None
+    if max(frame.width, frame.height) > MAX_IMAGE_PIXELS:
+        raise ValueError(f"A {name} can be at most {MAX_IMAGE_PIXELS} pixels wide and tall")
+    if kind == "image/png":
+        return data, frame.width, frame.height
+    # The rotation is in degrees counterclockwise, in quarter turns.
+    pixels = np.rot90(frame.reformat(format="rgba").to_ndarray(), round(frame.rotation / 90))
+    height, width = pixels.shape[:2]
+    return _png(pixels), width, height
 
 
 def graphic_size(path: Path) -> tuple[int, int]:

@@ -11,6 +11,12 @@ export const RULES: ProjectRules = {
   max_rules: 30,
   max_rule_chars: 1000,
   audio_extensions: [".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac"],
+  upload_extensions: {
+    image: [".png", ".jpg", ".jpeg", ".webp"],
+    audio: [".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac"],
+    video: [".mp4", ".mov", ".webm", ".mkv"],
+    captions: [".vtt"],
+  },
   max_transition_seconds: 3,
   max_black_seconds: 5,
   min_shot_seconds: 0.5,

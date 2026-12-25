@@ -23,6 +23,15 @@ EXTENSIONS: dict[type, str] = {
     FLAC: ".flac",
 }
 
+# The media type of each of those formats, by its extension.
+MEDIA_TYPES: dict[str, str] = {
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".m4a": "audio/mp4",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".flac": "audio/flac",
+}
 
 # What with_silence_before writes: 16-bit stereo.
 _WAV_RATE = 48_000

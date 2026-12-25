@@ -128,6 +128,7 @@ from server.production.suggestions import (
 )
 from server.production.target import Action, Target, asset_target, bible_image_targets
 from server.production.timing import scene_timeline
+from server.production.uploads import read_upload
 from server.production.workflow import Workflow, WorkflowError, WorkflowFile, workflow_file, workflow_files
 
 logger = logging.getLogger(__name__)
@@ -2628,9 +2629,9 @@ class Pipeline:
     def _upload(
         self, ctx: StepContext, step: Step, target: Target, data: bytes, duration_seconds: float | None
     ) -> None:
-        if step.MODEL_TYPE is ModelType.SPEECH and duration_seconds is None:
-            # Later steps time the shot by its voice, so the length is read from the file when it isn't given.
-            _, duration_seconds = read_audio(data)
+        """Save the file as a take of the output, in the format it really is (see uploads.py), in use from then on. A
+        sound's length is read from it when it isn't given: later steps time the shot by its voice."""
+        upload = read_upload(step.EXTENSION, data)
         try:
             input_hash = ctx.plan_hash(ctx.plan(step, target))
         except StepError as error:
@@ -2641,11 +2642,11 @@ class Pipeline:
             step.NAME,
             target,
             slot,
-            data=data,
-            extension=step.EXTENSION,
+            data=upload.data,
+            extension=upload.extension,
             input_hash=input_hash,
             source="uploaded",
-            duration_seconds=duration_seconds,
+            duration_seconds=upload.seconds if duration_seconds is None else duration_seconds,
         )
         ctx.save()
         _info("take uploaded", step=step.NAME, target=target.describe(), take=take.number)

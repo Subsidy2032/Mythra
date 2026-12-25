@@ -15,10 +15,9 @@ import functools
 import inspect
 import logging
 import random
-import re
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import Enum
@@ -48,9 +47,11 @@ from server.production.dependents import Dependent
 from server.production.editor import Timeline, edit_problems, timeline
 from server.production.failures import Failure, failure_of
 from server.production.graphics import read_graphic
+from server.production.ids import id_from_name, new_id
 from server.production.models import (
     DEFAULT_WORKFLOW,
     MAIN_IMAGE,
+    MAX_ID_CHARS,
     MAX_SEED,
     AssetKind,
     ChangeReferences,
@@ -395,13 +396,15 @@ class Pipeline:
         Without project_id, its ID is made from the title, with "-" and id_suffix after it if one is given (a guest's
         projects get a random one, so guests' titles never clash).
         """
+        # What the person gave, to name the project by if there's one already.
+        given = title if project_id is None else project_id
         if project_id is None:
-            project_id = _slug(title)
+            project_id = id_from_name(title, "project", "-")
             if id_suffix is not None:
-                # Shortened to leave room for it within an ID's 64 characters.
-                project_id = f"{project_id[:63 - len(id_suffix)].rstrip('-')}-{id_suffix}"
+                # Shortened to leave room for the suffix within an ID's length.
+                project_id = f"{project_id[:MAX_ID_CHARS - 1 - len(id_suffix)].rstrip('-')}-{id_suffix}"
         if self.store.project_exists(project_id):
-            raise ValueError(f"Project {project_id!r} already exists")
+            raise ValueError(f"Project {given!r} already exists")
         if seeds is None:
             seeds = {model_type: _new_seed() for model_type in ModelType}
         for seed in seeds.values():
@@ -494,7 +497,8 @@ class Pipeline:
         self, project_id: str, name: str, description: str, *, character_id: str | None = None
     ) -> Character:
         project = self.store.load_project(project_id)
-        character = Character(id=character_id or _slug(name, "_"), name=name, description=description)
+        character_id = character_id or new_id(name, "character", _names_by_id(project.characters))
+        character = Character(id=character_id, name=name, description=description)
         if project.character(character.id):
             raise ValueError(f"Character {character.id!r} already exists")
         project.characters.append(character)
@@ -507,7 +511,8 @@ class Pipeline:
         self, project_id: str, name: str, description: str, *, location_id: str | None = None
     ) -> Location:
         project = self.store.load_project(project_id)
-        location = Location(id=location_id or _slug(name, "_"), name=name, description=description)
+        location_id = location_id or new_id(name, "location", _names_by_id(project.locations))
+        location = Location(id=location_id, name=name, description=description)
         if project.location(location.id):
             raise ValueError(f"Location {location.id!r} already exists")
         project.locations.append(location)
@@ -521,7 +526,8 @@ class Pipeline:
     ) -> Prop:
         """Add a product, prop or logo. A must-match prop needs an uploaded reference image; none is generated."""
         project = self.store.load_project(project_id)
-        prop = Prop(id=prop_id or _slug(name, "_"), name=name, description=description, must_match=must_match)
+        prop_id = prop_id or new_id(name, "prop", _names_by_id(project.props))
+        prop = Prop(id=prop_id, name=name, description=description, must_match=must_match)
         if project.prop(prop.id):
             raise ValueError(f"Prop {prop.id!r} already exists")
         project.props.append(prop)
@@ -605,7 +611,9 @@ class Pipeline:
         entry = _require(project.asset(kind, asset_id), f"No {kind} {asset_id!r}")
         if not label.strip():
             raise ValueError("An image needs a label saying what it shows")
-        image = ExtraImage(id=image_id or _slug(label, "_"), label=label.strip(), description=description.strip())
+        taken = {MAIN_IMAGE: MAIN_IMAGE, **{image.id: image.label for image in entry.extra_images}}
+        image_id = image_id or new_id(label, "image", taken)
+        image = ExtraImage(id=image_id, label=label.strip(), description=description.strip())
         if image.id == MAIN_IMAGE or entry.extra_image(image.id) is not None:
             raise ValueError(f"{entry.name} already has an image {image.id!r}")
         entry.extra_images.append(image)
@@ -670,7 +678,8 @@ class Pipeline:
     def add_document(self, project_id: str, name: str, text: str, *, document_id: str | None = None) -> Document:
         """Add text the script step and suggestions follow, such as a brief or brand guidelines."""
         project = self.store.load_project(project_id)
-        document = Document(id=document_id or _slug(name, "_"), name=name, text=text)
+        document_id = document_id or new_id(name, "document", _names_by_id(project.documents))
+        document = Document(id=document_id, name=name, text=text)
         if project.document(document.id):
             raise ValueError(f"Document {document.id!r} already exists")
         project.documents.append(document)
@@ -731,7 +740,7 @@ class Pipeline:
         extension, seconds = read_audio(data)
         project = self.store.load_project(project_id)
         _check_owner(project, owner)
-        track_id = track_id or _slug(name, "_")
+        track_id = track_id or new_id(name, "track", _names_by_id(project.tracks))
         if project.track(track_id):
             raise ValueError(f"Track {track_id!r} already exists")
         key, digest = self.store.write_track_file(project_id, track_id, data, extension)
@@ -821,7 +830,7 @@ class Pipeline:
         or a card, with transparency where it's a PNG with any."""
         png, width, height = read_graphic(data)
         project = self.store.load_project(project_id)
-        graphic_id = graphic_id or _slug(name, "_")
+        graphic_id = graphic_id or new_id(name, "graphic", _names_by_id(project.graphics))
         if project.graphic(graphic_id):
             raise ValueError(f"Graphic {graphic_id!r} already exists")
         key, digest = self.store.write_graphic_file(project_id, graphic_id, png)
@@ -1732,7 +1741,7 @@ class Pipeline:
         # The whole film's is named after the project alone.
         parts = [project_id] if scene is None else [project_id, f"scene-{scene}"]
         if not step.DELIVERABLE:
-            parts += [part for part in (shot, effect) if part] + [_slug(step.LABEL)]
+            parts += [part for part in (shot, effect) if part] + [step.LABEL.lower().replace(" ", "-")]
         name = "-".join(parts)
         if format is None:
             return TakeFile(name + path.suffix, path=path)
@@ -2783,8 +2792,6 @@ def _require[T](value: T | None, message: str) -> T:
     return value
 
 
-def _slug(text: str, separator: str = "-") -> str:
-    slug = re.sub(r"[^a-z0-9]+", separator, text.lower()).strip(separator)
-    if not slug:
-        raise ValueError(f"Can't make an ID from {text!r}")
-    return slug
+def _names_by_id(entries: Iterable[Character | Location | Prop | Document | Track | Graphic]) -> dict[str, str]:
+    """The names of a project's entries of one kind by ID, for making a new one's ID beside them (see new_id)."""
+    return {entry.id: entry.name for entry in entries}

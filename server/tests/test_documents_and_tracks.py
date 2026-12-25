@@ -151,6 +151,14 @@ def test_track_files_are_not_orphans(pipeline, project_id, store):
     assert track.media_key not in store.orphaned_media(min_age=timedelta(0))
 
 
+def test_a_track_can_have_a_long_name(pipeline, project_id, store):
+    track = pipeline.add_track(project_id, "a" * 100, wav())
+    assert (len(track.id), track.name) == (64, "a" * 100)
+    assert pipeline.load_project(project_id).tracks == [track]
+    assert pipeline.track_path(project_id, track.id).read_bytes() == wav()
+    assert store.orphaned_media(min_age=timedelta(0)) == []
+
+
 def test_script_can_score_a_scene_with_a_track(pipeline, project_id, kit):
     pipeline.add_track(project_id, "Jingle", wav(2.0), description="Upbeat whistling")
     scene = scene_with(pipeline, project_id, kit, scored_with("jingle"))

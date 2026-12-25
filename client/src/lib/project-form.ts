@@ -164,14 +164,13 @@ const KINDS: EntryKind[] = ["character", "location", "prop"];
 const entriesOf = (input: ProjectInput, kind: EntryKind) =>
   ({ character: input.characters, location: input.locations, prop: input.props })[kind];
 
-/** The ID the API makes from a name (_slug in server/production/pipeline.py), to find clashes early. */
-export function idFromName(name: string, separator: string): string {
-  return name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, separator)
-    .split(separator)
-    .filter(Boolean)
-    .join(separator);
+/**
+ * A name's letters and digits in one case, in any script, with a space for whatever is between them: two names are the
+ * same when these are, and it's "" for a name with none. The API refuses a name that's the same as another in its list
+ * (server/production/ids.py), and has the last word; comparing them here says so before anything is saved.
+ */
+export function nameWords(name: string): string {
+  return name.normalize("NFKC").toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu)?.join(" ") ?? "";
 }
 
 export function imageError(file: File): string | null {
@@ -211,35 +210,35 @@ export function voiceSampleError(file: File, rules: ProjectRules): string | null
   return audioError(file, rules.max_voice_sample_bytes, rules.audio_extensions);
 }
 
-/** Finds names that would make the same ID (the API makes IDs from names) within one list. */
+/** Finds names that are the same within one list, which the API refuses, and those without a letter or digit. */
 function nameClash(label: string, names: string[]): string | null {
-  const ids = new Map<string, string>();
+  const seen = new Map<string, string>();
   for (const [index, raw] of names.entries()) {
     const name = raw.trim();
     if (!name) return `${label} ${index + 1} needs a name`;
-    const id = idFromName(name, "_");
-    if (!id) return `${label} ${index + 1}'s name needs at least one Latin letter or digit`;
-    const clash = ids.get(id);
+    const words = nameWords(name);
+    if (!words) return `${label} ${index + 1}'s name needs at least one letter or digit`;
+    const clash = seen.get(words);
     if (clash) return `${label}s "${clash}" and "${name}" are too alike: give them different names`;
-    ids.set(id, name);
+    seen.set(words, name);
   }
   return null;
 }
 
 /**
- * An entry's extra images each need a label, which the API makes their ID from (like names), so labels must differ
- * and not be "main", the main image's. A must-match entry's images all have to be photos of the real thing.
+ * An entry's extra images each need a label, and like names, the API refuses two the same, so labels must differ and
+ * not be "main", the main image's. A must-match entry's images all have to be photos of the real thing.
  */
 function extraImagesProblem(entry: EntryInput): string | null {
   const name = entry.name.trim();
-  const ids = new Set(["main"]);
+  const seen = new Set(["main"]);
   for (const [index, extra] of (entry.extraImages ?? []).entries()) {
     const label = extra.label.trim();
     if (!label) return `Image ${index + 2} of "${name}" needs a label saying what it shows`;
-    const id = idFromName(label, "_");
-    if (!id) return `The label of image ${index + 2} of "${name}" needs at least one Latin letter or digit`;
-    if (ids.has(id)) return `"${name}" has more than one image called "${label}": give them different labels`;
-    ids.add(id);
+    const words = nameWords(label);
+    if (!words) return `The label of image ${index + 2} of "${name}" needs at least one letter or digit`;
+    if (seen.has(words)) return `"${name}" has more than one image called "${label}": give them different labels`;
+    seen.add(words);
     if (entry.mustMatch && !extra.image && !extra.hasImage) {
       return `"${name}" must match exactly, so its image "${label}" needs a photo of the real thing`;
     }
@@ -293,7 +292,7 @@ export function validateProject(
   { voiceRequired = false } = {},
 ): string | null {
   if (!input.title.trim()) return "Give the project a title";
-  if (!idFromName(input.title, "-")) return "The title needs at least one Latin letter or digit, to make the project's ID";
+  if (!nameWords(input.title)) return "The title needs at least one letter or digit";
   if (!input.premise.trim()) return "Describe the premise";
   if (!/^[1-9][0-9]*:[1-9][0-9]*$/.test(input.aspectRatio)) return "Choose an aspect ratio";
   if (!rules.loudness_standards.some((standard) => standard.name === input.loudness)) return "Choose where it will play";

@@ -28,21 +28,25 @@ git ls-remote --heads origin <starting branch>   # whether it's on origin, for t
 - **Each item's branch starts from the last item's**, and the first item's from the starting branch: `git switch -c auto/<item-slug> <previous branch>`, where the **previous branch** is the last item's branch, or the starting branch for the first. The items stack, so each one sees the code and the backlog as the items before it left them, and their edits to `docs/backlog.md` don't conflict when the pull requests are merged in order. The cost is that one turned down holds up those after it, which then have to be rebased without it.
 - **A draft isn't built on.** An item whose checks still fail (see When to stop) is left out of the stack: the next item starts from the last branch whose checks passed, so the failure doesn't spread to it.
 - **Keep a log of the run** in the scratchpad (`solo-backlog-log.md`): the starting branch, the head commit it was at, and for each item its branch, the branch it started from, its pull request's link, the effort chosen and the tests' result. Write it as you go. After a long run the conversation is summarized, and the log is what says which items are done.
-- **Keep the running app in step with the branch**, as "The running app" below says: the person may be using it meanwhile. Don't run `docker compose up`, `build` or `down`.
+- **Keep the running app in step with the branch**, as "The running app" below says: the person may be using it meanwhile. You can run `docker compose restart`, `build`, `up -d` and the migrations on it when an item needs them.
 
 ## The running app
 
 In development the client runs the checked-out branch at once, while `api` and `worker` keep the server code they started with, and the database the migrations it had. So a branch whose client needs something new from the API breaks the person's pages until the server is brought up to date. The tests need none of this: they make their own database.
 
-Do it when an item's checks have passed and it's committed, before starting the next one, and whenever a branch with other server code is checked out. Compare with what the app runs now, not only with the last item (`git diff --name-only <commit it was last brought up to date at> -- server`):
+Do it when an item's checks have passed and it's committed, before starting the next one, and whenever a branch with other server code is checked out. Compare with what the app runs now, not only with the last item (`git diff --name-only <commit it was last brought up to date at>`):
 
-- **Nothing under `server/` changed, or only its tests**: nothing to do.
+- **Only the client's source, tests, docs or scripts changed**: nothing to do.
 - **Server code changed**: `docker compose restart api worker`, or only the one that uses it, when that's certain.
 - **A migration was added, or a client's models changed** (`MODELS`): `docker compose run --rm migrate && docker compose restart api worker`.
+- **The image changed** (a Dockerfile, `server/pyproject.toml`, a client's `requirements.txt`, `client/package.json`): `docker compose up -d --build`, with `--renew-anon-volumes client` when the client's dependencies changed. It runs the migrations too, so what's said of them below holds. Don't pass `-f`: `.env`'s `COMPOSE_FILE` would be left out.
+- **A compose file changed**: `docker compose up -d`, which recreates only the services it changes, and runs the migrations as well.
 
-Before either:
+Never run `docker compose down`, or anything that removes a volume the person's data is in: none of this needs it.
 
-- **No job may be queued or running.** A restart waits up to 10 minutes for the worker's jobs and then cuts them off, and what they were making may be paid for. Look at the `jobs` table; if there are any, leave the app as it is, go on with the work, and look again later. Never cancel the person's jobs.
+Before any of them:
+
+- **No job may be queued or running.** Restarting or recreating the worker waits up to 10 minutes for the worker's jobs and then cuts them off, and what they were making may be paid for. Look at the `jobs` table; if there are any, leave the app as it is, go on with the work, and look again later. Never cancel the person's jobs.
 - **Before a migration, back up the database** (`pg_dump` in the `postgres` service) to `~/.local/state/mythra/`, outside the repository, and check that the file isn't empty. The migration is the person's own data changed by a branch they haven't reviewed. Read it first: one that drops or rewrites data isn't run. Leave the app as it is and say so in the pull request and to the person.
 
 Afterwards, check that `api` is healthy and `worker` is up (`docker compose ps`). If they aren't, read their logs and fix the item, or go back to the last commit that worked and restart. Write in the run's log the commit the app now runs, and the migration it was at before and is at now, with the backup's path. Tell the person when a migration was run: checking out a branch without it leaves their database ahead of its code.
@@ -55,7 +59,7 @@ Read all of `docs/backlog.md` as the previous branch has it (`git show <previous
 
 - **Fits one pull request**: a change a reviewer can read in one sitting. Take a part of a big item rather than all of it, and say which part.
 - **Can be tested here without a provider**: the server's tests use the mock platform and fake clients, the client's a fake API. Don't make paid calls to a real provider, and don't pick work that can only be checked with one (such as "Models not yet tried in a real call", or tuning on real outputs).
-- **Needs no new dependency and no account.** A new package means rebuilding the stack's image, which the experiment doesn't touch. Some providers need a registered company, which there isn't.
+- **Needs no new dependency and no account.** A new package is one more thing for everyone who runs Mythra to install, so it's the person's to decide. Some providers need a registered company, which there isn't.
 - **Is decided enough to build.** Skip items that say they wait on something: a test, a check of terms, a partner's answer. The "For commercials" items are unvalidated with users, so prefer the others unless one is clearly worth it anyway.
 - **Helps people who run Mythra themselves.** The project's goal is a successful open-source project, so prefer what makes it easier to run, more reliable or clearer to a stranger, over polish few would notice.
 
@@ -115,7 +119,7 @@ The body, in plain prose like the docs:
 - **Planning effort**: the level chosen and why.
 - **What changed**: by area (server, client, docs), and the API's change if any.
 - **Tests**: each check's command and result. Say plainly what wasn't run and why.
-- **After updating**: whether the running app needs a restart or the migrations, when it does.
+- **After updating**: whether the running app needs a restart, the migrations or a rebuild, when it does.
 - **Left out**: what went back in the backlog.
 - **Notes on the experiment**: the decisions made without asking, where the plan was wrong, what you were unsure of, and anything you'd do differently. Be honest here: this section is what the experiment is for.
 

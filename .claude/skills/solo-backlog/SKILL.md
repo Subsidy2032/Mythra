@@ -1,6 +1,6 @@
 ---
 name: solo-backlog
-description: An experiment in working alone. Pick an item from docs/backlog.md, plan it at an effort chosen for its difficulty (high, xhigh or max), implement and test it at high effort, and open a pull request from a new branch off the current one; then pick the next item, and keep going until none is left or the session runs out. Runs only when the user types /solo-backlog.
+description: An experiment in working alone. Pick an item from docs/backlog.md, plan it at an effort chosen for its difficulty (high, xhigh or max), implement and test it at high effort, and open a pull request from a new branch off the last item's (the first item's off the current one); then pick the next item, and keep going until none is left or the session runs out. Runs only when the user types /solo-backlog.
 argument-hint: "[a backlog item to do first instead of choosing one]"
 disable-model-invocation: true
 ---
@@ -15,7 +15,7 @@ If the person named an item (`$ARGUMENTS`), do that one first and skip the choos
 
 ## 0. Start from the current branch
 
-The work happens in the main checkout, on new branches made from the branch checked out when the skill starts: the **starting branch**. It may be `main` or a feature branch. Take it as it is: don't pull or rebase it.
+The work happens in the main checkout, on new branches that stack on the branch checked out when the skill starts: the **starting branch**. It may be `main` or a feature branch. Take it as it is: don't pull or rebase it.
 
 ```sh
 git status --porcelain                   # must print nothing
@@ -25,13 +25,14 @@ git ls-remote --heads origin <starting branch>   # whether it's on origin, for t
 ```
 
 - **The working tree has to be clean.** If it isn't, stop and say so. Don't stash, commit or discard the person's changes.
-- **Every item's branch starts from the starting branch**, not from the one before it: `git switch -c auto/<item-slug> <starting branch>`. Each pull request then stands alone, and one turned down doesn't hold up the others.
-- **Keep a log of the run** in the scratchpad (`solo-backlog-log.md`): the starting branch, the head commit it was at, and for each item its branch, its pull request's link, the effort chosen and the tests' result. Write it as you go. After a long run the conversation is summarized, and the log is what says which items are done.
+- **Each item's branch starts from the last item's**, and the first item's from the starting branch: `git switch -c auto/<item-slug> <previous branch>`, where the **previous branch** is the last item's branch, or the starting branch for the first. The items stack, so each one sees the code and the backlog as the items before it left them, and their edits to `docs/backlog.md` don't conflict when the pull requests are merged in order. The cost is that one turned down holds up those after it, which then have to be rebased without it.
+- **A draft isn't built on.** An item whose checks still fail (see When to stop) is left out of the stack: the next item starts from the last branch whose checks passed, so the failure doesn't spread to it.
+- **Keep a log of the run** in the scratchpad (`solo-backlog-log.md`): the starting branch, the head commit it was at, and for each item its branch, the branch it started from, its pull request's link, the effort chosen and the tests' result. Write it as you go. After a long run the conversation is summarized, and the log is what says which items are done.
 - Don't run `docker compose up`, `restart` or `build` on the running stack during the experiment. Its `api` and `worker` run the mounted `server/`, and `migrate` would apply this branch's migrations to the person's own database. The tests need none of that: they make their own database.
 
 ## 1. Choose the item
 
-Read all of `docs/backlog.md` as the starting branch has it (`git show <starting branch>:docs/backlog.md`: the branch you're on may be the last item's), and `gh pr list --state open`, `git branch -a` and the run's log to see what's already under way. Don't take an item another pull request already does, this run's included. Choose one item, or one bullet of an item, that:
+Read all of `docs/backlog.md` as the previous branch has it (`git show <previous branch>:docs/backlog.md`), which has this run's earlier items taken out already, and `gh pr list --state open`, `git branch -a` and the run's log to see what's already under way. Don't take an item another pull request already does, this run's included. Choose one item, or one bullet of an item, that:
 
 - **Fits one pull request**: a change a reviewer can read in one sitting. Take a part of a big item rather than all of it, and say which part.
 - **Can be tested here without a provider**: the server's tests use the mock platform and fake clients, the client's a fake API. Don't make paid calls to a real provider, and don't pick work that can only be checked with one (such as "Models not yet tried in a real call", or tuning on real outputs).
@@ -71,7 +72,7 @@ Implement with the Agent tool: `subagent_type: "general-purpose"`, `effort: "hig
 
 When it's done, check its work yourself, and don't take the report's word for it:
 
-- Read the whole diff (`git diff <starting branch>`) against the plan and `CLAUDE.md`. Fix what's wrong, or send it back to the same agent with SendMessage.
+- Read the whole diff (`git diff <previous branch>`), which is this item's change alone, against the plan and `CLAUDE.md`. Fix what's wrong, or send it back to the same agent with SendMessage.
 - Run the checks again yourself if the report leaves any doubt, and always after your own fixes.
 - A failure that looks unrelated to the change: compare with the starting branch's last CI run (`gh run list --branch <starting branch>`), or `main`'s if it has none. Don't call a failure pre-existing without that.
 
@@ -85,10 +86,11 @@ git push -u origin auto/<item-slug>
 gh pr create --base <base> --title "..." --body-file <scratchpad file>
 ```
 
-The base is the starting branch when it's on origin, so the pull request shows only this item's change. When it isn't (a local branch), the base is `main`, and the pull request also carries the starting branch's own commits: say so at the top of its body, listing them (`git log --oneline origin/main..<starting branch>`). Don't push the starting branch itself.
+The base is the previous branch, so the pull request shows only this item's change: the last item's branch, which its own push put on origin, or for the first item the starting branch when it's on origin. When the starting branch isn't on origin (a local branch), the first item's base is `main`, and its pull request also carries the starting branch's own commits: say so at the top of its body, listing them (`git log --oneline origin/main..<starting branch>`). Don't push the starting branch itself. Once a pull request is merged and its branch deleted, GitHub moves the next one's base to the branch it was merged into.
 
 The body, in plain prose like the docs:
 
+- **Builds on**: for the second and later items, the pull request this one is stacked on, which is to be merged first.
 - **The item**: which backlog item or part, quoted briefly.
 - **Why this one**: the runners-up and why this won.
 - **Planning effort**: the level chosen and why.
@@ -101,11 +103,11 @@ End it with the pull request attribution line. Add the item to the run's log, an
 
 ## The next item
 
-Then go straight back to step 1 for another item, on a new branch from the starting branch (`git switch -c auto/<next-slug> <starting branch>`). The working tree is clean after the commit; if it isn't, find out why before switching.
+Then go straight back to step 1 for another item, on a new branch from the one just made (`git switch -c auto/<next-slug> auto/<item-slug>`), or from the last branch whose checks passed when this one is a draft. The working tree is clean after the commit; if it isn't, find out why before switching.
 
-- Choose again from the starting branch's backlog, leaving out every item already in a pull request. Each item's pull request edits `docs/backlog.md` on its own, so they may conflict there when merged; say so in the notes of the second and later ones.
+- Choose again from the new branch's backlog, which no longer has the items done; still leave out items other pull requests do.
 - Keep going until no item fits or the session runs out of tokens. When the conversation is summarized, read the run's log before going on.
-- When the run ends, stay on the last branch made, and end with a summary: each pull request's link, item, effort and tests' result, and the items considered and passed over, with why. Say that `/steward`, run on a pull request's branch, will watch its CI and reviews.
+- When the run ends, stay on the last branch made, and end with a summary: each pull request's link, item, effort and tests' result, in the order they're to be merged, and the items considered and passed over, with why. Say that `/steward`, run on a pull request's branch, will watch its CI and reviews.
 
 ## When to stop
 

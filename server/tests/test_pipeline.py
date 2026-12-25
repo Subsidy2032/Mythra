@@ -417,6 +417,63 @@ def test_failure_on_one_shot_keeps_the_shots_before_it(pipeline, project_id, kit
     assert set(states(pipeline, project_id, scene, "voice").values()) == {"done"}
 
 
+def voice_status(pipeline, project_id, scene, shot_id):
+    [status] = [each for each in pipeline.status(project_id, scene)
+                if each.step == "voice" and each.target.shot == shot_id]
+    return status
+
+
+def fail_voices(kit):
+    """Have the speech model's provider fail every call, saying why."""
+
+    def fail(request):
+        raise ProviderError("refused", "HTTP 400: content_policy (code 12)", "the line names a real person")
+
+    kit.handlers[ModelType.SPEECH] = fail
+
+
+def test_a_failed_redo_stays_failed_until_its_take_is_kept(pipeline, project_id, kit):
+    scene = run_script(pipeline, project_id)
+    pipeline.run(project_id, scene, "voice")
+    fail_voices(kit)
+    with pytest.raises(StepFailedError, match="names a real person"):
+        pipeline.redo(project_id, scene, "voice", shot="shot_01")
+
+    # Take 1 is made from the current inputs and still in use, but another was asked for and couldn't be made: it
+    # isn't done, what's made from it waits, and a scene run makes the take asked for.
+    status = voice_status(pipeline, project_id, scene, "shot_01")
+    assert (status.state, status.takes, status.selected) == ("failed", 1, 1)
+    assert "names a real person" in status.message
+    [subtitles] = [each for each in pipeline.status(project_id, scene) if each.step == "subtitles"]
+    assert not subtitles.ready
+    assert Action("voice", Target.for_shot(scene, "shot_01")) in pipeline.next_actions(project_id, scene)
+
+    calls = len(kit.calls)
+    pipeline.accept(project_id, scene, "voice", shot="shot_01")
+    status = voice_status(pipeline, project_id, scene, "shot_01")
+    assert (status.state, status.message, len(kit.calls)) == ("done", None, calls)
+
+
+def test_what_keeps_a_failed_output_from_being_made_is_said_before_why_it_failed(pipeline, project_id, kit):
+    scene = run_script(pipeline, project_id)
+    fail_voices(kit)
+    with pytest.raises(StepFailedError, match="names a real person"):
+        pipeline.run(project_id, scene, "voice", shot="shot_01")
+    failed = voice_status(pipeline, project_id, scene, "shot_01")
+
+    pipeline.set_model(project_id, "voice", "kit-quiet", "kit-quiet-speech")
+    refused = voice_status(pipeline, project_id, scene, "shot_01")
+    assert (refused.state, refused.message) == (
+        "failed", "Set a voice for the narrator on kit-quiet; it has no default voice"
+    )
+    with pytest.raises(StepFailedError, match="Set a voice for the narrator"):
+        pipeline.run(project_id, scene, "voice", shot="shot_01")
+    # The refused run keeps the provider's failure, which is said again once the voice can be made.
+    assert pipeline.slot(project_id, scene, "voice", shot="shot_01").error == failed.message
+    pipeline.set_model(project_id, "voice", "kit", "kit-speech")
+    assert voice_status(pipeline, project_id, scene, "shot_01") == failed
+
+
 def test_run_skips_done_shots_but_redo_makes_a_new_take(pipeline, project_id, kit):
     scene = run_script(pipeline, project_id)
     pipeline.run(project_id, scene, "voice")

@@ -42,6 +42,14 @@ const NEEDS_WORK: SlotState[] = ["pending", "failed", "stale"];
 export const needsWork = (state: SlotState) => NEEDS_WORK.includes(state);
 
 /**
+ * What's wrong with an output that needs work, for a player to say under its video: why its last run failed, or what
+ * keeps it from being made, such as a transition that doesn't fit. Null for nothing, and for one that only waits for
+ * what it's made from, whose message is about that.
+ */
+export const problemOf = (status: SlotStatus) =>
+  needsWork(status.state) && (status.ready || status.state === "failed") ? status.message : null;
+
+/**
  * Whether a scene run stops before the output: it waits, directly or through what it's made from, for reference
  * images (which a run doesn't make) or for something the user has to do (SlotStatus.waits_for), or needs the user
  * itself.

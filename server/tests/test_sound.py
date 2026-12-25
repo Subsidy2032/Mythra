@@ -2,7 +2,7 @@ import json
 
 import pydantic
 import pytest
-from conftest import make_references, script_dict, shot, states
+from conftest import make_references, produce, script_dict, shot, states
 
 from server.clients.mock_client.mock_mp4 import frame_size, mp4, panning
 from server.clients.payloads import AudioOutput
@@ -105,6 +105,12 @@ def test_effect_starting_after_its_shot_ends_fails_before_calling_the_provider(p
         pipeline.run(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_02")
     assert kit.calls_of(ModelType.SOUND) == []
 
+    # The refused run left it as it was: its status says what keeps it from being made, and nothing is recorded.
+    status = effect_statuses(pipeline, project_id, scene)["sfx_02"]
+    assert (status.state, status.ready) == ("pending", True)
+    assert status.message == "Effect 2 starts at 5s but Shot 1's clip is 4s; move it or shorten the shot"
+    assert shutter(pipeline, project_id, scene).error is None
+
 
 def move_shutter(pipeline, project_id, scene, start):
     """Plan the first shot's second effect (the shutter) to start at start."""
@@ -125,6 +131,11 @@ def upload_clip(pipeline, project_id, scene, shot_id, seconds):
 def effect_statuses(pipeline, project_id, scene):
     return {status.target.effect: status for status in pipeline.status(project_id, scene)
             if status.step == "sound_effect"}
+
+
+def shutter(pipeline, project_id, scene):
+    """The slot of the first shot's second effect."""
+    return pipeline.slot(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_02")
 
 
 def test_an_effect_past_the_planned_clip_fits_a_longer_uploaded_one(pipeline, project_id, scene, kit):
@@ -171,6 +182,62 @@ def test_another_video_take_rechecks_an_effect_without_making_it_again(pipeline,
     assert effect_statuses(pipeline, project_id, scene)["sfx_02"].state == "done"
     assert len(kit.calls_of(ModelType.SOUND)) == 3
     assert pipeline.slot(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_02").selected == 1
+
+
+def test_an_effect_refused_for_a_shorter_clip_is_done_again_once_it_fits(pipeline, project_id, scene, kit):
+    move_shutter(pipeline, project_id, scene, 3.8)
+    make_references(pipeline, project_id, scene)
+    pipeline.run(project_id, scene, "keyframe", shot="shot_01")
+    pipeline.run(project_id, scene, "video", shot="shot_01")
+    pipeline.run(project_id, scene, "sound_effect")
+    upload_clip(pipeline, project_id, scene, "shot_01", 3.5)
+
+    with pytest.raises(StepFailedError, match=r"Shot 1's clip is 3\.5s"):
+        pipeline.run(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_02")
+
+    status = effect_statuses(pipeline, project_id, scene)["sfx_02"]
+    assert status.state == "stale" and "Shot 1's clip is 3.5s" in status.message
+    assert (len(shutter(pipeline, project_id, scene).takes), shutter(pipeline, project_id, scene).error) == (1, None)
+
+    pipeline.select_take(project_id, scene, "video", 1, shot="shot_01")
+    status = effect_statuses(pipeline, project_id, scene)["sfx_02"]
+    assert (status.state, status.message) == ("done", None)
+    assert "sound_effect" not in {action.step for action in pipeline.next_actions(project_id, scene)}
+    assert len(kit.calls_of(ModelType.SOUND)) == 3
+
+
+def test_a_scene_run_makes_nothing_once_what_was_refused_fits_again(pipeline, queue, worker, project_id, scene, kit):
+    move_shutter(pipeline, project_id, scene, 3.8)
+    produce(pipeline, project_id, scene)
+    upload_clip(pipeline, project_id, scene, "shot_01", 3.5)
+    refused = queue.enqueue_run(project_id, scene, "run", step="sound_effect", shot="shot_01", effect="sfx_02")
+    assert (worker.run_once().id, queue.get(refused.id).status) == (refused.id, "failed")
+    assert "Shot 1's clip is 3.5s" in queue.get(refused.id).error
+    pipeline.select_take(project_id, scene, "video", 1, shot="shot_01")
+    calls = len(kit.calls)
+
+    queue.enqueue_run(project_id, scene, "run_all")
+    finished = worker.run_once()
+
+    assert (finished.status, finished.progress, len(kit.calls)) == ("succeeded", [], calls)
+    assert shutter(pipeline, project_id, scene).selected == 1
+
+
+def test_a_refused_effect_thats_also_out_of_date_is_made_once_it_can_be(pipeline, project_id, scene, kit):
+    pipeline.run(project_id, scene, "sound_effect")
+    script = pipeline.script(project_id, scene)
+    script.shots[0].sounds[1].description = "A shutter creaks"
+    script.shots[0].sounds[1].start_seconds = 5.0
+    pipeline.edit_script(project_id, scene, script)
+    with pytest.raises(StepFailedError, match="Effect 2 starts at 5s"):
+        pipeline.run(project_id, scene, "sound_effect")
+
+    move_shutter(pipeline, project_id, scene, 2.0)
+    status = effect_statuses(pipeline, project_id, scene)["sfx_02"]
+    assert (status.state, status.message) == ("stale", None)
+    assert [target.effect for target in pipeline.run(project_id, scene, "sound_effect")] == ["sfx_02"]
+    assert len(kit.calls_of(ModelType.SOUND)) == 4
+    assert effect_statuses(pipeline, project_id, scene)["sfx_02"].state == "done"
 
 
 def test_effect_longer_than_the_model_allows_fails_before_calling_the_provider(pipeline, project_id, scene, kit):

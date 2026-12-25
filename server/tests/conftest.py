@@ -14,29 +14,35 @@ from alembic import command
 from alembic.config import Config
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
-from sqlalchemy import Connection
+from sqlalchemy import Connection, delete
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 from server.api.app import create_app
 from server.auth.users import UserStore
 from server.catalog_sync import sync_catalog
-from server.clients import base_client
+from server.clients import base_client, rate_limits
 from server.clients.api_keys import NoKeys, StaticKeys
 from server.clients.base_client import BaseClient
+from server.clients.byteplus_client import modelark_api
+from server.clients.errors import ProviderError, RateLimit
+from server.clients.kling_client import kling_api
 from server.clients.mock_client.mock_client import silent_mp3
 from server.clients.mock_client.mock_mp4 import frame_size, mp3_seconds, mp4, mp4_shape, panning, talking
+from server.clients.openai_client import openai_text_client
 from server.clients.payloads import AudioOutput, LipSyncInput, TextInput, VideoInput, Voice
+from server.clients.sync_client import sync_api
 from server.clients.voices import VoiceCloning, Voices
 from server.config import get_settings
 from server.constants.ai_platforms import Model, ModelType, Platform
 from server.costs.prices import Prices
 from server.db.engine import make_engine, make_session_factory
+from server.db.tables import ChargeRow, LimitUseRow, ModelRow, PlatformRow, ProjectRow
 from server.deployment.keys import ApiKeyStore
 from server.logs import ROOT_LOGGER
 from server.paths import ALEMBIC_INI_FILE
 from server.production import speaker_faces
-from server.production.jobs import JobQueue
+from server.production.jobs import Job, JobQueue
 from server.production.limits import Limits
 from server.production.media import MediaStore
 from server.production.pipeline import STEPS_BY_NAME, Pipeline
@@ -442,6 +448,64 @@ def worker(pipeline, queue):
     return Worker(pipeline, queue, name="test-worker", threads=1, limits=Limits.parse({}))
 
 
+class Clock:
+    """A clock that moves only when it's slept on, so what waits is tested without waiting."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        # Every wait, in seconds, in order.
+        self.slept: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def time(self) -> float:
+        """The time of day: Friday 25 December 2026, noon UTC, when the clock starts."""
+        return 1798200000.0 + self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """A clock the clients that wait for a submitted task, or for a rate limit, go by."""
+    clock = Clock()
+    for module in (rate_limits, kling_api, modelark_api, sync_api, openai_text_client):
+        monkeypatch.setattr(module, "time", clock)
+    return clock
+
+
+class ClockedWorker(Worker):
+    """A worker that waits for a rate limit by a Clock, which moves a second each time the worker has nothing running to
+    wait for; while_waiting is called before it does, for a test to look or act while the job waits."""
+
+    def __init__(self, pipeline, queue, clock: Clock, *, threads=1, limits=None) -> None:
+        super().__init__(pipeline, queue, name="test-worker", threads=threads, limits=Limits.parse(limits or {}),
+                         clock=clock.monotonic)
+        self.clock = clock
+        self.while_waiting: Callable[[], object] = lambda: None
+
+    def run_job(self) -> Job:
+        """Run the next job to the end, as run_once does, when there is one."""
+        job = self.run_once()
+        assert job is not None, "No job is queued"
+        return job
+
+    def wait(self, timeout: float | None) -> None:
+        if timeout is None:
+            super().wait(None)
+            return
+        self.while_waiting()
+        self.clock.sleep(1.0)
+
+
+def rate_limited(retry_after: float | None = None, *, nothing_made: bool = True) -> ProviderError:
+    """The error of a kit model whose provider refused it for asking too often, saying to wait retry_after seconds."""
+    return ProviderError("busy", "HTTP 429: slow down", provider="Kit", rate_limit=RateLimit(retry_after, nothing_made))
+
+
 @pytest.fixture
 def kit_catalog(store):
     """The kit platform and models, added to the test database's catalog for this test."""
@@ -468,6 +532,47 @@ def kit_project(pipeline, title, premise="A traveller returns home.", **options)
 def project_id(pipeline, kit, kit_catalog):
     """A project whose every step uses the kit platform."""
     return kit_project(pipeline, "Test Movie", style="Muted film look")
+
+
+@pytest.fixture
+def live_sessions(db_engine):
+    """Sessions that commit, so a worker's threads each have their own connection. What a test made is deleted
+    when it ends: its projects (with their jobs, scenes and takes), the kit catalog, the kit models' uses and the
+    record of their calls, which outlives the projects."""
+    sessions = make_session_factory(db_engine)
+    kit_platforms = [KIT_PLATFORM, QUIET_PLATFORM]
+
+    def clean():
+        with sessions.begin() as session:
+            session.execute(delete(ProjectRow).where(ProjectRow.id.in_(["test-movie", "other-movie"])))
+            session.execute(delete(ModelRow).where(ModelRow.platform.in_(kit_platforms)))
+            session.execute(delete(PlatformRow).where(PlatformRow.name.in_(kit_platforms)))
+            session.execute(delete(LimitUseRow).where(LimitUseRow.limit_key.startswith("kit/")))
+            session.execute(delete(ChargeRow).where(ChargeRow.model.startswith("kit/")))
+
+    clean()
+    yield sessions
+    clean()
+
+
+@pytest.fixture
+def live_pipeline(live_sessions, tmp_path, kit):
+    store = ProjectStore(live_sessions, MediaStore(tmp_path / "media"))
+    store.add_platform(Platform(KIT_PLATFORM, default_voice=KIT_VOICE))
+    store.add_platform(Platform(QUIET_PLATFORM))
+    for model in [*KIT_MODELS, QUIET_SPEECH]:
+        store.add_model(model)
+    return Pipeline(store)
+
+
+@pytest.fixture
+def live_queue(live_sessions):
+    return JobQueue(live_sessions)
+
+
+@pytest.fixture
+def live_project(live_pipeline):
+    return kit_project(live_pipeline, "Test Movie", style="Muted film look")
 
 
 def mark_speakers(pipeline, project_id, scene):

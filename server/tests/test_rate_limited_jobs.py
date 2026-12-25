@@ -1,0 +1,407 @@
+"""Jobs whose provider refuses a request for a rate limit: what waits and starts again, and what fails instead, since
+nothing that's paid for may be made twice (server/production/worker.py, backoff.py and Pipeline.run_target)."""
+
+import json
+import urllib.error
+import urllib.request
+from email.message import Message
+from io import BytesIO
+
+import pytest
+from conftest import (
+    DEFAULT_OUTPUTS,
+    ClockedWorker,
+    make_references,
+    produce,
+    rate_limited,
+    states,
+    use_api_keys,
+)
+from sqlalchemy import func, select
+
+from server.clients.errors import ProviderError, RateLimit
+from server.clients.kling_client import kling_api
+from server.clients.mock_client.mock_mp4 import mp4, panning
+from server.constants.ai_platforms import ModelType
+from server.db.tables import ChargeRow, LimitUseRow
+from server.production.target import Action, Target
+
+BUSY = "Kit is busy or can't be reached right now. Try again in a few minutes."
+
+
+@pytest.fixture
+def worker(pipeline, queue, clock):
+    return ClockedWorker(pipeline, queue, clock)
+
+
+def refuse_first(kit, model_type: ModelType, *errors: ProviderError) -> None:
+    """Have the first calls of a model type fail with errors, one each, and later ones go through."""
+    left = list(errors)
+
+    def handler(request):
+        if left:
+            raise left.pop(0)
+        return DEFAULT_OUTPUTS[model_type](request)
+
+    kit.handlers[model_type] = handler
+
+
+def scripted_scene(pipeline, project_id) -> int:
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    return scene
+
+
+def test_a_refused_line_waits_and_is_then_made(pipeline, queue, clock, project_id, kit, db_sessions):
+    worker = ClockedWorker(pipeline, queue, clock, limits={"models": {"kit/kit-speech": {"per_minute": 9}}})
+    scene = scripted_scene(pipeline, project_id)
+    # The line failed before, which its slot goes on saying until it's made.
+    refuse_first(kit, ModelType.SPEECH, ProviderError("failed", "HTTP 500", provider="Kit"), rate_limited(25))
+    queue.enqueue_run(project_id, scene, "run", step="voice", shot="shot_01")
+    failed = worker.run_job()
+    before = pipeline.slot(project_id, scene, "voice", shot="shot_01")
+    assert (failed.status, before.error) == ("failed", "Kit couldn't make it this time. Try again.")
+    job = queue.enqueue_run(project_id, scene, "run", step="voice", shot="shot_01")
+    seen = []
+
+    def look():
+        running = queue.get(job.id)
+        seen.append((running.status, running.current, running.waiting))
+        assert queue.generations(project_id) == []
+        assert pipeline.slot(project_id, scene, "voice", shot="shot_01") == before
+
+    worker.while_waiting = look
+    finished = worker.run_job()
+
+    assert (finished.status, finished.error, finished.waiting) == ("succeeded", None, [])
+    # It says why it waits, in the same words for the whole wait.
+    waiting = {"step": "voice", "scene": scene, "shot": "shot_01",
+               "reason": "Waits for kit/kit-speech: Kit takes no more requests for now, so it's asked again within "
+                         "25 seconds"}
+    assert seen == [("running", [], [waiting])] * 25
+    slot = pipeline.slot(project_id, scene, "voice", shot="shot_01")
+    assert (len(slot.takes), slot.error) == (1, None)
+    with db_sessions() as session:
+        charges = session.execute(
+            select(ChargeRow.succeeded, ChargeRow.take, ChargeRow.usage).where(ChargeRow.step == "voice")
+            .order_by(ChargeRow.id)
+        ).all()
+        uses = session.scalar(select(func.count()).select_from(LimitUseRow))
+    # The refused call is recorded, and counts toward the limits, as one that failed does.
+    assert [(succeeded, take) for succeeded, take, _ in charges] == [(False, None), (False, None), (True, 1)]
+    assert charges[1].usage == {}
+    assert uses == 3
+
+
+def test_a_line_always_refused_fails_after_five_waits(pipeline, queue, worker, clock, project_id, kit):
+    scene = scripted_scene(pipeline, project_id)
+    asked = []
+
+    def refuse(request):
+        asked.append(clock.now)
+        raise rate_limited()
+
+    kit.handlers[ModelType.SPEECH] = refuse
+    queue.enqueue_run(project_id, scene, "run", step="voice", shot="shot_01")
+
+    finished = worker.run_job()
+
+    assert asked == [0, 10, 30, 70, 150, 310]
+    assert (finished.status, finished.error) == ("failed", f"voice failed for scene 1, Shot 1: {BUSY}")
+    assert pipeline.slot(project_id, scene, "voice", shot="shot_01").error == BUSY
+
+
+def test_a_wait_longer_than_5_minutes_fails_at_once_saying_when_to_try_again(pipeline, queue, worker, clock,
+                                                                             project_id, kit):
+    scene = scripted_scene(pipeline, project_id)
+    refuse_first(kit, ModelType.SPEECH, rate_limited(3600))
+    queue.enqueue_run(project_id, scene, "run", step="voice", shot="shot_01")
+
+    finished = worker.run_job()
+
+    assert (finished.status, finished.error) == (
+        "failed",
+        "voice failed for scene 1, Shot 1: Kit takes no more requests from Mythra's account for now. Try again in "
+        "about 60 minutes.",
+    )
+    assert (len(kit.calls_of(ModelType.SPEECH)), clock.now) == (1, 0)
+
+
+@pytest.mark.parametrize("error", [
+    # The account is out of credit, which some providers say with a 429.
+    ProviderError("setup", "HTTP 429", provider="Kit", out_of_credit=True, rate_limit=RateLimit(5, nothing_made=True)),
+    # The request refused was about something already submitted.
+    rate_limited(5, nothing_made=False),
+    ProviderError("busy", "HTTP 503", provider="Kit"),
+])
+def test_what_waiting_wont_help_or_would_pay_for_twice_fails_at_once(pipeline, queue, worker, clock, project_id, kit,
+                                                                     error):
+    scene = scripted_scene(pipeline, project_id)
+    refuse_first(kit, ModelType.SPEECH, error)
+    queue.enqueue_run(project_id, scene, "run", step="voice", shot="shot_01")
+
+    finished = worker.run_job()
+
+    assert finished.status == "failed"
+    assert (len(kit.calls_of(ModelType.SPEECH)), clock.now) == (1, 0)
+    assert worker.backoff.reason("kit/kit-speech") is None
+
+
+def test_the_other_targets_of_a_job_follow_the_one_that_waited(pipeline, queue, worker, project_id, kit):
+    scene = scripted_scene(pipeline, project_id)
+    refuse_first(kit, ModelType.SPEECH, rate_limited())
+    queue.enqueue_run(project_id, scene, "run", step="voice")
+
+    finished = worker.run_job()
+
+    assert (finished.status, [each["shot"] for each in finished.progress]) == ("succeeded", ["shot_01", "shot_02"])
+    # The line refused goes first again.
+    asked = [request.text for request in kit.calls_of(ModelType.SPEECH)]
+    assert asked == ["Nobody expected him back.", "Nobody expected him back.", "I'm home."]
+
+
+def test_a_job_is_cancelled_while_it_waits(pipeline, queue, worker, clock, project_id, kit):
+    scene = scripted_scene(pipeline, project_id)
+    refuse_first(kit, ModelType.SPEECH, rate_limited(200))
+    job = queue.enqueue_run(project_id, scene, "run", step="voice", shot="shot_01")
+    worker.while_waiting = lambda: queue.request_cancel(job.id)
+
+    finished = worker.run_job()
+
+    assert (finished.status, finished.error, finished.waiting) == ("cancelled", None, [])
+    # At the next look, not once the wait ends.
+    assert (len(kit.calls_of(ModelType.SPEECH)), clock.now) == (1, 1)
+    slot = pipeline.slot(project_id, scene, "voice", shot="shot_01")
+    assert (slot.takes, slot.error) == ([], None)
+
+
+def test_the_project_can_be_edited_while_its_script_waits(pipeline, queue, worker, project_id, kit):
+    scene = pipeline.new_scene(project_id)
+    refuse_first(kit, ModelType.TEXT, rate_limited())
+    queue.enqueue_run(project_id, scene, "run", step="script")
+
+    def add_a_document():
+        # What the API checks before it saves an edit.
+        queue.ensure_editable(project_id)
+        pipeline.add_document(project_id, "Notes", "The hero limps.")
+        worker.while_waiting = lambda: None
+
+    worker.while_waiting = add_a_document
+    finished = worker.run_job()
+
+    assert (finished.status, finished.error) == ("succeeded", None)
+    # It starts from the project as it is then.
+    first, second = kit.calls_of(ModelType.TEXT)
+    assert "The hero limps." in second and "The hero limps." not in first
+    assert len(pipeline.slot(project_id, scene, "script").takes) == 1
+
+
+def test_a_scene_run_makes_each_output_once_whatever_waited(pipeline, queue, worker, project_id, kit):
+    scene = scripted_scene(pipeline, project_id)
+    make_references(pipeline, project_id, scene)
+    for model_type in (ModelType.SPEECH, ModelType.IMAGE, ModelType.VIDEO):
+        refuse_first(kit, model_type, rate_limited())
+    queue.enqueue_run(project_id, scene, "run_all")
+
+    finished = worker.run_job()
+
+    assert (finished.status, finished.error) == ("succeeded", None)
+    assert set(states(pipeline, project_id, scene).values()) <= {"done", "skipped"}
+    for step in ("voice", "keyframe", "video"):
+        for shot in ("shot_01", "shot_02"):
+            assert len(pipeline.slot(project_id, scene, step, shot=shot).takes) == 1
+    made = [json.dumps(each) for each in finished.progress]
+    assert len(made) == len(set(made))
+
+
+def test_a_change_of_a_take_waits_too_and_leaves_the_output_as_it_was_if_given_up_on(pipeline, queue, worker,
+                                                                                     project_id, kit):
+    scene = pipeline.new_scene(project_id)
+    produce(pipeline, project_id, scene)
+    keyframe = Action("keyframe", Target.for_shot(scene, "shot_01"))
+    refuse_first(kit, ModelType.IMAGE, rate_limited())
+    queue.enqueue_change(project_id, keyframe, 1, "Brighter")
+
+    assert worker.run_job().status == "succeeded"
+    assert [take.source for take in pipeline.slot(project_id, scene, "keyframe", shot="shot_01").takes] == [
+        "generated", "changed",
+    ]
+
+    refuse_first(kit, ModelType.IMAGE, rate_limited(3600))
+    queue.enqueue_change(project_id, keyframe, 1, "Darker")
+    failed = worker.run_job()
+
+    assert failed.status == "failed" and "Try again in about 60 minutes" in failed.error
+    slot = pipeline.slot(project_id, scene, "keyframe", shot="shot_01")
+    assert (len(slot.takes), slot.error) == (2, None)
+    assert states(pipeline, project_id, scene)[("keyframe", "shot_01")] == "done"
+
+
+def test_running_a_step_outside_a_job_fails_as_any_error_does(pipeline, project_id, kit):
+    scene = scripted_scene(pipeline, project_id)
+    refuse_first(kit, ModelType.SPEECH, rate_limited())
+
+    with pytest.raises(Exception, match="voice failed for scene 1, Shot 1: Kit is busy"):
+        pipeline.run(project_id, scene, "voice", "shot_01")
+    assert pipeline.slot(project_id, scene, "voice", shot="shot_01").error == BUSY
+
+
+# Several jobs, in threads with their own database sessions
+
+
+def settle(*workers) -> None:
+    """Look for what each worker can start, and wait for all that starts to end."""
+    for worker in workers:
+        worker.schedule()
+        while worker._free_threads() < worker.threads:
+            worker.wait(None)
+            worker.schedule()
+
+
+def test_a_models_other_jobs_wait_with_it_and_another_models_run(live_pipeline, live_queue, live_project, kit, clock):
+    scene = scripted_scene(live_pipeline, live_project)
+    refuse_first(kit, ModelType.SPEECH, rate_limited())
+    first = live_queue.enqueue_run(live_project, scene, "run", step="voice", shot="shot_01")
+    second = live_queue.enqueue_run(live_project, scene, "run", step="voice", shot="shot_02")
+    image = live_queue.enqueue_asset(live_project, "character", "hero")
+    worker = ClockedWorker(live_pipeline, live_queue, clock, threads=4)
+
+    settle(worker)
+
+    assert live_queue.get(image.id).status == "succeeded"
+    assert len(kit.calls_of(ModelType.SPEECH)) == 1
+    [waits], [waits_too] = live_queue.get(first.id).waiting, live_queue.get(second.id).waiting
+    assert waits["reason"] == waits_too["reason"] and "Kit takes no more requests for now" in waits["reason"]
+
+    clock.sleep(10)
+    settle(worker)
+
+    assert [live_queue.get(job.id).status for job in (first, second)] == ["succeeded", "succeeded"]
+    assert len(kit.calls_of(ModelType.SPEECH)) == 3
+
+
+def test_lines_refused_together_are_each_made_once(live_pipeline, live_queue, live_project, kit, clock):
+    scene = scripted_scene(live_pipeline, live_project)
+    refuse_first(kit, ModelType.SPEECH, rate_limited(), rate_limited())
+    job = live_queue.enqueue_run(live_project, scene, "run", step="voice")
+    worker = ClockedWorker(live_pipeline, live_queue, clock, threads=4, limits={"models": {"kit/kit-speech": 2}})
+
+    settle(worker)
+    assert len(live_queue.get(job.id).waiting) == 2
+    clock.sleep(10)
+    settle(worker)
+
+    assert live_queue.get(job.id).status == "succeeded"
+    assert len(kit.calls_of(ModelType.SPEECH)) == 4
+    for shot in ("shot_01", "shot_02"):
+        assert len(live_pipeline.slot(live_project, scene, "voice", shot=shot).takes) == 1
+
+
+def test_each_worker_learns_of_the_limit_from_a_refusal_of_its_own(live_pipeline, live_queue, live_project, kit, clock):
+    scene = scripted_scene(live_pipeline, live_project)
+    refuse_first(kit, ModelType.SPEECH, rate_limited(), rate_limited())
+    jobs = [live_queue.enqueue_run(live_project, scene, "run", step="voice", shot=shot)
+            for shot in ("shot_01", "shot_02")]
+    # Each has one thread, so it claims one of the jobs while it generates.
+    workers = [ClockedWorker(live_pipeline, live_queue, clock) for _ in jobs]
+    for worker, job in zip(workers, jobs, strict=True):
+        worker._start(worker._hold(live_queue.claim(worker.name)))
+        assert list(worker._runs) == [job.id]
+        worker.wait(None)
+
+    settle(*workers)
+    assert [len(live_queue.get(job.id).waiting) for job in jobs] == [1, 1]
+    clock.sleep(10)
+    settle(*workers)
+
+    assert [live_queue.get(job.id).status for job in jobs] == ["succeeded", "succeeded"]
+    for shot in ("shot_01", "shot_02"):
+        assert len(live_pipeline.slot(live_project, scene, "voice", shot=shot).takes) == 1
+
+
+# A task that's submitted is paid for
+
+PNG = b"\x89PNG\r\n\x1a\n a keyframe"
+CLIP = mp4(64, 36, (200, 40, 40), panning(64, 36, 4))
+VIDEO_URL = "https://v1-kling.klingai.com/output/task-1.mp4"
+
+
+class Kling:
+    """Kling's API, answering create, status and download requests, each refused with a 429 while refusing says so."""
+
+    def __init__(self, refusing) -> None:
+        # How many requests of each kind to refuse first.
+        self.refusing = dict(refusing)
+        self.asked = {"create": 0, "status": 0, "download": 0}
+
+    def __call__(self, request, timeout):
+        url = request.full_url
+        kind = "download" if url == VIDEO_URL else "status" if "/tasks?" in url else "create"
+        self.asked[kind] += 1
+        if self.asked[kind] <= self.refusing.get(kind, 0):
+            answer = BytesIO(json.dumps({"code": 1302, "message": "Slow down"}).encode())
+            raise urllib.error.HTTPError(url, 429, "Refused", Message(), answer)
+        task = {"id": "task-1", "status": "submitted"}
+        done = task | {"status": "succeeded", "outputs": [{"type": "video", "url": VIDEO_URL}]}
+        return Answer({"create": lambda: json.dumps({"code": 0, "data": task}).encode(),
+                       "status": lambda: json.dumps({"code": 0, "data": [done]}).encode(),
+                       "download": lambda: CLIP}[kind]())
+
+
+class Answer(BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return None
+
+
+@pytest.fixture
+def kling_job(pipeline, queue, project_id, kit, keys, monkeypatch):
+    """Queues a new take of a shot's video by Kling, whose API refuses what refusing says; returns the API."""
+    kit.handlers[ModelType.IMAGE] = lambda request: PNG
+    scene = pipeline.new_scene(project_id)
+    produce(pipeline, project_id, scene)
+    keys.set("kling", "test-key")
+    use_api_keys(monkeypatch, kling="test-key")
+    pipeline.set_model(project_id, "video", "kling", "kling-4.0")
+
+    def start(**refusing) -> Kling:
+        kling = Kling(refusing)
+        monkeypatch.setattr(urllib.request, "urlopen", kling)
+        queue.enqueue_run(project_id, scene, "redo", step="video", shot="shot_01")
+        return kling
+
+    return start
+
+
+def test_a_refused_submission_is_made_again(kling_job, worker, clock):
+    kling = kling_job(create=1)
+
+    finished = worker.run_job()
+
+    assert (finished.status, finished.error) == ("succeeded", None)
+    assert kling.asked == {"create": 2, "status": 1, "download": 1}
+    assert clock.now == 10 + kling_api.POLL_SECONDS
+
+
+def test_a_submitted_task_isnt_submitted_again(kling_job, worker, pipeline, project_id):
+    kling = kling_job(status=1, download=1)
+
+    finished = worker.run_job()
+
+    assert (finished.status, finished.error) == ("succeeded", None)
+    assert kling.asked == {"create": 1, "status": 2, "download": 2}
+    assert len(pipeline.slot(project_id, 1, "video", shot="shot_01").takes) == 2
+
+
+@pytest.mark.parametrize("kind", ["status", "download"])
+def test_a_submitted_task_whose_answers_are_always_refused_fails(kling_job, worker, kind):
+    kling = kling_job(**{kind: 1000})
+
+    finished = worker.run_job()
+
+    assert finished.status == "failed" and "Kling is busy" in finished.error
+    assert kling.asked["create"] == 1
+    # Kling's other clips needn't wait: it took this one.
+    assert worker.backoff.reason("kling/kling-4.0") is None

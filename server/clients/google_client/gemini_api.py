@@ -8,7 +8,8 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from server.clients.errors import ProblemKind, ProviderError, http_kind, http_out_of_credit, not_reached
+from server.clients.errors import ProblemKind, ProviderError, RateLimit, http_kind, http_out_of_credit, not_reached
+from server.clients.rate_limits import rate_limit_of, seconds_of
 
 API_URL = "https://generativelanguage.googleapis.com/v1beta"
 INTERACTIONS_URL = f"{API_URL}/interactions"
@@ -70,36 +71,66 @@ def _answer(request: urllib.request.Request, asked: str, timeout: float) -> dict
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.load(response)
     except urllib.error.HTTPError as error:
-        status, reasons, message = _error_text(error)
+        status, details, message = _error_text(error)
         said = f"HTTP {error.code}" + (f", {status}" if status else "")
         detail = f"The Gemini API refused {asked} ({said}): {message}"
         # A safety block can come back as an HTTP error like a request that isn't valid, recognized by its wording.
         if any(wording in message.lower() for wording in BLOCKED_WORDINGS):
             raise GeminiApiError("refused", detail, message.split(". ")[0]) from error
-        kind = _kind(error.code, status, reasons)
-        raise GeminiApiError(kind, detail, out_of_credit=http_out_of_credit(error.code)) from error
+        kind = _kind(error.code, status, details)
+        # Only the request that asks for something to be made has a body.
+        limit = _rate_limit(error, details, submits=request.data is not None)
+        out_of_credit = http_out_of_credit(error.code)
+        raise GeminiApiError(kind, detail, out_of_credit=out_of_credit, rate_limit=limit) from error
     except OSError as error:
         raise GeminiApiError("busy", f"The Gemini API {not_reached(error)}") from error
 
 
-def _kind(code: int, status: str | None, reasons: list[str]) -> ProblemKind:
-    """The kind of problem an error says: by its reasons, else its status, else its HTTP status."""
-    for reason in reasons:
-        if reason in REASON_KINDS:
+def _kind(code: int, status: str | None, details: list[dict[str, Any]]) -> ProblemKind:
+    """The kind of problem an error says: by the reasons its details give (such as API_KEY_INVALID), else its status,
+    else its HTTP status."""
+    for each in details:
+        reason = each.get("reason")
+        if isinstance(reason, str) and reason in REASON_KINDS:
             return REASON_KINDS[reason]
     return STATUS_KINDS.get(status or "") or http_kind(code)
 
 
-def _error_text(error: urllib.error.HTTPError) -> tuple[str | None, list[str], str]:
-    """The error's status (such as RESOURCE_EXHAUSTED), when there is one, the reasons its details give (such as
-    API_KEY_INVALID), and its message."""
+def _rate_limit(error: urllib.error.HTTPError, details: list[dict[str, Any]], *, submits: bool) -> RateLimit | None:
+    """The rate limit a refusal says was reached, when its details show it's one that waiting gets past: they say how
+    long to wait (a RetryInfo's retryDelay, such as "34s"), or name a quota per minute. None for anything else, which
+    fails at once: a used-up day's quota says a few seconds too, but asking again then is refused all the same.
+
+    Google doesn't document these details for this API: they're as developers report them (read 2026-12-25, not met in
+    a call), with no Retry-After header."""
+    quotas = [str(broken.get("quotaId", "")) for each in details for broken in _dicts(each.get("violations"))]
+    delays = [delay for each in details if (delay := _delay(each.get("retryDelay"))) is not None]
+    if any("PerDay" in quota for quota in quotas):
+        return None
+    if not delays and not any("PerMinute" in quota for quota in quotas):
+        return None
+    limit = rate_limit_of(error.code, error.headers, nothing_made=submits)
+    if limit is None or limit.retry_after is not None or not delays:
+        return limit
+    return RateLimit(max(delays), limit.nothing_made)
+
+
+def _delay(said: Any) -> float | None:
+    """The seconds in a duration as Google writes one ("34.07s"), or None when it isn't one."""
+    return seconds_of(said.removesuffix("s")) if isinstance(said, str) else None
+
+
+def _dicts(value: Any) -> list[dict[str, Any]]:
+    """The objects in a list of an answer's, or none when it isn't a list."""
+    return [each for each in value if isinstance(each, dict)] if isinstance(value, list) else []
+
+
+def _error_text(error: urllib.error.HTTPError) -> tuple[str | None, list[dict[str, Any]], str]:
+    """The error's status (such as RESOURCE_EXHAUSTED), when there is one, its details, and its message."""
     try:
         details = json.load(error)["error"]
         message = details["message"]
     except (ValueError, KeyError, TypeError):
         return None, [], f"HTTP {error.code}"
     status = details.get("status")
-    extra = details.get("details")
-    extra = extra if isinstance(extra, list) else []
-    reasons = [each["reason"] for each in extra if isinstance(each, dict) and isinstance(each.get("reason"), str)]
-    return status if isinstance(status, str) else None, reasons, message
+    return status if isinstance(status, str) else None, _dicts(details.get("details")), message

@@ -142,8 +142,9 @@ def test_a_background_response_is_asked_for_until_its_done(monkeypatch):
 
     monkeypatch.setattr(urllib.request, "urlopen", still_running)
     times = iter([0, 0, MAX_SECONDS + 1])
+    monkeypatch.setattr(openai_text_client.time, "monotonic", lambda: next(times))
     with pytest.raises(openai_api.OpenAIApiError, match="didn't finish within 30 minutes") as stopped:
-        openai_text_client.finished(running, "test-key", sleep=lambda seconds: None, clock=lambda: next(times))
+        openai_text_client.finished(running, "test-key")
     assert stopped.value.kind == "failed"
     assert calls == [("GET", "/responses/resp_2"), ("POST", "/responses/resp_2/cancel")]
 

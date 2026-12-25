@@ -3,11 +3,12 @@ Staging in docs/api.md). The renderer and the layers are checked on small fixed 
 staged scene is made on the kit platform, whose text model answers as the mock does and whose image model gives back
 the picture it's asked to work on, as an image model that edits keeps what it isn't asked to change."""
 
+import itertools
 import json
 
 import numpy as np
 import pytest
-from conftest import produce, script_dict, shot, states
+from conftest import ClockedWorker, produce, rate_limited, script_dict, shot, states
 
 from server.clients.mock_client.mock_text_client import _SET, SET_PROMPT_OPENING, STAGING_PROMPT_OPENING, staging_for
 from server.constants.ai_platforms import Model, ModelType
@@ -306,6 +307,30 @@ def test_a_staged_scene_is_drawn_in_layers(pipeline, project_id, kit):
     # The keyframe has the plate's size.
     keyframe = layers.decode(pipeline.take_path(project_id, scene, "keyframe", shot="shot_01").read_bytes())
     assert keyframe.shape == (864, 1536, 3)
+
+
+def test_a_staged_keyframe_refused_after_its_first_layer_isnt_started_over(pipeline, queue, project_id, kit, clock):
+    scene = staged_project(pipeline, project_id, kit)
+    produce(pipeline, project_id, scene)
+    draw, calls = kit.handlers[ModelType.IMAGE], itertools.count()
+
+    def one_layer(request):
+        """Draws the first layer asked for, and refuses every one after it."""
+        if next(calls) == 0:
+            return draw(request)
+        raise rate_limited()
+
+    kit.handlers[ModelType.IMAGE] = one_layer
+    kit.calls.clear()
+    queue.enqueue_run(project_id, scene, "redo", step="keyframe", shot="shot_01")
+
+    finished = ClockedWorker(pipeline, queue, clock).run_job()
+
+    # The layer drawn is paid for, so starting over would pay for it again.
+    assert (finished.status, clock.now) == ("failed", 0)
+    assert "Kit is busy" in (finished.error or "")
+    layers_asked = [request.prompt for request in kit.calls_of(ModelType.IMAGE)]
+    assert len(layers_asked) >= 2 and len(layers_asked) == len(set(layers_asked))
 
 
 def test_moving_someone_puts_their_keyframes_out_of_date_but_not_the_plates(pipeline, project_id, kit):

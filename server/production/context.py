@@ -3,6 +3,7 @@
 import dataclasses
 import hashlib
 import json
+from collections.abc import Callable
 from functools import cached_property
 from pathlib import Path
 from typing import Any, Literal
@@ -11,6 +12,7 @@ import pydantic
 
 from server.catalog import Catalog
 from server.clients.base_client import BaseClient
+from server.clients.errors import ProviderError
 from server.clients.logged_client import Call, LoggedClient, OnCall
 from server.constants.ai_platforms import Model
 from server.production.models import Project, SceneState, Script, Shot, Slot, Take
@@ -22,11 +24,20 @@ from server.production.workflow import Workflow, workflow_file
 
 # Where a target's seed comes from: its own pinned one, its bible entry's, or the project's for the model's type.
 SeedSource = Literal["output", "entry", "project"]
+# Told of the rate limit that refused a target's one model call, which made nothing: whether the target will be started
+# again later, rather than fail (see Pipeline.run_target).
+TryAgain = Callable[[ProviderError], bool]
 
 
 class StepContext:
     def __init__(
-        self, store: ProjectStore, project: Project, scene: SceneState | None = None, *, user_id: int | None = None
+        self,
+        store: ProjectStore,
+        project: Project,
+        scene: SceneState | None = None,
+        *,
+        user_id: int | None = None,
+        try_again: TryAgain | None = None,
     ) -> None:
         self.store = store
         self.project = project
@@ -35,6 +46,8 @@ class StepContext:
         # (Pipeline records them with what they made, server/costs/ledger.py).
         self.user_id = user_id
         self.calls: list[Call] = []
+        # None where a run fails whatever refused it, as one outside a job does.
+        self.try_again = try_again
         self._scripts: dict[str, Script] = {}
         # Other scenes of the project, loaded to name their shots in messages.
         self._other_scenes: dict[int, SceneState | None] = {}

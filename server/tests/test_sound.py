@@ -2,8 +2,9 @@ import json
 
 import pydantic
 import pytest
-from conftest import script_dict, shot, states
+from conftest import make_references, script_dict, shot, states
 
+from server.clients.mock_client.mock_mp4 import frame_size, mp4, panning
 from server.clients.payloads import AudioOutput
 from server.constants.ai_platforms import Model, ModelType
 from server.production.models import Script
@@ -99,9 +100,77 @@ def test_effect_starting_after_its_shot_ends_fails_before_calling_the_provider(p
     script.shots[0].sounds[1].start_seconds = 5.0
     pipeline.edit_script(project_id, scene, script)
 
+    # With no video yet, the effect is checked against the clip as it's planned.
     with pytest.raises(StepFailedError, match="Effect 2 starts at 5s but Shot 1's clip is 4s"):
         pipeline.run(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_02")
     assert kit.calls_of(ModelType.SOUND) == []
+
+
+def move_shutter(pipeline, project_id, scene, start):
+    """Plan the first shot's second effect (the shutter) to start at start."""
+    script = pipeline.script(project_id, scene)
+    script.shots[0].sounds[1].start_seconds = start
+    pipeline.edit_script(project_id, scene, script)
+
+
+def upload_clip(pipeline, project_id, scene, shot_id, seconds):
+    """Upload a video of seconds for the shot, after making the keyframe it's planned from."""
+    make_references(pipeline, project_id, scene)
+    pipeline.run(project_id, scene, "keyframe", shot=shot_id)
+    width, height = frame_size("16:9")
+    pipeline.upload(project_id, scene, "video", mp4(width, height, (40, 90, 160), panning(width, height, seconds)),
+                    shot=shot_id)
+
+
+def effect_statuses(pipeline, project_id, scene):
+    return {status.target.effect: status for status in pipeline.status(project_id, scene)
+            if status.step == "sound_effect"}
+
+
+def test_an_effect_past_the_planned_clip_fits_a_longer_uploaded_one(pipeline, project_id, scene, kit):
+    move_shutter(pipeline, project_id, scene, 5.0)
+    with pytest.raises(StepFailedError, match="Effect 2 starts at 5s but Shot 1's clip is 4s"):
+        pipeline.run(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_02")
+
+    upload_clip(pipeline, project_id, scene, "shot_01", 6)
+    pipeline.run(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_02")
+
+    assert {name: request.duration_seconds for name, request in sound_requests(kit).items()} == {
+        "A shutter bangs": 1.0,
+    }
+    assert effect_statuses(pipeline, project_id, scene)["sfx_02"].state == "done"
+
+
+def test_an_effect_past_a_shorter_uploaded_clip_fails_naming_its_length(pipeline, project_id, scene, kit):
+    move_shutter(pipeline, project_id, scene, 3.8)
+    upload_clip(pipeline, project_id, scene, "shot_01", 3.5)
+
+    with pytest.raises(StepFailedError, match=r"Effect 2 starts at 3\.8s but Shot 1's clip is 3\.5s"):
+        pipeline.run(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_02")
+    assert kit.calls_of(ModelType.SOUND) == []
+
+
+def test_another_video_take_rechecks_an_effect_without_making_it_again(pipeline, project_id, scene, kit):
+    move_shutter(pipeline, project_id, scene, 3.8)
+    make_references(pipeline, project_id, scene)
+    pipeline.run(project_id, scene, "keyframe", shot="shot_01")
+    pipeline.run(project_id, scene, "video", shot="shot_01")
+    pipeline.run(project_id, scene, "sound_effect")
+    assert len(kit.calls_of(ModelType.SOUND)) == 3
+
+    upload_clip(pipeline, project_id, scene, "shot_01", 3.5)
+    effects = effect_statuses(pipeline, project_id, scene)
+    assert {effect: status.state for effect, status in effects.items()} == {
+        "sfx_01": "done", "sfx_02": "stale", "sfx_03": "done",
+    }
+    assert "Shot 1's clip is 3.5s" in effects["sfx_02"].message
+    # The effects don't wait for the video, so another take of it doesn't warn that they need making again.
+    assert "sound_effect" not in {each.step for each in pipeline.dependents(project_id, scene, "video", shot="shot_01")}
+
+    pipeline.select_take(project_id, scene, "video", 1, shot="shot_01")
+    assert effect_statuses(pipeline, project_id, scene)["sfx_02"].state == "done"
+    assert len(kit.calls_of(ModelType.SOUND)) == 3
+    assert pipeline.slot(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_02").selected == 1
 
 
 def test_effect_longer_than_the_model_allows_fails_before_calling_the_provider(pipeline, project_id, scene, kit):

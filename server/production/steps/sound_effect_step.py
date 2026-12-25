@@ -10,7 +10,7 @@ from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.formats import max_seconds
 from server.production.steps.tracks import TrackKindInfo, copy_track, track_plan
 from server.production.target import Target
-from server.production.timing import check_effect_fits, effect_name, line_dependencies, shot_seconds
+from server.production.timing import check_effect_fits, clip_in_use_seconds, effect_name, line_dependencies
 
 
 class SoundEffectStep(Step):
@@ -49,7 +49,9 @@ class SoundEffectStep(Step):
         ]
 
     def dependencies(self, ctx, target):
-        # The effect has to start within the shot's clip, whose length comes from the shot's line.
+        # The effect has to start within the shot's clip: its picture in use, read without waiting for it (an effect
+        # can be made before the video, and another video take doesn't change what it asks for), or as it's planned
+        # from the shot's line until there's one.
         scene = target.scene_number
         return [("script", Target.for_scene(scene)), *line_dependencies(ctx, Target.for_shot(scene, target.shot_id))]
 
@@ -58,7 +60,9 @@ class SoundEffectStep(Step):
         effect = next((effect for effect in shot.sounds if effect.id == target.effect), None)
         if effect is None:
             raise StepError(f"That sound effect isn't in {ctx.shot_name(shot.assigned_id)} any more")
-        check_effect_fits(ctx, effect, shot, shot_seconds(ctx, target.scene_number, shot.assigned_id))
+        # Where the script plans it, against the whole clip in use: what the editor changes belongs to the shot's video
+        # take, and is checked where the scene is put together.
+        check_effect_fits(ctx, effect, shot, clip_in_use_seconds(ctx, target.scene_number, shot))
         if effect.track is not None:
             return track_plan(ctx, effect.track, "effect")
         model = ctx.model(self)

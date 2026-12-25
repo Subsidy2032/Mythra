@@ -1,0 +1,118 @@
+---
+name: solo-backlog
+description: An experiment in working alone. Pick an item from docs/backlog.md, plan it at an effort chosen for its difficulty (high, xhigh or max), implement and test it at high effort, and open a pull request from a new branch off the current one; then pick the next item, and keep going until none is left or the session runs out. Runs only when the user types /solo-backlog.
+argument-hint: "[a backlog item to do first instead of choosing one]"
+disable-model-invocation: true
+---
+
+# Doing backlog items alone
+
+This is an experiment in how well Claude works by itself: from choosing the work to opening the pull request, with no one to ask along the way. Make the decisions yourself and write each one down, so the person can judge them in the pull request. Stop only for the reasons under "When to stop".
+
+Each item goes through steps 1 to 4 and ends in its own pull request. Then go back to step 1 for the next one (see "The next item"), until no item fits or the session runs out. Don't stop between items to ask whether to go on.
+
+If the person named an item (`$ARGUMENTS`), do that one first and skip the choosing in step 1, but still check that it can be done (as below). After it, choose the next ones yourself.
+
+## 0. Start from the current branch
+
+The work happens in the main checkout, on new branches made from the branch checked out when the skill starts: the **starting branch**. It may be `main` or a feature branch. Take it as it is: don't pull or rebase it.
+
+```sh
+git status --porcelain                   # must print nothing
+git branch --show-current                # the starting branch
+git fetch origin
+git ls-remote --heads origin <starting branch>   # whether it's on origin, for the pull request's base
+```
+
+- **The working tree has to be clean.** If it isn't, stop and say so. Don't stash, commit or discard the person's changes.
+- **Every item's branch starts from the starting branch**, not from the one before it: `git switch -c auto/<item-slug> <starting branch>`. Each pull request then stands alone, and one turned down doesn't hold up the others.
+- **Keep a log of the run** in the scratchpad (`solo-backlog-log.md`): the starting branch, the head commit it was at, and for each item its branch, its pull request's link, the effort chosen and the tests' result. Write it as you go. After a long run the conversation is summarized, and the log is what says which items are done.
+- Don't run `docker compose up`, `restart` or `build` on the running stack during the experiment. Its `api` and `worker` run the mounted `server/`, and `migrate` would apply this branch's migrations to the person's own database. The tests need none of that: they make their own database.
+
+## 1. Choose the item
+
+Read all of `docs/backlog.md` as the starting branch has it (`git show <starting branch>:docs/backlog.md`: the branch you're on may be the last item's), and `gh pr list --state open`, `git branch -a` and the run's log to see what's already under way. Don't take an item another pull request already does, this run's included. Choose one item, or one bullet of an item, that:
+
+- **Fits one pull request**: a change a reviewer can read in one sitting. Take a part of a big item rather than all of it, and say which part.
+- **Can be tested here without a provider**: the server's tests use the mock platform and fake clients, the client's a fake API. Don't make paid calls to a real provider, and don't pick work that can only be checked with one (such as "Models not yet tried in a real call", or tuning on real outputs).
+- **Needs no new dependency and no account.** A new package means rebuilding the stack's image, which the experiment doesn't touch. Some providers need a registered company, which there isn't.
+- **Is decided enough to build.** Skip items that say they wait on something: a test, a check of terms, a partner's answer. The "For commercials" items are unvalidated with users, so prefer the others unless one is clearly worth it anyway.
+- **Helps people who run Mythra themselves.** The project's goal is a successful open-source project, so prefer what makes it easier to run, more reliable or clearer to a stranger, over polish few would notice.
+
+Write down the item, the two or three runners-up and why this one won. That goes in the pull request.
+
+## 2. Plan it
+
+Choose the planning effort from the item's difficulty. Choose the lowest that fits, because more thinking than the problem needs costs time and doesn't make a better plan:
+
+- **high**: one layer (server or client), a clear spec, a few files, little to decide.
+- **xhigh**: across the server, the client and the docs, or a few design choices to weigh (an API shape, a data model change with a migration, how a rule fits the editor's timeline).
+- **max**: only when getting it wrong is costly and hard to see: concurrency between jobs and the worker, a migration of existing data, money (costs, limits), or many modules that must agree.
+
+Plan with the Agent tool: `subagent_type: "Plan"`, with `effort` set to the level you chose. Give it the item's text from the backlog, the parts of `CLAUDE.md` and the docs that matter, and the files you already know it touches. Ask for:
+
+- the files to change and what changes in each, server, client and docs;
+- the API's change, if any, and how the client gets the new values from it (never copied constants);
+- the tests: which test files, what each new test makes and asserts on, made deterministic;
+- what is deliberately left out, to go back in `docs/backlog.md`;
+- the risks, and the choices it made with the alternatives.
+
+Read the plan against the code yourself and fix what's wrong in it before going on. Keep it in the scratchpad: the implementer and the pull request both need it.
+
+## 3. Implement and test it
+
+Implement with the Agent tool: `subagent_type: "general-purpose"`, `effort: "high"`. It starts cold, so give it the whole plan, the branch it's on, and these rules:
+
+- Follow `CLAUDE.md`: its conventions, the docs kept up to date with the code, no formatter, comments in the domain's words in the style of the file around them.
+- Update `docs/backlog.md`: take out what was done, keep what's left, add what was found and left out.
+- The server's tests run as `.claude/skills/server-tests/SKILL.md` says: `scripts/server-tests.sh`, the full run in the background, never in the host's `.venv`. The client's from `client/`: `npm test`, `npm run lint`, `npm run typecheck`, and `npx playwright test` when the client changed. Run every check the change could affect, and the full server run at the end of any server change.
+- Don't commit, push or touch the running stack.
+- Report: what changed, file by file; each check's command and result, with the output of anything that failed; where it left the plan and why; anything it was unsure of.
+
+When it's done, check its work yourself, and don't take the report's word for it:
+
+- Read the whole diff (`git diff <starting branch>`) against the plan and `CLAUDE.md`. Fix what's wrong, or send it back to the same agent with SendMessage.
+- Run the checks again yourself if the report leaves any doubt, and always after your own fixes.
+- A failure that looks unrelated to the change: compare with the starting branch's last CI run (`gh run list --branch <starting branch>`), or `main`'s if it has none. Don't call a failure pre-existing without that.
+
+## 4. Open the pull request
+
+Commit, push and open it. Opening it is what was asked: don't merge it, and don't ask first.
+
+```sh
+git add -A && git commit      # a message in the style of `git log`, ending with the attribution line
+git push -u origin auto/<item-slug>
+gh pr create --base <base> --title "..." --body-file <scratchpad file>
+```
+
+The base is the starting branch when it's on origin, so the pull request shows only this item's change. When it isn't (a local branch), the base is `main`, and the pull request also carries the starting branch's own commits: say so at the top of its body, listing them (`git log --oneline origin/main..<starting branch>`). Don't push the starting branch itself.
+
+The body, in plain prose like the docs:
+
+- **The item**: which backlog item or part, quoted briefly.
+- **Why this one**: the runners-up and why this won.
+- **Planning effort**: the level chosen and why.
+- **What changed**: by area (server, client, docs), and the API's change if any.
+- **Tests**: each check's command and result. Say plainly what wasn't run and why.
+- **Left out**: what went back in the backlog.
+- **Notes on the experiment**: the decisions made without asking, where the plan was wrong, what you were unsure of, and anything you'd do differently. Be honest here: this section is what the experiment is for.
+
+End it with the pull request attribution line. Add the item to the run's log, and tell the person in a few lines: the pull request's link, the item, the effort chosen and the tests' result. Stay on the new branch.
+
+## The next item
+
+Then go straight back to step 1 for another item, on a new branch from the starting branch (`git switch -c auto/<next-slug> <starting branch>`). The working tree is clean after the commit; if it isn't, find out why before switching.
+
+- Choose again from the starting branch's backlog, leaving out every item already in a pull request. Each item's pull request edits `docs/backlog.md` on its own, so they may conflict there when merged; say so in the notes of the second and later ones.
+- Keep going until no item fits or the session runs out of tokens. When the conversation is summarized, read the run's log before going on.
+- When the run ends, stay on the last branch made, and end with a summary: each pull request's link, item, effort and tests' result, and the items considered and passed over, with why. Say that `/steward`, run on a pull request's branch, will watch its CI and reviews.
+
+## When to stop
+
+Stop the run and tell the person when:
+
+- the working tree isn't clean at the start;
+- no backlog item left fits the rules in step 1;
+- the checks can't run (Docker or the stack's Postgres is down and `docker compose up -d postgres` doesn't bring it up).
+
+When a check still fails after a real try at fixing it, don't stop the run: open that item's pull request as a draft (`gh pr create --draft`), with the failure in its body, rather than leaving the work unseen, and go on to the next item.

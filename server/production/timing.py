@@ -352,7 +352,7 @@ def check_effect_fits(ctx, effect: SoundEffect, shot: Shot, clip: float, edit: S
     name, shot_name = effect_name(shot, effect), ctx.shot_name(shot.assigned_id)
     if start >= clip:
         raise StepError(
-            f"{name} starts at {start:g}s but {shot_name}'s clip is {clip}s; move it or shorten the shot"
+            f"{name} starts at {start:g}s but {shot_name}'s clip is {clip}s; move it or lengthen the shot"
         )
     if start < edit.trim_start_seconds or start >= clip - edit.trim_end_seconds:
         raise StepError(

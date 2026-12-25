@@ -183,7 +183,7 @@ def test_moving_a_lip_synced_line_needs_lip_sync_again(pipeline, project_id, sce
     ("shot_03", ShotEdit(line_start_seconds=1.5),
      "Shot 3's line ends 4.5s into its 4s clip, after it ends; move the line earlier"),
     ("shot_02", ShotEdit(effects={"sfx_02": EffectEdit(start_seconds=6)}),
-     "Effect 1 starts at 6s but Shot 2's clip is 4s; move it or shorten the shot"),
+     "Effect 1 starts at 6s but Shot 2's clip is 4s; move it or lengthen the shot"),
 ])
 def test_a_line_or_effect_cant_move_out_of_its_clip(pipeline, project_id, scene, shot, edit, problem):
     with pytest.raises(ValueError) as error:

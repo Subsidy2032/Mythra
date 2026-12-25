@@ -33,7 +33,8 @@ type ToMake = { toMake: Output[]; names: string[]; cost: string; making: boolean
  * what one take of each costs; runCost: the same for the whole run. costs: what the scene has cost and is expected to,
  * and how that was worked out.
  * scripted: the scene has a script, so the summary counts its shots' outputs. waiting: the outputs a run stops before,
- * since they need the user first. images: the reference images the scene's outputs wait for, which a run doesn't make:
+ * since they need the user first. refused: the outputs their steps refuse to make as the scene is now, which a run
+ * leaves out, and why. images: the reference images the scene's outputs wait for, which a run doesn't make:
  * those "Make the reference images" queues (toMake, with their names and what one take of each costs), and whether
  * others are queued or being made already. sets: the same for the sets of a project staged in 3D ("Make the sets"),
  * which are made from their locations' images. shotsWaiting: the shots whose outputs wait for them, with their names.
@@ -52,6 +53,7 @@ export function SceneHeader({
   runCost,
   costs,
   waiting,
+  refused,
   images,
   sets,
   shotsWaiting,
@@ -70,6 +72,7 @@ export function SceneHeader({
   runCost: string | null;
   costs: { text: string; note: string };
   waiting: { output: string; needs: string }[];
+  refused: { outputs: string; reason: string }[];
   images: ToMake;
   sets: ToMake;
   shotsWaiting: { shot: string; images: string[] }[];
@@ -100,6 +103,11 @@ export function SceneHeader({
       `${sets.cost ? `, ${sets.cost}` : ""}: a simple 3D model of the place, from its reference images. Check it from ` +
       `above before staging the ${names.scene}.`
     : "The sets it waits for are being made";
+
+  // Why there's nothing to run, though some of it isn't made.
+  const stalledTitle = refused.length
+    ? `${refused[0].outputs} can't be made as the ${names.scene} is now: ${refused[0].reason}`
+    : "What's left waits for reference images, or for you";
 
   /** Runs an action, then shows its error or what changed. */
   function act(action: () => Promise<SaveState>, then?: () => void) {
@@ -222,7 +230,7 @@ export function SceneHeader({
               className={controls.primary}
               onClick={open}
               disabled={running || !summary.length || pending}
-              title={!running && !summary.length && stalled ? "What's left waits for reference images, or for you" : undefined}
+              title={!running && !summary.length && stalled ? stalledTitle : undefined}
             >
               <Icon name="play" size={16} />
               {running ? "Running…" : summary.length || stalled ? `Run ${names.scene}` : "All done"}
@@ -267,10 +275,27 @@ export function SceneHeader({
               </ul>
             </>
           )}
+          {refused.length > 0 && (
+            <>
+              <p>
+                These can&apos;t be made as the {names.scene} is now. The run leaves them, and what&apos;s made from
+                them, out, unless something it makes changes that:
+              </p>
+              <ul className={styles.waitingOnYou}>
+                {refused.map(({ outputs, reason }) => (
+                  <li key={reason}>
+                    <span>{outputs}</span> {reason}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
           <p>
             {scripted
-              ? "Videos cost the most. The run stops at the first step that fails."
-              : "The script comes first; then each of its shots gets a voice. Its keyframes and videos, which cost the most, wait for the reference images of who and what they show: make those and check them, then run it again. The run stops at the first step that fails."}
+              ? "Videos cost the most."
+              : "The script comes first; then each of its shots gets a voice. Its keyframes and videos, which cost the most, wait for the reference images of who and what they show: make those and check them, then run it again."}{" "}
+            The run stops as soon as making something fails; what can&apos;t be made as the {names.scene} is, it leaves
+            out and names at the end.
           </p>
         </ConfirmDialog>
       </div>

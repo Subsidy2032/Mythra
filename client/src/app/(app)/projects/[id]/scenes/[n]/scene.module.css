@@ -127,7 +127,7 @@
   color: var(--muted);
 }
 
-/* What a run stops before, since it needs the user first, such as a speaker to mark. */
+/* What a run stops before, since it needs the user first, such as a speaker to mark, or can't make as the scene is. */
 .waitingOnYou {
   display: grid;
   gap: 4px;

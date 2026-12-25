@@ -51,10 +51,11 @@ export const problemOf = (status: SlotStatus) =>
 
 /**
  * Whether a scene run stops before the output: it waits, directly or through what it's made from, for reference
- * images (which a run doesn't make) or for something the user has to do (SlotStatus.waits_for), or needs the user
- * itself.
+ * images (which a run doesn't make), for something the user has to do or for what a step refuses to make
+ * (SlotStatus.waits_for), or needs the user or is refused itself.
  */
-export const held = (status: SlotStatus) => status.needs !== null || status.waits_for.length > 0;
+export const held = (status: SlotStatus) =>
+  status.needs !== null || status.refusal !== null || status.waits_for.length > 0;
 
 /**
  * Whether the user turned the output off (its needed setting), so it isn't needed: unlike one the script makes
@@ -372,6 +373,25 @@ export function waitingOnUser(board: Board, labels: SceneLabels, project: Projec
       ),
     ),
   ];
+}
+
+/**
+ * The scene's outputs that their steps refuse to make as things are (SlotStatus.refusal), in step order, together where
+ * the reason is the same: a sound effect that starts after its clip ends keeps the subtitles from being made too
+ * ("Sound effects · Shot 1, Effect 2 and Subtitles"). A run of the whole scene leaves them out.
+ */
+export function refusedOutputs(board: Board, labels: SceneLabels): { outputs: string; reason: string }[] {
+  const byReason = new Map<string, string[]>();
+  const cells = sceneOutputs(board);
+  for (const { step } of board.progress) {
+    for (const { status } of cells.filter((each) => each.status.step === step.name)) {
+      if (status.refusal === null) continue;
+      const { shot, effect } = status.target;
+      const where = [shot && labels.shot(shot), effect && labels.effect(effect)].filter(Boolean).join(", ");
+      byReason.set(status.refusal, [...(byReason.get(status.refusal) ?? []), labelled(step.label, where)]);
+    }
+  }
+  return [...byReason].map(([reason, outputs]) => ({ outputs: andList(outputs), reason }));
 }
 
 /** A reference image by its character's, location's or prop's name, with an extra image's label: "Mara: Side view". */

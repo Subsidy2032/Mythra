@@ -653,6 +653,7 @@ type FakeStatus = {
   seed: number | null;
   seed_from: string | null;
   needs: string | null;
+  refusal: string | null;
   settings: FakeSlot["settings"];
   waits_for: { step: string; target: FakeTarget }[];
 };
@@ -1012,28 +1013,33 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
   const rowOf = (step: string, at: FakeTarget) => rows.find((row) => keyOf(row.step, row.target) === keyOf(step, at));
   const satisfied = (step: string, at: FakeTarget) => SATISFIED.includes(rowOf(step, at)?.state ?? "");
   // What a scene run doesn't make that an output made from deps waits for, as SlotStatus.waits_for says: reference
-  // images that aren't done, and outputs that need the user, directly or through what it's made from.
+  // images that aren't done, and outputs that need the user or that their step refuses to make, directly or through what
+  // it's made from.
   const waitsFrom = (deps: [string, FakeTarget][]) => {
     const found = new Map<string, { step: string; target: FakeTarget }>();
     for (const [step, at] of deps) {
       const row = rowOf(step, at);
       if (!row || SATISFIED.includes(row.state)) continue;
       const bible = step === "reference_image" || step === "set";
-      const waits = bible || row.needs ? [{ step, target: at }, ...row.waits_for] : row.waits_for;
+      const waits = bible || row.needs || row.refusal ? [{ step, target: at }, ...row.waits_for] : row.waits_for;
       for (const each of waits) found.set(keyOf(each.step, each.target), each);
     }
     return [...found.values()];
   };
   // skip: why the output isn't needed, as the real steps say; it's skipped from the start. needs: what the user has
-  // to do first, which keeps it from being ready. deps: what it's made from, for what it waits for.
-  const add = (step: string, at: FakeTarget, skip: string | false, ready: boolean, needs: string | null = null, deps: [string, FakeTarget][] = []) => {
+  // to do first, which keeps it from being ready. deps: what it's made from, for what it waits for. refused: why its
+  // step refuses to make it, said as its refusal once it's ready.
+  const add = (step: string, at: FakeTarget, skip: string | false, ready: boolean, needs: string | null = null, deps: [string, FakeTarget][] = [], refused: string | null = null) => {
     const slot = scene.slots[slotKey(step, at)];
-    const state = skip ? "skipped" : slot?.error ? "failed" : slot?.stale ? "stale" : slot?.selected ? "done" : "pending";
-    const message = skip || slot?.error || (slot?.stale ? "What it was made from changed" : null);
+    // A take in use that its step wouldn't make now is out of date.
+    const stale = slot?.stale || (slot?.selected && refused);
+    const state = skip ? "skipped" : slot?.error ? "failed" : stale ? "stale" : slot?.selected ? "done" : "pending";
+    const message = skip || refused || slot?.error || (slot?.stale ? "What it was made from changed" : null);
     const seed = seedOf(project, step, at, slot?.seed ?? null);
     const row = { step, target: at, state, ready: ready && !needs, takes: slot?.takes.length ?? 0, selected: slot?.selected ?? null };
     const waits_for = NEEDS_WORK.includes(state) ? waitsFrom(deps) : [];
-    rows.push({ ...row, message, needs, settings: slot?.settings ?? {}, waits_for, ...seed });
+    const refusal = !skip && row.ready ? refused : null;
+    rows.push({ ...row, message, needs, refusal, settings: slot?.settings ?? {}, waits_for, ...seed });
   };
   const sceneTarget = target({ scene: scene.number });
   add("script", sceneTarget, false, true);
@@ -1055,7 +1061,7 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
       ? `Upload a reference image of ${entry.name}: it must match the real object exactly, so it isn't generated`
       : null;
     rows.push({ step: "reference_image", target: at, state: made ? "done" : "pending", ready: !needs, takes: made ? 1 : 0,
-                selected: made ? 1 : null, message: null, needs, settings: {}, waits_for: [],
+                selected: made ? 1 : null, message: null, needs, refusal: null, settings: {}, waits_for: [],
                 ...seedOf(project, "reference_image", at, null) });
   }
   // A shot's reference images, which its keyframe and video are drawn with and wait for.
@@ -1073,7 +1079,7 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
     const made = project.sets?.[location] ?? false;
     const ready = satisfied(...image);
     rows.push({ step: "set", target: setAt, state: made ? "done" : "pending", ready, takes: made ? 1 : 0,
-                selected: made ? 1 : null, message: null, needs: null, settings: {},
+                selected: made ? 1 : null, message: null, needs: null, refusal: null, settings: {},
                 waits_for: made || ready ? [] : [{ step: image[0], target: image[1] }], seed: null, seed_from: null });
     add("staging", sceneTarget, false, scripted && made, null, [["set", setAt]]);
   }
@@ -1096,16 +1102,22 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
     add("lipsync", at, lipsync, satisfied("video", at) && satisfied("voice", at), lipsync ? null : speakerNeeds(scene, at),
         [["video", at], ["voice", at]]);
   }
-  for (const shot of shots) {
-    for (const sound of shot.sounds) {
+  // An effect that starts after its shot's clip ends is refused, and so are the subtitles, which caption it.
+  let late: string | null = null;
+  for (const [index, shot] of shots.entries()) {
+    for (const [place, sound] of shot.sounds.entries()) {
       const shotTarget = target({ scene: scene.number, shot: shot.id });
-      add("sound_effect", target({ scene: scene.number, shot: shot.id, effect: sound.id }), false, satisfied("voice", shotTarget));
+      const refused = sound.start_seconds >= shotSeconds(shot)
+        ? `Effect ${place + 1} starts at ${sound.start_seconds}s but Shot ${index + 1}'s clip is ${shotSeconds(shot)}s; move it or lengthen the shot`
+        : null;
+      late ??= refused;
+      add("sound_effect", target({ scene: scene.number, shot: shot.id, effect: sound.id }), false, satisfied("voice", shotTarget), null, [], refused);
     }
   }
   const voiced = scripted && shots.every((shot) => satisfied("voice", target({ scene: scene.number, shot: shot.id })));
   add("ambience", sceneTarget, !!script && !script.ambience.needed && "The script says this scene has no background ambience", voiced);
   add("music", sceneTarget, !!script && !script.music.needed && "The script says this scene doesn't need music", voiced);
-  add("subtitles", sceneTarget, false, voiced);
+  add("subtitles", sceneTarget, false, voiced, null, [], late);
   // The whole scene is put together from every shot's picture and sound, and the scene's ambience and music.
   const shotOutputs: [string, FakeTarget][] = shots.flatMap((shot) => {
     const at = target({ scene: scene.number, shot: shot.id });
@@ -1362,7 +1374,7 @@ function filmStatus(project: Project): FakeStatus[] {
     const captionsDone = step === "film_subtitles" || SATISFIED.includes(rows[0]?.state ?? "");
     rows.push({
       step, target: target({}), state, ready: !waiting.length && captionsDone, takes: slot?.takes.length ?? 0,
-      selected: slot?.selected ?? null, message, seed: null, seed_from: null, needs: null, settings: {},
+      selected: slot?.selected ?? null, message, seed: null, seed_from: null, needs: null, refusal: null, settings: {},
       waits_for: NEEDS_WORK.includes(state) ? waiting : [],
     });
   }
@@ -1374,7 +1386,12 @@ const fields = (step: string, at: FakeTarget) => ({
   ...Object.fromEntries(Object.entries(at).filter(([, value]) => value !== null)),
 });
 
-/** The outputs a job makes, in order, given how the scene stands; run_all goes on until nothing is left. */
+/** What a scene run leaves out since its steps refuse to make it as things are, as Pipeline.scene_work says. */
+function refusedBy(job: FakeJob, project: Project): FakeStatus[] {
+  return job.kind === "run_all" ? sceneStatus(project, sceneOf(project.id, job.scene!)).filter((row) => row.refusal) : [];
+}
+
+/** The outputs a job makes, in order, given how the scene stands; run_all goes on until nothing is left it can make. */
 function nextTarget(job: FakeJob, project: Project): FakeStatus | undefined {
   if (job.kind === "change_take") {
     const { scene, shot, effect, asset_kind, asset_id, asset_image: image } = job;
@@ -1393,8 +1410,8 @@ function nextTarget(job: FakeJob, project: Project): FakeStatus | undefined {
   const done = (row: FakeStatus) => job.progress.some((each) => JSON.stringify(each) === JSON.stringify(fields(row.step, row.target)));
   return sceneStatus(project, scene).find((row) => {
     if (done(row)) return false;
-    // A scene run doesn't make reference images: they have their own jobs.
-    if (job.kind === "run_all") return NEEDS_WORK.includes(row.state) && row.ready && !["reference_image", "set"].includes(row.step);
+    // A scene run doesn't make reference images, which have their own jobs, nor what a step refuses to make.
+    if (job.kind === "run_all") return NEEDS_WORK.includes(row.state) && row.ready && !row.refusal && !["reference_image", "set"].includes(row.step);
     return (
       row.step === job.step &&
       (job.shot === null || row.target.shot === job.shot) &&
@@ -1414,6 +1431,7 @@ function startJob(): FakeJob {
   job.current = next ? [fields(next.step, next.target)] : [];
   // The script runs alone in its project, as on the real API.
   job.exclusive = next?.step === "script";
+  job.waiting = refusedBy(job, projectOf(job.project_id)).map((row) => ({ ...fields(row.step, row.target), reason: row.refusal }));
   return job;
 }
 
@@ -2249,7 +2267,19 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         else make(project, scene, next.step, next.target);
         job.progress.push(fields(next.step, next.target));
       }
-      Object.assign(job, { status: "succeeded", current: [], exclusive: false });
+      Object.assign(job, { status: "succeeded", current: [], exclusive: false, waiting: [] });
+      // What it left out fails it at the end, named as on the real API.
+      const [refused, ...others] = refusedBy(job, project);
+      if (refused) {
+        const { step, target: at, refusal } = refused;
+        const shots = scriptOf(sceneOf(project.id, job.scene!))?.shots ?? [];
+        const shot = shots.findIndex((each) => each.id === at.shot);
+        const effect = shots[shot]?.sounds.findIndex((each) => each.id === at.effect) ?? -1;
+        const name = [`scene ${job.scene}`, shot >= 0 && `Shot ${shot + 1}`, effect >= 0 && `Effect ${effect + 1}`].filter(Boolean).join(", ");
+        const lead = job.progress.length ? "Everything else it could make is made, but " : "";
+        const more = others.length ? ` (and ${others.length} more failed)` : "";
+        Object.assign(job, { status: "failed", error: `${lead}${step} failed for ${name}: ${refusal}${more}` });
+      }
       return [200, job];
     },
     "public",
@@ -2262,7 +2292,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const { error } = (await readJson(request)) as { error: string };
       const { step, ...at } = job.current[0] ?? {};
       if (job.scene !== null && step) slotOf(sceneOf(job.project_id, job.scene), slotKey(String(step), target(at))).error = error;
-      Object.assign(job, { status: "failed", current: [], exclusive: false, error });
+      Object.assign(job, { status: "failed", current: [], exclusive: false, waiting: [], error });
       return [200, job];
     },
     "public",
@@ -2973,7 +3003,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
               ? `Upload a reference image of ${entry.name}: it must match the real object exactly, so it isn't generated`
               : null;
             return { step: "reference_image", target: at, state: made ? "done" : "pending", ready: !needs,
-                     takes: made ? 1 : 0, selected: made ? 1 : null, message: null, needs, settings: {}, waits_for: [],
+                     takes: made ? 1 : 0, selected: made ? 1 : null, message: null, needs, refusal: null, settings: {}, waits_for: [],
                      ...seedOf(project, "reference_image", at, null) };
           }),
         ),

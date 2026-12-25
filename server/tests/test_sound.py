@@ -2,13 +2,15 @@ import json
 
 import pydantic
 import pytest
-from conftest import make_references, produce, script_dict, shot, states
+from conftest import DEFAULT_OUTPUTS, make_references, produce, script_dict, shot, states
 
+from server.clients.errors import ProviderError
 from server.clients.mock_client.mock_mp4 import frame_size, mp4, panning
 from server.clients.payloads import AudioOutput
 from server.constants.ai_platforms import Model, ModelType
 from server.production.models import Script
 from server.production.pipeline import StepFailedError, StepNotReadyError
+from server.production.target import Action, Target
 
 
 def effect(description, start, duration):
@@ -108,7 +110,7 @@ def test_effect_starting_after_its_shot_ends_fails_before_calling_the_provider(p
     # The refused run left it as it was: its status says what keeps it from being made, and nothing is recorded.
     status = effect_statuses(pipeline, project_id, scene)["sfx_02"]
     assert (status.state, status.ready) == ("pending", True)
-    assert status.message == "Effect 2 starts at 5s but Shot 1's clip is 4s; move it or shorten the shot"
+    assert status.message == "Effect 2 starts at 5s but Shot 1's clip is 4s; move it or lengthen the shot"
     assert shutter(pipeline, project_id, scene).error is None
 
 
@@ -293,6 +295,143 @@ def test_effect_targets_are_validated(pipeline, project_id, scene, kwargs, messa
 def test_effect_is_rejected_for_steps_that_are_not_per_effect(pipeline, project_id, scene):
     with pytest.raises(ValueError, match="isn't per sound effect"):
         pipeline.slot(project_id, scene, "voice", shot="shot_01", effect="sfx_01")
+
+
+# Scene runs past what a step refuses: the shutter planned after its shot's clip ends, which refuses the effect and the
+# subtitles, which caption it.
+
+TOO_LATE = "Effect 2 starts at 5s but Shot 1's clip is 4s; move it or lengthen the shot"
+SHUTTER_FAILED = f"sound_effect failed for scene 1, Shot 1, Effect 2: {TOO_LATE}"
+
+
+@pytest.fixture
+def late(pipeline, project_id, scene):
+    """The scene with its shutter too late, and its reference images made, so a run can make everything else."""
+    move_shutter(pipeline, project_id, scene, 5.0)
+    make_references(pipeline, project_id, scene)
+    return scene
+
+
+def run_scene(queue, worker, project_id, scene):
+    job = queue.enqueue_run(project_id, scene, "run_all")
+    worker.run_once()
+    return queue.get(job.id)
+
+
+def unfinished(pipeline, project_id, scene):
+    return {output: state for output, state in states(pipeline, project_id, scene).items()
+            if state not in ("done", "skipped")}
+
+
+def test_status_says_what_a_step_refuses_and_what_waits_for_it(pipeline, project_id, kit):
+    late_script = dict(SOUNDY, shots=[dict(SOUNDY["shots"][0], sounds=[effect("Thunder", 0.5, 2.0),
+                                                                       effect("A shutter bangs", 5.0, 1.0)])])
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(late_script)
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+
+    def refusals():
+        return {(status.step, status.target.effect): status.refusal
+                for status in pipeline.status(project_id, scene) if status.refusal is not None}
+
+    # Until the voice is made, the effect waits for that, whatever its plan says.
+    assert refusals() == {}
+
+    pipeline.run(project_id, scene, "voice")
+    assert refusals() == {("sound_effect", "sfx_02"): TOO_LATE, ("subtitles", None): TOO_LATE}
+    assembly = next(status for status in pipeline.status(project_id, scene) if status.step == "assembly")
+    assert {action for action in assembly.waits_for if not action.target.is_asset} == {
+        Action("sound_effect", Target.for_effect(scene, "shot_01", "sfx_02")),
+        Action("subtitles", Target.for_scene(scene)),
+    }
+    assert {action.step for action in pipeline.next_actions(project_id, scene)} == {"sound_effect", "ambience"}
+
+    move_shutter(pipeline, project_id, scene, 2.0)
+    assert refusals() == {}
+
+
+def test_a_scene_run_makes_everything_but_what_a_step_refuses(pipeline, queue, worker, project_id, late, kit):
+    job = run_scene(queue, worker, project_id, late)
+
+    assert (job.status, job.waiting) == ("failed", [])
+    assert job.error == f"Everything else it could make is made, but {SHUTTER_FAILED} (and 1 more failed)"
+    assert unfinished(pipeline, project_id, late) == {
+        ("sound_effect", "sfx_02"): "pending", ("subtitles", None): "pending", ("assembly", None): "pending",
+    }
+    assert len(kit.calls_of(ModelType.VIDEO)) == 2
+    # Never tried, so nothing was asked for it, and it isn't marked failed or counted as made.
+    assert "A shutter bangs" not in sound_requests(kit)
+    assert shutter(pipeline, project_id, late).error is None
+    assert not [made for made in job.progress if made.get("effect") == "sfx_02" or made["step"] == "subtitles"]
+
+
+def test_a_scene_run_makes_what_was_refused_once_it_fits(pipeline, queue, worker, project_id, late, kit):
+    seen = []
+
+    def move_it_during_the_first_video(request):
+        if not seen:
+            [job] = queue.for_project(project_id, ["running"])
+            seen.append(job.waiting)
+            move_shutter(pipeline, project_id, late, 2.0)
+        return DEFAULT_OUTPUTS[ModelType.VIDEO](request)
+
+    kit.handlers[ModelType.VIDEO] = move_it_during_the_first_video
+    job = run_scene(queue, worker, project_id, late)
+
+    # What's refused comes first, so it can be put right while the run goes on.
+    assert seen[0][0] == {"step": "sound_effect", "scene": late, "shot": "shot_01", "effect": "sfx_02",
+                          "reason": TOO_LATE}
+    assert (job.status, job.error) == ("succeeded", None)
+    assert unfinished(pipeline, project_id, late) == {}
+    assert len(shutter(pipeline, project_id, late).takes) == 1
+
+
+def test_a_scene_run_with_only_refused_outputs_left_fails_saying_why(pipeline, queue, worker, project_id, late, kit):
+    run_scene(queue, worker, project_id, late)
+    calls = len(kit.calls)
+
+    job = run_scene(queue, worker, project_id, late)
+
+    assert (job.status, job.error, job.progress) == ("failed", f"{SHUTTER_FAILED} (and 1 more failed)", [])
+    assert len(kit.calls) == calls
+
+
+def test_a_providers_failure_still_stops_a_scene_run(pipeline, queue, worker, project_id, late, kit):
+    def busy(request):
+        raise ProviderError("busy", "HTTP 503")
+
+    kit.handlers[ModelType.IMAGE] = busy
+    job = run_scene(queue, worker, project_id, late)
+
+    assert job.status == "failed"
+    # The failure's own error: what's refused isn't among what failed.
+    assert job.error.startswith("keyframe failed for scene 1, Shot 1: ")
+    assert "more failed" not in job.error and TOO_LATE not in job.error
+    assert (job.progress, kit.calls_of(ModelType.VIDEO), kit.calls_of(ModelType.SOUND)) == ([], [], [])
+
+
+def test_a_cancelled_scene_run_with_a_refused_output_is_cancelled(pipeline, queue, worker, project_id, late, kit):
+    def cancel(request):
+        [job] = queue.for_project(project_id, ["running"])
+        queue.request_cancel(job.id)
+        return DEFAULT_OUTPUTS[ModelType.IMAGE](request)
+
+    kit.handlers[ModelType.IMAGE] = cancel
+    job = run_scene(queue, worker, project_id, late)
+
+    assert (job.status, job.error, len(job.progress)) == ("cancelled", None, 1)
+
+
+def test_running_a_scene_directly_makes_the_rest_then_says_what_is_refused(pipeline, project_id, late, kit):
+    with pytest.raises(StepFailedError) as failed:
+        pipeline.run_all(project_id, late)
+
+    assert str(failed.value) == SHUTTER_FAILED
+    assert set(states(pipeline, project_id, late, "video").values()) == {"done"}
+    assert pipeline.next_actions(project_id, late) == []
+    assert [refused.action.step for refused in pipeline.scene_work(project_id, late).refused] == [
+        "sound_effect", "subtitles",
+    ]
 
 
 # Ambience

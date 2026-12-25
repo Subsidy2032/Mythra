@@ -32,6 +32,7 @@ import {
   makingInScene,
   needsWork,
   referenceName,
+  refusedOutputs,
   runSummary,
   shotWaitsFor,
   waitingImages,
@@ -147,6 +148,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
               note: [habitsNote(costs.takes_per_output, rules.steps), ...new Set(costs.total.gaps)].join(" "),
             }}
             waiting={waitingOnUser(board, labels, project)}
+            refused={refusedOutputs(board, labels)}
             images={toMakeOf(waited.filter((cell) => cell.status.step === REFERENCE_STEP))}
             sets={toMakeOf(waited.filter((cell) => cell.status.step !== REFERENCE_STEP))}
             shotsWaiting={shotsWaiting}

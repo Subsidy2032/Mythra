@@ -17,6 +17,7 @@ import {
   parseOutputKey,
   problemOf,
   progressOf,
+  refusedOutputs,
   runSummary,
   shotWaitsFor,
   slotOf,
@@ -49,6 +50,7 @@ function status(step: string, target: Partial<Target> = {}, fields: Partial<Slot
     selected: 1,
     message: null,
     needs: null,
+    refusal: null,
     settings: {},
     seed: null,
     seed_from: null,
@@ -229,6 +231,35 @@ it("leaves out of a run what it doesn't make: reference images, and what waits f
   const meanwhile = buildBoard(STEPS, statuses, SCRIPT, [queued]);
   expect(waitingImages(meanwhile).map((cell) => cell.state)).toEqual(["queued"]);
   expect(imagesToMake(waitingImages(meanwhile))).toEqual([]);
+});
+
+it("leaves out of a run what a step refuses to make and what waits for it, and says why once for each reason", () => {
+  const pending = { state: "pending", selected: null, takes: 0 } as const;
+  const late = "Effect 2 starts at 5s but Shot 2's clip is 4s; move it or lengthen the shot";
+  const long = "Shot 1's line is 9s but fake/video makes at most 8s; shorten it";
+  const effect = status("sound_effect", { shot: "shot_01", effect: "sfx_02" }, { ...pending, refusal: late, message: late });
+  const subtitles = status("subtitles", {}, { ...pending, refusal: late, message: late });
+  const waits_for = [effect, subtitles].map(({ step, target }) => ({ step, target }));
+  const statuses = [
+    status("script"),
+    status("video", { shot: "shot_01" }, pending),
+    status("video", { shot: "shot_02" }, { ...pending, refusal: long, message: long }),
+    status("sound_effect", { shot: "shot_01", effect: "sfx_01" }, pending),
+    effect,
+    subtitles,
+    status("assembly", {}, { ...pending, ready: false, waits_for }),
+  ];
+  const board = buildBoard(STEPS, statuses, SCRIPT, []);
+  const labels = sceneLabels(
+    [{ number: 1, shots: [{ id: "shot_02", effects: [] }, { id: "shot_01", effects: ["sfx_01", "sfx_02"] }] }], 1,
+  );
+
+  expect(runSummary(board).map(({ step, count }) => [step.name, count])).toEqual([["video", 1], ["sound_effect", 1]]);
+  expect(refusedOutputs(board, labels)).toEqual([
+    { outputs: "Video · Shot 1", reason: long },
+    { outputs: "Sound effects · Shot 2, Effect 2 and Subtitles", reason: late },
+  ]);
+  expect(refusedOutputs(buildBoard(STEPS, STATUS, SCRIPT, []), labels)).toEqual([]);
 });
 
 it("counts what running the scene would make, by step", () => {

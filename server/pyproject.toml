@@ -79,6 +79,9 @@ ignore = [
     "SIM118",
     "SIM300",
 ]
+# Letters of the Hebrew names in the tests, and the dotless i that IDs are made from (production/ids.py), which Ruff
+# takes for mistyped Latin letters.
+allowed-confusables = ["ו", "י", "ס", "ı"]
 
 [tool.ruff.lint.per-file-ignores]
 # Migrations that have run stay as they were written.

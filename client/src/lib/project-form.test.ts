@@ -9,7 +9,6 @@ import {
   FALLBACK_ASPECT_RATIOS,
   formChanged,
   fromFormData,
-  idFromName,
   initialModels,
   initialSeeds,
   isSeed,
@@ -17,6 +16,7 @@ import {
   modelKey,
   modelRef,
   modelsByType,
+  nameWords,
   randomSeed,
   suggestionRequest,
   toFormData,
@@ -319,12 +319,12 @@ describe("validation", () => {
 
   it.each([
     [{ title: "  " }, "Give the project a title"],
-    [{ title: "לילה" }, "The title needs at least one Latin letter or digit, to make the project's ID"],
+    [{ title: "?!" }, "The title needs at least one letter or digit"],
     [{ premise: "" }, "Describe the premise"],
     [{ aspectRatio: "wide" }, "Choose an aspect ratio"],
     [{ loudness: "loud" }, "Choose where it will play"],
     [{ characters: [entry(" ")] }, "Character 1 needs a name"],
-    [{ locations: [entry("Harbour"), entry("?!")] }, "Location 2's name needs at least one Latin letter or digit"],
+    [{ locations: [entry("Harbour"), entry("?!")] }, "Location 2's name needs at least one letter or digit"],
   ])("refuses %o", (change, message) => {
     expect(validateProject({ ...PROJECT, ...change }, RULES)).toBe(message);
   });
@@ -339,9 +339,19 @@ describe("validation", () => {
     expect(rules(...many)).toBe(`A project can have at most ${RULES.max_rules} rules`);
   });
 
-  it("refuses names the API would turn into the same ID", () => {
+  it("accepts a title, names and labels in any script", () => {
+    const dana = { ...entry("דנה"), extraImages: [{ label: "מהצד", image: null }] };
+    const change = { title: "לילה", characters: [dana, entry("יוסי")], locations: [entry("東京")] };
+    expect(validateProject({ ...PROJECT, ...change }, RULES)).toBeNull();
+  });
+
+  it("refuses names that are the same but for case, spaces and punctuation", () => {
     expect(validateProject({ ...PROJECT, characters: [entry("Anna Lee"), entry("anna-lee!")] }, RULES)).toBe(
       'Characters "Anna Lee" and "anna-lee!" are too alike: give them different names',
+    );
+    // The second was copied with an invisible mark of its direction.
+    expect(validateProject({ ...PROJECT, characters: [entry("דנה"), entry("דנה\u200f")] }, RULES)).toBe(
+      'Characters "דנה" and "דנה\u200f" are too alike: give them different names',
     );
     // A character and a location may share a name.
     expect(validateProject({ ...PROJECT, characters: [entry("Harbour")], locations: [entry("Harbour")] }, RULES)).toBeNull();
@@ -370,8 +380,8 @@ describe("validation", () => {
     expect(validateProject({ ...PROJECT, characters: [mara(extras("Main"))] }, RULES)).toBe(
       '"Mara" has more than one image called "Main": give them different labels',
     );
-    expect(validateProject({ ...PROJECT, characters: [mara(extras("לילה"))] }, RULES)).toBe(
-      'The label of image 2 of "Mara" needs at least one Latin letter or digit',
+    expect(validateProject({ ...PROJECT, characters: [mara(extras("?!"))] }, RULES)).toBe(
+      'The label of image 2 of "Mara" needs at least one letter or digit',
     );
     expect(validateProject({ ...PROJECT, characters: [mara(extras(["Side", file("s.gif", "image/gif")]))] }, RULES)).toBe(
       "s.gif isn't a PNG, JPEG or WebP image",
@@ -580,12 +590,15 @@ describe("models", () => {
   });
 });
 
-describe("IDs and aspect ratios", () => {
-  it("makes IDs like the API", () => {
-    expect(idFromName("  Mara  Voss! ", "_")).toBe("mara_voss");
-    expect(idFromName("Night Signal 2", "-")).toBe("night-signal-2");
-    expect(idFromName("Zoë", "_")).toBe("zo");
-    expect(idFromName("!!!", "_")).toBe("");
+describe("names and aspect ratios", () => {
+  it("compares names by their letters and digits, in any script", () => {
+    expect(nameWords("  Mara  Voss! ")).toBe("mara voss");
+    expect(nameWords("Night-Signal_2")).toBe("night signal 2");
+    expect(nameWords("Zoe\u0308")).toBe(nameWords("ZOË"));
+    expect(nameWords("Zoë")).not.toBe(nameWords("Zoe"));
+    expect(nameWords("\u200fדנה 2")).toBe("דנה 2");
+    expect(nameWords("か")).not.toBe(nameWords("が"));
+    expect(nameWords("!!!")).toBe("");
   });
 
   it("offers the ratios both chosen models can make, in the video model's order", () => {

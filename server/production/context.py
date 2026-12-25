@@ -276,7 +276,8 @@ class StepContext:
         return self.scene
 
     # Names, as people number scenes, shots and sound effects: by their places (see Pipeline.numbering), not by the
-    # scene numbers and IDs their outputs are kept by, which keep gaps where something was deleted or written again.
+    # scene numbers and IDs their outputs are kept by, which keep gaps where something was deleted or written again;
+    # and characters, locations and props by their names, not by the IDs made from them.
     # Messages for people use these; logs keep the numbers and IDs (Target.describe()).
 
     @cached_property
@@ -310,7 +311,15 @@ class StepContext:
         return "Removed effect"
 
     def describe(self, target: Target) -> str:
-        """Where a target is, for people: such as "scene 2, Shot 3, Effect 1"; an asset's as Target.describe() says."""
+        """Where a target is, for people: such as "scene 2, Shot 3, Effect 1", or "character Mara, image Side view" for
+        an asset, by its name and its image's label; one deleted since is named as Target.describe() says."""
+        if target.is_asset:
+            kind, asset_id = target.asset_ref
+            entry = self.project.asset(kind, asset_id)
+            image = None if entry is None or target.image is None else entry.extra_image(target.image)
+            if entry is None or (target.image is not None and image is None):
+                return target.describe()
+            return f"{kind} {entry.name}" + ("" if image is None else f", image {image.label}")
         if target.scene is None:
             return target.describe()
         parts = [self.scene_name(target.scene)]

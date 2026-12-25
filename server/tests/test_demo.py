@@ -162,6 +162,11 @@ def test_a_guests_project_id_ends_with_a_suffix(pipeline, queue, users, suffix):
     assert pipeline.store.project_owner("my-film-abc123") != pipeline.store.project_owner("my-film")
 
 
+def test_a_guests_title_can_be_in_any_script(pipeline, queue, users, suffix):
+    with demo_app(pipeline, queue, users) as client:
+        assert create(client, as_guest(client), "לילה") == "project-2642b4-abc123"
+
+
 def test_a_long_title_leaves_room_for_the_suffix(pipeline, queue, users, suffix):
     with demo_app(pipeline, queue, users) as client:
         project = create(client, as_guest(client), "A" * 80)

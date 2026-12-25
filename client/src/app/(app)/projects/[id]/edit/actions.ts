@@ -62,7 +62,7 @@ const isEmpty = (fields: object) => Object.keys(fields).length === 0;
  * tracks (with new audio, if chosen) and documents.
  *
  * Each change is its own request, so one that fails leaves those before it saved, and the error says so. Sending the
- * form again can't add anything twice: IDs are made from names, and the API refuses one that's taken.
+ * form again can't add anything twice: the API refuses a second character, track and so on of the same name.
  */
 export async function saveProject(projectId: string, _state: SaveState, formData: FormData): Promise<SaveState> {
   const token = await getSessionToken();

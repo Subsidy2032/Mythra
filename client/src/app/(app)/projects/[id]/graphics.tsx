@@ -98,7 +98,7 @@ export function Graphics({
             const chosen = event.target.files?.[0];
             event.target.value = "";
             const form = chosen && imageForm(chosen);
-            if (chosen && form) run(() => addGraphic(projectId, graphicName(chosen.name, graphics.map((each) => each.id)), form));
+            if (chosen && form) run(() => addGraphic(projectId, graphicName(chosen.name, graphics.map((each) => each.name)), form));
           }}
         />
         <button type="button" className={controls.secondary} disabled={disabled} title={title} onClick={() => file.current?.click()}>

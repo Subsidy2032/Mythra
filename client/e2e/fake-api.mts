@@ -501,11 +501,12 @@ function fileOf(projectId: string, key: string): [number, { file: Buffer; type: 
   return [200, { file: file.data, type: file.type }];
 }
 
-// _slug in server/production/pipeline.py.
-function slug(text: string, separator: string): string {
-  const id = text.toLowerCase().replace(/[^a-z0-9]+/g, separator).split(separator).filter(Boolean).join(separator);
-  if (!id) throw new HttpError(400, `Can't make an ID from '${text}'`);
-  return id;
+// The ID made from a name, near enough to the real API's (server/production/ids.py) for the tests: what a-z and 0-9 can
+// say of it, or else the kind and a few digits of its hash. A second name that makes the same ID is refused, where the
+// real API compares the names and numbers the ID of another one.
+function idOf(name: string, kind: string, separator = "_"): string {
+  const id = name.toLowerCase().replace(/[^a-z0-9]+/g, separator).split(separator).filter(Boolean).join(separator);
+  return id || `${kind}${separator}${createHash("sha256").update(name).digest("hex").slice(0, 6)}`;
 }
 
 // No parameter properties here: Node only strips types, it doesn't compile them.
@@ -1787,8 +1788,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const workflow = (body.workflow as string | undefined) ?? "film";
       const workflowChoices = (body.workflow_choices ?? {}) as Record<string, string>;
       resolvedWorkflow(workflow, workflowChoices);
-      const id = slug(title, "-");
-      if (projects.has(id)) throw new HttpError(400, `Project '${id}' already exists`);
+      const id = idOf(title, "project", "-");
+      if (projects.has(id)) throw new HttpError(400, `Project '${title}' already exists`);
       const project = {
         ...{ id, title, premise, style, aspect_ratio, loudness, models, seeds, workflow, workflowChoices },
         ...{ characters: [], locations: [], props: [], tracks: [], graphics: [], documents: [], rules: [], voices: {}, voiceSamples: {}, extraImages: {}, images: {} },
@@ -1820,10 +1821,11 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const project = projectOf(projectId);
       const { name, description, must_match } = (await readJson(request)) as Omit<Entry, "id">;
       const entries = { character: project.characters, location: project.locations, prop: project.props }[kind]!;
-      const entry: Entry = { id: slug(name, "_"), name, description, seed: null };
+      const entry: Entry = { id: idOf(name, kind), name, description, seed: null };
       if (kind === "prop") entry.must_match = Boolean(must_match);
-      if (entries.some((other) => other.id === entry.id)) {
-        throw new HttpError(400, `${kind[0].toUpperCase()}${kind.slice(1)} '${entry.id}' already exists`);
+      const existing = entries.find((other) => other.id === entry.id);
+      if (existing) {
+        throw new HttpError(400, `${kind[0].toUpperCase()}${kind.slice(1)} '${existing.name}' already exists`);
       }
       entries.push(entry);
       return [201, entry];
@@ -1897,11 +1899,10 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async (request, [projectId, kind, assetId]) => {
       const project = projectOf(projectId);
       const { label, description = "" } = (await readJson(request)) as { label: string; description?: string };
-      const image = { id: slug(label, "_"), label, description };
+      const image = { id: idOf(label, "image"), label, description };
       const images = (project.extraImages[`${kind}/${assetId}`] ??= []);
-      if (image.id === "main" || images.some(({ id }) => id === image.id)) {
-        throw new HttpError(400, `It already has an image '${image.id}'`);
-      }
+      const existing = image.id === "main" ? "main" : images.find(({ id }) => id === image.id)?.label;
+      if (existing) throw new HttpError(400, `Image '${existing}' already exists`);
       images.push(image);
       return [201, image];
     },
@@ -1924,7 +1925,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         throw new HttpError(400, "The file isn't MP3, WAV, M4A, Ogg or FLAC audio");
       }
       const track = {
-        ...{ id: slug(name, "_"), name, description: String(description ?? ""), kind: String(form.get("kind")) },
+        ...{ id: idOf(name, "track"), name, description: String(description ?? ""), kind: String(form.get("kind")) },
         ...{ owner, file: file.name, bytes: file.size },
       };
       project.tracks.push(track);
@@ -1952,7 +1953,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async (request, [projectId]) => {
       const project = projectOf(projectId);
       const { name, text } = (await readJson(request)) as Record<string, string>;
-      const document = { id: slug(name, "_"), name, text };
+      const document = { id: idOf(name, "document"), name, text };
       project.documents.push(document);
       return [201, document];
     },
@@ -2195,8 +2196,9 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const [name, file] = [form.get("name"), form.get("file")];
       if (typeof name !== "string" || !(file instanceof File)) return [422, { detail: [{ msg: "Field required" }] }];
       const data = Buffer.from(await file.arrayBuffer());
-      const id = slug(name, "_");
-      if (project.graphics.some((other) => other.id === id)) throw new HttpError(400, `Graphic '${id}' already exists`);
+      const id = idOf(name, "graphic");
+      const existing = project.graphics.find((other) => other.id === id);
+      if (existing) throw new HttpError(400, `Graphic '${existing.name}' already exists`);
       const graphic = { id, name, ...pngSize(data), content_hash: createHash("sha256").update(data).digest("hex") };
       project.graphics.push(graphic);
       kept.get(projectId)!.files[`graphic/${id}`] = { data, type: "image/png" };

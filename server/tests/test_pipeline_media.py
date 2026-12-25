@@ -253,6 +253,37 @@ def test_the_scene_lists_the_images_lip_sync_finds_the_speaker_by(pipeline, proj
     assert ("reference_image", "sidekick") in waits_for(pipeline, project_id, scene)[("lipsync", "shot_01")]
 
 
+def test_a_script_refers_to_a_character_named_in_any_script_by_its_id(pipeline, project_id, kit):
+    dana = pipeline.add_character(project_id, "דנה", "A weary keeper")
+    speaks = shot("She looks up", characters=[dana.id], line="Who's there?", speaker=dana.id, line_kind="dialogue")
+    script = script_dict([speaks], new_characters=[], new_locations=[])
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script)
+    scene = pipeline.new_scene(project_id)
+
+    pipeline.run(project_id, scene, "script")
+
+    [prompt] = kit.calls_of(ModelType.TEXT)
+    assert "- character_a1c259: דנה, A weary keeper" in prompt
+    assert states(pipeline, project_id, scene, "script") == {("script", None): "done"}
+    # People are told her name, not the ID.
+    with pytest.raises(StepNotReadyError, match="reference_image for character דנה"):
+        pipeline.run(project_id, scene, "keyframe")
+
+
+def test_messages_name_assets_as_people_do(pipeline, project_id, store):
+    pipeline.add_character(project_id, "Mara Voss", "A weary keeper")
+    pipeline.add_extra_image(project_id, "character", "mara_voss", "Side view")
+    ctx = StepContext(store, pipeline.load_project(project_id))
+
+    assert ctx.describe(Target.for_asset("character", "mara_voss")) == "character Mara Voss"
+    side_view = Target.for_asset("character", "mara_voss", "side_view")
+    assert ctx.describe(side_view) == "character Mara Voss, image Side view"
+    # Those deleted since have only their IDs left.
+    assert ctx.describe(Target.for_asset("prop", "old_lamp")) == "prop old_lamp"
+    back = Target.for_asset("character", "mara_voss", "back")
+    assert ctx.describe(back) == "character mara_voss image back"
+
+
 # Keyframes
 
 
@@ -260,7 +291,7 @@ def test_keyframes_wait_for_their_reference_images(pipeline, project_id, scene, 
     ready = {s.target.shot: s.ready for s in pipeline.status(project_id, scene) if s.step == "keyframe"}
     assert ready == {"shot_01": False, "shot_02": False, "shot_03": True}
 
-    with pytest.raises(StepNotReadyError, match="reference_image for character hero"):
+    with pytest.raises(StepNotReadyError, match="reference_image for character Hero"):
         pipeline.run(project_id, scene, "keyframe")
 
     make_references(pipeline, project_id, scene)
@@ -311,7 +342,7 @@ def test_video_waits_for_references_its_keyframe_didnt_take(pipeline, project_id
     pipeline.upload_asset(project_id, "character", "hero", b"hero ref")
     run_through(pipeline, project_id, scene, "voice", "keyframe")
 
-    with pytest.raises(StepNotReadyError, match="reference_image for character sidekick"):
+    with pytest.raises(StepNotReadyError, match="reference_image for character Sidekick"):
         pipeline.run(project_id, scene, "video", shot="shot_01")
 
 

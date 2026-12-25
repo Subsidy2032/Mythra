@@ -1,9 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { startTransition, useActionState, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
+import { startTransition, useActionState, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 
 import { ActionBar } from "@/components/action-bar";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { RailLayout, type RailItem } from "@/components/rail";
@@ -15,6 +17,7 @@ import {
   chosenModel,
   commonAspectRatios,
   ENTRY_LABELS,
+  formChanged,
   IMAGE_TYPES,
   imageError,
   initialModels,
@@ -41,11 +44,12 @@ import {
 import type { SavedEntry, SavedProject } from "@/lib/saved-project";
 
 import { resolveWorkflow } from "./actions";
+import { useLeaveWarning } from "./leave-warning";
 import { ModelChooser } from "./models";
 import styles from "./project-form.module.css";
 import { RemoveButton } from "./remove-button";
 import { RulesProvider } from "./rules";
-import { SuggestImage, SuggestText, type HeldSeed } from "./suggestions";
+import { ShownSuggestionsProvider, SuggestImage, SuggestText, type HeldSeed } from "./suggestions";
 import {
   DocumentList,
   RuleList,
@@ -222,6 +226,7 @@ export default function ProjectForm({
   workflows: Workflow[];
   workflow: ResolvedWorkflow;
 }) {
+  const router = useRouter();
   const [state, dispatch, pending] = useActionState(action, undefined);
   const [title, setTitle] = useState(saved?.title ?? "");
   const [premise, setPremise] = useState(saved?.premise ?? "");
@@ -290,6 +295,16 @@ export default function ProjectForm({
     workflow: workflow.id,
     workflowChoices: workflow.choices,
   };
+  // The form as it started (empty, or the project as saved), to tell what's changed since.
+  const [started] = useState(input);
+  // Suggestions shown but neither used nor dismissed: paid for, and kept only on the page.
+  const [shownSuggestions, setShownSuggestions] = useState(0);
+  const showSuggestion = useCallback(() => {
+    setShownSuggestions((count) => count + 1);
+    return () => setShownSuggestions((count) => count - 1);
+  }, []);
+  const unsaved = formChanged(started, input) || shownSuggestions > 0;
+  useLeaveWarning(unsaved);
   const requestFor: RequestFor = (field, entry, image) => suggestionRequest(input, field, { entry, image });
   // Each kind of track is made by the chosen model of its type.
   const audioModel = (kind: TrackKind) => chosenModel(models, chosenModels[trackKindRule(rules, kind).model_type]);
@@ -387,205 +402,228 @@ export default function ProjectForm({
   ];
   return (
     <RulesProvider value={rules}>
-      <RailLayout title="Production bible" items={rail}>
-        <form className={`${styles.form} ${controls.fields}`} onSubmit={submit} noValidate>
-          <header className={styles.hero}>
-            <div>
-              {saved ? (
-                <>
-                  <p className={styles.eyebrow}>Edit production</p>
-                  <h1>{saved.title}</h1>
-                  <p className={styles.hint}>
-                    The bible every scene is written and drawn from. Once saved, scenes made from what changed are
-                    out of date.
-                  </p>
-                </>
-              ) : (
-                <>
-                  <p className={styles.eyebrow}>New production</p>
-                  <h1>New project</h1>
-                  <p className={styles.hint}>
-                    The bible every scene is written and drawn from. Everything but the title and premise can be
-                    added later too.
-                  </p>
-                </>
-              )}
-            </div>
-            <Slate
-              title={title}
-              aspectRatio={aspectRatio}
-              counts={{
-                Cast: characters.length,
-                Locations: locations.length,
-                Props: props.length,
-                Tracks: tracks.length,
-                Docs: documents.length,
-              }}
-            />
-          </header>
-
-          <Section id="story" icon="story" title="Story" hint="What the movie is about and how it looks.">
-            <div className={styles.field}>
-              <label>
-                Title
-                <input
-                  className={styles.titleInput}
-                  value={title}
-                  onChange={(event) => setTitle(event.target.value)}
-                  placeholder="Night Signal"
-                  required
-                  autoFocus={!saved}
-                />
-              </label>
-              <SuggestText
-                label="title"
-                request={() => requestFor("title")}
-                onUse={setTitle}
-                seedable={seedable.text}
-                fallbackSeed={fallbackSeeds.text}
+      <ShownSuggestionsProvider value={showSuggestion}>
+        <RailLayout title="Production bible" items={rail}>
+          <form className={`${styles.form} ${controls.fields}`} onSubmit={submit} noValidate>
+            <header className={styles.hero}>
+              <div>
+                {saved ? (
+                  <>
+                    <p className={styles.eyebrow}>Edit production</p>
+                    <h1>{saved.title}</h1>
+                    <p className={styles.hint}>
+                      The bible every scene is written and drawn from. Once saved, scenes made from what changed are
+                      out of date.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p className={styles.eyebrow}>New production</p>
+                    <h1>New project</h1>
+                    <p className={styles.hint}>
+                      The bible every scene is written and drawn from. Everything but the title and premise can be
+                      added later too.
+                    </p>
+                  </>
+                )}
+              </div>
+              <Slate
+                title={title}
+                aspectRatio={aspectRatio}
+                counts={{
+                  Cast: characters.length,
+                  Locations: locations.length,
+                  Props: props.length,
+                  Tracks: tracks.length,
+                  Docs: documents.length,
+                }}
               />
-            </div>
-            <div className={styles.field}>
-              <label>
-                Premise
-                <textarea
-                  value={premise}
-                  onChange={(event) => setPremise(event.target.value)}
-                  rows={4}
-                  placeholder="What the story is about, in a few sentences"
-                  required
-                />
-              </label>
-              <SuggestText
-                label="premise"
-                request={() => requestFor("premise")}
-                onUse={setPremise}
-                seedable={seedable.text}
-                fallbackSeed={fallbackSeeds.text}
-              />
-            </div>
-            <div className={styles.field}>
-              <label>
-                Style <span className={styles.optional}>optional</span>
-                <textarea
-                  value={style}
-                  onChange={(event) => setStyle(event.target.value)}
-                  rows={2}
-                  placeholder="Muted film look, handheld camera, cold blue light"
-                />
-              </label>
-              <SuggestText
-                label="style"
-                request={() => requestFor("style")}
-                onUse={setStyle}
-                seedable={seedable.text}
-                fallbackSeed={fallbackSeeds.text}
-              />
-            </div>
-            <div className={styles.ratioRow}>
-              <label className={styles.narrow}>
-                Aspect ratio
-                <select value={aspectRatio} onChange={(event) => setAspectRatio(event.target.value)}>
-                  {aspectRatios.map((ratio) => (
-                    <option key={ratio}>{ratio}</option>
-                  ))}
-                </select>
-              </label>
-              <Frame ratio={aspectRatio} />
-            </div>
-            <label className={styles.narrow}>
-              Where it will play
-              <select value={loudness} onChange={(event) => setLoudness(event.target.value)}>
-                {rules.loudness_standards.map((standard) => (
-                  <option key={standard.name} value={standard.name}>
-                    {standard.label} ({formatLufs(standard.lufs)} LUFS)
-                  </option>
-                ))}
-              </select>
-              <span className={controls.hint}>
-                Scenes are mixed to the loudness it expects, so they play as loud as what&apos;s around them.
-              </span>
-            </label>
-          </Section>
+            </header>
 
-          <WorkflowChooser
-            workflows={workflows}
-            workflow={workflow.id}
-            choices={workflow.choices}
-            onChoose={(id, choices) => void chooseWorkflow(id, choices)}
-            saved={!!saved}
-          />
-          <ModelChooser
-            models={models}
-            types={workflow.model_types}
-            chosen={chosenModels}
-            onChoose={chooseModel}
-            seeds={seeds}
-            onSeed={chooseSeed}
-          />
-
-          <EntryList
-            kind="character"
-            entries={characters}
-            onChange={setCharacters}
-            requestFor={requestFor}
-            seedable={seedable}
-            fallbackSeeds={fallbackSeeds}
-            voicing={voicing}
-          />
-          {voicing && (
-            <Section id="narrator" icon="narrator" title="Narrator" hint="Speaks the narration lines.">
-              {/* In a card like the other sections' characters, tracks and documents. */}
-              <div className={styles.speaker}>
-                <VoicePicker
-                  {...voicing}
-                  value={narrator}
-                  onChange={setNarrator}
-                  request={() => requestFor("voice")}
-                  recording={saved?.narratorRecording ?? null}
+            <Section id="story" icon="story" title="Story" hint="What the movie is about and how it looks.">
+              <div className={styles.field}>
+                <label>
+                  Title
+                  <input
+                    className={styles.titleInput}
+                    value={title}
+                    onChange={(event) => setTitle(event.target.value)}
+                    placeholder="Night Signal"
+                    required
+                    autoFocus={!saved}
+                  />
+                </label>
+                <SuggestText
+                  label="title"
+                  request={() => requestFor("title")}
+                  onUse={setTitle}
+                  seedable={seedable.text}
+                  fallbackSeed={fallbackSeeds.text}
                 />
               </div>
+              <div className={styles.field}>
+                <label>
+                  Premise
+                  <textarea
+                    value={premise}
+                    onChange={(event) => setPremise(event.target.value)}
+                    rows={4}
+                    placeholder="What the story is about, in a few sentences"
+                    required
+                  />
+                </label>
+                <SuggestText
+                  label="premise"
+                  request={() => requestFor("premise")}
+                  onUse={setPremise}
+                  seedable={seedable.text}
+                  fallbackSeed={fallbackSeeds.text}
+                />
+              </div>
+              <div className={styles.field}>
+                <label>
+                  Style <span className={styles.optional}>optional</span>
+                  <textarea
+                    value={style}
+                    onChange={(event) => setStyle(event.target.value)}
+                    rows={2}
+                    placeholder="Muted film look, handheld camera, cold blue light"
+                  />
+                </label>
+                <SuggestText
+                  label="style"
+                  request={() => requestFor("style")}
+                  onUse={setStyle}
+                  seedable={seedable.text}
+                  fallbackSeed={fallbackSeeds.text}
+                />
+              </div>
+              <div className={styles.ratioRow}>
+                <label className={styles.narrow}>
+                  Aspect ratio
+                  <select value={aspectRatio} onChange={(event) => setAspectRatio(event.target.value)}>
+                    {aspectRatios.map((ratio) => (
+                      <option key={ratio}>{ratio}</option>
+                    ))}
+                  </select>
+                </label>
+                <Frame ratio={aspectRatio} />
+              </div>
+              <label className={styles.narrow}>
+                Where it will play
+                <select value={loudness} onChange={(event) => setLoudness(event.target.value)}>
+                  {rules.loudness_standards.map((standard) => (
+                    <option key={standard.name} value={standard.name}>
+                      {standard.label} ({formatLufs(standard.lufs)} LUFS)
+                    </option>
+                  ))}
+                </select>
+                <span className={controls.hint}>
+                  Scenes are mixed to the loudness it expects, so they play as loud as what&apos;s around them.
+                </span>
+              </label>
             </Section>
-          )}
-          <EntryList
-            kind="location"
-            entries={locations}
-            onChange={setLocations}
-            requestFor={requestFor}
-            seedable={seedable}
-            fallbackSeeds={fallbackSeeds}
-          />
-          <EntryList
-            kind="prop"
-            entries={props}
-            onChange={setProps}
-            requestFor={requestFor}
-            seedable={seedable}
-            fallbackSeeds={fallbackSeeds}
-          />
-          <TrackList tracks={tracks} onChange={setTracks} owners={owners} making={trackMaking} />
-          <DocumentList documents={documents} onChange={setDocuments} />
-          <RuleList rules={projectRules} onChange={setProjectRules} />
 
-          <ActionBar
-            error={error}
-            summary={
-              <>
-                {title.trim() || "Untitled"} · {aspectRatio} · {counted(characters.length, "character")},{" "}
-                {counted(locations.length, "location")}, {counted(props.length, "prop")}
-              </>
-            }
-          >
-            <Link href={cancelHref} className={controls.secondary}>
-              Cancel
-            </Link>
-            <button type="submit" className={controls.primary} disabled={pending}>
-              <Icon name="story" size={16} />
-              {saved ? (pending ? "Saving…" : "Save changes") : pending ? "Creating…" : "Create project"}
-            </button>
-          </ActionBar>
-        </form>
-      </RailLayout>
+            <WorkflowChooser
+              workflows={workflows}
+              workflow={workflow.id}
+              choices={workflow.choices}
+              onChoose={(id, choices) => void chooseWorkflow(id, choices)}
+              saved={!!saved}
+            />
+            <ModelChooser
+              models={models}
+              types={workflow.model_types}
+              chosen={chosenModels}
+              onChoose={chooseModel}
+              seeds={seeds}
+              onSeed={chooseSeed}
+            />
+
+            <EntryList
+              kind="character"
+              entries={characters}
+              onChange={setCharacters}
+              requestFor={requestFor}
+              seedable={seedable}
+              fallbackSeeds={fallbackSeeds}
+              voicing={voicing}
+            />
+            {voicing && (
+              <Section id="narrator" icon="narrator" title="Narrator" hint="Speaks the narration lines.">
+                {/* In a card like the other sections' characters, tracks and documents. */}
+                <div className={styles.speaker}>
+                  <VoicePicker
+                    {...voicing}
+                    value={narrator}
+                    onChange={setNarrator}
+                    request={() => requestFor("voice")}
+                    recording={saved?.narratorRecording ?? null}
+                  />
+                </div>
+              </Section>
+            )}
+            <EntryList
+              kind="location"
+              entries={locations}
+              onChange={setLocations}
+              requestFor={requestFor}
+              seedable={seedable}
+              fallbackSeeds={fallbackSeeds}
+            />
+            <EntryList
+              kind="prop"
+              entries={props}
+              onChange={setProps}
+              requestFor={requestFor}
+              seedable={seedable}
+              fallbackSeeds={fallbackSeeds}
+            />
+            <TrackList tracks={tracks} onChange={setTracks} owners={owners} making={trackMaking} />
+            <DocumentList documents={documents} onChange={setDocuments} />
+            <RuleList rules={projectRules} onChange={setProjectRules} />
+
+            <ActionBar
+              error={error}
+              summary={
+                <>
+                  {title.trim() || "Untitled"} · {aspectRatio} · {counted(characters.length, "character")},{" "}
+                  {counted(locations.length, "location")}, {counted(props.length, "prop")}
+                </>
+              }
+            >
+              {/* Leaving within the app isn't seen by the browser, so Cancel asks itself; untouched, it just goes. */}
+              <ConfirmDialog
+                trigger={(open) => (
+                  <Link
+                    href={cancelHref}
+                    className={controls.secondary}
+                    onNavigate={(event) => {
+                      if (!unsaved) return;
+                      event.preventDefault();
+                      open();
+                    }}
+                  >
+                    Cancel
+                  </Link>
+                )}
+                title="Leave without saving?"
+                confirm="Leave"
+                cancel="Keep editing"
+                onConfirm={() => router.push(cancelHref)}
+              >
+                {saved ? "Your changes aren't saved" : "The project isn't created yet"}: leaving loses what&apos;s
+                filled in here
+                {shownSuggestions > 0 ? ", and suggestions not used yet would cost again to make" : ""}.
+              </ConfirmDialog>
+              <button type="submit" className={controls.primary} disabled={pending}>
+                <Icon name="story" size={16} />
+                {saved ? (pending ? "Saving…" : "Save changes") : pending ? "Creating…" : "Create project"}
+              </button>
+            </ActionBar>
+          </form>
+        </RailLayout>
+      </ShownSuggestionsProvider>
     </RulesProvider>
   );
 }

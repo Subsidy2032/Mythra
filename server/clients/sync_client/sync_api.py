@@ -4,6 +4,7 @@ downloaded.
 See https://sync.so/docs/api-reference/api/generate-api/create-with-files and .../get.
 """
 
+import functools
 import json
 import time
 import urllib.error
@@ -11,7 +12,8 @@ import urllib.request
 import uuid
 from typing import Any
 
-from server.clients.errors import ProviderError, http_kind, http_out_of_credit, not_reached
+from server.clients.errors import LONGEST_WAIT, ProviderError, http_kind, http_out_of_credit, not_reached
+from server.clients.rate_limits import asked_again, file_rate_limit, rate_limit_of
 
 API_URL = "https://api.sync.so/v2"
 # Each status request waits up to this long for the job to change (the API's longest long-poll).
@@ -47,13 +49,14 @@ def create_generation(key: str, fields: dict[str, str], files: dict[str, tuple[s
 
 
 def wait_for(key: str, generation: dict[str, Any]) -> dict[str, Any]:
-    """The job's status once it has ended (completed, failed or rejected)."""
+    """The job's status once it has ended (completed, failed or rejected). The job is paid for, so a status request
+    refused for a rate limit is asked again, for as long as the job is waited for."""
     deadline = time.monotonic() + JOB_TIMEOUT_SECONDS
+    ask = functools.partial(_request, key, f"{API_URL}/generate/{generation['id']}?wait=true&timeout={WAIT_SECONDS}")
     while generation["status"] not in FINISHED:
         if time.monotonic() > deadline:
             raise SyncApiError("busy", f"sync.so job {generation['id']} didn't finish in {JOB_TIMEOUT_SECONDS} s")
-        url = f"{API_URL}/generate/{generation['id']}?wait=true&timeout={WAIT_SECONDS}"
-        generation = json.loads(_request(key, url))
+        generation = json.loads(asked_again(ask, deadline))
     return generation
 
 
@@ -69,16 +72,23 @@ def check_key(key: str) -> None:
 
 
 def download(url: str) -> bytes:
-    """A finished job's output, from the URL it gives (no key needed)."""
+    """A finished job's output, from the URL it gives (no key needed), asked again for a few minutes when it's refused
+    for a rate limit."""
+    return asked_again(functools.partial(_download, url), time.monotonic() + LONGEST_WAIT)
+
+
+def _download(url: str) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
             return response.read()
     except OSError as error:
-        raise SyncApiError("busy", f"sync.so's output couldn't be downloaded: {error}") from error
+        detail = f"sync.so's output couldn't be downloaded: {error}"
+        raise SyncApiError("busy", detail, rate_limit=file_rate_limit(error)) from error
 
 
 def _request(key: str, url: str, body: bytes | None = None, content_type: str | None = None) -> bytes:
+    """The API's answer. Only the request that creates a job has a body."""
     headers = {"x-api-key": key, "User-Agent": USER_AGENT} | ({"Content-Type": content_type} if content_type else {})
     request = urllib.request.Request(url, data=body, headers=headers)
     try:
@@ -86,7 +96,10 @@ def _request(key: str, url: str, body: bytes | None = None, content_type: str | 
             return response.read()
     except urllib.error.HTTPError as error:
         detail = f"sync.so refused the request (HTTP {error.code}): {_error_text(error)}"
-        raise SyncApiError(http_kind(error.code), detail, out_of_credit=http_out_of_credit(error.code)) from error
+        raise SyncApiError(
+            http_kind(error.code), detail, out_of_credit=http_out_of_credit(error.code),
+            rate_limit=rate_limit_of(error.code, error.headers, nothing_made=body is not None),
+        ) from error
     except OSError as error:
         raise SyncApiError("busy", f"sync.so {not_reached(error)}") from error
 

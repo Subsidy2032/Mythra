@@ -6,6 +6,8 @@ said, for the logs and whoever runs Mythra; message is what the person making th
 provider's own words out unless they're the only way to know what to change (why it refused, or why its task failed).
 """
 
+import math
+from dataclasses import dataclass
 from typing import ClassVar, Literal
 
 # refused: the provider won't make this (its content rules, say): the person can change what it's asked for.
@@ -19,6 +21,26 @@ ProblemKind = Literal["refused", "busy", "setup", "invalid", "failed"]
 # Kinds whoever runs Mythra has to look into: logged as errors, and told to the person with a reference to the log.
 NEEDS_ATTENTION: tuple[ProblemKind, ...] = ("setup", "invalid")
 
+# The longest, in seconds, a provider's rate limit is waited out (rate_limits.py): past it, what was asked for fails,
+# and the person is told when to try again.
+LONGEST_WAIT = 5 * 60
+
+
+@dataclass(frozen=True)
+class RateLimit:
+    """A refusal for asking too much or too often (HTTP 429), not for what was asked for or the account's credit.
+    retry_after: the seconds the provider says to wait, when it says; nothing_made: whether the request refused is the
+    one that asks for something to be made, so it can be asked for again from the start. A refusal about a task already
+    submitted (its status, its file) never is: starting over would pay for it twice."""
+
+    retry_after: float | None = None
+    nothing_made: bool = False
+
+    @property
+    def too_long(self) -> bool:
+        """Whether the provider says to wait longer than Mythra does."""
+        return (self.retry_after or 0) > LONGEST_WAIT
+
 
 class ProviderError(RuntimeError):
     """A provider couldn't make what it was asked for. detail: what it said (str() of the error); reason: its own
@@ -26,7 +48,8 @@ class ProviderError(RuntimeError):
     name, where the class doesn't say it (PROVIDER); out_of_credit: whether the provider said Mythra's account ran out
     of credit or quota, or is in arrears (only kept for setup), so the person is told what has to be done; api_key:
     that the platform's API key isn't set ("missing") or can't be read ("unreadable"), which the person can fix on the
-    settings page (only kept for setup)."""
+    settings page (only kept for setup); rate_limit: what the provider said when it refused for asking too much or too
+    often, which can be waited out (only kept for busy, so a 429 about the account's credit has none)."""
 
     # The provider's name, as the person making the film knows it.
     PROVIDER: ClassVar[str] = "The model's provider"
@@ -40,6 +63,7 @@ class ProviderError(RuntimeError):
         provider: str | None = None,
         out_of_credit: bool = False,
         api_key: Literal["missing", "unreadable"] | None = None,
+        rate_limit: RateLimit | None = None,
     ) -> None:
         super().__init__(detail)
         self.kind: ProblemKind = kind
@@ -47,6 +71,7 @@ class ProviderError(RuntimeError):
         self.reason = reason.strip().rstrip(".") if reason and kind in ("refused", "failed") else None
         self.out_of_credit = out_of_credit and kind == "setup"
         self.api_key = api_key if kind == "setup" else None
+        self.rate_limit = rate_limit if kind == "busy" else None
 
     @property
     def message(self) -> str:
@@ -56,6 +81,9 @@ class ProviderError(RuntimeError):
             case "refused":
                 said = f": {reason}" if reason else ""
                 return f"{provider} refused to make this{said}. Change what it's asked for and try again."
+            case "busy" if self.rate_limit is not None and self.rate_limit.too_long:
+                wait = duration(self.rate_limit.retry_after or 0)
+                return f"{provider} takes no more requests from Mythra's account for now. Try again in about {wait}."
             case "busy":
                 return f"{provider} is busy or can't be reached right now. Try again in a few minutes."
             case "setup" if self.api_key == "missing":
@@ -77,6 +105,16 @@ class ProviderError(RuntimeError):
             case "failed":
                 said = f" ({reason})" if reason else ""
                 return f"{provider} couldn't make it this time{said}. Try again."
+
+
+def duration(seconds: float) -> str:
+    """A length of time in words, rounded up: in seconds up to 2 minutes, in minutes up to 2 hours, then in hours."""
+    whole = math.ceil(seconds)
+    if whole < 120:
+        return f"{whole} second{'' if whole == 1 else 's'}"
+    if whole < 2 * 3600:
+        return f"{math.ceil(whole / 60)} minutes"
+    return f"{math.ceil(whole / 3600)} hours"
 
 
 def not_reached(error: OSError) -> str:

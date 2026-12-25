@@ -12,6 +12,10 @@ before its own: "redo the keyframe", then "make the video", makes the video from
 dependencies aren't done, with nothing earlier to make them, fails its job, as running the step directly would. A
 failure or a cancel stops a job from starting more targets; those it started finish, since they're paid for.
 
+A target whose request a provider refused for a rate limit, making nothing, is put off rather than failed: the model is
+left alone for a while (server/production/backoff.py), and the target starts again from the beginning after it. Nothing
+that may have been paid for is started again (see Pipeline.run_target).
+
 In a public demo (MYTHRA_DEMO), it runs only the mock models, and deletes expired guests with everything they made every
 few minutes (server/deployment/demo.py).
 """
@@ -22,9 +26,11 @@ import signal
 import socket
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 
 from server.auth.users import UserStore
 from server.clients.base_client import BaseClient
@@ -32,11 +38,18 @@ from server.clients.errors import ProviderError
 from server.config import get_settings
 from server.deployment.demo import DEMO_PLATFORMS, NOT_IN_DEMO, SWEEP_EVERY, sweep_guests
 from server.logs import configure_logging, log_context, log_event
+from server.production.backoff import Attempt, Backoff
 from server.production.failures import Failure, failure_of
 from server.production.jobs import HEARTBEAT_SECONDS, DailyLimitError, Job, JobQueue
 from server.production.limits import LimitSource
 from server.production.models import AssetKind, required
-from server.production.pipeline import NEEDS_WORK, Pipeline, StepFailedError, StepNotReadyError
+from server.production.pipeline import (
+    NEEDS_WORK,
+    Pipeline,
+    StepFailedError,
+    StepNotReadyError,
+    StepPutOffError,
+)
 from server.production.target import Action
 from server.production.workflow import workflow_files
 
@@ -91,14 +104,17 @@ class Worker:
         threads: int | None = None,
         limits: LimitSource | None = None,
         demo: bool = False,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        """demo: whether this is a public demo's worker, which deletes expired guests as it goes (run_forever)."""
+        """demo: whether this is a public demo's worker, which deletes expired guests as it goes (run_forever). clock:
+        what waits after a provider's rate limit are measured by."""
         self.pipeline = pipeline
         self.demo = demo
         self.queue = queue
         self.name = name or f"{socket.gethostname()}:{os.getpid()}"
         self.threads = threads or get_settings().mythra_worker_threads
         self.limits: LimitSource = limits or pipeline.settings
+        self.backoff = Backoff(clock)
         self._runs: dict[int, _Run] = {}
         # The IDs of the jobs held, replaced whole, so the heartbeat thread reads them without a lock.
         self._held: frozenset[int] = frozenset()
@@ -106,6 +122,8 @@ class Worker:
         # Set when a generation ends, so the worker looks for what can start next without waiting for a poll.
         self._wake = threading.Event()
         self._stopping = threading.Event()
+        # Set once it holds no more jobs after stopping, until when their heartbeats go on.
+        self._finished = threading.Event()
 
     def run_once(self) -> Job | None:
         """Claim one job and run it to the end, returning it as it finished, or None when no job is queued."""
@@ -139,6 +157,7 @@ class Worker:
                 self.wait(poll_seconds)
         finally:
             self._stopping.set()
+            self._finished.set()
             heartbeat.join()
             self._pool.shutdown()
         log_event(logger, logging.INFO, "worker stopped", worker=self.name)
@@ -275,7 +294,7 @@ class Worker:
             return
         job = run.job
         waits: list[tuple[Action, str]] = []
-        claimed: list[Action] = []
+        claimed: dict[Action, Attempt | None] = {}
         try:
             candidates = self._candidates(run)
             if not candidates:
@@ -288,17 +307,22 @@ class Worker:
         except Exception as error:
             run.errors.append(error)
         self._set_waiting(run, waits if run.starting else [])
-        for action in claimed:
+        for action, attempt in claimed.items():
             if run.pending is not None:
                 run.pending.remove(action)
-            run.running[action] = self._pool.submit(self._generate, job, action, run.redo)
+            future = run.running[action] = self._pool.submit(self._generate, job, action, run.redo, attempt)
+            # Called once the generation counts as done, so the pass it wakes the worker for finds it so.
+            future.add_done_callback(lambda _: self._wake.set())
         if run.pending is not None and not run.pending:
             run.exhausted = True
 
-    def _claim(self, run: _Run, candidates: list[Action], claimed: list[Action]) -> list[tuple[Action, str]]:
-        """Start generations of the candidates that can start now (adding them to claimed, for the caller to run),
-        returning those that wait and why. A target that can't run, with nothing to wait for, raises
-        StepNotReadyError, and one whose model's limit for the day is used up fails, which both stop the job."""
+    def _claim(
+        self, run: _Run, candidates: list[Action], claimed: dict[Action, Attempt | None]
+    ) -> list[tuple[Action, str]]:
+        """Start generations of the candidates that can start now (adding them to claimed, for the caller to run, each
+        with its attempt at its model, if it has one), returning those that wait and why. A target that can't run,
+        with nothing to wait for, raises StepNotReadyError, and one whose model's limit for the day is used up fails,
+        which both stop the job."""
         job = run.job
         readiness = self.pipeline.readiness(job.project_id, job.scene, candidates)
         in_flight = {action for _, action in self.queue.generations(job.project_id)}
@@ -341,18 +365,24 @@ class Worker:
         # The limits as they are now (the settings page may have changed them), the same for every action here.
         limits = self.limits.current_limits()
         for action in startable:
+            state = readiness[action]
+            limit = None if state.model is None else limits.limit_for(state.model)
+            # Taken before asking whether the model is left alone, so a refusal just after it counts for both once.
+            attempt = None if limit is None else self.backoff.attempt(limit.key)
+            reason = None if attempt is None else self.backoff.reason(attempt.key)
+            if reason is not None:
+                waits.append((action, reason))
+                continue
             if len(claimed) >= free:
                 waits.append((action, self._busy_reason()))
                 continue
-            state = readiness[action]
-            limit = None if state.model is None else limits.limit_for(state.model)
             try:
                 reason = self.queue.start_generation(job, action, limit, state.exclusive)
             except DailyLimitError as error:
                 run.errors.append(self.pipeline.fail_target(job.project_id, job.scene, action, str(error)))
                 break
             if reason is None:
-                claimed.append(action)
+                claimed[action] = attempt
             else:
                 waits.append((action, reason))
         return waits
@@ -385,9 +415,10 @@ class Worker:
             candidates.append(action)
         return candidates
 
-    def _generate(self, job: Job, action: Action, redo: bool) -> None:
-        """Run one target of a job, in a thread of the pool."""
+    def _generate(self, job: Job, action: Action, redo: bool, attempt: Attempt | None) -> None:
+        """Run one target of a job, in a thread of the pool. attempt: its attempt at its model, None without one."""
         done = False
+        try_again = None if attempt is None else partial(self.backoff.refused, attempt)
         try:
             with log_context(job=job.id, project=job.project_id, scene=job.scene):
                 if job.kind == "change_take":
@@ -395,19 +426,22 @@ class Worker:
                     take, change = required(job.take, "A change has a take"), job.change or ""
                     self.pipeline.change_take(job.project_id, job.scene, action, take=take, change=change,
                                               references=job.references, shots=job.shots,
-                                              keep_as_rule=job.keep_as_rule, user_id=job.user_id)
+                                              keep_as_rule=job.keep_as_rule, user_id=job.user_id,
+                                              try_again=try_again)
                 else:
-                    self.pipeline.run_target(job.project_id, job.scene, action, redo=redo, user_id=job.user_id)
+                    self.pipeline.run_target(job.project_id, job.scene, action, redo=redo, user_id=job.user_id,
+                                             try_again=try_again)
             done = True
+            if attempt is not None:
+                self.backoff.made(attempt)
         finally:
-            try:
-                self.queue.finish_generation(job, action, done)
-            finally:
-                self._wake.set()
+            self.queue.finish_generation(job, action, done)
 
     def _collect(self) -> None:
-        """Take in the generations that ended since the last pass."""
+        """Take in the generations that ended since the last pass. One that was put off goes back first in its job's
+        list; a scene run finds it again, as its output still needs work."""
         for run in self._runs.values():
+            put_off: list[Action] = []
             for action, future in list(run.running.items()):
                 if not future.done():
                     continue
@@ -415,8 +449,14 @@ class Worker:
                 error = future.exception()
                 if error is None:
                     run.done.append(action)
+                elif isinstance(error, StepPutOffError):
+                    put_off.append(action)
                 else:
                     run.errors.append(error)
+            if put_off:
+                run.exhausted = False
+                if run.pending is not None:
+                    run.pending[:0] = put_off
 
     def _free_threads(self) -> int:
         return self.threads - sum(len(run.running) for run in self._runs.values())
@@ -429,7 +469,9 @@ class Worker:
         self._wake.clear()
 
     def _beat(self) -> None:
-        while not self._stopping.wait(HEARTBEAT_SECONDS):
+        """Keep the held jobs' heartbeats going, while the worker stops too: without them, another worker would take a
+        job it's still finishing for a dead worker's, and fail it."""
+        while not self._finished.wait(HEARTBEAT_SECONDS):
             if self._held:
                 self.queue.heartbeat(self._held)
 

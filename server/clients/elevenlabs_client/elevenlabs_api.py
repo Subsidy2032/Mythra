@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.clients.errors import ProblemKind, ProviderError, http_kind, http_out_of_credit, not_reached
+from server.clients.rate_limits import rate_limit_of
 
 API_URL = "https://api.elevenlabs.io"
 # MP3, which the voice, music and sound steps save their takes as, at the best quality every plan gets.
@@ -101,7 +102,7 @@ def _request(key: str, path: str, body: dict[str, Any] | None = None) -> bytes:
 def _exchange(
     key: str, path: str, body: dict[str, Any] | None = None, timeout: float = TIMEOUT_SECONDS
 ) -> tuple[bytes, Mapping[str, str]]:
-    """The answer's body and headers."""
+    """The answer's body and headers. Only a request that asks for something to be made has a body."""
     request = urllib.request.Request(
         API_URL + path,
         data=None if body is None else json.dumps(body).encode(),
@@ -115,7 +116,8 @@ def _exchange(
         kind = STATUS_KINDS.get(status or "") or http_kind(error.code)
         out_of_credit = status in OUT_OF_CREDIT_STATUSES or http_out_of_credit(error.code)
         detail = f"ElevenLabs refused the request (HTTP {error.code}): {text}"
-        refusal = ElevenLabsApiError(kind, detail, text, out_of_credit=out_of_credit)
+        limit = rate_limit_of(error.code, error.headers, nothing_made=body is not None)
+        refusal = ElevenLabsApiError(kind, detail, text, out_of_credit=out_of_credit, rate_limit=limit)
         refusal.status = status
         raise refusal from error
     except OSError as error:

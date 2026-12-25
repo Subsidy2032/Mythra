@@ -8,6 +8,7 @@ follows the API reference as ModelArk's console serves it
 (https://ai.byteplus.com/ark/region:ap-southeast-1/docs/image-generation-api, read 2026-12-23).
 """
 
+import functools
 import json
 import time
 import urllib.error
@@ -15,7 +16,8 @@ import urllib.request
 from collections.abc import Iterable
 from typing import Any
 
-from server.clients.errors import ProblemKind, ProviderError, http_kind, http_out_of_credit, not_reached
+from server.clients.errors import LONGEST_WAIT, ProblemKind, ProviderError, http_kind, http_out_of_credit, not_reached
+from server.clients.rate_limits import asked_again, file_rate_limit, rate_limit_of
 
 # Singapore (ap-southeast-1), where the account's key and models are. A key only works in its own region.
 API_URL = "https://ark.ap-southeast.bytepluses.com/api/v3"
@@ -76,10 +78,12 @@ def generate_image(key: str, body: dict[str, Any]) -> dict[str, Any]:
 
 
 def wait_for(key: str, task_id: str) -> dict[str, Any]:
-    """The task once it has ended (succeeded, failed, cancelled or expired)."""
+    """The task once it has ended (succeeded, failed, cancelled or expired). The task is paid for, so a status request
+    refused for a rate limit is asked again, for as long as the task is waited for."""
     deadline = time.monotonic() + TASK_TIMEOUT_SECONDS
+    ask = functools.partial(_request, key, f"{API_URL}{TASKS_PATH}/{task_id}")
     while True:
-        task = _request(key, f"{API_URL}{TASKS_PATH}/{task_id}")
+        task = asked_again(ask, deadline)
         if task["status"] in FINISHED:
             return task
         if time.monotonic() > deadline:
@@ -99,12 +103,18 @@ def check_key(key: str) -> None:
 
 
 def download(url: str) -> bytes:
-    """A finished task's video, from the link it gives (no key needed; it lasts 24 hours)."""
+    """A finished task's video, from the link it gives (no key needed; it lasts 24 hours), asked again for a few minutes
+    when it's refused for a rate limit."""
+    return asked_again(functools.partial(_download, url), time.monotonic() + LONGEST_WAIT)
+
+
+def _download(url: str) -> bytes:
     try:
         with urllib.request.urlopen(urllib.request.Request(url), timeout=REQUEST_TIMEOUT_SECONDS) as response:
             return response.read()
     except OSError as error:
-        raise ModelArkApiError("busy", f"BytePlus's video couldn't be downloaded: {error}") from error
+        detail = f"BytePlus's video couldn't be downloaded: {error}"
+        raise ModelArkApiError("busy", detail, rate_limit=file_rate_limit(error)) from error
 
 
 def code_kind(code: Any, fallback: ProblemKind) -> ProblemKind:
@@ -121,26 +131,30 @@ def _coded(code: Any, known: Iterable[str]) -> bool:
 
 
 def _request(key: str, url: str, body: bytes | None = None) -> Any:
+    """The API's answer. Only a request that asks for something to be made, a video task or an image, has a body."""
     headers = {"Content-Type": "application/json", "Authorization": f"Bearer {key}"}
     request = urllib.request.Request(url, data=body, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
             return json.load(response)
     except urllib.error.HTTPError as error:
-        raise _refusal(error.code, _error(error), error.reason) from error
+        raise _refusal(error, submits=body is not None) from error
     except OSError as error:
         raise ModelArkApiError("busy", f"BytePlus {not_reached(error)}") from error
 
 
-def _refusal(status: int, error: dict[str, Any], fallback: str) -> ModelArkApiError:
-    """The error for a request ModelArk refused: its answer's error ({"code", "message"}) and HTTP status."""
+def _refusal(refused: urllib.error.HTTPError, *, submits: bool) -> ModelArkApiError:
+    """The error for a request ModelArk refused, from its HTTP status and its answer's error ({"code", "message"}).
+    submits: whether the request asked for something to be made."""
+    status, error = refused.code, _error(refused)
     code, message = error.get("code"), error.get("message")
-    said = f"{message or fallback or 'no details'} ({code or 'no code'})"
+    said = f"{message or refused.reason or 'no details'} ({code or 'no code'})"
     return ModelArkApiError(
         code_kind(code, http_kind(status)),
         f"BytePlus refused the request (HTTP {status}): {said}",
         message,
         out_of_credit=_coded(code, OUT_OF_CREDIT_CODES) or http_out_of_credit(status),
+        rate_limit=rate_limit_of(status, refused.headers, nothing_made=submits),
     )
 
 

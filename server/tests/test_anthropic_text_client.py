@@ -54,7 +54,7 @@ def claude(monkeypatch):
         keys: list[str] = []
         answer: object = message(THINKING, text("A reply"))
 
-        def __init__(self, api_key):
+        def __init__(self, api_key, middleware):
             FakeClaude.keys.append(api_key)
             self.beta = SimpleNamespace(messages=SimpleNamespace(stream=self.stream))
 

@@ -262,7 +262,7 @@ def test_claudes_key_is_checked_by_listing_a_model(monkeypatch):
     asked = []
 
     class FakeClaude:
-        def __init__(self, api_key):
+        def __init__(self, api_key, middleware):
             self.models = SimpleNamespace(list=lambda limit: asked.append((api_key, limit)))
 
     monkeypatch.setattr(anthropic, "Anthropic", FakeClaude)
@@ -276,7 +276,8 @@ def test_a_key_claude_refuses_is_a_setup_problem(monkeypatch):
     def refuse(limit):
         raise anthropic.AuthenticationError("invalid x-api-key", response=response, body=None)
 
-    monkeypatch.setattr(anthropic, "Anthropic", lambda api_key: SimpleNamespace(models=SimpleNamespace(list=refuse)))
+    monkeypatch.setattr(anthropic, "Anthropic",
+                        lambda **options: SimpleNamespace(models=SimpleNamespace(list=refuse)))
     with pytest.raises(ProviderError) as caught:
         AnthropicClient.check_key("typo")
     assert caught.value.kind == "setup"

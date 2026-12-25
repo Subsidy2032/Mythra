@@ -1,11 +1,19 @@
 """Shared base for Anthropic platform clients, which call the Claude API with the official SDK and the key set on the
 settings page."""
 
+from collections.abc import Callable
+from typing import Any
+
 import anthropic
 
 from server.clients.api_keys import ApiKey, KeyCheck
 from server.clients.base_client import BaseClient, InputT, OutputT
-from server.clients.errors import ProviderError, http_kind, http_out_of_credit
+from server.clients.errors import ProblemKind, ProviderError, http_kind, http_out_of_credit
+from server.clients.rate_limits import rate_limit_of
+
+# The code of a 429 that isn't a rate limit: the account spent what its tier may in a month, so it goes on until the
+# next one or a higher tier (https://platform.claude.com/docs/en/api/errors, read 2026-12-25, not met in a call).
+SPEND_CAP_CODE = "enforced_spend_limit_reached"
 
 
 class ClaudeApiError(ProviderError):
@@ -26,17 +34,50 @@ class AnthropicClient(
     def check_key(cls, key: str) -> None:
         """Lists one model, which costs nothing (https://platform.claude.com/docs/en/api/models/list)."""
         try:
-            anthropic.Anthropic(api_key=key).models.list(limit=1)
+            claude(key).models.list(limit=1)
         except anthropic.APIStatusError as error:
-            raise refusal(error, "the list of models") from error
+            raise refusal(error, "the list of models", submits=False) from error
         except anthropic.APIConnectionError as error:
             raise ClaudeApiError("busy", f"The Claude API isn't reachable: {error}") from error
 
 
-def refusal(error: anthropic.APIStatusError, asked: str) -> ClaudeApiError:
-    """The error for a request the Claude API refused, asking for asked (a model's ID)."""
+def claude(key: str) -> anthropic.Anthropic:
+    """The SDK's client, which tries again by itself after a dropped connection or an error of the API's servers, but
+    not after a rate limit: it would sleep for as long as the API says, however long, with nothing to show for it and
+    no way to cancel. The worker waits instead (see server/production/backoff.py)."""
+    return anthropic.Anthropic(api_key=key, middleware=[_rate_limits_left_alone])
+
+
+def _rate_limits_left_alone(request: Any, call_next: Callable[[Any], Any]) -> Any:
+    """SDK middleware that marks a 429 as not to be tried again, as the API itself can: the SDK follows the answer's
+    x-should-retry (https://platform.claude.com/docs/en/api/errors#retries)."""
+    response = call_next(request)
+    if response.status_code == 429:
+        response.headers["x-should-retry"] = "false"
+    return response
+
+
+def refusal(error: anthropic.APIStatusError, asked: str, *, submits: bool) -> ClaudeApiError:
+    """The error for a request the Claude API refused, or stopped answering, asking for asked (a model's ID). submits:
+    whether it asked for something to be made."""
+    status = error.status_code
     # Running out of credits is a 400 like a request that isn't valid, recognized by its wording.
-    out_of_credit = "credit balance" in error.message.lower() or http_out_of_credit(error.status_code)
-    kind = "setup" if out_of_credit else http_kind(error.status_code)
-    detail = f"The Claude API refused {asked} (HTTP {error.status_code}): {error.message}"
-    return ClaudeApiError(kind, detail, out_of_credit=out_of_credit)
+    out_of_credit = (
+        "credit balance" in error.message.lower() or http_out_of_credit(status) or _error_code(error) == SPEND_CAP_CODE
+    )
+    # An error can still come once the reply has begun, whose status was 200: the API overloaded or failing partway.
+    # Part of the reply was made, so it's no rate limit to start over after.
+    begun = status < 400
+    kind: ProblemKind = "setup" if out_of_credit else "busy" if begun else http_kind(status)
+    said = f"stopped its reply to {asked}" if begun else f"refused {asked} (HTTP {status})"
+    detail = f"The Claude API {said}: {error.message}"
+    limit = rate_limit_of(status, error.response.headers, nothing_made=submits)
+    return ClaudeApiError(kind, detail, out_of_credit=out_of_credit, rate_limit=limit)
+
+
+def _error_code(error: anthropic.APIStatusError) -> str | None:
+    """The code that says which of a type's causes an error has, in its answer's error.details, when there is one."""
+    found: Any = error.body
+    for name in ("error", "details", "error_code"):
+        found = found.get(name) if isinstance(found, dict) else None
+    return found if isinstance(found, str) else None

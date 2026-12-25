@@ -42,7 +42,7 @@ from server.logs import log_context, log_event
 from server.production import changes, costs, crops, dependents, layers
 from server.production.audio import read_audio
 from server.production.captions import read_webvtt, render_srt
-from server.production.context import SeedSource, StepContext, client_for
+from server.production.context import SeedSource, StepContext, TryAgain, client_for
 from server.production.dependents import Dependent
 from server.production.editor import Timeline, edit_problems, timeline
 from server.production.failures import Failure, failure_of
@@ -158,6 +158,11 @@ SATISFIED = ("done", "skipped")
 
 class StepNotReadyError(Exception):
     """A step's dependencies aren't done yet, or its inputs aren't available."""
+
+
+class StepPutOffError(Exception):
+    """A step's model was refused for a rate limit before it made anything, and whoever ran the step will start it
+    again: nothing was saved, so its output is as it was."""
 
 
 class StepFailedError(Exception):
@@ -1388,12 +1393,21 @@ class Pipeline:
 
     @_logged
     def run_target(
-        self, project_id: str, scene: int | None, action: Action, *, redo: bool = False, user_id: int | None = None
+        self,
+        project_id: str,
+        scene: int | None,
+        action: Action,
+        *,
+        redo: bool = False,
+        user_id: int | None = None,
+        try_again: TryAgain | None = None,
     ) -> None:
         """Run a step for one target (in the scene, or a bible asset's with None), from the project as it is now, so
         it sees what other runs saved. Unless it's a redo, an output that no longer needs work (another run made it)
-        is left as it is. Its model call is recorded for user_id."""
-        ctx = self._context(project_id, scene, user_id=user_id)
+        is left as it is. Its model call is recorded for user_id. With try_again, a rate limit that kept anything from
+        being made is told to it, and when it says the target will be started again, this raises StepPutOffError and
+        leaves the output as it was; otherwise it fails the step, as any error does."""
+        ctx = self._context(project_id, scene, user_id=user_id, try_again=try_again)
         step = ctx.workflow.step(action.step)
         if not redo and self._state(ctx, step, action.target)[0] not in NEEDS_WORK:
             _info("step not needed", step=step.NAME, target=action.target.describe())
@@ -2050,6 +2064,7 @@ class Pipeline:
         shots: list[str] | None = None,
         keep_as_rule: bool = False,
         user_id: int | None = None,
+        try_again: TryAgain | None = None,
     ) -> None:
         """Make a new take of an image or video output (in the scene, or a bible asset's with None) from one of its
         takes, changed as described, such as "remove the water": the step's model gets the take with the words and
@@ -2061,9 +2076,9 @@ class Pipeline:
         now, so it stays done until that changes. It records the take it was changed from as its first input, so a
         chain of changes can be followed back, then the references, and a new seed for a model that takes one. A
         failure doesn't mark the output failed, since the take in use is still as it was. Its model call is recorded
-        for user_id.
+        for user_id. try_again is told of a rate limit, as run_target's is.
         """
-        ctx = self._context(project_id, scene, user_id=user_id)
+        ctx = self._context(project_id, scene, user_id=user_id, try_again=try_again)
         step, target = ctx.workflow.step(action.step), action.target
         with log_context(step=step.NAME, target=target.describe()):
             if step.NAME == ScriptStep.NAME:
@@ -2107,12 +2122,16 @@ class Pipeline:
 
     def _call_for_change(self, ctx: StepContext, step: Step, target: Target, take: int, client, request) -> Any:
         """The model's reply to a change of a take, raising StepFailedError, with what the person is told, when the
-        call fails; the failed call's cost is recorded without a take."""
+        call fails, or StepPutOffError when it'll be started again (see _put_off); the failed call's cost is recorded
+        without a take."""
         started = time.perf_counter()
         _info("take change started", take=take)
         try:
             return client.generate(request)
         except Exception as error:
+            if _put_off(ctx, error):
+                self._record_put_off(ctx, step, target, error, started, kind="change")
+                raise StepPutOffError(f"{step.NAME} was put off for {ctx.describe(target)}") from error
             costs.record_take(self.ledger, ctx, step, target, None, kind="change")
             failure = failure_of(error)
             log_event(logger, logging.WARNING if failure.expected else logging.ERROR, "take change failed",
@@ -2251,12 +2270,15 @@ class Pipeline:
 
     # Internals
 
-    def _context(self, project_id: str, scene: int | None = None, *, user_id: int | None = None) -> StepContext:
+    def _context(
+        self, project_id: str, scene: int | None = None, *, user_id: int | None = None,
+        try_again: TryAgain | None = None,
+    ) -> StepContext:
         """The project (and scene) as saved now. What its workflow calls a project and a scene is said from here on
         (see names.py)."""
         project = self.store.load_project(project_id)
         state = None if scene is None else self.store.load_scene(project_id, scene)
-        ctx = StepContext(self.store, project, state, user_id=user_id)
+        ctx = StepContext(self.store, project, state, user_id=user_id, try_again=try_again)
         try:
             with_names(ctx.workflow.names)
         except WorkflowError:
@@ -2516,6 +2538,9 @@ class Pipeline:
                     ],
                 )
         except Exception as error:
+            if _put_off(ctx, error):
+                self._record_put_off(ctx, step, target, error, started)
+                raise StepPutOffError(f"{step.NAME} was put off for {ctx.describe(target)}") from error
             # Provider errors are recorded too, so a failed shot shows up in status and can be retried. The slot keeps
             # what the person is told; the log, what went wrong (see failure_of).
             failure = failure_of(error)
@@ -2533,6 +2558,15 @@ class Pipeline:
             _info("step skipped", reason=plan.skip_reason)
         else:
             _info("step finished", take=take.number, seconds=_since(started))
+
+    def _record_put_off(
+        self, ctx: StepContext, step: Step, target: Target, error: Exception, started: float,
+        *, kind: ChargeKind = "take",
+    ) -> None:
+        """Record the refused call of a run that's put off, and log it. Nothing is saved: the output's state and error
+        stay as they were before the run."""
+        costs.record_take(self.ledger, ctx, step, target, None, kind=kind)
+        log_event(logger, logging.WARNING, "step put off", seconds=_since(started), error=str(error))
 
     # Costs, estimated as user_id works (costs.py)
 
@@ -2677,6 +2711,16 @@ def _made_with(ctx: StepContext, step: Step, slot: Slot, plan: Plan, model: str)
 
 def _since(started: float) -> float:
     return round(time.perf_counter() - started, 3)
+
+
+def _put_off(ctx: StepContext, error: Exception) -> bool:
+    """Whether a run that failed will be started again instead, since nothing was made that would be paid for twice: a
+    rate limit refused the request that submits, and it was the run's one model call. A run that made another before it
+    (a staged keyframe's layers) fails, since starting over would make that again. The context's try_again has the last
+    word."""
+    if ctx.try_again is None or not isinstance(error, ProviderError) or error.rate_limit is None:
+        return False
+    return error.rate_limit.nothing_made and len(ctx.calls) == 1 and ctx.try_again(error)
 
 
 def _traceback(error: Exception, failure: Failure) -> bool:

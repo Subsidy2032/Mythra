@@ -17,6 +17,7 @@ is raised.
 """
 
 import base64
+import functools
 import time
 import urllib.parse
 from contextlib import suppress
@@ -26,6 +27,7 @@ from server.clients.image_files import image_type
 from server.clients.openai_client import openai_api
 from server.clients.openai_client.openai_client import OpenAIClient
 from server.clients.payloads import TextInput
+from server.clients.rate_limits import asked_again
 from server.clients.usage import Usage
 from server.constants.ai_platforms import Model, ModelType
 
@@ -66,20 +68,21 @@ class OpenAITextClient(OpenAIClient[TextInput, str], model_type=ModelType.TEXT):
         return reply_text(answer)
 
 
-def finished(answer: dict[str, Any], key: str, *, sleep=time.sleep, clock=time.monotonic) -> dict[str, Any]:
+def finished(answer: dict[str, Any], key: str) -> dict[str, Any]:
     """A background response once it's done, asked for every POLL_SECONDS; cancelled, with an error, when it runs
-    past MAX_SECONDS."""
-    started = clock()
+    past MAX_SECONDS. It's paid for, so asking for it again after a rate limit goes on until then too."""
+    deadline = time.monotonic() + MAX_SECONDS
     path = f"/responses/{urllib.parse.quote(str(answer.get('id', '')), safe='')}"
+    ask = functools.partial(openai_api.get, path, key)
     while answer.get("status") in RUNNING:
-        if clock() - started > MAX_SECONDS:
+        if time.monotonic() > deadline:
             # Cancelled so it stops costing; a cancel that fails changes nothing for the call, which failed anyway.
             with suppress(openai_api.OpenAIApiError):
-                openai_api.post(f"{path}/cancel", {}, key)
+                openai_api.post(f"{path}/cancel", {}, key, submits=False)
             reason = f"it didn't finish within {MAX_SECONDS // 60} minutes, so it was cancelled"
             raise openai_api.OpenAIApiError("failed", f"{answer.get('model')}: {reason}", reason)
-        sleep(POLL_SECONDS)
-        answer = openai_api.get(path, key)
+        time.sleep(POLL_SECONDS)
+        answer = asked_again(ask, deadline)
     return answer
 
 

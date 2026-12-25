@@ -76,6 +76,21 @@ def test_a_model_without_a_price_records_its_usage_with_no_cost(pipeline, projec
     assert pipeline.ledger.project_spending(project_id).total == Spent(Decimal(0), unpriced=1)
 
 
+def test_a_refused_call_costs_nothing_though_its_model_has_no_price(pipeline, project_id, kit, db_sessions):
+    def refuse(prompt):
+        raise RuntimeError("refused")
+
+    kit.handlers[ModelType.TEXT] = refuse
+    scene = pipeline.new_scene(project_id)
+    with pytest.raises(StepFailedError):
+        pipeline.run(project_id, scene, "script")
+
+    [row] = charges(db_sessions)
+    assert (row.succeeded, row.usage, row.cost) == (False, {}, Decimal(0))
+    # So it isn't counted among the calls whose cost isn't known.
+    assert pipeline.ledger.project_spending(project_id).total == Spent(Decimal(0))
+
+
 def test_a_change_is_recorded_as_one(priced, pid, kit, user, db_sessions):
     scene = priced.new_scene(pid)
     produce(priced, pid, scene, marked=True)

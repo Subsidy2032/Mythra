@@ -1,4 +1,6 @@
+import threading
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import get_args
 
 import pytest
@@ -8,6 +10,7 @@ from sqlalchemy import func, select, update
 from server.constants.ai_platforms import ModelType
 from server.db.tables import JOB_KINDS, JOB_STATUSES, JobRow
 from server.production import failures, speaker_faces
+from server.production import worker as worker_module
 from server.production.jobs import JobFinishedError, JobKind, JobNotFoundError, JobStatus, _params
 from server.production.models import TakeInput
 from server.production.store import ProjectNotFoundError, SceneNotFoundError
@@ -257,6 +260,45 @@ def test_claiming_fails_stale_jobs_so_the_project_can_go_on(pipeline, queue, db_
 
     assert queue.claim("new").id == second.id
     assert queue.get(first.id).status == "failed"
+
+
+def test_a_stopping_worker_keeps_its_jobs_heartbeats_going_until_they_finish(worker, monkeypatch):
+    beats = []
+    # The jobs it holds finish by the third time it looks.
+    looks = iter([False, False, True])
+    monkeypatch.setattr(worker, "_finished", SimpleNamespace(wait=lambda seconds: next(looks)))
+    monkeypatch.setattr(worker.queue, "heartbeat", beats.append)
+    worker._held = frozenset([7])
+
+    worker.stop()
+    worker._beat()
+
+    assert beats == [{7}, {7}]
+
+
+def test_a_worker_told_to_stop_ends_its_heartbeats_too(worker, monkeypatch):
+    # Without taking over the process's signals.
+    monkeypatch.setattr(worker_module.signal, "signal", lambda *args: None)
+    worker.stop()
+    worker.run_forever()
+    assert worker._finished.is_set()
+
+
+def test_a_worker_is_woken_only_once_a_generation_counts_as_done(pipeline, queue, worker, project_id):
+    # Woken before, it could find nothing done and wait for a generation that has already ended.
+    done = []
+
+    class Wake(threading.Event):
+        def set(self):
+            done.extend(future.done() for run in worker._runs.values() for future in run.running.values())
+            super().set()
+
+    worker._wake = Wake()
+    scene = pipeline.new_scene(project_id)
+    queue.enqueue_run(project_id, scene, "run", step="script")
+
+    assert worker.run_once().status == "succeeded"
+    assert done == [True]
 
 
 def test_heartbeat_updates_only_running_jobs(pipeline, queue, db_sessions, project_id):

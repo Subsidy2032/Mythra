@@ -233,11 +233,14 @@ export type SlotStatus = {
   seed_from: SeedSource | null;
   // What the user has to do before it can run, such as marking the speaker's face; it isn't ready until then.
   needs: string | null;
+  // Why its step refuses to make it as things are, once nothing else holds it back, such as a sound effect that starts
+  // after its clip ends; no model was asked. A scene run makes it only if that stops holding.
+  refusal: string | null;
   // What the user set on it for its model (as on its slot).
   settings: SlotSettings;
   // While it needs work: what a scene run doesn't make that it waits for, directly or through what it's made from:
-  // reference images that aren't done, and outputs that need the user first. A scene run stops before an output with
-  // any, or with needs of its own.
+  // reference images that aren't done, outputs that need the user first, and outputs their step refuses to make. A
+  // scene run stops before an output with any, or with needs or a refusal of its own.
   waits_for: Output[];
 };
 
@@ -467,7 +470,10 @@ export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancell
 /** A step and the fields of its target that are set, as jobs record them. */
 export type JobTarget = { step: string } & Partial<Target>;
 
-/** A target a running job waits to start, and why: "Waits for kling/kling-4.0, which runs 1 at a time". */
+/**
+ * A target a running job waits to start, and why: "Waits for kling/kling-4.0, which runs 1 at a time". A scene run's
+ * start with what its steps refuse to make as things are (SlotStatus.refusal), which it only makes if that changes.
+ */
 export type JobWait = JobTarget & { reason: string };
 
 /**
@@ -497,7 +503,8 @@ export type Job = {
   status: JobStatus;
   // A running job starts no more targets once cancelled, and stops when those it's working on finish.
   cancel_requested: boolean;
-  // The targets it finished, those it's working on now, and those it waits to start (a model's limit, say).
+  // The targets it finished, those it's working on now, and those it waits to start (a model's limit, say) or can't
+  // make as things are.
   progress: JobTarget[];
   current: JobTarget[];
   // Whether one of those is an exclusive step's (the script): no edit of the project is saved beside it. Otherwise

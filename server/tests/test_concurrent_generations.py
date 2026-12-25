@@ -5,11 +5,12 @@ share one connection, which threads can't. Their handlers wait on events and bar
 shows that generations overlap, or don't, without depending on timing.
 """
 
+import json
 import threading
 from datetime import UTC, timedelta
 
 import pytest
-from conftest import DEFAULT_OUTPUTS, kit_mp3, kit_project, make_references
+from conftest import DEFAULT_OUTPUTS, kit_mp3, kit_project, make_references, script_dict
 from sqlalchemy import func, select, update
 
 from server.constants.ai_platforms import ModelType
@@ -568,6 +569,43 @@ def test_a_target_whose_dependencies_nothing_will_make_fails(live_pipeline, live
         "video can't run yet: scene 1, Shot 1 waits on voice for scene 1, Shot 1 (pending)"
     )
     assert kit.calls_of(ModelType.VIDEO) == []
+
+
+def test_a_scene_run_makes_an_effect_once_its_lengthened_shots_video_is_made(live_pipeline, live_queue, live_project,
+                                                                             kit):
+    bell = {"description": "A bell", "start_seconds": 5.0, "duration_seconds": 1.0}
+    tower = {"visual": "A bell tower", "seconds": 4, "sounds": [bell]}
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots=[tower]))
+    scene = scripted_scene(live_pipeline, live_project)
+    worker = make_worker(live_pipeline, live_queue)
+    first = live_queue.enqueue_run(live_project, scene, "run_all")
+    run_until_idle(worker, live_queue, live_project)
+    refused = live_queue.get(first.id)
+    assert refused.status == "failed"
+    assert "Effect 1 starts at 5s but Shot 1's clip is 4s" in refused.error
+
+    # Longer now, but the clip in use is the old one until the video is made again.
+    script = live_pipeline.script(live_project, scene)
+    script.shots[0].seconds = 6
+    live_pipeline.edit_script(live_project, scene, script)
+    gate = kit.handlers[ModelType.VIDEO] = Gate(ModelType.VIDEO)
+    second = live_queue.enqueue_run(live_project, scene, "run_all")
+    try:
+        worker.schedule()
+        assert gate.entered.wait(WAIT_SECONDS)
+        worker.schedule()
+        running = live_queue.get(second.id)
+        # Threads are free for the effect, which is left alone while its clip is too short.
+        assert (running.status, [each["step"] for each in running.current]) == ("running", ["video"])
+        assert running.waiting[0]["step"] == "sound_effect"
+    finally:
+        gate.opened.set()
+
+    run_until_idle(worker, live_queue, live_project)
+    finished = live_queue.get(second.id)
+    assert (finished.status, finished.error) == ("succeeded", None)
+    effect = live_pipeline.slot(live_project, scene, "sound_effect", shot="shot_01", effect="sfx_01")
+    assert (len(effect.takes), effect.selected) == (1, 1)
 
 
 def test_the_script_waits_until_nothing_else_in_the_project_runs(live_pipeline, live_queue, live_project, kit):

@@ -12,6 +12,10 @@ before its own: "redo the keyframe", then "make the video", makes the video from
 dependencies aren't done, with nothing earlier to make them, fails its job, as running the step directly would. A
 failure or a cancel stops a job from starting more targets; those it started finish, since they're paid for.
 
+A scene run never starts an output its step refuses to make as things are (Pipeline.scene_work), which calls no model
+and so isn't such a failure. It looks at it again each time it looks for what to start, makes it if what it's refused
+for has gone meanwhile, and otherwise makes the rest and ends failed, naming what it couldn't make.
+
 A target whose request a provider refused for a rate limit, making nothing, is put off rather than failed: the model is
 left alone for a while (server/production/backoff.py), and the target starts again from the beginning after it. Nothing
 that may have been paid for is started again (see Pipeline.run_target).
@@ -26,7 +30,7 @@ import signal
 import socket
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -46,6 +50,7 @@ from server.production.models import AssetKind, required
 from server.production.pipeline import (
     NEEDS_WORK,
     Pipeline,
+    Refused,
     StepFailedError,
     StepNotReadyError,
     StepPutOffError,
@@ -80,6 +85,8 @@ class _Run:
     errors: list[BaseException] = field(default_factory=list)
     # What it waits to start and why, as last recorded on the job.
     waits: list[tuple[Action, str]] = field(default_factory=list)
+    # What of a scene run's its steps refuse to make, as of its last look: not failures, so the rest is still made.
+    refused: list[Refused] = field(default_factory=list)
     cancelled: bool = False
     # Whether it has nothing left to start: its list is empty, or a scene run found nothing to do.
     exhausted: bool = False
@@ -264,22 +271,28 @@ class Worker:
             return
         with log_context(job=job.id, project=job.project_id, scene=job.scene):
             if run.errors:
-                first = run.errors[0]
-                failure = _failure(first)
-                message = failure.message
-                if len(run.errors) > 1:
-                    message += f" (and {len(run.errors) - 1} more failed)"
-                self.queue.finish(job.id, "failed", message)
-                traceback = not failure.expected and not isinstance(first, ProviderError)
-                log_event(logger, logging.WARNING if failure.expected else logging.ERROR, "job failed",
-                          exc_info=first if traceback else False, error=failure.detail, ref=failure.ref,
-                          more=len(run.errors) - 1 or None)
+                self._fail(job, run.errors)
             elif run.cancelled:
                 self.queue.finish(job.id, "cancelled")
                 log_event(logger, logging.INFO, "job cancelled", done=len(run.done))
+            elif run.refused:
+                lead = "Everything else it could make is made, but " if run.done else ""
+                self._fail(job, [each.error() for each in run.refused], lead)
             else:
                 self.queue.finish(job.id, "succeeded")
                 log_event(logger, logging.INFO, "job finished", done=len(run.done))
+
+    def _fail(self, job: Job, errors: Sequence[BaseException], lead: str = "") -> None:
+        """End a job as failed, telling the first of its errors, after lead, and how many more there are."""
+        first, more = errors[0], len(errors) - 1
+        failure = _failure(first)
+        message = lead + failure.message
+        if more:
+            message += f" (and {more} more failed)"
+        self.queue.finish(job.id, "failed", message)
+        traceback = not failure.expected and not isinstance(first, ProviderError)
+        log_event(logger, logging.WARNING if failure.expected else logging.ERROR, "job failed",
+                  exc_info=first if traceback else False, error=failure.detail, ref=failure.ref, more=more or None)
 
     # Targets
 
@@ -297,13 +310,15 @@ class Worker:
         claimed: dict[Action, Attempt | None] = {}
         try:
             candidates = self._candidates(run)
+            # First, so the person sees what won't be made while the run can still be stopped, or the script fixed.
+            waits += [(each.action, each.reason) for each in run.refused]
             if not candidates:
                 # A scene run waits while anything in the project may still make more of its outputs ready.
                 run.exhausted = run.pending is not None or not (run.running or self._project_busy(job))
             elif self._free_threads() == 0:
-                waits = [(action, self._busy_reason()) for action in candidates]
+                waits += [(action, self._busy_reason()) for action in candidates]
             else:
-                waits = self._claim(run, candidates, claimed)
+                waits += self._claim(run, candidates, claimed)
         except Exception as error:
             run.errors.append(error)
         self._set_waiting(run, waits if run.starting else [])
@@ -402,12 +417,16 @@ class Worker:
         return any(other.id < job.id for other in self.queue.for_project(job.project_id, ("queued", "running")))
 
     def _candidates(self, run: _Run) -> list[Action]:
-        """The job's targets that it isn't generating already: what's left of its list, or what can run in its scene."""
+        """The job's targets that it isn't generating already: what's left of its list, or what can run in its scene
+        (noting on the run what can't, since its step refuses it)."""
         if run.pending is not None:
             return [action for action in run.pending if action not in run.running]
         job = run.job
+        work = self.pipeline.scene_work(job.project_id, required(job.scene, "A scene run has a scene"))
+        # One it's making still needs work until it's saved, and an edit meanwhile can have its step refuse it.
+        run.refused = [each for each in work.refused if each.action not in run.running]
         candidates = []
-        for action in self.pipeline.next_actions(job.project_id, required(job.scene, "A scene run has a scene")):
+        for action in work.actions:
             if action in run.running:
                 continue
             if run.done.count(action) >= MAX_RUNS_PER_ACTION:

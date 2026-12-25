@@ -169,6 +169,43 @@ test("running the scene says what it will make, and its shots wait for the refer
   await expect(shots(page).nth(2).getByRole("link", { name: "Lip sync: Done, take 1" })).toBeVisible();
 });
 
+test("running the scene says what can't be made as it is, makes the rest and ends saying so", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  const script = await call("GET", "/projects/night-signal/scenes/1/script");
+  script.shots[0].sounds[0].start_seconds = 5;
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: script });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await moveJobs(request, "finish");
+  await openScene(page);
+
+  const late = "Effect 1 starts at 5s but Shot 1's clip is 4s; move it or lengthen the shot";
+  await page.getByRole("button", { name: "Run scene" }).click();
+  const dialog = page.getByRole("dialog", { name: "Run scene 1?" });
+  // Neither the effect nor the subtitles, which caption it, is counted or priced.
+  await expect(dialog.getByRole("list").first().getByRole("listitem")).toHaveText(["Music1about $0.10"]);
+  await expect(dialog).toContainText("That's about $0.10, at one take of each.");
+  await expect(dialog.getByRole("list").nth(2).getByRole("listitem")).toHaveText([
+    `Sound effects · Shot 1, Effect 1 and Subtitles ${late}`,
+  ]);
+  await dialog.getByRole("button", { name: "Run" }).click();
+  await expect(jobsBar(page)).toContainText("Everything in Scene 1");
+  // The jobs bar says it while the run goes on.
+  await moveJobs(request, "start");
+  await expect(jobsBar(page)).toContainText(`Sound effects · Scene 1, Shot 1, Effect 1: ${late} (and 1 more waiting)`);
+  await moveJobs(request, "finish");
+
+  await expect(jobsBar(page).getByRole("alert")).toContainText(
+    `failed: Everything else it could make is made, but sound_effect failed for scene 1, Shot 1, Effect 1: ${late}`,
+  );
+  await expect(page.getByRole("link", { name: "Music: Done, take 1" })).toBeVisible();
+  // With nothing else a run could make, the button says why.
+  const run = page.getByRole("button", { name: "Run scene" });
+  await expect(run).toBeDisabled();
+  await expect(run).toHaveAttribute(
+    "title", `Sound effects · Shot 1, Effect 1 and Subtitles can't be made as the scene is now: ${late}`,
+  );
+});
+
 test("lip sync shows where it finds the speaker, and a mark on their face is used instead", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await produceScene(call, request);

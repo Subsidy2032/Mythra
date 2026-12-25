@@ -170,6 +170,9 @@ export function TakeDrawer({
   const needed = needsWork(status.state);
   // Turned off by the user: only turning it back on, and looking at its takes, are left.
   const off = status.state === "skipped";
+  // Another take was asked for and failed, so the take in use can be kept instead. Not when that take is what's wrong
+  // (a failed output without an error on its slot), which keeping it can't put right.
+  const redoFailed = state === "failed" && slot.error !== null && slot.selected !== null;
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const [pending, startTransition] = useTransition();
@@ -366,12 +369,17 @@ export function TakeDrawer({
                 Use take {take.number}
               </button>
             )}
-            {state === "stale" && (
+            {(state === "stale" || redoFailed) && (
               <button
                 type="button"
                 className={controls.secondary}
                 disabled={pending || editsWait}
-                title={busyTitle ?? "Keep the take in use although what it was made from changed"}
+                title={
+                  busyTitle ??
+                  (redoFailed
+                    ? "Keep the take in use instead of making another"
+                    : "Keep the take in use although what it was made from changed")
+                }
                 onClick={() => run(() => keepTake(projectId, output))}
               >
                 Keep as it is

@@ -501,9 +501,9 @@ def main() -> None:
 
 
 def _failure(error: BaseException) -> Failure:
-    """How a job's failure is told and logged. A step's failure was already told on its slot, and logged, as was
-    what kept a step from running; a missing shot or image is a problem with the project, written for the person (a
-    KeyError or an IndexError is a bug). Anything else goes by failure_of."""
+    """How a job's failure is told and logged. A step's failure was already told on its slot or by its output's
+    status, and logged, as was what kept a step from running; a missing shot or image is a problem with the project,
+    written for the person (a KeyError or an IndexError is a bug). Anything else goes by failure_of."""
     project = isinstance(error, (StepFailedError, StepNotReadyError, ValueError, LookupError))
     if project and not isinstance(error, (KeyError, IndexError)):
         message = str(error) or type(error).__name__

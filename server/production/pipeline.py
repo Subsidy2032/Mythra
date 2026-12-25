@@ -5,8 +5,11 @@ Every output is a slot of takes. A slot's state is worked out from what's on dis
     pending  nothing generated yet
     done     the selected take was made from the current inputs
     skipped  there was nothing to generate for the current inputs
-    failed   the last run failed, or the selected take is unusable
+    failed   the last run failed at making it, or the selected take is unusable
     stale    the inputs changed since the selected take (or skip) was made
+
+What the step's plan refuses (a sound effect that starts after its clip ends) isn't a failure: it's pending, or stale
+with a take, saying why for as long as that holds, whether or not a run was tried meanwhile.
 
 A step can run for a target once all of its dependencies are done or skipped.
 """
@@ -167,7 +170,8 @@ class StepPutOffError(Exception):
 
 
 class StepFailedError(Exception):
-    """A step ran and failed; the error is also saved on the slot."""
+    """A step ran and failed. What went wrong making the output is also saved on its slot; what its plan refused before
+    that isn't, since the output's status says it for as long as it holds."""
 
 
 @dataclass(frozen=True)
@@ -178,7 +182,8 @@ class SlotStatus:
     ready: bool
     takes: int
     selected: int | None
-    # Why the slot failed, or why its inputs can't be built yet.
+    # What keeps it from being made now, or else why its last run failed, why its take is out of date or unusable, or
+    # why it isn't needed.
     message: str | None = None
     # The seed the next run uses and where it comes from (StepContext.seed); None for a new one each run.
     seed: int | None = None
@@ -2359,7 +2364,8 @@ class Pipeline:
         if plan is not None and plan.skip_reason is not None:
             return ("stale" if slot.selected is not None else "skipped"), plan.skip_reason
         if slot.error is not None:
-            return "failed", slot.error
+            # What keeps it from being made now, before why its last run failed, which is said again once it can be.
+            return "failed", message or slot.error
         if slot.skipped_hash is not None:
             return ("skipped" if made_from_plan(slot.skipped_hash) else "stale"), message
         take = slot.selected_take()
@@ -2500,6 +2506,7 @@ class Pipeline:
         slot = ctx.slot(step.NAME, target)
         started = time.perf_counter()
         _info("step started")
+        plan = None
         try:
             plan = ctx.plan(step, target)
             input_hash = ctx.plan_hash(plan)
@@ -2541,6 +2548,12 @@ class Pipeline:
                     ],
                 )
         except Exception as error:
+            if plan is None and isinstance(error, StepError):
+                # Refused before any model was called, so the output is left as it was: its status plans it again each
+                # time, and says this itself for as long as it holds (see _state). Only the plan's refusals are: what
+                # a run finds wrong after it, status can't see, so it's recorded below.
+                log_event(logger, logging.WARNING, "step failed", seconds=_since(started), error=str(error))
+                raise StepFailedError(f"{step.NAME} failed for {ctx.describe(target)}: {error}") from error
             if _put_off(ctx, error):
                 self._record_put_off(ctx, step, target, error, started)
                 raise StepPutOffError(f"{step.NAME} was put off for {ctx.describe(target)}") from error

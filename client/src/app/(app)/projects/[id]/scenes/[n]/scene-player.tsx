@@ -4,7 +4,7 @@ import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { StateBadge } from "@/components/state-badge";
 import type { Editing, Names, Project, ProjectRules } from "@/lib/api";
-import { needsWork, type Board, type CellState } from "@/lib/scene-board";
+import { needsWork, problemOf, type Board, type CellState } from "@/lib/scene-board";
 import { endCardLabel } from "@/lib/transitions";
 import { keyframeStep } from "@/lib/workflow";
 
@@ -61,6 +61,7 @@ export function ScenePlayer({
   const poster = posterCell ? selectedUrl(project, posterCell) : null;
   const queued = state === "queued" || state === "making";
   const note = state === "done" || state === "skipped" ? null : notes(names)[state];
+  const problem = queued || state === "waiting" ? null : problemOf(status);
   const whole = `The whole ${names.scene}`;
   return (
     <section className={styles.scriptCard} aria-labelledby="scene-video">
@@ -135,8 +136,7 @@ export function ScenePlayer({
         </p>
       )}
       {note && <p className={state === "stale" || state === "failed" ? styles.message : controls.hint}>{note}</p>}
-      {/* Why it failed, or what keeps it from being put together again, such as a transition that doesn't fit. */}
-      {(state === "failed" || state === "stale") && status.message && <p className={styles.message}>{status.message}</p>}
+      {problem && <p className={styles.message}>{problem}</p>}
       {needsWork(status.state) && status.ready && (
         <div className={styles.cardActions}>
           <ActionButton

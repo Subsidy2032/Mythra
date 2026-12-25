@@ -15,6 +15,7 @@ import {
   makingInScene,
   outputKey,
   parseOutputKey,
+  problemOf,
   progressOf,
   runSummary,
   shotWaitsFor,
@@ -134,6 +135,22 @@ it("sets the scene's video apart from its other outputs, with the captions it pl
   expect(board.captions?.key).toBe("subtitles");
   expect(board.sceneCells.map((cell) => cell.key)).toEqual(["music", "subtitles"]);
   expect(runSummary(board).map(({ step }) => step.name)).toContain("assembly");
+});
+
+it("says what's wrong with an output a player shows, but not that it waits for what it's made from", () => {
+  const problem = (state: SlotState, fields: Partial<SlotStatus> = {}) =>
+    problemOf(status("assembly", {}, { state, message: "The dissolve doesn't fit", ...fields }));
+
+  expect(problem("failed")).toBe("The dissolve doesn't fit");
+  expect(problem("failed", { ready: false })).toBe("The dissolve doesn't fit");
+  // Never put together, or out of date, it can't be put together as it is.
+  expect(problem("pending", { takes: 0, selected: null })).toBe("The dissolve doesn't fit");
+  expect(problem("stale")).toBe("The dissolve doesn't fit");
+  expect(problem("stale", { message: null })).toBeNull();
+  expect(problem("pending", { ready: false })).toBeNull();
+  expect(problem("stale", { ready: false })).toBeNull();
+  expect(problem("done")).toBeNull();
+  expect(problem("skipped")).toBeNull();
 });
 
 it("keeps a shot the script no longer has, after the script's", () => {

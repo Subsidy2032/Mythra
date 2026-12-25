@@ -435,6 +435,28 @@ test("a failed job says why, and stopping cancels what waits", async ({ page, re
   ]);
 });
 
+test("the take in use is kept when making another fails", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await moveJobs(request, "finish");
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "voice", shot: "shot_01" } });
+  await moveJobs(request, "fail", "The speech model is down");
+  await openScene(page);
+
+  await shots(page).nth(1).getByRole("link", { name: "Voice: Failed, take 1" }).click();
+  await expect(drawer(page)).toContainText("The speech model is down");
+  const keep = drawer(page).getByRole("button", { name: "Keep as it is" });
+  await expect(keep).toHaveAttribute("title", "Keep the take in use instead of making another");
+  const { length } = (await apiState(request)).jobs;
+  await keep.click();
+
+  await expect(keep).toHaveCount(0);
+  await expect(drawer(page)).not.toContainText("The speech model is down");
+  await page.keyboard.press("Escape");
+  await expect(shots(page).nth(1).getByRole("link", { name: "Voice: Done, take 1" })).toBeVisible();
+  expect((await apiState(request)).jobs).toHaveLength(length);
+});
+
 test("a running job holds back deleting the scene it makes in, not other edits, and a scene can be deleted after", async ({ page, request }) => {
   await project(request, { scripted: true });
   const call = await asAlice(request);

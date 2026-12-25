@@ -79,6 +79,7 @@ from server.production.steps.base_step import Scope, Step
 from server.production.steps.tracks import track_kind, track_steps
 from server.production.suggestions import SuggestionField
 from server.production.target import Target
+from server.production.uploads import ACCEPTED
 from server.production.workflow import Workflow, WorkflowFile, workflow_file
 
 
@@ -1015,6 +1016,8 @@ class ProjectRulesOut(BaseModel):
     mix: MixOut
     # The extensions of the audio formats tracks and voice recordings can be in.
     audio_extensions: list[str]
+    # The extensions of the files that can be uploaded as a take, by the media of its step.
+    upload_extensions: dict[StepMedia, list[str]]
     # A model is chosen for each type, for every step of that type.
     model_types: list[ModelType]
     # The type of model each step that uses one takes, by step: a project's models are chosen per step
@@ -1053,6 +1056,7 @@ class ProjectRulesOut(BaseModel):
             min_crop_width=MIN_CROP_WIDTH,
             mix=MixOut.current(),
             audio_extensions=list(AUDIO_EXTENSIONS.values()),
+            upload_extensions={MEDIA[kind]: list(extensions) for kind, extensions in ACCEPTED.items()},
             model_types=list(ModelType),
             model_steps={step.NAME: step.MODEL_TYPE for step in _steps() if step.MODEL_TYPE},
             track_kinds=[TrackKindOut.of(kind) for kind in track_steps()],

@@ -1,0 +1,338 @@
+"""Uploading a take made elsewhere: the file is read as what it is, whatever its name says, and kept in its own format,
+converted, or refused with what's wrong with it. The files are made here, by PyAV and OpenCV."""
+
+import io
+import json
+import struct
+from fractions import Fraction
+from typing import cast
+
+import av
+import cv2
+import numpy as np
+import pytest
+from av.audio.stream import AudioStream
+from av.video.stream import VideoStream
+from conftest import kit_mp3, kit_png, make_references, produce, script_dict, shot, states, wav
+from mutagen.mp4 import MP4, MP4Cover
+from test_assembly import color_at, near
+
+from server.clients.mock_client.mock_mp4 import mp4, panning
+from server.constants.ai_platforms import ModelType
+from server.production import uploads
+from server.production.pipeline import STEPS_BY_NAME
+from server.production.uploads import ACCEPTED, read_upload
+
+RED, GREEN, BLUE, GREY = (200, 40, 40), (40, 200, 40), (40, 40, 200), (128, 128, 128)
+WIDTH, HEIGHT = 160, 96
+
+
+def corners(width: int = 64, height: int = 32) -> np.ndarray:
+    """An RGB picture of four colours: red and green over blue and grey."""
+    picture = np.zeros((height, width, 3), np.uint8)
+    picture[: height // 2, : width // 2], picture[: height // 2, width // 2 :] = RED, GREEN
+    picture[height // 2 :, : width // 2], picture[height // 2 :, width // 2 :] = BLUE, GREY
+    return picture
+
+
+def picture_file(extension: str, pixels: np.ndarray) -> bytes:
+    """The picture (RGB or RGBA) as a file of the format: a PNG, a JPEG or a lossless WebP."""
+    order = cv2.COLOR_RGBA2BGRA if pixels.shape[2] == 4 else cv2.COLOR_RGB2BGR
+    options = {".jpg": [cv2.IMWRITE_JPEG_QUALITY, 95], ".webp": [cv2.IMWRITE_WEBP_QUALITY, 101]}
+    return cv2.imencode(extension, cv2.cvtColor(pixels, order), options.get(extension, []))[1].tobytes()
+
+
+def sideways_jpeg() -> bytes:
+    """The corners as a phone stores a picture taken upright: on its side, with an EXIF orientation (6) that says to
+    turn it clockwise to show it."""
+    jpeg = picture_file(".jpg", corners())
+    # A big-endian TIFF with one entry: tag 0x0112 (the orientation), one 16-bit number, 6.
+    exif = b"Exif\0\0MM\0*" + struct.pack(">IHHHIHHI", 8, 1, 0x0112, 3, 1, 6, 0, 0)
+    return jpeg[:2] + b"\xff\xe1" + struct.pack(">H", len(exif) + 2) + exif + jpeg[2:]
+
+
+def pixels_of(png: bytes) -> np.ndarray:
+    """The PNG's pixels, as RGBA."""
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    with av.open(io.BytesIO(png), "r") as source:
+        return next(source.decode(video=0)).to_ndarray(format="rgba")
+
+
+def corner_colors(png: bytes) -> list[tuple[int, ...]]:
+    """The colours near the PNG's corners: top left, top right, bottom left, bottom right."""
+    pixels = pixels_of(png)
+    height, width = pixels.shape[:2]
+    return [tuple(int(value) for value in pixels[y, x, :3]) for y in (3, height - 4) for x in (3, width - 4)]
+
+
+def media_file(container: str, *, video: str | None = None, sound: str | None = None, color=GREEN, seconds=4) -> bytes:
+    """A file of the FFmpeg container, with a picture of one colour and silence, each in its codec (None for none)."""
+    output = io.BytesIO()
+    with av.open(output, "w", format=container) as target:
+        picture = noise = None
+        if video:
+            picture = cast(VideoStream, target.add_stream(video, rate=8))
+            picture.width, picture.height, picture.pix_fmt = WIDTH, HEIGHT, "yuv420p"
+        if sound:
+            noise = cast(AudioStream, target.add_stream(sound, rate=48_000, layout="stereo"))
+        if picture:
+            for index in range(8 * seconds):
+                frame = av.VideoFrame.from_ndarray(np.full((HEIGHT, WIDTH, 3), color, np.uint8), format="rgb24")
+                frame.pts, frame.time_base = index, Fraction(1, 8)
+                target.mux(picture.encode(frame))
+            target.mux(picture.encode())
+        if noise:
+            silence = av.AudioFrame.from_ndarray(np.zeros((1, 2 * 48_000 * seconds), np.int16), "s16", "stereo")
+            silence.sample_rate, silence.pts = 48_000, 0
+            resampler = av.AudioResampler(noise.format, noise.layout, noise.rate, noise.frame_size or None)
+            for frame in [*resampler.resample(silence), *resampler.resample(None)]:
+                target.mux(noise.encode(frame))
+            target.mux(noise.encode())
+    return output.getvalue()
+
+
+def plain_mp4() -> bytes:
+    return mp4(WIDTH, HEIGHT, RED, panning(WIDTH, HEIGHT, 4))
+
+
+def turned_mp4(*matrix: int) -> bytes:
+    """A video whose track says how to turn it when it's shown, by the first five numbers of its matrix (a, b, u, c, d;
+    1 for a whole)."""
+    data = plain_mp4()
+    start = data.index(struct.pack(">5I", 0x10000, 0, 0, 0, 0x10000), data.index(b"tkhd"))
+    return data[:start] + struct.pack(">5i", *(number * 0x10000 for number in matrix)) + data[start + 20 :]
+
+
+@pytest.fixture
+def scene(pipeline, project_id, kit):
+    """A scene of one shot with a narrated line, its script written and its reference images made."""
+    script = script_dict([shot("The town at dawn", location="town", line="Nobody expected him back.")])
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script)
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    make_references(pipeline, project_id, scene)
+    return scene
+
+
+def test_every_step_that_takes_an_upload_says_what_it_can_be():
+    kinds = {step.EXTENSION for step in STEPS_BY_NAME.values() if step.UPLOADABLE}
+    assert kinds == set(ACCEPTED)
+    with pytest.raises(ValueError, match="can't be uploaded"):
+        read_upload(".json", b"{}")
+
+
+def test_a_file_can_only_be_so_large(monkeypatch):
+    data = kit_png("hero")
+    monkeypatch.setattr(uploads, "MAX_UPLOAD_BYTES", 1024 * 1024)
+    assert read_upload(".png", data).data == data
+    with pytest.raises(ValueError, match="A file can be at most 1 MB"):
+        read_upload(".png", data + bytes(1024 * 1024))
+
+
+# Images
+
+
+def test_a_png_is_kept_as_it_is():
+    upload = read_upload(".png", kit_png("hero"))
+    assert (upload.data, upload.extension, upload.seconds) == (kit_png("hero"), ".png", None)
+
+
+@pytest.mark.parametrize("extension", [".jpg", ".webp"])
+def test_other_images_become_pngs(extension):
+    upload = read_upload(".png", picture_file(extension, corners()))
+    assert upload.extension == ".png"
+    assert pixels_of(upload.data).shape == (32, 64, 4)
+    assert all(map(near, corner_colors(upload.data), [RED, GREEN, BLUE, GREY]))
+
+
+def test_a_converted_image_keeps_its_transparency():
+    pixels = np.dstack([corners(), np.full((32, 64), 255, np.uint8)])
+    pixels[:, 32:, 3] = 0
+    converted = pixels_of(read_upload(".png", picture_file(".webp", pixels)).data)
+    assert (converted[0, 0, 3], converted[0, 63, 3]) == (255, 0)
+
+
+def test_a_photo_stored_on_its_side_is_turned_upright():
+    upload = read_upload(".png", sideways_jpeg())
+    assert pixels_of(upload.data).shape == (64, 32, 4)
+    # Turned clockwise: what was stored at the left is at the top.
+    assert all(map(near, corner_colors(upload.data), [BLUE, RED, GREY, GREEN]))
+
+
+@pytest.mark.parametrize(("data", "message"), [
+    (b"not a picture", "A picture has to be a PNG, JPEG or WebP image"),
+    (b'<svg xmlns="http://www.w3.org/2000/svg"/>', "A picture has to be a PNG, JPEG or WebP image"),
+    (kit_png("half")[:60], "The picture can't be read as an image"),
+    (picture_file(".png", np.zeros((1, 8193, 3), np.uint8)), "A picture can be at most 8192 pixels wide and tall"),
+], ids=["text", "svg", "half-a-png", "too-wide"])
+def test_what_isnt_a_picture_is_refused_and_leaves_nothing_behind(pipeline, project_id, store, scene, data, message):
+    before = sorted(store.media.keys())
+    with pytest.raises(ValueError, match=message):
+        pipeline.upload(project_id, scene, "keyframe", data, shot="shot_01")
+    with pytest.raises(ValueError, match=message):
+        pipeline.upload_asset(project_id, "location", "town", data)
+
+    assert pipeline.slot(project_id, scene, "keyframe", shot="shot_01").takes == []
+    assert len(pipeline.asset_slot(project_id, "location", "town").takes) == 1
+    assert sorted(store.media.keys()) == before
+
+
+def test_the_same_photo_again_leaves_what_was_made_from_it_done(pipeline, project_id, scene):
+    photo = picture_file(".jpg", corners())
+    pipeline.upload_asset(project_id, "location", "town", photo)
+    pipeline.run(project_id, scene, "keyframe")
+
+    pipeline.upload_asset(project_id, "location", "town", photo)
+
+    assert len(pipeline.asset_slot(project_id, "location", "town").takes) == 3
+    assert states(pipeline, project_id, scene, "keyframe") == {("keyframe", "shot_01"): "done"}
+
+
+# Sound
+
+
+@pytest.mark.parametrize(("data", "extension", "media_type"), [
+    (kit_mp3("line", 2.0), ".mp3", "audio/mpeg"),
+    (wav(2.0), ".wav", "audio/wav"),
+    (media_file("flac", sound="flac", seconds=2), ".flac", "audio/flac"),
+    (media_file("ipod", sound="aac", seconds=2), ".m4a", "audio/mp4"),
+], ids=["mp3", "wav", "flac", "m4a"])
+def test_sound_keeps_its_format(client, pipeline, project_id, scene, data, extension, media_type):
+    voice = f"/projects/{project_id}/scenes/{scene}/slots/voice"
+    # Whatever its name says.
+    uploaded = client.post(voice + "/takes", params={"shot": "shot_01"}, files={"file": ("line.mp3", data)})
+    assert uploaded.status_code == 201
+    assert uploaded.json()["takes"][-1]["duration_seconds"] == pytest.approx(2.0, abs=0.1)
+    assert pipeline.take_path(project_id, scene, "voice", shot="shot_01").suffix == extension
+
+    served = client.get(voice + "/file", params={"shot": "shot_01", "download": True})
+    assert (served.content, served.headers["content-type"]) == (data, media_type)
+    assert served.headers["content-disposition"].endswith(f'voice{extension}"')
+
+
+def test_uploaded_music_says_how_long_it_is(pipeline, project_id, kit):
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(music_needed=True))
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+
+    pipeline.upload(project_id, scene, "music", wav(6.0))
+
+    assert pipeline.slot(project_id, scene, "music").takes[-1].duration_seconds == 6.0
+
+
+def test_a_scene_is_made_with_an_uploaded_wav_voice(pipeline, project_id, kit):
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    pipeline.upload(project_id, scene, "voice", wav(2.0), shot="shot_02")
+
+    produce(pipeline, project_id, scene, marked=True)
+
+    [request] = kit.calls_of(ModelType.LIPSYNC)
+    assert request.audio == wav(2.0)
+    assert states(pipeline, project_id, scene, "lipsync")[("lipsync", "shot_02")] == "done"
+    assert states(pipeline, project_id, scene, "assembly") == {("assembly", None): "done"}
+
+
+def test_a_given_length_doesnt_excuse_a_file_that_isnt_sound(pipeline, project_id, scene):
+    with pytest.raises(ValueError, match="isn't MP3, WAV, M4A, Ogg or FLAC audio"):
+        pipeline.upload(project_id, scene, "voice", b"my recording", shot="shot_01", duration_seconds=2.0)
+    assert pipeline.slot(project_id, scene, "voice", shot="shot_01").takes == []
+
+
+# Video
+
+
+def test_videos_keep_their_bytes_and_format(client, pipeline, project_id, scene):
+    pipeline.run(project_id, scene, "keyframe")
+    video = f"/projects/{project_id}/scenes/{scene}/slots/video"
+    for data, extension, media_type in [
+        (plain_mp4(), ".mp4", "video/mp4"),
+        (media_file("mov", video="libx264", sound="pcm_s16le"), ".mov", "video/mp4"),
+        (media_file("webm", video="libvpx", sound="libopus"), ".webm", "video/webm"),
+        (media_file("matroska", video="libx264", sound="flac"), ".mkv", "video/x-matroska"),
+    ]:
+        # Whatever its name says.
+        uploaded = client.post(video + "/takes", params={"shot": "shot_01"}, files={"file": ("cut.mp4", data)})
+        assert uploaded.status_code == 201, extension
+        assert pipeline.take_path(project_id, scene, "video", shot="shot_01").suffix == extension
+        served = client.get(video + "/file", params={"shot": "shot_01"})
+        assert (served.content, served.headers["content-type"]) == (data, media_type)
+        assert pipeline.scene_length(project_id, scene).shots["shot_01"] == 4
+
+
+@pytest.mark.parametrize(("container", "codec", "extension"), [
+    ("mp4", "libx265", ".mp4"), ("mov", "libx265", ".mov"), ("webm", "libvpx-vp9", ".webm"),
+])
+def test_a_video_can_have_any_codec_assembly_reads(container, codec, extension):
+    data = media_file(container, video=codec, seconds=1)
+    assert read_upload(".mp4", data) == uploads.Upload(data, extension)
+
+
+def test_a_scene_is_made_with_an_uploaded_webm(pipeline, project_id, scene):
+    pipeline.run(project_id, scene, "keyframe")
+    pipeline.upload(project_id, scene, "video", media_file("webm", video="libvpx", color=GREEN), shot="shot_01")
+
+    produce(pipeline, project_id, scene)
+
+    assert pipeline.slot(project_id, scene, "video", shot="shot_01").selected == 1
+    assert states(pipeline, project_id, scene, "assembly") == {("assembly", None): "done"}
+    # Before the scene's fade out to black, in its last second.
+    assert near(color_at(pipeline.read_take(project_id, scene, "assembly"), 1.0, 80, 48), GREEN)
+
+
+UNREADABLE = "isn't an MP4, MOV, WebM or MKV video that can be read. Export it as an MP4"
+SIDEWAYS = "stored on its side or upside down"
+
+
+@pytest.mark.parametrize(("data", "message"), [
+    (b"not a video", UNREADABLE),
+    (b"", UNREADABLE),
+    (b"\x1a\x45\xdf\xa3 not a video either", UNREADABLE),
+    # The start of a video, up to where its frames begin.
+    (plain_mp4()[: plain_mp4().index(b"mdat") + 4], UNREADABLE),
+    (kit_mp3("line", 2.0), UNREADABLE),
+    (media_file("ipod", sound="aac", seconds=1), "sound but no picture"),
+    (media_file("webm", sound="libopus", seconds=1), "sound but no picture"),
+    (turned_mp4(0, 1, 0, -1, 0), SIDEWAYS),
+    (turned_mp4(0, -1, 0, 1, 0), SIDEWAYS),
+    (turned_mp4(-1, 0, 0, 0, -1), SIDEWAYS),
+], ids=["text", "empty", "matroska-junk", "no-frames", "mp3", "m4a", "webm-sound", "clockwise", "counterclockwise",
+        "upside-down"])
+def test_videos_a_scene_cant_use_are_refused(data, message):
+    with pytest.raises(ValueError, match=message):
+        read_upload(".mp4", data)
+
+
+def test_a_songs_cover_isnt_a_video():
+    song = io.BytesIO(media_file("ipod", sound="aac", seconds=1))
+    tags = MP4(song)
+    tags["covr"] = [MP4Cover(kit_png("cover"), MP4Cover.FORMAT_PNG)]
+    song.seek(0)
+    tags.save(song)
+    with pytest.raises(ValueError, match="sound but no picture"):
+        read_upload(".mp4", song.getvalue())
+
+
+def test_a_playlist_isnt_followed(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "other.mp4").write_bytes(plain_mp4())
+    playlist = b"ffconcat version 1.0\nfile 'other.mp4'\n"
+    # Left to guess what the file is, FFmpeg plays the video it names.
+    with av.open(io.BytesIO(playlist), "r") as source:
+        assert next(source.decode(video=0)).width == WIDTH
+    with pytest.raises(ValueError, match=UNREADABLE):
+        read_upload(".mp4", playlist)
+
+
+# Captions
+
+
+def test_captions_have_to_be_webvtt(pipeline, project_id, scene):
+    pipeline.run(project_id, scene, "voice")
+    with pytest.raises(ValueError, match="don't start with WEBVTT"):
+        pipeline.upload(project_id, scene, "subtitles", b"1\n00:00:01,000 --> 00:00:02,000\nAn SRT file\n")
+    assert pipeline.slot(project_id, scene, "subtitles").takes == []
+
+    captions = b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nMine\n"
+    pipeline.upload(project_id, scene, "subtitles", captions)
+    assert pipeline.read_take(project_id, scene, "subtitles") == captions

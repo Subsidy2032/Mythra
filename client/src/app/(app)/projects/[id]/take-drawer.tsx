@@ -81,15 +81,6 @@ function sourceOf(take: Take, own: string, cropFrom?: string): string {
   }
   return SOURCES[take.source];
 }
-// What an upload of each kind of output can be.
-const ACCEPT: Record<StepInfo["media"], string> = {
-  script: "",
-  image: "image/png,image/jpeg,image/webp",
-  audio: "audio/*",
-  video: "video/*",
-  captions: ".vtt,text/vtt",
-  layout: "",
-};
 
 /**
  * The takes of one output, beside the page (which the URL's ?output= opens): the take looked at, every take with how
@@ -111,7 +102,8 @@ const ACCEPT: Record<StepInfo["media"], string> = {
  * crop: for the keyframe of a shot cropped out of another's, the keyframe it's cut out of and where (see CropInfo);
  * undefined for other outputs. cropping: for a shot's keyframe or end frame, what cropping a take of it into a new
  * take needs and does (see CroppingInfo); undefined for other outputs. views: for a set or a staging, the pictures of its take in use; for a staged shot's plate
- * and keyframe, the shot's view in the staging; none for other outputs.
+ * and keyframe, the shot's view in the staging; none for other outputs. accept: the extensions of the files that can
+ * be uploaded as a take of it.
  */
 export function TakeDrawer({
   projectId,
@@ -142,6 +134,7 @@ export function TakeDrawer({
   foundSpeaker,
   crop,
   cropping,
+  accept,
 }: {
   projectId: string;
   output: Output;
@@ -171,6 +164,7 @@ export function TakeDrawer({
   foundSpeaker?: FoundSpeaker | null;
   crop?: CropInfo;
   cropping?: CroppingInfo;
+  accept: string[];
 }) {
   const { message, needs, ready } = status;
   const needed = needsWork(status.state);
@@ -455,7 +449,7 @@ export function TakeDrawer({
           <form className={`${styles.upload} ${controls.fields}`} onSubmit={upload}>
             <label>
               Upload a take <span className={controls.optional}>made elsewhere</span>
-              <input type="file" name="file" accept={ACCEPT[step.media]} required />
+              <input type="file" name="file" accept={accept.join(",")} required />
             </label>
             <button type="submit" className={controls.secondary} disabled={pending || editsWait} title={busyTitle}>
               <Icon name="upload" size={16} />

@@ -185,7 +185,8 @@ def require_scene_room(project_id: str, user: ActiveUserDep, pipeline: PipelineD
 
 def require_upload_room(project_id: str, user: ActiveUserDep, pipeline: PipelineDep, demo: DemoDep) -> None:
     """A guest's upload is refused once their project's media files take the demo's max_project_mb. Each file is
-    already limited by its kind (an image to 10 MB, a track to 30 MB), so a project goes over by one file at most."""
+    already limited by its kind (a graphic to 10 MB, a track to 30 MB, a take to 150 MB), so a project goes over by one
+    file at most."""
     if demo is not None and user.guest and pipeline.store.media.folder_bytes(project_id) >= demo.max_project_bytes:
         raise DemoLimitError(
             f"This project's files take the {demo.max_project_mb} MB a project can have in this demo. Delete some "

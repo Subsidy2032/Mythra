@@ -218,6 +218,11 @@ it("uploads takes, images as PNG", async () => {
     error: "frame.png can't be read as an image",
   });
   expect(await upload(voice, "audio", "")).toEqual({ error: "Choose a file to upload" });
+
+  // What the API finds wrong with a file comes back as the error.
+  const refusal = "The file isn't MP3, WAV, M4A, Ogg or FLAC audio";
+  vi.mocked(uploadTake).mockRejectedValue(new ApiError(400, refusal));
+  expect(await upload(voice, "audio", new File(["text"], "line.mp3"))).toEqual({ error: refusal });
 });
 
 it("saves an edited script, then goes back to the scene", async () => {

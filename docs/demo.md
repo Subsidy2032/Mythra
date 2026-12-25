@@ -25,7 +25,7 @@ A deployment can be a public demo: a website where anyone can try Mythra without
 | `max_scenes` | 5 | Scenes in one of their projects |
 | `max_project_mb` | 200 | One project's media files, uploaded and generated; uploads past it are refused |
 
-Uploads keep their usual limits too (an image up to 10 MB, a track up to 30 MB), so a project goes past `max_project_mb` by one file at most. The limits apply to guests only.
+Uploads keep their usual limits too (a graphic up to 10 MB, a track up to 30 MB, a take up to 150 MB), so a project goes past `max_project_mb` by one file at most. The limits apply to guests only.
 
 **The address.** Caddy sets `X-Forwarded-For` to the visitor's address itself, ignoring one the visitor sends. The client's "Try the demo" action gives its first entry to the API, which counts it in the API process's memory (`GuestThrottle`) and never stores it. Behind a CDN or another proxy, list the proxy's addresses in `trusted_proxies` in `caddy/Caddyfile.demo`, or every visitor counts as the proxy.
 

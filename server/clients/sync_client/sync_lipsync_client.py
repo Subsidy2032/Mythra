@@ -27,17 +27,7 @@ from server.clients.sync_client.sync_client import SyncClient
 from server.clients.usage import Size, Usage
 from server.clients.video_files import frame_size, video_length
 from server.constants.ai_platforms import Model, ModelType
-from server.production.audio import read_audio
-
-# The media type of each audio format read_audio accepts, by the extension it gives.
-AUDIO_TYPES = {
-    ".mp3": "audio/mpeg",
-    ".wav": "audio/wav",
-    ".m4a": "audio/mp4",
-    ".ogg": "audio/ogg",
-    ".opus": "audio/ogg",
-    ".flac": "audio/flac",
-}
+from server.production.audio import MEDIA_TYPES, read_audio
 
 # The frame rate the video models make clips at, for estimates before the video exists.
 ESTIMATED_FPS = 24
@@ -81,7 +71,7 @@ class SyncLipSyncClient(SyncClient[LipSyncInput, bytes], model_type=ModelType.LI
                 {"model": self.model.id, "options": json.dumps(options(input_data))},
                 {
                     "video": ("video.mp4", "video/mp4", input_data.video),
-                    "audio": (f"audio{extension}", AUDIO_TYPES[extension], input_data.audio),
+                    "audio": (f"audio{extension}", MEDIA_TYPES[extension], input_data.audio),
                 },
             )
         except sync_api.SyncApiError as error:

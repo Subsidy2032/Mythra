@@ -2,7 +2,7 @@ import json
 from datetime import timedelta
 
 import pytest
-from conftest import script_dict, shot, states
+from conftest import kit_png, script_dict, shot, states
 
 from server.constants.ai_platforms import Model, ModelType
 from server.production.pipeline import StepFailedError, StepNotReadyError
@@ -73,7 +73,7 @@ def test_extra_images_need_a_label_and_a_new_id(pipeline, project_id, hero, labe
 def test_each_image_has_its_own_takes(pipeline, project_id, kit, hero):
     pipeline.generate_asset(project_id, "character", hero)
     pipeline.generate_asset(project_id, "character", hero, image="side_view")
-    pipeline.upload_asset(project_id, "character", hero, b"\x89PNG side", image="side_view")
+    pipeline.upload_asset(project_id, "character", hero, kit_png("side"), image="side_view")
 
     assert image_prompts(kit) == [
         "Character reference of Hero: A tired traveller. Full body, neutral pose, plain background."
@@ -85,7 +85,7 @@ def test_each_image_has_its_own_takes(pipeline, project_id, kit, hero):
     side = pipeline.asset_slot(project_id, "character", hero, image="side_view")
     assert [take.source for take in side.takes] == ["generated", "uploaded"]
     assert side.takes[0].media_key.startswith(f"{project_id}/assets/character/hero/reference_image/side_view/")
-    assert pipeline.asset_take_path(project_id, "character", hero, image="side_view").read_bytes() == b"\x89PNG side"
+    assert pipeline.asset_take_path(project_id, "character", hero, image="side_view").read_bytes() == kit_png("side")
 
 
 def test_a_described_image_is_drawn_from_its_own_description(pipeline, project_id, kit, hero):
@@ -94,7 +94,7 @@ def test_a_described_image_is_drawn_from_its_own_description(pipeline, project_i
     pipeline.add_extra_image(project_id, "character", hero, "Hooded", description="A tired traveller, hood up")
 
     pipeline.generate_asset(project_id, "location", "office", image="customer_side")
-    pipeline.upload_asset(project_id, "character", hero, b"main")
+    pipeline.upload_asset(project_id, "character", hero, kit_png("main"))
     pipeline.generate_asset(project_id, "character", hero, image="hooded")
 
     # The hooded hero keeps the face, not the clothes, which the description says.
@@ -151,15 +151,15 @@ def test_a_characters_extra_image_is_drawn_with_the_main_image(pipeline, project
     with pytest.raises(StepNotReadyError, match="can't run yet"):
         pipeline.generate_asset(project_id, "character", hero, image="side_view")
 
-    pipeline.upload_asset(project_id, "character", hero, b"main")
+    pipeline.upload_asset(project_id, "character", hero, kit_png("main"))
     pipeline.generate_asset(project_id, "character", hero, image="side_view")
     [request] = kit.calls_of(ModelType.IMAGE)
-    assert request.reference_images == (b"main",)
+    assert request.reference_images == (kit_png("main"),)
     assert request.prompt.startswith("Image 1 is the main reference image of Hero. Keep them the same person")
     assert pipeline.asset_status(project_id, "character", hero, image="side_view").state == "done"
 
     # Another face puts it out of date.
-    pipeline.upload_asset(project_id, "character", hero, b"another main")
+    pipeline.upload_asset(project_id, "character", hero, kit_png("another main"))
     assert pipeline.asset_status(project_id, "character", hero, image="side_view").state == "stale"
 
 
@@ -188,7 +188,7 @@ def test_without_an_image_model_that_takes_one_its_drawn_from_words(pipeline, pr
 
 
 def test_an_image_uploaded_before_the_main_one_stays_as_it_is(pipeline, project_id, kit, hero):
-    pipeline.upload_asset(project_id, "character", hero, b"side", image="side_view")
+    pipeline.upload_asset(project_id, "character", hero, kit_png("side"), image="side_view")
     pipeline.generate_asset(project_id, "character", hero)
     assert pipeline.asset_status(project_id, "character", hero, image="side_view").state == "done"
 
@@ -206,13 +206,13 @@ def test_must_match_props_images_are_all_uploaded(pipeline, project_id, kit):
 
     with pytest.raises(ValueError, match="must match the real object"):
         pipeline.generate_asset(project_id, "prop", "fizz", image="open_can")
-    pipeline.upload_asset(project_id, "prop", "fizz", b"\x89PNG open", image="open_can")
+    pipeline.upload_asset(project_id, "prop", "fizz", kit_png("open"), image="open_can")
     assert pipeline.asset_status(project_id, "prop", "fizz", image="open_can").state == "done"
 
 
 def test_deleting_an_image_deletes_its_takes(pipeline, project_id, store, hero):
-    pipeline.upload_asset(project_id, "character", hero, b"\x89PNG main")
-    pipeline.upload_asset(project_id, "character", hero, b"\x89PNG side", image="side_view")
+    pipeline.upload_asset(project_id, "character", hero, kit_png("main"))
+    pipeline.upload_asset(project_id, "character", hero, kit_png("side"), image="side_view")
     side = pipeline.asset_take_path(project_id, "character", hero, image="side_view")
 
     pipeline.delete_extra_image(project_id, "character", hero, "side_view")
@@ -225,7 +225,7 @@ def test_deleting_an_image_deletes_its_takes(pipeline, project_id, store, hero):
 
 
 def test_extra_images_and_their_takes_are_not_orphans(pipeline, project_id, store, hero):
-    pipeline.upload_asset(project_id, "character", hero, b"\x89PNG side", image="side_view")
+    pipeline.upload_asset(project_id, "character", hero, kit_png("side"), image="side_view")
     key = pipeline.asset_slot(project_id, "character", hero, image="side_view").takes[0].media_key
     assert key not in store.orphaned_media(min_age=timedelta(0))
 
@@ -236,8 +236,8 @@ def test_extra_images_and_their_takes_are_not_orphans(pipeline, project_id, stor
 @pytest.fixture
 def uploaded(pipeline, project_id, hero):
     """The hero's main image and side view, uploaded, so keyframe requests show which one they got."""
-    pipeline.upload_asset(project_id, "character", hero, b"main")
-    pipeline.upload_asset(project_id, "character", hero, b"side", image="side_view")
+    pipeline.upload_asset(project_id, "character", hero, kit_png("main"))
+    pipeline.upload_asset(project_id, "character", hero, kit_png("side"), image="side_view")
 
 
 def keyframe_references(kit):
@@ -254,12 +254,12 @@ def test_shots_use_the_images_the_script_chose(pipeline, project_id, kit, hero, 
 
     pipeline.run(project_id, scene, "keyframe")
 
-    assert keyframe_references(kit) == [(b"side",), (b"main", b"side"), (b"main",)]
+    assert keyframe_references(kit) == [(kit_png("side"),), (kit_png("main"), kit_png("side")), (kit_png("main"),)]
 
 
 def test_one_entrys_images_dont_crowd_out_another(pipeline, project_id, kit, hero, uploaded):
     pipeline.add_character(project_id, "Guide", "An old guide")
-    pipeline.upload_asset(project_id, "character", "guide", b"guide")
+    pipeline.upload_asset(project_id, "character", "guide", kit_png("guide"))
     scene = scene_with(
         pipeline, project_id, kit,
         shot("Hero turns to the guide", characters=[hero, "guide"], images={hero: ["main", "side_view"]}),
@@ -269,13 +269,13 @@ def test_one_entrys_images_dont_crowd_out_another(pipeline, project_id, kit, her
         pipeline.run(project_id, scene, step)
 
     [keyframe] = kit.calls_of(ModelType.IMAGE)
-    assert keyframe.reference_images == (b"main", b"side", b"guide")
+    assert keyframe.reference_images == (kit_png("main"), kit_png("side"), kit_png("guide"))
     assert keyframe.prompt.endswith(
         f"\nReference images, in order:\n1. Hero\n2. Hero, Side view\n3. Guide\n{ONE_PICTURE}"
     )
     # The kit video model takes two: the guide's only image goes in before the hero's second.
     [video] = kit.calls_of(ModelType.VIDEO)
-    assert video.reference_images == (b"main", b"guide")
+    assert video.reference_images == (kit_png("main"), kit_png("guide"))
     assert video.prompt.endswith("\nReference images, in order:\n1. Hero\n2. Guide")
 
 
@@ -283,7 +283,7 @@ def test_shots_describe_what_their_chosen_images_show(pipeline, project_id, kit,
     pipeline.update_extra_image(project_id, "character", hero, "side_view", description="A tired traveller in profile")
     pipeline.add_extra_image(project_id, "character", hero, "Back")
     for image in (None, "side_view", "back"):
-        pipeline.upload_asset(project_id, "character", hero, b"image", image=image)
+        pipeline.upload_asset(project_id, "character", hero, kit_png("image"), image=image)
     scene = scene_with(
         pipeline, project_id, kit,
         shot("Hero in profile", characters=[hero], images={hero: ["side_view"]}),
@@ -352,7 +352,7 @@ def test_a_new_image_makes_only_the_shots_that_use_it_stale(pipeline, project_id
     )
     pipeline.run(project_id, scene, "keyframe")
 
-    pipeline.upload_asset(project_id, "character", hero, b"new side", image="side_view")
+    pipeline.upload_asset(project_id, "character", hero, kit_png("new side"), image="side_view")
 
     assert states(pipeline, project_id, scene, "keyframe") == {
         ("keyframe", "shot_01"): "stale", ("keyframe", "shot_02"): "done",
@@ -554,15 +554,15 @@ def test_api_extra_images(client, project_id, kit, worker, hero):
     assert client.delete(asset + "/images/hooded").status_code == 204
     assert client.post(asset + "/images", json={"label": "from behind"}).status_code == 400
 
-    uploaded = client.post(asset + "/takes", params={"image": "back"}, files={"file": ("b.png", b"\x89PNG back")})
+    uploaded = client.post(asset + "/takes", params={"image": "back"}, files={"file": ("b.png", kit_png("back"))})
     assert len(uploaded.json()["takes"]) == 1
-    assert client.get(asset + "/file", params={"image": "back"}).content == b"\x89PNG back"
+    assert client.get(asset + "/file", params={"image": "back"}).content == kit_png("back")
     status = client.get(asset, params={"image": "back"}).json()["status"]
     assert (status["state"], status["target"]["image"]) == ("done", "back")
     assert client.get(asset).json()["slot"]["takes"] == []
 
     # The side view is drawn with the main image, which it waits for.
-    client.post(asset + "/takes", files={"file": ("m.png", b"\x89PNG main")})
+    client.post(asset + "/takes", files={"file": ("m.png", kit_png("main"))})
     job = client.post(asset + "/jobs", params={"image": "side_view"}).json()
     assert job["asset_image"] == "side_view"
     worker.run_once()

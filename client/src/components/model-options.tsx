@@ -13,8 +13,9 @@ const WHY: Partial<Record<UnavailableKind, string>> = {
 /**
  * The options of a model select (the project form's and the take panel's): the models that can run first, then those
  * that can't, disabled, each saying why in a few words, with the API's own words as its title. The few words go by
- * the kind of reason the API gives: a public demo runs only the mock models, a server without a client's libraries
- * (a local model on a release's images) can't run its models, and a provider's models need its API key.
+ * the kind of reason the API gives: a public demo runs only the mock models, a server without a client's libraries,
+ * or without the Ollama that the local text model runs on (as with a release's images), can't run its models, and a
+ * provider's models need its API key.
  */
 export function ModelOptions({ models }: { models: Model[] }) {
   const ordered = [

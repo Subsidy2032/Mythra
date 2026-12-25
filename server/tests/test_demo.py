@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from server.api.app import create_app
 from server.api.routes import projects as projects_routes
 from server.clients.base_client import BaseClient, PlatformNotRunError
+from server.clients.local_client import ollama_text
 from server.constants.ai_platforms import ModelType
 from server.db.tables import ChargeRow, UserRow
 from server.deployment.demo import (
@@ -217,9 +218,10 @@ def test_a_demo_has_no_settings_or_media_routes(pipeline, queue, users):
             assert client.get(path, headers=headers).status_code == 404, path
 
 
-def test_a_demo_lists_other_platforms_models_as_not_in_it(pipeline, queue, users, missing_libraries):
-    # A demo built without the "local" extra says its own reason for the local models first.
+def test_a_demo_lists_other_platforms_models_as_not_in_it(pipeline, queue, users, missing_libraries, monkeypatch):
+    # A demo built without the "local" extra says its own reason for the local models first, and never asks Ollama.
     missing_libraries.add("torch")
+    monkeypatch.setattr(ollama_text, "pulled", lambda: pytest.fail("The demo asked Ollama which models it has"))
     with demo_app(pipeline, queue, users) as client:
         guest = as_guest(client)
         models = client.get("/models", headers=guest).json()

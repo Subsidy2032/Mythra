@@ -50,6 +50,8 @@ It peaked at 7.9 GB of VRAM. Ollama offers this model only thinking on or off. T
 
 Text clients only get a prompt, not a JSON schema, so the model isn't held to the script's format: it's asked for "only a JSON object", like any text model. A script it gets wrong fails the step, which can be run again with another seed.
 
+Where models are listed and chosen, the server asks Ollama which models it has (`GET /api/tags`). While it isn't answering, or hasn't pulled the model, the model is listed as not installed, saying which, and can't be chosen. The page waits at most 1 second for the answer, which is kept for 10 (`LIST_SECONDS` and `KEPT_SECONDS` in `ollama_text.py`), so a started Ollama or a finished pull shows soon after. Running steps don't go by it: a project that already uses the model keeps it and its cost estimates, and a step calls Ollama whatever the last answer was.
+
 ## Kokoro-82M
 
 A small text-to-speech model that runs on the CPU, so it never competes with the image model for the GPU (`kokoro_speech.py`). It offers its 28 English voices, American and British, and `af_heart`, its best, is the Local platform's default voice. It can't clone voices and takes no seed: the same line and voice always sound the same. Lines are saved as MP3. A 5-second line takes 1–2 s once the model is loaded (about 5 s for the first line in a process).
@@ -124,7 +126,7 @@ It takes about 31–36 GB of RAM while loaded (peaking at 38 GB), more than any 
 
 ## Running it
 
-The libraries are the server's optional `local` extra. The image is built with the extras `MYTHRA_SERVER_EXTRAS` names in `.env`, so set it to `local`: `compose.gpu.yaml` falls back to it, but a build without that file (such as `docker compose -f compose.yaml -f compose.dev.yaml build`, which leaves `.env`'s `COMPOSE_FILE` out) would otherwise make an image without them, and once the containers were recreated from it the local models other than the text model (which runs on Ollama) would be listed as not installed, and couldn't be chosen. With Docker Compose, which needs the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html):
+The libraries are the server's optional `local` extra. The image is built with the extras `MYTHRA_SERVER_EXTRAS` names in `.env`, so set it to `local`: `compose.gpu.yaml` falls back to it, but a build without that file (such as `docker compose -f compose.yaml -f compose.dev.yaml build`, which leaves `.env`'s `COMPOSE_FILE` out) would otherwise make an image without them, and once the containers were recreated from it the local models would be listed as not installed, and couldn't be chosen. The text model needs none of the libraries, only an Ollama that answers and has it, so it could still be listed as able to run. With Docker Compose, which needs the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html):
 
 ```sh
 docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
@@ -150,7 +152,7 @@ From the venv, with [Ollama](https://ollama.com/download) installed on the host 
 ollama pull qwen3.5:9b
 ```
 
-The tests don't need the extra: they replace the model, and count every client's libraries as installed (`missing_libraries` in `server/tests/conftest.py`), so they run the same with or without it.
+The tests don't need the extra: they replace the model, and count every client's libraries as installed (`missing_libraries` in `server/tests/conftest.py`), so they run the same with or without it. They never ask a real Ollama which models it has either: it counts as having them all (`ollama`, in the same file).
 
 ## Things to know
 

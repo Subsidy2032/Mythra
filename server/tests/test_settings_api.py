@@ -5,6 +5,7 @@ from conftest import KIT_PLATFORM, kit_project
 from server.clients.errors import ProviderError
 from server.clients.kling_client.kling_client import KlingClient
 from server.clients.local_client.local_client import LocalClient
+from server.clients.local_client.local_text_client import WITHOUT_OLLAMA
 from server.clients.usage import Subscription
 from server.constants.ai_platforms import Model, ModelType
 from server.costs.plans import Plans
@@ -171,6 +172,55 @@ def test_a_local_model_without_its_libraries_cant_be_chosen(client, project_id, 
                        if model["id"] == "qwen-image-2.1-turbo")
     assert image_model["unavailable"] is None
     assert client.put(f"/projects/{project_id}/models/reference_image", json=image).status_code == 204
+
+
+LOCAL_TEXT = {"platform": "local", "model_id": "qwen3.5-9b"}
+
+
+def test_the_local_text_model_without_ollama_cant_be_chosen(client, project_id, ollama):
+    def listed():
+        model = next(model for model in client.get("/models?type=text").json() if model["id"] == "qwen3.5-9b")
+        return model["unavailable"], model["unavailable_kind"]
+
+    def choose(path):
+        response = client.put(path, json=LOCAL_TEXT)
+        return response.status_code, response.json()["detail"] if response.status_code == 400 else None
+
+    script, default = f"/projects/{project_id}/models/script", "/settings/default-models/text"
+    has_it, ollama.pulled = ollama.pulled, None
+
+    assert listed() == (WITHOUT_OLLAMA, "not_installed")
+    assert choose(script) == choose(default) == (400, f"local/qwen3.5-9b can't run: {WITHOUT_OLLAMA}")
+
+    ollama.pulled = frozenset()
+
+    reason, kind = listed()
+    assert kind == "not_installed" and "ollama pull qwen3.5:9b" in reason
+    assert choose(script) == (400, f"local/qwen3.5-9b can't run: {reason}")
+
+    ollama.pulled = has_it
+
+    assert listed() == (None, None)
+    assert choose(script) == (204, None)
+    assert choose(default) == (200, None)
+
+
+def test_a_project_keeps_the_local_text_model_while_ollama_is_away(client, pipeline, project_id, ollama):
+    assert client.put(f"/projects/{project_id}/models/script", json=LOCAL_TEXT).status_code == 204
+    assert client.put("/settings/default-models/text", json=LOCAL_TEXT).status_code == 200
+    scene = client.post(f"/projects/{project_id}/scenes", json={}).json()["number"]
+    costs = [f"/projects/{project_id}/costs", f"/projects/{project_id}/scenes/{scene}/costs"]
+    before = [client.get(path).json() for path in costs]
+
+    ollama.pulled = None
+
+    assert client.patch(f"/projects/{project_id}", json={"title": "Renamed"}).status_code == 200
+    project = pipeline.load_project(project_id)
+    assert (project.title, project.model_choices["script"].model_id) == ("Renamed", "qwen3.5-9b")
+    # What it's expected to cost doesn't go by whether Ollama is there.
+    assert [client.get(path).json() for path in costs] == before
+    text = next(each for each in client.get("/settings/default-models").json() if each["type"] == "text")
+    assert (text["model"]["id"], text["model"]["unavailable"]) == ("qwen3.5-9b", WITHOUT_OLLAMA)
 
 
 def test_a_key_is_tested_with_its_provider(client, monkeypatch, caplog):

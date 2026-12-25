@@ -31,7 +31,9 @@ before returning or raising.
 
 A client whose libraries are an optional extra of the server (the Local platform's) imports them only when it runs a
 model, and lists their top-level module names in LIBRARIES. Where one of them can't be imported, its models are still
-listed, saying why they can't run (WITHOUT_LIBRARIES), and making the client is refused (NotInstalledError).
+listed, saying why they can't run (WITHOUT_LIBRARIES), and making the client is refused (NotInstalledError). A client
+whose models run on a service beside Mythra (the local text model's Ollama) says in service_missing() when it isn't
+there, which only keeps its models from being chosen.
 """
 
 import importlib.util
@@ -242,6 +244,13 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
         if client is None or all(_importable(name) for name in client.LIBRARIES):
             return None
         return client.WITHOUT_LIBRARIES
+
+    @classmethod
+    def service_missing(cls, model: Model) -> str | None:
+        """Why the client's model can't run for want of a service it runs on, in words for the person; None when it's
+        there, or the client needs none. Asked only where models are listed and chosen, not when a client is made: the
+        answer may be a few seconds old, and a call has its own errors."""
+        return None
 
     @classmethod
     def key_platforms(cls) -> dict[str, ApiKey]:

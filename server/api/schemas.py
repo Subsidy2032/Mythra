@@ -685,8 +685,8 @@ class ModelOut(Model):
     # video model's that takes voices.
     has_voices: bool = False
     # Why it can't run now, in words for the person; None when it can. Its kind, for a client to say it in a few words
-    # of its own: retired, no_client, not_run (a public demo's), not_installed (the client's libraries aren't on this
-    # server) or api_key.
+    # of its own: retired, no_client, not_run (a public demo's), not_installed (the client's libraries, or the service
+    # it runs the model on, aren't on this server) or api_key.
     unavailable: str | None = None
     unavailable_kind: UnavailableKind | None = None
 

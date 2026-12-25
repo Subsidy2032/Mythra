@@ -315,7 +315,8 @@ class ClonedVoice:
 
 
 # Kinds of reason a model can't run now: retired; no client registered for it; its platform isn't run here (a public
-# demo's); its client's libraries aren't installed on this server; its platform's API key isn't set or can't be read.
+# demo's); its client's libraries, or the service it runs the model on (Ollama, or the model in it), aren't on this
+# server; its platform's API key isn't set or can't be read.
 type UnavailableKind = Literal["retired", "no_client", "not_run", "not_installed", "api_key"]
 
 
@@ -1053,15 +1054,16 @@ class Pipeline:
         ]
 
     def unavailable(self, model: Model, keys: Mapping[str, bool] | None = None) -> Unavailable | None:
-        """Why a model can't run now; None when it can. A demo's reason comes before the libraries', and both before
-        the API key's. keys: the API keys' status (ApiKeyStore.status()), read once for a list of models."""
+        """Why a model can't run now; None when it can. A demo's reason comes before what isn't installed (the client's
+        libraries, or the service it runs the model on), and both before the API key's. keys: the API keys' status
+        (ApiKeyStore.status()), read once for a list of models."""
         if model.retired:
             return Unavailable("retired", f"{model} is retired")
         if not BaseClient.has_client(model.platform, model.type):
             return Unavailable("no_client", f"No client runs {model} any more")
         if (reason := BaseClient.not_run(model.platform)) is not None:
             return Unavailable("not_run", reason)
-        if (reason := BaseClient.not_installed(model.platform, model.type)) is not None:
+        if (reason := _not_installed(model)) is not None:
             return Unavailable("not_installed", reason)
         if (reason := _key_problem(model.platform, self.keys, keys)) is not None:
             return Unavailable("api_key", reason)
@@ -2751,8 +2753,8 @@ def _step(name: str) -> Step:
 
 def _usable(model: Model, model_type: ModelType, user: str, keys: ApiKeyStore) -> Model:
     """The model, if user (a step, or what a choice is for) can use it: of the type, not retired, with a client that
-    this process runs (not another platform's in a demo) and whose libraries are installed, and with its platform's API
-    key set where it takes one."""
+    this process runs (not another platform's in a demo), whose libraries are installed and whose service, if it runs
+    the model on one, has it, and with its platform's API key set where it takes one."""
     if model.type is not model_type:
         raise ValueError(f"{user} needs a {model_type.value} model, not {model.type.value}")
     if model.retired:
@@ -2760,7 +2762,7 @@ def _usable(model: Model, model_type: ModelType, user: str, keys: ApiKeyStore) -
     BaseClient.get_client_class(model.platform, model.type)
     problem = (
         BaseClient.not_run(model.platform)
-        or BaseClient.not_installed(model.platform, model.type)
+        or _not_installed(model)
         or _key_problem(model.platform, keys)
     )
     if problem is not None:
@@ -2772,6 +2774,13 @@ def _chosen(catalog: Catalog, model_type: ModelType, choice: ModelChoice, keys: 
     """The model chosen for the steps of a type, which must be able to use it."""
     model = catalog.model(choice.platform, choice.model_id)
     return _usable(model, model_type, f"The {model_type.value} model", keys)
+
+
+def _not_installed(model: Model) -> str | None:
+    """Why a model that has a client can't run for want of what the client needs on this server, its libraries or the
+    service it runs the model on, in words for the person; None when it's all there."""
+    client = BaseClient.get_client_class(model.platform, model.type)
+    return BaseClient.not_installed(model.platform, model.type) or client.service_missing(model)
 
 
 def _key_problem(platform: str, keys: ApiKeyStore, status: Mapping[str, bool] | None = None) -> str | None:

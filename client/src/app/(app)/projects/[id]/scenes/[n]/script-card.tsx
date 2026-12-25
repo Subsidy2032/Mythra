@@ -10,6 +10,7 @@ import { rulesNotKept } from "@/lib/script-change";
 import { ActionButton } from "../../action-button";
 import { runScene } from "./actions";
 import styles from "./scene.module.css";
+import { WriteScriptAgain } from "./write-script-again";
 
 /** A cue of the script's music or ambience in words: what's new, or which of the project's tracks it uses. */
 function cue(
@@ -26,8 +27,9 @@ function cue(
 
 /**
  * The scene's script: its summary, its music and ambience, and where it stands, with ways to write it (by the text
- * model or by hand), edit it, write another, or have the text model change it (in its takes' panel); its takes open
- * from the badge. A script written before some of the project's rules says so, with a way to apply them.
+ * model or by hand), edit it, write another (to about targetSeconds, which writing it again asks first), or have the
+ * text model change it (in its takes' panel); its takes open from the badge. A script written before some of the
+ * project's rules says so, with a way to apply them.
  */
 export function ScriptCard({
   projectId,
@@ -35,6 +37,7 @@ export function ScriptCard({
   project,
   script,
   cell,
+  targetSeconds,
 }: {
   projectId: string;
   scene: number;
@@ -42,9 +45,10 @@ export function ScriptCard({
   project: Project;
   script: Script | null;
   cell: Cell | null;
+  targetSeconds: number | null;
 }) {
   const editor = `/projects/${encodeURIComponent(projectId)}/scenes/${scene}/script`;
-  const run = (action: "run" | "redo") => runScene.bind(null, projectId, scene, { action, step: "script" });
+  const run = runScene.bind(null, projectId, scene, { action: "run", step: "script" });
   const queued = cell?.state === "queued" || cell?.state === "making";
   const notKept = rulesNotKept(script, project.rules);
   return (
@@ -104,21 +108,17 @@ export function ScriptCard({
             <Link href="?output=script" scroll={false} className={controls.secondary}>
               Ask for a change
             </Link>
-            {cell && needsWork(cell.status.state) ? (
-              <ActionButton action={run("run")} className={controls.primary} pendingLabel="Queuing…" disabled={queued}>
-                <Icon name="redo" size={16} />
-                Write it again
-              </ActionButton>
-            ) : (
-              <ActionButton action={run("redo")} className={controls.secondary} pendingLabel="Queuing…" disabled={queued}>
-                <Icon name="redo" size={16} />
-                Write another take
-              </ActionButton>
-            )}
+            <WriteScriptAgain
+              projectId={projectId}
+              scene={scene}
+              targetSeconds={targetSeconds}
+              outdated={cell !== null && needsWork(cell.status.state)}
+              queued={queued}
+            />
           </>
         ) : (
           <>
-            <ActionButton action={run("run")} className={controls.primary} pendingLabel="Queuing…" disabled={queued}>
+            <ActionButton action={run} className={controls.primary} pendingLabel="Queuing…" disabled={queued}>
               <Icon name="play" size={16} />
               {queued ? "Writing…" : "Write script"}
             </ActionButton>

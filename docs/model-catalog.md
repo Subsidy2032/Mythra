@@ -66,10 +66,13 @@ A model that isn't listed runs one request at a time, with no limit per minute o
 at_once = 1
 models = ["sync/lipsync-2-pro", "sync/lipsync-2"]
 
+[groups.claude-opus]
+# Claude Opus 5.6 and 5.5 share one limit: 4,000 requests a minute on the Start tier (https://...).
+per_minute = 4000
+models = ["anthropic/claude-opus-5-6", "anthropic/claude-opus-5-5"]
+
 [models]
 "elevenlabs/eleven_v4" = 2
-# 1,000 requests a minute on the Start tier (https://...).
-"anthropic/claude-opus-5-5" = { per_minute = 1000 }
 ```
 
 - **Limits count across workers**, every generation of the model or group (`JobQueue.start_generation`), so they hold however many workers run. Per minute and per day count when generations started, failed ones too, as providers do; those uses (`limit_uses`) are kept for a day.
@@ -110,7 +113,7 @@ A type is more than data: it needs code (a `ModelType` value in `server/constant
 | Field | Meaning |
 |---|---|
 | `type` | `text`, `image`, `video`, `speech`, `music`, `lipsync` or `sound` (sound effects and ambience) |
-| `max_reference_images` | How many reference images the model accepts (0 if none) |
+| `max_reference_images` | How many reference images the model accepts (0 if none); for a text model, how many images it reads with a prompt (`TextInput.images`), such as a location's reference images for its set, which a model that reads none builds from the words alone |
 | `supports_first_frame` | Whether a video model can start from a given image |
 | `supports_references_with_first_frame` | Whether a video model takes reference images in the same request as a first frame; without it, a clip that starts from a keyframe is sent no reference images, which its take lists as left out (the keyframe already shows them) |
 | `supports_last_frame` | Whether a video model can end on a given image (a shot's end frame) after starting from a first frame; without it, the end frame is left out of the request, which its take lists. A request with a last frame is sent no reference images, since no provider is known to take both |

@@ -1,0 +1,129 @@
+import Link from "next/link";
+
+import controls from "@/components/controls.module.css";
+import { Icon } from "@/components/icon";
+import { StateBadge } from "@/components/state-badge";
+import type { Project, Script, Staging } from "@/lib/api";
+import { setViewUrl, shotViewUrl } from "@/lib/files";
+import type { SceneLabels } from "@/lib/numbering";
+import { needsWork, type Cell } from "@/lib/scene-board";
+
+import { ActionButton } from "../../action-button";
+import { runScene } from "./actions";
+import styles from "./scene.module.css";
+
+/**
+ * The scene's staging, for a project staged in 3D: where everyone is in its location's set as it starts, from above,
+ * and each staged shot's view through its camera, with its characters as plain figures in their colours. They're
+ * pictures of the 3D layout, drawn before anything is paid for, to check before the plates and keyframes are drawn
+ * from them. Each shot's view opens its plate's takes; the staging's takes, and changing it by describing the change,
+ * open from the badge and "Ask for a change". plates: the cells of the shots' plates, in the script's order.
+ */
+export function StagingCard({
+  projectId,
+  scene,
+  project,
+  script,
+  cell,
+  staging,
+  plates,
+  labels,
+}: {
+  projectId: string;
+  scene: number;
+  busy: boolean;
+  project: Project;
+  script: Script | null;
+  cell: Cell;
+  staging: Staging | null;
+  plates: Cell[];
+  labels: SceneLabels;
+}) {
+  const run = (action: "run" | "redo") => runScene.bind(null, projectId, scene, { action, step: "staging" });
+  const queued = cell.state === "queued" || cell.state === "making";
+  const version = cell.status.selected;
+  const location = staging && project.locations.find((each) => each.id === staging.location);
+  // The staged shots, in the script's order.
+  const shots = (script?.shots ?? []).filter((shot) => shot.id && staging?.shots[shot.id] !== undefined);
+  const plateOf = (shot: string) => plates.find((each) => each.status.target.shot === shot);
+  return (
+    <section className={styles.scriptCard} aria-labelledby="staging">
+      <header className={styles.cardHeader}>
+        <h2 id="staging">
+          <Icon name="location" size={18} />
+          Staging
+        </h2>
+        <Link href="?output=staging" scroll={false} className={styles.takesLink}>
+          <StateBadge state={cell.state} />
+          {cell.status.takes > 0 && <span>{cell.status.takes === 1 ? "1 take" : `${cell.status.takes} takes`}</span>}
+        </Link>
+      </header>
+      {staging && location ? (
+        <>
+          <p className={styles.scriptSummary}>
+            Where everyone is in {location.name}&apos;s set, and each shot&apos;s camera. Check the views: each keyframe
+            is drawn one person at a time where their figure stands.
+          </p>
+          <ul className={styles.views}>
+            <li>
+              {/* eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it */}
+              <img src={setViewUrl(project.id, staging.location, scene, version)} alt="" loading="lazy" className={styles.above} />
+              <span>From above</span>
+            </li>
+            {shots.map((shot) => {
+              const plate = plateOf(shot.id!);
+              const view = (
+                <>
+                  {/* eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it */}
+                  <img src={shotViewUrl(project.id, scene, shot.id!, version)} alt="" loading="lazy" />
+                  <span>{labels.shot(shot.id!)}</span>
+                </>
+              );
+              return (
+                <li key={shot.id}>
+                  {plate ? (
+                    <Link href={`?output=${plate.key}`} scroll={false} title="Open its plate's takes">
+                      {view}
+                    </Link>
+                  ) : (
+                    view
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      ) : (
+        <p className={controls.hint}>
+          {cell.state === "waiting"
+            ? "It waits for its location's set: make the sets, and check each from above, then stage it."
+            : "Not staged yet. The text model places everyone in the location's set, and gives each shot a camera."}
+        </p>
+      )}
+      {cell.status.message && needsWork(cell.status.state) && <p className={styles.message}>{cell.status.message}</p>}
+      <div className={styles.cardActions}>
+        {staging && (
+          <Link href="?output=staging" scroll={false} className={controls.secondary}>
+            Ask for a change
+          </Link>
+        )}
+        {needsWork(cell.status.state) || !staging ? (
+          <ActionButton
+            action={run("run")}
+            className={controls.primary}
+            pendingLabel="Queuing…"
+            disabled={queued || cell.state === "waiting"}
+          >
+            <Icon name={staging ? "redo" : "play"} size={16} />
+            {queued ? "Staging…" : staging ? "Stage it again" : "Stage it"}
+          </ActionButton>
+        ) : (
+          <ActionButton action={run("redo")} className={controls.secondary} pendingLabel="Queuing…" disabled={queued}>
+            <Icon name="redo" size={16} />
+            Stage another take
+          </ActionButton>
+        )}
+      </div>
+    </section>
+  );
+}

@@ -1,9 +1,11 @@
 """Calls BytePlus ModelArk over HTTP: a video task is created with a JSON request, polled until it ends, and its video
-downloaded.
+downloaded; an image is asked for with a JSON request, and comes back in the answer.
 
-The documentation (https://docs.byteplus.com/en/docs/ModelArk) is drawn in the browser, so the request and answer
-fields, task statuses and error codes here follow BytePlus's own ComfyUI integration
-(https://github.com/byteplus-sa/ComfyUI-BytePlus-ModelArk, 2026-11-28), which calls the same API.
+The documentation (https://docs.byteplus.com/en/docs/ModelArk) is drawn in the browser, so the video task's request
+and answer fields, statuses and error codes here follow BytePlus's own ComfyUI integration
+(https://github.com/byteplus-sa/ComfyUI-BytePlus-ModelArk, 2026-11-28), which calls the same API. The image request
+follows the API reference as ModelArk's console serves it
+(https://ai.byteplus.com/ark/region:ap-southeast-1/docs/image-generation-api, read 2026-12-23).
 """
 
 import json
@@ -18,6 +20,7 @@ from server.clients.errors import ProblemKind, ProviderError, http_kind, http_ou
 # Singapore (ap-southeast-1), where the account's key and models are. A key only works in its own region.
 API_URL = "https://ark.ap-southeast.bytepluses.com/api/v3"
 TASKS_PATH = "/contents/generations/tasks"
+IMAGES_PATH = "/images/generations"
 # The API has no long-poll, so the task's status is asked for this often.
 POLL_SECONDS = 5
 # A task queued behind others on a busy day can take many minutes; this is when to stop waiting for it.
@@ -48,6 +51,7 @@ CODE_KINDS: dict[str, ProblemKind] = {
     "InputTextSensitiveContentDetected": "refused",
     "InputImageSensitiveContentDetected": "refused",
     "OutputVideoSensitiveContentDetected": "refused",
+    "OutputImageSensitiveContentDetected": "refused",
     "OutputAudioSensitiveContentDetected": "refused",
     "InputMediaMayContainRealPerson": "refused",
 }
@@ -64,6 +68,11 @@ class ModelArkApiError(ProviderError):
 def create_task(key: str, body: dict[str, Any]) -> str:
     """Start a video task from a JSON request; its ID."""
     return _request(key, API_URL + TASKS_PATH, json.dumps(body).encode())["id"]
+
+
+def generate_image(key: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Ask for an image with a JSON request; the answer, with the image in it."""
+    return _request(key, API_URL + IMAGES_PATH, json.dumps(body).encode())
 
 
 def wait_for(key: str, task_id: str) -> dict[str, Any]:

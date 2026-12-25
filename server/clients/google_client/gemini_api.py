@@ -36,6 +36,12 @@ REASON_KINDS: dict[str, ProblemKind] = {
 }
 
 
+# How a safety block's message reads, where it comes back as a 400 like a request that isn't valid: "Request blocked
+# due to safety violations", or for a picture of someone the model takes for a real person, "Input blocked: Sorry, we
+# can't create videos with real people's names or likenesses" (with no status, 2026-12-25).
+BLOCKED_WORDINGS = ("safety", "input blocked")
+
+
 class GeminiApiError(ProviderError):
     """The Gemini API couldn't be reached, refused the request, or answered without what was asked for."""
 
@@ -68,7 +74,7 @@ def _answer(request: urllib.request.Request, asked: str, timeout: float) -> dict
         said = f"HTTP {error.code}" + (f", {status}" if status else "")
         detail = f"The Gemini API refused {asked} ({said}): {message}"
         # A safety block can come back as an HTTP error like a request that isn't valid, recognized by its wording.
-        if "safety" in message.lower():
+        if any(wording in message.lower() for wording in BLOCKED_WORDINGS):
             raise GeminiApiError("refused", detail, message.split(". ")[0]) from error
         kind = _kind(error.code, status, reasons)
         raise GeminiApiError(kind, detail, out_of_credit=http_out_of_credit(error.code)) from error

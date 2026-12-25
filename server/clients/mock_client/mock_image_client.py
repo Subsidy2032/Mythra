@@ -25,6 +25,11 @@ COLORS = (
 )
 
 
+# How the prompts that work on image 1 start: a staged shot's plate and keyframe layers
+# (server/production/steps/plate_step.py and layered_keyframe.py).
+EDITS = "Image 1 is"
+
+
 class MockImageClient(MockClient[ImageInput, bytes], model_type=ModelType.IMAGE):
     """A real PNG of one color: at random, or the one the seed and the prompt pick, so one seed gives each character,
     location, prop and shot a color of its own."""
@@ -33,4 +38,9 @@ class MockImageClient(MockClient[ImageInput, bytes], model_type=ModelType.IMAGE)
     OUTPUTS = tuple(_png(*color) for color in COLORS)
 
     def generate(self, input_data: ImageInput, seed: int | None = None) -> bytes:
+        # Asked to work on image 1 (a staged shot's view, or the picture a person is drawn into), it gives it back
+        # unchanged, as an image model that edits keeps what it isn't asked to change: a staged scene's plates and
+        # keyframes then show its plain 3D views, with each person's figure laid in.
+        if input_data.prompt.startswith(EDITS) and input_data.reference_images:
+            return input_data.reference_images[0]
         return pick_for(self.OUTPUTS, seed, input_data.prompt)

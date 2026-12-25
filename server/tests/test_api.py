@@ -2,6 +2,8 @@ import base64
 import os
 import time
 
+import cv2
+import numpy as np
 import pytest
 from conftest import kit_mp3, script_dict, wav
 
@@ -149,6 +151,7 @@ def test_workflows(client):
     resolved = client.get("/workflows/film/resolved", params={"lines": "video", "effects": "video"}).json()
     assert resolved["choices"] == {
         "lines": "video", "effects": "video", "ambience": "separate", "narration": "yes", "keyframes": "always",
+        "staging": "script",
     }
     assert "voice" not in resolved["steps"] and "sound_effect" not in resolved["steps"]
     assert resolved["sounds"] == {"line": "video", "effect": "video", "ambience": "ambience", "music": "music"}
@@ -163,7 +166,7 @@ def test_a_projects_workflow(client, pipeline, kit_catalog):
     })
     assert created.status_code == 201
     assert (created.json()["workflow"], created.json()["workflow_choices"]) == (
-        "clip", {"sound": "video", "keyframes": "always"},
+        "clip", {"sound": "video", "keyframes": "always", "staging": "script"},
     )
     workflow = client.get("/projects/spots/workflow").json()
     assert (workflow["names"]["scene"], workflow["steps"]) == (
@@ -224,8 +227,8 @@ def test_project_rules_steps(client):
     steps = client.get("/project-rules").json()["steps"]
     # Every step, the default workflow's first, in its order.
     assert [step["name"] for step in steps] == [
-        "script", "reference_image", "voice", "keyframe", "end_frame", "video", "lipsync", "sound_effect", "ambience",
-        "music", "subtitles", "assembly", "film_subtitles", "film",
+        "script", "reference_image", "voice", "set", "staging", "plate", "keyframe", "end_frame", "video", "lipsync",
+        "sound_effect", "ambience", "music", "subtitles", "assembly", "film_subtitles", "film",
     ]
     by_name = {step["name"]: step for step in steps}
     assert by_name["sound_effect"] == {
@@ -236,15 +239,18 @@ def test_project_rules_steps(client):
         "media": "audio",
         "uploadable": True,
         "changeable": False,
+        "croppable": False,
         "settings": [],
         "frame": None,
     }
     assert {step["name"]: step["settings"] for step in steps if step["settings"]} == {
-        "keyframe": ["crop"], "lipsync": ["speaker", "needed"],
+        "set": ["needed"], "keyframe": ["crop"], "lipsync": ["speaker", "needed"],
     }
-    # Images and videos can be changed by describing the change.
+    # Images and videos can be changed by describing the change, and so can a set and a staging, by the text model.
     changeable = [step["name"] for step in steps if step["changeable"]]
-    assert changeable == ["reference_image", "keyframe", "end_frame", "video"]
+    assert changeable == ["reference_image", "set", "staging", "plate", "keyframe", "end_frame", "video"]
+    # A shot's stills can be cropped into new takes.
+    assert [step["name"] for step in steps if step["croppable"]] == ["keyframe", "end_frame"]
     frames = {step["name"]: step["frame"] for step in steps if step["frame"]}
     assert frames == {"keyframe": "first", "end_frame": "last"}
     assert [by_name[name]["media"] for name in ("script", "keyframe", "video", "subtitles")] == [
@@ -534,6 +540,29 @@ def test_selecting_and_accepting_takes(client, project_id, produced, worker):
     assert client.get(SCENE_1 + "/status").json()[0]["state"] == "stale"
     assert client.post(SCENE_1 + "/slots/script/accept").status_code == 204
     assert client.get(SCENE_1 + "/status").json()[0]["state"] == "done"
+
+
+def test_cropping_a_take(client, project_id, produced):
+    picture = cv2.imencode(".png", np.zeros((720, 1280, 3), np.uint8))[1].tobytes()
+    client.post(SCENE_1 + "/slots/keyframe/takes", params={"shot": "shot_01"},
+                files={"file": ("frame.png", picture, "image/png")})
+
+    crop = {"x": 0.25, "y": 0.25, "width": 0.5}
+    cropped = client.post(SCENE_1 + "/slots/keyframe/crops", params={"shot": "shot_01"}, json={"take": 2, "crop": crop})
+    assert cropped.status_code == 201
+    new = cropped.json()["takes"][-1]
+    assert (cropped.json()["selected"], new["source"], new["inputs"]) == (
+        3, "cropped", [{"output": "keyframe/shot_01", "take": 2}],
+    )
+
+    voice = client.post(SCENE_1 + "/slots/voice/crops", params={"shot": "shot_02"}, json={"take": 1, "crop": crop})
+    assert voice.status_code == 400
+    missing = client.post(SCENE_1 + "/slots/keyframe/crops", params={"shot": "shot_01"}, json={"take": 9, "crop": crop})
+    assert missing.status_code == 404
+    past_the_edge = {"x": 0.75, "y": 0, "width": 0.5}
+    refused = client.post(SCENE_1 + "/slots/keyframe/crops", params={"shot": "shot_01"},
+                          json={"take": 2, "crop": past_the_edge})
+    assert refused.status_code == 422
 
 
 def test_uploading_takes(client, project_id, produced):

@@ -12,19 +12,23 @@ import {
   getReferenceDependents,
   getSlot,
   listModels,
+  REFERENCE_STEP,
   type Job,
   type Numbering,
   type Project,
   type ProjectRules,
   type Script,
+  type Slot,
   type SlotStatus,
+  type Staging,
+  type StepInfo,
   type Take,
   type TakeInput,
   type Target,
 } from "@/lib/api";
 import { aspectOf } from "@/lib/crop";
-import { capitalized, keyframeStep } from "@/lib/workflow";
-import { referenceUrl, takeUrl } from "@/lib/files";
+import { capitalized, keyframeStep, plateStep } from "@/lib/workflow";
+import { referenceUrl, setViewUrl, shotViewUrl, takeUrl } from "@/lib/files";
 import { sceneLabels, scenePlace } from "@/lib/numbering";
 import {
   cellState,
@@ -39,7 +43,15 @@ import {
   turnedOff,
 } from "@/lib/scene-board";
 
-import { TakeDrawer, type ChangeImage, type CropInfo, type MadeFrom, type SeedInUse, type SpeakerPicture } from "./take-drawer";
+import {
+  TakeDrawer,
+  type ChangeImage,
+  type CropInfo,
+  type LayoutView,
+  type MadeFrom,
+  type SeedInUse,
+  type SpeakerPicture,
+} from "./take-drawer";
 
 /** The character, location or prop a reference image is of. */
 function entryOf(project: Project, { asset_kind, asset_id }: Target) {
@@ -200,6 +212,61 @@ function cropInfo(
   };
 }
 
+/**
+ * The pictures the drawer shows of a 3D layout: for a set, it from above; for a staging, its set from above with
+ * everyone where the scene starts, then each staged shot's view through its camera (opening its plate's takes); for a
+ * staged shot's plate or keyframe, its view (opening the staging's takes). Each is drawn of the take in use, and its
+ * number is in the URL, so another take is drawn afresh. None for other outputs.
+ */
+function layoutViews(
+  project: Project,
+  rules: ProjectRules,
+  statuses: SlotStatus[],
+  step: StepInfo,
+  target: Target,
+  slot: Slot,
+  numbering: Numbering,
+  script: Script | null,
+): LayoutView[] {
+  const selected = slot.selected;
+  if (step.media === "layout" && selected !== null && target.asset_kind) {
+    return [{ label: "From above", url: setViewUrl(project.id, target.asset_id!, null, selected), href: null }];
+  }
+  const scene = target.scene;
+  if (scene === null) return [];
+  const labels = sceneLabels(numbering, scene);
+  const plates = plateStep(rules.steps)?.name;
+  const plateOf = (shot: string) =>
+    statuses.find((each) => each.step === plates && each.target.shot === shot);
+  if (step.media === "layout" && selected !== null) {
+    const staging = slot.takes.find((each) => each.number === selected)?.content as Staging | null | undefined;
+    if (!staging) return [];
+    const shots = (script?.shots ?? []).filter((shot) => shot.id && staging.shots[shot.id] !== undefined);
+    return [
+      { label: "From above", url: setViewUrl(project.id, staging.location, scene, selected), href: null },
+      ...shots.map((shot) => {
+        const plate = plateOf(shot.id!);
+        return {
+          label: labels.shot(shot.id!),
+          url: shotViewUrl(project.id, scene, shot.id!, selected),
+          href: plate ? `?output=${outputKey(plate)}` : null,
+        };
+      }),
+    ];
+  }
+  // A staged shot's plate, or its keyframe drawn on it.
+  const staged = target.shot && plateOf(target.shot);
+  const staging = statuses.find((each) => each.step !== step.name && rules.steps.some(
+    (rule) => rule.name === each.step && rule.media === "layout" && rule.scope === "scene",
+  ));
+  if (!staged || !staging || staging.selected === null || (step.name !== plates && step.frame !== "first")) return [];
+  return [{
+    label: `${labels.shot(target.shot!)} · open the staging`,
+    url: shotViewUrl(project.id, scene, target.shot!, staging.selected),
+    href: `?output=${outputKey(staging)}`,
+  }];
+}
+
 /** The seed the output's next run uses, saying where it's inherited from: its entry or the project. */
 function seedOf(project: Project, status: SlotStatus, modelType: string | null): SeedInUse {
   const inherited =
@@ -261,23 +328,23 @@ export async function OutputDrawer({
     : undefined;
   const [slot, models, dependents, costs, references, foundSpeaker, foundCrop] = await Promise.all([
     target.asset_kind
-      ? getAssetSlot(token, project.id, target.asset_kind, target.asset_id!, target.image ?? undefined)
+      ? getAssetSlot(token, project.id, target.asset_kind, target.asset_id!, target.image ?? undefined, step.name)
       : getSlot(token, project.id, slotOf(step.name, target)),
     listModels(token),
-    // What a changed take, in use once it's made, puts out of date: said before a change is asked for.
-    !step.changeable
+    // What a changed or cropped take, in use once it's made, puts out of date: said before either is asked for.
+    !step.changeable && !step.croppable
       ? []
       : target.asset_kind
-        ? getReferenceDependents(token, project.id, target.asset_kind, target.asset_id!, target.image)
+        ? getReferenceDependents(token, project.id, target.asset_kind, target.asset_id!, target.image, step.name)
         : getDependents(token, project.id, slotOf(step.name, target)),
     target.asset_kind
-      ? getReferenceCosts(token, project.id, target.asset_kind, target.asset_id!, target.image)
+      ? getReferenceCosts(token, project.id, target.asset_kind, target.asset_id!, target.image, step.name)
       : getOutputCosts(token, project.id, slotOf(step.name, target)),
     // The images a change can send with it: those each take was made from first.
     !step.changeable
       ? null
       : target.asset_kind
-        ? getReferenceChangeReferences(token, project.id, target.asset_kind, target.asset_id!, target.image)
+        ? getReferenceChangeReferences(token, project.id, target.asset_kind, target.asset_id!, target.image, step.name)
         : getChangeReferences(token, project.id, slotOf(step.name, target)),
     // Where lip sync finds the speaker on the keyframe, shown until they're marked; the panel works without it.
     marksSpeaker ? getFoundSpeaker(token, project.id, slotOf(step.name, target)).catch(() => null) : null,
@@ -290,7 +357,10 @@ export async function OutputDrawer({
     target.asset_kind
       ? referenceUrl(project.id, target.asset_kind, target.asset_id!, take, target.image)
       : takeUrl(project.id, slotOf(step.name, target), take);
-  const urls = step.media === "script" ? {} : Object.fromEntries(slot.takes.map(({ number }) => [number, urlOf(number)]));
+  const urls =
+    step.media === "script" || step.media === "layout"
+      ? {}
+      : Object.fromEntries(slot.takes.map(({ number }) => [number, urlOf(number)]));
   // A video is shown by its shot's image (the keyframe) until it plays; the whole scene's by its first shot's.
   const posterStep = keyframeStep(rules.steps);
   const poster = statuses.find(
@@ -303,6 +373,10 @@ export async function OutputDrawer({
   );
   const mustMatch = target.asset_kind === "prop" && project.props.some((prop) => prop.id === target.asset_id && prop.must_match);
   const video = step.media === "video";
+  const layout = step.media === "layout";
+  const outOfDate = describeOutputs(dependents, rules.steps, numbering);
+  // What the outputs put out of date ask of the user again, such as a marked speaker on the new keyframe.
+  const asks = [...new Set(dependents.flatMap((each) => (each.asks ? [each.asks] : [])))];
   return (
     <TakeDrawer
       // Another output's takes start afresh.
@@ -310,7 +384,11 @@ export async function OutputDrawer({
       projectId={project.id}
       output={{ step: step.name, target }}
       step={step}
-      title={titleOf(project, status.target, numbering, sceneName, projectName)}
+      title={
+        target.asset_kind && step.name !== REFERENCE_STEP
+          ? `${entryOf(project, target)?.name ?? target.asset_id} · ${step.label}`
+          : titleOf(project, status.target, numbering, sceneName, projectName)
+      }
       status={status}
       state={cellState(status, jobs)}
       // The reference images it waits for, which running the scene doesn't make, each to open its takes.
@@ -330,13 +408,13 @@ export async function OutputDrawer({
       change={
         step.changeable && references
           ? {
-              media: video ? "video" : "image",
-              possible: video ? (model?.max_change_seconds ?? 0) > 0 : (model?.max_reference_images ?? 0) > 0,
+              media: layout ? "layout" : video ? "video" : "image",
+              // A layout is changed by the text model with words alone, which any can.
+              possible: layout || (video ? (model?.max_change_seconds ?? 0) > 0 : (model?.max_reference_images ?? 0) > 0),
               model: model ? `${model.platform}/${model.id}` : null,
               maxSeconds: model?.max_change_seconds ?? 0,
-              dependents: describeOutputs(dependents, rules.steps, numbering),
-              // What the outputs put out of date ask of the user again, such as a marked speaker on the new keyframe.
-              asks: [...new Set(dependents.flatMap((each) => (each.asks ? [each.asks] : [])))],
+              dependents: outOfDate,
+              asks,
               maxChars: rules.max_change_chars,
               references: {
                 max: references.max,
@@ -362,6 +440,12 @@ export async function OutputDrawer({
       speakerPicture={marksSpeaker ? speakerPicture(project, statuses, posterStep?.name, picture, target) : undefined}
       foundSpeaker={foundSpeaker}
       crop={cropped?.match_shot ? cropInfo(project, rules, statuses, step.name, target, cropped.match_shot, numbering, foundCrop) : undefined}
+      cropping={
+        step.croppable
+          ? { aspect: aspectOf(project.aspect_ratio), minWidth: rules.min_crop_width, dependents: outOfDate, asks }
+          : undefined
+      }
+      views={layoutViews(project, rules, statuses, step, target, slot, numbering, script)}
     />
   );
 }

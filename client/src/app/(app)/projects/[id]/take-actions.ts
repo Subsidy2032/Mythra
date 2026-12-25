@@ -7,11 +7,13 @@ import {
   changeReferenceTake,
   changeScript,
   changeTake,
+  cropTake,
   queueFilm,
   queueReference,
   queueSceneJob,
   selectReferenceTake,
   selectTake,
+  setAssetSettings,
   setReferenceSeed,
   setSlotSeed,
   setSlotSettings,
@@ -19,6 +21,7 @@ import {
   uploadReferenceImage,
   uploadTake,
   type ApiModelChoice,
+  type CropBox,
   type Output,
   type SlotSettings,
   type TakeInput,
@@ -26,7 +29,7 @@ import {
 import { slotOf } from "@/lib/scene-board";
 
 // What the take panel does to one output: a scene's, a shot's or a sound effect's (by its scene slot), an entry's
-// reference image (by its asset), or the whole film's (by the project's slot). Each returns why it failed, if it did;
+// reference image or a location's set (by its asset, with the step), or the whole film's (by the project's slot). Each returns why it failed, if it did;
 // the panel refreshes the page after.
 
 export type { Output };
@@ -37,7 +40,7 @@ const asset = ({ target }: Output) => [target.asset_kind!, target.asset_id!, tar
 export async function chooseTake(projectId: string, output: Output, take: number): Promise<SaveState> {
   return act((token) =>
     output.target.asset_kind
-      ? selectReferenceTake(token, projectId, ...asset(output), take)
+      ? selectReferenceTake(token, projectId, ...asset(output), take, output.step)
       : selectTake(token, projectId, slotOf(output.step, output.target), take),
   );
 }
@@ -46,7 +49,7 @@ export async function chooseTake(projectId: string, output: Output, take: number
 export async function keepTake(projectId: string, output: Output): Promise<SaveState> {
   return act((token) =>
     output.target.asset_kind
-      ? acceptReference(token, projectId, ...asset(output))
+      ? acceptReference(token, projectId, ...asset(output), output.step)
       : acceptTake(token, projectId, slotOf(output.step, output.target)),
   );
 }
@@ -55,14 +58,19 @@ export async function keepTake(projectId: string, output: Output): Promise<SaveS
 export async function pinSeed(projectId: string, output: Output, seed: number | null): Promise<SaveState> {
   return act((token) =>
     output.target.asset_kind
-      ? setReferenceSeed(token, projectId, ...asset(output), seed)
+      ? setReferenceSeed(token, projectId, ...asset(output), seed, output.step)
       : setSlotSeed(token, projectId, slotOf(output.step, output.target), seed),
   );
 }
 
 /** Sets what the user sets on the output for its model, all of it at once, such as lip sync's speaker. */
 export async function saveSettings(projectId: string, output: Output, settings: SlotSettings): Promise<SaveState> {
-  return act((token) => setSlotSettings(token, projectId, slotOf(output.step, output.target), settings));
+  const [kind, id] = asset(output);
+  return act((token) =>
+    output.target.asset_kind
+      ? setAssetSettings(token, projectId, kind, id, output.step, settings)
+      : setSlotSettings(token, projectId, slotOf(output.step, output.target), settings),
+  );
 }
 
 /** Makes model the one the step uses for every output of it in the project, from the next take on. */
@@ -78,7 +86,7 @@ export async function makeTake(projectId: string, output: Output, redo: boolean)
   const { step, target } = output;
   return act((token) =>
     target.asset_kind
-      ? queueReference(token, projectId, ...asset(output))
+      ? queueReference(token, projectId, ...asset(output), output.step)
       : target.scene === null
         ? queueFilm(token, projectId)
         : queueSceneJob(token, projectId, target.scene, {
@@ -91,8 +99,8 @@ export async function makeTake(projectId: string, output: Output, redo: boolean)
 }
 
 /**
- * Queues a new take of an image or video output, made from take changed as described ("Remove the water"), with takes
- * of other images as references.
+ * Queues a new take of an output made from take changed as described ("Remove the water"): an image or video, with
+ * takes of other images as references; a set or a staging, by the text model, with words alone.
  */
 export async function changeOutputTake(
   projectId: string,
@@ -105,9 +113,14 @@ export async function changeOutputTake(
   if (!words) return { error: "Describe the change to make" };
   return act((token) =>
     output.target.asset_kind
-      ? changeReferenceTake(token, projectId, ...asset(output), take, words, references)
+      ? changeReferenceTake(token, projectId, ...asset(output), take, words, references, output.step)
       : changeTake(token, projectId, slotOf(output.step, output.target), take, words, references),
   );
+}
+
+/** Cuts a new take of a shot's keyframe or end frame out of take where the crop is drawn; it's in use at once. */
+export async function cropOutputTake(projectId: string, output: Output, take: number, crop: CropBox): Promise<SaveState> {
+  return act((token) => cropTake(token, projectId, slotOf(output.step, output.target), take, crop));
 }
 
 /**

@@ -70,6 +70,16 @@ test("a scene's length is set with its direction and shown against its plan", as
   await page.getByLabel(/About how long, in seconds/).fill("soon");
   await page.getByRole("button", { name: "Save direction" }).click();
   await expect(page.getByRole("alert").filter({ hasText: "Give the length as a whole number of seconds" })).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+
+  // Writing it again asks the length first, starting from the scene's.
+  await page.getByRole("button", { name: "Write it again" }).click();
+  const dialog = page.getByRole("dialog", { name: "Write the script again?" });
+  await expect(dialog.getByLabel(/About how long should the scene run/)).toHaveValue("9");
+  await dialog.getByLabel(/About how long should the scene run/).fill("12");
+  await dialog.getByRole("button", { name: "Write it" }).click();
+  await expect(jobsBar(page)).toContainText("Script · Scene 1");
+  await expect(page.getByText(/Runs 8 s as planned, aiming for about 12 s/)).toBeVisible();
 });
 
 test("writing the script shows the job, then a row per shot", async ({ page, request }) => {
@@ -791,6 +801,34 @@ test("a shot cropped out of an earlier shot's keyframe shows where it's cut, whi
   await drawer(page).getByRole("button", { name: "Let Mythra place it" }).click();
   await expect(drawer(page)).toContainText("Placed around the shot's characters");
   expect((await slot()).settings.crop).toBeNull();
+});
+
+test("a keyframe's take is cropped into a new take in use, without a model", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await openScene(page);
+
+  await shots(page).nth(1).getByRole("link", { name: "Keyframe: Done, take 1" }).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1?output=keyframe/shot_01");
+  await drawer(page).getByRole("button", { name: "Crop take 1" }).click();
+  await expect(drawer(page).getByRole("heading", { name: "Crop take 1" })).toBeVisible();
+  await expect(drawer(page).getByTestId("crop-dependents")).toContainText("puts out of date");
+
+  const box = drawer(page).getByTestId("crop-box");
+  await box.focus();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("-");
+  await drawer(page).getByRole("button", { name: "Crop", exact: true }).click();
+
+  // Made at once, without a job.
+  await expect(drawer(page).getByRole("button", { name: /Take 2/ })).toContainText("In use");
+  await expect(drawer(page).getByRole("button", { name: /Take 2/ })).toContainText("Cropped from take 1");
+  await expect(drawer(page).getByRole("button", { name: /Take 2/ })).not.toContainText("keyframe");
+  await expect(jobsBar(page)).toBeHidden();
+  const slot = (await apiState(request)).scenes["night-signal"]["1"].slots["keyframe/shot_01"];
+  expect(slot.takes[1]).toMatchObject({ source: "cropped", inputs: [{ output: "keyframe/shot_01", take: 1 }] });
+  // The form closes on the new take, which can be cropped in turn.
+  await expect(drawer(page).getByRole("button", { name: "Crop take 2" })).toBeVisible();
 });
 
 test("the script editor says how many reference images each shot has, and what a model leaves out", async ({ page, request }) => {

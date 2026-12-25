@@ -5,10 +5,11 @@ import pytest
 from conftest import script_dict, shot, states
 
 from server.constants.ai_platforms import Model, ModelType
-from server.production.pipeline import StepFailedError
-from server.production.steps.shot_prompt import ONE_PICTURE
+from server.production.pipeline import StepFailedError, StepNotReadyError
+from server.production.steps.reference_image_step import DESCRIPTION_FIRST_STYLED, drawn_with_main
+from server.production.steps.shot_prompt import ONE_PICTURE, before_one_picture
 from server.production.suggestions import SuggestionRequest
-from server.production.target import Target
+from server.production.target import Action, Target
 
 
 @pytest.fixture
@@ -75,9 +76,9 @@ def test_each_image_has_its_own_takes(pipeline, project_id, kit, hero):
 
     assert image_prompts(kit) == [
         "Character reference of Hero: A tired traveller. Full body, neutral pose, plain background."
-        f" Style: Muted film look\n{ONE_PICTURE}",
-        "Character reference of Hero: A tired traveller. Showing: Side view. Full body, neutral pose, plain"
-        f" background. Style: Muted film look\n{ONE_PICTURE}",
+        f" Style: Muted film look{DESCRIPTION_FIRST_STYLED}\n{ONE_PICTURE}",
+        f"{drawn_with_main('Hero', False)}Character reference of Hero: A tired traveller. Showing: Side view. Full"
+        f" body, neutral pose, plain background. Style: Muted film look{DESCRIPTION_FIRST_STYLED}\n{ONE_PICTURE}",
     ]
     assert len(pipeline.asset_slot(project_id, "character", hero).takes) == 1
     side = pipeline.asset_slot(project_id, "character", hero, image="side_view")
@@ -92,14 +93,35 @@ def test_a_described_image_is_drawn_from_its_own_description(pipeline, project_i
     pipeline.add_extra_image(project_id, "character", hero, "Hooded", description="A tired traveller, hood up")
 
     pipeline.generate_asset(project_id, "location", "office", image="customer_side")
+    pipeline.upload_asset(project_id, "character", hero, b"main")
     pipeline.generate_asset(project_id, "character", hero, image="hooded")
 
+    # The hooded hero keeps the face, not the clothes, which the description says.
     assert image_prompts(kit) == [
         "Reference image of Office, Customer side: A glass door, a bench. No people. Style: Muted film look"
-        f"\n{ONE_PICTURE}",
-        "Character reference of Hero, Hooded: A tired traveller, hood up. Full body, neutral pose, plain background."
-        f" Style: Muted film look\n{ONE_PICTURE}",
+        f"{DESCRIPTION_FIRST_STYLED}\n{ONE_PICTURE}",
+        f"{drawn_with_main('Hero', True)}Character reference of Hero, Hooded: A tired traveller, hood up. Full body,"
+        f" neutral pose, plain background. Style: Muted film look{DESCRIPTION_FIRST_STYLED}\n{ONE_PICTURE}",
     ]
+    assert "and age, in a new reference image" in image_prompts(kit)[1]
+
+
+def test_what_the_description_asks_of_the_picture_comes_before_the_style(pipeline, project_id, kit):
+    pipeline.add_character(project_id, "Mara", "A lighthouse keeper in a yellow coat, on a white background")
+    pipeline.generate_asset(project_id, "character", "mara")
+    [request] = kit.calls_of(ModelType.IMAGE)
+    assert request.prompt.endswith(
+        f"Style: Muted film look Where the description says how the picture should be (its background, pose, "
+        f"framing or look), follow it over the rest of this, the style included.\n{ONE_PICTURE}"
+    )
+
+    # An image made before it said so is as current as one made since.
+    ctx = pipeline._context(project_id)
+    step = ctx.workflow.step("reference_image")
+    plan = ctx.plan(step, Target.for_asset("character", "mara"))
+    [before] = step.older_plans(plan)
+    assert before.hash_basis == before_one_picture(plan.prompt).removesuffix(DESCRIPTION_FIRST_STYLED)
+    assert before.hash_basis.endswith("Style: Muted film look")
 
 
 def test_a_new_description_makes_only_its_image_stale(pipeline, project_id, kit, hero):
@@ -120,6 +142,54 @@ def test_relabelling_an_image_makes_only_it_stale(pipeline, project_id, kit, her
 
     assert pipeline.asset_status(project_id, "character", hero, image="side_view").state == "stale"
     assert pipeline.asset_status(project_id, "character", hero).state == "done"
+
+
+def test_a_characters_extra_image_is_drawn_with_the_main_image(pipeline, project_id, kit, hero):
+    status = pipeline.asset_status(project_id, "character", hero, image="side_view")
+    assert not status.ready and status.waits_for == [Action("reference_image", Target.for_asset("character", hero))]
+    with pytest.raises(StepNotReadyError, match="can't run yet"):
+        pipeline.generate_asset(project_id, "character", hero, image="side_view")
+
+    pipeline.upload_asset(project_id, "character", hero, b"main")
+    pipeline.generate_asset(project_id, "character", hero, image="side_view")
+    [request] = kit.calls_of(ModelType.IMAGE)
+    assert request.reference_images == (b"main",)
+    assert request.prompt.startswith("Image 1 is the main reference image of Hero. Keep them the same person")
+    assert pipeline.asset_status(project_id, "character", hero, image="side_view").state == "done"
+
+    # Another face puts it out of date.
+    pipeline.upload_asset(project_id, "character", hero, b"another main")
+    assert pipeline.asset_status(project_id, "character", hero, image="side_view").state == "stale"
+
+
+def test_a_places_and_a_props_extra_images_are_drawn_from_words(pipeline, project_id, kit):
+    pipeline.add_location(project_id, "Office", "A counter under a lamp")
+    pipeline.add_extra_image(project_id, "location", "office", "Customer side")
+    pipeline.add_prop(project_id, "Box", "A cardboard box")
+    pipeline.add_extra_image(project_id, "prop", "box", "Opened")
+
+    pipeline.generate_asset(project_id, "location", "office", image="customer_side")
+    pipeline.generate_asset(project_id, "prop", "box", image="opened")
+    assert [request.reference_images for request in kit.calls_of(ModelType.IMAGE)] == [(), ()]
+
+
+def test_without_an_image_model_that_takes_one_its_drawn_from_words(pipeline, project_id, kit, store, hero):
+    store.add_model(Model("kit", "kit-image-none", ModelType.IMAGE, aspect_ratios=("16:9", "1:1")))
+    pipeline.set_model(project_id, "reference_image", "kit", "kit-image-none")
+    pipeline.generate_asset(project_id, "character", hero, image="side_view")
+    [request] = kit.calls_of(ModelType.IMAGE)
+    assert request.prompt.startswith("Character reference of Hero") and request.reference_images == ()
+
+    # Made then, it stays as it is once a model that takes one draws the main image.
+    pipeline.set_model(project_id, "reference_image", "kit", "kit-image")
+    pipeline.generate_asset(project_id, "character", hero)
+    assert pipeline.asset_status(project_id, "character", hero, image="side_view").state == "done"
+
+
+def test_an_image_uploaded_before_the_main_one_stays_as_it_is(pipeline, project_id, kit, hero):
+    pipeline.upload_asset(project_id, "character", hero, b"side", image="side_view")
+    pipeline.generate_asset(project_id, "character", hero)
+    assert pipeline.asset_status(project_id, "character", hero, image="side_view").state == "done"
 
 
 def test_unknown_images_are_refused(pipeline, project_id, hero):
@@ -268,8 +338,9 @@ def test_scene_runs_make_the_images_its_shots_use(pipeline, project_id, kit, her
         shot("Hero turns", characters=[hero], images={hero: ["main", "side_view"]}),
     )
 
+    # The side view is drawn with the main image, so the main image comes before it.
     images = [status.target for status in pipeline.status(project_id, scene) if status.step == "reference_image"]
-    assert images == [Target.for_asset("character", hero, "side_view"), Target.for_asset("character", hero)]
+    assert images == [Target.for_asset("character", hero), Target.for_asset("character", hero, "side_view")]
 
 
 def test_a_new_image_makes_only_the_shots_that_use_it_stale(pipeline, project_id, kit, hero, uploaded):
@@ -347,6 +418,94 @@ def test_the_script_is_told_how_many_images_reach_a_shot(pipeline, project_id, k
     assert rule in prompt
 
 
+# Images the script asks for
+
+
+BACK = {"kind": "character", "entry": "hero", "id": "back", "label": "Seen from behind"}
+
+
+def test_a_script_can_ask_for_an_image_an_entry_hasnt_got(pipeline, project_id, kit, hero):
+    other_side = {"kind": "location", "entry": "town", "id": "from_the_well", "label": "From the well",
+                  "description": "The square seen from the well, the inn behind"}
+    script = script_dict(
+        [shot("Hero walks away", characters=[hero], location="town",
+              images={hero: ["back"], "town": ["from_the_well"]}),
+         shot("Hero waits", characters=[hero])],
+        new_characters=[],
+    ) | {"new_images": [BACK, other_side]}
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script)
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+
+    # Added to the entries with the script, the town as the script brings it, and made for the shot that chose them.
+    project = pipeline.load_project(project_id)
+    assert [(image.id, image.label) for image in project.character(hero).extra_images] == [
+        ("side_view", "Side view"), ("back", "Seen from behind"),
+    ]
+    assert project.location("town").extra_image("from_the_well").description == other_side["description"]
+    images = [status.target for status in pipeline.status(project_id, scene) if status.step == "reference_image"]
+    assert Target.for_asset("character", hero, "back") in images
+    assert Target.for_asset("location", "town", "from_the_well") in images
+    [prompt] = kit.calls_of(ModelType.TEXT)
+    assert "ask for that image in new_images" in prompt and '"new_images": [' in prompt
+
+    # Written again, it asks for the same image, which is the one the entry has now.
+    pipeline.redo(project_id, scene, "script")
+    assert [image.id for image in pipeline.load_project(project_id).character(hero).extra_images] == [
+        "side_view", "back",
+    ]
+
+
+def test_a_script_change_can_ask_for_an_image(pipeline, project_id, kit, hero):
+    scene = scene_with(pipeline, project_id, kit, shot("Hero waits", characters=[hero]))
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps({
+        "shots": [{"number": 1, **shot("Hero walks away", characters=[hero], images={hero: ["back"]})}],
+        "new_images": [BACK],
+    })
+    action = pipeline.change_action(project_id, scene, "script", 1, change="Show him from behind")
+    pipeline.change_take(project_id, scene, action, take=1, change="Show him from behind")
+
+    assert pipeline.load_project(project_id).character(hero).extra_image("back") is not None
+    [prompt] = kit.calls_of(ModelType.TEXT)[1:]
+    assert '"new_images": [' in prompt
+
+
+@pytest.mark.parametrize(("asked", "error"), [
+    (BACK | {"entry": "ghost"}, "an image of unknown character 'ghost'"),
+    (BACK | {"id": "main"}, "called 'main'"),
+    (BACK | {"label": " "}, "without saying what it shows"),
+])
+def test_the_images_a_script_asks_for_are_checked(pipeline, project_id, kit, hero, asked, error):
+    script = script_dict([shot("Hero", characters=[hero])], new_characters=[]) | {"new_images": [asked]}
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script)
+    with pytest.raises(StepFailedError, match=error):
+        pipeline.run(project_id, pipeline.new_scene(project_id), "script")
+    assert pipeline.load_project(project_id).character(hero).extra_image("back") is None
+
+
+def test_a_script_cant_ask_for_an_image_twice_or_of_a_must_match_prop(pipeline, project_id, kit, hero):
+    pipeline.add_prop(project_id, "Fizz", "A red can", must_match=True)
+    for asked, error in [
+        ([BACK, BACK], "image 'back' of 'hero' twice"),
+        ([{"kind": "prop", "entry": "fizz", "id": "open", "label": "Opened"}], "Fizz, which must match exactly"),
+    ]:
+        script = script_dict([shot("Hero", characters=[hero])], new_characters=[]) | {"new_images": asked}
+        kit.handlers[ModelType.TEXT] = lambda prompt, script=script: json.dumps(script)
+        with pytest.raises(StepFailedError, match=error):
+            pipeline.run(project_id, pipeline.new_scene(project_id), "script")
+
+
+def test_a_script_isnt_told_to_ask_for_images_no_model_takes(pipeline, project_id, kit, store, hero):
+    store.add_model(Model("kit", "kit-image-none", ModelType.IMAGE, aspect_ratios=("16:9",)))
+    pipeline.set_model(project_id, "keyframe", "kit", "kit-image-none")
+    pipeline.set_model(project_id, "video", "kit", "kit-video-basic")
+
+    scene_with(pipeline, project_id, kit, shot("Hero waits", characters=[hero]))
+
+    [prompt] = kit.calls_of(ModelType.TEXT)
+    assert "new_images" not in prompt
+
+
 # Suggestions
 
 
@@ -401,6 +560,8 @@ def test_api_extra_images(client, project_id, kit, worker, hero):
     assert (status["state"], status["target"]["image"]) == ("done", "back")
     assert client.get(asset).json()["slot"]["takes"] == []
 
+    # The side view is drawn with the main image, which it waits for.
+    client.post(asset + "/takes", files={"file": ("m.png", b"\x89PNG main")})
     job = client.post(asset + "/jobs", params={"image": "side_view"}).json()
     assert job["asset_image"] == "side_view"
     worker.run_once()

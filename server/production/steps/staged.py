@@ -1,0 +1,184 @@
+"""Helpers shared by the steps that stage a scene in 3D (server/production/staging.py): a location's set, the scene's
+staging, each staged shot's plate, and its keyframe drawn in layers.
+
+A project stages its scenes when its workflow runs the staging step (the "Staging" choice, "in 3D"). A scene is staged
+at one location, the one most of its drawn shots are at whose set is needed; its shots there that have a keyframe of
+their own (not cropped out of another's) are staged, and the rest are drawn as without staging.
+"""
+
+from collections import Counter
+from typing import TYPE_CHECKING
+
+import numpy as np
+import pydantic
+
+from server.production import layers
+from server.production.models import MAIN_IMAGE, Record, Shot, Take
+from server.production.staging import Set, Staging
+from server.production.steps.base_step import InputFile, StepError
+from server.production.steps.shot_prompt import has_keyframe
+from server.production.target import Target
+
+if TYPE_CHECKING:
+    from server.production.context import StepContext
+
+SET, STAGING, PLATE = "set", "staging", "plate"
+
+
+class SetSettings(Record):
+    # Off for a place that isn't worth a set (a plain sky, a blur of a street): its shots are drawn as without staging.
+    needed: bool = True
+
+
+def stages(ctx: "StepContext") -> bool:
+    """Whether the project's workflow stages its scenes in 3D."""
+    return ctx.workflow.uses(STAGING)
+
+
+def set_target(location: str) -> Target:
+    return Target.for_asset("location", location)
+
+
+def set_needed(ctx: "StepContext", location: str) -> bool:
+    return SetSettings.model_validate(ctx.slot(SET, set_target(location)).settings).needed
+
+
+def staged_location(ctx: "StepContext") -> str | None:
+    """The location the current scene is staged at: of the locations its drawn shots are at, whose set is needed, the
+    one most of them are at (the first of those, in a tie); None without one, or when the project doesn't stage."""
+    if not stages(ctx):
+        return None
+    counted = Counter(
+        shot.location for shot in ctx.shots()
+        if _drawn(ctx, shot) and shot.location and ctx.project.location(shot.location) is not None
+        and set_needed(ctx, shot.location)
+    )
+    return counted.most_common(1)[0][0] if counted else None
+
+
+def is_staged(ctx: "StepContext", shot: Shot) -> bool:
+    """Whether a shot of the current scene is staged: drawn, at the scene's staged location."""
+    return _drawn(ctx, shot) and shot.location is not None and shot.location == staged_location(ctx)
+
+
+def staged_shots(ctx: "StepContext") -> list[Shot]:
+    location = staged_location(ctx)
+    return [shot for shot in ctx.shots() if location is not None and _drawn(ctx, shot) and shot.location == location]
+
+
+def _drawn(ctx: "StepContext", shot: Shot) -> bool:
+    """Whether the shot's keyframe is drawn by the image model: it has one, not cropped out of another's."""
+    return has_keyframe(ctx, shot) and not shot.crop
+
+
+# Reading takes
+
+
+def set_take(ctx: "StepContext", location: str) -> Take:
+    """The location's set in use, raising StepError while it has none."""
+    take = ctx.selected_take(SET, set_target(location))
+    if take is None or take.content is None:
+        name = ctx.project.location(location)
+        raise StepError(f"{name.name if name else location} has no set yet")
+    return take
+
+
+def sets_in_use(ctx: "StepContext") -> dict[str, Set]:
+    """The sets of the bible's locations, by location, while the project stages its scenes: each needed set's take in
+    use, if it has one that reads. What a script is told of its places (see describe_set)."""
+    if not stages(ctx):
+        return {}
+    sets = {}
+    for location in ctx.project.locations:
+        target = set_target(location.id)
+        # Only a location's slot that's there already: looking one up makes it.
+        if target.slot_key(SET) not in ctx.project.project_slots or not set_needed(ctx, location.id):
+            continue
+        take = ctx.selected_take(SET, target)
+        if take is None or take.content is None:
+            continue
+        try:
+            sets[location.id] = read_set(take)
+        except StepError:
+            continue
+    return sets
+
+
+def staging_take(ctx: "StepContext") -> Take:
+    """The current scene's staging in use, raising StepError while it has none."""
+    take = ctx.selected_take(STAGING, Target.for_scene(ctx.current_scene.number))
+    if take is None or take.content is None:
+        raise StepError(f"{ctx.scene_name(ctx.current_scene.number).capitalize()} has no staging yet")
+    return take
+
+
+def read_set(take: Take) -> Set:
+    """A set take as a Set (read once per content, and not to be changed), raising StepError for one that isn't."""
+    return _read(Set, take, "set")
+
+
+def read_staging(take: Take) -> Staging:
+    """A staging take as a Staging (read once per content, and not to be changed), raising StepError for one that
+    isn't."""
+    return _read(Staging, take, "staging")
+
+
+_read_takes: dict[tuple[str, str], Record] = {}
+
+
+def _read[T: Record](model: type[T], take: Take, what: str) -> T:
+    key = (what, take.content_hash)
+    found = _read_takes.get(key)
+    if found is None:
+        try:
+            found = model.model_validate(take.content)
+        except pydantic.ValidationError as error:
+            raise StepError(f"The {what} isn't valid: {error}") from error
+        if len(_read_takes) >= 128:
+            _read_takes.clear()
+        _read_takes[key] = found
+    assert isinstance(found, model)
+    return found
+
+
+# The location's reference images: what its set is made from, and its signs are cut out of
+
+
+def location_images(ctx: "StepContext", location: str) -> list[tuple[str, Target]]:
+    """The location's reference images, by image ID (MAIN_IMAGE first), with their targets."""
+    entry = ctx.project.location(location)
+    if entry is None:
+        return []
+    return [(MAIN_IMAGE, Target.for_asset("location", location))] + [
+        (image.id, Target.for_asset("location", location, image.id)) for image in entry.extra_images
+    ]
+
+
+def sign_files(ctx: "StepContext", location: str, set_: Set) -> dict[str, InputFile]:
+    """The reference images the set's signs are cut out of, by file name, as takes in use."""
+    wanted = {sign.image for sign in set_.signs}
+    return {
+        f"sign:{image}": ctx.selected_media("reference_image", target)
+        for image, target in location_images(ctx, location)
+        if image in wanted and ctx.selected_take("reference_image", target) is not None
+    }
+
+
+def sign_pictures(ctx: "StepContext", set_: Set, files: dict[str, InputFile]) -> dict[str, np.ndarray]:
+    """The set's signs' pictures by name, cut out of the reference images in files (as sign_files names them); one
+    whose image isn't there, or that can't be read, is left out."""
+    images: dict[str, np.ndarray] = {}
+    pictures = {}
+    for sign in set_.signs:
+        file = files.get(f"sign:{sign.image}")
+        if file is None:
+            continue
+        if sign.image not in images:
+            try:
+                images[sign.image] = layers.decode(ctx.read_media(file.take))
+            except ValueError:
+                continue
+        piece = layers.cut_sign(images[sign.image], sign.crop)
+        if piece is not None:
+            pictures[sign.name] = piece
+    return pictures

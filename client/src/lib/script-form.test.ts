@@ -58,6 +58,7 @@ const SCRIPT: Script = {
   new_characters: [{ id: "kane", name: "Kane", description: "A sailor" }],
   new_locations: [],
   new_props: [],
+  new_images: [],
 };
 
 it("goes back to the script it came from, IDs and what the script added included", () => {

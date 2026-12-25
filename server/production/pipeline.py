@@ -40,7 +40,7 @@ from server.costs.prices import PriceSource
 from server.deployment.keys import ApiKeyStore
 from server.deployment.settings import DeploymentSettings
 from server.logs import log_context, log_event
-from server.production import changes, costs, dependents
+from server.production import changes, costs, crops, dependents, layers
 from server.production.audio import read_audio
 from server.production.captions import read_webvtt, render_srt
 from server.production.context import SeedSource, StepContext, client_for
@@ -82,9 +82,11 @@ from server.production.models import (
 )
 from server.production.names import Names, in_words, names, with_names
 from server.production.outputs import output_key
-from server.production.steps.base_step import Plan, Step, StepError
+from server.production.staging import Set, Staging
+from server.production.steps.base_step import ChangesContent, Plan, Step, StepError
 from server.production.steps.keyframe_step import FoundCrop, KeyframeStep, find_crop
 from server.production.steps.lipsync_step import FoundSpeaker, LipSyncStep, find_speaker
+from server.production.steps.plate_step import view_size
 from server.production.steps.reference_image_step import (
     must_match,
     must_match_message,
@@ -103,6 +105,17 @@ from server.production.steps.script_step import (
     script_uses,
     writes,
 )
+from server.production.steps.staged import (
+    SET,
+    STAGING,
+    read_set,
+    read_staging,
+    set_take,
+    sign_files,
+    sign_pictures,
+    staging_take,
+)
+from server.production.steps.staging_step import StagingStep
 from server.production.steps.tracks import track_steps
 from server.production.store import ProjectNotFoundError, ProjectStore
 from server.production.suggestions import (
@@ -125,6 +138,11 @@ VOICE_SAMPLE_LINE = "Hello. This is how I sound when I read a line of your story
 
 # One of every step, by name. Which of them a project runs, in what order, is its workflow's (StepContext.workflow).
 STEPS_BY_NAME = all_steps()
+# The step of the bible's reference images, which every workflow makes; the asset methods' step unless they're given
+# another (a location's set).
+REFERENCES = "reference_image"
+# The size, in pixels, of a set seen from above.
+SET_VIEW_SIZE = 1024
 
 class Keep(Enum):
     """For an argument that can also be set to None: leave the value as it is."""
@@ -1379,6 +1397,93 @@ class Pipeline:
         ctx.save()
         _info("script edited", take=take.number)
 
+    @_logged
+    def edit_set(self, project_id: str, location: str, set_: Set) -> None:
+        """Save a location's set changed by hand as a new take, in use."""
+        ctx = self._context(project_id)
+        step, target = self._asset(ctx, SET, "location", location, None)
+        take = self._add_edited(ctx, step, target, set_.model_dump(mode="json"))
+        _info("set edited", location=location, take=take.number)
+
+    @_logged
+    def edit_staging(self, project_id: str, scene: int, staging: Staging) -> None:
+        """Save a scene's staging changed by hand as a new take, in use, raising ValueError for one that doesn't fit
+        the scene (see check_staging)."""
+        ctx = self._context(project_id, scene)
+        step = ctx.workflow.step(STAGING)
+        assert isinstance(step, StagingStep)
+        problems = step.problems(ctx, staging)
+        if problems:
+            raise ValueError("; ".join(problems))
+        take = self._add_edited(ctx, step, Target.for_scene(scene), staging.model_dump(mode="json"))
+        _info("staging edited", take=take.number)
+
+    def _add_edited(self, ctx: StepContext, step: Step, target: Target, content: dict[str, Any]) -> Take:
+        """Save JSON content changed by hand as a new take of an output, in use. Like an uploaded take, it counts as
+        made from what the step is made from now."""
+        try:
+            plan = ctx.plan(step, target)
+        except StepError as error:
+            raise StepNotReadyError(f"Can't change the {step.LABEL.lower()} of {ctx.describe(target)} yet: {error}"
+                                    ) from error
+        if plan.skip_reason is not None:
+            raise ValueError(f"{step.LABEL} for {ctx.describe(target)} isn't needed: {plan.skip_reason}")
+        take = self.store.add_take(ctx.project.id, step.NAME, target, ctx.slot(step.NAME, target), content=content,
+                                   input_hash=ctx.plan_hash(plan), source="edited")
+        ctx.save()
+        return take
+
+    @_logged
+    def set_of(self, project_id: str, location: str) -> Set | None:
+        """A location's set in use, or None while it has none."""
+        ctx = self._context(project_id)
+        step, target = self._asset(ctx, SET, "location", location, None)
+        take = ctx.selected_take(step.NAME, target)
+        return None if take is None or take.content is None else read_set(take)
+
+    @_logged
+    def staging_of(self, project_id: str, scene: int) -> Staging | None:
+        """A scene's staging in use, or None while it has none."""
+        ctx = self._context(project_id, scene)
+        ctx.workflow.step(STAGING)
+        take = ctx.selected_take(STAGING, Target.for_scene(scene))
+        return None if take is None or take.content is None else read_staging(take)
+
+    @_logged
+    def shot_view(self, project_id: str, scene: int, shot: str) -> bytes:
+        """A staged shot's view, as a PNG: the set from its camera, with its characters where the staging places
+        them, each in their figure's colour, and the extras in grey. For checking a staging before anything is drawn
+        from it; StepNotReadyError while the scene has no staging or its location no set."""
+        ctx = self._context(project_id, scene)
+        ctx.workflow.step(STAGING)
+        found = self._shot(ctx, scene, shot)
+        try:
+            staging = read_staging(staging_take(ctx))
+            set_ = read_set(set_take(ctx, staging.location))
+        except StepError as error:
+            raise StepNotReadyError(str(error)) from error
+        if shot not in staging.shots:
+            raise ValueError(f"The staging has no camera for {ctx.shot_name(shot)}")
+        width, height = view_size(ctx.project.aspect_ratio)
+        signs = sign_pictures(ctx, set_, sign_files(ctx, staging.location, set_))
+        return layers.encode(layers.staged_layers(set_, staging, shot, found.characters, width, height, signs).everyone)
+
+    @_logged
+    def set_view(self, project_id: str, location: str, scene: int | None = None) -> bytes:
+        """A location's set seen from straight above, as a PNG, with a scene's staging where it starts, if given;
+        StepNotReadyError while there's no set (or no staging)."""
+        ctx = self._context(project_id, scene)
+        self._asset(ctx, SET, "location", location, None)
+        try:
+            set_ = read_set(set_take(ctx, location))
+            staging = read_staging(staging_take(ctx)) if scene is not None else None
+        except StepError as error:
+            raise StepNotReadyError(str(error)) from error
+        if staging is not None and staging.location != location:
+            raise ValueError(f"{ctx.scene_name(scene or 0).capitalize()} isn't staged at {location!r}")
+        signs = sign_pictures(ctx, set_, sign_files(ctx, location, set_))
+        return layers.encode(layers.set_view(set_, signs, SET_VIEW_SIZE, SET_VIEW_SIZE, staging))
+
     def _add_script_take(self, ctx: StepContext, script: Script) -> Take:
         """Add an edited script to the context's scene as a new take, in use, to be saved with the context."""
         step = ctx.workflow.step("script")
@@ -1409,6 +1514,52 @@ class Pipeline:
         if not step.UPLOADABLE:
             raise ValueError("Use edit_script for scripts")
         self._upload(ctx, step, self._made_target(ctx, step_name, scene, shot, effect), data, duration_seconds)
+
+    @_logged
+    def crop_take(
+        self, project_id: str, scene: int, step_name: str, take: int, crop: crops.Crop, *, shot: str | None = None
+    ) -> None:
+        """Make a new take of a shot's keyframe or end frame by cutting one of its takes where the user drew the crop,
+        at the project's aspect ratio, enlarged back to the take's size (crops.crop_keyframe), to frame it tighter. No
+        model is called, so it's made at once and costs nothing.
+
+        The new take is in use from then on. Like a changed take, it counts as made from what the step is made from
+        now, so it stays done until that changes, and it records the take it was cut out of as its first input."""
+        ctx = self._context(project_id, scene)
+        step = ctx.workflow.step(step_name)
+        if not step.croppable:
+            raise ValueError(f"A take of {step.NAME} can't be cropped; only a shot's keyframe and end frame can")
+        target = self._made_target(ctx, step_name, scene, shot, None)
+        slot = ctx.slot(step.NAME, target)
+        try:
+            source = slot.take(take)
+        except LookupError:
+            raise LookupError(f"{step.NAME} for {ctx.describe(target)} has no take {take}") from None
+        if source.media_key is None:
+            raise ValueError(f"Take {take} of {step.NAME} for {ctx.describe(target)} has no file to crop")
+        try:
+            input_hash = ctx.plan_hash(ctx.plan(step, target))
+        except StepError as error:
+            raise StepNotReadyError(f"Can't crop {step.NAME} for {ctx.describe(target)} yet: {error}") from error
+        try:
+            data = crops.crop_keyframe(
+                ctx.read_media(source), crop.box, crops.aspect_value(ctx.project.aspect_ratio)
+            )
+        except StepError as error:
+            raise ValueError(str(error)) from error
+        new = self.store.add_take(
+            ctx.project.id,
+            step.NAME,
+            target,
+            slot,
+            data=data,
+            extension=step.EXTENSION,
+            input_hash=input_hash,
+            source="cropped",
+            inputs=[TakeInput(output=output_key(step.NAME, target, target.scene), take=source.number)],
+        )
+        ctx.save()
+        _info("take cropped", step=step.NAME, target=target.describe(), take=new.number, cropped_from=source.number)
 
     @_logged
     def select_take(
@@ -1477,7 +1628,23 @@ class Pipeline:
         step = ctx.workflow.step(step_name)
         if step.SETTINGS is None:
             raise ValueError(f"{step_name} takes no settings")
-        target = self._made_target(ctx, step_name, scene, shot, effect)
+        self._set_settings(ctx, step, self._made_target(ctx, step_name, scene, shot, effect), settings)
+
+    @_logged
+    def set_asset_settings(
+        self, project_id: str, kind: AssetKind, asset_id: str, settings: dict[str, Any], *, step: str
+    ) -> None:
+        """Set what the user sets on a bible entry's output (see set_settings), such as whether a location needs a
+        set."""
+        ctx = self._context(project_id)
+        found, target = self._asset(ctx, step, kind, asset_id, None)
+        if found.SETTINGS is None:
+            raise ValueError(f"{step} takes no settings")
+        self._set_settings(ctx, found, target, settings)
+
+    def _set_settings(self, ctx: StepContext, step: Step, target: Target, settings: dict[str, Any]) -> None:
+        step_name = step.NAME
+        assert step.SETTINGS is not None
         checked = step.SETTINGS.model_validate(settings)
         slot = ctx.slot(step.NAME, target)
         # Whether it's needed with the settings left as they come: what the user can't change.
@@ -1633,20 +1800,42 @@ class Pipeline:
     # Bible assets (reference images), shared by every scene
 
     @_logged
-    def generate_asset(self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None) -> None:
-        """Generate a new take of a reference image (the main one, or an extra image) of a character, location or
-        prop that doesn't have to match."""
-        self.run_target(project_id, None, self.asset_action(project_id, kind, asset_id, image=image), redo=True)
+    def generate_asset(
+        self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None, step: str = REFERENCES
+    ) -> None:
+        """Generate a new take of a bible entry's output: a reference image (the main one, or an extra image) of a
+        character, location or prop that doesn't have to match, or with step "set", a location's set."""
+        self.run_target(
+            project_id, None, self.asset_action(project_id, kind, asset_id, image=image, step=step), redo=True
+        )
 
     @_logged
-    def asset_action(self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None) -> Action:
-        """What generating a reference image runs, raising ValueError for one that has to match its upload."""
+    def asset_action(
+        self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None, step: str = REFERENCES
+    ) -> Action:
+        """What generating a bible entry's output runs, raising ValueError for a reference image that has to match its
+        upload, and for a step the project's workflow doesn't run or that has no such output."""
         ctx = self._context(project_id)
+        found, target = self._asset(ctx, step, kind, asset_id, image)
         entry = ctx.project.asset(kind, asset_id)
-        if must_match(entry):
+        if found.NAME == REFERENCES and must_match(entry):
             # Refused before running, so a failed run doesn't mark an uploaded image as failed.
             raise ValueError(must_match_message(entry.name))
-        return Action("reference_image", asset_target(ctx.project, kind, asset_id, image))
+        return Action(found.NAME, target)
+
+    def _asset(
+        self, ctx: StepContext, step_name: str, kind: AssetKind, asset_id: str, image: str | None
+    ) -> tuple[Step, Target]:
+        """A bible entry's output by its step: a reference image's, which every workflow makes, or another step's the
+        project's workflow runs (a location's set), raising ValueError for an output the step doesn't have."""
+        if step_name == REFERENCES:
+            return _step(REFERENCES), asset_target(ctx.project, kind, asset_id, image)
+        step = ctx.workflow.step(step_name)
+        if step.SCOPE != "asset":
+            raise ValueError(f"{step.LABEL} isn't a bible entry's")
+        if kind != "location" or image is not None:
+            raise ValueError(f"A {step.LABEL.lower()} is a location's, made from all its images")
+        return step, asset_target(ctx.project, kind, asset_id)
 
     @_logged
     def upload_asset(
@@ -1657,30 +1846,36 @@ class Pipeline:
 
     @_logged
     def select_asset_take(
-        self, project_id: str, kind: AssetKind, asset_id: str, take: int, *, image: str | None = None
+        self, project_id: str, kind: AssetKind, asset_id: str, take: int, *, image: str | None = None,
+        step: str = REFERENCES,
     ) -> None:
         ctx = self._context(project_id)
-        self._select(ctx, asset_target(ctx.project, kind, asset_id, image), "reference_image", take)
+        found, target = self._asset(ctx, step, kind, asset_id, image)
+        self._select(ctx, target, found.NAME, take)
 
     @_logged
-    def accept_asset(self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None) -> None:
+    def accept_asset(
+        self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None, step: str = REFERENCES
+    ) -> None:
         ctx = self._context(project_id)
-        self._accept(ctx, _step("reference_image"), asset_target(ctx.project, kind, asset_id, image))
+        self._accept(ctx, *self._asset(ctx, step, kind, asset_id, image))
 
     @_logged
     def set_asset_seed(
-        self, project_id: str, kind: AssetKind, asset_id: str, seed: int | None, *, image: str | None = None
+        self, project_id: str, kind: AssetKind, asset_id: str, seed: int | None, *, image: str | None = None,
+        step: str = REFERENCES,
     ) -> None:
-        """Pin the seed of a reference image, over its entry's (see set_seed and set_entry_seed)."""
+        """Pin the seed of a bible entry's output (a reference image, over its entry's; or a set), see set_seed and
+        set_entry_seed."""
         ctx = self._context(project_id)
-        self._set_seed(ctx, _step("reference_image"), asset_target(ctx.project, kind, asset_id, image), seed)
+        self._set_seed(ctx, *self._asset(ctx, step, kind, asset_id, image), seed)
 
     @_logged
     def asset_status(
-        self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None
+        self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None, step: str = REFERENCES
     ) -> SlotStatus:
         ctx = self._context(project_id)
-        return self._status(ctx, _step("reference_image"), asset_target(ctx.project, kind, asset_id, image))
+        return self._status(ctx, *self._asset(ctx, step, kind, asset_id, image))
 
     @_logged
     def references(self, project_id: str) -> list[SlotStatus]:
@@ -1691,9 +1886,12 @@ class Pipeline:
         return [self._status(ctx, step, target) for target in bible_image_targets(ctx.project)]
 
     @_logged
-    def asset_slot(self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None) -> Slot:
+    def asset_slot(
+        self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None, step: str = REFERENCES
+    ) -> Slot:
         ctx = self._context(project_id)
-        return ctx.slot("reference_image", asset_target(ctx.project, kind, asset_id, image))
+        found, target = self._asset(ctx, step, kind, asset_id, image)
+        return ctx.slot(found.NAME, target)
 
     @_logged
     def asset_take_path(
@@ -1731,6 +1929,9 @@ class Pipeline:
                 raise ValueError("A script is changed with words alone, without images")
             self._script_change(ctx, target, take, shots, change, keep_as_rule)
             return Action(step.NAME, target)
+        if isinstance(step, ChangesContent):
+            self._content_source(ctx, step, target, take, references, change)
+            return Action(step.NAME, target)
         changes.change_source(ctx, step, target, take)
         changes.chosen_references(ctx, step, target, references)
         return Action(step.NAME, target)
@@ -1758,15 +1959,36 @@ class Pipeline:
         *,
         image: str | None = None,
         references: Sequence[TakeInput] = (),
+        step: str = REFERENCES,
+        change: str = "",
     ) -> Action:
-        """What changing a take of a reference image runs (see change_action). A must-match prop's image can be
-        changed too, though its label or logo may change with it."""
+        """What changing a take of a bible entry's output runs (see change_action): a reference image (a must-match
+        prop's can be changed too, though its label or logo may change with it), or a location's set, changed by the
+        text model with words alone."""
         ctx = self._context(project_id)
-        step = _step("reference_image")
-        target = asset_target(ctx.project, kind, asset_id, image)
-        changes.change_source(ctx, step, target, take)
-        changes.chosen_references(ctx, step, target, references)
-        return Action(step.NAME, target)
+        found, target = self._asset(ctx, step, kind, asset_id, image)
+        if isinstance(found, ChangesContent):
+            self._content_source(ctx, found, target, take, references, change)
+            return Action(found.NAME, target)
+        changes.change_source(ctx, found, target, take)
+        changes.chosen_references(ctx, found, target, references)
+        return Action(found.NAME, target)
+
+    def _content_source(
+        self, ctx: StepContext, step: Step, target: Target, take: int, references: Sequence[TakeInput], change: str
+    ) -> Take:
+        """The take of JSON content (a set, a staging) a change is made from, raising ValueError for references, which
+        a text model isn't sent, for a change without words, and LookupError for a take the output doesn't have."""
+        if references:
+            raise ValueError(f"A {step.LABEL.lower()} is changed with words alone, without images")
+        changes.checked_words(change)
+        try:
+            source = ctx.slot(step.NAME, target).take(take)
+        except LookupError:
+            raise LookupError(f"The {step.LABEL.lower()} of {ctx.describe(target)} has no take {take}") from None
+        if source.content is None:
+            raise ValueError(f"Take {take} of the {step.LABEL.lower()} of {ctx.describe(target)} has nothing to change")
+        return source
 
     @_logged
     def change_references(
@@ -1780,13 +2002,12 @@ class Pipeline:
 
     @_logged
     def asset_change_references(
-        self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None
+        self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None, step: str = REFERENCES
     ) -> ChangeReferences:
-        """The images a change of a take of a reference image can send as references: the bible's other reference
-        images (see ChangeReferences)."""
+        """The images a change of a take of a bible entry's output can send as references: for a reference image, the
+        bible's others; none for a set, which is changed with words alone (see ChangeReferences)."""
         ctx = self._context(project_id)
-        target = asset_target(ctx.project, kind, asset_id, image)
-        return changes.offered_references(ctx, _step("reference_image"), target)
+        return changes.offered_references(ctx, *self._asset(ctx, step, kind, asset_id, image))
 
     @_logged
     def change_take(
@@ -1819,6 +2040,9 @@ class Pipeline:
         with log_context(step=step.NAME, target=target.describe()):
             if step.NAME == ScriptStep.NAME:
                 self._change_script(ctx, step, target, take, change, shots, keep_as_rule)
+                return
+            if isinstance(step, ChangesContent):
+                self._change_content(ctx, step, target, take, change)
                 return
             source = changes.change_source(ctx, step, target, take)
             chosen = changes.chosen_references(ctx, step, target, references)
@@ -1930,6 +2154,39 @@ class Pipeline:
         _info("take changed", take=new.number, changed_from=source.number, shots=len(chosen),
               rule_kept=keep_as_rule, seconds=_since(started))
 
+    def _change_content(self, ctx: StepContext, step: Step, target: Target, take: int, change: str) -> None:
+        """Make a new take of JSON content (a set, a staging) from one of its takes, changed by the step's text model
+        as described. Like a changed image, it counts as made from what the step is made from now, and records the
+        take it was changed from as its input."""
+        assert isinstance(step, ChangesContent)
+        source = self._content_source(ctx, step, target, take, (), change)
+        words = changes.checked_words(change)
+        try:
+            plan = ctx.plan(step, target)
+        except StepError as error:
+            raise StepNotReadyError(f"Can't change {step.NAME} for {ctx.describe(target)} yet: {error}") from error
+        model = ctx.model(step)
+        seed = _new_seed() if model.supports_seed else None
+        prompt = step.change_prompt(ctx, target, source.content or {}, words)
+        started = time.perf_counter()
+        client = client_for(model, seed, ctx.calls.append)
+        reply = self._call_for_change(ctx, step, target, take, client, TextInput(prompt, reasoning=True))
+        try:
+            content = step.changed_content(ctx, target, reply)
+        except StepError as error:
+            costs.record_take(self.ledger, ctx, step, target, None, kind="change")
+            log_event(logger, logging.WARNING, "take change failed", seconds=_since(started), error=str(error))
+            raise StepFailedError(
+                f"Changing take {take} of the {step.LABEL.lower()} for {ctx.describe(target)} failed: {error}"
+            ) from error
+        new = self.store.add_take(
+            ctx.project.id, step.NAME, target, ctx.slot(step.NAME, target), content=content,
+            input_hash=ctx.plan_hash(plan), prompt=prompt, source="changed", seed=seed, model=str(model),
+            inputs=[TakeInput(output=output_key(step.NAME, target, target.scene), take=source.number)],
+        )
+        self._save_recording(ctx, step, target, new, kind="change")
+        _info("take changed", take=new.number, changed_from=source.number, seconds=_since(started))
+
     @_logged
     def dependents(
         self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, effect: str | None = None
@@ -1956,12 +2213,13 @@ class Pipeline:
 
     @_logged
     def asset_dependents(
-        self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None
+        self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None, step: str = REFERENCES
     ) -> list[Dependent]:
-        """What another take of a reference image puts out of date (see dependents), in every scene, in scene order."""
+        """What another take of a bible entry's output (a reference image, or a set) puts out of date (see
+        dependents), in every scene, in scene order."""
         ctx = self._context(project_id)
-        action = Action("reference_image", asset_target(ctx.project, kind, asset_id, image))
-        return dependents.in_scenes(self._scene_contexts(ctx.project), action)
+        found, target = self._asset(ctx, step, kind, asset_id, image)
+        return dependents.in_scenes(self._scene_contexts(ctx.project), Action(found.NAME, target))
 
     # Internals
 
@@ -2280,12 +2538,14 @@ class Pipeline:
 
     @_logged
     def asset_costs(
-        self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None, user_id: int | None = None
+        self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None, user_id: int | None = None,
+        step: str = REFERENCES,
     ) -> OutputCosts:
-        """What a reference image, and each of its takes, cost, and what another take costs."""
+        """What a bible entry's output (a reference image, or a set), and each of its takes, cost, and what another
+        take costs."""
         ctx = self._context(project_id)
-        step, target = _step("reference_image"), asset_target(ctx.project, kind, asset_id, image)
-        return costs.of_output(self.ledger, ctx, step, target, user_id, self._needs_work(ctx, step, target))
+        found, target = self._asset(ctx, step, kind, asset_id, image)
+        return costs.of_output(self.ledger, ctx, found, target, user_id, self._needs_work(ctx, found, target))
 
     def _needs_work(self, ctx: StepContext, step: Step, target: Target) -> bool:
         return self._state(ctx, step, target)[0] in NEEDS_WORK

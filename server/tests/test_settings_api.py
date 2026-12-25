@@ -188,7 +188,8 @@ def test_a_platforms_plan_and_a_models_rates_are_set_and_reset(client, pipeline)
     platforms = client.get("/settings/prices").json()["platforms"]
     byteplus = next(each for each in platforms if each["platform"] == "byteplus")
     assert byteplus["own"] == {"billing": "allowance", "plan_price": 32.0, "allowance": 5000000.0}
-    assert byteplus["models"][0]["meters"][0]["rate"] == 1
+    seedance = next(each for each in byteplus["models"] if each["model_id"] == "dreamina-seedance-2-5-260628")
+    assert seedance["meters"][0]["rate"] == 1
 
     assert client.delete("/settings/prices/platforms/byteplus").status_code == 204
     assert client.delete("/settings/prices/models/byteplus/dreamina-seedance-2-5-260628").status_code == 204

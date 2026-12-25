@@ -3,7 +3,7 @@
 from fastapi import APIRouter
 
 from server.api.deps import CurrentUserDep, PipelineDep
-from server.api.routes.assets import ASSET
+from server.api.routes.assets import ASSET, REFERENCES
 from server.api.routes.scenes import SCENE, SLOT
 from server.api.schemas import OutputCostsOut, ProjectCostsOut, SceneCostsOut
 from server.production.models import AssetKind
@@ -40,7 +40,9 @@ def output_costs(
 @router.get(ASSET + "/costs")
 def asset_costs(
     project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep, user: CurrentUserDep,
-    image: str | None = None,
+    image: str | None = None, step: str = REFERENCES,
 ) -> OutputCostsOut:
-    """What each take of the reference image cost, and what another take costs."""
-    return OutputCostsOut.of(pipeline.asset_costs(project_id, kind, asset_id, image=image, user_id=user.id))
+    """What each take of the reference image (or set) cost, and what another take costs."""
+    return OutputCostsOut.of(
+        pipeline.asset_costs(project_id, kind, asset_id, image=image, user_id=user.id, step=step)
+    )

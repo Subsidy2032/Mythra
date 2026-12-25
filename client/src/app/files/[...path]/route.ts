@@ -12,10 +12,13 @@ const FILES = [
   /^[\w-]+\/scenes\/\d+\/slots\/\w+\/file$/,
   // The project's own outputs: the whole film's.
   /^[\w-]+\/slots\/\w+\/file$/,
+  // Pictures of a staging: a staged shot's view, and a location's set from above.
+  /^[\w-]+\/scenes\/\d+\/shots\/[\w-]+\/view$/,
+  /^[\w-]+\/locations\/[\w-]+\/set\/view$/,
 ];
 // What's passed on to the API: which extra image, shot or sound effect, and which take; whether it's saved rather than
-// shown (download), and the format captions are converted to.
-const QUERY = ["image", "shot", "effect", "take", "download", "format"];
+// shown (download), and the format captions are converted to; and the scene whose staging a set is seen with.
+const QUERY = ["image", "shot", "effect", "take", "download", "format", "scene"];
 // The API's headers the browser gets; Content-Disposition names a download.
 const PASSED_ON = [
   "Content-Type",

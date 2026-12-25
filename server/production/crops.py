@@ -1,17 +1,21 @@
-"""Cropping a shot's keyframe out of the keyframe of the earlier shot it matches (Shot.crop): the same moment from
-nearer, so everything in it stays exactly as that picture has it, which a keyframe drawn again only comes close to.
+"""Cropping a shot's still: its keyframe out of the keyframe of the earlier shot it matches (Shot.crop), the same moment
+from nearer, so everything in it stays exactly as that picture has it, which a keyframe drawn again only comes close
+to; or a take of a keyframe or an end frame out of itself (Pipeline.crop_take), to frame it tighter.
 
 The crop is a box at the project's aspect ratio, given by its left and top edges and its width as fractions of the
-source keyframe's width and height; its height follows from the aspect ratio. The user draws it, or it's placed around
-the faces of the shot's characters (frame). The piece is enlarged back to the source's size by plain resampling, so
-nothing in it is drawn again; a softer picture can be sharpened by changing the take with the image model.
+source picture's width and height; its height follows from the aspect ratio. The user draws it (Crop), or a matched
+shot's is placed around the faces of the shot's characters (frame). The piece is enlarged back to the source's size
+by plain resampling, so nothing in it is drawn again; a softer picture can be sharpened by changing the take with the
+image model.
 """
 
 from collections.abc import Sequence
 
 import cv2
 import numpy as np
+from pydantic import Field, model_validator
 
+from server.production.models import Record
 from server.production.speaker_faces import Box
 from server.production.steps.base_step import StepError
 
@@ -25,6 +29,27 @@ FACE_MARGIN = 1.0
 
 # A crop box: left, top and width, as fractions of the source's width and height.
 CropBox = tuple[float, float, float]
+
+
+class Crop(Record):
+    """A crop the user draws on a picture: its left and top edges and its width, as fractions of the picture's width
+    and height from its top left. Its height follows from the project's aspect ratio. A matched shot's drawn crop
+    (the keyframe's crop setting) stays when the keyframe it's cut out of gets another take, which is cropped the same
+    way."""
+
+    x: float = Field(ge=0, lt=1)
+    y: float = Field(ge=0, lt=1)
+    width: float = Field(ge=MIN_CROP_WIDTH, le=1)
+
+    @model_validator(mode="after")
+    def _inside(self) -> "Crop":
+        if self.x + self.width > 1 + 1e-9:
+            raise ValueError("The crop runs past the right edge of the picture")
+        return self
+
+    @property
+    def box(self) -> CropBox:
+        return self.x, self.y, self.width
 
 
 def aspect_value(aspect_ratio: str) -> float:
@@ -56,7 +81,7 @@ def crop_keyframe(source: bytes, box: CropBox, aspect: float) -> bytes:
     shrunk."""
     image = cv2.imdecode(np.frombuffer(source, np.uint8), cv2.IMREAD_COLOR)
     if image is None:
-        raise StepError("The keyframe it's cropped from isn't an image that can be read")
+        raise StepError("The picture it's cropped from isn't an image that can be read")
     height, width = image.shape[:2]
     left, top, right, bottom = pixel_box(box, width, height, aspect)
     if width / height >= aspect:
@@ -69,7 +94,7 @@ def crop_keyframe(source: bytes, box: CropBox, aspect: float) -> bytes:
                          interpolation=cv2.INTER_LANCZOS4 if enlarging else cv2.INTER_AREA)
     ok, encoded = cv2.imencode(".png", resized)
     if not ok:
-        raise StepError("The cropped keyframe couldn't be saved as a PNG")
+        raise StepError("The cropped picture couldn't be saved as a PNG")
     return encoded.tobytes()
 
 

@@ -12,7 +12,7 @@ from server.constants.ai_platforms import ModelType
 from server.production.context import StepContext
 from server.production.models import MAX_CHANGE_CHARS, ChangeReferences, Take, TakeInput
 from server.production.outputs import output_key, parse_output_key
-from server.production.steps.base_step import Step
+from server.production.steps.base_step import ChangesContent, Step
 from server.production.steps.registry import all_steps
 from server.production.target import Target, asset_target, bible_image_targets
 
@@ -89,6 +89,9 @@ def offered_references(ctx: StepContext, step: Step, target: Target) -> ChangeRe
     output, the scene's keyframes and end frames by shot, then the bible's reference images; for a reference image,
     the bible's others."""
     _check_changeable(step)
+    if isinstance(step, ChangesContent):
+        # Changed by the text model with words alone.
+        return ChangeReferences(max=0, suggested={}, available=[])
     slot = ctx.slot(step.NAME, target)
     own = output_key(step.NAME, target, target.scene)
     bible = all_steps()["reference_image"]

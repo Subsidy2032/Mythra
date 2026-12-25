@@ -16,18 +16,23 @@ from server.production.models import (
     MAX_RULES,
     WORDS_PER_SECOND,
     AssetKind,
+    ExtraImage,
     LineKind,
     Project,
+    Record,
     SceneState,
     Script,
     Shot,
+    SoundEffect,
     Take,
     Track,
     TrackKind,
 )
 from server.production.names import names
-from server.production.steps.base_step import Plan, Step, StepError, StepOutput
-from server.production.steps.reference_image_step import picture_steps
+from server.production.staging import describe_set
+from server.production.steps.base_step import Plan, Step, StepError, StepOutput, json_reply
+from server.production.steps.reference_image_step import must_match, picture_steps
+from server.production.steps.staged import sets_in_use
 from server.production.steps.tracks import track_kind, track_steps
 from server.production.target import Target
 
@@ -111,6 +116,15 @@ _EXAMPLE = {
     "new_characters": [{"id": "lowercase_id", "name": "Name", "description": "Look and personality"}],
     "new_locations": [{"id": "lowercase_id", "name": "Name", "description": "What the place looks like"}],
     "new_props": [{"id": "lowercase_id", "name": "Name", "description": "What the object looks like"}],
+    "new_images": [
+        {
+            "kind": "character, location or prop",
+            "entry": "the id of the character, location or prop",
+            "id": "lowercase_id",
+            "label": "What the image shows, in a few words, e.g. seen from behind",
+            "description": "What it shows in full, where that differs from the entry's description, or empty",
+        }
+    ],
     "shots": [
         {
             "visual": "What happens in the shot as the camera sees it, with characters, places and props by name",
@@ -174,9 +188,10 @@ class ScriptStep(Step):
         return Plan(
             prompt=_prompt(
                 project, ctx.previous_summaries(), direction, _reference_limit(ctx), length, rules,
-                ends=_takes_end_frames(ctx, rules),
+                ends=_takes_end_frames(ctx, rules), sets=_sets(ctx),
             ),
-            # The bible, earlier scenes and the video model are context; only these make a script outdated.
+            # The bible (with its locations' sets), earlier scenes and the video model are context; only these make a
+            # script outdated.
             # Documents are instructions, like the premise. The project's rules aren't: a script written before one
             # stays as it is (it records those it was written with, Script.rules) until the user applies it.
             hash_basis=hash_basis,
@@ -292,7 +307,7 @@ def parse_script(reply: str) -> Script:
     The model names the earlier shot a shot matches by its number, since shots get their IDs when the script is
     prepared: each shot gets a provisional ID by its place, and a match by number becomes that ID, which
     prepare_script carries over to the shot's new one."""
-    data = _json_reply(reply)
+    data = json_reply(reply, "script")
     shots = data.get("shots") if isinstance(data, dict) else None
     shots = shots if isinstance(shots, list) else []
     for place, shot in enumerate(shots, start=1):
@@ -307,28 +322,28 @@ def parse_script(reply: str) -> Script:
         raise StepError(f"The model's script isn't valid: {error}") from error
 
 
-def _json_reply(reply: str) -> object:
-    """A model's JSON reply, tolerating a surrounding Markdown code fence."""
-    text = reply.strip()
-    if text.startswith("```"):
-        text = text.split("\n", 1)[1] if "\n" in text else ""
-        text = text.rsplit("```", 1)[0]
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError as error:
-        raise StepError(f"The model's script isn't JSON: {error}") from error
-
-
 def _as_parsed(shot: dict, shot_id: str, match_id) -> None:
     """A shot as the model wrote it, made ready to validate: its ID, any line_kind for a shot without a line taken as
-    narration, and the earlier shot it matches turned from its number into an ID by match_id (None for a number that
-    names no shot)."""
+    narration, the earlier shot it matches turned from its number into an ID by match_id (None for a number that
+    names no shot), and empty fields a shot or a sound effect doesn't have left out (GPT-6.3 Astra once gave a shot a
+    sound effect's "track": null). An unknown field with a value is still refused: it may mean something."""
+    _drop_empty_unknown(shot, Shot)
+    for sound in shot.get("sounds") or []:
+        if isinstance(sound, dict):
+            _drop_empty_unknown(sound, SoundEffect)
     if not shot.get("line") and shot.get("line_kind") not in get_args(LineKind):
         shot["line_kind"] = "narration"
     shot["id"] = shot_id
     match = shot.get("match_shot")
     if isinstance(match, int | str) and not isinstance(match, bool) and str(match).strip().isdigit():
         shot["match_shot"] = match_id(int(match))
+
+
+def _drop_empty_unknown(written: dict, record: type[Record]) -> None:
+    """Leave out the fields a record doesn't have that the model left empty (null, "", [] or {}), which say nothing."""
+    empty = [key for key, value in written.items() if key not in record.model_fields and value in (None, "", [], {})]
+    for key in empty:
+        del written[key]
 
 
 def _provisional_id(place: int) -> str:
@@ -374,6 +389,7 @@ def prepare_script(
     characters = {c.id for c in project.characters} | {c.id for c in script.new_characters}
     locations = {loc.id for loc in project.locations} | {loc.id for loc in script.new_locations}
     props = {prop.id for prop in project.props} | {prop.id for prop in script.new_props}
+    requested = _check_new_images(project, script, {"character": characters, "location": locations, "prop": props})
     for number, shot in enumerate(script.shots, start=1):
         name = f"Shot {number}"
         unknown = [c for c in shot.characters if c not in characters]
@@ -386,7 +402,7 @@ def prepare_script(
         unknown_props = [p for p in shot.props if p not in props]
         if unknown_props:
             raise StepError(f"{name} refers to unknown props: {', '.join(unknown_props)}")
-        _check_images(project, shot, name)
+        _check_images(project, shot, name, requested)
         _check_pictures(script.shots, number, rules)
         if shot.line_kind == "dialogue" and (shot.speaker is None or not shot.line):
             raise StepError(f"{name} is dialogue, so it needs a line and a speaker")
@@ -425,7 +441,37 @@ def prepare_script(
         prop.must_match = False
         if project.prop(prop.id) is None:
             project.props.append(prop)
+    for image in script.new_images:
+        entry = project.asset(image.kind, image.entry)
+        assert entry is not None
+        if entry.extra_image(image.id) is None:
+            entry.extra_images.append(ExtraImage(id=image.id, label=image.label, description=image.description))
     return script
+
+
+def _check_new_images(project: Project, script: Script, entries: dict[AssetKind, set[str]]) -> set[tuple[str, str]]:
+    """The images the script asks for (new_images), by entry ID and image ID, checked: each of an entry of the bible
+    or one the script brings (entries, by kind), asked for once, not called the main image, and not of a prop that
+    must match, whose images are uploaded. One the entry has already is the entry's, as it is: a changed script asks
+    again for the images it brought."""
+    requested: set[tuple[str, str]] = set()
+    for image in script.new_images:
+        if image.entry not in entries[image.kind]:
+            raise StepError(f"new_images asks for an image of unknown {image.kind} {image.entry!r}")
+        if image.id == MAIN_IMAGE:
+            raise StepError(f"new_images asks for an image of {image.entry!r} called {MAIN_IMAGE!r}, which it has")
+        if not image.label.strip():
+            raise StepError(f"new_images asks for image {image.id!r} of {image.entry!r} without saying what it shows")
+        if (image.entry, image.id) in requested:
+            raise StepError(f"new_images asks for image {image.id!r} of {image.entry!r} twice")
+        entry = project.asset(image.kind, image.entry)
+        if entry is not None and entry.extra_image(image.id) is None and must_match(entry):
+            raise StepError(
+                f"new_images asks for an image of {entry.name}, which must match exactly: its images are uploaded, so "
+                "choose among those it has"
+            )
+        requested.add((image.entry, image.id))
+    return requested
 
 
 def _check_pictures(shots: list[Shot], number: int, rules: Writes) -> None:
@@ -466,19 +512,22 @@ def _check_track(project: Project, track_id: str, kind: TrackKind, user: str) ->
     return track
 
 
-def _check_images(project: Project, shot: Shot, name: str) -> None:
-    """A shot's images must be of entries in the shot, and be ones they have: MAIN_IMAGE, or an extra image. name: the
-    shot's, as messages call it."""
+def _check_images(project: Project, shot: Shot, name: str, requested: set[tuple[str, str]]) -> None:
+    """A shot's images must be of entries in the shot, and be ones they have: MAIN_IMAGE, an extra image, or one the
+    script asks for (requested, by entry ID and image ID). name: the shot's, as messages call it."""
     shown = _shown(shot)
     for asset_id, images in shot.images.items():
         kinds = [kind for kind, entry_id in shown if entry_id == asset_id]
         if not kinds:
             raise StepError(f"{name} chooses images of {asset_id!r}, which isn't in the shot")
-        # Entries the script adds aren't in the bible yet, and have only a main image.
+        # Entries the script adds aren't in the bible yet, and have only a main image and those it asks for.
         entries = [entry for kind in kinds if (entry := project.asset(kind, asset_id)) is not None]
         for image in images:
-            if image != MAIN_IMAGE and not any(entry.extra_image(image) for entry in entries):
-                raise StepError(f"{name} chooses image {image!r} of {asset_id!r}, which has no such image")
+            known = image == MAIN_IMAGE or (asset_id, image) in requested
+            if not known and not any(entry.extra_image(image) for entry in entries):
+                raise StepError(
+                    f"{name} chooses image {image!r} of {asset_id!r}, which has no such image; ask for it in new_images"
+                )
 
 
 def _assign_ids(items: list, used: set[str], prefix: str, next_number: int, keep_ids: bool) -> int:
@@ -565,6 +614,20 @@ def _track(project: Project, track: Track) -> str:
     return line
 
 
+def _new_images_rule() -> str:
+    """What the prompt says about asking for images an entry hasn't got (new_images)."""
+    return (
+        "When a shot needs a character, location or prop seen in a way none of its images shows (a place from the "
+        "side its main image doesn't show, a character from behind, a box opened), ask for that image in new_images: "
+        "the entry's kind and id (one listed above or one you add), a new lowercase id for the image, a label saying "
+        "what it shows, and a description where it shows the entry otherwise than its own description says (the "
+        "other side of the room), else empty. Then choose it by its id in the images of that shot and of any other "
+        "shot that needs the same view. Each image asked for is drawn and paid for, so ask only for one a shot "
+        "chooses and only where the entry's images would mislead the picture, and never for a prop that must match "
+        "exactly, whose images are uploaded."
+    )
+
+
 def _shots_rule(rules: Writes) -> str:
     if rules.max_shots == 1:
         shots = "Tell the scene in a single shot, a continuous clip without cuts"
@@ -591,11 +654,22 @@ def _matches(rules: Writes) -> bool:
 
 
 def _rules(
-    rules: Writes, reference_limit: int, length: str, ends: bool = False, project_rules: bool = False
+    rules: Writes, reference_limit: int, length: str, ends: bool = False, project_rules: bool = False,
+    sets: bool = False,
 ) -> list[str]:
     """The prompt's instructions, a paragraph each, for what the script writes. ends: whether shots can have end
-    frames; project_rules: whether the project has rules for every shot to keep to."""
+    frames; project_rules: whether the project has rules for every shot to keep to; sets: whether some of its
+    locations have a set."""
     paragraphs = [f"{_shots_rule(rules)} {length}"]
+    if sets:
+        paragraphs.append(
+            "A location listed with its set has its pictures drawn in that 3D model of the place, so what's in it "
+            "stays where the set has it, whatever a shot says. Keep every shot at such a place to its set: put people "
+            "by what the set has, and say what's on the left or right of the picture as the camera sees it. The set "
+            "is told as seen from the entrance (or without one, from where its main reference image was taken): a "
+            "camera there looking in sees the set's left on the left of the picture, and one looking back towards "
+            "the entrance sees it the other way round."
+        )
     if project_rules:
         pictured = ["visual"] + ["first_frame"] * rules.first_frames + ["last_frame"] * ends
         fields = pictured[0] if len(pictured) == 1 else f"{', '.join(pictured[:-1])} and {pictured[-1]}"
@@ -682,6 +756,7 @@ def _rules(
         "of the images of an entry that fit what the camera sees, such as a side view for a profile shot; an entry "
         "left out shows its main image. An image listed with a description shows the entry as that says, rather than "
         f"as its own description does. {_images_rule(reference_limit)}",
+        *([_new_images_rule()] if reference_limit else []),
         "Add any character, location or prop not listed above to new_characters, new_locations or new_props with a "
         "new lowercase id. Props marked \"must match exactly\" are real objects, such as the product being "
         "advertised: show them as they are, never redesign, relabel or invent variants of them.",
@@ -726,10 +801,12 @@ def _rules(
     return paragraphs
 
 
-def _example(rules: Writes, ends: bool = False) -> dict:
-    """The JSON the script is written in, with only the fields it writes (ends: whether shots can have end
-    frames)."""
+def _example(rules: Writes, ends: bool = False, images: bool = True) -> dict:
+    """The JSON the script is written in, with only the fields it writes (ends: whether shots can have end frames;
+    images: whether its models take reference images, so it can ask for more)."""
     example = copy.deepcopy(_EXAMPLE)
+    if not images:
+        del example["new_images"]
     for cue in ("music", "ambience"):
         if not getattr(rules, cue):
             del example[cue]
@@ -771,14 +848,24 @@ def _prompt(
     rules: Writes = EVERYTHING,
     *,
     ends: bool = False,
+    sets: dict[str, list[str]] | None = None,
 ) -> str:
     called = names()
     return f"""You are writing the next {called.scene} of a {called.project}.
 
-{_brief(project, summaries, direction, reference_limit, length, rules, ends=ends)}
+{_brief(project, summaries, direction, reference_limit, length, rules, ends=ends, sets=sets or {})}
 
 Reply with only a JSON object in this format:
-{json.dumps(_example(rules, ends), indent=2)}"""
+{json.dumps(_example(rules, ends, images=bool(reference_limit)), indent=2)}"""
+
+
+# What the prompt says before a location's set, under the location.
+_SET_HEADING = "Its set, seen from the entrance:"
+
+
+def _sets(ctx) -> dict[str, list[str]]:
+    """What's where in the sets of the bible's locations that have one in use, by location, a line each."""
+    return {location: describe_set(set_) for location, set_ in sets_in_use(ctx).items()}
 
 
 def _brief(
@@ -790,11 +877,17 @@ def _brief(
     rules: Writes,
     *,
     ends: bool,
+    sets: dict[str, list[str]],
 ) -> str:
-    """What writing a scene's script or changing it goes by: the project and its bible, the story so far, the scene's
-    direction, the project's rules and how a script is written."""
+    """What writing a scene's script or changing it goes by: the project and its bible, with what's where in its
+    locations' sets (sets, a line each by location, see describe_set), the story so far, the scene's direction, the
+    project's rules and how a script is written."""
     characters = "\n".join(f"- {c.id}: {c.name}, {c.description}{_images(c)}" for c in project.characters)
-    locations = "\n".join(f"- {loc.id}: {loc.name}, {loc.description}{_images(loc)}" for loc in project.locations)
+    locations = "\n".join(
+        f"- {loc.id}: {loc.name}, {loc.description}{_images(loc)}"
+        + ("".join(f"\n  - {line}" for line in [_SET_HEADING, *sets[loc.id]]) if loc.id in sets else "")
+        for loc in project.locations
+    )
     props = "\n".join(
         f"- {prop.id}: {prop.name}, {prop.description}" + (" (must match exactly)" if prop.must_match else "")
         + _images(prop)
@@ -819,7 +912,9 @@ def _brief(
         f"\n{place}. {rule}" for place, rule in enumerate(project.rules, start=1)
     )
     must = f"\nRules every shot must keep to:{must}\n" if must else ""
-    instructions = "\n".join(_rules(rules, reference_limit, length, ends, project_rules=bool(project.rules)))
+    instructions = "\n".join(
+        _rules(rules, reference_limit, length, ends, project_rules=bool(project.rules), sets=bool(sets))
+    )
     return f"""Premise: {project.premise}
 Visual style: {project.style or "Not specified."}
 {documents}
@@ -883,15 +978,20 @@ def kept_rules(project: Project, change: str, keep_as_rule: bool) -> list[str]:
     return list(project.rules)
 
 
+# What a script adds to the bible: entries, and images of them.
+_ADDED = ("new_characters", "new_locations", "new_props", "new_images")
+
+
 def script_change_prompt(ctx, script: Script, shots: list[str], change: str) -> str:
     """What the text model is asked to rewrite the script's shots (by ID) with: what writing the script goes by, the
     script as the model writes one, and the change, or with none, to keep the shots to the project's rules."""
     rules = writes(ctx.workflow)
     ends = _takes_end_frames(ctx, rules)
     length = _length_rule(ctx.current_scene.target_seconds, ctx.model(ctx.workflow.picture).clip_seconds, rules)
+    reference_limit = _reference_limit(ctx)
     brief = _brief(
-        ctx.project, ctx.previous_summaries(), ctx.current_scene.direction, _reference_limit(ctx), length, rules,
-        ends=ends,
+        ctx.project, ctx.previous_summaries(), ctx.current_scene.direction, reference_limit, length, rules,
+        ends=ends, sets=_sets(ctx),
     )
     places = [place for place, shot in enumerate(script.shots, start=1) if shot.assigned_id in shots]
     which = (
@@ -906,11 +1006,11 @@ def script_change_prompt(ctx, script: Script, shots: list[str], change: str) -> 
         f"that needs, keeping the rest of each shot as it is, and keep the shots before and after in mind so the "
         f"{called.scene} still flows. Don't add, remove or reorder shots."
     )
-    example = _example(rules, ends)
+    example = _example(rules, ends, images=bool(reference_limit))
     [shot_example] = example["shots"]
     reply = {
         "shots": [{"number": "the shot's number in the script (1 for the first)", **shot_example}],
-        **{key: example[key] for key in ("new_characters", "new_locations", "new_props")},
+        **{key: example[key] for key in _ADDED if key in example},
     }
     return f"""You are changing the script of a {called.scene} of a {called.project}.
 
@@ -944,7 +1044,7 @@ def changed_script(script: Script, reply: str, shots: list[str]) -> Script:
     """The script with the shots (by ID) the model rewrote in its reply in their place, each keeping its ID, and its
     sound effects theirs by their place in the shot, so what was made for a shot stays with it; the new entries the
     reply adds are added too. Raises StepError for a reply that rewrites a shot it wasn't asked to, or isn't valid."""
-    data = _json_reply(reply)
+    data = json_reply(reply, "script")
     if not isinstance(data, dict) or not isinstance(data.get("shots"), list):
         raise StepError("The model's change isn't a JSON object with shots")
     ids = [shot.assigned_id for shot in script.shots]
@@ -970,10 +1070,15 @@ def changed_script(script: Script, reply: str, shots: list[str]) -> Script:
         for place, sound in enumerate(shot.sounds):
             sound.id = before[place].id if place < len(before) else None
         changed.shots[number - 1] = shot
-    for field in ("new_characters", "new_locations", "new_props"):
+    for field in _ADDED:
         try:
             entries = Script.model_validate({"summary": "", "shots": [], field: data.get(field) or []})
         except pydantic.ValidationError as error:
             raise StepError(f"The model's {field} isn't valid: {error}") from error
-        getattr(changed, field).extend(getattr(entries, field))
+        added = getattr(entries, field)
+        if field == "new_images":
+            # An image the script asked for already, asked for again, is the same image.
+            asked = {(image.entry, image.id) for image in changed.new_images}
+            added = [image for image in added if (image.entry, image.id) not in asked]
+        getattr(changed, field).extend(added)
     return changed

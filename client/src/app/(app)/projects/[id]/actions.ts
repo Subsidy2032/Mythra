@@ -14,7 +14,7 @@ import {
   replaceGraphicFile,
   uploadGraphic,
   type Graphic,
-  type Target,
+  type Output,
 } from "@/lib/api";
 import { graphicUrl } from "@/lib/files";
 import { parseTargetSeconds, TARGET_SECONDS_ERROR } from "@/lib/scene-length";
@@ -58,13 +58,16 @@ export async function stopJobs(jobIds: number[]): Promise<SaveState> {
   }
 }
 
-/** Queues a new take of each reference image (targets of the reference image step: an entry, and an extra image). */
-export async function makeReferences(projectId: string, targets: Target[]): Promise<SaveState> {
+/**
+ * Queues a new take of each of the bible's outputs given: reference images (an entry, and an extra image), and
+ * locations' sets.
+ */
+export async function makeReferences(projectId: string, outputs: Output[]): Promise<SaveState> {
   const token = await getSessionToken();
   if (!token) redirect("/login");
   try {
-    for (const { asset_kind, asset_id, image } of targets) {
-      await queueReference(token, projectId, asset_kind!, asset_id!, image);
+    for (const { step, target } of outputs) {
+      await queueReference(token, projectId, target.asset_kind!, target.asset_id!, target.image, step);
     }
   } catch (error) {
     return errorState(error);

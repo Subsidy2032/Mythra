@@ -3,8 +3,8 @@ import { Fragment } from "react";
 
 import { Icon, type IconName } from "@/components/icon";
 import { StateBadge } from "@/components/state-badge";
-import type { Editing, Project, Shot, StepInfo } from "@/lib/api";
-import { referenceUrl, takeUrl, type TakeFileOptions } from "@/lib/files";
+import { REFERENCE_STEP, type Editing, type Project, type Shot, type StepInfo } from "@/lib/api";
+import { referenceUrl, setViewUrl, takeUrl, type TakeFileOptions } from "@/lib/files";
 import type { SceneLabels } from "@/lib/numbering";
 import {
   referenceName,
@@ -27,13 +27,18 @@ const MEDIA_ICONS: Record<StepInfo["media"], IconName> = {
   audio: "sound",
   video: "video",
   captions: "document",
+  layout: "location",
 };
 
 /** The URL of the take in use of an output, or null without one; options apply to a scene's outputs. */
 export function selectedUrl(project: Project, cell: Cell, options?: TakeFileOptions): string | null {
   const { step, target, selected } = cell.status;
   if (selected === null) return null;
-  if (target.asset_kind) return referenceUrl(project.id, target.asset_kind, target.asset_id!, selected, target.image);
+  if (target.asset_kind) {
+    // A location's set is shown from above; a reference image as it is.
+    if (step !== REFERENCE_STEP) return setViewUrl(project.id, target.asset_id!, null, selected);
+    return referenceUrl(project.id, target.asset_kind, target.asset_id!, selected, target.image);
+  }
   return takeUrl(project.id, slotOf(step, target), selected, options);
 }
 
@@ -331,7 +336,13 @@ export function SceneSound({
  * The reference images the scene's outputs use, each opening its takes. Running the scene doesn't make them: they're
  * made from beside "Run scene", or from their own takes, and checked before the shots that use them.
  */
-export function ReferenceStrip({ project, cells }: { project: Project; cells: Cell[] }) {
+export function ReferenceStrip({ project, cells, steps }: { project: Project; cells: Cell[]; steps: StepInfo[] }) {
+  // A location's set is named as one, after its location.
+  const named = (cell: Cell) => {
+    const name = referenceName(project, cell.status.target);
+    if (cell.status.step === REFERENCE_STEP) return name;
+    return `${name} · ${steps.find((step) => step.name === cell.status.step)?.label ?? cell.status.step}`;
+  };
   if (!cells.length) return null;
   return (
     <section className={styles.references} aria-labelledby="scene-references">
@@ -352,7 +363,7 @@ export function ReferenceStrip({ project, cells }: { project: Project; cells: Ce
                     <Icon name="image" size={18} />
                   </span>
                 )}
-                <span className={styles.referenceName}>{referenceName(project, cell.status.target)}</span>
+                <span className={styles.referenceName}>{named(cell)}</span>
                 <StateBadge state={cell.state} compact />
                 {/* What the user has to do first: upload a must-match prop's image. */}
                 {cell.status.needs && <span className={styles.referenceNeeds}>Upload a photo</span>}

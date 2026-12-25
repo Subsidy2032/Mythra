@@ -8,6 +8,9 @@ steps = [
     "script",
     "reference_image",
     "voice",
+    "set",
+    "staging",
+    "plate",
     "keyframe",
     "end_frame",
     "video",
@@ -64,3 +67,16 @@ description = "Each shot's video starts from a keyframe, a still you approve bef
 label = "Where they help"
 description = "The script can leave a shot without a keyframe, such as fast action or a camera moving through a place; its video is made from its description and reference images, and its speaker is marked on the video for lip sync."
 script.optional_keyframes = true
+
+[choices.staging]
+label = "Staging"
+default = "script"
+
+[choices.staging.options.script]
+label = "From the script"
+description = "Each keyframe is drawn in one go from its shot's description and reference images, so the image model decides where people stand and sit."
+leave_out = ["set", "staging", "plate"]
+
+[choices.staging.options.three_d]
+label = "In 3D"
+description = "Each location gets a simple 3D model, its set, and each scene is staged in it: where everyone stands and where each camera is, which you check from the shots' views. A keyframe is then drawn on a picture of the empty place, one person at a time in their spot, so people stay in their seats from shot to shot. It costs a call for the set and the staging, and an image call for each person in a shot."

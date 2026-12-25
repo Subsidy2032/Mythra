@@ -1,22 +1,38 @@
-"""Reference images of the bible's characters, locations and props, shared by every scene.
+"""Reference images of the bible's characters, locations and props, shared by every scene; and, for a project staged
+in 3D, each location's set.
 
 An asset has a main image and may have extra ones (a side view, an open box). The routes for one image's takes take
-?image= with an extra image's ID; without it they're for the main image.
+?image= with an extra image's ID; without it they're for the main image. They take ?step=set for a location's set
+instead (its status, takes, jobs, changes and settings), which is made from all its images.
 """
 
-from fastapi import APIRouter, UploadFile
-from fastapi.responses import FileResponse
+from typing import Annotated, Any
 
-from server.api.deps import AssetFree, CurrentUserDep, Editable, ExtraImageFree, PipelineDep, QueueDep, UploadRoom
+from fastapi import APIRouter, Body, UploadFile
+from fastapi.responses import FileResponse, Response
+
+from server.api.deps import (
+    AssetFree,
+    CurrentUserDep,
+    Editable,
+    ExtraImageFree,
+    LocationFree,
+    PipelineDep,
+    QueueDep,
+    UploadRoom,
+)
 from server.api.schemas import AssetOut, ChangeRequest, ExtraImageCreate, ExtraImageUpdate, SeedChoice, TakeChoice
 from server.production.dependents import Dependent
 from server.production.jobs import Job
 from server.production.models import AssetKind, ChangeReferences, ExtraImage, Slot
 from server.production.pipeline import SlotStatus
+from server.production.staging import Set
 
 router = APIRouter(tags=["assets"])
 ASSETS = "/projects/{project_id}/assets"
 ASSET = ASSETS + "/{kind}/{asset_id}"
+LOCATION_SET = "/projects/{project_id}/locations/{location_id}/set"
+REFERENCES = "reference_image"
 
 
 @router.get(ASSETS)
@@ -52,20 +68,22 @@ def delete_extra_image(project_id: str, kind: AssetKind, asset_id: str, image_id
 
 @router.get(ASSET)
 def get_asset(
-    project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep, image: str | None = None
+    project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep, image: str | None = None,
+    step: str = REFERENCES,
 ) -> AssetOut:
     return AssetOut(
-        status=pipeline.asset_status(project_id, kind, asset_id, image=image),
-        slot=pipeline.asset_slot(project_id, kind, asset_id, image=image),
+        status=pipeline.asset_status(project_id, kind, asset_id, image=image, step=step),
+        slot=pipeline.asset_slot(project_id, kind, asset_id, image=image, step=step),
     )
 
 
 @router.post(ASSET + "/jobs", status_code=202)
 def generate(
-    project_id: str, kind: AssetKind, asset_id: str, queue: QueueDep, user: CurrentUserDep, image: str | None = None
+    project_id: str, kind: AssetKind, asset_id: str, queue: QueueDep, user: CurrentUserDep, image: str | None = None,
+    step: str = REFERENCES,
 ) -> Job:
-    """Queue a new reference image take."""
-    return queue.enqueue_asset(project_id, kind, asset_id, image, user_id=user.id)
+    """Queue a new reference image take, or a location's set (?step=set)."""
+    return queue.enqueue_asset(project_id, kind, asset_id, image, user_id=user.id, step=step)
 
 
 @router.post(ASSET + "/changes", status_code=202)
@@ -78,12 +96,13 @@ def change_take(
     queue: QueueDep,
     user: CurrentUserDep,
     image: str | None = None,
+    step: str = REFERENCES,
 ) -> Job:
     """Queue a new take of the reference image, made from one of its takes changed as described, with the bible's
     other reference images as references. A must-match prop's image can be changed too, though its label or logo may
-    change with it."""
+    change with it. A location's set (?step=set) is changed by the text model, with words alone."""
     action = pipeline.asset_change_action(
-        project_id, kind, asset_id, body.take, image=image, references=body.references
+        project_id, kind, asset_id, body.take, image=image, references=body.references, step=step, change=body.change
     )
     return queue.enqueue_change(
         project_id, action, body.take, body.change, references=body.references, shots=body.shots,
@@ -93,20 +112,23 @@ def change_take(
 
 @router.get(ASSET + "/change-references")
 def change_references(
-    project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep, image: str | None = None
+    project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep, image: str | None = None,
+    step: str = REFERENCES,
 ) -> ChangeReferences:
     """The images a change of one of the reference image's takes can send as references: by take, those it was made
-    from, suggested first; and the take in use of each of the bible's other reference images."""
-    return pipeline.asset_change_references(project_id, kind, asset_id, image=image)
+    from, suggested first; and the take in use of each of the bible's other reference images. None for a set."""
+    return pipeline.asset_change_references(project_id, kind, asset_id, image=image, step=step)
 
 
 @router.get(ASSET + "/dependents")
 def dependents(
-    project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep, image: str | None = None
+    project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep, image: str | None = None,
+    step: str = REFERENCES,
 ) -> list[Dependent]:
-    """The outputs of every scene made from the reference image, directly or through others, that have a take in use:
-    what another take of it puts out of date, each with what it then asks of the user again (asks), or null."""
-    return pipeline.asset_dependents(project_id, kind, asset_id, image=image)
+    """The outputs of every scene made from the reference image (or set), directly or through others, that have a
+    take in use: what another take of it puts out of date, each with what it then asks of the user again (asks), or
+    null."""
+    return pipeline.asset_dependents(project_id, kind, asset_id, image=image, step=step)
 
 
 @router.post(ASSET + "/takes", status_code=201, dependencies=[AssetFree, UploadRoom])
@@ -119,22 +141,57 @@ def upload_take(
 
 @router.put(ASSET + "/selected", status_code=204, dependencies=[AssetFree])
 def select_take(
-    project_id: str, kind: AssetKind, asset_id: str, body: TakeChoice, pipeline: PipelineDep, image: str | None = None
+    project_id: str, kind: AssetKind, asset_id: str, body: TakeChoice, pipeline: PipelineDep, image: str | None = None,
+    step: str = REFERENCES,
 ) -> None:
-    pipeline.select_asset_take(project_id, kind, asset_id, body.take, image=image)
+    pipeline.select_asset_take(project_id, kind, asset_id, body.take, image=image, step=step)
 
 
 @router.post(ASSET + "/accept", status_code=204, dependencies=[AssetFree])
-def accept(project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep, image: str | None = None) -> None:
-    pipeline.accept_asset(project_id, kind, asset_id, image=image)
+def accept(
+    project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep, image: str | None = None,
+    step: str = REFERENCES,
+) -> None:
+    pipeline.accept_asset(project_id, kind, asset_id, image=image, step=step)
+
+
+@router.put(ASSET + "/settings", status_code=204, dependencies=[AssetFree])
+def set_settings(
+    project_id: str, kind: AssetKind, asset_id: str, body: Annotated[dict[str, Any], Body()], pipeline: PipelineDep,
+    step: str,
+) -> None:
+    """Set what the user sets on a bible entry's output, all of it at once, such as whether a location needs a set
+    (?step=set, {"needed": false}: its shots are then drawn as without staging)."""
+    pipeline.set_asset_settings(project_id, kind, asset_id, body, step=step)
+
+
+@router.get(LOCATION_SET)
+def get_set(project_id: str, location_id: str, pipeline: PipelineDep) -> Set | None:
+    """The location's set in use, for a project staged in 3D: a simple 3D model of the place; null while it has none.
+    Its status and takes are the asset routes' with ?step=set."""
+    return pipeline.set_of(project_id, location_id)
+
+
+@router.put(LOCATION_SET, status_code=204, dependencies=[LocationFree])
+def edit_set(project_id: str, location_id: str, body: Set, pipeline: PipelineDep) -> None:
+    """Save a set changed by hand as a new take, in use."""
+    pipeline.edit_set(project_id, location_id, body)
+
+
+@router.get(LOCATION_SET + "/view", response_class=Response)
+def set_view(project_id: str, location_id: str, pipeline: PipelineDep, scene: int | None = None) -> Response:
+    """The set seen from straight above, as a PNG, the back wall at the top; with ?scene=, that scene's staging as
+    it starts: its characters in their colours, the extras in grey."""
+    return Response(pipeline.set_view(project_id, location_id, scene), media_type="image/png")
 
 
 @router.put(ASSET + "/seed", status_code=204, dependencies=[AssetFree])
 def set_seed(
-    project_id: str, kind: AssetKind, asset_id: str, body: SeedChoice, pipeline: PipelineDep, image: str | None = None
+    project_id: str, kind: AssetKind, asset_id: str, body: SeedChoice, pipeline: PipelineDep, image: str | None = None,
+    step: str = REFERENCES,
 ) -> None:
-    """Pin the seed of the reference image, like a scene output's."""
-    pipeline.set_asset_seed(project_id, kind, asset_id, body.seed, image=image)
+    """Pin the seed of the reference image (or set), like a scene output's."""
+    pipeline.set_asset_seed(project_id, kind, asset_id, body.seed, image=image, step=step)
 
 
 @router.get(ASSET + "/file", response_class=FileResponse)

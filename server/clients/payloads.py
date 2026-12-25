@@ -18,6 +18,9 @@ class TextInput:
     # Whether a model that can reason first should: slower, but better at following long rules, such as a script's.
     # A short suggestion doesn't need it.
     reasoning: bool = False
+    # Images the model reads with the prompt (PNG, JPEG or WebP), for a model whose max_reference_images takes them,
+    # such as a location's reference images for its set: the prompt says what each is, numbered from 1 in order.
+    images: tuple[bytes, ...] = ()
 
 
 @dataclass(frozen=True)

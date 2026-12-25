@@ -1,3 +1,4 @@
+import base64
 from types import SimpleNamespace
 
 import anthropic
@@ -18,7 +19,7 @@ from server.clients.base_client import BaseClient, MissingApiKeyError
 from server.clients.payloads import TextInput
 from server.constants.ai_platforms import ModelType
 
-OPUS, HAIKU = AnthropicTextClient.MODELS
+OPUS_5_6, OPUS, HAIKU = AnthropicTextClient.MODELS
 REQUEST = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
 
 
@@ -80,9 +81,11 @@ def claude(monkeypatch):
     return FakeClaude
 
 
-def test_registered_for_anthropic_text_with_both_models():
+def test_registered_for_anthropic_text_with_its_models():
     assert BaseClient.get_client_class("anthropic", ModelType.TEXT) is AnthropicTextClient
-    assert [model.id for model in AnthropicTextClient.MODELS] == ["claude-opus-5-5", "claude-haiku-5-5"]
+    assert [model.id for model in AnthropicTextClient.MODELS] == [
+        "claude-opus-5-6", "claude-opus-5-5", "claude-haiku-5-5",
+    ]
     assert not any(model.supports_seed for model in AnthropicTextClient.MODELS)
 
 
@@ -99,6 +102,17 @@ def test_opus_reasons_at_high_effort_with_fallbacks(claude):
         "betas": [FALLBACK_BETA],
         "fallbacks": "default",
     }]
+
+
+def test_opus_5_6_is_asked_as_opus_5_5_is(claude):
+    claude.answer = message(text("A reply"), model="claude-opus-5-6")
+
+    AnthropicTextClient(OPUS_5_6).generate(TextInput("Write a scene", reasoning=True))
+
+    [params] = claude.requests
+    assert params["model"] == "claude-opus-5-6"
+    assert (params["output_config"], params["betas"], params["fallbacks"]) == ({"effort": "high"}, [FALLBACK_BETA],
+                                                                                "default")
 
 
 def test_haiku_has_no_fallbacks_and_short_requests_use_low_effort(claude):
@@ -208,3 +222,19 @@ def test_cache_tokens_are_reported_only_when_there_are_any(claude):
     client.generate(TextInput("Write"))
 
     assert client.usage == {"input_tokens": 10, "output_tokens": 5, "cache_write_tokens": 300}
+
+
+def test_images_go_before_the_prompt_each_labelled_with_its_number(claude):
+    png, jpeg = b"\x89PNG\r\n\x1a\n one", b"\xff\xd8\xff two"
+    AnthropicTextClient(OPUS).generate(TextInput("Build the set", images=(png, jpeg)))
+
+    [request] = claude.requests
+    assert request["messages"][0]["content"] == [
+        {"type": "text", "text": "Image 1:"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                     "data": base64.b64encode(png).decode()}},
+        {"type": "text", "text": "Image 2:"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                     "data": base64.b64encode(jpeg).decode()}},
+        {"type": "text", "text": "Build the set"},
+    ]

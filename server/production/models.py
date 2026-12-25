@@ -120,6 +120,15 @@ class ExtraImage(Record):
     description: str = ""
 
 
+class NewImage(ExtraImage):
+    """An extra image a script asks for of an entry of the bible (by kind and ID), one it brings or one already there,
+    for shots that need it seen in a way none of its images shows: a place from its other side, a character from
+    behind. It's added to the entry with the script, as new entries are, and its shots choose it by ID."""
+
+    kind: AssetKind
+    entry: Id
+
+
 class Character(Record):
     id: Id
     name: str
@@ -442,6 +451,7 @@ class Script(Record):
     new_characters: list[Character] = []
     new_locations: list[Location] = []
     new_props: list[Prop] = []
+    new_images: list[NewImage] = []
     # The project's rules it was written with, or changed with for every shot (see Project.rules), so a rule added or
     # reworded since can be applied to it. Set by the server: an edit by hand keeps those of the take it was made from.
     rules: list[str] = []

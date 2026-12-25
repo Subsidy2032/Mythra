@@ -6,6 +6,7 @@ from conftest import images_to_make, make_references, produce, script_dict, shot
 from server.constants.ai_platforms import ModelType
 from server.production.models import Prop
 from server.production.pipeline import StepFailedError, StepNotReadyError
+from server.production.steps.reference_image_step import DESCRIPTION_FIRST_STYLED
 from server.production.steps.shot_prompt import ONE_PICTURE
 from server.production.suggestions import SuggestionRequest, text_prompt
 from server.production.target import Action, Target
@@ -141,7 +142,7 @@ def test_other_props_are_generated(pipeline, project_id, scene, kit):
     [request] = kit.calls_of(ModelType.IMAGE)
     assert request.prompt == (
         "Reference image of Bottle: A green glass bottle. The object alone on a plain background."
-        f" Style: Muted film look\n{ONE_PICTURE}"
+        f" Style: Muted film look{DESCRIPTION_FIRST_STYLED}\n{ONE_PICTURE}"
     )
     assert request.aspect_ratio == "1:1"
 

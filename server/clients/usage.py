@@ -54,6 +54,8 @@ class Size:
     seconds: float = 0
     # Images sent with the prompt: reference images and a first frame.
     images: int = 0
+    # How many calls a run makes of this size: one, but for a staged shot's keyframe, drawn in layers, one a person.
+    calls: int = 1
 
 
 def size_of(input_data: object) -> Size:

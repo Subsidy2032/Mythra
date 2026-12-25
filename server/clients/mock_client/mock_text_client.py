@@ -255,8 +255,41 @@ SUGGESTION_PROMPT_OPENING = "You are helping to set up a movie project."
 VOICES_HEADING = "Voices to choose from (ID: name, description):"
 
 
+# The starts of set and staging prompts, and the headings of the JSON a staging prompt gives (server/production/steps/
+# set_step.py and staging_step.py).
+SET_PROMPT_OPENING = "You're building a simple 3D model of a place for a film, its set"
+STAGING_PROMPT_OPENING = "You're staging a scene of a film in a simple 3D model of its location, its set"
+SET_HEADING = "The set, as JSON:"
+SHOTS_HEADING = "The shots to stage, as JSON:"
+# The set the mock builds of any place: a plain room with a table and two benches in the middle, a counter along the
+# left wall and a door at the back.
+_SET = {
+    "room": {"width": 6.0, "depth": 8.0, "height": 3.0},
+    "surfaces": {"walls": "#7a6a58", "ceiling": "#4a4440", "floor": "#55504a"},
+    "shapes": [
+        {"name": "wooden table", "kind": "box", "size": [0.8, 1.4, 0.05], "center": [3.0, 5.0, 0.73],
+         "colour": "#6b4528"},
+        {"name": "table leg", "kind": "cylinder", "size": [0.12, 0.12, 0.7], "center": [3.0, 5.0, 0.35],
+         "colour": "#4a2f1c"},
+        {"name": "bench, left", "kind": "box", "size": [0.45, 1.4, 0.45], "center": [2.2, 5.0, 0.225],
+         "colour": "#8e2a24"},
+        {"name": "bench, right", "kind": "box", "size": [0.45, 1.4, 0.45], "center": [3.8, 5.0, 0.225],
+         "colour": "#8e2a24"},
+        {"name": "long counter", "kind": "box", "size": [0.6, 5.0, 1.05], "center": [0.6, 4.0, 0.525],
+         "colour": "#5f3a1e"},
+        {"name": "back door", "kind": "box", "size": [1.0, 0.08, 2.1], "center": [4.8, 7.96, 1.05],
+         "colour": "#5c6670"},
+        {"name": "lamp", "kind": "cylinder", "size": [0.3, 0.3, 0.3], "center": [3.0, 5.0, 2.6],
+         "colour": "#f0c060", "glow": True},
+    ],
+    "signs": [],
+    "cameras": [{"image": "main", "position": [3.0, 0.3, 1.6], "look_at": [3.0, 6.0, 1.0], "vertical_fov": 45}],
+    "look": "a plain room with worn wooden furniture in warm light",
+}
+
+
 class MockTextClient(MockClient[TextInput, str], model_type=ModelType.TEXT):
-    MODELS = (mock_model("mock-text", ModelType.TEXT),)
+    MODELS = (mock_model("mock-text", ModelType.TEXT, max_reference_images=4),)
     OUTPUTS = tuple(json.dumps(script, indent=2) for script in _SCRIPTS)
     SUGGESTIONS = _SUGGESTIONS
 
@@ -264,6 +297,10 @@ class MockTextClient(MockClient[TextInput, str], model_type=ModelType.TEXT):
         if input_data.prompt.startswith(SUGGESTION_PROMPT_OPENING):
             voices = _listed_voices(input_data.prompt)
             return pick(voices or suggestions_for(input_data.prompt), seed)
+        if input_data.prompt.startswith(SET_PROMPT_OPENING):
+            return json.dumps(_SET, indent=2)
+        if input_data.prompt.startswith(STAGING_PROMPT_OPENING):
+            return json.dumps(staging_for(input_data.prompt), indent=2)
         return super().generate(input_data, seed)
 
 
@@ -287,3 +324,36 @@ def _listed_voices(prompt: str) -> list[str]:
             break
         ids.append(line[2:].split(":", 1)[0].strip())
     return ids
+
+
+def staging_for(prompt: str) -> dict:
+    """A staging of the shots a staging prompt gives, in the set it gives: everyone standing in a row across the room,
+    facing the entrance, one extra at the back, and each shot's camera by the entrance, looking at its first
+    character."""
+    set_json = json.loads(prompt.split(SET_HEADING, 1)[1].strip().split("\n", 1)[0])
+    shots = json.loads(prompt.split(SHOTS_HEADING, 1)[1].split("\n\nWrite:", 1)[0])
+    location = prompt.split("(ID ", 1)[1].split(")", 1)[0].strip("'\"")
+    width, depth = set_json["room"]["width"], set_json["room"]["depth"]
+    characters = list(dict.fromkeys(character for shot in shots for character in shot["characters"]))
+    row = depth * 0.35
+    spots = {character: [round(width * (place + 1) / (len(characters) + 1), 2), row]
+             for place, character in enumerate(characters)}
+    return {
+        "location": location,
+        "cast": [{"character": character, "position": spot, "facing": 180, "pose": "standing"}
+                 for character, spot in spots.items()],
+        "extras": [{"name": "passer-by", "position": [round(width * 0.8, 2), round(depth * 0.8, 2)], "facing": 270,
+                    "pose": "standing"}],
+        "props": [],
+        "shots": {
+            shot["id"]: {
+                "camera": {"position": [round(width / 2, 2), 0.2, 1.5],
+                           "look_at": [*spots.get(next(iter(shot["characters"]), ""), [width / 2, row]), 1.4],
+                           "vertical_fov": 50},
+                "doing": {character: "They stand still, looking towards the left of the picture."
+                          for character in shot["characters"]},
+                "extras": "Someone passing through.",
+            }
+            for shot in shots
+        },
+    }

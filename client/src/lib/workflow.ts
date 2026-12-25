@@ -24,3 +24,11 @@ export const DEFAULT_NAMES: Names = { project: "project", projects: "projects", 
 export function keyframeStep(steps: StepInfo[]): StepInfo | undefined {
   return steps.find((step) => step.frame === "first");
 }
+
+/**
+ * The step that makes each staged shot's plate, the empty place from its camera that its keyframe is drawn on: a
+ * shot's image that isn't one of its frames. Undefined for a project that isn't staged in 3D.
+ */
+export function plateStep(steps: StepInfo[]): StepInfo | undefined {
+  return steps.find((step) => step.scope === "shot" && step.media === "image" && step.frame === null);
+}

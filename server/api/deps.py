@@ -60,6 +60,12 @@ def require_asset_free(
     queue.ensure_editable(project_id, lambda action: action.target == target)
 
 
+def require_staging_free(project_id: str, scene: int, queue: QueueDep) -> None:
+    """Also refuse an edit of a scene's staging while it's being generated."""
+    output = Action("staging", Target.for_scene(scene))
+    queue.ensure_editable(project_id, lambda action: action == output)
+
+
 def require_project_output_free(project_id: str, step: str, queue: QueueDep) -> None:
     """Also refuse an edit of one of the project's own outputs (the whole film's) while it's being generated."""
     output = Action(step, Target.for_project())
@@ -100,6 +106,7 @@ OutputFree = Depends(require_output_free)
 ProjectOutputFree = Depends(require_project_output_free)
 AssetFree = Depends(require_asset_free)
 SceneFree = Depends(require_scene_free)
+StagingFree = Depends(require_staging_free)
 ProjectFree = Depends(require_project_free)
 ExtraImageFree = Depends(require_extra_image_free)
 CharacterFree = _entry_free("character", "character_id")
@@ -186,7 +193,8 @@ def require_upload_room(project_id: str, user: ActiveUserDep, pipeline: Pipeline
         )
 
 
-# In the dependencies of POST /projects, of adding a scene, and of every route that takes an upload.
+# In the dependencies of POST /projects, of adding a scene, and of every route that takes an upload or crops a take
+# (which adds a file without a model, so a guest's crops count too).
 ProjectRoom = Depends(require_project_room)
 SceneRoom = Depends(require_scene_room)
 UploadRoom = Depends(require_upload_room)

@@ -18,6 +18,7 @@ export const ICONS = {
   plus: "M12 5v14M5 12h14",
   play: "M7 4v16l13-8z",
   pause: "M8 5v14M16 5v14",
+  crop: "M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2",
   edit: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z",
   undo: "M3 12a9 9 0 1 0 2.6-6.4L3 8M3 3v5h5",
   redo: "M21 12a9 9 0 1 1-2.6-6.4L21 8M21 3v5h-5",

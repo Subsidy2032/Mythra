@@ -45,7 +45,7 @@ def test_create_project_with_chosen_models_for_every_step_of_their_type(pipeline
 
     chosen = {step: choice.platform for step, choice in project.model_choices.items()}
     assert {step for step, platform in chosen.items() if platform == "kit"} == {
-        "reference_image", "keyframe", "end_frame", "sound_effect", "ambience",
+        "reference_image", "plate", "keyframe", "end_frame", "sound_effect", "ambience",
     }
     assert project.model_choices["keyframe"].model_id == "kit-image"
     assert pipeline.load_project(project.id).model_choices == project.model_choices
@@ -181,6 +181,20 @@ def test_a_shot_without_a_line_is_narration_whatever_its_line_kind(pipeline, pro
     kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script)
     scene = run_script(pipeline, project_id)
     assert [each.line_kind for each in pipeline.script(project_id, scene).shots] == ["narration", "narration"]
+
+
+def test_empty_fields_a_shot_doesnt_have_are_left_out_and_others_refused(pipeline, project_id, kit):
+    # GPT-6.3 Astra once gave a shot a sound effect's "track": null.
+    sounds = [{"description": "A door", "start_seconds": 0, "duration_seconds": 1, "speaker": None}]
+    script = script_dict(shots=[shot("A quiet street", track=None, notes="", sounds=sounds)])
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script)
+    scene = run_script(pipeline, project_id)
+    [made] = pipeline.script(project_id, scene).shots
+    assert made.visual == "A quiet street" and made.sounds[0].description == "A door"
+
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots=[shot(track="theme")]))
+    with pytest.raises(StepFailedError, match="track"):
+        pipeline.redo(project_id, scene, "script")
 
 
 @pytest.mark.parametrize(

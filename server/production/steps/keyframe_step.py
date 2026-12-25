@@ -16,14 +16,13 @@ from abc import abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from pydantic import Field, model_validator
-
 from server.clients.payloads import ImageInput
 from server.clients.usage import Size
 from server.constants.ai_platforms import ModelType
 from server.production import crops, speaker_faces
 from server.production.models import Project, Record, Shot
 from server.production.names import in_words
+from server.production.steps import layered_keyframe
 from server.production.steps.base_step import InputFile, Plan, Step, StepError, StepOutput
 from server.production.steps.formats import aspect_ratio_for
 from server.production.steps.shot_prompt import (
@@ -39,6 +38,7 @@ from server.production.steps.shot_prompt import (
     reference_file_name,
     reference_targets,
 )
+from server.production.steps.staged import is_staged
 from server.production.target import Target
 
 
@@ -118,30 +118,10 @@ class ShotPictureStep(Step):
         return StepOutput(ctx.client(self, plan).generate(request))
 
 
-class CropBox(Record):
-    """Where the user draws a cropped shot's keyframe on the keyframe it's cropped from: its left and top edges and its
-    width, as fractions of that keyframe's width and height from its top left. Its height follows from the project's
-    aspect ratio. It stays when that keyframe gets another take, which is cropped the same way."""
-
-    x: float = Field(ge=0, lt=1)
-    y: float = Field(ge=0, lt=1)
-    width: float = Field(ge=crops.MIN_CROP_WIDTH, le=1)
-
-    @model_validator(mode="after")
-    def _inside(self) -> "CropBox":
-        if self.x + self.width > 1 + 1e-9:
-            raise ValueError("The crop runs past the right edge of the keyframe")
-        return self
-
-    @property
-    def box(self) -> crops.CropBox:
-        return self.x, self.y, self.width
-
-
 class KeyframeSettings(Record):
-    # Where a cropped shot's keyframe is cut out, when the user draws it; else it's placed around the shot's
-    # characters.
-    crop: CropBox | None = None
+    # Where a cropped shot's keyframe is cut out of the matched keyframe, when the user draws it; else it's placed
+    # around the shot's characters.
+    crop: crops.Crop | None = None
 
 
 class KeyframeStep(ShotPictureStep):
@@ -160,13 +140,21 @@ class KeyframeStep(ShotPictureStep):
     def later_pictures(self, ctx, shot):
         return matched_keyframe(ctx, shot)
 
-    # A cropped shot: its keyframe is cut out of the matched shot's, and sends no model anything.
+    # A cropped shot: its keyframe is cut out of the matched shot's, and sends no model anything. A staged shot: it's
+    # drawn in layers on its plate, each character with their own reference images (layered_keyframe.py), and
+    # matches no other shot's keyframe, since the plate keeps the place.
 
     def references(self, ctx, shot):
-        return [] if crop_source(ctx, shot) is not None else super().references(ctx, shot)
+        if crop_source(ctx, shot) is not None:
+            return []
+        if is_staged(ctx, shot):
+            return layered_keyframe.character_references(ctx, self, shot)
+        return super().references(ctx, shot)
 
     def dependencies(self, ctx, target):
         shot, source = _cropped(ctx, target)
+        if shot is not None and source is None and is_staged(ctx, shot):
+            return layered_keyframe.dependencies(ctx, self, target, shot)
         if shot is None or source is None:
             return super().dependencies(ctx, target)
         return [("script", Target.for_scene(target.scene_number)), picture_dependency(source)]
@@ -181,12 +169,17 @@ class KeyframeStep(ShotPictureStep):
         return dependencies + [picture_dependency(each) for each in placed_by(ctx, shot)]
 
     def size(self, ctx, target):
-        if _cropped(ctx, target)[1] is not None:
+        shot, source = _cropped(ctx, target)
+        if source is not None:
             return None
+        if shot is not None and is_staged(ctx, shot):
+            return layered_keyframe.size(ctx, self, shot)
         return super().size(ctx, target)
 
     def plan(self, ctx, target):
         shot, source = _cropped(ctx, target)
+        if shot is not None and source is None and is_staged(ctx, shot):
+            return layered_keyframe.plan(ctx, self, target, shot)
         if shot is None or source is None:
             return super().plan(ctx, target)
         drawn = _drawn(ctx, target)
@@ -202,6 +195,8 @@ class KeyframeStep(ShotPictureStep):
         )
 
     def produce(self, ctx, target, plan):
+        if "people" in plan.params:
+            return StepOutput(layered_keyframe.draw(ctx, self, target, plan))
         if "crop" not in plan.params:
             return super().produce(ctx, target, plan)
         source = plan.files["source"]
@@ -312,7 +307,7 @@ def _cropped(ctx, target: Target) -> tuple[Shot | None, Target | None]:
     return shot, crop_source(ctx, shot)
 
 
-def _drawn(ctx, target: Target) -> CropBox | None:
+def _drawn(ctx, target: Target) -> crops.Crop | None:
     return KeyframeSettings.model_validate(ctx.slot(KEYFRAME, target).settings).crop
 
 

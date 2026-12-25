@@ -196,9 +196,16 @@ class JobQueue:
             return self._add(session, row)
 
     def enqueue_asset(
-        self, project_id: str, kind: AssetKind, asset_id: str, image: str | None = None, *, user_id: int | None = None
+        self, project_id: str, kind: AssetKind, asset_id: str, image: str | None = None, *, user_id: int | None = None,
+        step: str = "reference_image",
     ) -> Job:
-        """Queue a new reference image take for a character, location or prop: its main image, or an extra one."""
+        """Queue a new take of a bible entry's output: a reference image of a character, location or prop (its main
+        image, or an extra one), or with step "set", a location's set. Whether the project's workflow makes sets is
+        checked when it runs."""
+        if step not in ("reference_image", "set"):
+            raise ValueError(f"{step} isn't made for a bible entry")
+        if step == "set" and (kind != "location" or image is not None):
+            raise ValueError("A set is a location's, made from all its images")
         table = {"character": CharacterRow, "location": LocationRow, "prop": PropRow}.get(kind)
         if table is None:
             raise ValueError(f"Unknown asset kind {kind!r}; it's character, location or prop")
@@ -207,12 +214,12 @@ class JobQueue:
             row = session.get(table, (project_id, asset_id))
             if row is None:
                 raise ValueError(f"No {kind} {asset_id!r} in the bible")
-            if kind == "prop" and row.must_match:
+            if step == "reference_image" and kind == "prop" and row.must_match:
                 # Refused now: the run would fail anyway, and mark an uploaded image as failed.
                 raise ValueError(must_match_message(row.name))
             if image is not None and image not in {extra["id"] for extra in row.extra_images}:
                 raise ValueError(f"{row.name} has no image {image!r}")
-            row = JobRow(project_id=project_id, kind="generate_asset", step="reference_image", asset_kind=kind,
+            row = JobRow(project_id=project_id, kind="generate_asset", step=step, asset_kind=kind,
                          asset_id=asset_id, asset_image=image, user_id=user_id)
             return self._add(session, row)
 

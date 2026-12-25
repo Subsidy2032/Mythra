@@ -16,10 +16,12 @@ from server.api.deps import (
     QueueDep,
     SceneFree,
     SceneRoom,
+    StagingFree,
     UploadRoom,
 )
 from server.api.schemas import (
     ChangeRequest,
+    CropRequest,
     Direction,
     Edges,
     SceneCreate,
@@ -37,6 +39,7 @@ from server.production.editor import Timeline
 from server.production.jobs import Job
 from server.production.models import ChangeReferences, Cut, SceneState, Script, Slot
 from server.production.pipeline import CaptionFormat, SlotStatus, TakeFile
+from server.production.staging import Staging
 from server.production.steps.keyframe_step import FoundCrop
 from server.production.steps.lipsync_step import FoundSpeaker
 from server.production.target import Action
@@ -146,6 +149,28 @@ def edit_script(project_id: str, scene: int, body: Script, pipeline: PipelineDep
     pipeline.edit_script(project_id, scene, body)
 
 
+@router.get(SCENE + "/staging")
+def get_staging(project_id: str, scene: int, pipeline: PipelineDep) -> Staging | None:
+    """The scene's staging in use, for a project staged in 3D: where its people are in its location's set, and each
+    staged shot's camera; null while it has none. Its takes are the staging slot's (/slots/staging)."""
+    return pipeline.staging_of(project_id, scene)
+
+
+@router.put(SCENE + "/staging", status_code=204, dependencies=[StagingFree])
+def edit_staging(project_id: str, scene: int, body: Staging, pipeline: PipelineDep) -> None:
+    """Save a staging changed by hand as a new take, in use. One that doesn't fit the scene (a character it doesn't
+    place, someone outside the room, a staged shot without a camera) is refused with what's wrong."""
+    pipeline.edit_staging(project_id, scene, body)
+
+
+@router.get(SCENE + "/shots/{shot}/view", response_class=Response)
+def shot_view(project_id: str, scene: int, shot: str, pipeline: PipelineDep) -> Response:
+    """A staged shot's view as a PNG: its location's set from its camera, its characters as plain figures in their
+    colours where the staging places them, and the extras in grey. For checking the staging before paying for
+    anything drawn from it."""
+    return Response(pipeline.shot_view(project_id, scene, shot), media_type="image/png")
+
+
 @router.get(SLOT)
 def get_slot(
     project_id: str, scene: int, step: str, pipeline: PipelineDep, shot: str | None = None, effect: str | None = None
@@ -170,6 +195,16 @@ def upload_take(
         project_id, scene, step, file.file.read(), shot=shot, effect=effect, duration_seconds=duration_seconds
     )
     return pipeline.slot(project_id, scene, step, shot=shot, effect=effect)
+
+
+@router.post(SLOT + "/crops", status_code=201, dependencies=[OutputFree, UploadRoom])
+def crop_take(
+    project_id: str, scene: int, step: str, body: CropRequest, pipeline: PipelineDep, shot: str | None = None
+) -> Slot:
+    """Cut one of a shot's keyframe or end frame takes where the crop is drawn, as a new take in use, without a
+    model."""
+    pipeline.crop_take(project_id, scene, step, body.take, body.crop, shot=shot)
+    return pipeline.slot(project_id, scene, step, shot=shot)
 
 
 @router.post(SLOT + "/changes", status_code=202)

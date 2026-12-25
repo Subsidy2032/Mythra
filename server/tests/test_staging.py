@@ -10,7 +10,7 @@ import pytest
 from conftest import produce, script_dict, shot, states
 
 from server.clients.mock_client.mock_text_client import _SET, SET_PROMPT_OPENING, STAGING_PROMPT_OPENING, staging_for
-from server.constants.ai_platforms import ModelType
+from server.constants.ai_platforms import Model, ModelType
 from server.production import layers, render
 from server.production.models import Project, Script
 from server.production.pipeline import StepFailedError
@@ -445,3 +445,21 @@ def test_the_api_makes_and_changes_sets_and_stagings(client, worker, pipeline, p
     assert client.put(town + "/settings", params={"step": "set"}, json={"needed": False}).status_code == 204
     assert client.get(town, params={"step": "set"}).json()["status"]["state"] == "skipped"
     assert client.put(town + "/settings", params={"step": "set"}, json={"needed": "maybe"}).status_code == 400
+
+
+def test_the_images_a_set_is_made_from_are_listed_with_the_scene(pipeline, project_id, kit, store):
+    # The staged shots don't send their place's images, so the scene lists them for its set, which waits for them:
+    # otherwise neither the images nor the set could be made from the scene.
+    store.add_model(Model("kit", "kit-text-sees", ModelType.TEXT, max_reference_images=4))
+    pipeline.set_model(project_id, "set", "kit", "kit-text-sees")
+    scene = staged_project(pipeline, project_id, kit)
+    pipeline.run(project_id, scene, "script")
+    extra = pipeline.add_extra_image(project_id, "location", "town", "Seen from the bar")
+
+    statuses = pipeline.status(project_id, scene)
+    listed = [status.target.image for status in statuses
+              if status.step == "reference_image" and status.target.asset_ref == ("location", "town")]
+    assert listed == [None, extra.id]
+    [made] = [status for status in statuses if status.step == "set"]
+    assert {(action.step, action.target.image) for action in made.waits_for} == {
+        ("reference_image", None), ("reference_image", extra.id)}

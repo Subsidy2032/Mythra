@@ -46,25 +46,35 @@ class ReferenceImageStep(Step):
     def targets(self, ctx):
         """The reference images the scene's outputs wait for, each listed once, shot by shot: those its keyframes,
         end frames and videos send (one that no model takes isn't made), then those its other outputs are made from
-        (lip sync's, for finding the speaker, past what the models take). A scene run doesn't make them (they're the
-        project's, made by their own jobs), but lists them, so the scene shows what it waits for."""
+        (lip sync's, for finding the speaker, past what the models take), then those the bible's other outputs it
+        waits for are made from (the set of the place it's staged at, whose shots don't send its images). A scene run
+        doesn't make them (they're the project's, made by their own jobs), but lists them, so the scene shows what it
+        waits for, and so they can be made."""
         others = {
             step: set(step.targets(ctx))
             for step in ctx.workflow.steps
             if step.SCOPE == "shot" and not step.SENDS_REFERENCES and step.NAME != self.NAME
         }
         targets = []
+
+        def add(found: list[Target]):
+            for target in found:
+                # A character's extra image drawn with the main image waits for it, so the main image is listed too.
+                for each in [main, target] if (main := self._drawn_with(ctx, target)) is not None else [target]:
+                    if each not in targets:
+                        targets.append(each)
+
         for shot in ctx.shots():
             found = [target for target, steps in shot_references(ctx, shot) if steps]
             at = Target.for_shot(ctx.current_scene.number, shot.assigned_id)
             for step, made in others.items():
                 if at in made:
                     found += [target for name, target in step.dependencies(ctx, at) if name == self.NAME]
-            for target in found:
-                # A character's extra image drawn with the main image waits for it, so the main image is listed too.
-                for each in [main, target] if (main := self._drawn_with(ctx, target)) is not None else [target]:
-                    if each not in targets:
-                        targets.append(each)
+            add(found)
+        for step in ctx.workflow.steps:
+            if step.SCOPE == "asset" and step.NAME != self.NAME:
+                add([target for made in step.targets(ctx)
+                     for name, target in step.dependencies(ctx, made) if name == self.NAME])
         return targets
 
     def _drawn_with(self, ctx: "StepContext", target: Target) -> Target | None:

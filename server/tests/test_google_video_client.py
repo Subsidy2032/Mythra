@@ -236,6 +236,26 @@ def test_a_safety_block_is_a_refusal_with_googles_reason(monkeypatch):
     )
 
 
+def test_a_likeness_block_is_a_refusal_too(monkeypatch):
+    # Gemini blocks a reference image it takes for a real person with a 400 and no status, worded without "safety".
+    def block(request, timeout):
+        message = ("Input blocked: Sorry, we can't create videos with real people's names or likenesses. Please "
+                   "remove the reference and try again.")
+        body = Response({"error": {"message": message}})
+        raise urllib.error.HTTPError(request.full_url, 400, "Bad Request", Message(), body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", block)
+
+    with pytest.raises(gemini_api.GeminiApiError) as raised:
+        GoogleVideoClient(MODEL).generate(VideoInput("A mug", 3))
+
+    assert raised.value.kind == "refused"
+    assert raised.value.message == (
+        "Google's Gemini refused to make this: Input blocked: Sorry, we can't create videos with real people's names "
+        "or likenesses. Change what it's asked for and try again."
+    )
+
+
 def test_says_when_the_api_isnt_reachable(monkeypatch):
     def unreachable(request, timeout):
         raise urllib.error.URLError("Name or service not known")

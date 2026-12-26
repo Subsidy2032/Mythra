@@ -201,8 +201,8 @@ class SlotStatus:
     waits_for: list[Action] = field(default_factory=list)
     # While it's done: the outputs that need work and that it's made from, directly or through others that don't. Making
     # one of them may put it out of date, and a scene run then makes it again, and pays for it again. While it's skipped
-    # because an edit of a video take removed it: the same for that video, whose next take has no edits, so the run
-    # may make it after all.
+    # because an edit of a video take removed it: the same for that video (and its lip sync), whose next take has no
+    # edits, so the run may make it after all.
     remade_after: list[Action] = field(default_factory=list)
 
 

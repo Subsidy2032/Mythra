@@ -6,6 +6,7 @@ import json
 import pytest
 from conftest import kit_mp3, produce, script_dict, shot
 
+from server.clients.mock_client.mock_mp4 import frame_size, mp4, panning
 from server.clients.payloads import AudioOutput
 from server.constants.ai_platforms import Model, ModelType
 from server.production.models import Editing, EffectEdit, ShotEdit
@@ -116,7 +117,25 @@ def an_unmade_effect_removed(pipeline, project_id, scene, kit):
     edited(place=1, visual="The square at dusk")(pipeline, project_id, scene, kit)
 
 
+def an_effect_removed_from_a_lip_synced_shot(pipeline, project_id, scene, kit):
+    """The removal goes with the video take its lip sync was made from, and another video take is in use already."""
+    script = pipeline.script(project_id, scene)
+    dog = script.shots[0].sounds[0].model_copy(update={"id": "sfx_09", "description": "A dog"})
+    script.shots[1].sounds = [dog]
+    pipeline.edit_script(project_id, scene, script)
+    removed = Editing(shots={"shot_02": {1: ShotEdit(effects={"sfx_09": EffectEdit(removed=True)})}})
+    pipeline.edit_scene(project_id, scene, removed)
+
+    def another_clip(request):
+        width, height = frame_size(request.aspect_ratio)
+        return mp4(width, height, (32, 64, 96), panning(width, height, request.duration_seconds))
+
+    kit.handlers[ModelType.VIDEO] = another_clip
+    pipeline.redo(project_id, scene, "video", shot="shot_02")
+
+
 CHANGES = {
+    "an effect removed from a lip-synced shot": an_effect_removed_from_a_lip_synced_shot,
     "an unmade effect the editor removed": an_unmade_effect_removed,
     "nothing": lambda *_: None,
     "a shot reworded": edited(place=1, visual="The square at dusk"),

@@ -185,7 +185,7 @@ test("running the scene while its reference images are made says what it goes on
     "Scene1",
   ]);
   await expect(dialog).toContainText("That's about $1.98 more, if it makes all of them.");
-  await expect(dialog).toContainText("A line that comes out longer than its clip makes the clip longer too");
+  await expect(dialog).toContainText("a line that comes out longer than its clip makes the clip longer, which costs more");
   // Its shots aren't said to wait until the images are checked, since the run won't.
   await expect(dialog).not.toContainText("It leaves out these shots");
 });

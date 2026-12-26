@@ -258,8 +258,9 @@ export function SceneHeader({
           {mayMake.length > 0 && (
             <>
               <p>
-                It may go on to make these too, once what they&apos;re made from is made: what that puts out of date,
-                and what waits for reference images or sets being made now, which it won&apos;t wait for you to check:
+                It may go on to make these too, once what they&apos;re made from is made: what that puts out of date, sound
+                effects you removed from a clip that&apos;s made again, and what waits for reference images or sets being
+                made now, which it won&apos;t wait for you to check:
               </p>
               <ul className={styles.summary} aria-label="It may also make">
                 {mayMake.map(({ label, count, cost }) => (
@@ -270,12 +271,7 @@ export function SceneHeader({
                   </li>
                 ))}
               </ul>
-              {mayCost && (
-                <p>
-                  That&apos;s {mayCost} more, if it makes all of them. A line that comes out longer than its clip makes
-                  the clip longer too, which costs more.
-                </p>
-              )}
+              {mayCost && <p>That&apos;s {mayCost} more, if it makes all of them.</p>}
             </>
           )}
           {scriptAgain && (
@@ -325,7 +321,7 @@ export function SceneHeader({
           )}
           <p>
             {scripted
-              ? "Videos cost the most."
+              ? "Videos cost the most, and a line that comes out longer than its clip makes the clip longer, which costs more."
               : "The script comes first; then each of its shots gets a voice. Its keyframes and videos, which cost the most, wait for the reference images of who and what they show: those that aren't made yet, you make and check, then run it again; a shot whose images are all made goes on to its video in this run. What the shots cost isn't in the price, since they aren't written yet."}{" "}
             The run stops as soon as making something fails; what can&apos;t be made as the {names.scene} is, it leaves
             out and names at the end.

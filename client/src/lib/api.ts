@@ -244,7 +244,8 @@ export type SlotStatus = {
   waits_for: Output[];
   // While it's done: the outputs that need work and that it's made from, directly or through others that don't. Making
   // one of them may put it out of date, and a scene run then makes it again. While it's skipped since the editor
-  // removed it from a shot's video take: the same for that video, whose next take has it again.
+  // removed it from a shot's video take: the same for that video (and its lip sync), whose
+  // next take has it again.
   remade_after: Output[];
 };
 

@@ -29,6 +29,7 @@ from server.production.models import (
     Take,
 )
 from server.production.names import names
+from server.production.states import NEEDS_WORK, output_state
 from server.production.steps.base_step import LineMaker, Step, StepError
 from server.production.target import Target
 
@@ -382,22 +383,10 @@ def check_effect_in_picture(ctx, scene: int, effect: SoundEffect, shot: Shot) ->
 
 
 def _made_again(ctx, step: Step, target: Target) -> bool:
-    """Whether a scene run would make a shot's output again: it isn't done (as Pipeline._state says), or something of
-    the scene that it's made from isn't, such as a video's keyframe, whose new take puts the video out of date. The
-    script isn't looked at, since everything waits for it, nor reference images, which a scene run doesn't make."""
-    slot = ctx.slot(step.NAME, target)
-    take = slot.selected_take()
-    recorded = slot.skipped_hash if take is None else take.input_hash
-    if slot.error is not None or recorded is None:
-        return True
-    if take is not None and (step.check_take(ctx, take) or step.outdated(ctx, take)):
-        return True
-    try:
-        if not ctx.made_from(step, ctx.plan(step, target), recorded):
-            return True
-    except StepError:
-        return True
-    return any(
+    """Whether a scene run would make a shot's output again: it needs work (see output_state), or something of the
+    scene that it's made from does, such as a video's keyframe, whose new take puts the video out of date. The script
+    isn't looked at, since everything waits for it, nor reference images, which a scene run doesn't make."""
+    return output_state(ctx, step, target)[0] in NEEDS_WORK or any(
         _made_again(ctx, ctx.workflow.step(name), dependency)
         for name, dependency in step.dependencies(ctx, target)
         if name != "script" and not dependency.is_asset

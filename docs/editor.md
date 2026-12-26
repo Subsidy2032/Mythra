@@ -103,7 +103,7 @@ Select an effect's block on the Effects lane.
 
 Dragging the block moves the effect. Dragging its end edge cuts its end. Dragging its start edge cuts its start and moves "Starts" by the same amount, so the rest of the sound stays where it was against the picture; that's the difference from typing in "Cut from its start". An effect may ring on past the end of its shot; only its start has to be inside it.
 
-**Remove from the scene** (or Delete, or Backspace, with the effect selected) leaves the effect out of the scene and its captions. It stays on the Effects lane, faded and crossed out, and selecting it offers **Put it back**, which brings it back as it was set (its trims, fade and level are kept). It stays in the script with its sound, so the scene's page still shows it; to take it out of the script, delete it in the script editor. A removed effect doesn't hold back a trim of its shot, and the scene doesn't wait for its sound to be made before it's put together.
+**Remove from the scene** (or Delete, or Backspace, with the effect selected) leaves the effect out of the scene and its captions. It stays on the Effects lane, faded and crossed out, and selecting it offers **Put it back**, which brings it back as it was set (its trims, fade and level are kept). It stays in the script with its sound, so the scene's page still shows it; to take it out of the script, delete it in the script editor. A removed effect doesn't hold back a trim of its shot, and the scene is put together without its sound: one that isn't made yet is skipped by a scene run until it's put back.
 
 ## The music and the ambience
 

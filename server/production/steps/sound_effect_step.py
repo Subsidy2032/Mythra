@@ -6,6 +6,7 @@ is copied in instead (see tracks.py).
 
 from server.clients.payloads import SoundInput
 from server.constants.ai_platforms import ModelType
+from server.production.names import names
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.formats import max_seconds
 from server.production.steps.tracks import TrackKindInfo, copy_track, track_plan
@@ -78,7 +79,7 @@ class SoundEffectStep(Step):
         if shot is None or all(effect.id != target.effect for effect in shot.sounds):
             return None
         kept = any(effect.id == target.effect for effect in kept_effects(ctx, shot))
-        return None if kept else "Removed from the scene in the editor"
+        return None if kept else f"Removed from the {names().scene} in the editor"
 
     def produce(self, ctx, target, plan):
         if "track" in plan.params:

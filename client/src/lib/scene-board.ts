@@ -330,7 +330,8 @@ const runMakes = (board: Board) =>
 
 /**
  * What running the whole scene may go on to make, and pay for, besides its summary, by step: what's done but made from
- * something it makes, which that may put out of date (SlotStatus.remade_after), and what waits only for reference
+ * something it makes, which that may put out of date, or left out by an edit that a new video take won't have
+ * (SlotStatus.remade_after), and what waits only for reference
  * images (or sets) that are queued or being made, since the run waits for those and then goes on, without waiting for
  * anyone to check them. Not all of
  * it need be made: a line that comes out as long as the last one leaves its video as it is.
@@ -348,7 +349,7 @@ export function runMayMake(board: Board): StepCount[] {
   const made = new Set([...runMakes(board), ...next].map(({ key }) => key));
   for (const key of coming) made.add(key);
   const again = outputs.filter(
-    ({ status }) => status.state === "done" && status.remade_after.some((each) => made.has(outputKey(each))),
+    ({ status }) => status.remade_after.some((each) => made.has(outputKey(each))),
   );
   return byStep(board, [...next, ...again]);
 }

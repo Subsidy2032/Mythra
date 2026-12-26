@@ -259,7 +259,7 @@ export function SceneHeader({
             <>
               <p>
                 It may go on to make these too, once what they&apos;re made from is made: what that puts out of date,
-                and what waits for reference images being made now, which it won&apos;t wait for you to check:
+                and what waits for reference images or sets being made now, which it won&apos;t wait for you to check:
               </p>
               <ul className={styles.summary} aria-label="It may also make">
                 {mayMake.map(({ label, count, cost }) => (
@@ -270,7 +270,12 @@ export function SceneHeader({
                   </li>
                 ))}
               </ul>
-              {mayCost && <p>That&apos;s {mayCost} more, if it makes all of them.</p>}
+              {mayCost && (
+                <p>
+                  That&apos;s {mayCost} more, if it makes all of them. A line that comes out longer than its clip makes
+                  the clip longer too, which costs more.
+                </p>
+              )}
             </>
           )}
           {scriptAgain && (

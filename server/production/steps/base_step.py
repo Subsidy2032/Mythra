@@ -264,6 +264,11 @@ class Step(ABC):
         removed), so it's skipped unless it's already done, and a run doesn't make it; or None."""
         return None
 
+    def unneeded_by(self, ctx: "StepContext", target: Target) -> list[tuple[str, Target]]:
+        """Slots whose take in use decides whether the scene does without the target's output (see unneeded), so with
+        another take of one it may be needed after all. None by default."""
+        return []
+
 
 class ChangesContent(ABC):
     """A step whose output is JSON content (a set, a staging) that its text model can change as the user describes,

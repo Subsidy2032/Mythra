@@ -1040,9 +1040,9 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
     const row = { step, target: at, state, ready: ready && !needs, takes: slot?.takes.length ?? 0, selected: slot?.selected ?? null };
     const waits_for = NEEDS_WORK.includes(state) ? waitsFrom(deps) : [];
     const refusal = !skip && row.ready ? refused : null;
-    // While it's done: what needs work that it's made from, directly or through others that don't.
+    // While it's done: what needs work that it's made from, directly or through others that are done.
     const sources = deps.flatMap(([from, where]) => rowOf(from, where) ?? []);
-    const remade_after = NEEDS_WORK.includes(state) ? [] : sources.flatMap((each) =>
+    const remade_after = state !== "done" ? [] : sources.flatMap((each) =>
       NEEDS_WORK.includes(each.state) ? [{ step: each.step, target: each.target }] : each.remade_after);
     rows.push({ ...row, message, needs, refusal, settings: slot?.settings ?? {}, waits_for, remade_after, ...seed });
   };

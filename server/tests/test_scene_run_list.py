@@ -8,6 +8,7 @@ from conftest import kit_mp3, produce, script_dict, shot
 
 from server.clients.payloads import AudioOutput
 from server.constants.ai_platforms import Model, ModelType
+from server.production.models import Editing, EffectEdit, ShotEdit
 from server.production.pipeline import StepFailedError
 from server.production.target import Action, Target
 
@@ -37,7 +38,7 @@ def scene(pipeline, project_id, store, kit):
 
 
 def listed(pipeline, project_id, scene) -> tuple[set[Action], set[Action]]:
-    """What the "Run scene" dialog lists, as scene-board.ts reads it from the status (runSummary and madeAgain): what
+    """What the "Run scene" dialog lists, as scene-board.ts reads it from the status (runSummary and runMayMake): what
     needs work and nothing holds back, and what may be made again after it."""
     statuses = [each for each in pipeline.status(project_id, scene) if not each.target.is_asset]
     makes = {
@@ -46,7 +47,7 @@ def listed(pipeline, project_id, scene) -> tuple[set[Action], set[Action]]:
     }
     again = {
         Action(each.step, each.target) for each in statuses
-        if each.state == "done" and makes.intersection(each.remade_after)
+        if makes.intersection(each.remade_after)
     }
     return makes, again
 
@@ -104,7 +105,19 @@ def keyframes_ahead(pipeline, project_id, scene, kit):
     edited(place=1, visual="The square at dusk")(pipeline, project_id, scene, kit)
 
 
+def an_unmade_effect_removed(pipeline, project_id, scene, kit):
+    """The editor takes out an effect that was never made, and its shot's next video take has no such edit."""
+    script = pipeline.script(project_id, scene)
+    first = script.shots[0]
+    first.sounds.append(first.sounds[0].model_copy(update={"id": "sfx_09", "description": "A dog"}))
+    pipeline.edit_script(project_id, scene, script)
+    removed = Editing(shots={"shot_01": {1: ShotEdit(effects={"sfx_09": EffectEdit(removed=True)})}})
+    pipeline.edit_scene(project_id, scene, removed)
+    edited(place=1, visual="The square at dusk")(pipeline, project_id, scene, kit)
+
+
 CHANGES = {
+    "an unmade effect the editor removed": an_unmade_effect_removed,
     "nothing": lambda *_: None,
     "a shot reworded": edited(place=1, visual="The square at dusk"),
     "a dialogue shot reworded": edited(place=2, visual="The hero turns"),
@@ -193,8 +206,14 @@ def test_the_subtitles_of_a_lengthened_lip_synced_shot_wait_for_its_new_clip(
     script.shots[1].seconds = 8
     script.shots[1].sounds = [script.shots[0].sounds[0].model_copy(update={"id": "sfx_09", "start_seconds": 6.0})]
     pipeline.edit_script(project_id, scene, script)
-    subtitles = next(each for each in pipeline.status(project_id, scene) if each.step == "subtitles")
-    assert (subtitles.refusal, subtitles.ready) == (None, False)
+
+    def subtitles():
+        return next(each for each in pipeline.status(project_id, scene) if each.step == "subtitles")
+
+    assert (subtitles().refusal, subtitles().ready) == (None, False)
+    # The video is long enough, but the scene still plays the lip-synced clip made from the last one.
+    pipeline.run(project_id, scene, "video", shot="shot_02")
+    assert (subtitles().refusal, subtitles().ready) == (None, False)
 
     queue.enqueue_run(project_id, scene, "run_all")
     finished = worker.run_once()

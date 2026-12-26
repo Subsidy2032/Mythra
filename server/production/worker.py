@@ -92,6 +92,9 @@ class _Run:
     cancelled: bool = False
     # Whether it has nothing left to start: its list is empty, or a scene run found nothing to do.
     exhausted: bool = False
+    # A scene run's: whether reference images (or sets) were being made, or about to be, as it last looked at its scene.
+    # It left what they put out of date for later, so it looks again before it ends.
+    images_coming: bool = False
 
     @property
     def starting(self) -> bool:
@@ -319,7 +322,9 @@ class Worker:
             waits += [(each.action, each.reason) for each in run.refused]
             if not candidates:
                 # A scene run waits while anything in the project may still make more of its outputs ready.
-                run.exhausted = run.pending is not None or not (run.running or self._project_busy(job))
+                run.exhausted = run.pending is not None or not (
+                    run.running or run.images_coming or self._project_busy(job)
+                )
             elif self._free_threads() == 0:
                 waits += [(action, self._busy_reason()) for action in candidates]
             else:
@@ -447,7 +452,16 @@ class Worker:
         if run.pending is not None:
             return [action for action in run.pending if action not in run.running]
         job = run.job
-        work = self.pipeline.scene_work(job.project_id, required(job.scene, "A scene run has a scene"))
+        # Read before the outputs: an image that's done meanwhile is waited for once more, never missed.
+        in_flight = {action for _, action in self.queue.generations(job.project_id) if action.target.is_asset}
+        unfinished = self.queue.for_project(job.project_id, ("queued", "running"))
+        image_jobs = [other for other in unfinished if other.id < job.id and other.asset_id is not None]
+        run.images_coming = bool(in_flight or image_jobs)
+
+        def coming(image: Action) -> bool:
+            return image in in_flight or any(other.covers(image, True) for other in image_jobs)
+
+        work = self.pipeline.scene_work(job.project_id, required(job.scene, "A scene run has a scene"), coming)
         # One it's making still needs work until it's saved, and an edit meanwhile can have its step refuse it.
         run.refused = [each for each in work.refused if each.action not in run.running]
         candidates = []

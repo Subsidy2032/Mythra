@@ -5,15 +5,16 @@ share one connection, which threads can't. Their handlers wait on events and bar
 shows that generations overlap, or don't, without depending on timing.
 """
 
+import itertools
 import json
 import threading
 from datetime import UTC, timedelta
 
 import pytest
-from conftest import DEFAULT_OUTPUTS, kit_mp3, kit_project, make_references, script_dict
+from conftest import DEFAULT_OUTPUTS, kit_mp3, kit_png, kit_project, make_references, script_dict
 from sqlalchemy import func, select, update
 
-from server.constants.ai_platforms import ModelType
+from server.constants.ai_platforms import Model, ModelType
 from server.db.tables import LimitUseRow
 from server.production.context import StepContext
 from server.production.jobs import DailyLimitError, JobFinishedError, ProjectBusyError
@@ -641,3 +642,46 @@ def test_a_cancelled_job_finishes_what_it_started_and_starts_nothing_more(live_p
     assert all(voice in finished.progress for voice in voices)
     assert kit.calls_of(ModelType.VIDEO) == []
     assert kit.calls_of(ModelType.LIPSYNC) == []
+
+
+def test_a_scene_run_waits_to_make_what_an_image_being_made_will_change(live_pipeline, live_queue, live_project, kit):
+    """Shot 2's keyframe is done, but matched to Shot 1's, which waits for the hero's image. Its video isn't made of
+    that keyframe while the image is being made, and then again of the next one."""
+    shots = [
+        {"visual": "The hero walks in", "characters": ["hero"], "location": "town"},
+        {"visual": "The empty square", "location": "town", "match_shot": 1},
+    ]
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots=shots))
+    # A video model with no room for the matched shot's keyframe, which the video would otherwise wait for itself.
+    live_pipeline.store.add_model(Model("kit", "kit-video-plain", ModelType.VIDEO, supports_first_frame=True,
+                                        clip_seconds=(4, 8), aspect_ratios=("16:9", "1:1")))
+    live_pipeline.set_model(live_project, "video", "kit", "kit-video-plain")
+    scene = scripted_scene(live_pipeline, live_project)
+    make_references(live_pipeline, live_project, scene)
+    for shot_id in ("shot_01", "shot_02"):
+        live_pipeline.run(live_project, scene, "keyframe", shot=shot_id)
+    live_pipeline.update_character(live_project, "hero", description="A young traveller")
+    videos = len(kit.calls_of(ModelType.VIDEO))
+
+    gate, drawn = Gate(ModelType.IMAGE), itertools.count()
+
+    def another_picture(request):
+        gate(request)
+        return kit_png(f"picture {next(drawn)}")
+
+    kit.handlers[ModelType.IMAGE] = another_picture
+    worker = make_worker(live_pipeline, live_queue)
+    live_queue.enqueue_asset(live_project, "character", "hero")
+    run = live_queue.enqueue_run(live_project, scene, "run_all")
+    try:
+        worker.schedule()
+        assert gate.entered.wait(WAIT_SECONDS)
+        worker.schedule()
+        assert len(kit.calls_of(ModelType.VIDEO)) == videos
+    finally:
+        gate.opened.set()
+
+    run_until_idle(worker, live_queue, live_project)
+    finished = live_queue.get(run.id)
+    assert (finished.status, finished.error) == ("succeeded", None)
+    assert len(kit.calls_of(ModelType.VIDEO)) - videos == 2

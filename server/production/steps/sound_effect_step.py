@@ -81,6 +81,10 @@ class SoundEffectStep(Step):
         kept = any(effect.id == target.effect for effect in kept_effects(ctx, shot))
         return None if kept else f"Removed from the {names().scene} in the editor"
 
+    def unneeded_by(self, ctx, target):
+        # What the editor removes belongs to the shot's video take: another take plays every effect again.
+        return [(ctx.workflow.picture.NAME, Target.for_shot(target.scene_number, target.shot_id))]
+
     def produce(self, ctx, target, plan):
         if "track" in plan.params:
             return copy_track(ctx, plan)

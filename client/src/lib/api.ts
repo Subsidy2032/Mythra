@@ -242,8 +242,9 @@ export type SlotStatus = {
   // reference images that aren't done, outputs that need the user first, and outputs their step refuses to make. A
   // scene run stops before an output with any, or with needs or a refusal of its own.
   waits_for: Output[];
-  // While it doesn't need work: the outputs that do and that it's made from, directly or through others that don't.
-  // Making one of them may put it out of date, and a scene run then makes it again.
+  // While it's done: the outputs that need work and that it's made from, directly or through others that don't. Making
+  // one of them may put it out of date, and a scene run then makes it again. While it's skipped since the editor
+  // removed it from a shot's video take: the same for that video, whose next take has it again.
   remade_after: Output[];
 };
 

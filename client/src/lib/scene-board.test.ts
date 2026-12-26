@@ -298,13 +298,18 @@ it("lists apart what a run may go on to make: what it puts out of date, and what
     status("keyframe", { shot: "shot_02" }, { state: "stale", ready: false, waits_for: [at("reference_image", image)] }),
     status("video", { shot: "shot_02" }, { remade_after: [at("keyframe", { shot: "shot_02" })] }),
     status("music"),
+    // Removed in the editor from the video take in use, or by the script.
+    status("sound_effect", { shot: "shot_01", effect: "sfx_01" }, { state: "skipped", remade_after: [at("keyframe", { shot: "shot_01" })] }),
+    status("sound_effect", { shot: "shot_01", effect: "sfx_02" }, { state: "skipped" }),
   ];
   const may = (jobs: ReturnType<typeof job>[]) => runMayMake(buildBoard(STEPS, statuses, SCRIPT, jobs)).map(({ keys }) => keys);
 
-  expect(may([])).toEqual([["video/shot_01"]]);
+  expect(may([])).toEqual([["video/shot_01"], ["sound_effect/shot_01/sfx_01"]]);
 
   const making = job({ kind: "generate_asset", scene: null, step: "reference_image", asset_kind: "character", asset_id: "mara" });
-  expect(may([making]).map((keys) => [...keys].sort())).toEqual([["keyframe/shot_02"], ["video/shot_01", "video/shot_02"]]);
+  expect(may([making]).map((keys) => [...keys].sort())).toEqual([
+    ["keyframe/shot_02"], ["video/shot_01", "video/shot_02"], ["sound_effect/shot_01/sfx_01"],
+  ]);
   const images = (jobs: ReturnType<typeof job>[]) => imagesToAskFor(waitingImages(buildBoard(STEPS, statuses, SCRIPT, jobs)));
   expect([images([]).length, images([making]).length]).toEqual([1, 0]);
 });

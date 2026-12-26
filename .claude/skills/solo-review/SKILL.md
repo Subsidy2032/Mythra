@@ -86,7 +86,7 @@ Start a reviewer with the Agent tool: `subagent_type: "general-purpose"`, with `
 - tests that would pass without the change, or depend on chance;
 - `CLAUDE.md`'s conventions, and docs that no longer say what the code does.
 
-Meanwhile, do your own reading and run the checks. The server's run and the client's don't depend on each other, so run them at the same time, in the background: `scripts/server-tests.sh`, and from `client/` `npm test`, `npm run lint`, `npm run typecheck` and `npx playwright test`.
+Meanwhile, do your own reading. **Don't run the server's and the client's suites on a branch whose code hasn't changed since it was opened**: they're checked to pass when each pull request is opened. Run them when there's something new to check: after a fix (step 3), when bringing the base in changed code rather than only docs or skills, or on a draft, to see its failure. The server's run and the client's don't depend on each other, so run them at the same time, in the background: `scripts/server-tests.sh`, and from `client/` `npm test`, `npm run lint`, `npm run typecheck` and `npx playwright test`.
 
 ### Trying to break it
 

@@ -3,7 +3,6 @@
 Read with PyAV rather than Pillow, which is only in the local extras.
 """
 
-import io
 from pathlib import Path
 
 import av
@@ -11,10 +10,9 @@ import numpy as np
 from av.error import FFmpegError
 
 from server.clients.image_files import image_type
+from server.clients.media_files import MAX_SIDE, open_media
 
 MAX_GRAPHIC_BYTES = 10 * 1024 * 1024
-# An image wider or taller than this is refused: far past any frame a scene is put together at.
-MAX_IMAGE_PIXELS = 8192
 
 
 def read_graphic(data: bytes) -> tuple[bytes, int, int]:
@@ -34,11 +32,11 @@ def read_image(data: bytes, name: str) -> tuple[bytes, int, int]:
     except ValueError:
         raise ValueError(f"A {name} has to be a PNG, JPEG or WebP image") from None
     try:
-        frame = _frame(io.BytesIO(data))
+        frame = _frame(data)
     except (FFmpegError, StopIteration, ValueError):
-        raise ValueError(f"The {name} can't be read as an image") from None
-    if max(frame.width, frame.height) > MAX_IMAGE_PIXELS:
-        raise ValueError(f"A {name} can be at most {MAX_IMAGE_PIXELS} pixels wide and tall")
+        raise ValueError(f"The {name} can't be read as an image of up to {MAX_SIDE} x {MAX_SIDE} pixels") from None
+    if max(frame.width, frame.height) > MAX_SIDE:
+        raise ValueError(f"A {name} can be at most {MAX_SIDE} pixels wide and tall")
     if kind == "image/png":
         return data, frame.width, frame.height
     # The rotation is in degrees counterclockwise, in quarter turns.
@@ -66,8 +64,8 @@ def _read(path: Path) -> av.VideoFrame:
         raise ValueError(f"{path.name} can't be read as an image") from error
 
 
-def _frame(source: Path | io.BytesIO) -> av.VideoFrame:
-    with av.open(source if isinstance(source, io.BytesIO) else str(source), "r") as container:
+def _frame(source: Path | bytes) -> av.VideoFrame:
+    with open_media(source) as container:
         return next(container.decode(video=0))
 
 

@@ -14,7 +14,7 @@ export const RULES: ProjectRules = {
   upload_extensions: {
     image: [".png", ".jpg", ".jpeg", ".webp"],
     audio: [".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac"],
-    video: [".mp4", ".mov", ".webm", ".mkv"],
+    video: [".mp4", ".m4v", ".mov", ".3gp", ".webm", ".mkv"],
     captions: [".vtt"],
   },
   max_transition_seconds: 3,

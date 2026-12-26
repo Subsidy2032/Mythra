@@ -226,7 +226,7 @@ def test_project_rules(client):
     assert ".flac" in rules["audio_extensions"]
     assert rules["upload_extensions"] == {
         "image": [".png", ".jpg", ".jpeg", ".webp"], "audio": rules["audio_extensions"],
-        "video": [".mp4", ".mov", ".webm", ".mkv"], "captions": [".vtt"],
+        "video": [".mp4", ".m4v", ".mov", ".3gp", ".webm", ".mkv"], "captions": [".vtt"],
     }
     assert rules["model_types"] == [model_type.value for model_type in ModelType]
     assert rules["model_steps"]["reference_image"] == rules["model_steps"]["keyframe"] == "image"

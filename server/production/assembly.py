@@ -32,6 +32,7 @@ from av.error import FFmpegError
 from av.filter import Graph
 from av.video.stream import VideoStream
 
+from server.clients.media_files import open_media
 from server.clients.video_files import CRF, mp4_file
 from server.production.captions import Cue, plain_segments
 from server.production.graphics import graphic_pixels, graphic_size
@@ -603,7 +604,7 @@ class _TextTrack:
 
 def _open(path: Path) -> InputContainer:
     try:
-        return av.open(str(path))
+        return open_media(path)
     except FFmpegError as error:
         raise AssemblyError(f"{path.name} can't be read: {error}") from error
 

@@ -26,7 +26,7 @@ docker volume rm mythra-release_caddy-data
 docker compose up -d
 ```
 
-Local models can't run on the images: the server image doesn't have their libraries, which would make it over 10 GB, so build it with `compose.gpu.yaml` instead (see `docs/local-models.md`). The project form lists them disabled, saying they're not installed here; the local text model is the exception, listed as able to run, since it needs Ollama rather than the libraries, and the release has no Ollama, so a step that uses it fails. A public demo is built from the code too (`docs/demo.md`).
+Local models can't run on the images: the server image doesn't have their libraries, which would make it over 10 GB, so build it with `compose.gpu.yaml` instead (see `docs/local-models.md`). The project form lists them disabled, saying they're not installed here. That includes the local text model, which needs Ollama rather than the libraries, since the release has no Ollama. It can run on one of your own that has the model, if `MYTHRA_OLLAMA_URL` in `.env` is an address the containers can reach: the default, `127.0.0.1`, is the container itself. A public demo is built from the code too (`docs/demo.md`).
 
 ## Making one
 

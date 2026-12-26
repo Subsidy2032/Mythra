@@ -27,6 +27,8 @@ from server.clients.base_client import BaseClient
 from server.clients.byteplus_client import modelark_api
 from server.clients.errors import ProviderError, RateLimit
 from server.clients.kling_client import kling_api
+from server.clients.local_client import ollama_text
+from server.clients.local_client.local_text_client import TAGS
 from server.clients.mock_client.mock_client import silent_mp3
 from server.clients.mock_client.mock_mp4 import frame_size, mp3_seconds, mp4, mp4_shape, panning, talking
 from server.clients.openai_client import openai_text_client
@@ -70,6 +72,15 @@ def missing_libraries(monkeypatch):
     missing: set[str] = set()
     monkeypatch.setattr(base_client, "_importable", lambda name: name not in missing)
     return missing
+
+
+@pytest.fixture(autouse=True)
+def ollama(monkeypatch):
+    """Ollama counts as answering, with every local text model pulled, and isn't asked: the stack's own may be within
+    reach of the tests, or not. A test sets pulled to the tags it has instead, or to None for no Ollama."""
+    fake = SimpleNamespace(pulled=frozenset(TAGS.values()))
+    monkeypatch.setattr(ollama_text, "pulled", lambda: fake.pulled)
+    return fake
 
 
 def use_api_keys(monkeypatch, **keys: str) -> None:

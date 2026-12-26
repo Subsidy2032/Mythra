@@ -624,7 +624,8 @@ export type Model = {
 
 /**
  * Kinds of reason a model can't run: retired; no client for it; its platform isn't run here (a public demo's); its
- * client's libraries aren't installed on this server; its platform's API key isn't set.
+ * client's libraries, or the service it runs on (Ollama, for the local text model), aren't on this server; its
+ * platform's API key isn't set.
  */
 export type UnavailableKind = "retired" | "no_client" | "not_run" | "not_installed" | "api_key";
 

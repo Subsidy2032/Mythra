@@ -632,7 +632,7 @@ export function initialModels(models: Model[], modelTypes: ModelType[]): ModelCh
   const choices: ModelChoices = {};
   for (const type of modelTypes) {
     // A model that can't run here isn't chosen for the user, whatever the reason: its provider's API key isn't set, its
-    // libraries aren't on this server, or a public demo doesn't run it.
+    // libraries or the service it runs on aren't on this server, or a public demo doesn't run it.
     const offered = models.filter((model) => model.type === type && model.unavailable === null);
     const model = offered.find((candidate) => candidate.is_default) ?? offered[0];
     if (model) choices[type] = { platform: model.platform, modelId: model.id };

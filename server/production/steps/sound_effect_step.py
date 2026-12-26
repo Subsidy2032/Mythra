@@ -6,11 +6,12 @@ is copied in instead (see tracks.py).
 
 from server.clients.payloads import SoundInput
 from server.constants.ai_platforms import ModelType
+from server.production.names import names
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.formats import max_seconds
 from server.production.steps.tracks import TrackKindInfo, copy_track, track_plan
 from server.production.target import Target
-from server.production.timing import check_effect_fits, effect_name, line_dependencies, shot_seconds
+from server.production.timing import check_effect_in_picture, effect_name, kept_effects, line_dependencies
 
 
 class SoundEffectStep(Step):
@@ -49,7 +50,9 @@ class SoundEffectStep(Step):
         ]
 
     def dependencies(self, ctx, target):
-        # The effect has to start within the shot's clip, whose length comes from the shot's line.
+        # The effect has to start within the shot's clip: its video in use, read without waiting for it (an effect can
+        # be made before the video, and another video take doesn't change what it asks for), or as it's planned from the
+        # shot's line until there's one that's up to date.
         scene = target.scene_number
         return [("script", Target.for_scene(scene)), *line_dependencies(ctx, Target.for_shot(scene, target.shot_id))]
 
@@ -58,7 +61,7 @@ class SoundEffectStep(Step):
         effect = next((effect for effect in shot.sounds if effect.id == target.effect), None)
         if effect is None:
             raise StepError(f"That sound effect isn't in {ctx.shot_name(shot.assigned_id)} any more")
-        check_effect_fits(ctx, effect, shot, shot_seconds(ctx, target.scene_number, shot.assigned_id))
+        check_effect_in_picture(ctx, target.scene_number, effect, shot)
         if effect.track is not None:
             return track_plan(ctx, effect.track, "effect")
         model = ctx.model(self)
@@ -70,6 +73,13 @@ class SoundEffectStep(Step):
         prompt = effect.description + (f". Setting: {location.name}" if location else "")
         # The start time isn't part of the request: moving an effect doesn't need a new take.
         return Plan(prompt=prompt, params={"duration_seconds": effect.duration_seconds})
+
+    def unneeded(self, ctx, target):
+        shot = next((shot for shot in ctx.shots() if shot.id == target.shot), None)
+        if shot is None or all(effect.id != target.effect for effect in shot.sounds):
+            return None
+        kept = any(effect.id == target.effect for effect in kept_effects(ctx, shot))
+        return None if kept else f"Removed from the {names().scene} in the editor"
 
     def produce(self, ctx, target, plan):
         if "track" in plan.params:

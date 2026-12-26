@@ -50,6 +50,20 @@ export const problemOf = (status: SlotStatus) =>
   needsWork(status.state) && (status.ready || status.state === "failed") ? status.message : null;
 
 /**
+ * What's wrong with the scene's video, or with its captions: they're made before it and time the scene as it does, so
+ * they're the first to be refused for a transition that doesn't fit, while the video only waits for them. Null while
+ * it's being made again.
+ */
+export function sceneProblem({ sceneVideo, captions }: Board): string | null {
+  for (const cell of [sceneVideo, captions]) {
+    if (!cell || cell.state === "queued" || cell.state === "making" || cell.state === "waiting") continue;
+    const problem = problemOf(cell.status);
+    if (problem) return problem;
+  }
+  return null;
+}
+
+/**
  * Whether a scene run stops before the output: it waits, directly or through what it's made from, for reference
  * images (which a run doesn't make) or for something the user has to do (SlotStatus.waits_for), or needs the user
  * itself.

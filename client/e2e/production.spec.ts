@@ -446,7 +446,7 @@ test("the take in use is kept when making another fails", async ({ page, request
   await shots(page).nth(1).getByRole("link", { name: "Voice: Failed, take 1" }).click();
   await expect(drawer(page)).toContainText("The speech model is down");
   const keep = drawer(page).getByRole("button", { name: "Keep as it is" });
-  await expect(keep).toHaveAttribute("title", "Keep the take in use instead of making another");
+  await expect(keep).toHaveAttribute("title", "Keep the take in use instead of making another, even if what it was made from changed");
   const { length } = (await apiState(request)).jobs;
   await keep.click();
 

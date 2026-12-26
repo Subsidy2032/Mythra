@@ -170,7 +170,8 @@ export function TakeDrawer({
   const needed = needsWork(status.state);
   // Turned off by the user: only turning it back on, and looking at its takes, are left.
   const off = status.state === "skipped";
-  // Another take was asked for and failed, so the take in use can be kept instead. Not when that take is what's wrong
+  // A run failed at making another take, so the one in use can be kept instead. It may be out of date as well, which a
+  // failed output doesn't say, so the button does. Not when that take is what's wrong
   // (a failed output without an error on its slot), which keeping it can't put right.
   const redoFailed = state === "failed" && slot.error !== null && slot.selected !== null;
   const router = useRouter();
@@ -377,7 +378,7 @@ export function TakeDrawer({
                 title={
                   busyTitle ??
                   (redoFailed
-                    ? "Keep the take in use instead of making another"
+                    ? "Keep the take in use instead of making another, even if what it was made from changed"
                     : "Keep the take in use although what it was made from changed")
                 }
                 onClick={() => run(() => keepTake(projectId, output))}

@@ -16,7 +16,8 @@ SRT_TAGS = frozenset({"i", "b", "u"})
 _TIMING = re.compile(r"^(\S+)[ \t]+-->[ \t]+(\S+)(?:[ \t].*)?$")
 _TIMESTAMP = re.compile(r"^(?:(\d+):)?(\d{2}):(\d{2})\.(\d{3})$")
 # A tag's name runs to the first space, dot (a class) or ">"; timestamp tags (<00:00:01.000>) have no known name.
-_TAG = re.compile(r"<(/?)([^\s.>]*)[^>]*>")
+# Nothing it has matched is given back (the + after each part), or a long line of "<" would take minutes.
+_TAG = re.compile(r"<(/?+)([^\s.<>]*+)[^<>]*+>")
 # Blocks that aren't cues: comments, style sheets and region definitions.
 _NOT_CUES = re.compile(r"^(NOTE|STYLE|REGION)(?:[ \t]|$)")
 

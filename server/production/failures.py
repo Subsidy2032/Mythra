@@ -8,6 +8,7 @@ the code said in its own words goes to the log (see server/clients/errors.py for
 import secrets
 from dataclasses import dataclass
 
+from server.clients.base_client import PlatformNotRunError
 from server.clients.errors import NEEDS_ATTENTION, ProviderError
 from server.production.steps.base_step import StepError
 
@@ -36,9 +37,11 @@ def failure_of(error: BaseException) -> Failure:
     """How an error that stopped something is told and logged.
 
     A provider's error is told by its kind (see ProviderError.message); an API key that isn't set or can't be read is
-    expected, since the message says to set it in Settings. A StepError, and a ValueError, are problems
-    with the project, written for the person (a shot without a voice, a line too long for the model), and are told as
-    they are; a ValueError may still be a bug, so it's logged as one. Anything else is a problem in Mythra.
+    expected, since the message says to set it in Settings. So is a model this process doesn't run (a demo's other
+    platforms, a client whose libraries aren't installed): the reason is written for the person and says why. A
+    StepError, and a ValueError, are problems with the project, written for the person (a shot without a voice, a line
+    too long for the model), and are told as they are; a ValueError may still be a bug, so it's logged as one. Anything
+    else is a problem in Mythra.
     """
     detail = str(error) or type(error).__name__
     if isinstance(error, ProviderError):
@@ -47,7 +50,7 @@ def failure_of(error: BaseException) -> Failure:
             return Failure(error.message, detail, None, True)
         ref = new_reference()
         return Failure(f"{error.message} (ref {ref})", detail, ref, False)
-    if isinstance(error, StepError):
+    if isinstance(error, (StepError, PlatformNotRunError)):
         return Failure(detail, detail, None, True)
     ref = new_reference()
     if isinstance(error, ValueError):

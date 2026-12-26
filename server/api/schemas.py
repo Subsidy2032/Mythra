@@ -71,6 +71,8 @@ from server.production.pipeline import (
     ShotReferences,
     SlotState,
     SlotStatus,
+    Unavailable,
+    UnavailableKind,
 )
 from server.production.steps.assembly_step import AMBIENCE_DB, CLIP_DB, EFFECT_DB, MUSIC_DB, VOICE_DB
 from server.production.steps.base_step import Scope, Step
@@ -682,13 +684,20 @@ class ModelOut(Model):
     # Whether speakers choose from its voices when it speaks their lines (GET .../voices): a speech model's, or a
     # video model's that takes voices.
     has_voices: bool = False
-    # Why it can't run now, in words for the person; None when it can.
+    # Why it can't run now, in words for the person; None when it can. Its kind, for a client to say it in a few words
+    # of its own: retired, no_client, not_run (a public demo's), not_installed (the client's libraries aren't on this
+    # server) or api_key.
     unavailable: str | None = None
+    unavailable_kind: UnavailableKind | None = None
 
     @classmethod
-    def of(cls, model: Model, default_voice: str | None = None, unavailable: str | None = None) -> "ModelOut":
+    def of(cls, model: Model, default_voice: str | None = None, unavailable: Unavailable | None = None) -> "ModelOut":
         has_voices = model.type is ModelType.SPEECH or model.max_voices > 0
-        return cls(**vars(model), default_voice=default_voice, has_voices=has_voices, unavailable=unavailable)
+        return cls(
+            **vars(model), default_voice=default_voice, has_voices=has_voices,
+            unavailable=None if unavailable is None else unavailable.reason,
+            unavailable_kind=None if unavailable is None else unavailable.kind,
+        )
 
 
 class ApiKeyOut(BaseModel):

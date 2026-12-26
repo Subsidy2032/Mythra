@@ -11,6 +11,8 @@ REPOS = {
 
 
 class LocalMusicClient(LocalClient[MusicInput, bytes], model_type=ModelType.MUSIC):
+    # What ace_step_music.py and local_audio.py import to run its models.
+    LIBRARIES = ("torch", "diffusers", "torchao", "soundfile", "soxr")
     MODELS = (
         Model(
             "local", "acestep-v1.5-xl-turbo", ModelType.MUSIC, max_seconds=600, supports_seed=True,

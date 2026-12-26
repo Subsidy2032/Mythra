@@ -200,11 +200,16 @@ defaults = initialDefaults();
 
 /** The models as GET /models lists them, each the default of its type or not, as the settings say. */
 function listedModels(type?: string) {
-  return MODELS.filter((model) => !type || model.type === type).map((model) => ({
-    ...model,
-    is_default: defaults[model.type] === modelName(model),
-    unavailable: demo && model.platform !== "fake" ? NOT_IN_DEMO : keyProblem(model.platform),
-  }));
+  return MODELS.filter((model) => !type || model.type === type).map((model) => {
+    const notInDemo = demo && model.platform !== "fake";
+    const unavailable = notInDemo ? NOT_IN_DEMO : keyProblem(model.platform);
+    return {
+      ...model,
+      is_default: defaults[model.type] === modelName(model),
+      unavailable,
+      unavailable_kind: notInDemo ? "not_run" : unavailable === null ? null : "api_key",
+    };
+  });
 }
 
 /** Why a platform's models can't run for want of a key, as the real API words it; null when they can. */

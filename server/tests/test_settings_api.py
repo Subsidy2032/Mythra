@@ -4,6 +4,7 @@ from conftest import KIT_PLATFORM, kit_project
 
 from server.clients.errors import ProviderError
 from server.clients.kling_client.kling_client import KlingClient
+from server.clients.local_client.local_client import LocalClient
 from server.clients.usage import Subscription
 from server.constants.ai_platforms import Model, ModelType
 from server.costs.plans import Plans
@@ -79,6 +80,7 @@ def test_a_default_that_cant_run_says_why(client, store):
     video = next(each for each in client.get("/settings/default-models").json() if each["type"] == "video")
 
     assert video["model"]["unavailable"] == "No client runs no-client/some-video any more"
+    assert video["model"]["unavailable_kind"] == "no_client"
     unavailable = client.get("/models/unavailable").json()
     assert next(model for model in unavailable if model["id"] == "some-video")["unavailable"] == video["model"][
         "unavailable"]
@@ -126,6 +128,7 @@ def test_a_model_whose_key_isnt_set_cant_be_chosen(client, project_id):
         return next(model for model in client.get("/models?type=video").json() if model["platform"] == "kling")
 
     assert kling()["unavailable"] == "Kling's API key isn't set. Add it in Settings to use its models."
+    assert kling()["unavailable_kind"] == "api_key"
     refused = client.put(f"/projects/{project_id}/models/video", json={"platform": "kling", "model_id": "kling-4.0"})
     assert (refused.status_code, refused.json()["detail"]) == (
         400, "kling/kling-4.0 can't run: Kling's API key isn't set. Add it in Settings to use its models.",
@@ -138,6 +141,36 @@ def test_a_model_whose_key_isnt_set_cant_be_chosen(client, project_id):
     assert kling()["unavailable"] is None
     assert client.put(f"/projects/{project_id}/models/video", json={"platform": "kling",
                                                                     "model_id": "kling-4.0"}).status_code == 204
+
+
+def test_a_local_model_without_its_libraries_cant_be_chosen(client, project_id, missing_libraries):
+    # As on a release's ready-made images, which leave out the "local" extra.
+    missing_libraries.update({"torch", "kokoro"})
+
+    local = {model["id"]: model for model in client.get("/models").json() if model["platform"] == "local"}
+    not_installed = {model_id for model_id, model in local.items() if model["unavailable_kind"] == "not_installed"}
+    assert not_installed == {
+        "qwen-image-2.1-turbo", "ltx-2.5-distilled", "acestep-v1.5-xl-turbo", "stable-audio-3-medium", "kokoro-82m",
+    }
+    assert {local[model_id]["unavailable"] for model_id in not_installed} == {LocalClient.WITHOUT_LIBRARIES}
+    # The text model runs on Ollama, which needs nothing from the extra.
+    assert (local["qwen3.5-9b"]["unavailable"], local["qwen3.5-9b"]["unavailable_kind"]) == (None, None)
+
+    image = {"platform": "local", "model_id": "qwen-image-2.1-turbo"}
+    refused = client.put(f"/projects/{project_id}/models/reference_image", json=image)
+    assert (refused.status_code, refused.json()["detail"]) == (
+        400, f"local/qwen-image-2.1-turbo can't run: {LocalClient.WITHOUT_LIBRARIES}",
+    )
+    assert client.put("/settings/default-models/image", json=image).status_code == 400
+    voices = client.get("/models/local/kokoro-82m/voices")
+    assert (voices.status_code, voices.json()["detail"]) == (400, LocalClient.WITHOUT_LIBRARIES)
+
+    missing_libraries.clear()
+
+    image_model = next(model for model in client.get("/models?type=image").json()
+                       if model["id"] == "qwen-image-2.1-turbo")
+    assert image_model["unavailable"] is None
+    assert client.put(f"/projects/{project_id}/models/reference_image", json=image).status_code == 204
 
 
 def test_a_key_is_tested_with_its_provider(client, monkeypatch, caplog):

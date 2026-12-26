@@ -8,6 +8,8 @@ from server.constants import ai_platforms
 
 TEXT = ai_platforms.ModelType.TEXT
 VIDEO = ai_platforms.ModelType.VIDEO
+# The real lookup of a client's libraries, which every test but one has replaced (conftest.missing_libraries).
+real_importable = base_client._importable
 
 
 def text_model(platform):
@@ -187,6 +189,63 @@ def test_client_rejects_model_of_wrong_platform(platform, other_platform):
 def test_generate_returns_output(platform):
     client = make_video_client(platform)(video_model(platform))
     assert client.generate("a sunset") == b"alpha-video: a sunset"
+
+
+def test_a_client_without_its_libraries_isnt_installed(platform, missing_libraries):
+    class NeedsAlpha(BaseClient[str, bytes], platform=platform, model_type=VIDEO):
+        LIBRARIES = ("alpha_engine",)
+        WITHOUT_LIBRARIES = "Needs alpha's engine"
+
+        def generate(self, input_data: str, seed: int | None = None) -> bytes:
+            return b""
+
+    class NeedsNothing(BaseClient[str, str], platform=platform, model_type=TEXT):
+        def generate(self, input_data: str, seed: int | None = None) -> str:
+            return ""
+
+    assert BaseClient.not_installed(platform, VIDEO) is None
+    NeedsAlpha(video_model(platform))
+
+    missing_libraries.add("alpha_engine")
+    assert BaseClient.not_installed(platform, VIDEO) == "Needs alpha's engine"
+    with pytest.raises(base_client.NotInstalledError, match="Needs alpha's engine"):
+        NeedsAlpha(video_model(platform))
+    assert BaseClient.not_installed(platform, TEXT) is None
+    NeedsNothing(text_model(platform))
+    assert BaseClient.not_installed("nobody", VIDEO) is None
+
+
+def test_libraries_are_found_where_they_would_be_imported_from(platform, other_platform, monkeypatch):
+    monkeypatch.setattr(base_client, "_importable", real_importable)
+
+    class NeedsJson(BaseClient[str, bytes], platform=platform, model_type=VIDEO):
+        LIBRARIES = ("json",)
+
+        def generate(self, input_data: str, seed: int | None = None) -> bytes:
+            return b""
+
+    class NeedsNoSuchLibrary(BaseClient[str, bytes], platform=other_platform, model_type=VIDEO):
+        LIBRARIES = ("mythra_no_such_library",)
+
+        def generate(self, input_data: str, seed: int | None = None) -> bytes:
+            return b""
+
+    assert BaseClient.not_installed(platform, VIDEO) is None
+    assert BaseClient.not_installed(other_platform, VIDEO) == BaseClient.WITHOUT_LIBRARIES
+
+
+def test_a_demo_says_its_own_reason_first(platform, other_platform, missing_libraries):
+    class NeedsAlpha(BaseClient[str, bytes], platform=other_platform, model_type=VIDEO):
+        LIBRARIES = ("alpha_engine",)
+
+        def generate(self, input_data: str, seed: int | None = None) -> bytes:
+            return b""
+
+    missing_libraries.add("alpha_engine")
+    BaseClient.use_platforms({platform}, "Not here")
+    with pytest.raises(base_client.PlatformNotRunError, match="Not here") as caught:
+        NeedsAlpha(video_model(other_platform))
+    assert type(caught.value) is base_client.PlatformNotRunError
 
 
 def test_base_client_cannot_be_instantiated(platform):

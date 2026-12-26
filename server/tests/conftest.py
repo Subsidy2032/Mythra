@@ -21,6 +21,7 @@ from sqlalchemy.orm import sessionmaker
 from server.api.app import create_app
 from server.auth.users import UserStore
 from server.catalog_sync import sync_catalog
+from server.clients import base_client
 from server.clients.api_keys import NoKeys, StaticKeys
 from server.clients.base_client import BaseClient
 from server.clients.mock_client.mock_client import silent_mp3
@@ -49,9 +50,20 @@ TEST_SECRET = Fernet(b"bXl0aHJhLXRlc3Qtc2VjcmV0LWtleS0zMi1ieXRlcyE=")
 @pytest.fixture(autouse=True)
 def no_api_keys(monkeypatch):
     """No platform has an API key unless a test gives one (use_api_keys), and whatever a test's app sets as the key
-    source, or as the platforms it runs (a demo's), is put back afterwards."""
+    source, or as the platforms it runs (a demo's, and why the others don't run), is put back afterwards."""
     monkeypatch.setattr(BaseClient, "_key_source", NoKeys())
     monkeypatch.setattr(BaseClient, "_runs", None)
+    monkeypatch.setattr(BaseClient, "_not_run_reason", "")
+
+
+@pytest.fixture(autouse=True)
+def missing_libraries(monkeypatch):
+    """Every client's libraries count as installed, whatever this image has (GitHub Actions' has no GPU extras, a
+    developer's may), so tests run the same everywhere; a test adds a module's name to the set this returns to make it
+    missing."""
+    missing: set[str] = set()
+    monkeypatch.setattr(base_client, "_importable", lambda name: name not in missing)
+    return missing
 
 
 def use_api_keys(monkeypatch, **keys: str) -> None:

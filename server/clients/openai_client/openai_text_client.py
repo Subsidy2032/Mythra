@@ -71,7 +71,7 @@ class OpenAITextClient(OpenAIClient[TextInput, str], model_type=ModelType.TEXT):
 def finished(answer: dict[str, Any], key: str) -> dict[str, Any]:
     """A background response once it's done, asked for every POLL_SECONDS; cancelled, with an error, when it runs
     past MAX_SECONDS. It's paid for, so asking for it again after a rate limit goes on until then too, or until OpenAI
-    says to wait longer than that."""
+    says to wait longer than that. It's cancelled whenever it's given up on."""
     deadline = time.monotonic() + MAX_SECONDS
     path = f"/responses/{urllib.parse.quote(str(answer.get('id', '')), safe='')}"
     ask = functools.partial(openai_api.get, path, key)
@@ -83,7 +83,7 @@ def finished(answer: dict[str, Any], key: str) -> dict[str, Any]:
         time.sleep(POLL_SECONDS)
         try:
             answer = asked_again(ask, deadline)
-        except openai_api.OpenAIApiError:
+        except Exception:
             _cancel(path, key)
             raise
     return answer
@@ -92,7 +92,7 @@ def finished(answer: dict[str, Any], key: str) -> dict[str, Any]:
 def _cancel(path: str, key: str) -> None:
     """Cancel a response that's given up on, so it stops costing; a cancel that fails changes nothing for the call,
     which failed anyway."""
-    with suppress(openai_api.OpenAIApiError):
+    with suppress(Exception):
         openai_api.post(f"{path}/cancel", {}, key, submits=False)
 
 

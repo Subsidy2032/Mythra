@@ -1,6 +1,6 @@
 """Whether an output is done, or a run makes it: the one place that decides it."""
 
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from server.production.steps.base_step import Step, StepError
 from server.production.target import Target
@@ -13,13 +13,22 @@ NEEDS_WORK = ("pending", "failed", "stale")
 SATISFIED = ("done", "skipped")
 
 
-def output_state(ctx: "StepContext", step: Step, target: Target) -> tuple[SlotState, str | None]:
-    """An output's state, and why it failed, is out of date, can't be made or isn't needed, when there's a reason."""
+class Standing(NamedTuple):
+    """An output's state; what keeps it from being made, or else why it failed, is out of date or isn't needed, when
+    there's a reason; and what its step's plan refuses, if it does, whether or not what it's made from is done."""
+
+    state: SlotState
+    message: str | None
+    refusal: str | None = None
+
+
+def output_state(ctx: "StepContext", step: Step, target: Target) -> Standing:
+    """Where an output stands."""
     slot = ctx.slot(step.NAME, target)
     try:
-        plan, message = ctx.plan(step, target), None
+        plan, refusal = ctx.plan(step, target), None
     except StepError as error:
-        plan, message = None, str(error)
+        plan, refusal = None, str(error)
 
     def made_from_plan(recorded: str) -> bool:
         return plan is not None and ctx.made_from(step, plan, recorded)
@@ -28,23 +37,24 @@ def output_state(ctx: "StepContext", step: Step, target: Target) -> tuple[SlotSt
     unneeded = step.unneeded(ctx, target)
     if unneeded is not None:
         made = slot.selected_take() if slot.error is None else None
-        return ("done", None) if made is not None and made_from_plan(made.input_hash) else ("skipped", unneeded)
+        kept = made is not None and made_from_plan(made.input_hash)
+        return Standing("done", None) if kept else Standing("skipped", unneeded)
     # What the plan says isn't needed is skipped from the start, saying why, without a run having to find out;
     # a take still in use from before is stale, so a run clears it.
     if plan is not None and plan.skip_reason is not None:
-        return ("stale" if slot.selected is not None else "skipped"), plan.skip_reason
+        return Standing("stale" if slot.selected is not None else "skipped", plan.skip_reason)
     if slot.error is not None:
         # What keeps it from being made now, before why its last run failed, which is said again once it can be.
-        return "failed", message or slot.error
+        return Standing("failed", refusal or slot.error, refusal)
     if slot.skipped_hash is not None:
-        return ("skipped" if made_from_plan(slot.skipped_hash) else "stale"), message
+        return Standing("skipped" if made_from_plan(slot.skipped_hash) else "stale", refusal, refusal)
     take = slot.selected_take()
     if take is None:
-        return "pending", message
+        return Standing("pending", refusal, refusal)
     problem = step.check_take(ctx, take)
     if problem is not None:
-        return "failed", problem
+        return Standing("failed", problem, refusal)
     reason = step.outdated(ctx, take)
     if reason is not None:
-        return "stale", message or reason
-    return ("done" if made_from_plan(take.input_hash) else "stale"), message
+        return Standing("stale", refusal or reason, refusal)
+    return Standing("done" if made_from_plan(take.input_hash) else "stale", refusal, refusal)

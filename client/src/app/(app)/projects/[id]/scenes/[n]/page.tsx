@@ -28,10 +28,13 @@ import {
   buildBoard,
   editsWait,
   held,
+  imagesToAskFor,
   imagesToMake,
   makingInScene,
   needsWork,
   referenceName,
+  refusedOutputs,
+  runMayMake,
   runSummary,
   shotWaitsFor,
   waitingImages,
@@ -98,6 +101,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
   // A run makes one take of each output it makes, at what a take costs now.
   const outputCosts = costsByOutput(costs);
   const run = runSummary(board);
+  const mayRun = runMayMake(board);
   // Nothing for outputs made without a model (subtitles, the scene put together).
   const priced = (keys: string[]) => {
     const { cost, unknown } = runCost(outputCosts, keys);
@@ -118,7 +122,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
     };
   };
   const shotsWaiting = board.shots
-    .map((row) => ({ shot: labels.shot(row.id), images: shotWaitsFor(board, row).map(imageName) }))
+    .map((row) => ({ shot: labels.shot(row.id), images: imagesToAskFor(shotWaitsFor(board, row)).map(imageName) }))
     .filter(({ images }) => images.length > 0);
   const shotCosts = Object.fromEntries(
     costs.shots.map((each) => [each.shot, describeCosts(each, costs.currency)]),
@@ -142,11 +146,15 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
             plannedSeconds={length?.seconds ?? null}
             summary={run.map(({ step, count, keys }) => ({ label: step.label, count, cost: priced(keys) }))}
             runCost={run.length ? priced(run.flatMap(({ keys }) => keys)) : null}
+            mayMake={mayRun.map(({ step, count, keys }) => ({ label: step.label, count, cost: priced(keys) }))}
+            mayCost={mayRun.length ? priced(mayRun.flatMap(({ keys }) => keys)) : null}
+            scriptAgain={script !== null && run.some(({ step }) => step.media === "script")}
             costs={{
               text: describeCosts(costs.total, costs.currency),
               note: [habitsNote(costs.takes_per_output, rules.steps), ...new Set(costs.total.gaps)].join(" "),
             }}
             waiting={waitingOnUser(board, labels, project)}
+            refused={refusedOutputs(board, labels)}
             images={toMakeOf(waited.filter((cell) => cell.status.step === REFERENCE_STEP))}
             sets={toMakeOf(waited.filter((cell) => cell.status.step !== REFERENCE_STEP))}
             shotsWaiting={shotsWaiting}

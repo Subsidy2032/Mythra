@@ -9,7 +9,8 @@ Every output is a slot of takes. A slot's state is worked out from what's on dis
     stale    the inputs changed since the selected take (or skip) was made
 
 What the step's plan refuses (a sound effect that starts after its clip ends) isn't a failure: it's pending, or stale
-with a take, saying why for as long as that holds, whether or not a run was tried meanwhile.
+with a take, saying why for as long as that holds, whether or not a run was tried meanwhile. A scene run leaves it, and
+what's made from it, out, makes the rest, and then fails naming it.
 
 A step can run for a target once all of its dependencies are done or skipped.
 """
@@ -187,12 +188,46 @@ class SlotStatus:
     # What the user has to do before it can run (Step.needs), such as marking the speaker's face; it isn't ready
     # until then.
     needs: str | None = None
+    # Why its step refuses to make it as things are, once nothing else holds it back: a sound effect that starts after
+    # its clip ends, say. It's what the step's own plan says, before any model is called, never a provider's refusal of
+    # what it was asked, which is a failure. A scene run makes it only if that stops holding (see scene_work).
+    refusal: str | None = None
     # What the user set on it for its model (Slot.settings), such as lip sync's speaker, or turning it off.
     settings: dict[str, Any] = field(default_factory=dict)
     # While it needs work: what a scene run doesn't make that it waits for, directly or through what it's made from.
-    # That's reference images that aren't done (made by their own jobs, see next_actions), and outputs that need the
-    # user first (needs). A scene run stops before an output with any, or with needs of its own.
+    # That's reference images that aren't done (made by their own jobs, see scene_work), outputs that need the user
+    # first (needs), and outputs their step refuses to make (refusal). A scene run stops before an output with any, or
+    # with needs or a refusal of its own.
     waits_for: list[Action] = field(default_factory=list)
+    # While it's done: the outputs that need work and that it's made from, directly or through others that don't. Making
+    # one of them may put it out of date, and a scene run then makes it again, and pays for it again. While it's skipped
+    # because an edit of a video take removed it: the same for that video (and its lip sync), whose next take has no
+    # edits, so the run may make it after all.
+    remade_after: list[Action] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Refused:
+    """An output of a scene that needs work and that its step refuses to make as things are (SlotStatus.refusal)."""
+
+    action: Action
+    # What people call its target (StepContext.describe).
+    name: str
+    reason: str
+
+    def error(self) -> StepFailedError:
+        """What a run that leaves it out ends with, in the words of one that tried it."""
+        return StepFailedError(f"{self.action.step} failed for {self.name}: {self.reason}")
+
+
+@dataclass(frozen=True)
+class SceneWork:
+    """What's left of a scene for a run of it (see Pipeline.scene_work), each in step order."""
+
+    # What it can make now.
+    actions: list[Action]
+    # What it can't, unless something it makes, or an edit, changes that.
+    refused: list[Refused]
 
 
 @dataclass(frozen=True)
@@ -1300,14 +1335,33 @@ class Pipeline:
 
     @_logged
     def next_actions(self, project_id: str, scene: int) -> list[Action]:
-        """Every (step, target) that a scene run makes, needs work and can run now, in step order. Reference images
-        aren't among them: they're the project's, made by their own jobs and checked before the shots that use them,
-        so what's made from one that isn't done waits for it (SlotStatus.waits_for)."""
-        return [
-            Action(status.step, status.target)
-            for status in self.status(project_id, scene)
-            if status.state in NEEDS_WORK and status.ready and not status.target.is_asset
-        ]
+        """Every (step, target) that a scene run can make now (see scene_work), in step order."""
+        return self.scene_work(project_id, scene).actions
+
+    @_logged
+    def scene_work(
+        self, project_id: str, scene: int, coming: Callable[[Action], bool] = lambda image: False
+    ) -> SceneWork:
+        """The outputs that a scene run makes, that need work and whose dependencies are done: those it can make now,
+        and those their step refuses as things are, which it never tries. What's made from a refused one waits for it
+        (SlotStatus.waits_for). Reference images are in neither: they're the project's, made by their own jobs and
+        checked before the shots that use them, so what's made from one that isn't done waits for it too. What the run
+        would have to make again, since something behind it is still to be made, is left for later, so it's paid for
+        once (see _survey). coming: whether a reference image is being made by a job the run waits for; what's behind
+        one is left for later too."""
+        ctx = self._context(project_id, scene)
+        actions, refused = [], []
+        statuses, early = self._survey(ctx, coming)
+        for status in statuses:
+            if status.state not in NEEDS_WORK or not status.ready or status.target.is_asset:
+                continue
+            action = Action(status.step, status.target)
+            if status.refusal is None:
+                if action not in early:
+                    actions.append(action)
+            else:
+                refused.append(Refused(action, ctx.describe(status.target), status.refusal))
+        return SceneWork(actions, refused)
 
     # Running
 
@@ -1358,8 +1412,9 @@ class Pipeline:
     def run_all(
         self, project_id: str, scene: int, *, on_start: OnAction | None = None, on_done: OnAction | None = None
     ) -> list[Action]:
-        """Run actions until nothing can run (next_actions: never reference images, so what waits for one that isn't
-        done is left as it is); a failure stops it and raises StepFailedError."""
+        """Run actions until nothing can run (scene_work: never reference images, so what waits for one that isn't
+        done is left as it is); a failure stops it and raises StepFailedError. An output its step refuses to make
+        doesn't stop it: the rest is made, then this raises StepFailedError for the first that's still refused."""
         done = []
         started = time.perf_counter()
         while (action := self.run_next(project_id, scene, on_start=on_start)) is not None:
@@ -1368,7 +1423,10 @@ class Pipeline:
             done.append(action)
             if on_done is not None:
                 on_done(action)
-        _info("scene run finished", actions=len(done), seconds=_since(started))
+        refused = self.scene_work(project_id, scene).refused
+        _info("scene run finished", actions=len(done), refused=len(refused) or None, seconds=_since(started))
+        if refused:
+            raise refused[0].error()
         return done
 
     @_logged
@@ -1388,7 +1446,7 @@ class Pipeline:
         for action in actions:
             step = ctx.workflow.step(action.step)
             readiness[action] = Readiness(
-                state=output_state(ctx, step, action.target)[0],
+                state=output_state(ctx, step, action.target).state,
                 blockers=self._blockers(ctx, step, action.target),
                 model=None if step.MODEL_TYPE is None else ctx.model(step),
                 exclusive=step.EXCLUSIVE,
@@ -1413,7 +1471,7 @@ class Pipeline:
         leaves the output as it was; otherwise it fails the step, as any error does."""
         ctx = self._context(project_id, scene, user_id=user_id, try_again=try_again)
         step = ctx.workflow.step(action.step)
-        if not redo and output_state(ctx, step, action.target)[0] not in NEEDS_WORK:
+        if not redo and output_state(ctx, step, action.target).state not in NEEDS_WORK:
             _info("step not needed", step=step.NAME, target=action.target.describe())
             return
         self._run_target(ctx, step, action.target)
@@ -2352,7 +2410,7 @@ class Pipeline:
                 # Read in the dependency's own scene: the whole film's are every scene's assembled video.
                 Action(dep_name, dep_target): output_state(
                     ctx.context_for(dep_target), ctx.workflow.step(dep_name), dep_target
-                )[0]
+                ).state
                 for dep_name, dep_target in step.dependencies(ctx, target)
             },
             needs=step.needs(ctx, target),
@@ -2360,24 +2418,88 @@ class Pipeline:
         )
 
     def _statuses(self, ctx: StepContext) -> list[SlotStatus]:
-        """The status of every output of the context's scene, in step order. Each output's dependencies come before
-        it (a step's REQUIRES come first, and a shot only matches earlier ones), so what it waits for is read from
-        theirs."""
+        """The status of every output of the context's scene, in step order (see _survey)."""
+        return self._survey(ctx)[0]
+
+    def _survey(
+        self, ctx: StepContext, coming: Callable[[Action], bool] = lambda image: False
+    ) -> tuple[list[SlotStatus], set[Action]]:
+        """The status of every output of the context's scene, in step order, and those of them that a scene run would
+        have to make again if it made them now, since it's still to make something they're made from, directly or
+        through others: a video whose shot's keyframe is done, but drawn with another shot's that isn't.
+
+        coming: whether a reference image (or set) is being made, or about to be, by a job the run waits for, so that
+        the run goes on to make what waits for it.
+
+        What each output is made from comes before it (a step's REQUIRES come first, and a shot only matches earlier
+        ones), so what it waits for, and what puts it out of date, is read from theirs."""
         statuses: dict[Action, SlotStatus] = {}
+        # What a run makes, or may make again because of what it makes.
+        remade: set[Action] = set()
+        early: set[Action] = set()
+        # What each done or skipped output has behind it that needs work (SlotStatus.remade_after, for the done ones).
+        behind: dict[Action, list[Action]] = {}
+
+        def unmade(sources: list[Action]) -> list[Action]:
+            found: dict[Action, None] = {}
+            for source in sources:
+                if source in statuses:
+                    needs_work = statuses[source].state in NEEDS_WORK
+                    found |= dict.fromkeys([source] if needs_work else behind[source])
+            return list(found)
+
         for step in ctx.workflow.steps:
             for target in step.targets(ctx):
-                statuses[Action(step.NAME, target)] = self._status(ctx, step, target, statuses)
-        return list(statuses.values())
+                action = Action(step.NAME, target)
+                sources = [Action(name, each) for name, each in step.affected_by(ctx, target)]
+                status = statuses[action] = self._status(ctx, step, target, statuses, remade)
+                # An image isn't among the outputs a scene lists when it only places a crop, so it's asked for itself.
+                changing = [
+                    source for source in sources
+                    if source in remade or (source.target.is_asset and coming(source))
+                ]
+                if status.state in NEEDS_WORK:
+                    held = status.needs is not None or status.refusal is not None or not all(
+                        each.target.is_asset and coming(each) for each in status.waits_for
+                    )
+                    if not target.is_asset and not held:
+                        remade.add(action)
+                    # An image it's made from directly isn't counted: whoever starts it waits for that, saying so.
+                    needed = step.dependencies(ctx, target)
+                    if any(not each.target.is_asset or (each.step, each.target) not in needed for each in changing):
+                        early.add(action)
+                    continue
+                behind[action] = unmade(sources)
+                if changing:
+                    remade.add(action)
+                after = behind[action]
+                if status.state == "skipped":
+                    # The script or the user left it out, which nothing made changes, but for what an edit removed.
+                    after = []
+                    if step.unneeded(ctx, target) is not None:
+                        after = unmade([Action(name, each) for name, each in step.unneeded_by(ctx, target)])
+                statuses[action] = replace(status, remade_after=after)
+        return list(statuses.values()), early
 
     def _status(
-        self, ctx: StepContext, step: Step, target: Target, earlier: dict[Action, SlotStatus] | None = None
+        self, ctx: StepContext, step: Step, target: Target, earlier: dict[Action, SlotStatus] | None = None,
+        remade: Collection[Action] = (),
     ) -> SlotStatus:
         """An output's status; earlier: the statuses worked out before it, by output, which it reads what its
-        dependencies wait for from (one not among them is worked out here)."""
-        state, message = output_state(ctx, step, target)
+        dependencies wait for from (one not among them is worked out here). remade: the outputs before it that a scene
+        run makes, or may make again (see _survey)."""
+        state, message, refusal = output_state(ctx, step, target)
         slot = ctx.slot(step.NAME, target)
         seed, seed_from = ctx.seed(step, target)
         blockers = self._blockers(ctx, step, target)
+        # A refusal that rests on a take the run is to replace, as the subtitles' does on a clip's length, says nothing
+        # of what it'll find then. Without a take, what's planned for it is gone by, which making it doesn't change. Nor
+        # does making again what it waits for, whose refusals are about the script and the model.
+        needed = step.dependencies(ctx, target)
+        replaced = refusal is not None and not blockers and any(
+            Action(name, each) in remade and (name, each) not in needed and ctx.slot(name, each).selected is not None
+            for name, each in step.affected_by(ctx, target)
+        )
         waits_for: list[Action] = []
         if state in NEEDS_WORK:
             for dependency in blockers.waiting_on:
@@ -2389,20 +2511,22 @@ class Pipeline:
                 known = (earlier or {}).get(dependency)
                 if known is None:
                     known = self._status(ctx, ctx.workflow.step(dependency.step), dependency.target, earlier)
-                if known.needs is not None:
+                if known.needs is not None or known.refusal is not None:
                     waits_for.append(dependency)
                 waits_for += known.waits_for
         return SlotStatus(
             step=step.NAME,
             target=target,
             state=state,
-            ready=not blockers,
+            ready=not blockers and not replaced,
             takes=len(slot.takes),
             selected=slot.selected,
             message=message,
             seed=seed,
             seed_from=seed_from,
             needs=blockers.needs,
+            # Until what it's made from is done, what the plan finds missing isn't about the output itself.
+            refusal=None if blockers or replaced else refusal,
             settings=slot.settings,
             waits_for=list(dict.fromkeys(waits_for)),
         )
@@ -2458,7 +2582,7 @@ class Pipeline:
         else:
             targets = step.targets(ctx)
         if not redo:
-            targets = [t for t in targets if output_state(ctx, step, t)[0] in NEEDS_WORK]
+            targets = [t for t in targets if output_state(ctx, step, t).state in NEEDS_WORK]
         return targets
 
     def _run_target(self, ctx: StepContext, step: Step, target: Target) -> None:
@@ -2592,7 +2716,7 @@ class Pipeline:
         return costs.of_output(self.ledger, ctx, found, target, user_id, self._needs_work(ctx, found, target))
 
     def _needs_work(self, ctx: StepContext, step: Step, target: Target) -> bool:
-        return output_state(ctx, step, target)[0] in NEEDS_WORK
+        return output_state(ctx, step, target).state in NEEDS_WORK
 
     def _save_recording(
         self, ctx: StepContext, step: Step, target: Target, take: Take | None, *, kind: ChargeKind = "take"
@@ -2655,7 +2779,7 @@ class Pipeline:
             if not ctx.model(step).supports_seed:
                 raise ValueError(f"{ctx.model(step)} doesn't take a seed")
             _check_seed(seed)
-        was_done = output_state(ctx, step, target)[0] == "done"
+        was_done = output_state(ctx, step, target).state == "done"
         slot = ctx.slot(step.NAME, target)
         slot.seed = seed
         # The selected take stays done when it was made with the seed now used, such as when pinning its own seed.

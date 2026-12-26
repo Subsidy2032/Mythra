@@ -30,10 +30,12 @@ type ToMake = { toMake: Output[]; names: string[]; cost: string; making: boolean
  * The scene's number and direction (what happens in it, which the script is written from) with about how long it
  * should run (targetSeconds) against how long its shots run as planned (plannedSeconds, null without a script), the
  * button that runs everything that can run, and deleting the scene. summary: what a run would make, by step, with
- * what one take of each costs; runCost: the same for the whole run. costs: what the scene has cost and is expected to,
+ * what one take of each costs; runCost: the same for the whole run. mayMake and mayCost: the same for what it may go on
+ * to make after those (runMayMake). scriptAgain: the run writes the scene's script again. costs: what the scene has cost and is expected to,
  * and how that was worked out.
  * scripted: the scene has a script, so the summary counts its shots' outputs. waiting: the outputs a run stops before,
- * since they need the user first. images: the reference images the scene's outputs wait for, which a run doesn't make:
+ * since they need the user first. refused: the outputs their steps refuse to make as the scene is now, which a run
+ * leaves out, and why. images: the reference images the scene's outputs wait for, which a run doesn't make:
  * those "Make the reference images" queues (toMake, with their names and what one take of each costs), and whether
  * others are queued or being made already. sets: the same for the sets of a project staged in 3D ("Make the sets"),
  * which are made from their locations' images. shotsWaiting: the shots whose outputs wait for them, with their names.
@@ -50,8 +52,12 @@ export function SceneHeader({
   plannedSeconds,
   summary,
   runCost,
+  mayMake,
+  mayCost,
+  scriptAgain,
   costs,
   waiting,
+  refused,
   images,
   sets,
   shotsWaiting,
@@ -68,8 +74,12 @@ export function SceneHeader({
   plannedSeconds: number | null;
   summary: { label: string; count: number; cost: string }[];
   runCost: string | null;
+  mayMake: { label: string; count: number; cost: string }[];
+  mayCost: string | null;
+  scriptAgain: boolean;
   costs: { text: string; note: string };
   waiting: { output: string; needs: string }[];
+  refused: { outputs: string; reason: string }[];
   images: ToMake;
   sets: ToMake;
   shotsWaiting: { shot: string; images: string[] }[];
@@ -100,6 +110,11 @@ export function SceneHeader({
       `${sets.cost ? `, ${sets.cost}` : ""}: a simple 3D model of the place, from its reference images. Check it from ` +
       `above before staging the ${names.scene}.`
     : "The sets it waits for are being made";
+
+  // Why there's nothing to run, though some of it isn't made.
+  const stalledTitle = refused.length
+    ? `${refused[0].outputs} can't be made as the ${names.scene} is now: ${refused[0].reason}`
+    : "What's left waits for reference images, or for you";
 
   /** Runs an action, then shows its error or what changed. */
   function act(action: () => Promise<SaveState>, then?: () => void) {
@@ -222,7 +237,7 @@ export function SceneHeader({
               className={controls.primary}
               onClick={open}
               disabled={running || !summary.length || pending}
-              title={!running && !summary.length && stalled ? "What's left waits for reference images, or for you" : undefined}
+              title={!running && !summary.length && stalled ? stalledTitle : undefined}
             >
               <Icon name="play" size={16} />
               {running ? "Running…" : summary.length || stalled ? `Run ${names.scene}` : "All done"}
@@ -240,6 +255,28 @@ export function SceneHeader({
             ))}
           </ul>
           {runCost && <p>That&apos;s {runCost}, at one take of each.</p>}
+          {mayMake.length > 0 && (
+            <>
+              <p>
+                It may go on to make these too, once what they&apos;re made from is made: what that puts out of date, sound
+                effects you removed from a clip that&apos;s made again, and what waits for reference images or sets being
+                made now, which it won&apos;t wait for you to check:
+              </p>
+              <ul className={styles.summary} aria-label="It may also make">
+                {mayMake.map(({ label, count, cost }) => (
+                  <li key={label}>
+                    <span>{label}</span>
+                    <span>{count}</span>
+                    <span className={styles.summaryCost}>{cost}</span>
+                  </li>
+                ))}
+              </ul>
+              {mayCost && <p>That&apos;s {mayCost} more, if it makes all of them.</p>}
+            </>
+          )}
+          {scriptAgain && (
+            <p>The script is written again, and the new one can have other shots, so the price can differ.</p>
+          )}
           {shotsWaiting.length > 0 && (
             <>
               <p>
@@ -267,10 +304,27 @@ export function SceneHeader({
               </ul>
             </>
           )}
+          {refused.length > 0 && (
+            <>
+              <p>
+                These can&apos;t be made as the {names.scene} is now. The run leaves them, and what&apos;s made from
+                them, out, unless something it makes changes that:
+              </p>
+              <ul className={styles.waitingOnYou}>
+                {refused.map(({ outputs, reason }) => (
+                  <li key={reason}>
+                    <span>{outputs}</span> {reason}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
           <p>
             {scripted
-              ? "Videos cost the most. The run stops at the first step that fails."
-              : "The script comes first; then each of its shots gets a voice. Its keyframes and videos, which cost the most, wait for the reference images of who and what they show: make those and check them, then run it again. The run stops at the first step that fails."}
+              ? "Videos cost the most, and a line that comes out longer than its clip makes the clip longer, which costs more."
+              : "The script comes first; then each of its shots gets a voice. Its keyframes and videos, which cost the most, wait for the reference images of who and what they show: those that aren't made yet, you make and check, then run it again; a shot whose images are all made goes on to its video in this run. What the shots cost isn't in the price, since they aren't written yet."}{" "}
+            The run stops as soon as making something fails; what can&apos;t be made as the {names.scene} is, it leaves
+            out and names at the end.
           </p>
         </ConfirmDialog>
       </div>

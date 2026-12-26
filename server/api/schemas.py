@@ -360,7 +360,8 @@ class RulesUpdate(Body):
 class RunRequest(Body):
     """Run a step for every target that needs work, or one shot or effect; redo makes new takes even of done ones.
 
-    run_all runs everything that can run until the scene is finished or a step fails.
+    run_all runs everything that can run until the scene is finished or a step fails. What a step refuses to make as
+    things are doesn't stop it: it makes the rest, then its job fails naming it.
     """
 
     action: Literal["run", "redo", "run_all"] = "run"

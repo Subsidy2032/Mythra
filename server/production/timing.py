@@ -353,7 +353,7 @@ def check_effect_fits(ctx, effect: SoundEffect, shot: Shot, clip: float, edit: S
     name, shot_name = effect_name(shot, effect), ctx.shot_name(shot.assigned_id)
     if start >= clip:
         raise StepError(
-            f"{name} starts at {start:g}s but {shot_name}'s clip is {clip}s; move it or shorten the shot"
+            f"{name} starts at {start:g}s but {shot_name}'s clip is {clip}s; move it or lengthen the shot"
         )
     if start < edit.trim_start_seconds or start >= clip - edit.trim_end_seconds:
         raise StepError(
@@ -386,7 +386,7 @@ def _made_again(ctx, step: Step, target: Target) -> bool:
     """Whether a scene run would make a shot's output again: it needs work (see output_state), or something of the
     scene that it's made from does, such as a video's keyframe, whose new take puts the video out of date. The script
     isn't looked at, since everything waits for it, nor reference images, which a scene run doesn't make."""
-    return output_state(ctx, step, target)[0] in NEEDS_WORK or any(
+    return output_state(ctx, step, target).state in NEEDS_WORK or any(
         _made_again(ctx, ctx.workflow.step(name), dependency)
         for name, dependency in step.dependencies(ctx, target)
         if name != "script" and not dependency.is_asset

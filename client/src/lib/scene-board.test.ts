@@ -11,6 +11,7 @@ import {
   editsWait,
   filmStep,
   filmWaitsFor,
+  imagesToAskFor,
   imagesToMake,
   makingInScene,
   outputKey,
@@ -18,6 +19,8 @@ import {
   problemOf,
   sceneProblem,
   progressOf,
+  refusedOutputs,
+  runMayMake,
   runSummary,
   shotWaitsFor,
   slotOf,
@@ -50,10 +53,12 @@ function status(step: string, target: Partial<Target> = {}, fields: Partial<Slot
     selected: 1,
     message: null,
     needs: null,
+    refusal: null,
     settings: {},
     seed: null,
     seed_from: null,
     waits_for: [],
+    remade_after: [],
     ...fields,
   };
 }
@@ -250,6 +255,63 @@ it("leaves out of a run what it doesn't make: reference images, and what waits f
   const meanwhile = buildBoard(STEPS, statuses, SCRIPT, [queued]);
   expect(waitingImages(meanwhile).map((cell) => cell.state)).toEqual(["queued"]);
   expect(imagesToMake(waitingImages(meanwhile))).toEqual([]);
+});
+
+it("leaves out of a run what a step refuses to make and what waits for it, and says why once for each reason", () => {
+  const pending = { state: "pending", selected: null, takes: 0 } as const;
+  const late = "Effect 2 starts at 5s but Shot 2's clip is 4s; move it or lengthen the shot";
+  const long = "Shot 1's line is 9s but fake/video makes at most 8s; shorten it";
+  const effect = status("sound_effect", { shot: "shot_01", effect: "sfx_02" }, { ...pending, refusal: late, message: late });
+  const subtitles = status("subtitles", {}, { ...pending, refusal: late, message: late });
+  const waits_for = [effect, subtitles].map(({ step, target }) => ({ step, target }));
+  const statuses = [
+    status("script"),
+    status("video", { shot: "shot_01" }, pending),
+    status("video", { shot: "shot_02" }, { ...pending, refusal: long, message: long }),
+    status("sound_effect", { shot: "shot_01", effect: "sfx_01" }, pending),
+    effect,
+    subtitles,
+    status("assembly", {}, { ...pending, ready: false, waits_for }),
+  ];
+  const board = buildBoard(STEPS, statuses, SCRIPT, []);
+  const labels = sceneLabels(
+    [{ number: 1, shots: [{ id: "shot_02", effects: [] }, { id: "shot_01", effects: ["sfx_01", "sfx_02"] }] }], 1,
+  );
+
+  expect(runSummary(board).map(({ step, count }) => [step.name, count])).toEqual([["video", 1], ["sound_effect", 1]]);
+  expect(refusedOutputs(board, labels)).toEqual([
+    { outputs: "Video · Shot 1", reason: long },
+    { outputs: "Sound effects · Shot 2, Effect 2 and Subtitles", reason: late },
+  ]);
+  expect(refusedOutputs(buildBoard(STEPS, STATUS, SCRIPT, []), labels)).toEqual([]);
+});
+
+it("lists apart what a run may go on to make: what it puts out of date, and what waits for images being made", () => {
+  const at = (step: string, target: Partial<Target>) => ({ step, target: { ...NO_TARGET, ...target } });
+  const image = { scene: null, asset_kind: "character", asset_id: "mara" } as const;
+  const statuses = [
+    status("script"),
+    status("reference_image", image, { state: "pending", selected: null, takes: 0 }),
+    status("keyframe", { shot: "shot_01" }, { state: "stale" }),
+    status("video", { shot: "shot_01" }, { remade_after: [at("keyframe", { shot: "shot_01" })] }),
+    // It's behind one the run doesn't make while the image isn't being made.
+    status("keyframe", { shot: "shot_02" }, { state: "stale", ready: false, waits_for: [at("reference_image", image)] }),
+    status("video", { shot: "shot_02" }, { remade_after: [at("keyframe", { shot: "shot_02" })] }),
+    status("music"),
+    // Removed in the editor from the video take in use, or by the script.
+    status("sound_effect", { shot: "shot_01", effect: "sfx_01" }, { state: "skipped", remade_after: [at("keyframe", { shot: "shot_01" })] }),
+    status("sound_effect", { shot: "shot_01", effect: "sfx_02" }, { state: "skipped" }),
+  ];
+  const may = (jobs: ReturnType<typeof job>[]) => runMayMake(buildBoard(STEPS, statuses, SCRIPT, jobs)).map(({ keys }) => keys);
+
+  expect(may([])).toEqual([["video/shot_01"], ["sound_effect/shot_01/sfx_01"]]);
+
+  const making = job({ kind: "generate_asset", scene: null, step: "reference_image", asset_kind: "character", asset_id: "mara" });
+  expect(may([making]).map((keys) => [...keys].sort())).toEqual([
+    ["keyframe/shot_02"], ["video/shot_01", "video/shot_02"], ["sound_effect/shot_01/sfx_01"],
+  ]);
+  const images = (jobs: ReturnType<typeof job>[]) => imagesToAskFor(waitingImages(buildBoard(STEPS, statuses, SCRIPT, jobs)));
+  expect([images([]).length, images([making]).length]).toEqual([1, 0]);
 });
 
 it("counts what running the scene would make, by step", () => {

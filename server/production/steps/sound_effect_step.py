@@ -9,6 +9,7 @@ from server.constants.ai_platforms import ModelType
 from server.production.names import names
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.formats import max_seconds
+from server.production.steps.lipsync_step import LipSyncStep
 from server.production.steps.tracks import TrackKindInfo, copy_track, track_plan
 from server.production.target import Target
 from server.production.timing import check_effect_in_picture, effect_name, kept_effects, line_dependencies
@@ -80,6 +81,13 @@ class SoundEffectStep(Step):
             return None
         kept = any(effect.id == target.effect for effect in kept_effects(ctx, shot))
         return None if kept else f"Removed from the {names().scene} in the editor"
+
+    def unneeded_by(self, ctx, target):
+        # What the editor removes belongs to the shot's video take, as clip_take has it: the one its lip-synced clip was
+        # made from, when it plays one. Another take plays every effect again.
+        shot = Target.for_shot(target.scene_number, target.shot_id)
+        makers = [ctx.workflow.picture.NAME, *([LipSyncStep.NAME] if ctx.workflow.uses(LipSyncStep.NAME) else [])]
+        return [(maker, shot) for maker in makers]
 
     def produce(self, ctx, target, plan):
         if "track" in plan.params:

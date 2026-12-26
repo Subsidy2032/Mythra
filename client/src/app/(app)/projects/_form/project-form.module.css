@@ -157,8 +157,12 @@
   min-width: 0;
 }
 
+/* As wide as its card, however long its longest option is. */
 .model select {
+  width: 100%;
+  min-width: 0;
   margin-top: 6px;
+  text-overflow: ellipsis;
 }
 
 .form .model > label {

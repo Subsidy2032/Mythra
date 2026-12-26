@@ -2329,6 +2329,11 @@ class Pipeline:
         def made_from_plan(recorded: str) -> bool:
             return plan is not None and ctx.made_from(step, plan, recorded)
 
+        # What the scene does without isn't made; one that's done stays so, for when it's put back.
+        unneeded = step.unneeded(ctx, target)
+        if unneeded is not None:
+            made = slot.selected_take() if slot.error is None else None
+            return ("done", None) if made is not None and made_from_plan(made.input_hash) else ("skipped", unneeded)
         # What the plan says isn't needed is skipped from the start, saying why, without a run having to find out;
         # a take still in use from before is stale, so a run clears it.
         if plan is not None and plan.skip_reason is not None:

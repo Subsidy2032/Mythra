@@ -1890,7 +1890,7 @@ export function getProjectRules(token: string): Promise<ProjectRules> {
   return request("/project-rules", { token });
 }
 
-/** Models that can run, of one type or of every type. */
+/** The models a client runs, of one type or of every type; one that can't run now says why (unavailable). */
 export function listModels(token: string, type?: string): Promise<Model[]> {
   return request(type ? `/models?type=${encodeURIComponent(type)}` : "/models", { token });
 }

@@ -29,7 +29,7 @@ from server.production.models import (
     Take,
 )
 from server.production.names import names
-from server.production.steps.base_step import LineMaker, StepError
+from server.production.steps.base_step import LineMaker, Step, StepError
 from server.production.target import Target
 
 
@@ -358,6 +358,50 @@ def check_effect_fits(ctx, effect: SoundEffect, shot: Shot, clip: float, edit: S
         raise StepError(
             f"{name} starts {start:g}s into {shot_name}'s clip, in a part trimmed off it; move it or trim less"
         )
+
+
+def check_effect_in_picture(ctx, scene: int, effect: SoundEffect, shot: Shot) -> None:
+    """Raise StepError when an effect made on its own starts after its shot's clip has ended: its video in use, where
+    that take's edit plays the effect (one it removes isn't checked), or while there's none, or a scene run would make
+    it again, the clip as it's planned, where the script plans the effect. The run makes the video at its planned
+    length, maybe at the same time as the effect, so the effect has to fit that one. What's trimmed off the clip is
+    checked where the scene is put together."""
+    picture = ctx.workflow.picture
+    target = Target.for_shot(scene, shot.assigned_id)
+    take = ctx.selected_take(picture.NAME, target)
+    seconds = None
+    if take is not None and take.media_key and not _made_again(ctx, picture, target):
+        seconds = _file_seconds(ctx, take)
+    if take is None or seconds is None:
+        check_effect_fits(ctx, effect, shot, shot_seconds(ctx, scene, shot.assigned_id))
+        return
+    edit = take_edit(ctx, shot, take.number)
+    if not effect_removed(edit, effect):
+        whole = edit.model_copy(update={"trim_start_seconds": 0, "trim_end_seconds": 0})
+        check_effect_fits(ctx, effect, shot, seconds, whole)
+
+
+def _made_again(ctx, step: Step, target: Target) -> bool:
+    """Whether a scene run would make a shot's output again: it isn't done (as Pipeline._state says), or something of
+    the scene that it's made from isn't, such as a video's keyframe, whose new take puts the video out of date. The
+    script isn't looked at, since everything waits for it, nor reference images, which a scene run doesn't make."""
+    slot = ctx.slot(step.NAME, target)
+    take = slot.selected_take()
+    recorded = slot.skipped_hash if take is None else take.input_hash
+    if slot.error is not None or recorded is None:
+        return True
+    if take is not None and (step.check_take(ctx, take) or step.outdated(ctx, take)):
+        return True
+    try:
+        if not ctx.made_from(step, ctx.plan(step, target), recorded):
+            return True
+    except StepError:
+        return True
+    return any(
+        _made_again(ctx, ctx.workflow.step(name), dependency)
+        for name, dependency in step.dependencies(ctx, target)
+        if name != "script" and not dependency.is_asset
+    )
 
 
 def effect_name(shot: Shot, effect: SoundEffect) -> str:

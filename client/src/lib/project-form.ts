@@ -626,16 +626,28 @@ export function apiModels(models: ModelChoices): Record<string, ApiModelChoice> 
   );
 }
 
-/** The model each type starts with: its default model, or else the first one offered. */
+/** The model each type starts with: its default model, or where that can't run, the first one that can. */
 export function initialModels(models: Model[], modelTypes: ModelType[]): ModelChoices {
   const choices: ModelChoices = {};
   for (const type of modelTypes) {
-    // A model that can't run (its provider's API key isn't set) isn't chosen for the user.
+    // A model that can't run here isn't chosen for the user, whatever the reason: its provider's API key isn't set, its
+    // libraries aren't on this server, or a public demo doesn't run it.
     const offered = models.filter((model) => model.type === type && model.unavailable === null);
     const model = offered.find((candidate) => candidate.is_default) ?? offered[0];
     if (model) choices[type] = { platform: model.platform, modelId: model.id };
   }
   return choices;
+}
+
+/**
+ * What a new project's form says by a type whose default model can't run here, with the API's reason, while another is
+ * chosen for it: initialModels takes the first that can run, which may be one that's paid for. Null otherwise.
+ */
+export function defaultModelNote(models: Model[], type: ModelType, choice: ModelRef | undefined): string | null {
+  const standard = models.find((model) => model.type === type && model.is_default);
+  if (!standard?.unavailable || !choice) return null;
+  if (modelKey(choice) === modelKey({ platform: standard.platform, modelId: standard.id })) return null;
+  return `The default, ${standard.id} (${standard.platform}), can't run here, so another is chosen. ${standard.unavailable}`;
 }
 
 /** The catalog model a choice refers to, if it's offered. */
@@ -662,16 +674,24 @@ export function modelsByType(choices: Record<string, ApiModelChoice>, modelSteps
   return models;
 }
 
-/** The steps whose model has to change for each step of a type to use the model chosen for it, with that model. */
+/**
+ * The steps whose model has to change for each step of a type to use the model chosen for it, with that model. A type
+ * whose model is still the project's own but can't run now (see listed, the models GET /models lists) is left as it is:
+ * the API refuses to choose it, and nobody chose it here. One chosen here is sent even then, so its refusal is told.
+ */
 export function changedStepModels(
   choices: Record<string, ApiModelChoice>,
   modelSteps: Record<string, ModelType>,
   models: ModelChoices,
+  listed: Model[],
 ): [string, ApiModelChoice][] {
+  const own = modelsByType(choices, modelSteps);
   return Object.entries(modelSteps).flatMap(([step, type]) => {
     const model = models[type];
     const current = choices[step];
     if (!model || (current?.platform === model.platform && current.model_id === model.modelId)) return [];
+    const kept = own[type] && modelKey(own[type]) === modelKey(model);
+    if (kept && chosenModel(listed, model)?.unavailable) return [];
     return [[step, { platform: model.platform, model_id: model.modelId }]];
   });
 }
@@ -686,11 +706,11 @@ export function formChanged(start: ProjectInput, now: ProjectInput): boolean {
 }
 
 /**
- * Arrays item by item, plain objects key by key (a missing key is the same as one left undefined), anything else, such
- * as a file, only as itself: a file has no fields of its own to compare.
+ * Arrays item by item, plain objects key by key (a missing key is the same as one left undefined or unset with null, as
+ * a seed typed and cleared is), anything else, such as a file, only as itself: a file has no fields of its own to compare.
  */
 function sameValue(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
+  if (Object.is(a ?? null, b ?? null)) return true;
   if (Array.isArray(a) || Array.isArray(b)) {
     if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
     return a.every((item, index) => sameValue(item, b[index]));

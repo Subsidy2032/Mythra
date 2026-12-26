@@ -32,6 +32,7 @@ import {
   uploadReferenceImage,
   uploadTrack,
   type BibleEntry,
+  type Model,
   type Project,
 } from "@/lib/api";
 import {
@@ -68,8 +69,9 @@ export async function saveProject(projectId: string, _state: SaveState, formData
   const token = await getSessionToken();
   if (!token) redirect("/login");
   const input = fromFormData(formData);
-  const [rules, workflow] = await Promise.all([
+  const [rules, models, workflow] = await Promise.all([
     getProjectRules(token),
+    listModels(token),
     getResolvedWorkflow(token, input.workflow, input.workflowChoices).catch(() => null),
   ]);
   if (!workflow) return { error: "Choose a workflow" };
@@ -100,7 +102,7 @@ export async function saveProject(projectId: string, _state: SaveState, formData
     return errorState(error);
   }
   try {
-    await saveChanges(token, project, input, rules.model_steps, speakingType(workflow, rules), pngs);
+    await saveChanges(token, project, input, rules.model_steps, models, speakingType(workflow, rules), pngs);
   } catch (error) {
     const state = errorState(error);
     // Every change saves the project, which counts its versions.
@@ -127,6 +129,7 @@ async function saveChanges(
   project: Project,
   input: ProjectInput,
   modelSteps: Record<string, string>,
+  models: Model[],
   speaking: string | null,
   pngs: Map<File, Uint8Array>,
 ) {
@@ -175,7 +178,7 @@ async function saveChanges(
   if (input.workflow !== project.workflow || !sameChoices) {
     await setProjectWorkflow(token, projectId, input.workflow, choices);
   }
-  for (const [step, model] of changedStepModels(project.model_choices, modelSteps, input.models)) {
+  for (const [step, model] of changedStepModels(project.model_choices, modelSteps, input.models, models)) {
     await setStepModel(token, projectId, step, model);
   }
   for (const [type, seed] of changedSeeds(project.seeds, input.seeds)) {

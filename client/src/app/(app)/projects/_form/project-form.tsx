@@ -148,7 +148,7 @@ function keptVoice(
   };
 }
 
-/** The models a saved project's form starts with: its own, where they can still run, or else the defaults. */
+/** The models a saved project's form starts with: its own, where they're still listed, or else a new project's. */
 function startingModels(models: Model[], rules: ProjectRules, saved?: SavedProject): ModelChoices {
   const choices = initialModels(models, rules.model_types);
   for (const [type, model] of Object.entries(saved?.models ?? {})) {
@@ -538,6 +538,7 @@ export default function ProjectForm({
               onChoose={chooseModel}
               seeds={seeds}
               onSeed={chooseSeed}
+              saved={!!saved}
             />
 
             <EntryList

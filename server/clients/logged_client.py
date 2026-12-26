@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.clients.base_client import BaseClient
+from server.clients.errors import ProviderError
 from server.clients.usage import Usage, size_of
 from server.constants.ai_platforms import Model
 from server.logs import log_event
@@ -20,11 +21,13 @@ PROMPT_PREVIEW_CHARS = 300
 
 @dataclass(frozen=True)
 class Call:
-    """One call of a model: what it used, in its provider's units, and whether it succeeded."""
+    """One call of a model: what it used, in its provider's units, and whether it succeeded. nothing_made: whether its
+    provider refused it before making anything, so it cost nothing, whatever its model's price."""
 
     model: Model
     usage: Usage
     ok: bool
+    nothing_made: bool = False
 
 
 type OnCall = Callable[[Call], None]
@@ -60,19 +63,20 @@ class LoggedClient:
         except Exception as error:
             log_event(logger, logging.WARNING, "model call failed", model=model, seconds=_since(started),
                       error=f"{type(error).__name__}: {error}")
-            self._report(input_data, ok=False)
+            limit = error.rate_limit if isinstance(error, ProviderError) else None
+            self._report(input_data, ok=False, nothing_made=limit is not None and limit.nothing_made)
             raise
         usage = self._report(input_data, ok=True)
         log_event(logger, logging.INFO, "model call finished", model=model, seconds=_since(started),
                   prompt_chars=None if prompt is None else len(prompt), seed=self.seed, usage=usage)
         return output
 
-    def _report(self, input_data: Any, *, ok: bool) -> Usage:
+    def _report(self, input_data: Any, *, ok: bool, nothing_made: bool = False) -> Usage:
         usage = self.client.usage
         if usage is None:
             usage = self.client.expected_usage(size_of(input_data)) if ok else {}
         if self.on_call is not None:
-            self.on_call(Call(self.model, dict(usage), ok))
+            self.on_call(Call(self.model, dict(usage), ok, nothing_made))
         return usage
 
 

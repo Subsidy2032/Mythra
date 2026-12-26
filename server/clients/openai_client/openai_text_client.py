@@ -70,20 +70,31 @@ class OpenAITextClient(OpenAIClient[TextInput, str], model_type=ModelType.TEXT):
 
 def finished(answer: dict[str, Any], key: str) -> dict[str, Any]:
     """A background response once it's done, asked for every POLL_SECONDS; cancelled, with an error, when it runs
-    past MAX_SECONDS. It's paid for, so asking for it again after a rate limit goes on until then too."""
+    past MAX_SECONDS. It's paid for, so asking for it again after a rate limit goes on until then too, or until OpenAI
+    says to wait longer than that."""
     deadline = time.monotonic() + MAX_SECONDS
     path = f"/responses/{urllib.parse.quote(str(answer.get('id', '')), safe='')}"
     ask = functools.partial(openai_api.get, path, key)
     while answer.get("status") in RUNNING:
         if time.monotonic() > deadline:
-            # Cancelled so it stops costing; a cancel that fails changes nothing for the call, which failed anyway.
-            with suppress(openai_api.OpenAIApiError):
-                openai_api.post(f"{path}/cancel", {}, key, submits=False)
+            _cancel(path, key)
             reason = f"it didn't finish within {MAX_SECONDS // 60} minutes, so it was cancelled"
             raise openai_api.OpenAIApiError("failed", f"{answer.get('model')}: {reason}", reason)
         time.sleep(POLL_SECONDS)
-        answer = asked_again(ask, deadline)
+        try:
+            answer = asked_again(ask, deadline)
+        except openai_api.OpenAIApiError as error:
+            if error.rate_limit is not None:
+                _cancel(path, key)
+            raise
     return answer
+
+
+def _cancel(path: str, key: str) -> None:
+    """Cancel a response that's given up on, so it stops costing; a cancel that fails changes nothing for the call,
+    which failed anyway."""
+    with suppress(openai_api.OpenAIApiError):
+        openai_api.post(f"{path}/cancel", {}, key, submits=False)
 
 
 def request_body(model_id: str, input_data: TextInput) -> dict[str, Any]:

@@ -13,6 +13,8 @@ from mutagen.oggopus import OggOpus
 from mutagen.oggvorbis import OggVorbis
 from mutagen.wave import WAVE
 
+from server.clients.media_files import open_media
+
 # The formats accepted, by mutagen's class for them, with the extension their files are saved with.
 EXTENSIONS: dict[type, str] = {
     MP3: ".mp3",
@@ -23,6 +25,15 @@ EXTENSIONS: dict[type, str] = {
     FLAC: ".flac",
 }
 
+# The media type of each of those formats, by its extension.
+MEDIA_TYPES: dict[str, str] = {
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".m4a": "audio/mp4",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".flac": "audio/flac",
+}
 
 # What with_silence_before writes: 16-bit stereo.
 _WAV_RATE = 48_000
@@ -54,7 +65,7 @@ def with_silence_before(data: bytes, seconds: float) -> bytes:
     resampler = av.AudioResampler(format="s16", layout="stereo", rate=_WAV_RATE)
     samples = bytearray(round(seconds * _WAV_RATE) * _WAV_CHANNELS * _WAV_SAMPLE_BYTES)
     try:
-        with av.open(io.BytesIO(data), "r") as source:
+        with open_media(data) as source:
             for frame in source.decode(audio=0):
                 samples += b"".join(chunk.to_ndarray().tobytes() for chunk in resampler.resample(frame))
     except FFmpegError as error:

@@ -2,7 +2,7 @@ import json
 import logging
 
 import pytest
-from conftest import script_dict, shot, states
+from conftest import kit_mp3, script_dict, shot, states
 
 from server.constants.ai_platforms import ModelType
 from server.logs import ROOT_LOGGER
@@ -139,7 +139,7 @@ def test_new_voice_timing_makes_the_subtitles_stale(pipeline, project_id, kit):
     scene = scene_with(pipeline, project_id, kit, CAPTIONED)
     pipeline.run(project_id, scene, "subtitles")
 
-    pipeline.upload(project_id, scene, "voice", b"faster read", shot="shot_02", duration_seconds=2.0)
+    pipeline.upload(project_id, scene, "voice", kit_mp3("faster read", 2.0), shot="shot_02", duration_seconds=2.0)
 
     assert states(pipeline, project_id, scene, "subtitles") == {("subtitles", None): "stale"}
     pipeline.run(project_id, scene, "subtitles")

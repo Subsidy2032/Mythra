@@ -135,6 +135,7 @@ def dependents(
 def upload_take(
     project_id: str, kind: AssetKind, asset_id: str, file: UploadFile, pipeline: PipelineDep, image: str | None = None
 ) -> Slot:
+    """Save an image you made yourself (PNG, JPEG or WebP, kept as a PNG) as a new, selected take."""
     pipeline.upload_asset(project_id, kind, asset_id, file.file.read(), image=image)
     return pipeline.asset_slot(project_id, kind, asset_id, image=image)
 

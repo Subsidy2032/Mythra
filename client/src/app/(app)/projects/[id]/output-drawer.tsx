@@ -446,6 +446,7 @@ export async function OutputDrawer({
           : undefined
       }
       views={layoutViews(project, rules, statuses, step, target, slot, numbering, script)}
+      accept={rules.upload_extensions[step.media] ?? []}
     />
   );
 }

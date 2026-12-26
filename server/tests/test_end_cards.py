@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from conftest import produce, script_dict, shot, states
 from test_assembly import RED, audio_of, color_at, mock_clip, near, tone
+from test_uploads import sideways_jpeg
 
 from server.clients.mock_client.mock_mp4 import mp4_shape
 from server.constants.ai_platforms import ModelType
@@ -159,6 +160,8 @@ def test_graphics_are_kept_as_pngs_with_their_size():
     assert read_graphic(png) == (png, 60, 40)
     converted, width, height = read_graphic(image(30, 20, (*BLUE, 255), codec="jpeg"))
     assert converted.startswith(b"\x89PNG") and (width, height) == (30, 20)
+    # One stored on its side is turned upright, and its size is what it's shown at.
+    assert read_graphic(sideways_jpeg())[1:] == (32, 64)
 
 
 def test_graphics_must_be_images_and_not_too_large(monkeypatch):

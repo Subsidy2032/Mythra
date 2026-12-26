@@ -1,7 +1,7 @@
 import logging
 
 import pytest
-from conftest import kit_project, produce, states, wav
+from conftest import kit_png, kit_project, produce, states, wav
 from sqlalchemy import func, select
 
 from server.db.tables import CharacterRow, LocationRow, ModelChoiceRow, SceneRow, SlotRow, TakeRow
@@ -75,8 +75,8 @@ def test_deleting_an_entry_removes_its_images_and_frees_its_tracks(pipeline, sto
     pipeline.add_extra_image(project_id, "character", "hero", "Side view")
     pipeline.add_location(project_id, "Town", "Dusty")
     for image in (None, "side_view"):
-        pipeline.upload_asset(project_id, "character", "hero", b"\x89PNG hero", image=image)
-    pipeline.upload_asset(project_id, "location", "town", b"\x89PNG town")
+        pipeline.upload_asset(project_id, "character", "hero", kit_png("hero"), image=image)
+    pipeline.upload_asset(project_id, "location", "town", kit_png("town"))
     pipeline.add_track(project_id, "Theme", wav(), owner=models.Owner(kind="character", id="hero"))
 
     pipeline.delete_entry(project_id, "character", "hero")

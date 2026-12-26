@@ -9,7 +9,7 @@ import threading
 from datetime import UTC, timedelta
 
 import pytest
-from conftest import DEFAULT_OUTPUTS, kit_project, make_references
+from conftest import DEFAULT_OUTPUTS, kit_mp3, kit_project, make_references
 from sqlalchemy import func, select, update
 
 from server.constants.ai_platforms import ModelType
@@ -77,7 +77,7 @@ def test_an_output_saves_beside_edits_made_since_its_run_loaded_the_scene(pipeli
     run = store.load_scene(project_id, scene)
     # Edits a person makes while the run generates: the scene's direction, another output's take, the library.
     pipeline.set_direction(project_id, scene, "Slower")
-    pipeline.upload(project_id, scene, "voice", b"line", shot="shot_02", duration_seconds=2.0)
+    pipeline.upload(project_id, scene, "voice", kit_mp3("line", 2.0), shot="shot_02", duration_seconds=2.0)
     pipeline.add_document(project_id, "Brief", "Keep it short")
 
     store.save_slot(project_id, "voice", SHOT_1, voice_take(store, project_id, run, SHOT_1))

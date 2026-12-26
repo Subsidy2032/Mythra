@@ -4,7 +4,7 @@ as references, and what another take of an output puts out of date (Pipeline.dep
 import json
 
 import pytest
-from conftest import KIT_PLATFORM, produce, script_dict, states
+from conftest import KIT_PLATFORM, kit_png, produce, script_dict, states
 
 from server.clients.errors import ProviderError
 from server.clients.video_files import video_length
@@ -90,7 +90,7 @@ def test_a_changed_take_is_in_use_and_done_until_what_it_is_made_from_changes(pi
     pipeline.select_take(project_id, produced, "keyframe", 2, shot="shot_02")
 
     # Like an uploaded take, it goes stale once what the step is made from changes.
-    pipeline.upload_asset(project_id, "character", "hero", b"\x89PNG another hero")
+    pipeline.upload_asset(project_id, "character", "hero", kit_png("another hero"))
     assert states(pipeline, project_id, produced)[("keyframe", "shot_02")] == "stale"
 
 
@@ -116,7 +116,7 @@ def test_reference_images_main_and_extra_are_changed_too(pipeline, project_id, k
     pipeline.add_character(project_id, "Hero", "A tired traveller")
     pipeline.add_extra_image(project_id, "character", "hero", "Side view")
     pipeline.generate_asset(project_id, "character", "hero")
-    pipeline.upload_asset(project_id, "character", "hero", b"\x89PNG side", image="side_view")
+    pipeline.upload_asset(project_id, "character", "hero", kit_png("side"), image="side_view")
     kit.calls.clear()
 
     change_asset(pipeline, project_id, "character", "hero", 1, "Give him a hat")
@@ -124,7 +124,7 @@ def test_reference_images_main_and_extra_are_changed_too(pipeline, project_id, k
 
     main, side = kit.calls_of(ModelType.IMAGE)
     assert main.aspect_ratio == side.aspect_ratio == "1:1"
-    assert side.reference_images == (b"\x89PNG side",)
+    assert side.reference_images == (kit_png("side"),)
     main_slot = pipeline.asset_slot(project_id, "character", "hero")
     assert main_slot.takes[-1].inputs == [TakeInput(output="reference_image/character/hero", take=1)]
     side_slot = pipeline.asset_slot(project_id, "character", "hero", image="side_view")
@@ -135,7 +135,7 @@ def test_reference_images_main_and_extra_are_changed_too(pipeline, project_id, k
 
 def test_a_must_match_props_image_can_be_changed(pipeline, project_id, kit):
     pipeline.add_prop(project_id, "Bottle", "A green glass bottle", must_match=True)
-    pipeline.upload_asset(project_id, "prop", "bottle", b"\x89PNG bottle")
+    pipeline.upload_asset(project_id, "prop", "bottle", kit_png("bottle"))
 
     change_asset(pipeline, project_id, "prop", "bottle", 1, "Remove the reflection")
 
@@ -209,8 +209,8 @@ def test_references_are_sent_after_the_take_named_in_the_words_and_recorded(pipe
 def test_an_extra_reference_image_is_named_by_its_label(pipeline, project_id, kit):
     pipeline.add_character(project_id, "Hero", "A tired traveller")
     pipeline.add_extra_image(project_id, "character", "hero", "Side view")
-    pipeline.upload_asset(project_id, "character", "hero", b"\x89PNG main")
-    pipeline.upload_asset(project_id, "character", "hero", b"\x89PNG side", image="side_view")
+    pipeline.upload_asset(project_id, "character", "hero", kit_png("main"))
+    pipeline.upload_asset(project_id, "character", "hero", kit_png("side"), image="side_view")
     kit.calls.clear()
 
     change_asset(pipeline, project_id, "character", "hero", 1, "Turn him to the side",
@@ -218,7 +218,7 @@ def test_an_extra_reference_image_is_named_by_its_label(pipeline, project_id, ki
 
     [request] = kit.calls_of(ModelType.IMAGE)
     assert "image 2 is Hero, Side view." in request.prompt
-    assert request.reference_images == (b"\x89PNG main", b"\x89PNG side")
+    assert request.reference_images == (kit_png("main"), kit_png("side"))
 
 
 @pytest.mark.parametrize(("references", "message"), [
@@ -445,7 +445,7 @@ def test_a_change_job_doesnt_wait_for_what_isnt_done(pipeline, queue, worker, pr
 def test_a_change_job_of_a_reference_image(pipeline, queue, worker, project_id):
     pipeline.add_character(project_id, "Hero", "A tired traveller")
     pipeline.add_extra_image(project_id, "character", "hero", "Side view")
-    pipeline.upload_asset(project_id, "character", "hero", b"\x89PNG side", image="side_view")
+    pipeline.upload_asset(project_id, "character", "hero", kit_png("side"), image="side_view")
     action = pipeline.asset_change_action(project_id, "character", "hero", 1, image="side_view")
     job = queue.enqueue_change(project_id, action, 1, "Give him a hat")
     assert (job.scene, job.asset_kind, job.asset_id, job.asset_image) == (None, "character", "hero", "side_view")
@@ -457,7 +457,7 @@ def test_a_change_job_of_a_reference_image(pipeline, queue, worker, project_id):
 def test_a_change_job_fails_when_its_take_is_gone(pipeline, queue, worker, project_id):
     pipeline.add_character(project_id, "Hero", "A tired traveller")
     pipeline.add_extra_image(project_id, "character", "hero", "Side view")
-    pipeline.upload_asset(project_id, "character", "hero", b"\x89PNG side", image="side_view")
+    pipeline.upload_asset(project_id, "character", "hero", kit_png("side"), image="side_view")
     action = pipeline.asset_change_action(project_id, "character", "hero", 1, image="side_view")
     queue.enqueue_change(project_id, action, 1, "Give him a hat")
     pipeline.delete_extra_image(project_id, "character", "hero", "side_view")

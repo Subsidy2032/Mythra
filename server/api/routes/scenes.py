@@ -43,6 +43,7 @@ from server.production.staging import Staging
 from server.production.steps.keyframe_step import FoundCrop
 from server.production.steps.lipsync_step import FoundSpeaker
 from server.production.target import Action
+from server.production.uploads import MEDIA_TYPES
 
 router = APIRouter(tags=["scenes"])
 SCENES = "/projects/{project_id}/scenes"
@@ -189,8 +190,9 @@ def upload_take(
     shot: str | None = None,
     effect: str | None = None,
 ) -> Slot:
-    """Save a file you made yourself as a new, selected take. A voice take's duration_seconds is read from the file
-    when it isn't given."""
+    """Save a file you made yourself as a new, selected take, once it's read as what the step makes (400 when it
+    isn't, see upload_extensions in GET /project-rules). A sound's duration_seconds is read from the file when it isn't
+    given."""
     pipeline.upload(
         project_id, scene, step, file.file.read(), shot=shot, effect=effect, duration_seconds=duration_seconds
     )
@@ -339,7 +341,8 @@ def take_file(
 def take_response(file: TakeFile, download: bool) -> Response:
     """A take's file as it's sent: download has the browser save it under its name."""
     if file.path is not None:
-        return FileResponse(file.path, filename=file.filename if download else None)
+        return FileResponse(file.path, media_type=MEDIA_TYPES.get(file.path.suffix),
+                            filename=file.filename if download else None)
     # The name is made from IDs, so it needs no quoting beyond the quotes.
     headers = {"Content-Disposition": f'attachment; filename="{file.filename}"'} if download else None
     return Response(file.data, media_type=file.media_type, headers=headers)

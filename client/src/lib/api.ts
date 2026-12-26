@@ -866,6 +866,8 @@ export type ProjectRules = {
   mix: Mix;
   // The extensions of the audio formats tracks and voice recordings can be in, such as ".mp3".
   audio_extensions: string[];
+  // The extensions of the files that can be uploaded as a take, by the media of its step; none for what can't be.
+  upload_extensions: Partial<Record<StepInfo["media"], string[]>>;
   // A model is chosen for each type, for every step of that type.
   model_types: ModelType[];
   // The type of model each step that uses one takes, by step; a project's models are changed per step.
@@ -1623,7 +1625,7 @@ export function getStaging(token: string, projectId: string, scene: number): Pro
   return request(`/projects/${encodeURIComponent(projectId)}/scenes/${scene}/staging`, { token });
 }
 
-/** Adds a file made elsewhere as a new take, in use from then on; a voice's length is read from it. */
+/** Adds a file made elsewhere as a new take, in use from then on; a sound's length is read from it. */
 export function uploadTake(token: string, projectId: string, slot: SlotRef, file: Blob, fileName: string): Promise<Slot> {
   const body = new FormData();
   body.set("file", file, fileName);

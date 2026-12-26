@@ -582,7 +582,10 @@ def test_edited_captions_make_the_scene_stale(pipeline, project_id, kit):
 
 def test_captions_that_cant_be_read_fail_the_scene(pipeline, project_id, kit):
     scene = made_scene(pipeline, project_id, kit)
-    pipeline.upload(project_id, scene, "subtitles", b"1\n00:00:01,000 --> 00:00:02,000\nAn SRT file\n")
+    captions = pipeline.read_take(project_id, scene, "subtitles").replace(b"I'm home.", b"Home at last.")
+    pipeline.upload(project_id, scene, "subtitles", captions)
+    # As captions uploaded before uploads were checked can be.
+    pipeline.take_path(project_id, scene, "subtitles").write_bytes(b"1\n00:00:01,000 --> 00:00:02,000\nAn SRT file\n")
     with pytest.raises(StepFailedError, match="don't start with WEBVTT"):
         pipeline.run(project_id, scene, "assembly")
 

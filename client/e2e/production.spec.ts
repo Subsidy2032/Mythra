@@ -641,6 +641,8 @@ test("a take can be uploaded, and a seed pinned for models that take one", async
   await openScene(page);
   await shots(page).nth(1).getByRole("link", { name: /^Keyframe/ }).click();
 
+  // The chooser offers what the API takes for the output's kind.
+  await expect(drawer(page).getByLabel(/Upload a take/)).toHaveAttribute("accept", ".png,.jpg,.jpeg,.webp");
   await drawer(page).getByLabel(/Upload a take/).setInputFiles({
     name: "frame.png",
     mimeType: "image/png",

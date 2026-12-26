@@ -251,7 +251,8 @@ def test_api_tracks(client, project_id):
     assert {key: created.json()[key] for key in ("id", "name", "description", "duration_seconds")} == {
         "id": "jingle", "name": "Jingle", "description": "Upbeat", "duration_seconds": 1.0,
     }
-    assert client.get(f"/projects/{project_id}/tracks/jingle/file").content == wav(1.0)
+    served = client.get(f"/projects/{project_id}/tracks/jingle/file")
+    assert (served.content, served.headers["content-type"]) == (wav(1.0), "audio/wav")
     assert client.patch(f"/projects/{project_id}/tracks/jingle", json={"name": "Theme"}).json()["name"] == "Theme"
     assert client.patch(f"/projects/{project_id}/tracks/jingle", json={"kind": "effect"}).json()["kind"] == "effect"
     assert client.patch(f"/projects/{project_id}/tracks/jingle", json={"kind": "noise"}).status_code == 422

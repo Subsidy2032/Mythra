@@ -90,11 +90,12 @@ def test_only_a_shots_stills_are_cropped(pipeline, project_id, produced):
 
 
 def test_a_take_that_isnt_a_picture_isnt_cropped(pipeline, project_id, produced):
-    pipeline.upload(project_id, produced, "keyframe", b"not a picture", shot="shot_02")
+    # As a take uploaded before uploads were checked can be.
+    pipeline.take_path(project_id, produced, "keyframe", shot="shot_02").write_bytes(b"not a picture")
 
     with pytest.raises(ValueError, match="isn't an image that can be read"):
-        pipeline.crop_take(project_id, produced, "keyframe", 2, HALF, shot="shot_02")
-    assert pipeline.slot(project_id, produced, "keyframe", shot="shot_02").selected == 2
+        pipeline.crop_take(project_id, produced, "keyframe", 1, HALF, shot="shot_02")
+    assert pipeline.slot(project_id, produced, "keyframe", shot="shot_02").selected == 1
 
 
 def test_a_crop_runs_inside_the_picture():

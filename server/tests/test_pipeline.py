@@ -494,12 +494,10 @@ def test_accept_keeps_a_stale_take(pipeline, project_id, kit):
     assert set(states(pipeline, project_id, scene, "voice").values()) == {"done"}
 
 
-def test_uploaded_voice_needs_a_duration_and_becomes_the_selected_take(pipeline, project_id, kit):
+def test_an_uploaded_voice_becomes_the_selected_take_with_the_length_given(pipeline, project_id, kit):
     scene = run_script(pipeline, project_id)
-    with pytest.raises(ValueError):
-        pipeline.upload(project_id, scene, "voice", b"my recording", shot="shot_01")
 
-    pipeline.upload(project_id, scene, "voice", b"my recording", shot="shot_01", duration_seconds=2.0)
+    pipeline.upload(project_id, scene, "voice", kit_mp3("my recording", 3.0), shot="shot_01", duration_seconds=2.0)
 
     take = pipeline.slot(project_id, scene, "voice", shot="shot_01").selected_take()
     assert (take.source, take.duration_seconds) == ("uploaded", 2.0)

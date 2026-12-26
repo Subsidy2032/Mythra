@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from conftest import images_to_make, make_references, produce, script_dict, shot, states
+from conftest import images_to_make, kit_png, make_references, produce, script_dict, shot, states
 
 from server.constants.ai_platforms import ModelType
 from server.production.models import Prop
@@ -37,7 +37,7 @@ def scene(pipeline, project_id, kit, fizz):
 
 def upload_references(pipeline, project_id):
     for kind, asset_id in [("prop", "fizz"), ("prop", "bottle"), ("character", "hero"), ("location", "town")]:
-        pipeline.upload_asset(project_id, kind, asset_id, f"{asset_id} ref".encode())
+        pipeline.upload_asset(project_id, kind, asset_id, kit_png(f"{asset_id} ref"))
 
 
 # The bible
@@ -107,7 +107,7 @@ def test_shots_wait_for_a_must_match_props_upload(pipeline, project_id, scene, k
     assert images_to_make(pipeline, project_id, scene) == []
     assert all("Fizz" not in request.prompt for request in kit.calls_of(ModelType.IMAGE))
 
-    pipeline.upload_asset(project_id, "prop", "fizz", b"photo of the can")
+    pipeline.upload_asset(project_id, "prop", "fizz", kit_png("photo of the can"))
     produce(pipeline, project_id, scene)
 
     assert set(states(pipeline, project_id, scene).values()) <= {"done", "skipped"}
@@ -115,7 +115,7 @@ def test_shots_wait_for_a_must_match_props_upload(pipeline, project_id, scene, k
 
 def test_asking_to_generate_a_must_match_reference_leaves_the_uploaded_one_alone(pipeline, project_id, scene, kit,
                                                                                  queue):
-    pipeline.upload_asset(project_id, "prop", "fizz", b"photo of the can")
+    pipeline.upload_asset(project_id, "prop", "fizz", kit_png("photo of the can"))
 
     with pytest.raises(ValueError, match="Upload a reference image of Fizz"):
         pipeline.generate_asset(project_id, "prop", "fizz")
@@ -127,7 +127,7 @@ def test_asking_to_generate_a_must_match_reference_leaves_the_uploaded_one_alone
 
 
 def test_uploaded_must_match_reference_survives_description_and_style_changes(pipeline, project_id, scene):
-    pipeline.upload_asset(project_id, "prop", "fizz", b"photo of the can")
+    pipeline.upload_asset(project_id, "prop", "fizz", kit_png("photo of the can"))
     assert pipeline.asset_status(project_id, "prop", "fizz").state == "done"
 
     pipeline.update_prop(project_id, "fizz", description="A taller red can")
@@ -161,7 +161,9 @@ def test_keyframe_gets_must_match_props_first_and_other_props_last(pipeline, pro
     pipeline.run(project_id, scene, "keyframe", shot="shot_01")
 
     [request] = kit.calls_of(ModelType.IMAGE)
-    assert request.reference_images == (b"fizz ref", b"hero ref", b"town ref", b"bottle ref")
+    assert request.reference_images == tuple(
+        kit_png(f"{asset_id} ref") for asset_id in ("fizz", "hero", "town", "bottle")
+    )
     assert ("Fizz (must look exactly as in its reference image: same shape, colours, label and logo): "
             "A red soda can with a white wave logo") in request.prompt
     assert "Bottle: A green glass bottle" in request.prompt
@@ -176,14 +178,14 @@ def test_video_keeps_the_product_when_the_model_takes_fewer_references(pipeline,
 
     # The kit video model takes two reference images.
     [request] = kit.calls_of(ModelType.VIDEO)
-    assert request.reference_images == (b"fizz ref", b"hero ref")
+    assert request.reference_images == (kit_png("fizz ref"), kit_png("hero ref"))
 
 
 def test_new_product_photo_makes_only_its_shots_stale(pipeline, project_id, scene):
     upload_references(pipeline, project_id)
     pipeline.run(project_id, scene, "keyframe")
 
-    pipeline.upload_asset(project_id, "prop", "fizz", b"a better photo")
+    pipeline.upload_asset(project_id, "prop", "fizz", kit_png("a better photo"))
 
     keyframes = {s.target.shot: s.state for s in pipeline.status(project_id, scene) if s.step == "keyframe"}
     assert keyframes == {"shot_01": "stale", "shot_02": "done"}
@@ -230,7 +232,8 @@ def test_api_props(client, project_id):
     assert updated.json()["must_match"] is False
     assert [p["id"] for p in client.get(f"/projects/{project_id}").json()["props"]] == ["fizz", "lamp"]
 
-    upload = client.post(f"/projects/{project_id}/assets/prop/fizz/takes", files={"file": ("fizz.png", b"photo")})
+    upload = client.post(f"/projects/{project_id}/assets/prop/fizz/takes",
+                         files={"file": ("fizz.png", kit_png("photo"))})
     assert upload.status_code == 201
-    assert client.get(f"/projects/{project_id}/assets/prop/fizz/file").content == b"photo"
+    assert client.get(f"/projects/{project_id}/assets/prop/fizz/file").content == kit_png("photo")
     assert client.post(f"/projects/{project_id}/assets/prop/nope/jobs").status_code == 400

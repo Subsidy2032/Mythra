@@ -36,6 +36,7 @@ from server.api.schemas import (
 from server.constants.ai_platforms import ModelType
 from server.deployment.demo import guest_id_suffix
 from server.production.models import Character, Location, ModelChoice, Project, Prop, Shot
+from server.production.uploads import MEDIA_TYPES
 from server.production.workflow import workflow_files
 
 router = APIRouter(tags=["projects"])
@@ -170,12 +171,14 @@ def clone_narrator_voice(
 
 @router.get(PROJECT + "/characters/{character_id}/voice-sample/file", response_class=FileResponse)
 def character_voice_sample(project_id: str, character_id: str, pipeline: PipelineDep) -> FileResponse:
-    return FileResponse(pipeline.voice_sample_path(project_id, character_id))
+    path = pipeline.voice_sample_path(project_id, character_id)
+    return FileResponse(path, media_type=MEDIA_TYPES.get(path.suffix))
 
 
 @router.get(PROJECT + "/narrator/voice-sample/file", response_class=FileResponse)
 def narrator_voice_sample(project_id: str, pipeline: PipelineDep) -> FileResponse:
-    return FileResponse(pipeline.voice_sample_path(project_id, None))
+    path = pipeline.voice_sample_path(project_id, None)
+    return FileResponse(path, media_type=MEDIA_TYPES.get(path.suffix))
 
 
 @router.delete(PROJECT + "/characters/{character_id}", status_code=204, dependencies=[CharacterFree])

@@ -78,13 +78,21 @@ Go by what the code can reach, not by what the title says. When unsure whether i
 
 ### Reading
 
-Start a reviewer with the Agent tool: `subagent_type: "general-purpose"`, with `effort` set to that level. It starts cold, so give it the branch, the diff's command, the backlog item, the pull request's body, and which risks above apply. Ask it to only read and report, changing nothing and touching no running stack: for each flaw, the file and line, the exact steps or input that cause it, what goes wrong, and how sure it is. Have it look for:
+**Review only this pull request. Don't drift.** This is a strict rule, for you and for every agent you start:
 
-- wrong behaviour: edge cases, threads and workers racing, a failure halfway, a cancel or a restart in the middle, and the callers the diff doesn't show;
-- for anything that reaches a provider, every path to a call, and for each, what stops it from running unasked or twice;
+- **Start from the diff's lines**, and open other code only to answer a question about one of them: what calls a function the diff changed, what a changed value reaches, whether a changed doc is true. Before opening a file, be able to say which changed line it's for. If you can't, don't open it.
+- **Go one step out from the change**: the direct callers and users of what it changed. Go further only to follow a specific failure the change causes, and stop once it's confirmed or ruled out.
+- **Leave everything else alone**: migrations, history, tags, other features and other pull requests, unless the diff changes them or one of its lines depends on them.
+- **Don't look for flaws that were there before.** One met on the way gets a single line, and isn't looked into, unless the change makes it worse.
+- **Stop when the diff's lines have been checked.** The effort says how hard to think about the change, never how much of the repository to read.
+
+Start a reviewer with the Agent tool: `subagent_type: "general-purpose"`, with `effort` set to that level. It starts cold, so give it the branch, the diff's command, the backlog item, the pull request's body, and which risks above apply. **Copy the rule above into its prompt, word for word**: it can't see this file. If it drifts all the same, tell it to stop and report. Ask it to only read and report, changing nothing and touching no running stack: for each flaw, the file and line, the exact steps or input that cause it, what goes wrong, and how sure it is. Have it look for:
+
+- wrong behaviour: edge cases, threads and workers racing, a failure halfway, a cancel or a restart in the middle, and the direct callers of what changed, which the diff doesn't show;
+- for anything in the change that reaches a provider, every path to a call that it adds or alters, and for each, what stops it from running unasked or twice;
 - what the item asked for and the change doesn't do, and what the body says that isn't so;
 - tests that would pass without the change, or depend on chance;
-- `CLAUDE.md`'s conventions, and docs that no longer say what the code does.
+- `CLAUDE.md`'s conventions, and docs that the change made untrue.
 
 Meanwhile, do your own reading. **Don't run the server's and the client's suites on a branch whose code hasn't changed since it was opened**: they're checked to pass when each pull request is opened. Run them when there's something new to check: after a fix (step 3), when bringing the base in changed code rather than only docs or skills, or on a draft, to see its failure. The server's run and the client's don't depend on each other, so run them at the same time, in the background: `scripts/server-tests.sh`, and from `client/` `npm test`, `npm run lint`, `npm run typecheck` and `npx playwright test`.
 

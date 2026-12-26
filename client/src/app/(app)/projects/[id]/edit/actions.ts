@@ -43,6 +43,7 @@ import {
   validateProject,
   type EntryInput,
   type EntryKind,
+  type ModelChoices,
   type ProjectInput,
 } from "@/lib/project-form";
 import { getSessionToken } from "@/lib/session";
@@ -59,12 +60,18 @@ const isEmpty = (fields: object) => Object.keys(fields).length === 0;
  * it deletes what was removed from the form (characters, locations, props, their extra images, tracks and documents),
  * then changes the project's fields, its steps' models and its models' seeds, its characters, locations and props
  * (adding new ones, setting their seeds, uploading the images chosen, setting voices), the narrator's voice, and its
- * tracks (with new audio, if chosen) and documents.
+ * tracks (with new audio, if chosen) and documents. startedModels: each type's model as the form started from the
+ * project, so only the types changed in it are sent.
  *
  * Each change is its own request, so one that fails leaves those before it saved, and the error says so. Sending the
  * form again can't add anything twice: IDs are made from names, and the API refuses one that's taken.
  */
-export async function saveProject(projectId: string, _state: SaveState, formData: FormData): Promise<SaveState> {
+export async function saveProject(
+  projectId: string,
+  startedModels: ModelChoices,
+  _state: SaveState,
+  formData: FormData,
+): Promise<SaveState> {
   const token = await getSessionToken();
   if (!token) redirect("/login");
   const input = fromFormData(formData);
@@ -100,7 +107,7 @@ export async function saveProject(projectId: string, _state: SaveState, formData
     return errorState(error);
   }
   try {
-    await saveChanges(token, project, input, rules.model_steps, speakingType(workflow, rules), pngs);
+    await saveChanges(token, project, startedModels, input, rules.model_steps, speakingType(workflow, rules), pngs);
   } catch (error) {
     const state = errorState(error);
     // Every change saves the project, which counts its versions.
@@ -125,6 +132,7 @@ const keptIds = (items: { id?: string }[]) => new Set(items.flatMap((item) => (i
 async function saveChanges(
   token: string,
   project: Project,
+  startedModels: ModelChoices,
   input: ProjectInput,
   modelSteps: Record<string, string>,
   speaking: string | null,
@@ -175,7 +183,7 @@ async function saveChanges(
   if (input.workflow !== project.workflow || !sameChoices) {
     await setProjectWorkflow(token, projectId, input.workflow, choices);
   }
-  for (const [step, model] of changedStepModels(project.model_choices, modelSteps, input.models)) {
+  for (const [step, model] of changedStepModels(project.model_choices, modelSteps, input.models, startedModels)) {
     await setStepModel(token, projectId, step, model);
   }
   for (const [type, seed] of changedSeeds(project.seeds, input.seeds)) {

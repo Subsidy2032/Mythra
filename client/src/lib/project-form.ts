@@ -627,16 +627,28 @@ export function apiModels(models: ModelChoices): Record<string, ApiModelChoice> 
   );
 }
 
-/** The model each type starts with: its default model, or else the first one offered. */
+/** The model each type starts with: its default model, or where that can't run, the first one that can. */
 export function initialModels(models: Model[], modelTypes: ModelType[]): ModelChoices {
   const choices: ModelChoices = {};
   for (const type of modelTypes) {
-    // A model that can't run (its provider's API key isn't set) isn't chosen for the user.
+    // A model that can't run here isn't chosen for the user, whatever the reason: its provider's API key isn't set, its
+    // libraries aren't on this server, or a public demo doesn't run it.
     const offered = models.filter((model) => model.type === type && model.unavailable === null);
     const model = offered.find((candidate) => candidate.is_default) ?? offered[0];
     if (model) choices[type] = { platform: model.platform, modelId: model.id };
   }
   return choices;
+}
+
+/**
+ * What a new project's form says by a type whose default model can't run here, with the API's reason, while another is
+ * chosen for it: initialModels takes the first that can run, which may be one that's paid for. Null otherwise.
+ */
+export function defaultModelNote(models: Model[], type: ModelType, choice: ModelRef | undefined): string | null {
+  const standard = models.find((model) => model.type === type && model.is_default);
+  if (!standard?.unavailable || !choice) return null;
+  if (modelKey(choice) === modelKey({ platform: standard.platform, modelId: standard.id })) return null;
+  return `The default, ${standard.id} (${standard.platform}), can't run here, so another is chosen. ${standard.unavailable}`;
 }
 
 /** The catalog model a choice refers to, if it's offered. */
@@ -663,16 +675,24 @@ export function modelsByType(choices: Record<string, ApiModelChoice>, modelSteps
   return models;
 }
 
-/** The steps whose model has to change for each step of a type to use the model chosen for it, with that model. */
+/**
+ * The steps whose model has to change, each with its new one: for each type whose model isn't the one the form started
+ * with (started, from modelsByType), its steps that use another. A type left as it was sends nothing, so a step given
+ * its own model keeps it, and one without a saved choice isn't given a model that may not be able to run. A saved model
+ * that's no longer listed counts as changed, since the form started from another in its place.
+ */
 export function changedStepModels(
   choices: Record<string, ApiModelChoice>,
   modelSteps: Record<string, ModelType>,
   models: ModelChoices,
+  started: ModelChoices,
 ): [string, ApiModelChoice][] {
   return Object.entries(modelSteps).flatMap(([step, type]) => {
     const model = models[type];
+    const before = started[type];
+    if (!model || (before && modelKey(before) === modelKey(model))) return [];
     const current = choices[step];
-    if (!model || (current?.platform === model.platform && current.model_id === model.modelId)) return [];
+    if (current?.platform === model.platform && current.model_id === model.modelId) return [];
     return [[step, { platform: model.platform, model_id: model.modelId }]];
   });
 }

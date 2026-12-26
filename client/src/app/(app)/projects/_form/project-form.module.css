@@ -191,6 +191,12 @@
   color: var(--muted);
 }
 
+/* Said by a type's model: its default can't run here. */
+.modelNote {
+  font-size: 0.8rem;
+  color: var(--warning);
+}
+
 /* Adds a character, track or document: a dashed tile under the section's list. */
 .form .add {
   display: flex;

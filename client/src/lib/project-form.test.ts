@@ -6,6 +6,7 @@ import {
   changedStepModels,
   chosenModel,
   commonAspectRatios,
+  defaultModelNote,
   FALLBACK_ASPECT_RATIOS,
   fromFormData,
   idFromName,
@@ -512,12 +513,27 @@ describe("a saved project's models", () => {
   it("change on each step of a type whose model was changed", () => {
     // The keyframe step already uses the new model; voice has none chosen, so it stays.
     const choices = { reference_image: old, keyframe: { platform: "fake", model_id: "new" } };
-    expect(changedStepModels(choices, STEPS, { image: { platform: "fake", modelId: "new" } })).toEqual([
+    const image = { platform: "fake", modelId: "new" };
+    expect(changedStepModels(choices, STEPS, { image }, modelsByType(choices, STEPS))).toEqual([
       ["reference_image", { platform: "fake", model_id: "new" }],
     ]);
-    expect(changedStepModels(choices, STEPS, modelsByType(choices, STEPS))).toEqual([
-      ["keyframe", { platform: "fake", model_id: "old" }],
+  });
+
+  it("change when the saved one is no longer listed, so the form started from another", () => {
+    const retired = { platform: "fake", model_id: "retired" };
+    const choices = { reference_image: retired, keyframe: retired };
+    const image = { platform: "fake", modelId: "new" };
+    expect(changedStepModels(choices, STEPS, { image }, modelsByType(choices, STEPS))).toEqual([
+      ["reference_image", { platform: "fake", model_id: "new" }],
+      ["keyframe", { platform: "fake", model_id: "new" }],
     ]);
+  });
+
+  it("stay as they are when the type's model wasn't changed, on a step with its own or none", () => {
+    const steps = { ...STEPS, plate: "image" };
+    const choices = { reference_image: old, keyframe: { platform: "fake", model_id: "new" } };
+    const started = modelsByType(choices, steps);
+    expect(changedStepModels(choices, steps, started, started)).toEqual([]);
   });
 });
 
@@ -533,14 +549,29 @@ describe("models", () => {
     });
   });
 
+  const keyless = {
+    unavailable: "Kling's API key isn't set. Add it in Settings to use its models.",
+    unavailable_kind: "api_key" as const,
+  };
+
   it("doesn't start a type with a model that can't run, even its default", () => {
-    const keyless = {
-      unavailable: "Kling's API key isn't set. Add it in Settings to use its models.",
-      unavailable_kind: "api_key" as const,
-    };
     const offered = [apiModel({ type: "video", id: "kling", is_default: true, ...keyless }), model("video", "clip")];
     expect(initialModels(offered, ["video"])).toEqual({ video: { platform: "fake", modelId: "clip" } });
     expect(initialModels([offered[0]], ["video"])).toEqual({});
+  });
+
+  it("says when a type's default can't run and another is chosen", () => {
+    const offered = [apiModel({ type: "video", id: "kling", is_default: true, ...keyless }), model("video", "clip")];
+    const clip = { platform: "fake", modelId: "clip" };
+    expect(defaultModelNote(offered, "video", clip)).toBe(
+      "The default, kling (fake), can't run here, so another is chosen. " +
+        "Kling's API key isn't set. Add it in Settings to use its models.",
+    );
+    expect(defaultModelNote(offered, "video", undefined)).toBeNull();
+    expect(defaultModelNote(offered, "video", { platform: "fake", modelId: "kling" })).toBeNull();
+    // A default that can run, and a type without one.
+    expect(defaultModelNote(models, "image", { platform: "fake", modelId: "small" })).toBeNull();
+    expect(defaultModelNote(models, "video", clip)).toBeNull();
   });
 
   it("finds the model a choice refers to", () => {

@@ -89,12 +89,15 @@ class Ledger:
         take: int | None = None,
     ) -> list[Priced]:
         """Record calls made for one purpose (a take of an output, a suggestion), pricing each; returns their costs.
-        take is the take they made, None when it wasn't made or saved."""
+        take is the take they made, None when it wasn't made or saved. A call refused for a rate limit
+        before anything was made cost nothing, whether or not its model has a price."""
         calls = list(calls)
         if not calls:
             return []
         prices = self.prices.current_prices()
-        priced = [prices.cost(call.model, call.usage) for call in calls]
+        priced = [
+            Priced(Decimal(0)) if call.nothing_made else prices.cost(call.model, call.usage) for call in calls
+        ]
         with self.sessions.begin() as session:
             slot_id = None
             if project_id is not None and step is not None and target is not None:

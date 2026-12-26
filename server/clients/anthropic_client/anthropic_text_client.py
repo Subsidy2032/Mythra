@@ -18,7 +18,7 @@ from typing import Any
 import anthropic
 from anthropic.types.beta import BetaMessage, BetaUsage
 
-from server.clients.anthropic_client.anthropic_client import AnthropicClient, ClaudeApiError, refusal
+from server.clients.anthropic_client.anthropic_client import AnthropicClient, ClaudeApiError, claude, refusal
 from server.clients.errors import ProviderError
 from server.clients.image_files import image_type
 from server.clients.payloads import TextInput
@@ -70,12 +70,12 @@ class AnthropicTextClient(AnthropicClient[TextInput, str], model_type=ModelType.
     )
 
     def generate(self, input_data: TextInput, seed: int | None = None) -> str:
-        client = anthropic.Anthropic(api_key=self.api_key())
+        client = claude(self.api_key())
         try:
             with client.beta.messages.stream(**request_params(self.model.id, input_data)) as stream:
                 message = stream.get_final_message()
         except anthropic.APIStatusError as error:
-            raise refusal(error, self.model.id) from error
+            raise refusal(error, self.model.id, submits=True) from error
         except anthropic.APIConnectionError as error:
             raise ClaudeApiError("busy", f"The Claude API isn't reachable: {error}") from error
         self.usage = billed(message.usage)

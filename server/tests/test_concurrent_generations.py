@@ -9,28 +9,17 @@ import threading
 from datetime import UTC, timedelta
 
 import pytest
-from conftest import (
-    DEFAULT_OUTPUTS,
-    KIT_MODELS,
-    KIT_PLATFORM,
-    KIT_VOICE,
-    QUIET_PLATFORM,
-    QUIET_SPEECH,
-    kit_project,
-    make_references,
-)
-from sqlalchemy import delete, func, select, update
+from conftest import DEFAULT_OUTPUTS, kit_project, make_references
+from sqlalchemy import func, select, update
 
-from server.constants.ai_platforms import ModelType, Platform
-from server.db.engine import make_session_factory
-from server.db.tables import ChargeRow, LimitUseRow, ModelRow, PlatformRow, ProjectRow
+from server.constants.ai_platforms import ModelType
+from server.db.tables import LimitUseRow
 from server.production.context import StepContext
-from server.production.jobs import DailyLimitError, JobFinishedError, JobQueue, ProjectBusyError
+from server.production.jobs import DailyLimitError, JobFinishedError, ProjectBusyError
 from server.production.limits import Limit, Limits
-from server.production.media import MediaStore
 from server.production.models import Slot
-from server.production.pipeline import STEPS_BY_NAME, Pipeline
-from server.production.store import ConcurrentEditError, ProjectStore
+from server.production.pipeline import STEPS_BY_NAME
+from server.production.store import ConcurrentEditError
 from server.production.target import Action, Target
 from server.production.worker import Worker
 
@@ -375,47 +364,6 @@ def test_what_an_unfinished_job_will_still_work_on(pipeline, queue, project_id):
 
 
 # Workers running generations side by side
-
-
-@pytest.fixture
-def live_sessions(db_engine):
-    """Sessions that commit, so a worker's threads each have their own connection. What a test made is deleted
-    when it ends: its projects (with their jobs, scenes and takes), the kit catalog, the kit models' uses and the
-    record of their calls, which outlives the projects."""
-    sessions = make_session_factory(db_engine)
-    kit_platforms = [KIT_PLATFORM, QUIET_PLATFORM]
-
-    def clean():
-        with sessions.begin() as session:
-            session.execute(delete(ProjectRow).where(ProjectRow.id.in_(["test-movie", "other-movie"])))
-            session.execute(delete(ModelRow).where(ModelRow.platform.in_(kit_platforms)))
-            session.execute(delete(PlatformRow).where(PlatformRow.name.in_(kit_platforms)))
-            session.execute(delete(LimitUseRow).where(LimitUseRow.limit_key.startswith("kit/")))
-            session.execute(delete(ChargeRow).where(ChargeRow.model.startswith("kit/")))
-
-    clean()
-    yield sessions
-    clean()
-
-
-@pytest.fixture
-def live_pipeline(live_sessions, tmp_path, kit):
-    store = ProjectStore(live_sessions, MediaStore(tmp_path / "media"))
-    store.add_platform(Platform(KIT_PLATFORM, default_voice=KIT_VOICE))
-    store.add_platform(Platform(QUIET_PLATFORM))
-    for model in [*KIT_MODELS, QUIET_SPEECH]:
-        store.add_model(model)
-    return Pipeline(store)
-
-
-@pytest.fixture
-def live_queue(live_sessions):
-    return JobQueue(live_sessions)
-
-
-@pytest.fixture
-def live_project(live_pipeline):
-    return kit_project(live_pipeline, "Test Movie", style="Muted film look")
 
 
 def make_worker(pipeline, queue, limits=None, threads=4):

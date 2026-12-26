@@ -14,7 +14,7 @@ from test_suggestions import DRAFT, kit_defaults  # noqa: F401 (a fixture)
 from server.clients.base_client import MissingApiKeyError, NotInstalledError, PlatformNotRunError
 from server.clients.byteplus_client import modelark_api
 from server.clients.elevenlabs_client import elevenlabs_api
-from server.clients.errors import ProviderError, http_kind
+from server.clients.errors import ProviderError, RateLimit, http_kind
 from server.clients.google_client import gemini_api
 from server.clients.kling_client import kling_api
 from server.clients.local_client import ollama_text
@@ -105,6 +105,14 @@ def test_a_kling_refusal_inside_a_200_answer_goes_by_its_code(monkeypatch):
     )
 
 
+def test_a_kling_rate_limit_inside_a_200_answer_is_one_too(monkeypatch):
+    refused = json_body({"code": 1303, "message": "Too many tasks", "data": None})
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout: refused)
+
+    error = raised(lambda: kling_api.create_task("key", "/omni-video/kling-4.0", {}))
+    assert (error.kind, error.rate_limit) == ("busy", RateLimit(None, nothing_made=True))
+
+
 @pytest.mark.parametrize(("status", "detail", "kind"), [
     (401, {"status": "quota_exceeded", "message": "This request exceeds your quota"}, "setup"),
     (429, {"status": "too_many_concurrent_requests", "message": "Too many"}, "busy"),
@@ -120,11 +128,59 @@ def test_elevenlabs_statuses_say_more_than_its_http_status(monkeypatch, status, 
     (400, "moderation_blocked", "refused"),
     (429, "insufficient_quota", "setup"),
     (429, "rate_limit_exceeded", "busy"),
+    (429, "billing_not_active", "setup"),
+    (429, "project_spend_limit_exceeded", "setup"),
     (400, None, "invalid"),
 ])
 def test_openais_codes_say_more_than_its_http_status(monkeypatch, status, code, kind):
     answering(monkeypatch, status, {"error": {"message": "Refused", "code": code}})
-    assert raised(lambda: openai_api.post("/images/generations", {"model": "m"}, "key")).kind == kind
+    error = raised(lambda: openai_api.post("/images/generations", {"model": "m"}, "key"))
+    assert error.kind == kind
+    # A 429 about the account isn't waited for.
+    assert (error.rate_limit is not None) == (status == 429 and kind == "busy")
+
+
+def test_openai_can_say_that_waiting_wont_help(monkeypatch):
+    headers = Message()
+    headers["x-should-retry"] = "false"
+
+    def refuse(request, timeout):
+        body = json_body({"error": {"message": "Too large", "code": "rate_limit_exceeded"}})
+        raise urllib.error.HTTPError(request.full_url, 429, "Refused", headers, body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    error = raised(openai_images)
+    assert (error.kind, error.rate_limit) == ("busy", None)
+
+
+def quota(name: str) -> dict:
+    return {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [{"quotaId": name}]}
+
+
+def retry_info(delay: str) -> dict:
+    return {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay}
+
+
+PER_MINUTE, PER_DAY = "GenerateRequestsPerMinutePerProjectPerModel", "GenerateRequestsPerDayPerProjectPerModel"
+
+
+@pytest.mark.parametrize(("details", "limit"), [
+    ([quota(PER_MINUTE), retry_info("34.07s")], RateLimit(34.07, nothing_made=True)),
+    ([quota(PER_MINUTE)], RateLimit(None, nothing_made=True)),
+    ([retry_info("3s")], RateLimit(3, nothing_made=True)),
+    # A used-up day, whatever wait it gives, and a refusal that doesn't say what was used up.
+    ([quota(PER_DAY), retry_info("3s")], None),
+    ([quota(PER_MINUTE), quota(PER_DAY), retry_info("3s")], None),
+    ([retry_info("soon")], None),
+    ([quota("Something")], None),
+    (["not an object", {"violations": "none"}], None),
+    (None, None),
+])
+def test_a_gemini_quota_is_waited_for_only_when_its_details_say_that_helps(monkeypatch, details, limit):
+    answering(monkeypatch, 429, {"error": {"message": "Quota exceeded", "status": "RESOURCE_EXHAUSTED",
+                                           "details": details}})
+    error = raised(lambda: gemini_api.create_interaction({"model": "m"}, "key"))
+    assert (error.kind, error.rate_limit) == ("busy", limit)
 
 
 @pytest.mark.parametrize(("status", "said", "kind"), [
@@ -166,6 +222,9 @@ def openai_images():
     (lambda: elevenlabs_api.subscription("key"), 401, {"detail": {"status": "quota_exceeded", "message": "X"}}, True),
     (lambda: elevenlabs_api.subscription("key"), 401, {"detail": {"status": "invalid_api_key"}}, False),
     (openai_images, 429, {"error": {"message": "X", "code": "insufficient_quota"}}, True),
+    (openai_images, 429, {"error": {"message": "X", "code": None, "type": "insufficient_quota"}}, True),
+    (openai_images, 429, {"error": {"message": "X", "code": "credit_balance_exhausted"}}, True),
+    (openai_images, 429, {"error": {"message": "X", "code": "billing_not_active"}}, False),
     (openai_images, 401, {"error": {"message": "X", "code": "invalid_api_key"}}, False),
     (lambda: modelark_api.create_task("key", {}), 403, {"error": {"code": "AccountOverdueError"}}, True),
     (lambda: modelark_api.create_task("key", {}), 429, {"error": {"code": "QuotaExceeded.Trial"}}, True),

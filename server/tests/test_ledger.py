@@ -8,6 +8,7 @@ import pytest
 from conftest import KIT_PRICES, kit_project, produce
 from sqlalchemy import delete, select
 
+from server.clients.errors import ProviderError, RateLimit
 from server.constants.ai_platforms import ModelType
 from server.costs.ledger import Spent, TakesPerOutput
 from server.costs.prices import Prices
@@ -74,6 +75,25 @@ def test_a_model_without_a_price_records_its_usage_with_no_cost(pipeline, projec
     assert row.cost is None and row.usage["input_tokens"] > 0
     assert pipeline.ledger.take_costs(project_id, "script", SCRIPT) == {1: None}
     assert pipeline.ledger.project_spending(project_id).total == Spent(Decimal(0), unpriced=1)
+
+
+@pytest.mark.parametrize(("nothing_made", "cost", "unpriced"), [(True, Decimal(0), 0), (False, None, 1)],
+                         ids=["submitting", "asking about a task"])
+def test_only_a_call_refused_before_anything_was_made_costs_nothing_without_a_price(
+    pipeline, project_id, kit, db_sessions, nothing_made, cost, unpriced
+):
+    def refuse(prompt):
+        raise ProviderError("busy", "HTTP 429", rate_limit=RateLimit(nothing_made=nothing_made))
+
+    kit.handlers[ModelType.TEXT] = refuse
+    scene = pipeline.new_scene(project_id)
+    with pytest.raises(StepFailedError):
+        pipeline.run(project_id, scene, "script")
+
+    [row] = charges(db_sessions)
+    assert (row.succeeded, row.usage, row.cost) == (False, {}, cost)
+    # A task given up on may have been paid for, so without a price, its cost isn't known.
+    assert pipeline.ledger.project_spending(project_id).total == Spent(Decimal(0), unpriced=unpriced)
 
 
 def test_a_change_is_recorded_as_one(priced, pid, kit, user, db_sessions):

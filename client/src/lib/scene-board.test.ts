@@ -11,6 +11,7 @@ import {
   editsWait,
   filmStep,
   filmWaitsFor,
+  imagesToAskFor,
   imagesToMake,
   makingInScene,
   outputKey,
@@ -19,6 +20,7 @@ import {
   sceneProblem,
   progressOf,
   refusedOutputs,
+  runMayMake,
   runSummary,
   shotWaitsFor,
   slotOf,
@@ -56,6 +58,7 @@ function status(step: string, target: Partial<Target> = {}, fields: Partial<Slot
     seed: null,
     seed_from: null,
     waits_for: [],
+    remade_after: [],
     ...fields,
   };
 }
@@ -281,6 +284,29 @@ it("leaves out of a run what a step refuses to make and what waits for it, and s
     { outputs: "Sound effects · Shot 2, Effect 2 and Subtitles", reason: late },
   ]);
   expect(refusedOutputs(buildBoard(STEPS, STATUS, SCRIPT, []), labels)).toEqual([]);
+});
+
+it("lists apart what a run may go on to make: what it puts out of date, and what waits for images being made", () => {
+  const at = (step: string, target: Partial<Target>) => ({ step, target: { ...NO_TARGET, ...target } });
+  const image = { scene: null, asset_kind: "character", asset_id: "mara" } as const;
+  const statuses = [
+    status("script"),
+    status("reference_image", image, { state: "pending", selected: null, takes: 0 }),
+    status("keyframe", { shot: "shot_01" }, { state: "stale" }),
+    status("video", { shot: "shot_01" }, { remade_after: [at("keyframe", { shot: "shot_01" })] }),
+    // It's behind one the run doesn't make while the image isn't being made.
+    status("keyframe", { shot: "shot_02" }, { state: "stale", ready: false, waits_for: [at("reference_image", image)] }),
+    status("video", { shot: "shot_02" }, { remade_after: [at("keyframe", { shot: "shot_02" })] }),
+    status("music"),
+  ];
+  const may = (jobs: ReturnType<typeof job>[]) => runMayMake(buildBoard(STEPS, statuses, SCRIPT, jobs)).map(({ keys }) => keys);
+
+  expect(may([])).toEqual([["video/shot_01"]]);
+
+  const making = job({ kind: "generate_asset", scene: null, step: "reference_image", asset_kind: "character", asset_id: "mara" });
+  expect(may([making]).map((keys) => [...keys].sort())).toEqual([["keyframe/shot_02"], ["video/shot_01", "video/shot_02"]]);
+  const images = (jobs: ReturnType<typeof job>[]) => imagesToAskFor(waitingImages(buildBoard(STEPS, statuses, SCRIPT, jobs)));
+  expect([images([]).length, images([making]).length]).toEqual([1, 0]);
 });
 
 it("counts what running the scene would make, by step", () => {

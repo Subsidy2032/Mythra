@@ -13,6 +13,7 @@ import textwrap
 from server.production.captions import Cue, render_webvtt
 from server.production.names import names
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput
+from server.production.steps.lipsync_step import LipSyncStep
 from server.production.target import Target
 from server.production.timing import (
     BedTime,
@@ -54,9 +55,12 @@ class SubtitlesStep(Step):
         return [("script", target), *lines]
 
     def affected_by(self, ctx, target):
-        # The cues are timed by each shot's clip as made (read from its file), so another video take can move them.
-        picture = ctx.workflow.picture.NAME
-        shots = [(picture, Target.for_shot(target.scene_number, shot.assigned_id)) for shot in ctx.shots()]
+        # The cues are timed by each shot's clip as made (read from its file), lip-synced where it is, so another take
+        # of either can move them.
+        makers = [ctx.workflow.picture.NAME, *([LipSyncStep.NAME] if ctx.workflow.uses(LipSyncStep.NAME) else [])]
+        shots = [
+            (maker, Target.for_shot(target.scene_number, shot.assigned_id)) for shot in ctx.shots() for maker in makers
+        ]
         return [*self.dependencies(ctx, target), *shots]
 
     def plan(self, ctx, target):

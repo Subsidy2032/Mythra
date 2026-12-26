@@ -242,6 +242,9 @@ export type SlotStatus = {
   // reference images that aren't done, outputs that need the user first, and outputs their step refuses to make. A
   // scene run stops before an output with any, or with needs or a refusal of its own.
   waits_for: Output[];
+  // While it doesn't need work: the outputs that do and that it's made from, directly or through others that don't.
+  // Making one of them may put it out of date, and a scene run then makes it again.
+  remade_after: Output[];
 };
 
 /** Where an output's seed comes from: its own pinned one, its entry's, or the project's for its model's type. */

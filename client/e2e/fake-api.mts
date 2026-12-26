@@ -654,6 +654,7 @@ type FakeStatus = {
   seed_from: string | null;
   needs: string | null;
   refusal: string | null;
+  remade_after: { step: string; target: FakeTarget }[];
   settings: FakeSlot["settings"];
   waits_for: { step: string; target: FakeTarget }[];
 };
@@ -1039,7 +1040,11 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
     const row = { step, target: at, state, ready: ready && !needs, takes: slot?.takes.length ?? 0, selected: slot?.selected ?? null };
     const waits_for = NEEDS_WORK.includes(state) ? waitsFrom(deps) : [];
     const refusal = !skip && row.ready ? refused : null;
-    rows.push({ ...row, message, needs, refusal, settings: slot?.settings ?? {}, waits_for, ...seed });
+    // While it's done: what needs work that it's made from, directly or through others that don't.
+    const sources = deps.flatMap(([from, where]) => rowOf(from, where) ?? []);
+    const remade_after = NEEDS_WORK.includes(state) ? [] : sources.flatMap((each) =>
+      NEEDS_WORK.includes(each.state) ? [{ step: each.step, target: each.target }] : each.remade_after);
+    rows.push({ ...row, message, needs, refusal, settings: slot?.settings ?? {}, waits_for, remade_after, ...seed });
   };
   const sceneTarget = target({ scene: scene.number });
   add("script", sceneTarget, false, true);
@@ -1061,7 +1066,7 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
       ? `Upload a reference image of ${entry.name}: it must match the real object exactly, so it isn't generated`
       : null;
     rows.push({ step: "reference_image", target: at, state: made ? "done" : "pending", ready: !needs, takes: made ? 1 : 0,
-                selected: made ? 1 : null, message: null, needs, refusal: null, settings: {}, waits_for: [],
+                selected: made ? 1 : null, message: null, needs, refusal: null, settings: {}, waits_for: [], remade_after: [],
                 ...seedOf(project, "reference_image", at, null) });
   }
   // A shot's reference images, which its keyframe and video are drawn with and wait for.
@@ -1080,7 +1085,7 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
     const ready = satisfied(...image);
     rows.push({ step: "set", target: setAt, state: made ? "done" : "pending", ready, takes: made ? 1 : 0,
                 selected: made ? 1 : null, message: null, needs: null, refusal: null, settings: {},
-                waits_for: made || ready ? [] : [{ step: image[0], target: image[1] }], seed: null, seed_from: null });
+                waits_for: made || ready ? [] : [{ step: image[0], target: image[1] }], remade_after: [], seed: null, seed_from: null });
     add("staging", sceneTarget, false, scripted && made, null, [["set", setAt]]);
   }
   for (const shot of shots) {
@@ -1375,7 +1380,7 @@ function filmStatus(project: Project): FakeStatus[] {
     rows.push({
       step, target: target({}), state, ready: !waiting.length && captionsDone, takes: slot?.takes.length ?? 0,
       selected: slot?.selected ?? null, message, seed: null, seed_from: null, needs: null, refusal: null, settings: {},
-      waits_for: NEEDS_WORK.includes(state) ? waiting : [],
+      waits_for: NEEDS_WORK.includes(state) ? waiting : [], remade_after: [],
     });
   }
   return rows;
@@ -3003,7 +3008,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
               ? `Upload a reference image of ${entry.name}: it must match the real object exactly, so it isn't generated`
               : null;
             return { step: "reference_image", target: at, state: made ? "done" : "pending", ready: !needs,
-                     takes: made ? 1 : 0, selected: made ? 1 : null, message: null, needs, refusal: null, settings: {}, waits_for: [],
+                     takes: made ? 1 : 0, selected: made ? 1 : null, message: null, needs, refusal: null, settings: {}, waits_for: [], remade_after: [],
                      ...seedOf(project, "reference_image", at, null) };
           }),
         ),

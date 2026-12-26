@@ -169,6 +169,26 @@ test("running the scene says what it will make, and its shots wait for the refer
   await expect(shots(page).nth(2).getByRole("link", { name: "Lip sync: Done, take 1" })).toBeVisible();
 });
 
+test("running the scene while its reference images are made says what it goes on to, and what that costs", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  await openScene(page);
+  await page.getByRole("button", { name: "Make the reference images" }).click();
+  await expect(page.getByRole("button", { name: "Making the reference images…" })).toBeDisabled();
+
+  await page.getByRole("button", { name: "Run scene" }).click();
+  const dialog = page.getByRole("dialog", { name: "Run scene 1?" });
+  await expect(dialog).toContainText("That's about $0.14, at one take of each.");
+  await expect(dialog.getByRole("list", { name: "It may also make" }).getByRole("listitem")).toHaveText([
+    "Keyframe2about $0.08",
+    "Video2about $1.60",
+    "Lip sync1about $0.30",
+    "Scene1",
+  ]);
+  await expect(dialog).toContainText("That's about $1.98 more, if it makes all of them.");
+  // Its shots aren't said to wait until the images are checked, since the run won't.
+  await expect(dialog).not.toContainText("It leaves out these shots");
+});
+
 test("running the scene says what can't be made as it is, makes the rest and ends saying so", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   const script = await call("GET", "/projects/night-signal/scenes/1/script");

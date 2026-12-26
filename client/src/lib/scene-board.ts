@@ -318,8 +318,42 @@ function sceneOutputs(board: Board): Cell[] {
  * them. Steps after the script only know their outputs once it exists, so before that it's the script and the scene's
  * own outputs.
  */
-export function runSummary(board: Board): { step: StepInfo; count: number; keys: string[] }[] {
-  const cells = sceneOutputs(board).filter((each) => needsWork(each.status.state) && !held(each.status));
+export function runSummary(board: Board): StepCount[] {
+  return byStep(board, runMakes(board));
+}
+
+/** How many of a step's outputs, and their keys (see outputKey). */
+export type StepCount = { step: StepInfo; count: number; keys: string[] };
+
+const runMakes = (board: Board) =>
+  sceneOutputs(board).filter((each) => needsWork(each.status.state) && !held(each.status));
+
+/**
+ * What running the whole scene may go on to make, and pay for, besides its summary, by step: what's done but made from
+ * something it makes, which that may put out of date (SlotStatus.remade_after), and what waits only for reference
+ * images (or sets) that are queued or being made, since the run waits for those and then goes on, without waiting for
+ * anyone to check them. Not all of
+ * it need be made: a line that comes out as long as the last one leaves its video as it is.
+ */
+export function runMayMake(board: Board): StepCount[] {
+  const coming = new Set(
+    board.references.filter(({ state }) => state === "queued" || state === "making").map(({ key }) => key),
+  );
+  const outputs = sceneOutputs(board);
+  const next = outputs.filter(
+    ({ status }) =>
+      needsWork(status.state) && status.needs === null && status.refusal === null && status.waits_for.length > 0 &&
+      status.waits_for.every((each) => coming.has(outputKey(each))),
+  );
+  const made = new Set([...runMakes(board), ...next].map(({ key }) => key));
+  for (const key of coming) made.add(key);
+  const again = outputs.filter(
+    ({ status }) => status.state === "done" && status.remade_after.some((each) => made.has(outputKey(each))),
+  );
+  return byStep(board, [...next, ...again]);
+}
+
+function byStep(board: Board, cells: Cell[]): StepCount[] {
   return board.progress
     .map(({ step }) => {
       const keys = cells.filter((each) => each.status.step === step.name).map((each) => each.key);
@@ -356,6 +390,11 @@ export function waitingImages(board: Board): Cell[] {
  */
 export function imagesToMake(images: Cell[]): Cell[] {
   return images.filter((cell) => NEEDS_WORK.includes(cell.state as SlotState));
+}
+
+/** Of the reference images that outputs wait for, those a scene run doesn't wait for: neither queued nor being made. */
+export function imagesToAskFor(images: Cell[]): Cell[] {
+  return images.filter((cell) => cell.state !== "queued" && cell.state !== "making");
 }
 
 /** The reference images a shot's outputs wait for. */

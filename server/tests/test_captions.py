@@ -116,3 +116,10 @@ def test_joined_captions_stay_within_their_scene():
 def test_joined_captions_without_parts_are_none():
     assert joined([]) == []
     assert joined([Part(0, 4, "scene-1", [])]) == []
+
+
+def test_a_caption_of_unclosed_tags_is_read_at_once():
+    # A test that took hours if each "<" were tried with all that follows it.
+    for text in ("<" * 200_000, "<" + "a" * 200_000):
+        [cue] = read_webvtt(f"WEBVTT\n\n00:00.000 --> 00:01.000\n{text}\n".encode())
+        assert render_srt([cue]).count("a") == text.count("a")

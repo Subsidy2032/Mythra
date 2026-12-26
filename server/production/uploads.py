@@ -1,14 +1,13 @@
 """Files a user made elsewhere and uploads as takes: what each kind can be, reading what a file really is (whatever
 its name says), and the types media files are served as."""
 
-import io
 from collections.abc import Callable
 from dataclasses import dataclass
 
-import av
 from av.error import FFmpegError
 from av.stream import Disposition
 
+from server.clients.media_files import open_media
 from server.production.audio import EXTENSIONS as AUDIO_EXTENSIONS
 from server.production.audio import MEDIA_TYPES as AUDIO_TYPES
 from server.production.audio import read_audio
@@ -17,12 +16,14 @@ from server.production.graphics import read_image
 
 # Below the client's own limit on a request (MAX_REQUEST_BODY in client/next.config.ts), so the API is what says so.
 MAX_UPLOAD_BYTES = 150 * 1024 * 1024
+# Hours of captions; more would only keep the API busy reading them.
+MAX_CAPTION_BYTES = 2 * 1024 * 1024
 
 # What can be uploaded for each kind of file the steps make, by the extension the steps' own files have.
 ACCEPTED: dict[str, tuple[str, ...]] = {
     ".png": (".png", ".jpg", ".jpeg", ".webp"),
     ".mp3": tuple(AUDIO_EXTENSIONS.values()),
-    ".mp4": (".mp4", ".mov", ".webm", ".mkv"),
+    ".mp4": (".mp4", ".m4v", ".mov", ".3gp", ".webm", ".mkv"),
     ".vtt": (".vtt",),
 }
 
@@ -63,10 +64,20 @@ def _picture(data: bytes) -> Upload:
 
 def _sound(data: bytes) -> Upload:
     extension, seconds = read_audio(data)
+    try:
+        # As assembly opens it, which goes by more than the tags and headers that say how long it is.
+        with open_media(data) as source:
+            readable = bool(source.streams.audio)
+    except FFmpegError:
+        readable = False
+    if not readable:
+        raise ValueError("The file can't be read as sound")
     return Upload(data, extension, seconds)
 
 
 def _captions(data: bytes) -> Upload:
+    if len(data) > MAX_CAPTION_BYTES:
+        raise ValueError(f"Captions can be at most {MAX_CAPTION_BYTES // 1024 // 1024} MB")
     read_webvtt(data)
     return Upload(data, ".vtt")
 
@@ -74,6 +85,8 @@ def _captions(data: bytes) -> Upload:
 # How a Matroska file starts, which WebM is a kind of (an EBML header), and the ID of the element there that says which.
 _EBML = b"\x1a\x45\xdf\xa3"
 _DOC_TYPE = b"\x42\x82"
+# What photos stored like an MP4 (HEIC, AVIF) say they are.
+_PHOTO_BRANDS = frozenset({"avif", "heic", "heix", "mif1"})
 
 
 def _video(data: bytes) -> Upload:
@@ -81,9 +94,7 @@ def _video(data: bytes) -> Upload:
     clips stored turned, since assembly (like the search for faces) takes frames as they're stored."""
     matroska = data.startswith(_EBML)
     try:
-        # Read as one of the formats accepted and nothing else: left to guess, FFmpeg also follows playlists, which
-        # name other files.
-        with av.open(io.BytesIO(data), "r", format="matroska" if matroska else "mov") as source:
+        with open_media(data, format="matroska" if matroska else "mov") as source:
             # A song's cover counts as a video stream.
             if not source.streams.video or source.streams.video[0].disposition & Disposition.attached_pic:
                 raise ValueError("The file has sound but no picture. Upload a video")
@@ -94,7 +105,10 @@ def _video(data: bytes) -> Upload:
             "The file isn't an MP4, MOV, WebM or MKV video that can be read. Export it as an MP4 with H.264 video, and "
             "upload that"
         ) from error
-    if rotation:
+    if brand in _PHOTO_BRANDS:
+        raise ValueError("The file is a photo. Upload a video")
+    # A clip whose rotation is all zeros has no angle, which is reported as one no clip can have.
+    if rotation and abs(rotation) <= 360:
         raise ValueError(
             "The video is stored on its side or upside down, and the scene would show it that way. Export it again the "
             "right way up, and upload that"

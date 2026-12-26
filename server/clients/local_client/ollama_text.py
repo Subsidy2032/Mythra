@@ -69,7 +69,8 @@ def chat(model: str, prompt: str, seed: int | None, *, think: bool) -> str:
 
 def how_to_pull(model: str) -> str:
     """What to run for Ollama to have the model, in words for the person."""
-    return f"pull it with: docker compose exec ollama ollama pull {model}"
+    pull = f"ollama pull {model}"
+    return f"pull it with: {pull} (or with compose.gpu.yaml: docker compose exec ollama {pull})"
 
 
 def _ask_pulled() -> frozenset[str] | None:

@@ -4,8 +4,9 @@
 #   per_day     how many start in any 24 hours; more fail, saying when the limit frees up
 # A model that isn't listed runs one request at a time, with no limit per minute or day. In [models], a plain number
 # is at_once.
-# Whatever is set here, a request the provider itself refuses for a rate limit (HTTP 429) is waited out and made again
-# (docs/api.md, Jobs), so a number that's a little too high slows jobs down rather than failing them.
+# Whatever is set here, a request the provider itself refuses for a rate limit (HTTP 429) is waited out and made again,
+# for about 5 minutes (docs/api.md, Jobs). So a per_minute that's a little too high slows jobs down, but an at_once
+# above the provider's own fails what's still refused by then, as when the clips under way take longer to make.
 #
 # Providers usually limit an account by its plan; the numbers here are those of a provider's entry plan, from its own
 # documentation, as a new deployment starts. A deployment sets its own accounts' on the client's settings page, which are

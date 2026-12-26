@@ -16,6 +16,7 @@ import {
   outputKey,
   parseOutputKey,
   problemOf,
+  sceneProblem,
   progressOf,
   refusedOutputs,
   runSummary,
@@ -137,6 +138,26 @@ it("sets the scene's video apart from its other outputs, with the captions it pl
   expect(board.captions?.key).toBe("subtitles");
   expect(board.sceneCells.map((cell) => cell.key)).toEqual(["music", "subtitles"]);
   expect(runSummary(board).map(({ step }) => step.name)).toContain("assembly");
+});
+
+it("says why the scene can't be put together when its captions are what's refused", () => {
+  const board = (captions: Partial<SlotStatus>, video: Partial<SlotStatus> = {}) =>
+    buildBoard(
+      STEPS,
+      [
+        ...STATUS,
+        status("subtitles", {}, { state: "stale", message: "The dissolve doesn't fit", ...captions }),
+        status("assembly", {}, { state: "stale", ready: false, message: null, ...video }),
+      ],
+      SCRIPT,
+      [],
+    );
+
+  expect(sceneProblem(board({}))).toBe("The dissolve doesn't fit");
+  expect(sceneProblem(board({ message: null }))).toBeNull();
+  expect(sceneProblem(board({ ready: false }))).toBeNull();
+  // Its own problem comes first.
+  expect(sceneProblem(board({}, { state: "failed", ready: true, message: "The music ends early" }))).toBe("The music ends early");
 });
 
 it("says what's wrong with an output a player shows, but not that it waits for what it's made from", () => {

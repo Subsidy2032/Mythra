@@ -8,7 +8,7 @@ from server.clients.errors import ProviderError
 from server.clients.mock_client.mock_mp4 import frame_size, mp4, panning
 from server.clients.payloads import AudioOutput
 from server.constants.ai_platforms import Model, ModelType
-from server.production.models import Script
+from server.production.models import Editing, EffectEdit, Script, ShotEdit
 from server.production.pipeline import StepFailedError, StepNotReadyError
 from server.production.target import Action, Target
 
@@ -240,6 +240,136 @@ def test_a_refused_effect_thats_also_out_of_date_is_made_once_it_can_be(pipeline
     assert [target.effect for target in pipeline.run(project_id, scene, "sound_effect")] == ["sfx_02"]
     assert len(kit.calls_of(ModelType.SOUND)) == 4
     assert effect_statuses(pipeline, project_id, scene)["sfx_02"].state == "done"
+
+
+def plan_seconds(pipeline, project_id, scene, seconds, start):
+    """Plan the first shot to last seconds, and its second effect (the shutter) to start at start."""
+    script = pipeline.script(project_id, scene)
+    script.shots[0].seconds = seconds
+    script.shots[0].sounds[1].start_seconds = start
+    pipeline.edit_script(project_id, scene, script)
+
+
+def make_video(pipeline, project_id, scene):
+    make_references(pipeline, project_id, scene)
+    pipeline.run(project_id, scene, "keyframe", shot="shot_01")
+    pipeline.run(project_id, scene, "video", shot="shot_01")
+
+
+def test_an_effect_is_checked_against_the_longer_clip_its_shot_is_about_to_get(pipeline, project_id, scene, kit):
+    make_video(pipeline, project_id, scene)
+    pipeline.run(project_id, scene, "sound_effect")
+    made = len(kit.calls_of(ModelType.SOUND))
+
+    # The video in use, still 4 s, is out of date, and a run makes it again at 8 s, maybe beside its effects.
+    plan_seconds(pipeline, project_id, scene, 8, 6.0)
+
+    assert effect_statuses(pipeline, project_id, scene)["sfx_02"].state == "done"
+    pipeline.run(project_id, scene, "sound_effect")
+    assert len(kit.calls_of(ModelType.SOUND)) == made
+
+
+def test_an_effect_past_the_shorter_clip_its_shot_is_about_to_get_isnt_paid_for(pipeline, project_id, scene, kit):
+    plan_seconds(pipeline, project_id, scene, 8, 6.0)
+    make_video(pipeline, project_id, scene)
+    plan_seconds(pipeline, project_id, scene, 4, 6.0)
+
+    with pytest.raises(StepFailedError, match="Effect 2 starts at 6s but Shot 1's clip is 4s"):
+        pipeline.run(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_02")
+    assert kit.calls_of(ModelType.SOUND) == []
+
+
+def edit_shutter(pipeline, project_id, scene, change):
+    """Edit the shutter as the first shot's video take in use plays it."""
+    take = pipeline.slot(project_id, scene, "video", shot="shot_01").selected
+    pipeline.edit_scene(project_id, scene, Editing(shots={"shot_01": {take: ShotEdit(effects={"sfx_02": change})}}))
+
+
+def test_an_effect_is_checked_where_the_video_takes_edit_moves_it(pipeline, project_id, scene, kit):
+    move_shutter(pipeline, project_id, scene, 3.8)
+    upload_clip(pipeline, project_id, scene, "shot_01", 3.5)
+    assert "clip is 3.5s" in effect_statuses(pipeline, project_id, scene)["sfx_02"].message
+
+    edit_shutter(pipeline, project_id, scene, EffectEdit(start_seconds=2))
+    assert effect_statuses(pipeline, project_id, scene)["sfx_02"].message is None
+    pipeline.run(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_02")
+    assert effect_statuses(pipeline, project_id, scene)["sfx_02"].state == "done"
+
+
+@pytest.fixture
+def silent_scene(pipeline, project_id, kit):
+    """A scene with SOUNDY's effects whose first shot has no line, so its voice is never made."""
+    script = json.loads(json.dumps(SOUNDY))
+    script["shots"][0]["line"] = ""
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script)
+    number = pipeline.new_scene(project_id)
+    pipeline.run(project_id, number, "script")
+    return number
+
+
+def test_an_effect_is_checked_against_the_clip_in_use_of_a_shot_without_a_line(pipeline, project_id, silent_scene, kit):
+    move_shutter(pipeline, project_id, silent_scene, 3.8)
+    upload_clip(pipeline, project_id, silent_scene, "shot_01", 3.5)
+    with pytest.raises(StepFailedError, match=r"Effect 2 starts at 3\.8s but Shot 1's clip is 3\.5s"):
+        pipeline.run(project_id, silent_scene, "sound_effect", shot="shot_01", effect="sfx_02")
+    assert kit.calls_of(ModelType.SOUND) == []
+
+    # Where the editor moves it, it fits.
+    edit_shutter(pipeline, project_id, silent_scene, EffectEdit(start_seconds=2))
+    pipeline.run(project_id, silent_scene, "sound_effect", shot="shot_01", effect="sfx_02")
+    assert effect_statuses(pipeline, project_id, silent_scene)["sfx_02"].state == "done"
+
+
+def test_an_effect_fits_a_longer_clip_of_a_shot_without_a_line(pipeline, project_id, silent_scene):
+    move_shutter(pipeline, project_id, silent_scene, 5.0)
+    upload_clip(pipeline, project_id, silent_scene, "shot_01", 6)
+    pipeline.run(project_id, silent_scene, "sound_effect", shot="shot_01", effect="sfx_02")
+    assert effect_statuses(pipeline, project_id, silent_scene)["sfx_02"].state == "done"
+
+
+def test_a_scene_run_doesnt_make_an_effect_the_editor_removed_until_its_put_back(pipeline, project_id, scene, kit):
+    make_video(pipeline, project_id, scene)
+    edit_shutter(pipeline, project_id, scene, EffectEdit(removed=True))
+    removed = effect_statuses(pipeline, project_id, scene)["sfx_02"]
+    assert (removed.state, removed.message) == ("skipped", "Removed from the scene in the editor")
+
+    pipeline.run_all(project_id, scene)
+    assert "A shutter bangs" not in sound_requests(kit)
+    assert pipeline.slot(project_id, scene, "assembly").selected is not None
+
+    edit_shutter(pipeline, project_id, scene, EffectEdit())
+    assert effect_statuses(pipeline, project_id, scene)["sfx_02"].state == "pending"
+
+
+def test_a_removed_effect_that_was_made_stays_done_past_a_shorter_clip(pipeline, project_id, scene, kit):
+    move_shutter(pipeline, project_id, scene, 3.8)
+    pipeline.run(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_02")
+    upload_clip(pipeline, project_id, scene, "shot_01", 3.5)
+    assert effect_statuses(pipeline, project_id, scene)["sfx_02"].state == "stale"
+
+    edit_shutter(pipeline, project_id, scene, EffectEdit(removed=True))
+    assert effect_statuses(pipeline, project_id, scene)["sfx_02"].state == "done"
+
+
+@pytest.mark.parametrize(("step", "model_type"), [("video", ModelType.VIDEO), ("keyframe", ModelType.IMAGE)])
+def test_an_effect_past_the_planned_clip_isnt_paid_for_when_a_run_would_replace_a_longer_one(
+    pipeline, project_id, scene, kit, step, model_type
+):
+    move_shutter(pipeline, project_id, scene, 5.0)
+    upload_clip(pipeline, project_id, scene, "shot_01", 6)
+    assert effect_statuses(pipeline, project_id, scene)["sfx_02"].message is None
+
+    def refuse(request):
+        raise ProviderError("refused", "HTTP 400", "no")
+
+    # The longer clip stays in use, but a scene run makes the shot's failed output, and so its video, again at 4 s.
+    kit.handlers[model_type] = refuse
+    with pytest.raises(StepFailedError):
+        pipeline.redo(project_id, scene, step, shot="shot_01")
+
+    with pytest.raises(StepFailedError, match="Effect 2 starts at 5s but Shot 1's clip is 4s"):
+        pipeline.run(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_02")
+    assert kit.calls_of(ModelType.SOUND) == []
 
 
 def test_effect_longer_than_the_model_allows_fails_before_calling_the_provider(pipeline, project_id, scene, kit):
@@ -492,3 +622,57 @@ def test_music_longer_than_the_model_allows_fails_clearly(pipeline, project_id, 
     with pytest.raises(StepFailedError, match="The scene is 8s but kit/kit-music-short makes at most 5s"):
         pipeline.run(project_id, scene, "music")
     assert kit.calls_of(ModelType.MUSIC) == []
+
+
+def listed(pipeline, project_id, scene) -> set[Action]:
+    """What the "Run scene" dialog lists and prices: what needs work and isn't held (held in scene-board.ts)."""
+    return {
+        Action(each.step, each.target)
+        for each in pipeline.status(project_id, scene)
+        if each.state in ("pending", "failed", "stale") and not each.target.is_asset
+        and each.needs is None and each.refusal is None and not each.waits_for
+    }
+
+
+def lengthen(pipeline, project_id, scene):
+    plan_seconds(pipeline, project_id, scene, 8, 6.0)
+
+
+def shorten(pipeline, project_id, scene):
+    plan_seconds(pipeline, project_id, scene, 4, 3.0)
+
+
+def shorten_past_effect(pipeline, project_id, scene):
+    plan_seconds(pipeline, project_id, scene, 4, 5.0)
+
+
+def reword(pipeline, project_id, scene):
+    script = pipeline.script(project_id, scene)
+    script.shots[0].visual = "Another view of the harbour"
+    pipeline.edit_script(project_id, scene, script)
+
+
+@pytest.mark.parametrize("first", [None, 4, 6], ids=["never made", "made", "made longer"])
+@pytest.mark.parametrize("change", [lengthen, shorten, shorten_past_effect, reword])
+def test_a_scene_run_makes_what_its_dialog_lists(pipeline, queue, worker, project_id, scene, kit, first, change):
+    if first is not None:
+        plan_seconds(pipeline, project_id, scene, first, 1.0)
+        produce(pipeline, project_id, scene)
+    change(pipeline, project_id, scene)
+    make_references(pipeline, project_id, scene)
+    expected, before = listed(pipeline, project_id, scene), len(kit.calls)
+
+    queue.enqueue_run(project_id, scene, "run_all")
+    finished = worker.run_once()
+
+    made = [(each["step"], each.get("shot"), each.get("effect")) for each in finished.progress]
+    left_out = {(each.step, each.target.shot, each.target.effect) for each in expected} - set(made)
+    paid = [each for each in made if each[0] not in ("subtitles", "assembly")]
+    assert len(paid) == len(set(paid)) == len(kit.calls) - before
+    if change is shorten_past_effect:
+        # The effect isn't listed, and the run names it. The subtitles, which are free, may be listed until its shot's
+        # clip is made again and turns out too short for it.
+        assert left_out <= {("subtitles", None, None)}
+        assert finished.status == "failed" and "Effect 2 starts at 5s" in finished.error
+    else:
+        assert (left_out, finished.status, finished.error) == (set(), "succeeded", None)

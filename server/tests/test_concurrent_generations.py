@@ -588,18 +588,10 @@ def test_a_scene_run_makes_an_effect_once_its_lengthened_shots_video_is_made(liv
     script = live_pipeline.script(live_project, scene)
     script.shots[0].seconds = 6
     live_pipeline.edit_script(live_project, scene, script)
-    gate = kit.handlers[ModelType.VIDEO] = Gate(ModelType.VIDEO)
+    subtitles = next(each for each in live_pipeline.status(live_project, scene) if each.step == "subtitles")
+    assert (subtitles.ready, subtitles.refusal, subtitles.waits_for) == (False, None, [])
+    assert "Shot 1's clip is 4s" in subtitles.message
     second = live_queue.enqueue_run(live_project, scene, "run_all")
-    try:
-        worker.schedule()
-        assert gate.entered.wait(WAIT_SECONDS)
-        worker.schedule()
-        running = live_queue.get(second.id)
-        # Threads are free for the effect, which is left alone while its clip is too short.
-        assert (running.status, [each["step"] for each in running.current]) == ("running", ["video"])
-        assert running.waiting[0]["step"] == "sound_effect"
-    finally:
-        gate.opened.set()
 
     run_until_idle(worker, live_queue, live_project)
     finished = live_queue.get(second.id)

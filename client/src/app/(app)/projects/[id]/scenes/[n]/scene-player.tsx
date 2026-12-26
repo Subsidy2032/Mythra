@@ -4,7 +4,7 @@ import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { StateBadge } from "@/components/state-badge";
 import type { Editing, Names, Project, ProjectRules } from "@/lib/api";
-import { needsWork, problemOf, type Board, type CellState } from "@/lib/scene-board";
+import { needsWork, sceneProblem, type Board, type CellState } from "@/lib/scene-board";
 import { endCardLabel } from "@/lib/transitions";
 import { keyframeStep } from "@/lib/workflow";
 
@@ -61,7 +61,7 @@ export function ScenePlayer({
   const poster = posterCell ? selectedUrl(project, posterCell) : null;
   const queued = state === "queued" || state === "making";
   const note = state === "done" || state === "skipped" ? null : notes(names)[state];
-  const problem = queued || state === "waiting" ? null : problemOf(status);
+  const problem = queued ? null : sceneProblem(board);
   const whole = `The whole ${names.scene}`;
   return (
     <section className={styles.scriptCard} aria-labelledby="scene-video">

@@ -12,11 +12,13 @@ import cv2
 import numpy as np
 import pytest
 from av.audio.stream import AudioStream
+from av.error import FFmpegError
 from av.video.stream import VideoStream
 from conftest import kit_mp3, kit_png, make_references, produce, script_dict, shot, states, wav
 from mutagen.mp4 import MP4, MP4Cover
 from test_assembly import color_at, near
 
+from server.clients.media_files import MAX_SIDE, open_media
 from server.clients.mock_client.mock_mp4 import mp4, panning
 from server.constants.ai_platforms import ModelType
 from server.production import uploads
@@ -325,6 +327,87 @@ def test_a_playlist_isnt_followed(tmp_path, monkeypatch):
 
 
 # Captions
+
+
+def tagged(text: bytes) -> bytes:
+    """An MP3 with text between its (empty) tag and its sound: read as an MP3 by its tag and the sound after it."""
+    whole = kit_mp3("line", 1)
+    return b"ID3\x04\0\0\0\0\0\0" + text + whole[whole.index(b"\xff\xfb") :]
+
+
+@pytest.mark.parametrize("text", [
+    b"v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=x\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 45678 RTP/AVP 0\r\n",
+    b"ffconcat version 1.0\nfile 'other.wav'\n",
+], ids=["network stream", "playlist"])
+def test_sound_that_names_something_else_to_open_isnt_followed(text):
+    data = tagged(text)
+    # Left to guess, FFmpeg takes it for what the text says, and for the network stream, opens its address.
+    with pytest.raises(FFmpegError):
+        open_media(data)
+
+    with pytest.raises(ValueError, match="can't be read as sound"):
+        read_upload(".mp3", data)
+    assert read_upload(".mp3", tagged(b"")).extension == ".mp3"
+
+
+def test_a_playlist_kept_as_a_take_isnt_followed(tmp_path):
+    (tmp_path / "other.wav").write_bytes(wav(1))
+    (tmp_path / "take.mp3").write_bytes(b"ffconcat version 1.0\nfile 'other.wav'\n")
+    with av.open(str(tmp_path / "take.mp3")) as followed:
+        assert followed.format.name == "concat"
+
+    with pytest.raises(FFmpegError):
+        open_media(tmp_path / "take.mp3")
+
+
+def test_a_photo_with_another_picture_behind_it_is_kept():
+    jpeg = picture_file(".jpg", corners())
+    assert corner_colors(read_upload(".png", jpeg * 2).data) == corner_colors(read_upload(".png", jpeg).data)
+
+
+def test_a_picture_that_names_something_else_to_open_isnt_followed():
+    # It starts as a JPEG does, and FFmpeg, left to guess, opens the address and waits for packets.
+    with pytest.raises(ValueError, match="can't be read as an image"):
+        read_upload(".png", b"\xff\xd8\xff\nv=0\nc=IN IP4 127.0.0.1\nm=video 45678 RTP/AVP 26\n")
+
+
+def test_a_photo_stored_like_a_video_is_refused():
+    data = plain_mp4()
+    photo = data[:8] + b"avif" + data[12:]
+    with pytest.raises(ValueError, match="The file is a photo"):
+        read_upload(".mp4", photo)
+
+
+def test_a_clip_that_doesnt_say_how_its_turned_is_kept():
+    data = turned_mp4(0, 0, 0, 0, 0)
+    assert read_upload(".mp4", data).data == data
+
+
+def test_captions_can_only_be_so_large():
+    with pytest.raises(ValueError, match="at most 2 MB"):
+        read_upload(".vtt", b"WEBVTT\n\n" + b"NOTE x\n\n" * 300_000)
+
+
+def test_captions_can_have_lines_in_their_header():
+    head = b"WEBVTT\nKind: captions\nLanguage: en\n"
+    cue = b"00:00.000 --> 00:01.000\nHi\n"
+    assert read_upload(".vtt", head + b"\n" + cue).extension == ".vtt"
+    with pytest.raises(ValueError, match="after an empty line"):
+        read_upload(".vtt", head + cue)
+
+
+def test_a_small_file_with_a_huge_picture_isnt_decoded():
+    pixels = cv2.imencode(".png", np.zeros((MAX_SIDE + 8, MAX_SIDE + 8), np.uint8), [cv2.IMWRITE_PNG_BILEVEL, 1])[1]
+    data = pixels.tobytes()
+    assert len(data) < 100_000
+
+    with open_media(data) as source:
+        # Not even while it was opened.
+        assert source.streams.video[0].width == 0
+        with pytest.raises(FFmpegError):
+            next(source.decode(video=0))
+    with pytest.raises(ValueError, match="can't be read as an image of up to 8192 x 8192 pixels"):
+        read_upload(".png", data)
 
 
 def test_captions_have_to_be_webvtt(pipeline, project_id, scene):

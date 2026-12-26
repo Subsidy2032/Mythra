@@ -131,7 +131,8 @@ def test_missing_when_the_model_isnt_pulled(model, ollama):
 
     assert LocalTextClient.service_missing(model) == (
         "Not installed on this server: Ollama doesn't have qwen3.5:9b yet; "
-        "pull it with: docker compose exec ollama ollama pull qwen3.5:9b"
+        "pull it with: ollama pull qwen3.5:9b (or with compose.gpu.yaml: docker compose exec ollama ollama pull "
+        "qwen3.5:9b)"
     )
 
 

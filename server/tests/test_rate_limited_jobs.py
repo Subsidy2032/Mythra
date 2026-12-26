@@ -2,6 +2,7 @@
 nothing that's paid for may be made twice (server/production/worker.py, backoff.py and Pipeline.run_target)."""
 
 import json
+import threading
 import urllib.error
 import urllib.request
 from email.message import Message
@@ -25,6 +26,7 @@ from server.clients.mock_client.mock_mp4 import mp4, panning
 from server.constants.ai_platforms import ModelType
 from server.db.tables import ChargeRow, LimitUseRow
 from server.production.target import Action, Target
+from server.production.worker import STOPPED_WAITING
 
 BUSY = "Kit is busy or can't be reached right now. Try again in a few minutes."
 
@@ -173,6 +175,181 @@ def test_a_job_is_cancelled_while_it_waits(pipeline, queue, worker, clock, proje
     assert (len(kit.calls_of(ModelType.SPEECH)), clock.now) == (1, 1)
     slot = pipeline.slot(project_id, scene, "voice", shot="shot_01")
     assert (slot.takes, slot.error) == ([], None)
+
+
+@pytest.mark.parametrize("waited", [0, 200], ids=["in the wait", "as it ends"])
+@pytest.mark.parametrize("queued", ["step", "scene"])
+def test_a_worker_told_to_stop_submits_nothing_after_a_wait(pipeline, queue, worker, clock, project_id, kit, queued,
+                                                            waited):
+    scene = scripted_scene(pipeline, project_id)
+    refuse_first(kit, ModelType.SPEECH, rate_limited(200))
+    if queued == "step":
+        queue.enqueue_run(project_id, scene, "run", step="voice", shot="shot_01")
+    else:
+        queue.enqueue_run(project_id, scene, "run_all")
+
+    def stop():
+        clock.now += waited
+        worker.stop()
+
+    worker.while_waiting = stop
+
+    finished = worker.run_job()
+
+    assert (finished.status, finished.error, finished.waiting) == ("failed", STOPPED_WAITING, [])
+    asked = [request.text for request in kit.calls_of(ModelType.SPEECH)]
+    assert asked.count("Nobody expected him back.") == 1
+    slot = pipeline.slot(project_id, scene, "voice", shot="shot_01")
+    assert (slot.takes, slot.error) == ([], None)
+
+
+def test_a_later_job_doesnt_use_what_a_job_stopped_in_a_wait_was_to_replace(
+    live_pipeline, live_queue, live_project, kit, clock
+):
+    scene = scripted_scene(live_pipeline, live_project)
+    worker = ClockedWorker(live_pipeline, live_queue, clock)
+    make_references(live_pipeline, live_project, scene)
+    live_pipeline.run(live_project, scene, "voice", shot="shot_01")
+    live_pipeline.run(live_project, scene, "keyframe", shot="shot_01")
+    refuse_first(kit, ModelType.IMAGE, rate_limited(200))
+    keyframe = live_queue.enqueue_run(live_project, scene, "redo", step="keyframe", shot="shot_01")
+    video = live_queue.enqueue_run(live_project, scene, "run", step="video", shot="shot_01")
+    settle(worker)
+    assert [live_queue.get(job.id).status for job in (keyframe, video)] == ["running", "running"]
+
+    worker.stop()
+    settle(worker)
+    # The video is looked at again once the keyframe's job has failed.
+    settle(worker)
+
+    assert [(live_queue.get(job.id).status, live_queue.get(job.id).error) for job in (keyframe, video)] == [
+        ("failed", STOPPED_WAITING), ("failed", STOPPED_WAITING),
+    ]
+    assert kit.calls_of(ModelType.VIDEO) == []
+
+
+def test_a_job_that_only_waited_for_the_refused_model_submits_nothing_after_the_stop(
+    live_pipeline, live_queue, live_project, kit, clock
+):
+    scene = scripted_scene(live_pipeline, live_project)
+    worker = ClockedWorker(live_pipeline, live_queue, clock)
+    refuse_first(kit, ModelType.SPEECH, rate_limited(200))
+    jobs = [
+        live_queue.enqueue_run(live_project, scene, "run", step="voice", shot=shot) for shot in ("shot_01", "shot_02")
+    ]
+    settle(worker)
+
+    # Neither job has looked since the wait ended.
+    clock.sleep(200)
+    worker.stop()
+    settle(worker)
+
+    assert [live_queue.get(job.id).error for job in jobs] == [STOPPED_WAITING, STOPPED_WAITING]
+    assert len(kit.calls_of(ModelType.SPEECH)) == 1
+
+
+def test_a_job_stopped_in_a_wait_leaves_unrelated_later_jobs_alone(
+    live_pipeline, live_queue, live_project, kit, clock
+):
+    scene = scripted_scene(live_pipeline, live_project)
+    worker = ClockedWorker(live_pipeline, live_queue, clock)
+    make_references(live_pipeline, live_project, scene)
+    refuse_first(kit, ModelType.SPEECH, rate_limited(200))
+    voice = live_queue.enqueue_run(live_project, scene, "run", step="voice", shot="shot_01")
+    settle(worker)
+    keyframe = live_queue.enqueue_run(live_project, scene, "run", step="keyframe", shot="shot_01")
+
+    worker.stop()
+    settle(worker)
+
+    assert [live_queue.get(job.id).status for job in (voice, keyframe)] == ["failed", "succeeded"]
+
+
+def test_a_job_stopped_in_a_wait_stops_what_waits_for_a_job_that_waited_for_it(
+    live_pipeline, live_queue, live_project, kit, clock
+):
+    scene = scripted_scene(live_pipeline, live_project)
+    worker = ClockedWorker(live_pipeline, live_queue, clock)
+    make_references(live_pipeline, live_project, scene)
+    for step in ("voice", "keyframe", "video"):
+        live_pipeline.run(live_project, scene, step, shot="shot_02")
+    made = len(kit.calls_of(ModelType.VIDEO))
+    refuse_first(kit, ModelType.IMAGE, rate_limited(200))
+    jobs = [
+        live_queue.enqueue_run(live_project, scene, "redo", step="keyframe", shot="shot_02"),
+        live_queue.enqueue_run(live_project, scene, "redo", step="video", shot="shot_02"),
+        live_queue.enqueue_run(live_project, scene, "run", step="lipsync", shot="shot_02"),
+    ]
+    settle(worker)
+
+    worker.stop()
+    for _ in jobs:
+        settle(worker)
+
+    assert [live_queue.get(job.id).error for job in jobs] == [STOPPED_WAITING] * 3
+    assert (len(kit.calls_of(ModelType.VIDEO)), kit.calls_of(ModelType.LIPSYNC)) == (made, [])
+
+
+def test_what_a_job_stopped_in_a_wait_still_finished_is_used(live_pipeline, live_queue, live_project, kit, clock):
+    scene = scripted_scene(live_pipeline, live_project)
+    worker = ClockedWorker(live_pipeline, live_queue, clock, threads=2,
+                           limits={"models": {"kit/kit-speech": {"at_once": 2}}})
+    make_references(live_pipeline, live_project, scene)
+    for step in ("voice", "keyframe"):
+        live_pipeline.run(live_project, scene, step)
+    stopped = threading.Event()
+
+    def speak(request):
+        if request.text == "Nobody expected him back.":
+            raise rate_limited(200)
+        assert stopped.wait(30)
+        return DEFAULT_OUTPUTS[ModelType.SPEECH](request)
+
+    kit.handlers[ModelType.SPEECH] = speak
+    voices = live_queue.enqueue_run(live_project, scene, "redo", step="voice")
+    refused, spoken = [
+        live_queue.enqueue_run(live_project, scene, "run", step="video", shot=shot) for shot in ("shot_01", "shot_02")
+    ]
+    worker.schedule()
+    while live_queue.get(spoken.id).status == "queued":
+        worker.wait(None)
+        worker.schedule()
+
+    worker.stop()
+    worker.schedule()
+    worker.schedule()
+
+    # The second line is still being made: the first shot's video has nothing to wait for any more, the second's has.
+    assert [live_queue.get(job.id).status for job in (voices, refused, spoken)] == ["running", "failed", "running"]
+
+    stopped.set()
+    settle(worker)
+    settle(worker)
+
+    assert [live_queue.get(job.id).status for job in (voices, refused, spoken)] == ["failed", "failed", "succeeded"]
+    assert len(kit.calls_of(ModelType.VIDEO)) == 1
+
+
+def test_a_job_whose_wait_is_over_is_finished_after_a_stop(live_pipeline, live_queue, live_project, kit, clock):
+    scene = scripted_scene(live_pipeline, live_project)
+    worker = ClockedWorker(live_pipeline, live_queue, clock)
+    left = [rate_limited()]
+
+    def speak(request):
+        if left:
+            raise left.pop()
+        # Told to stop while the first line is made, with the second still to start.
+        worker.stop()
+        return DEFAULT_OUTPUTS[ModelType.SPEECH](request)
+
+    kit.handlers[ModelType.SPEECH] = speak
+    live_queue.enqueue_run(live_project, scene, "run", step="voice")
+
+    finished = worker.run_job()
+
+    assert (finished.status, finished.error) == ("succeeded", None)
+    # The refused one, and the two lines.
+    assert len(kit.calls_of(ModelType.SPEECH)) == 3
 
 
 def test_the_project_can_be_edited_while_its_script_waits(pipeline, queue, worker, project_id, kit):

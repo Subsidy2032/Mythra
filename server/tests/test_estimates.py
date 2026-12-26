@@ -6,14 +6,16 @@ import math
 from decimal import Decimal
 
 import pytest
-from conftest import KIT_MODELS, kit_project, produce, script_dict, shot
+from conftest import KIT_MODELS, KitVideoClient, kit_project, produce, script_dict, shot
 from sqlalchemy import delete
 
 from server.clients.logged_client import Call
 from server.constants.ai_platforms import ModelType
 from server.costs.ledger import Spent
+from server.costs.prices import Prices
 from server.db.tables import ChargeRow
 from server.production.models import Cut
+from server.production.pipeline import Pipeline
 from server.production.suggestions import SuggestionRequest
 from server.production.target import Action, Target
 
@@ -179,6 +181,24 @@ def test_a_model_without_a_price_leaves_a_gap(pipeline, project_id, kit, user):
     assert not costs.total.complete
     # Said once, though every output of the scene has it.
     assert costs.total.gaps.count("Video: No billing is set for kit: set it in Settings") == 1
+
+
+@pytest.mark.parametrize("billing", ["free", "fake"])
+def test_a_platform_that_costs_nothing_is_0_though_its_model_isnt_installed(
+    store, keys, kit, kit_catalog, user, missing_libraries, monkeypatch, billing
+):
+    pipeline = Pipeline(store, prices=Prices.parse({"platforms": {"kit": {"billing": billing}}}), keys=keys)
+    project = kit_project(pipeline, "Free")
+    scene = pipeline.new_scene(project)
+    pipeline.run(project, scene, "script")
+    monkeypatch.setattr(KitVideoClient, "LIBRARIES", ("kit_engine",))
+    missing_libraries.add("kit_engine")
+
+    costs = pipeline.scene_costs(project, scene, user_id=user)
+
+    video = outputs(costs)[("video", "shot_01")]
+    assert (video.per_take, video.expected, video.gap, video.needs_work) == (Decimal(0), Decimal(0), None, True)
+    assert costs.total.complete
 
 
 def test_a_must_match_props_image_costs_nothing(priced, pid, kit, user):

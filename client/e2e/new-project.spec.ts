@@ -260,6 +260,25 @@ test("asks before leaving a suggestion that isn't used yet, since it was paid fo
   expect(await asksBeforeLeaving(page)).toBe(true);
 });
 
+test("asks before leaving a suggestion still being made", async ({ page }) => {
+  await openForm(page);
+  // Its request never gets an answer, so it's being made until the page is left.
+  await page.route("**/projects/new", (route) => (route.request().method() === "POST" ? undefined : route.continue()));
+  await page.getByRole("button", { name: "Suggest style" }).click();
+  await expect(page.getByRole("button", { name: "Suggesting style" })).toBeVisible();
+  expect(await asksBeforeLeaving(page)).toBe(true);
+});
+
+test("cancel says a project still being created is, rather than lost", async ({ page }) => {
+  await openForm(page);
+  await fillProject(page);
+  await page.route("**/projects/new", (route) => (route.request().method() === "POST" ? undefined : route.continue()));
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(page.getByRole("button", { name: "Creating…" })).toBeVisible();
+  await page.getByRole("link", { name: "Cancel" }).click();
+  await expect(page.getByRole("dialog", { name: "Leave without saving?" })).toContainText("still being created");
+});
+
 test("doesn't ask before leaving once a suggestion is dismissed", async ({ page }) => {
   await openForm(page);
   await page.getByRole("button", { name: "Suggest style" }).click();

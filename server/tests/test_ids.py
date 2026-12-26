@@ -47,7 +47,7 @@ def test_a_long_name_is_shortened_and_keeps_an_id_of_its_own():
     assert first != second
 
 
-@pytest.mark.parametrize("name", ["!!!", "  ", "", "\u200f"])
+@pytest.mark.parametrize("name", ["!!!", "  ", "", "\u200f", "❤", "❤\ufe0f"])
 def test_a_name_needs_a_letter_or_digit(name):
     with pytest.raises(ValueError, match="needs at least one letter or digit"):
         id_from_name(name, "character")
@@ -61,6 +61,9 @@ def test_a_name_needs_a_letter_or_digit(name):
     # Whatever ID it was given: an older one, or its own.
     ("Zoë", {"zo": "Zoë"}, "Zoë"),
     ("דנה", {"dana": "דנה"}, "דנה"),
+    # Greek writes a small sigma that ends a word (the second here) in a way of its own.
+    ("\u03a0\u03a3", {"pi": "\u03c0\u03c2"}, "\u03c0\u03c2"),
+    ("\u03c0\u03c3", {"pi": "\u03c0\u03c2"}, "\u03c0\u03c2"),
 ])
 def test_a_name_an_entry_has_is_refused(name, taken, existing):
     with pytest.raises(ValueError) as error:
@@ -68,7 +71,20 @@ def test_a_name_an_entry_has_is_refused(name, taken, existing):
     assert str(error.value) == f"Character '{existing}' already exists"
 
 
+def test_an_emoji_doesnt_make_another_name():
+    with pytest.raises(ValueError, match="Character 'Mara' already exists"):
+        new_id("Mara ❤\ufe0f", "character", {"mara": "Mara"})
+
+
+def test_messages_show_names_as_they_were_typed():
+    with pytest.raises(ValueError) as error:
+        new_id("דנה\u200f", "character", {"dana": "דנה\u200f"})
+    assert str(error.value) == "Character 'דנה\u200f' already exists"
+
+
 def test_another_name_whose_id_is_taken_gets_a_number():
+    # As the client compares them (nameWords), so a form it lets through can be saved.
+    assert new_id("Weiss", "character", {"weiss": "Weiß"}) == "weiss_2"
     assert new_id("Zoe", "character", {"mara": "Mara"}) == "zoe"
     assert new_id("Zoe", "character", {"zoe": "Zoë"}) == "zoe_2"
     assert new_id("ZÖE", "character", {"zoe": "Zoë", "zoe_2": "Zoe"}) == "zoe_3"

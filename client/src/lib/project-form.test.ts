@@ -6,6 +6,7 @@ import {
   changedStepModels,
   chosenModel,
   commonAspectRatios,
+  defaultModelNote,
   FALLBACK_ASPECT_RATIOS,
   formChanged,
   fromFormData,
@@ -520,14 +521,36 @@ describe("a saved project's models", () => {
     });
   });
 
-  it("change on each step of a type whose model was changed", () => {
+  const image = (modelId: string) => ({ image: { platform: "fake", modelId } });
+  const canRun = [apiModel({ type: "image", id: "old" }), apiModel({ type: "image", id: "new" })];
+
+  it("change on each step of a type that uses another", () => {
     // The keyframe step already uses the new model; voice has none chosen, so it stays.
     const choices = { reference_image: old, keyframe: { platform: "fake", model_id: "new" } };
-    expect(changedStepModels(choices, STEPS, { image: { platform: "fake", modelId: "new" } })).toEqual([
+    expect(changedStepModels(choices, STEPS, image("new"), canRun)).toEqual([
       ["reference_image", { platform: "fake", model_id: "new" }],
     ]);
-    expect(changedStepModels(choices, STEPS, modelsByType(choices, STEPS))).toEqual([
+    // A step without a choice of its own, such as one added since the project was made, is given the type's too.
+    expect(changedStepModels(choices, { ...STEPS, plate: "image" }, image("old"), canRun)).toEqual([
       ["keyframe", { platform: "fake", model_id: "old" }],
+      ["plate", { platform: "fake", model_id: "old" }],
+    ]);
+  });
+
+  it("stay as they are when the project's own model can't run now, and nobody chose another", () => {
+    const steps = { ...STEPS, plate: "image" };
+    const choices = { reference_image: old, keyframe: { platform: "fake", model_id: "new" } };
+    const why = { unavailable: "Not installed on this server", unavailable_kind: "not_installed" as const };
+    const oldCant = [apiModel({ type: "image", id: "old", ...why }), canRun[1]];
+    expect(changedStepModels(choices, steps, image("old"), oldCant)).toEqual([]);
+    expect(changedStepModels(choices, steps, image("new"), oldCant).map(([step]) => step)).toEqual([
+      "reference_image",
+      "plate",
+    ]);
+    // One chosen here that can't run any more is still sent, for the API to say why.
+    const newCant = [canRun[0], apiModel({ type: "image", id: "new", ...why })];
+    expect(changedStepModels({ reference_image: old }, { reference_image: "image" }, image("new"), newCant)).toEqual([
+      ["reference_image", { platform: "fake", model_id: "new" }],
     ]);
   });
 });
@@ -544,14 +567,29 @@ describe("models", () => {
     });
   });
 
+  const keyless = {
+    unavailable: "Kling's API key isn't set. Add it in Settings to use its models.",
+    unavailable_kind: "api_key" as const,
+  };
+
   it("doesn't start a type with a model that can't run, even its default", () => {
-    const keyless = {
-      unavailable: "Kling's API key isn't set. Add it in Settings to use its models.",
-      unavailable_kind: "api_key" as const,
-    };
     const offered = [apiModel({ type: "video", id: "kling", is_default: true, ...keyless }), model("video", "clip")];
     expect(initialModels(offered, ["video"])).toEqual({ video: { platform: "fake", modelId: "clip" } });
     expect(initialModels([offered[0]], ["video"])).toEqual({});
+  });
+
+  it("says when a type's default can't run and another is chosen", () => {
+    const offered = [apiModel({ type: "video", id: "kling", is_default: true, ...keyless }), model("video", "clip")];
+    const clip = { platform: "fake", modelId: "clip" };
+    expect(defaultModelNote(offered, "video", clip)).toBe(
+      "The default, kling (fake), can't run here, so another is chosen. " +
+        "Kling's API key isn't set. Add it in Settings to use its models.",
+    );
+    expect(defaultModelNote(offered, "video", undefined)).toBeNull();
+    expect(defaultModelNote(offered, "video", { platform: "fake", modelId: "kling" })).toBeNull();
+    // A default that can run, and a type without one.
+    expect(defaultModelNote(models, "image", { platform: "fake", modelId: "small" })).toBeNull();
+    expect(defaultModelNote(models, "video", clip)).toBeNull();
   });
 
   it("finds the model a choice refers to", () => {
@@ -598,6 +636,10 @@ describe("names and aspect ratios", () => {
     expect(nameWords("Zoë")).not.toBe(nameWords("Zoe"));
     expect(nameWords("\u200fדנה 2")).toBe("דנה 2");
     expect(nameWords("か")).not.toBe(nameWords("が"));
+    expect(nameWords("Weiß")).not.toBe(nameWords("Weiss"));
+    expect(nameWords("ΝΙΚΟΣ")).toBe(nameWords("Νικοσ"));
+    expect(nameWords("Mara ❤\ufe0f")).toBe("mara");
+    expect(nameWords("❤\ufe0f")).toBe("");
     expect(nameWords("!!!")).toBe("");
   });
 
@@ -635,6 +677,7 @@ describe("unsaved changes", () => {
     ["with an entry added and removed", { locations: [] }],
     ["with a model chosen again", { models: { text: { platform: "openai", modelId: "gpt" } } }],
     ["with a seed left out rather than unset", { seeds: { image: 7, text: undefined } }],
+    ["with an entry's seed typed and cleared", { characters: [{ ...mara, seed: null }] }],
   ])("is as it started %s", (_, change) => {
     expect(formChanged(STARTED, { ...STARTED, ...change })).toBe(false);
   });

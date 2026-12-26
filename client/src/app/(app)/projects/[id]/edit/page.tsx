@@ -33,7 +33,7 @@ export default async function EditProjectPage({ params }: PageProps<"/projects/[
       <ProjectForm
         models={models}
         rules={rules}
-        action={saveProject.bind(null, saved.id, saved.models)}
+        action={saveProject.bind(null, saved.id)}
         saved={saved}
         workflows={workflows}
         workflow={workflow}

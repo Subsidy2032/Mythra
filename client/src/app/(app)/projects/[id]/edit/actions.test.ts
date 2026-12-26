@@ -127,6 +127,7 @@ beforeEach(() => {
   jar.clear();
   jar.set(SESSION_COOKIE, "t1");
   vi.mocked(getProjectRules).mockResolvedValue(RULES);
+  vi.mocked(listModels).mockResolvedValue([]);
   vi.mocked(getResolvedWorkflow).mockResolvedValue(FILM);
   vi.mocked(getProject).mockResolvedValue(SAVED);
   vi.mocked(addBibleEntry).mockImplementation(async (_token, _project, _kind, entry) =>
@@ -142,8 +143,7 @@ beforeEach(() => {
   }));
 });
 
-const save = (input: ProjectInput) =>
-  saveProject("night-signal", UNCHANGED.models, undefined, toFormData(input));
+const save = (input: ProjectInput) => saveProject("night-signal", undefined, toFormData(input));
 
 it("changes nothing when nothing changed, and goes home", async () => {
   expect(await redirectOf(save(UNCHANGED))).toBe("/projects/night-signal");
@@ -168,29 +168,19 @@ it("sends only the project's fields that changed", async () => {
   });
 });
 
-it("sends no model when only the title changed, though a step has its own or none", async () => {
+it("saves the rest when the project's own model can't run here, leaving a step with its own or none", async () => {
   const choices: Project["model_choices"] = {
     ...SAVED.model_choices,
     keyframe: { platform: "fake", model_id: "other-image" },
   };
   delete choices.end_frame;
   vi.mocked(getProject).mockResolvedValue({ ...SAVED, model_choices: choices });
-  await redirectOf(save({ ...UNCHANGED, title: "Night Signals" }));
+  const why = { unavailable: "Not installed on this server", unavailable_kind: "not_installed" as const };
+  vi.mocked(listModels).mockResolvedValue([apiModel({ type: "image", id: "old-image", ...why })]);
+  await redirectOf(save({ ...UNCHANGED, title: "Night Signals", seeds: { image: 7 } }));
   expect(updateProject).toHaveBeenCalledWith("t1", "night-signal", { title: "Night Signals" });
   expect(setStepModel).not.toHaveBeenCalled();
-});
-
-it("sends a changed model to the steps left when a save that stopped is sent again", async () => {
-  const model = { platform: "fake", model_id: "new-image" };
-  vi.mocked(getProject).mockResolvedValue({
-    ...SAVED,
-    model_choices: { ...SAVED.model_choices, reference_image: model },
-  });
-  await redirectOf(save({ ...UNCHANGED, models: { ...UNCHANGED.models, image: { platform: "fake", modelId: "new-image" } } }));
-  expect(vi.mocked(setStepModel).mock.calls).toEqual([
-    ["t1", "night-signal", "keyframe", model],
-    ["t1", "night-signal", "end_frame", model],
-  ]);
+  expect(setProjectSeed).toHaveBeenCalledWith("t1", "night-signal", "image", 7);
 });
 
 it("sets a type's new model on each of its steps", async () => {

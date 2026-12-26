@@ -510,30 +510,37 @@ describe("a saved project's models", () => {
     });
   });
 
-  it("change on each step of a type whose model was changed", () => {
+  const image = (modelId: string) => ({ image: { platform: "fake", modelId } });
+  const canRun = [apiModel({ type: "image", id: "old" }), apiModel({ type: "image", id: "new" })];
+
+  it("change on each step of a type that uses another", () => {
     // The keyframe step already uses the new model; voice has none chosen, so it stays.
     const choices = { reference_image: old, keyframe: { platform: "fake", model_id: "new" } };
-    const image = { platform: "fake", modelId: "new" };
-    expect(changedStepModels(choices, STEPS, { image }, modelsByType(choices, STEPS))).toEqual([
+    expect(changedStepModels(choices, STEPS, image("new"), canRun)).toEqual([
       ["reference_image", { platform: "fake", model_id: "new" }],
+    ]);
+    // A step without a choice of its own, such as one added since the project was made, is given the type's too.
+    expect(changedStepModels(choices, { ...STEPS, plate: "image" }, image("old"), canRun)).toEqual([
+      ["keyframe", { platform: "fake", model_id: "old" }],
+      ["plate", { platform: "fake", model_id: "old" }],
     ]);
   });
 
-  it("change when the saved one is no longer listed, so the form started from another", () => {
-    const retired = { platform: "fake", model_id: "retired" };
-    const choices = { reference_image: retired, keyframe: retired };
-    const image = { platform: "fake", modelId: "new" };
-    expect(changedStepModels(choices, STEPS, { image }, modelsByType(choices, STEPS))).toEqual([
-      ["reference_image", { platform: "fake", model_id: "new" }],
-      ["keyframe", { platform: "fake", model_id: "new" }],
-    ]);
-  });
-
-  it("stay as they are when the type's model wasn't changed, on a step with its own or none", () => {
+  it("stay as they are when the project's own model can't run now, and nobody chose another", () => {
     const steps = { ...STEPS, plate: "image" };
     const choices = { reference_image: old, keyframe: { platform: "fake", model_id: "new" } };
-    const started = modelsByType(choices, steps);
-    expect(changedStepModels(choices, steps, started, started)).toEqual([]);
+    const why = { unavailable: "Not installed on this server", unavailable_kind: "not_installed" as const };
+    const oldCant = [apiModel({ type: "image", id: "old", ...why }), canRun[1]];
+    expect(changedStepModels(choices, steps, image("old"), oldCant)).toEqual([]);
+    expect(changedStepModels(choices, steps, image("new"), oldCant).map(([step]) => step)).toEqual([
+      "reference_image",
+      "plate",
+    ]);
+    // One chosen here that can't run any more is still sent, for the API to say why.
+    const newCant = [canRun[0], apiModel({ type: "image", id: "new", ...why })];
+    expect(changedStepModels({ reference_image: old }, { reference_image: "image" }, image("new"), newCant)).toEqual([
+      ["reference_image", { platform: "fake", model_id: "new" }],
+    ]);
   });
 });
 

@@ -676,23 +676,23 @@ export function modelsByType(choices: Record<string, ApiModelChoice>, modelSteps
 }
 
 /**
- * The steps whose model has to change, each with its new one: for each type whose model isn't the one the form started
- * with (started, from modelsByType), its steps that use another. A type left as it was sends nothing, so a step given
- * its own model keeps it, and one without a saved choice isn't given a model that may not be able to run. A saved model
- * that's no longer listed counts as changed, since the form started from another in its place.
+ * The steps whose model has to change for each step of a type to use the model chosen for it, with that model. A type
+ * whose model is still the project's own but can't run now (see listed, the models GET /models lists) is left as it is:
+ * the API refuses to choose it, and nobody chose it here. One chosen here is sent even then, so its refusal is told.
  */
 export function changedStepModels(
   choices: Record<string, ApiModelChoice>,
   modelSteps: Record<string, ModelType>,
   models: ModelChoices,
-  started: ModelChoices,
+  listed: Model[],
 ): [string, ApiModelChoice][] {
+  const own = modelsByType(choices, modelSteps);
   return Object.entries(modelSteps).flatMap(([step, type]) => {
     const model = models[type];
-    const before = started[type];
-    if (!model || (before && modelKey(before) === modelKey(model))) return [];
     const current = choices[step];
-    if (current?.platform === model.platform && current.model_id === model.modelId) return [];
+    if (!model || (current?.platform === model.platform && current.model_id === model.modelId)) return [];
+    const kept = own[type] && modelKey(own[type]) === modelKey(model);
+    if (kept && chosenModel(listed, model)?.unavailable) return [];
     return [[step, { platform: model.platform, model_id: model.modelId }]];
   });
 }

@@ -280,6 +280,8 @@ class Slot(Record):
     takes: list[Take] = []
     selected: int | None = None
     skipped_hash: str | None = None
+    # Why the last run failed at making it, until a take is made, chosen or kept. What the step's plan refuses isn't
+    # recorded: the output's status says it for as long as it holds.
     error: str | None = None
     # A seed every run uses, so a result can be made again; without one, each run picks a new seed.
     seed: Seed | None = None

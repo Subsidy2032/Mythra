@@ -12,6 +12,7 @@ import {
   filmWaitsFor,
   needsWork,
   outputKey,
+  problemOf,
   slotOf,
   type CellState,
 } from "@/lib/scene-board";
@@ -76,7 +77,7 @@ export function FilmPlayer({
   const queued = state === "queued" || state === "making";
   const needed = statuses.some((each) => needsWork(each.state));
   const note = state === "done" || state === "skipped" || (state === "waiting" && waiting.length) ? null : notes(names)[state];
-  const problem = statuses.find((each) => each.state === "failed" && each.message)?.message;
+  const problem = statuses.map(problemOf).find((each) => each !== null);
   const whole = `The whole ${names.project}`;
   return (
     <div className={styles.filmCard}>

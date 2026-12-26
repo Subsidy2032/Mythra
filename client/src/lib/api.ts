@@ -149,8 +149,9 @@ export type Take = {
 
 /**
  * One output's takes (a scene's, a shot's, a sound effect's or a reference image's); selected is the take in use, if
- * there's one. error: why its last run failed. seed: the seed pinned for every run, if any (SlotStatus.seed is the one
- * runs use).
+ * there's one. error: why its last run failed at making it, until a take is made, chosen or kept (what keeps it from
+ * being made at all is only in SlotStatus.message). seed: the seed pinned for every run, if any (SlotStatus.seed is the
+ * one runs use).
  */
 export type Slot = {
   takes: Take[];
@@ -214,8 +215,9 @@ export type Output = { step: string; target: Target };
 export type Dependent = Output & { asks: string | null };
 
 /**
- * Where one output of a step stands. ready: what it needs is done, so it can run. message: why it failed, why it's
- * stale, or what it can't be made from yet. takes: how many it has.
+ * Where one output of a step stands. ready: what it needs is done, so it can run. message: what keeps it from being
+ * made now, such as a sound effect that starts after its clip ends, or else why its last run failed, why its take is
+ * out of date or unusable, or why it isn't needed. takes: how many it has.
  */
 export type SlotStatus = {
   step: string;

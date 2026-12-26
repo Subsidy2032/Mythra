@@ -151,6 +151,23 @@ def test_unsupported_aspect_ratio_is_reported_before_calling_the_provider(pipeli
     assert kit.calls_of(ModelType.IMAGE) == []
 
 
+def test_an_uploaded_image_refused_for_the_projects_shape_is_done_again_once_the_shape_fits(
+    pipeline, project_id, scene, kit
+):
+    pipeline.upload_asset(project_id, "location", "town", kit_png("my photo"))
+    pipeline.update_project(project_id, aspect_ratio="21:9")
+    with pytest.raises(StepFailedError, match="can't produce 21:9"):
+        pipeline.generate_asset(project_id, "location", "town")
+    assert states(pipeline, project_id, scene)["reference_image", "town"] == "stale"
+    assert "can't produce 21:9" in reference_messages(pipeline, project_id, scene)["town"]
+
+    pipeline.update_project(project_id, aspect_ratio="16:9")
+
+    assert states(pipeline, project_id, scene)["reference_image", "town"] == "done"
+    assert len(pipeline.asset_slot(project_id, "location", "town").takes) == 1
+    assert kit.calls_of(ModelType.IMAGE) == []
+
+
 def test_model_without_aspect_ratios_explains_why_it_cant_run(pipeline, project_id, scene, kit, store):
     store.add_model(Model("kit", "kit-image-unknown", ModelType.IMAGE))
     pipeline.set_model(project_id, "reference_image", "kit", "kit-image-unknown")

@@ -34,7 +34,8 @@ def output_state(ctx: "StepContext", step: Step, target: Target) -> tuple[SlotSt
     if plan is not None and plan.skip_reason is not None:
         return ("stale" if slot.selected is not None else "skipped"), plan.skip_reason
     if slot.error is not None:
-        return "failed", slot.error
+        # What keeps it from being made now, before why its last run failed, which is said again once it can be.
+        return "failed", message or slot.error
     if slot.skipped_hash is not None:
         return ("skipped" if made_from_plan(slot.skipped_hash) else "stale"), message
     take = slot.selected_take()

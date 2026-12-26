@@ -198,7 +198,9 @@ def test_any_other_refused_request_may_be_about_something_paid_for(refusing, ask
     with pytest.raises(ProviderError) as raised:
         ask()
     assert raised.value.rate_limit == RateLimit(3600, nothing_made=False)
-    assert [request.get_method() for request in refusing] == ["GET"]
+    # An OpenAI response that's given up on is cancelled too.
+    asked = [request for request in refusing if not request.full_url.endswith("/cancel")]
+    assert [request.get_method() for request in asked] == ["GET"]
 
 
 def test_a_refused_cancel_isnt_a_refused_submission(refusing):

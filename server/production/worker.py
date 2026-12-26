@@ -14,7 +14,8 @@ failure or a cancel stops a job from starting more targets; those it started fin
 
 A target whose request a provider refused for a rate limit, making nothing, is put off rather than failed: the model is
 left alone for a while (server/production/backoff.py), and the target starts again from the beginning after it. Nothing
-that may have been paid for is started again (see Pipeline.run_target).
+that may have been paid for is started again (see Pipeline.run_target). A worker told to stop doesn't wait: a job that
+would fails, with nothing made.
 
 In a public demo (MYTHRA_DEMO), it runs only the mock models, and deletes expired guests with everything they made every
 few minutes (server/deployment/demo.py).
@@ -56,6 +57,10 @@ logger = logging.getLogger("server.production.worker")
 MAX_JOBS = 50
 # Times a scene run makes one output before it fails, when making it leaves it still needing work.
 MAX_RUNS_PER_ACTION = 2
+# What the person is told when the worker stops while a job waits out a provider's rate limit.
+STOPPED_WAITING = (
+    "Mythra's worker was stopped while this waited for a provider that takes no more requests for now. Run it again."
+)
 
 
 @dataclass
@@ -71,6 +76,8 @@ class _Run:
     # What it still has to start; None for a scene run, which looks for what can run each time instead.
     pending: list[Action] | None
     running: dict[Action, Future] = field(default_factory=dict)
+    # What a rate limit has put off, whether or not it has started again since.
+    put_off: set[Action] = field(default_factory=set)
     done: list[Action] = field(default_factory=list)
     errors: list[BaseException] = field(default_factory=list)
     # What it waits to start and why, as last recorded on the job.
@@ -365,6 +372,11 @@ class Worker:
             # Taken before asking whether the model is left alone, so a refusal just after it counts for both once.
             attempt = None if limit is None else self.backoff.attempt(limit.key)
             reason = None if attempt is None else self.backoff.reason(attempt.key)
+            if self._stopping.is_set() and (reason is not None or action in run.put_off):
+                # A clip submitted after a wait could still be under way when the time to stop runs out, and be paid
+                # for and lost. Its output is left as it was.
+                run.errors.append(StepFailedError(STOPPED_WAITING))
+                break
             if reason is not None:
                 waits.append((action, reason))
                 continue
@@ -450,6 +462,7 @@ class Worker:
                     run.errors.append(error)
             if put_off:
                 run.exhausted = False
+                run.put_off.update(put_off)
                 if run.pending is not None:
                     run.pending[:0] = put_off
 

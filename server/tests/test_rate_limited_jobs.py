@@ -25,6 +25,7 @@ from server.clients.mock_client.mock_mp4 import mp4, panning
 from server.constants.ai_platforms import ModelType
 from server.db.tables import ChargeRow, LimitUseRow
 from server.production.target import Action, Target
+from server.production.worker import STOPPED_WAITING
 
 BUSY = "Kit is busy or can't be reached right now. Try again in a few minutes."
 
@@ -171,6 +172,25 @@ def test_a_job_is_cancelled_while_it_waits(pipeline, queue, worker, clock, proje
     assert (finished.status, finished.error, finished.waiting) == ("cancelled", None, [])
     # At the next look, not once the wait ends.
     assert (len(kit.calls_of(ModelType.SPEECH)), clock.now) == (1, 1)
+    slot = pipeline.slot(project_id, scene, "voice", shot="shot_01")
+    assert (slot.takes, slot.error) == ([], None)
+
+
+@pytest.mark.parametrize("queued", ["step", "scene"])
+def test_a_worker_told_to_stop_submits_nothing_after_a_wait(pipeline, queue, worker, project_id, kit, queued):
+    scene = scripted_scene(pipeline, project_id)
+    refuse_first(kit, ModelType.SPEECH, rate_limited(200))
+    if queued == "step":
+        queue.enqueue_run(project_id, scene, "run", step="voice", shot="shot_01")
+    else:
+        queue.enqueue_run(project_id, scene, "run_all")
+    worker.while_waiting = worker.stop
+
+    finished = worker.run_job()
+
+    assert (finished.status, finished.error, finished.waiting) == ("failed", STOPPED_WAITING, [])
+    first = [request.text for request in kit.calls_of(ModelType.SPEECH)].count("Nobody expected him back.")
+    assert first == 1
     slot = pipeline.slot(project_id, scene, "voice", shot="shot_01")
     assert (slot.takes, slot.error) == ([], None)
 

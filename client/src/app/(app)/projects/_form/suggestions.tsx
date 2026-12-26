@@ -12,8 +12,9 @@ import { ZoomableImage } from "./zoomable-image";
 /** A field's seed kept by the form rather than the field, such as an image's, which images added after it get. */
 export type HeldSeed = { seed: number | null; onSeed: (seed: number | null) => void };
 
-// Each suggestion tells the form while it's shown (made, and neither used nor dismissed): it's kept nowhere else, so
-// leaving the page loses what it cost. Calling the function says it's shown; the function it returns says it's gone.
+// Each suggestion tells the form while it's being made or shown (neither used nor dismissed): it's paid for once it's
+// asked for and kept nowhere else, so leaving the page loses what it cost. Calling the function says it's there; the
+// function it returns says it's gone.
 const ShownSuggestions = createContext<(() => () => void) | null>(null);
 
 export const ShownSuggestionsProvider = ShownSuggestions.Provider;
@@ -34,7 +35,8 @@ export function useSuggestion(
   const seed = useSeed(seedable, held, fallback);
   const show = useContext(ShownSuggestions);
   const shown = result !== null && !("error" in result);
-  useEffect(() => (shown && show ? show() : undefined), [shown, show]);
+  const kept = pending || shown;
+  useEffect(() => (kept && show ? show() : undefined), [kept, show]);
   const ask = () =>
     startTransition(async () => {
       const sent = seed.sent(shown);

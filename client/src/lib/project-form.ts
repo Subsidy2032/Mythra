@@ -707,11 +707,11 @@ export function formChanged(start: ProjectInput, now: ProjectInput): boolean {
 }
 
 /**
- * Arrays item by item, plain objects key by key (a missing key is the same as one left undefined), anything else, such
- * as a file, only as itself: a file has no fields of its own to compare.
+ * Arrays item by item, plain objects key by key (a missing key is the same as one left undefined or unset with null, as
+ * a seed typed and cleared is), anything else, such as a file, only as itself: a file has no fields of its own to compare.
  */
 function sameValue(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
+  if (Object.is(a ?? null, b ?? null)) return true;
   if (Array.isArray(a) || Array.isArray(b)) {
     if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
     return a.every((item, index) => sameValue(item, b[index]));

@@ -660,6 +660,7 @@ describe("unsaved changes", () => {
     ["with an entry added and removed", { locations: [] }],
     ["with a model chosen again", { models: { text: { platform: "openai", modelId: "gpt" } } }],
     ["with a seed left out rather than unset", { seeds: { image: 7, text: undefined } }],
+    ["with an entry's seed typed and cleared", { characters: [{ ...mara, seed: null }] }],
   ])("is as it started %s", (_, change) => {
     expect(formChanged(STARTED, { ...STARTED, ...change })).toBe(false);
   });

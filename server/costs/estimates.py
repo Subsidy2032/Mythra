@@ -62,7 +62,8 @@ class OutputCost:
     step: str
     target: Target
     spent: Spent
-    # What one more take costs with the step's model now: 0 when a run calls no model, None when it isn't known.
+    # What one more take costs with the step's model now: 0 when a run calls no model or its platform costs nothing,
+    # None when it isn't known.
     per_take: Decimal | None
     # How many takes the user usually makes of the step's outputs.
     takes_per_output: float
@@ -157,6 +158,9 @@ class Estimator:
         if size is None:
             return Decimal(0), None
         model = ctx.model(step)
+        # Such a platform's models cost nothing whether or not they can run here, so no client is made to ask.
+        if self.prices.billing(model.platform) in ("free", "fake"):
+            return Decimal(0), None
         try:
             client = BaseClient.get_client_class(model.platform, model.type)(model)
         except ClientNotFoundError as error:
@@ -175,7 +179,7 @@ class Estimator:
         priced = self.prices.cost(model, usage)
         if priced.cost is None:
             return None, f"{step.LABEL}: {priced.reason}"
-        if unknown and self.prices.billing(model.platform) in ("per_use", "allowance"):
+        if unknown:
             return priced.cost, (f"{step.LABEL} leaves out its {', '.join(unknown)} until a take has been made "
                                  f"with {model}")
         return priced.cost, None

@@ -11,7 +11,7 @@ from email.message import Message
 import pytest
 from test_suggestions import DRAFT, kit_defaults  # noqa: F401 (a fixture)
 
-from server.clients.base_client import MissingApiKeyError
+from server.clients.base_client import MissingApiKeyError, NotInstalledError, PlatformNotRunError
 from server.clients.byteplus_client import modelark_api
 from server.clients.elevenlabs_client import elevenlabs_api
 from server.clients.errors import ProviderError, http_kind
@@ -243,6 +243,12 @@ def test_a_missing_key_needs_no_reference_to_the_log():
     assert (failure.ref, failure.expected) == (None, True)
     assert failure.message == "Kling's API key isn't set. Add it in Settings to use its models."
     assert ProviderError("refused", "nope", api_key="missing").api_key is None
+
+
+def test_a_model_this_server_doesnt_run_says_why_with_no_reference_to_the_log():
+    for error in (NotInstalledError("Not installed on this server"), PlatformNotRunError("Not in this demo")):
+        failure = failure_of(error)
+        assert (failure.message, failure.ref, failure.expected) == (str(error), None, True)
 
 
 def test_what_a_key_check_says():

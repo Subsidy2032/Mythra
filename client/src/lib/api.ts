@@ -617,9 +617,16 @@ export type Model = {
   // Whether speakers choose from its voices when it speaks their lines: a speech model, or a video model that takes
   // voices.
   has_voices: boolean;
-  // Why it can't run now, in words for the person; null when it can.
+  // Why it can't run now, in words for the person; null when it can. Its kind, for saying it in a few words.
   unavailable: string | null;
+  unavailable_kind: UnavailableKind | null;
 };
+
+/**
+ * Kinds of reason a model can't run: retired; no client for it; its platform isn't run here (a public demo's); its
+ * client's libraries aren't installed on this server; its platform's API key isn't set.
+ */
+export type UnavailableKind = "retired" | "no_client" | "not_run" | "not_installed" | "api_key";
 
 /** The model new projects take for a type; null when the type has none. */
 export type DefaultModel = { type: ModelType; model: Model | null };

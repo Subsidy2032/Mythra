@@ -44,6 +44,16 @@ def test_registered_for_local_text():
     assert BaseClient.get_client_class("local", ModelType.TEXT) is LocalTextClient
 
 
+def test_needs_nothing_from_the_local_extra(model, missing_libraries):
+    # Every library the other local clients need is missing, as on a release's ready-made images.
+    local_clients = [client for client in BaseClient._registry.values() if client.platform == "local"]
+    missing_libraries.update(name for client in local_clients for name in client.LIBRARIES)
+    assert "torch" in missing_libraries
+
+    LocalTextClient(model)
+    assert BaseClient.not_installed("local", ModelType.TEXT) is None
+
+
 def test_seeded_model_takes_a_seed(model):
     assert model.supports_seed
 

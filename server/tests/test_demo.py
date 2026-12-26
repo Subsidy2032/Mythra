@@ -212,7 +212,9 @@ def test_a_demo_has_no_settings_or_media_routes(pipeline, queue, users):
             assert client.get(path, headers=headers).status_code == 404, path
 
 
-def test_a_demo_lists_other_platforms_models_as_not_in_it(pipeline, queue, users):
+def test_a_demo_lists_other_platforms_models_as_not_in_it(pipeline, queue, users, missing_libraries):
+    # A demo built without the "local" extra says its own reason for the local models first.
+    missing_libraries.add("torch")
     with demo_app(pipeline, queue, users) as client:
         guest = as_guest(client)
         models = client.get("/models", headers=guest).json()
@@ -221,6 +223,7 @@ def test_a_demo_lists_other_platforms_models_as_not_in_it(pipeline, queue, users
         assert {model["unavailable"] for model in others} == {NOT_IN_DEMO}
         assert all(model["unavailable"] is None for model in models if model["platform"] == "mock")
         assert any(model["platform"] == "local" for model in others)
+        assert {model["unavailable_kind"] for model in others} == {"not_run"}
 
         other = next(model for model in others if model["type"] == "text")
         response = client.post("/projects", json={

@@ -124,7 +124,7 @@ It takes about 31–36 GB of RAM while loaded (peaking at 38 GB), more than any 
 
 ## Running it
 
-The libraries are the server's optional `local` extra. The image is built with the extras `MYTHRA_SERVER_EXTRAS` names in `.env`, so set it to `local`: `compose.gpu.yaml` falls back to it, but a build without that file (such as `docker compose -f compose.yaml -f compose.dev.yaml build`, which leaves `.env`'s `COMPOSE_FILE` out) would otherwise make an image without them, and the local models would fail once the containers were recreated from it. With Docker Compose, which needs the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html):
+The libraries are the server's optional `local` extra. The image is built with the extras `MYTHRA_SERVER_EXTRAS` names in `.env`, so set it to `local`: `compose.gpu.yaml` falls back to it, but a build without that file (such as `docker compose -f compose.yaml -f compose.dev.yaml build`, which leaves `.env`'s `COMPOSE_FILE` out) would otherwise make an image without them, and once the containers were recreated from it the local models other than the text model (which runs on Ollama) would be listed as not installed, and couldn't be chosen. With Docker Compose, which needs the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html):
 
 ```sh
 docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
@@ -150,7 +150,7 @@ From the venv, with [Ollama](https://ollama.com/download) installed on the host 
 ollama pull qwen3.5:9b
 ```
 
-The tests don't need the extra: they replace the model.
+The tests don't need the extra: they replace the model, and count every client's libraries as installed (`missing_libraries` in `server/tests/conftest.py`), so they run the same with or without it.
 
 ## Things to know
 

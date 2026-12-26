@@ -259,6 +259,11 @@ class Step(ABC):
         script that uses a character since deleted), which makes it stale; or None."""
         return None
 
+    def unneeded(self, ctx: "StepContext", target: Target) -> str | None:
+        """Why the scene does without the target's output as the scene is edited (such as a sound effect the editor
+        removed), so it's skipped unless it's already done, and a run doesn't make it; or None."""
+        return None
+
 
 class ChangesContent(ABC):
     """A step whose output is JSON content (a set, a staging) that its text model can change as the user describes,

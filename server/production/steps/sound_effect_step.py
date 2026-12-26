@@ -10,7 +10,7 @@ from server.production.steps.base_step import Plan, Step, StepError, StepOutput
 from server.production.steps.formats import max_seconds
 from server.production.steps.tracks import TrackKindInfo, copy_track, track_plan
 from server.production.target import Target
-from server.production.timing import check_effect_in_picture, effect_name, line_dependencies
+from server.production.timing import check_effect_in_picture, effect_name, kept_effects, line_dependencies
 
 
 class SoundEffectStep(Step):
@@ -72,6 +72,13 @@ class SoundEffectStep(Step):
         prompt = effect.description + (f". Setting: {location.name}" if location else "")
         # The start time isn't part of the request: moving an effect doesn't need a new take.
         return Plan(prompt=prompt, params={"duration_seconds": effect.duration_seconds})
+
+    def unneeded(self, ctx, target):
+        shot = next((shot for shot in ctx.shots() if shot.id == target.shot), None)
+        if shot is None or all(effect.id != target.effect for effect in shot.sounds):
+            return None
+        kept = any(effect.id == target.effect for effect in kept_effects(ctx, shot))
+        return None if kept else "Removed from the scene in the editor"
 
     def produce(self, ctx, target, plan):
         if "track" in plan.params:

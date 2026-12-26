@@ -1,4 +1,5 @@
-"""Opening media files to read them: every one goes through here, since a file may be anything its uploader made it."""
+"""Opening media files with FFmpeg to read them: all of it goes through here, since a file may be anything its uploader
+made it."""
 
 import io
 from pathlib import Path
@@ -12,7 +13,8 @@ from av.container import InputContainer
 _FORMATS = ",".join([
     "mp3", "wav", "w64", "ogg", "flac", "aac", "aiff", "caf",
     "mov", "matroska", "avi", "mpegts", "mpeg", "flv", "asf",
-    "image2", "png_pipe", "apng", "jpeg_pipe", "webp_pipe",
+    # mjpeg: a JPEG with another picture behind it, as some phones store photos.
+    "image2", "png_pipe", "apng", "gif", "mjpeg", "jpeg_pipe", "webp_pipe",
 ])
 
 # A picture wider or taller than this is refused when it's uploaded: far past any frame a scene is put together at.

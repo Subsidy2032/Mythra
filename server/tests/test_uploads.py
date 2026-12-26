@@ -350,6 +350,21 @@ def test_sound_that_names_something_else_to_open_isnt_followed(text):
     assert read_upload(".mp3", tagged(b"")).extension == ".mp3"
 
 
+def test_a_playlist_kept_as_a_take_isnt_followed(tmp_path):
+    (tmp_path / "other.wav").write_bytes(wav(1))
+    (tmp_path / "take.mp3").write_bytes(b"ffconcat version 1.0\nfile 'other.wav'\n")
+    with av.open(str(tmp_path / "take.mp3")) as followed:
+        assert followed.format.name == "concat"
+
+    with pytest.raises(FFmpegError):
+        open_media(tmp_path / "take.mp3")
+
+
+def test_a_photo_with_another_picture_behind_it_is_kept():
+    jpeg = picture_file(".jpg", corners())
+    assert corner_colors(read_upload(".png", jpeg * 2).data) == corner_colors(read_upload(".png", jpeg).data)
+
+
 def test_a_picture_that_names_something_else_to_open_isnt_followed():
     # It starts as a JPEG does, and FFmpeg, left to guess, opens the address and waits for packets.
     with pytest.raises(ValueError, match="can't be read as an image"):
@@ -386,8 +401,11 @@ def test_a_small_file_with_a_huge_picture_isnt_decoded():
     data = pixels.tobytes()
     assert len(data) < 100_000
 
-    with open_media(data) as source, pytest.raises(FFmpegError):
-        next(source.decode(video=0))
+    with open_media(data) as source:
+        # Not even while it was opened.
+        assert source.streams.video[0].width == 0
+        with pytest.raises(FFmpegError):
+            next(source.decode(video=0))
     with pytest.raises(ValueError, match="can't be read as an image of up to 8192 x 8192 pixels"):
         read_upload(".png", data)
 

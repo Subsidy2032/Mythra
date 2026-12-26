@@ -60,8 +60,9 @@ def test_extra_images_can_be_described_in_full(pipeline, project_id, hero):
 
 
 @pytest.mark.parametrize(("label", "image_id", "error"), [
-    ("Side view", None, "already has an image 'side_view'"),
-    ("Main", None, "already has an image 'main'"),
+    ("side-view", None, "Image 'Side view' already exists"),
+    ("Main", None, "Image 'main' already exists"),
+    ("Profile", "side_view", "already has an image 'side_view'"),
     ("  ", None, "needs a label"),
 ])
 def test_extra_images_need_a_label_and_a_new_id(pipeline, project_id, hero, label, image_id, error):
@@ -551,7 +552,7 @@ def test_api_extra_images(client, project_id, kit, worker, hero):
     hooded = client.post(asset + "/images", json={"label": "Hooded", "description": "A tired traveller, hood up"})
     assert hooded.json() == {"id": "hooded", "label": "Hooded", "description": "A tired traveller, hood up"}
     assert client.delete(asset + "/images/hooded").status_code == 204
-    assert client.post(asset + "/images", json={"label": "Back"}).status_code == 400
+    assert client.post(asset + "/images", json={"label": "from behind"}).status_code == 400
 
     uploaded = client.post(asset + "/takes", params={"image": "back"}, files={"file": ("b.png", b"\x89PNG back")})
     assert len(uploaded.json()["takes"]) == 1

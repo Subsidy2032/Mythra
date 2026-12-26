@@ -84,9 +84,30 @@ def test_project_lifecycle(client, kit_catalog):
 
 def test_project_requests_are_validated(client, project_id):
     duplicate = client.post("/projects", json={"title": "Test Movie", "premise": "Again"})
-    assert (duplicate.status_code, duplicate.json()["detail"]) == (400, "Project 'test-movie' already exists")
+    assert (duplicate.status_code, duplicate.json()["detail"]) == (400, "Project 'Test Movie' already exists")
     assert client.patch(f"/projects/{project_id}", json={"aspect_ratio": "wide"}).status_code == 422
     assert client.patch(f"/projects/{project_id}", json={"titel": "Typo"}).status_code == 422
+
+
+def test_titles_and_names_can_be_in_any_script(client):
+    project = client.post("/projects", json={"title": "לילה", "premise": "A test."}).json()
+    assert (project["id"], project["title"]) == ("project-2642b4", "לילה")
+    characters = f"/projects/{project['id']}/characters"
+    added = [client.post(characters, json={"name": name, "description": ""}).json() for name in ("דנה", "יוסי")]
+    assert [(each["id"], each["name"]) for each in added] == [("character_a1c259", "דנה"), ("character_63330c", "יוסי")]
+
+    again = client.post(characters, json={"name": "דנה", "description": ""})
+    assert (again.status_code, again.json()["detail"]) == (400, "Character 'דנה' already exists")
+    duplicate = client.post("/projects", json={"title": "לילה", "premise": "Again"})
+    assert (duplicate.status_code, duplicate.json()["detail"]) == (400, "Project 'לילה' already exists")
+
+    dana, yossi = (f"/projects/{project['id']}/assets/character/{each['id']}" for each in added)
+    upload = client.post(dana + "/takes", files={"file": ("dana.png", b"drawn by hand", "image/png")})
+    assert upload.status_code == 201
+    assert client.get(dana + "/file").content == b"drawn by hand"
+    assert client.get(yossi).json()["slot"]["takes"] == []
+    saved = client.get(f"/projects/{project['id']}").json()
+    assert [each["name"] for each in saved["characters"]] == ["דנה", "יוסי"]
 
 
 def test_bible_editing(client, pipeline, project_id):

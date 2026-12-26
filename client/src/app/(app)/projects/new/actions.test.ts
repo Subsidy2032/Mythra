@@ -315,8 +315,8 @@ it("refuses unreadable images before creating anything", async () => {
 });
 
 it("shows why the API refused the project", async () => {
-  vi.mocked(createProject).mockRejectedValue(new ApiError(400, "Project 'night-signal' already exists"));
-  expect(await submit(PROJECT)).toEqual({ error: "Project 'night-signal' already exists" });
+  vi.mocked(createProject).mockRejectedValue(new ApiError(400, "Project 'Night Signal' already exists"));
+  expect(await submit(PROJECT)).toEqual({ error: "Project 'Night Signal' already exists" });
   expect(deleteProject).not.toHaveBeenCalled();
 });
 
@@ -328,11 +328,11 @@ it("removes the project when part of its bible fails, and says why", async () =>
 });
 
 it("says so when the half-made project couldn't be removed", async () => {
-  vi.mocked(addBibleEntry).mockRejectedValue(new ApiError(400, "Character 'mara' already exists"));
+  vi.mocked(addBibleEntry).mockRejectedValue(new ApiError(400, "Character 'Mara' already exists"));
   vi.mocked(deleteProject).mockRejectedValue(new ApiError(500, "Internal Server Error"));
   const input = { ...PROJECT, characters: [{ name: "Mara", description: "", image: null }] };
   expect(await submit(input)).toEqual({
-    error: `Character 'mara' already exists. The project "night-signal" was created but couldn't be removed.`,
+    error: `Character 'Mara' already exists. The project "night-signal" was created but couldn't be removed.`,
   });
 });
 

@@ -181,8 +181,10 @@ def test_graphics_are_saved_with_the_project(pipeline, project_id, store):
     assert graphic.media_key not in store.orphaned_media(min_age=timedelta(0))
     pipeline.rename_graphic(project_id, "fizz_logo", "Logo")
     assert pipeline.load_project(project_id).graphic("fizz_logo").name == "Logo"
-    with pytest.raises(ValueError, match="already exists"):
-        pipeline.add_graphic(project_id, "Fizz Logo", half_logo())
+    # Its old name is free again, though its ID isn't.
+    assert pipeline.add_graphic(project_id, "Fizz Logo", half_logo()).id == "fizz_logo_2"
+    with pytest.raises(ValueError, match="Graphic 'Logo' already exists"):
+        pipeline.add_graphic(project_id, "logo", half_logo())
 
 
 def test_replacing_and_deleting_a_graphic_replaces_and_deletes_its_file(pipeline, project_id):

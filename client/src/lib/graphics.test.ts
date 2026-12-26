@@ -8,14 +8,19 @@ describe("graphicName", () => {
     expect(graphicName("End card.final.webp", [])).toBe("End card.final");
   });
 
-  it("gets a number when its ID is taken", () => {
-    expect(graphicName("logo.png", ["logo"])).toBe("logo 2");
-    expect(graphicName("Logo.png", ["logo", "logo_2"])).toBe("Logo 3");
+  it("gets a number when another graphic has the name", () => {
+    expect(graphicName("logo.png", ["Logo"])).toBe("logo 2");
+    expect(graphicName("Logo.png", ["logo", "logo 2"])).toBe("Logo 3");
+  });
+
+  it("can be in any script", () => {
+    expect(graphicName("לוגו-לבן.png", [])).toBe("לוגו לבן");
+    expect(graphicName("לוגו.png", ["לוגו"])).toBe("לוגו 2");
   });
 
   it("is Graphic when the file's name has no letters or digits", () => {
     expect(graphicName("--.png", [])).toBe("Graphic");
-    expect(graphicName("__.png", ["graphic"])).toBe("Graphic 2");
+    expect(graphicName("__.png", ["Graphic"])).toBe("Graphic 2");
   });
 });
 

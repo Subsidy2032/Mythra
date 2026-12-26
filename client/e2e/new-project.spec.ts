@@ -112,6 +112,25 @@ test("creates the project with its characters, locations and images, then goes h
   ]);
 });
 
+test("creates a project whose title and names are in another script", async ({ page, request }) => {
+  await openForm(page);
+  await fillProject(page, "לילה");
+  const dana = await addEntry(page, "Character", "דנה", "A weary keeper");
+  await imageInput(dana).setInputFiles(await image("dana.png", "png"));
+  await addEntry(page, "Character", "יוסי");
+
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(page).toHaveURL(/\/projects\/project-[0-9a-f]{6}$/);
+  await expect(page.getByRole("heading", { name: "לילה", level: 1 })).toBeVisible();
+
+  const [project] = (await apiState(request)).projects;
+  expect(project.title).toBe("לילה");
+  expect(project.characters.map(({ name }: { name: string }) => name)).toEqual(["דנה", "יוסי"]);
+  const [first, second] = project.characters.map(({ id }: { id: string }) => id);
+  expect(first).not.toBe(second);
+  expect(project.images).toEqual({ [`character/${first}`]: { bytes: expect.any(Number), png: true } });
+});
+
 test("chooses the project's workflow and its options, which say what the options mean", async ({ page, request }) => {
   await openForm(page);
   await fillProject(page);
@@ -197,7 +216,7 @@ test("shows the API's reason when the project already exists", async ({ page }) 
   await page.goto("/projects/new");
   await fillProject(page, "night signal!");
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(formError(page)).toHaveText("Project 'night-signal' already exists");
+  await expect(formError(page)).toHaveText("Project 'night signal!' already exists");
 });
 
 test("cancel asks first, then goes home without creating anything", async ({ page, request }) => {

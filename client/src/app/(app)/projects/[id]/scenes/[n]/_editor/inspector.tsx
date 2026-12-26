@@ -567,7 +567,7 @@ function EndCardPanel({
     setError(null);
     const form = new FormData();
     form.set("image", chosen);
-    const result = await onAddGraphic(graphicName(chosen.name, graphics.map((each) => each.id)), form);
+    const result = await onAddGraphic(graphicName(chosen.name, graphics.map((each) => each.name)), form);
     setUploading(false);
     if ("error" in result) return setError(result.error);
     set({ graphic: result.graphic.id }, "end-card-graphic");

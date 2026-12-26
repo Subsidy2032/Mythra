@@ -83,9 +83,8 @@ def finished(answer: dict[str, Any], key: str) -> dict[str, Any]:
         time.sleep(POLL_SECONDS)
         try:
             answer = asked_again(ask, deadline)
-        except openai_api.OpenAIApiError as error:
-            if error.rate_limit is not None:
-                _cancel(path, key)
+        except openai_api.OpenAIApiError:
+            _cancel(path, key)
             raise
     return answer
 

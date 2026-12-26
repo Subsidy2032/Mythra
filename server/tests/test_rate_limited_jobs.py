@@ -176,23 +176,50 @@ def test_a_job_is_cancelled_while_it_waits(pipeline, queue, worker, clock, proje
     assert (slot.takes, slot.error) == ([], None)
 
 
+@pytest.mark.parametrize("waited", [0, 200], ids=["in the wait", "as it ends"])
 @pytest.mark.parametrize("queued", ["step", "scene"])
-def test_a_worker_told_to_stop_submits_nothing_after_a_wait(pipeline, queue, worker, project_id, kit, queued):
+def test_a_worker_told_to_stop_submits_nothing_after_a_wait(pipeline, queue, worker, clock, project_id, kit, queued,
+                                                            waited):
     scene = scripted_scene(pipeline, project_id)
     refuse_first(kit, ModelType.SPEECH, rate_limited(200))
     if queued == "step":
         queue.enqueue_run(project_id, scene, "run", step="voice", shot="shot_01")
     else:
         queue.enqueue_run(project_id, scene, "run_all")
-    worker.while_waiting = worker.stop
+
+    def stop():
+        clock.now += waited
+        worker.stop()
+
+    worker.while_waiting = stop
 
     finished = worker.run_job()
 
     assert (finished.status, finished.error, finished.waiting) == ("failed", STOPPED_WAITING, [])
-    first = [request.text for request in kit.calls_of(ModelType.SPEECH)].count("Nobody expected him back.")
-    assert first == 1
+    asked = [request.text for request in kit.calls_of(ModelType.SPEECH)]
+    assert asked.count("Nobody expected him back.") == 1
     slot = pipeline.slot(project_id, scene, "voice", shot="shot_01")
     assert (slot.takes, slot.error) == ([], None)
+
+
+def test_a_later_job_doesnt_use_what_a_job_stopped_in_a_wait_was_to_replace(pipeline, queue, worker, project_id, kit):
+    scene = scripted_scene(pipeline, project_id)
+    make_references(pipeline, project_id, scene)
+    pipeline.run(project_id, scene, "voice", shot="shot_01")
+    pipeline.run(project_id, scene, "keyframe", shot="shot_01")
+    refuse_first(kit, ModelType.IMAGE, rate_limited(200))
+    keyframe = queue.enqueue_run(project_id, scene, "redo", step="keyframe", shot="shot_01")
+    video = queue.enqueue_run(project_id, scene, "run", step="video", shot="shot_01")
+    settle(worker)
+    assert [queue.get(job.id).status for job in (keyframe, video)] == ["running", "running"]
+
+    worker.stop()
+    settle(worker)
+
+    assert [(queue.get(job.id).status, queue.get(job.id).error) for job in (keyframe, video)] == [
+        ("failed", STOPPED_WAITING), ("failed", STOPPED_WAITING),
+    ]
+    assert kit.calls_of(ModelType.VIDEO) == []
 
 
 def test_the_project_can_be_edited_while_its_script_waits(pipeline, queue, worker, project_id, kit):

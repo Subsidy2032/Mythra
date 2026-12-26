@@ -165,12 +165,13 @@ const entriesOf = (input: ProjectInput, kind: EntryKind) =>
   ({ character: input.characters, location: input.locations, prop: input.props })[kind];
 
 /**
- * A name's letters and digits in one case, in any script, with a space for whatever is between them: two names are the
- * same when these are, and it's "" for a name with none. The API refuses a name that's the same as another in its list
- * (server/production/ids.py), and has the last word; comparing them here says so before anything is saved.
+ * A name's letters and digits (and the marks on them) in one case, in any script, with a space for whatever is between
+ * them: two names are the same when these are, and it's "" for a name with none. The API refuses to add a name that's
+ * the same as another in its list, and has the last word; comparing them here, the same way (_words in
+ * server/production/ids.py), says so before anything is saved.
  */
 export function nameWords(name: string): string {
-  return name.normalize("NFKC").toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu)?.join(" ") ?? "";
+  return name.normalize("NFKC").toLowerCase().replaceAll("ς", "σ").match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu)?.join(" ") ?? "";
 }
 
 export function imageError(file: File): string | null {

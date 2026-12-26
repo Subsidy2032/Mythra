@@ -636,6 +636,10 @@ describe("names and aspect ratios", () => {
     expect(nameWords("Zoë")).not.toBe(nameWords("Zoe"));
     expect(nameWords("\u200fדנה 2")).toBe("דנה 2");
     expect(nameWords("か")).not.toBe(nameWords("が"));
+    expect(nameWords("Weiß")).not.toBe(nameWords("Weiss"));
+    expect(nameWords("ΝΙΚΟΣ")).toBe(nameWords("Νικοσ"));
+    expect(nameWords("Mara ❤\ufe0f")).toBe("mara");
+    expect(nameWords("❤\ufe0f")).toBe("");
     expect(nameWords("!!!")).toBe("");
   });
 

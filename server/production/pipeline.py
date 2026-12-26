@@ -404,7 +404,7 @@ class Pipeline:
                 # Shortened to leave room for the suffix within an ID's length.
                 project_id = f"{project_id[:MAX_ID_CHARS - 1 - len(id_suffix)].rstrip('-')}-{id_suffix}"
         if self.store.project_exists(project_id):
-            raise ValueError(f"Project {given!r} already exists")
+            raise ValueError(f"Project '{given}' already exists")
         if seeds is None:
             seeds = {model_type: _new_seed() for model_type in ModelType}
         for seed in seeds.values():

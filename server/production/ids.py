@@ -29,7 +29,7 @@ def id_from_name(name: str, kind: str, separator: str = "_") -> str:
     """
     words = _words(name)
     if not words:
-        raise ValueError(f"{name!r} needs at least one letter or digit")
+        raise ValueError(f"'{name}' needs at least one letter or digit")
     folded = unicodedata.normalize("NFKD", name).casefold().translate(_LETTERS)
     plain = "".join(char for char in folded if not unicodedata.combining(char))
     made = re.sub(r"[^a-z0-9]+", separator, plain).strip(separator)
@@ -50,7 +50,7 @@ def new_id(name: str, kind: str, taken: Mapping[str, str]) -> str:
     words = _words(name)
     for other in taken.values():
         if words and _words(other) == words:
-            raise ValueError(f"{kind.capitalize()} {other!r} already exists")
+            raise ValueError(f"{kind.capitalize()} '{other}' already exists")
     made = id_from_name(name, kind)
     if made not in taken:
         return made
@@ -61,7 +61,12 @@ def new_id(name: str, kind: str, taken: Mapping[str, str]) -> str:
 
 def _words(name: str) -> str:
     """A name's letters, marks and digits in one case, with a space for whatever is between them (punctuation, spaces
-    and the invisible marks of a text's direction), to compare names by. Marks count, since they tell letters apart in
-    some scripts: か from が, and the vowels of Hindi."""
-    folded = unicodedata.normalize("NFKC", name).casefold()
-    return " ".join("".join(char if unicodedata.category(char)[0] in "LMN" else " " for char in folded).split())
+    and the invisible marks of a text's direction), to compare names by. A mark counts after a letter or digit, since
+    marks tell letters apart in some scripts: か from が, and the vowels of Hindi; an emoji's don't. The client compares
+    names the same way before it saves them (nameWords in client/src/lib/project-form.ts)."""
+    words = ""
+    # In lower case as JavaScript has it too, where a sigma that ends a word is written differently.
+    for char in unicodedata.normalize("NFKC", name).lower().replace("\u03c2", "\u03c3"):
+        kind = unicodedata.category(char)[0]
+        words += char if kind in "LN" or (kind == "M" and words[-1:].strip()) else " "
+    return " ".join(words.split())

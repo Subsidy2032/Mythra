@@ -228,6 +228,37 @@ def test_an_effect_is_checked_where_the_video_takes_edit_moves_it(pipeline, proj
     assert effect_statuses(pipeline, project_id, scene)["sfx_02"].state == "done"
 
 
+@pytest.fixture
+def silent_scene(pipeline, project_id, kit):
+    """A scene with SOUNDY's effects whose first shot has no line, so its voice is never made."""
+    script = json.loads(json.dumps(SOUNDY))
+    script["shots"][0]["line"] = ""
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script)
+    number = pipeline.new_scene(project_id)
+    pipeline.run(project_id, number, "script")
+    return number
+
+
+def test_an_effect_is_checked_against_the_clip_in_use_of_a_shot_without_a_line(pipeline, project_id, silent_scene, kit):
+    move_shutter(pipeline, project_id, silent_scene, 3.8)
+    upload_clip(pipeline, project_id, silent_scene, "shot_01", 3.5)
+    with pytest.raises(StepFailedError, match=r"Effect 2 starts at 3\.8s but Shot 1's clip is 3\.5s"):
+        pipeline.run(project_id, silent_scene, "sound_effect", shot="shot_01", effect="sfx_02")
+    assert kit.calls_of(ModelType.SOUND) == []
+
+    # Where the editor moves it, it fits.
+    edit_shutter(pipeline, project_id, silent_scene, EffectEdit(start_seconds=2))
+    pipeline.run(project_id, silent_scene, "sound_effect", shot="shot_01", effect="sfx_02")
+    assert effect_statuses(pipeline, project_id, silent_scene)["sfx_02"].state == "done"
+
+
+def test_an_effect_fits_a_longer_clip_of_a_shot_without_a_line(pipeline, project_id, silent_scene):
+    move_shutter(pipeline, project_id, silent_scene, 5.0)
+    upload_clip(pipeline, project_id, silent_scene, "shot_01", 6)
+    pipeline.run(project_id, silent_scene, "sound_effect", shot="shot_01", effect="sfx_02")
+    assert effect_statuses(pipeline, project_id, silent_scene)["sfx_02"].state == "done"
+
+
 def test_a_scene_run_doesnt_make_an_effect_the_editor_removed_until_its_put_back(pipeline, project_id, scene, kit):
     make_video(pipeline, project_id, scene)
     edit_shutter(pipeline, project_id, scene, EffectEdit(removed=True))

@@ -92,7 +92,7 @@ def test_only_a_call_refused_before_anything_was_made_costs_nothing_without_a_pr
 
     [row] = charges(db_sessions)
     assert (row.succeeded, row.usage, row.cost) == (False, {}, cost)
-    # A task given up on may have been paid for, so it's among the calls whose cost isn't known.
+    # A task given up on may have been paid for, so without a price, its cost isn't known.
     assert pipeline.ledger.project_spending(project_id).total == Spent(Decimal(0), unpriced=unpriced)
 
 

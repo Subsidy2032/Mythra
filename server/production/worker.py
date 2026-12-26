@@ -15,7 +15,8 @@ failure or a cancel stops a job from starting more targets; those it started fin
 A target whose request a provider refused for a rate limit, making nothing, is put off rather than failed: the model is
 left alone for a while (server/production/backoff.py), and the target starts again from the beginning after it. Nothing
 that may have been paid for is started again (see Pipeline.run_target). A worker told to stop doesn't wait: a job that
-would fails, with nothing made.
+would fails without starting anything more, and so do the project's later jobs it holds, which may have waited for what
+the job was to make.
 
 In a public demo (MYTHRA_DEMO), it runs only the mock models, and deletes expired guests with everything they made every
 few minutes (server/deployment/demo.py).
@@ -59,7 +60,8 @@ MAX_JOBS = 50
 MAX_RUNS_PER_ACTION = 2
 # What the person is told when the worker stops while a job waits out a provider's rate limit.
 STOPPED_WAITING = (
-    "Mythra's worker was stopped while this waited for a provider that takes no more requests for now. Run it again."
+    "Mythra's worker was stopped while this, or a job before it, waited for a provider that takes no more requests for "
+    "now. Run it again."
 )
 
 
@@ -76,8 +78,8 @@ class _Run:
     # What it still has to start; None for a scene run, which looks for what can run each time instead.
     pending: list[Action] | None
     running: dict[Action, Future] = field(default_factory=dict)
-    # What a rate limit has put off, whether or not it has started again since.
-    put_off: set[Action] = field(default_factory=set)
+    # What has waited out a rate limit, its own request's or another's to the same model.
+    waited: set[Action] = field(default_factory=set)
     done: list[Action] = field(default_factory=list)
     errors: list[BaseException] = field(default_factory=list)
     # What it waits to start and why, as last recorded on the job.
@@ -118,6 +120,8 @@ class Worker:
         self.limits: LimitSource = limits or pipeline.settings
         self.backoff = Backoff(clock)
         self._runs: dict[int, _Run] = {}
+        # By project, the job that failed because the worker was stopped while it waited out a rate limit.
+        self._stopped_waiting: dict[str, int] = {}
         # The IDs of the jobs held, replaced whole, so the heartbeat thread reads them without a lock.
         self._held: frozenset[int] = frozenset()
         self._pool = ThreadPoolExecutor(max_workers=self.threads, thread_name_prefix="generation")
@@ -295,6 +299,11 @@ class Worker:
             self._set_waiting(run, [])
             return
         job = run.job
+        if job.id > self._stopped_waiting.get(job.project_id, job.id):
+            # It may have waited for what that job was to make, and would use, and pay for, what's there from before.
+            run.errors.append(StepFailedError(STOPPED_WAITING))
+            self._set_waiting(run, [])
+            return
         waits: list[tuple[Action, str]] = []
         claimed: dict[Action, Attempt | None] = {}
         try:
@@ -372,12 +381,14 @@ class Worker:
             # Taken before asking whether the model is left alone, so a refusal just after it counts for both once.
             attempt = None if limit is None else self.backoff.attempt(limit.key)
             reason = None if attempt is None else self.backoff.reason(attempt.key)
-            if self._stopping.is_set() and (reason is not None or action in run.put_off):
+            if self._stopping.is_set() and (reason is not None or action in run.waited):
                 # A clip submitted after a wait could still be under way when the time to stop runs out, and be paid
                 # for and lost. Its output is left as it was.
                 run.errors.append(StepFailedError(STOPPED_WAITING))
+                self._stopped_waiting[job.project_id] = min(job.id, self._stopped_waiting.get(job.project_id, job.id))
                 break
             if reason is not None:
+                run.waited.add(action)
                 waits.append((action, reason))
                 continue
             if len(claimed) >= free:
@@ -462,7 +473,7 @@ class Worker:
                     run.errors.append(error)
             if put_off:
                 run.exhausted = False
-                run.put_off.update(put_off)
+                run.waited.update(put_off)
                 if run.pending is not None:
                     run.pending[:0] = put_off
 

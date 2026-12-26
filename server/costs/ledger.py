@@ -89,8 +89,8 @@ class Ledger:
         take: int | None = None,
     ) -> list[Priced]:
         """Record calls made for one purpose (a take of an output, a suggestion), pricing each; returns their costs.
-        take is the take they made, None when it wasn't made or saved. A call refused before anything was
-        made cost nothing, whether or not its model has a price."""
+        take is the take they made, None when it wasn't made or saved. A call refused for a rate limit
+        before anything was made cost nothing, whether or not its model has a price."""
         calls = list(calls)
         if not calls:
             return []

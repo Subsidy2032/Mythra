@@ -22,7 +22,7 @@ PROMPT_PREVIEW_CHARS = 300
 @dataclass(frozen=True)
 class Call:
     """One call of a model: what it used, in its provider's units, and whether it succeeded. nothing_made: whether its
-    provider refused it before making anything, so it cost nothing, whatever its model's price."""
+    provider refused it for a rate limit before making anything, so it cost nothing, whatever its model's price."""
 
     model: Model
     usage: Usage

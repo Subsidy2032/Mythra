@@ -43,13 +43,8 @@ from server.production.failures import Failure, failure_of
 from server.production.jobs import HEARTBEAT_SECONDS, DailyLimitError, Job, JobQueue
 from server.production.limits import LimitSource
 from server.production.models import AssetKind, required
-from server.production.pipeline import (
-    NEEDS_WORK,
-    Pipeline,
-    StepFailedError,
-    StepNotReadyError,
-    StepPutOffError,
-)
+from server.production.pipeline import Pipeline, StepFailedError, StepNotReadyError, StepPutOffError
+from server.production.states import NEEDS_WORK
 from server.production.target import Action
 from server.production.workflow import workflow_files
 

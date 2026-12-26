@@ -3,7 +3,7 @@ projects have cost and are expected to cost as a user works (server/costs/).
 
 Every model call is recorded with what it was for (a take of an output, a change, a suggestion, a voice sample), and
 the ledger failing leaves its cost unrecorded rather than failing what the call made. Estimates need to know whether
-an output still needs work, which is the pipeline's state of it (Pipeline._state), so the pipeline passes that in.
+an output still needs work, which is its state (output_state in states.py), so the pipeline passes that in.
 """
 
 import logging

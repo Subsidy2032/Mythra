@@ -7,7 +7,7 @@ from conftest import make_references, script_dict, shot, states
 from server.clients.mock_client.mock_mp4 import frame_size, mp4, panning
 from server.clients.payloads import AudioOutput
 from server.constants.ai_platforms import Model, ModelType
-from server.production.models import Script
+from server.production.models import Editing, EffectEdit, Script, ShotEdit
 from server.production.pipeline import StepFailedError, StepNotReadyError
 
 
@@ -171,6 +171,57 @@ def test_another_video_take_rechecks_an_effect_without_making_it_again(pipeline,
     assert effect_statuses(pipeline, project_id, scene)["sfx_02"].state == "done"
     assert len(kit.calls_of(ModelType.SOUND)) == 3
     assert pipeline.slot(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_02").selected == 1
+
+
+def plan_seconds(pipeline, project_id, scene, seconds, start):
+    """Plan the first shot to last seconds, and its second effect (the shutter) to start at start."""
+    script = pipeline.script(project_id, scene)
+    script.shots[0].seconds = seconds
+    script.shots[0].sounds[1].start_seconds = start
+    pipeline.edit_script(project_id, scene, script)
+
+
+def make_video(pipeline, project_id, scene):
+    make_references(pipeline, project_id, scene)
+    pipeline.run(project_id, scene, "keyframe", shot="shot_01")
+    pipeline.run(project_id, scene, "video", shot="shot_01")
+
+
+def test_an_effect_is_checked_against_the_longer_clip_its_shot_is_about_to_get(pipeline, project_id, scene, kit):
+    make_video(pipeline, project_id, scene)
+    pipeline.run(project_id, scene, "sound_effect")
+    made = len(kit.calls_of(ModelType.SOUND))
+
+    # The video in use, still 4 s, is out of date, and a run makes it again at 8 s, maybe beside its effects.
+    plan_seconds(pipeline, project_id, scene, 8, 6.0)
+
+    assert effect_statuses(pipeline, project_id, scene)["sfx_02"].state == "done"
+    pipeline.run(project_id, scene, "sound_effect")
+    assert len(kit.calls_of(ModelType.SOUND)) == made
+
+
+def test_an_effect_past_the_shorter_clip_its_shot_is_about_to_get_isnt_paid_for(pipeline, project_id, scene, kit):
+    plan_seconds(pipeline, project_id, scene, 8, 6.0)
+    make_video(pipeline, project_id, scene)
+    plan_seconds(pipeline, project_id, scene, 4, 6.0)
+
+    with pytest.raises(StepFailedError, match="Effect 2 starts at 6s but Shot 1's clip is 4s"):
+        pipeline.run(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_02")
+    assert kit.calls_of(ModelType.SOUND) == []
+
+
+@pytest.mark.parametrize("change", [EffectEdit(start_seconds=2), EffectEdit(removed=True)], ids=["moved", "removed"])
+def test_an_effect_is_checked_where_the_video_takes_edit_plays_it(pipeline, project_id, scene, kit, change):
+    move_shutter(pipeline, project_id, scene, 3.8)
+    upload_clip(pipeline, project_id, scene, "shot_01", 3.5)
+    assert "clip is 3.5s" in effect_statuses(pipeline, project_id, scene)["sfx_02"].message
+    take = pipeline.slot(project_id, scene, "video", shot="shot_01").selected
+
+    pipeline.edit_scene(project_id, scene, Editing(shots={"shot_01": {take: ShotEdit(effects={"sfx_02": change})}}))
+
+    assert effect_statuses(pipeline, project_id, scene)["sfx_02"].message is None
+    pipeline.run(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_02")
+    assert effect_statuses(pipeline, project_id, scene)["sfx_02"].state == "done"
 
 
 def test_effect_longer_than_the_model_allows_fails_before_calling_the_provider(pipeline, project_id, scene, kit):

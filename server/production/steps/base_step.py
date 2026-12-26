@@ -192,7 +192,8 @@ class Step(ABC):
     def affected_by(self, ctx: "StepContext", target: Target) -> list[tuple[str, Target]]:
         """Slots whose take in use the target's output is made from or checked against, so another take of them puts
         it out of date or asks something of the user again: its dependencies, and any it reads without waiting for
-        them (Pipeline.dependents)."""
+        them (Pipeline.dependents). A sound effect leaves out the video it's checked against, since another take of it
+        seldom does."""
         return self.dependencies(ctx, target)
 
     def older_plans(self, plan: Plan) -> list[Plan]:

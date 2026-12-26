@@ -360,6 +360,36 @@ def check_effect_fits(ctx, effect: SoundEffect, shot: Shot, clip: float, edit: S
         )
 
 
+def check_effect_in_picture(ctx, scene: int, effect: SoundEffect, shot: Shot) -> None:
+    """Raise StepError when an effect made on its own starts after its shot's clip has ended: its video in use, where
+    that take's edit plays the effect (one it removes isn't checked), or while there's none, or it's out of date, the
+    clip as it's planned, where the script plans the effect. A run makes an out-of-date video again at its planned
+    length, maybe at the same time as the effect, so the effect has to fit that one. What's trimmed off the clip is
+    checked where the scene is put together."""
+    picture = ctx.workflow.picture
+    target = Target.for_shot(scene, shot.assigned_id)
+    take = ctx.selected_take(picture.NAME, target)
+    seconds = None
+    if take is not None and take.media_key and _up_to_date(ctx, take, target):
+        seconds = _file_seconds(ctx, take)
+    if take is None or seconds is None:
+        check_effect_fits(ctx, effect, shot, shot_seconds(ctx, scene, shot.assigned_id))
+        return
+    edit = take_edit(ctx, shot, take.number)
+    if not effect_removed(edit, effect):
+        whole = edit.model_copy(update={"trim_start_seconds": 0, "trim_end_seconds": 0})
+        check_effect_fits(ctx, effect, shot, seconds, whole)
+
+
+def _up_to_date(ctx, take: Take, target: Target) -> bool:
+    """Whether a shot's video take was made from what its step plans now."""
+    picture = ctx.workflow.picture
+    try:
+        return ctx.made_from(picture, ctx.plan(picture, target), take.input_hash)
+    except StepError:
+        return False
+
+
 def effect_name(shot: Shot, effect: SoundEffect) -> str:
     """Such as "Effect 2": a sound effect by its place in its shot, as people number them (see Pipeline.numbering)."""
     return f"Effect {next(place for place, each in enumerate(shot.sounds, start=1) if each.id == effect.id)}"

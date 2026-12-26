@@ -119,8 +119,9 @@ class Worker:
         self.limits: LimitSource = limits or pipeline.settings
         self.backoff = Backoff(clock)
         self._runs: dict[int, _Run] = {}
-        # The jobs that failed because the worker was stopped while they waited out a rate limit, or for one that did.
-        self._stopped_waiting: list[Job] = []
+        # The IDs of the jobs given up because the worker was stopped while they waited out a rate limit, or for a job
+        # that did.
+        self._stopped_waiting: set[int] = set()
         # The IDs of the jobs held, replaced whole, so the heartbeat thread reads them without a lock.
         self._held: frozenset[int] = frozenset()
         self._pool = ThreadPoolExecutor(max_workers=self.threads, thread_name_prefix="generation")
@@ -333,8 +334,10 @@ class Worker:
         in_flight = {action for _, action in self.queue.generations(job.project_id)}
         unfinished = self.queue.for_project(job.project_id, ("queued", "running"))
         earlier = [other for other in unfinished if other.id < job.id]
+        # Read after what's being made, so what they still finished counts as made.
         stopped = [
-            other for other in self._stopped_waiting if other.project_id == job.project_id and other.id < job.id
+            other for other in self.queue.jobs([other_id for other_id in self._stopped_waiting if other_id < job.id])
+            if other.project_id == job.project_id
         ]
 
         def blocker(action: Action) -> str | None:
@@ -348,12 +351,12 @@ class Worker:
                     run.pending is not None and dep in run.pending and (run.redo or state in NEEDS_WORK)
                 ):
                     return f"Waits for the {dep.step} of {blockers.name(dep.target)}, which this job makes first"
+                if any(other.covers(dep, state in NEEDS_WORK) for other in stopped):
+                    # It won't be made, and this would use, and pay for something made from, what's there from before.
+                    raise self._stop_waiting(job)
                 other = next((other for other in earlier if other.covers(dep, state in NEEDS_WORK)), None)
                 if other is not None:
                     return f"Waits for job {other.id}, which may remake the {dep.step} of {blockers.name(dep.target)}"
-                if any(other.covers(dep, state in NEEDS_WORK) for other in stopped):
-                    # It would use, and pay for something made from, what's there from before.
-                    raise self._stop_waiting(job)
             return None
 
         waits: list[tuple[Action, str]] = []
@@ -407,7 +410,7 @@ class Worker:
 
     def _stop_waiting(self, job: Job) -> StepFailedError:
         """The error of a job that the stopping worker doesn't wait any longer for, which later jobs then go by."""
-        self._stopped_waiting.append(job)
+        self._stopped_waiting.add(job.id)
         return StepFailedError(STOPPED_WAITING)
 
     def _set_waiting(self, run: _Run, waits: list[tuple[Action, str]]) -> None:

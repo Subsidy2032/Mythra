@@ -82,11 +82,17 @@ Go by what the code can reach, not by what the title says. When unsure whether i
 
 - **Start from the diff's lines**, and open other code only to answer a question about one of them: what calls a function the diff changed, what a changed value reaches, whether a changed doc is true. Before opening a file, be able to say which changed line it's for. If you can't, don't open it.
 - **Go one step out from the change**: the direct callers and users of what it changed. Go further only to follow a specific failure the change causes, and stop once it's confirmed or ruled out.
-- **Leave everything else alone**: migrations, history, tags, other features and other pull requests, unless the diff changes them or one of its lines depends on them.
+- **Leave everything else alone**: migrations, tags, other features and other pull requests, unless the diff changes them or one of its lines depends on them.
+- **Never read git's history**: no `git log`, `git blame`, or `git show` or `git diff` of any commits but the change's own. Whether a flaw is new is told by the diff.
 - **Don't look for flaws that were there before.** One met on the way gets a single line, and isn't looked into, unless the change makes it worse.
 - **Stop when the diff's lines have been checked.** The effort says how hard to think about the change, never how much of the repository to read.
 
-Start a reviewer with the Agent tool: `subagent_type: "general-purpose"`, with `effort` set to that level. It starts cold, so give it the branch, the diff's command, the backlog item, the pull request's body, and which risks above apply. **Copy the rule above into its prompt, word for word**: it can't see this file. If it drifts all the same, tell it to stop and report. Ask it to only read and report, changing nothing and touching no running stack: for each flaw, the file and line, the exact steps or input that cause it, what goes wrong, and how sure it is. Have it look for:
+Start a reviewer with the Agent tool: `subagent_type: "general-purpose"`, with `effort` set to that level. It starts cold, so give it the branch, the diff's command, the backlog item, the pull request's body, and which risks above apply. **Copy the rule above into its prompt, word for word**: it can't see this file. The rule alone hasn't kept reviewers from drifting, so also:
+
+- **Name the files it may open** in its prompt: those the diff changes, and the direct callers and users of what it changed, which you find first with `git grep`. To open any other, it has to say in one line which changed line needs it and what failure it's following.
+- **Check on it partway**, a few minutes in and again if it goes on, without waiting to be asked: list the commands it has run from its transcript with a script that prints only those, never the transcript itself. If it has left those files without a reason, or read history, tell it with SendMessage to stop reading and report what it has.
+
+Ask it to only read and report, changing nothing and touching no running stack: for each flaw, the file and line, the exact steps or input that cause it, what goes wrong, and how sure it is. Have it look for:
 
 - wrong behaviour: edge cases, threads and workers racing, a failure halfway, a cancel or a restart in the middle, and the direct callers of what changed, which the diff doesn't show;
 - for anything in the change that reaches a provider, every path to a call that it adds or alters, and for each, what stops it from running unasked or twice;

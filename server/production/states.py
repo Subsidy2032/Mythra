@@ -1,0 +1,50 @@
+"""Whether an output is done, or a run makes it: the one place that decides it."""
+
+from typing import TYPE_CHECKING, Literal
+
+from server.production.steps.base_step import Step, StepError
+from server.production.target import Target
+
+if TYPE_CHECKING:
+    from server.production.context import StepContext
+
+SlotState = Literal["pending", "done", "skipped", "failed", "stale"]
+NEEDS_WORK = ("pending", "failed", "stale")
+SATISFIED = ("done", "skipped")
+
+
+def output_state(ctx: "StepContext", step: Step, target: Target) -> tuple[SlotState, str | None]:
+    """An output's state, and why it failed, is out of date, can't be made or isn't needed, when there's a reason."""
+    slot = ctx.slot(step.NAME, target)
+    try:
+        plan, message = ctx.plan(step, target), None
+    except StepError as error:
+        plan, message = None, str(error)
+
+    def made_from_plan(recorded: str) -> bool:
+        return plan is not None and ctx.made_from(step, plan, recorded)
+
+    # What the scene does without isn't made; one that's done stays so, for when it's put back.
+    unneeded = step.unneeded(ctx, target)
+    if unneeded is not None:
+        made = slot.selected_take() if slot.error is None else None
+        return ("done", None) if made is not None and made_from_plan(made.input_hash) else ("skipped", unneeded)
+    # What the plan says isn't needed is skipped from the start, saying why, without a run having to find out;
+    # a take still in use from before is stale, so a run clears it.
+    if plan is not None and plan.skip_reason is not None:
+        return ("stale" if slot.selected is not None else "skipped"), plan.skip_reason
+    if slot.error is not None:
+        # What keeps it from being made now, before why its last run failed, which is said again once it can be.
+        return "failed", message or slot.error
+    if slot.skipped_hash is not None:
+        return ("skipped" if made_from_plan(slot.skipped_hash) else "stale"), message
+    take = slot.selected_take()
+    if take is None:
+        return "pending", message
+    problem = step.check_take(ctx, take)
+    if problem is not None:
+        return "failed", problem
+    reason = step.outdated(ctx, take)
+    if reason is not None:
+        return "stale", message or reason
+    return ("done" if made_from_plan(take.input_hash) else "stale"), message

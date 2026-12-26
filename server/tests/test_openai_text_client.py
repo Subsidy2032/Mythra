@@ -7,6 +7,7 @@ import pytest
 from conftest import use_api_keys
 
 from server.clients.base_client import BaseClient
+from server.clients.errors import RateLimit
 from server.clients.openai_client import openai_api, openai_text_client
 from server.clients.openai_client.openai_text_client import MAX_OUTPUT_TOKENS, MAX_SECONDS, OpenAITextClient
 from server.clients.payloads import TextInput
@@ -147,6 +148,27 @@ def test_a_background_response_is_asked_for_until_its_done(monkeypatch):
         openai_text_client.finished(running, "test-key")
     assert stopped.value.kind == "failed"
     assert calls == [("GET", "/responses/resp_2"), ("POST", "/responses/resp_2/cancel")]
+
+
+@pytest.mark.parametrize("error", [
+    openai_api.OpenAIApiError("busy", "HTTP 429", rate_limit=RateLimit(retry_after=MAX_SECONDS * 2)),
+    openai_api.OpenAIApiError("busy", "HTTP 503"),
+    # An answer cut off, or that isn't JSON.
+    ValueError("not JSON"),
+], ids=["rate limit", "unavailable", "unreadable"])
+def test_a_background_response_given_up_on_is_cancelled(monkeypatch, error):
+    calls = []
+
+    def get(path, key):
+        calls.append(("GET", path))
+        raise error
+
+    monkeypatch.setattr(openai_api, "get", get)
+    monkeypatch.setattr(openai_api, "post", lambda path, body, key, submits: calls.append(("POST", path, submits)))
+    monkeypatch.setattr(openai_text_client.time, "sleep", lambda seconds: None)
+    with pytest.raises(type(error), match=str(error)):
+        openai_text_client.finished({"id": "resp_3", "status": "queued"}, "test-key")
+    assert calls == [("GET", "/responses/resp_3"), ("POST", "/responses/resp_3/cancel", False)]
 
 
 def test_a_failed_or_cancelled_response_fails(respond):

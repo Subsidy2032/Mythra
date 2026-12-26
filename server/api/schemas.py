@@ -479,7 +479,8 @@ class OutputCostOut(BaseModel):
     step: str
     target: Target
     spent: SpentOut
-    # What another take costs with the step's model now: 0 when it calls no model, null when it isn't known.
+    # What another take costs with the step's model now: 0 when it calls no model or its platform costs nothing, null
+    # when it isn't known.
     per_take: float | None
     takes_per_output: float
     # What it will have cost once it's made: spent, and per_take times takes_per_output while it needs work.

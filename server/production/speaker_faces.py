@@ -15,15 +15,14 @@ down hardly resembles anyone. Faces are found with OpenCV's YuNet. Both models a
 720p clip takes about a second.
 """
 
-import io
 import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-import av
 import cv2
 import numpy as np
 
+from server.clients.media_files import open_media
 from server.paths import FACE_DETECTOR_FILE, FACE_RECOGNIZER_FILE
 
 # How sure the detector must be that it's a face. Lower finds smaller faces in crowded frames, and more that aren't.
@@ -211,7 +210,7 @@ def faces_in_video(data: bytes, *, limit: int | None = None) -> Frames:
     frames)."""
     faces: list[list[Face]] = []
     width = height = 0
-    with av.open(io.BytesIO(data), "r") as container:
+    with open_media(data) as container:
         for frame in container.decode(video=0):
             if limit is not None and len(faces) >= limit:
                 break

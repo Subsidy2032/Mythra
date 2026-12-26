@@ -87,6 +87,7 @@ from server.production.models import (
 from server.production.names import Names, in_words, names, with_names
 from server.production.outputs import output_key
 from server.production.staging import Set, Staging
+from server.production.states import NEEDS_WORK, SATISFIED, SlotState, output_state
 from server.production.steps.base_step import ChangesContent, Plan, Step, StepError
 from server.production.steps.keyframe_step import FoundCrop, KeyframeStep, find_crop
 from server.production.steps.lipsync_step import FoundSpeaker, LipSyncStep, find_speaker
@@ -153,11 +154,6 @@ class Keep(Enum):
     """For an argument that can also be set to None: leave the value as it is."""
 
     KEEP = "keep"
-
-
-SlotState = Literal["pending", "done", "skipped", "failed", "stale"]
-NEEDS_WORK = ("pending", "failed", "stale")
-SATISFIED = ("done", "skipped")
 
 
 class StepNotReadyError(Exception):
@@ -416,7 +412,7 @@ class Pipeline:
                 # Shortened to leave room for the suffix within an ID's length.
                 project_id = f"{project_id[:MAX_ID_CHARS - 1 - len(id_suffix)].rstrip('-')}-{id_suffix}"
         if self.store.project_exists(project_id):
-            raise ValueError(f"Project {given!r} already exists")
+            raise ValueError(f"Project '{given}' already exists")
         if seeds is None:
             seeds = {model_type: _new_seed() for model_type in ModelType}
         for seed in seeds.values():
@@ -1392,7 +1388,7 @@ class Pipeline:
         for action in actions:
             step = ctx.workflow.step(action.step)
             readiness[action] = Readiness(
-                state=self._state(ctx, step, action.target)[0],
+                state=output_state(ctx, step, action.target)[0],
                 blockers=self._blockers(ctx, step, action.target),
                 model=None if step.MODEL_TYPE is None else ctx.model(step),
                 exclusive=step.EXCLUSIVE,
@@ -1417,7 +1413,7 @@ class Pipeline:
         leaves the output as it was; otherwise it fails the step, as any error does."""
         ctx = self._context(project_id, scene, user_id=user_id, try_again=try_again)
         step = ctx.workflow.step(action.step)
-        if not redo and self._state(ctx, step, action.target)[0] not in NEEDS_WORK:
+        if not redo and output_state(ctx, step, action.target)[0] not in NEEDS_WORK:
             _info("step not needed", step=step.NAME, target=action.target.describe())
             return
         self._run_target(ctx, step, action.target)
@@ -2349,42 +2345,12 @@ class Pipeline:
                 return candidate
         raise ValueError(f"That shot isn't in {ctx.scene_name(scene)}'s script any more")
 
-    def _state(self, ctx: StepContext, step: Step, target: Target) -> tuple[SlotState, str | None]:
-        slot = ctx.slot(step.NAME, target)
-        try:
-            plan, message = ctx.plan(step, target), None
-        except StepError as error:
-            plan, message = None, str(error)
-
-        def made_from_plan(recorded: str) -> bool:
-            return plan is not None and ctx.made_from(step, plan, recorded)
-
-        # What the plan says isn't needed is skipped from the start, saying why, without a run having to find out;
-        # a take still in use from before is stale, so a run clears it.
-        if plan is not None and plan.skip_reason is not None:
-            return ("stale" if slot.selected is not None else "skipped"), plan.skip_reason
-        if slot.error is not None:
-            # What keeps it from being made now, before why its last run failed, which is said again once it can be.
-            return "failed", message or slot.error
-        if slot.skipped_hash is not None:
-            return ("skipped" if made_from_plan(slot.skipped_hash) else "stale"), message
-        take = slot.selected_take()
-        if take is None:
-            return "pending", message
-        problem = step.check_take(ctx, take)
-        if problem is not None:
-            return "failed", problem
-        reason = step.outdated(ctx, take)
-        if reason is not None:
-            return "stale", message or reason
-        return ("done" if made_from_plan(take.input_hash) else "stale"), message
-
     def _blockers(self, ctx: StepContext, step: Step, target: Target) -> Blockers:
         """What holds a target back from running, the one place that decides it: see Blockers."""
         return Blockers(
             dependencies={
                 # Read in the dependency's own scene: the whole film's are every scene's assembled video.
-                Action(dep_name, dep_target): self._state(
+                Action(dep_name, dep_target): output_state(
                     ctx.context_for(dep_target), ctx.workflow.step(dep_name), dep_target
                 )[0]
                 for dep_name, dep_target in step.dependencies(ctx, target)
@@ -2408,7 +2374,7 @@ class Pipeline:
     ) -> SlotStatus:
         """An output's status; earlier: the statuses worked out before it, by output, which it reads what its
         dependencies wait for from (one not among them is worked out here)."""
-        state, message = self._state(ctx, step, target)
+        state, message = output_state(ctx, step, target)
         slot = ctx.slot(step.NAME, target)
         seed, seed_from = ctx.seed(step, target)
         blockers = self._blockers(ctx, step, target)
@@ -2492,7 +2458,7 @@ class Pipeline:
         else:
             targets = step.targets(ctx)
         if not redo:
-            targets = [t for t in targets if self._state(ctx, step, t)[0] in NEEDS_WORK]
+            targets = [t for t in targets if output_state(ctx, step, t)[0] in NEEDS_WORK]
         return targets
 
     def _run_target(self, ctx: StepContext, step: Step, target: Target) -> None:
@@ -2550,8 +2516,8 @@ class Pipeline:
         except Exception as error:
             if plan is None and isinstance(error, StepError):
                 # Refused before any model was called, so the output is left as it was: its status plans it again each
-                # time, and says this itself for as long as it holds (see _state). Only the plan's refusals are: what
-                # a run finds wrong after it, status can't see, so it's recorded below.
+                # time, and says this itself for as long as it holds (see output_state). Only the plan's refusals are:
+                # what a run finds wrong after it, status can't see, so it's recorded below.
                 log_event(logger, logging.WARNING, "step failed", seconds=_since(started), error=str(error))
                 raise StepFailedError(f"{step.NAME} failed for {ctx.describe(target)}: {error}") from error
             if _put_off(ctx, error):
@@ -2626,7 +2592,7 @@ class Pipeline:
         return costs.of_output(self.ledger, ctx, found, target, user_id, self._needs_work(ctx, found, target))
 
     def _needs_work(self, ctx: StepContext, step: Step, target: Target) -> bool:
-        return self._state(ctx, step, target)[0] in NEEDS_WORK
+        return output_state(ctx, step, target)[0] in NEEDS_WORK
 
     def _save_recording(
         self, ctx: StepContext, step: Step, target: Target, take: Take | None, *, kind: ChargeKind = "take"
@@ -2689,7 +2655,7 @@ class Pipeline:
             if not ctx.model(step).supports_seed:
                 raise ValueError(f"{ctx.model(step)} doesn't take a seed")
             _check_seed(seed)
-        was_done = self._state(ctx, step, target)[0] == "done"
+        was_done = output_state(ctx, step, target)[0] == "done"
         slot = ctx.slot(step.NAME, target)
         slot.seed = seed
         # The selected take stays done when it was made with the seed now used, such as when pinning its own seed.

@@ -191,3 +191,19 @@ test("plans priced by name show which one the account is on, cheapest first", as
   await expect(keyed.getByTestId("account-plan")).toHaveText("Keyed reports the account is on the starter plan, priced at $6.00.");
   expect((await apiState(request)).ownPlatforms.keyed.plan_prices).toEqual({ free: 0, starter: 6, pro: 99 });
 });
+
+test("a new project says when a default can't run, and a saved one doesn't", async ({ page, request }) => {
+  const call = await project(request);
+  await call("PUT", "/settings/default-models/video", { data: { platform: "keyed", model_id: "keyed-video" } });
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+
+  await page.goto("/projects/new");
+  const models = section(page, "Models");
+  await expect(models.getByLabel(/^Video/)).toHaveValue("fake/fake-video");
+  await expect(models).toContainText("The default, keyed-video (keyed), can't run here, so another is chosen.");
+
+  await page.goto("/projects/night-signal/edit");
+  await expect(models.getByLabel(/^Video/)).toHaveValue("fake/fake-video");
+  await expect(models).not.toContainText("so another is chosen");
+});

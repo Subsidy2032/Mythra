@@ -127,6 +127,7 @@ beforeEach(() => {
   jar.clear();
   jar.set(SESSION_COOKIE, "t1");
   vi.mocked(getProjectRules).mockResolvedValue(RULES);
+  vi.mocked(listModels).mockResolvedValue([]);
   vi.mocked(getResolvedWorkflow).mockResolvedValue(FILM);
   vi.mocked(getProject).mockResolvedValue(SAVED);
   vi.mocked(addBibleEntry).mockImplementation(async (_token, _project, _kind, entry) =>
@@ -165,6 +166,21 @@ it("sends only the project's fields that changed", async () => {
     aspect_ratio: "1:1",
     loudness: "ebu_r128",
   });
+});
+
+it("saves the rest when the project's own model can't run here, leaving a step with its own or none", async () => {
+  const choices: Project["model_choices"] = {
+    ...SAVED.model_choices,
+    keyframe: { platform: "fake", model_id: "other-image" },
+  };
+  delete choices.end_frame;
+  vi.mocked(getProject).mockResolvedValue({ ...SAVED, model_choices: choices });
+  const why = { unavailable: "Not installed on this server", unavailable_kind: "not_installed" as const };
+  vi.mocked(listModels).mockResolvedValue([apiModel({ type: "image", id: "old-image", ...why })]);
+  await redirectOf(save({ ...UNCHANGED, title: "Night Signals", seeds: { image: 7 } }));
+  expect(updateProject).toHaveBeenCalledWith("t1", "night-signal", { title: "Night Signals" });
+  expect(setStepModel).not.toHaveBeenCalled();
+  expect(setProjectSeed).toHaveBeenCalledWith("t1", "night-signal", "image", 7);
 });
 
 it("sets a type's new model on each of its steps", async () => {

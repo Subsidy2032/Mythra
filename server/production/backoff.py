@@ -51,8 +51,8 @@ class Backoff:
         self._lock = threading.Lock()
 
     def reason(self, key: str) -> str | None:
-        """Why targets of a limit's models wait now, or None when they needn't. It stays the same for the whole wait:
-        a job's reasons are saved, and its page read again, whenever they change."""
+        """Why targets of a limit's models wait now, or None when they needn't. It stays the same for the whole wait,
+        since a job's reasons are saved, and its page read again, whenever they change."""
         with self._lock:
             wait = self._current(key)
             return wait.reason if wait is not None and self._clock() < wait.until else None

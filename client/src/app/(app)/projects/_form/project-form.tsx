@@ -148,7 +148,7 @@ function keptVoice(
   };
 }
 
-/** The models a saved project's form starts with: its own, where they can still run, or else the defaults. */
+/** The models a saved project's form starts with: its own, where they're still listed, or else a new project's. */
 function startingModels(models: Model[], rules: ProjectRules, saved?: SavedProject): ModelChoices {
   const choices = initialModels(models, rules.model_types);
   for (const [type, model] of Object.entries(saved?.models ?? {})) {
@@ -297,7 +297,7 @@ export default function ProjectForm({
   };
   // The form as it started (empty, or the project as saved), to tell what's changed since.
   const [started] = useState(input);
-  // Suggestions shown but neither used nor dismissed: paid for, and kept only on the page.
+  // Suggestions being made, or shown but neither used nor dismissed: paid for, and kept only on the page.
   const [shownSuggestions, setShownSuggestions] = useState(0);
   const showSuggestion = useCallback(() => {
     setShownSuggestions((count) => count + 1);
@@ -538,6 +538,7 @@ export default function ProjectForm({
               onChoose={chooseModel}
               seeds={seeds}
               onSeed={chooseSeed}
+              saved={!!saved}
             />
 
             <EntryList
@@ -612,9 +613,18 @@ export default function ProjectForm({
                 cancel="Keep editing"
                 onConfirm={() => router.push(cancelHref)}
               >
-                {saved ? "Your changes aren't saved" : "The project isn't created yet"}: leaving loses what&apos;s
-                filled in here
-                {shownSuggestions > 0 ? ", and suggestions not used yet would cost again to make" : ""}.
+                {pending ? (
+                  <>
+                    {saved ? "Your changes are" : "The project is"} still being {saved ? "saved" : "created"}. Leaving
+                    doesn&apos;t stop that, but you won&apos;t be told if part of it fails.
+                  </>
+                ) : (
+                  <>
+                    {saved ? "Your changes aren't saved" : "The project isn't created yet"}: leaving loses what&apos;s
+                    filled in here
+                    {shownSuggestions > 0 ? ", and suggestions not used yet would cost again to make" : ""}.
+                  </>
+                )}
               </ConfirmDialog>
               <button type="submit" className={controls.primary} disabled={pending}>
                 <Icon name="story" size={16} />

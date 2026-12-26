@@ -1,0 +1,5 @@
+# Image names of the copy's own, so building it never replaces the person's (see review-copy.sh).
+services:
+  migrate: {image: mythra-review-server}
+  api: {image: mythra-review-server}
+  worker: {image: mythra-review-server}

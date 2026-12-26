@@ -15,8 +15,7 @@ failure or a cancel stops a job from starting more targets; those it started fin
 A target whose request a provider refused for a rate limit, making nothing, is put off rather than failed: the model is
 left alone for a while (server/production/backoff.py), and the target starts again from the beginning after it. Nothing
 that may have been paid for is started again (see Pipeline.run_target). A worker told to stop doesn't wait: a job that
-would fails without starting anything more, and so do the project's later jobs it holds, which may have waited for what
-the job was to make.
+would fails, and so does a later one it holds that waited for what that job was to make.
 
 In a public demo (MYTHRA_DEMO), it runs only the mock models, and deletes expired guests with everything they made every
 few minutes (server/deployment/demo.py).
@@ -78,7 +77,7 @@ class _Run:
     # What it still has to start; None for a scene run, which looks for what can run each time instead.
     pending: list[Action] | None
     running: dict[Action, Future] = field(default_factory=dict)
-    # What has waited out a rate limit, its own request's or another's to the same model.
+    # What waits out a rate limit, its own request's or another's to the same model, until it's found to be over.
     waited: set[Action] = field(default_factory=set)
     done: list[Action] = field(default_factory=list)
     errors: list[BaseException] = field(default_factory=list)
@@ -120,8 +119,8 @@ class Worker:
         self.limits: LimitSource = limits or pipeline.settings
         self.backoff = Backoff(clock)
         self._runs: dict[int, _Run] = {}
-        # By project, the job that failed because the worker was stopped while it waited out a rate limit.
-        self._stopped_waiting: dict[str, int] = {}
+        # The jobs that failed because the worker was stopped while they waited out a rate limit, or for one that did.
+        self._stopped_waiting: list[Job] = []
         # The IDs of the jobs held, replaced whole, so the heartbeat thread reads them without a lock.
         self._held: frozenset[int] = frozenset()
         self._pool = ThreadPoolExecutor(max_workers=self.threads, thread_name_prefix="generation")
@@ -299,11 +298,6 @@ class Worker:
             self._set_waiting(run, [])
             return
         job = run.job
-        if job.id > self._stopped_waiting.get(job.project_id, job.id):
-            # It may have waited for what that job was to make, and would use, and pay for, what's there from before.
-            run.errors.append(StepFailedError(STOPPED_WAITING))
-            self._set_waiting(run, [])
-            return
         waits: list[tuple[Action, str]] = []
         claimed: dict[Action, Attempt | None] = {}
         try:
@@ -339,6 +333,9 @@ class Worker:
         in_flight = {action for _, action in self.queue.generations(job.project_id)}
         unfinished = self.queue.for_project(job.project_id, ("queued", "running"))
         earlier = [other for other in unfinished if other.id < job.id]
+        stopped = [
+            other for other in self._stopped_waiting if other.project_id == job.project_id and other.id < job.id
+        ]
 
         def blocker(action: Action) -> str | None:
             """Why the action waits for a dependency being made, or one that an earlier job may still remake."""
@@ -354,6 +351,9 @@ class Worker:
                 other = next((other for other in earlier if other.covers(dep, state in NEEDS_WORK)), None)
                 if other is not None:
                     return f"Waits for job {other.id}, which may remake the {dep.step} of {blockers.name(dep.target)}"
+                if any(other.covers(dep, state in NEEDS_WORK) for other in stopped):
+                    # It would use, and pay for something made from, what's there from before.
+                    raise self._stop_waiting(job)
             return None
 
         waits: list[tuple[Action, str]] = []
@@ -384,13 +384,13 @@ class Worker:
             if self._stopping.is_set() and (reason is not None or action in run.waited):
                 # A clip submitted after a wait could still be under way when the time to stop runs out, and be paid
                 # for and lost. Its output is left as it was.
-                run.errors.append(StepFailedError(STOPPED_WAITING))
-                self._stopped_waiting[job.project_id] = min(job.id, self._stopped_waiting.get(job.project_id, job.id))
+                run.errors.append(self._stop_waiting(job))
                 break
             if reason is not None:
                 run.waited.add(action)
                 waits.append((action, reason))
                 continue
+            run.waited.discard(action)
             if len(claimed) >= free:
                 waits.append((action, self._busy_reason()))
                 continue
@@ -404,6 +404,11 @@ class Worker:
             else:
                 waits.append((action, reason))
         return waits
+
+    def _stop_waiting(self, job: Job) -> StepFailedError:
+        """The error of a job that the stopping worker doesn't wait any longer for, which later jobs then go by."""
+        self._stopped_waiting.append(job)
+        return StepFailedError(STOPPED_WAITING)
 
     def _set_waiting(self, run: _Run, waits: list[tuple[Action, str]]) -> None:
         if waits != run.waits:

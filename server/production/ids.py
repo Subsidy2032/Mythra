@@ -8,7 +8,7 @@ allows, and it never changes once it's given, whatever the entry is called later
 import hashlib
 import re
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from itertools import count
 
 from server.production.models import MAX_ID_CHARS
@@ -51,12 +51,44 @@ def new_id(name: str, kind: str, taken: Mapping[str, str]) -> str:
     for other in taken.values():
         if words and _words(other) == words:
             raise ValueError(f"{kind.capitalize()} '{other}' already exists")
-    made = id_from_name(name, kind)
-    if made not in taken:
-        return made
-    suffixes = (f"_{number}" for number in count(2))
-    numbered = (made[:MAX_ID_CHARS - len(suffix)] + suffix for suffix in suffixes)
-    return next(each for each in numbered if each not in taken)
+    return next(each for each in _numbered(id_from_name(name, kind), "_") if each not in taken)
+
+
+def new_project_id(
+    title: str, title_of: Callable[[str], str | None], new_suffix: Callable[[], str] | None = None
+) -> str:
+    """The ID of a project to create, where title_of gives the title of the project that has an ID (None when none
+    has). An ID that a project of another title has gets a number ("zoe-2" for "Zoe" beside "Zoë").
+
+    With new_suffix, which makes a random one each time (a guest's), it ends with "-" and a suffix instead of a number,
+    and one that's taken gets another suffix: a number or a refusal would tell a guest of someone else's project.
+
+    Raises ValueError, without new_suffix, when a project that has the ID has the same title, compared as new_id
+    compares names.
+    """
+    made = id_from_name(title, "project", "-")
+    if new_suffix is not None:
+        while True:
+            suffix = new_suffix()
+            # Shortened to leave room for the suffix within an ID's length.
+            project_id = f"{made[:MAX_ID_CHARS - 1 - len(suffix)].rstrip('-')}-{suffix}"
+            if title_of(project_id) is None:
+                return project_id
+    numbered = _numbered(made, "-")
+    project_id = next(numbered)
+    while (other := title_of(project_id)) is not None:
+        if _words(other) == _words(title):
+            raise ValueError(f"Project '{other}' already exists")
+        project_id = next(numbered)
+    return project_id
+
+
+def _numbered(made: str, separator: str) -> Iterator[str]:
+    """An ID, then the same with a number from 2 on, shortened to leave room for it."""
+    yield made
+    for number in count(2):
+        ending = f"{separator}{number}"
+        yield made[:MAX_ID_CHARS - len(ending)] + ending
 
 
 def _words(name: str) -> str:

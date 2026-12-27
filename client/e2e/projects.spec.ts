@@ -49,7 +49,8 @@ test("an empty home page offers to start a project", async ({ page }) => {
   await logIn(page, "alice", ALICE_PASSWORD);
   await expect(page.getByRole("heading", { name: "No projects yet" })).toBeVisible();
   await page.getByRole("link", { name: "New project" }).click();
-  await expect(page).toHaveURL("/projects/new");
+  await expect(page).toHaveURL("/new-project");
+  await expect(page.getByRole("banner")).toContainText("New project");
 });
 
 test("lists the projects newest first, each leading to its page", async ({ page, request }) => {
@@ -67,6 +68,16 @@ test("lists the projects newest first, each leading to its page", async ({ page,
   await posters.last().click();
   await expect(page).toHaveURL("/projects/night-signal");
   await expect(page.getByRole("heading", { name: "Night Signal", level: 1 })).toBeVisible();
+});
+
+test("opens a project titled New", async ({ page, request }) => {
+  const call = await asAlice(request);
+  await call("POST", "/projects", { data: { title: "New", premise: "A sunken ship.", aspect_ratio: "16:9" } });
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await page.getByRole("list", { name: "Projects" }).getByRole("link").click();
+  await expect(page).toHaveURL("/projects/new");
+  await expect(page.getByRole("heading", { name: "New", level: 1, exact: true })).toBeVisible();
+  await expect(page.getByRole("banner")).toContainText("Film");
 });
 
 test("shows the project as saved", async ({ page, request }) => {

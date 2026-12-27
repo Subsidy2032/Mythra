@@ -15,7 +15,7 @@ from server.production.pipeline import (
     StepFailedError,
     StepNotReadyError,
 )
-from server.production.store import ProjectNotFoundError
+from server.production.store import ConcurrentEditError, ProjectNotFoundError
 from server.production.target import Action, Target
 
 
@@ -69,6 +69,56 @@ def test_duplicate_project_fails(pipeline):
     pipeline.create_project("My Movie", "A premise")
     with pytest.raises(ValueError):
         pipeline.create_project("My Movie", "Another premise")
+
+
+def test_a_renamed_projects_old_title_can_be_used_again(pipeline):
+    first = pipeline.create_project("My Movie", "A premise")
+    renamed = pipeline.update_project(first.id, title="Better Title")
+
+    assert pipeline.create_project("My Movie", "Another premise").id == "my-movie-2"
+
+    assert pipeline.load_project("my-movie") == renamed
+    with pytest.raises(ValueError, match="Project 'My Movie' already exists"):
+        pipeline.create_project("my movie", "A third premise")
+
+
+@pytest.fixture
+def create_at_once(pipeline, monkeypatch):
+    """create_at_once(title, rival) creates a project whose ID, once chosen, is taken by one titled rival before it's
+    saved, as when two are created at once."""
+    save_project = pipeline.store.save_project
+
+    def create(title, rival, **options):
+        def save_after_the_rival(*args, **kwargs):
+            monkeypatch.setattr(pipeline.store, "save_project", save_project)
+            pipeline.create_project(rival, "The rival's premise")
+            save_project(*args, **kwargs)
+
+        monkeypatch.setattr(pipeline.store, "save_project", save_after_the_rival)
+        return pipeline.create_project(title, "A premise", **options)
+
+    return create
+
+
+def test_two_titles_with_one_id_created_at_once_both_get_a_project(pipeline, create_at_once):
+    assert create_at_once("Zoe", rival="Zoë").id == "zoe-2"
+    assert [(each.title, each.premise) for each in map(pipeline.load_project, ("zoe", "zoe-2"))] == [
+        ("Zoë", "The rival's premise"), ("Zoe", "A premise"),
+    ]
+
+
+def test_one_title_created_twice_at_once_is_refused_once(pipeline, create_at_once):
+    with pytest.raises(ValueError, match="Project 'Zoe' already exists"):
+        create_at_once("zoe", rival="Zoe")
+    assert pipeline.store.project_ids() == ["zoe"]
+    assert pipeline.load_project("zoe").premise == "The rival's premise"
+
+
+def test_a_given_id_taken_at_once_isnt_changed(pipeline, create_at_once):
+    with pytest.raises(ConcurrentEditError):
+        create_at_once("Another", rival="Zoe", project_id="zoe")
+    assert pipeline.store.project_ids() == ["zoe"]
+    assert pipeline.load_project("zoe").title == "Zoe"
 
 
 def test_update_project_changes_only_the_given_fields(pipeline):

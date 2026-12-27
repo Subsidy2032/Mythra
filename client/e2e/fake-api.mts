@@ -1812,7 +1812,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const workflowChoices = (body.workflow_choices ?? {}) as Record<string, string>;
       resolvedWorkflow(workflow, workflowChoices);
       const id = idOf(title, "project", "-");
-      if (projects.has(id)) throw new HttpError(400, `Project '${title}' already exists`);
+      const existing = projects.get(id);
+      if (existing) throw new HttpError(400, `Project '${existing.title}' already exists`);
       const project = {
         ...{ id, title, premise, style, aspect_ratio, loudness, models, seeds, workflow, workflowChoices },
         ...{ characters: [], locations: [], props: [], tracks: [], graphics: [], documents: [], rules: [], voices: {}, voiceSamples: {}, extraImages: {}, images: {} },

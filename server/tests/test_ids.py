@@ -1,6 +1,6 @@
 import pytest
 
-from server.production.ids import id_from_name, new_id
+from server.production.ids import id_from_name, new_id, new_project_id
 from server.production.models import MAX_ID_CHARS
 
 
@@ -95,3 +95,37 @@ def test_another_name_whose_id_is_taken_gets_a_number():
 def test_a_numbered_id_isnt_too_long():
     longest = "a" * MAX_ID_CHARS
     assert new_id(longest, "track", {longest: "Renamed"}) == "a" * (MAX_ID_CHARS - 2) + "_2"
+
+
+# Projects
+
+
+def test_a_project_whose_id_another_title_has_gets_a_number():
+    assert new_project_id("Zoe", {}.get) == "zoe"
+    assert new_project_id("Zoe", {"zoe": "Zoë"}.get) == "zoe-2"
+    assert new_project_id("ZÖE", {"zoe": "Zoë", "zoe-2": "Zoe"}.get) == "zoe-3"
+    # The project that has "a" was renamed.
+    assert new_project_id("A", {"a": "B"}.get) == "a-2"
+
+
+@pytest.mark.parametrize(("title", "taken", "existing"), [
+    ("night signal!", {"night-signal": "Night Signal"}, "Night Signal"),
+    # The one that has "a" was renamed, and a new "A" was made since.
+    ("a", {"a": "B", "a-2": "A"}, "A"),
+])
+def test_a_title_a_project_has_is_refused(title, taken, existing):
+    with pytest.raises(ValueError) as error:
+        new_project_id(title, taken.get)
+    assert str(error.value) == f"Project '{existing}' already exists"
+
+
+def test_a_projects_numbered_id_isnt_too_long():
+    longest = "a" * MAX_ID_CHARS
+    assert new_project_id(longest, {longest: "Renamed"}.get) == "a" * (MAX_ID_CHARS - 2) + "-2"
+
+
+@pytest.mark.parametrize("other", ["Zoe", "Zoë"])
+def test_a_project_whose_suffix_is_taken_gets_another(other):
+    # Whatever the other project's title is, nothing says that there's one.
+    suffixes = iter(["abc123", "def456"])
+    assert new_project_id("Zoe", {"zoe-abc123": other}.get, lambda: next(suffixes)) == "zoe-def456"

@@ -61,6 +61,11 @@ def test_missing_project_fails(store):
     assert not store.project_exists("missing")
 
 
+def test_a_projects_title_is_read_by_its_id(store, project):
+    assert store.project_title(project.id) == "Test Project"
+    assert store.project_title("missing") is None
+
+
 def test_saving_an_outdated_project_fails(store, project):
     first = store.load_project(project.id)
     second = store.load_project(project.id)

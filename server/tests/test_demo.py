@@ -163,6 +163,16 @@ def test_a_guests_project_id_ends_with_a_suffix(pipeline, queue, users, suffix):
     assert pipeline.store.project_owner("my-film-abc123") != pipeline.store.project_owner("my-film")
 
 
+def test_nothing_tells_a_guest_of_anothers_project(pipeline, queue, users, monkeypatch):
+    # The second guest's first suffix is the one the first guest's project has.
+    suffixes = iter(["abc123", "abc123", "def456"])
+    monkeypatch.setattr(projects_routes, "guest_id_suffix", lambda: next(suffixes))
+    with demo_app(pipeline, queue, users) as client:
+        assert create(client, as_guest(client)) == "my-film-abc123"
+        assert create(client, as_guest(client)) == "my-film-def456"
+    assert pipeline.store.project_owner("my-film-abc123") != pipeline.store.project_owner("my-film-def456")
+
+
 def test_a_guests_title_can_be_in_any_script(pipeline, queue, users, suffix):
     with demo_app(pipeline, queue, users) as client:
         assert create(client, as_guest(client), "לילה") == "project-2642b4-abc123"

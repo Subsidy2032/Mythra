@@ -85,6 +85,9 @@ def test_project_lifecycle(client, kit_catalog):
 def test_project_requests_are_validated(client, project_id):
     duplicate = client.post("/projects", json={"title": "Test Movie", "premise": "Again"})
     assert (duplicate.status_code, duplicate.json()["detail"]) == (400, "Project 'Test Movie' already exists")
+    # It quotes the title of the project that's there, not the one sent.
+    alike = client.post("/projects", json={"title": "test movie!", "premise": "Again"})
+    assert (alike.status_code, alike.json()["detail"]) == (400, "Project 'Test Movie' already exists")
     assert client.patch(f"/projects/{project_id}", json={"aspect_ratio": "wide"}).status_code == 422
     assert client.patch(f"/projects/{project_id}", json={"titel": "Typo"}).status_code == 422
 
@@ -108,6 +111,12 @@ def test_titles_and_names_can_be_in_any_script(client):
     assert client.get(yossi).json()["slot"]["takes"] == []
     saved = client.get(f"/projects/{project['id']}").json()
     assert [each["name"] for each in saved["characters"]] == ["דנה", "יוסי"]
+
+
+def test_another_title_whose_id_is_taken_gets_a_number(client):
+    created = [client.post("/projects", json={"title": title, "premise": "A test."}) for title in ("Zoë", "Zoe")]
+    assert [(each.status_code, each.json()["id"]) for each in created] == [(201, "zoe"), (201, "zoe-2")]
+    assert {each["id"]: each["title"] for each in client.get("/projects").json()} == {"zoe": "Zoë", "zoe-2": "Zoe"}
 
 
 def test_bible_editing(client, pipeline, project_id):

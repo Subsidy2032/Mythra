@@ -15,7 +15,7 @@ import { ThemeSwitch } from "./theme-switch";
 // Each page's name, shown after the app's, by its path (a scene's has its number), with what the project's workflow
 // calls a project and a scene; a page without one shows the app's name alone.
 const TITLES: [RegExp, (project: string, scene: string) => string][] = [
-  [/^\/projects\/new$/, () => "New project"],
+  [/^\/new-project$/, () => "New project"],
   [/^\/settings$/, () => "Settings"],
   [/^\/projects\/[^/]+$/, (project) => capitalized(project)],
   [/^\/projects\/[^/]+\/edit$/, (project) => `Edit ${project}`],

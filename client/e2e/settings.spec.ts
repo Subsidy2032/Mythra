@@ -30,7 +30,7 @@ test("a new default model is what new projects start with, and projects that exi
   await page.reload();
   await expect(section(page, "Default models").getByLabel(/^Image/)).toHaveValue("fake/fake-image-wide");
 
-  await page.goto("/projects/new");
+  await page.goto("/new-project");
   await expect(section(page, "Models").getByLabel(/^Image/)).toHaveValue("fake/fake-image-wide");
   const existing = await call("GET", "/projects/night-signal");
   expect(existing.model_choices.keyframe).toEqual({ platform: "fake", model_id: "fake-image" });
@@ -68,7 +68,7 @@ test("a billing chosen but not saved is gone on Back", async ({ page }) => {
 test("a provider's key is saved, tested, shown by its end and removed, and its models can run meanwhile", async ({ page, request }) => {
   await logIn(page, "alice", ALICE_PASSWORD);
   await expect(page).toHaveURL("/");
-  await page.goto("/projects/new");
+  await page.goto("/new-project");
   const video = section(page, "Models").getByLabel(/^Video/);
   // Playwright reads an option's state from its select, so the attribute is checked.
   await expect(video.locator("option", { hasText: "keyed-video" })).toHaveAttribute("disabled", "");
@@ -93,7 +93,7 @@ test("a provider's key is saved, tested, shown by its end and removed, and its m
   await keyed.getByRole("button", { name: "Test" }).click();
   await expect(keyed.getByRole("status")).toHaveText("Keyed took the key.");
 
-  await page.goto("/projects/new");
+  await page.goto("/new-project");
   await expect(section(page, "Models").getByLabel(/^Video/).locator("option", { hasText: "keyed-video" })).not.toHaveAttribute(
     "disabled",
   );
@@ -227,7 +227,7 @@ test("a new project says when a default can't run, and a saved one doesn't", asy
   await logIn(page, "alice", ALICE_PASSWORD);
   await expect(page).toHaveURL("/");
 
-  await page.goto("/projects/new");
+  await page.goto("/new-project");
   const models = section(page, "Models");
   await expect(models.getByLabel(/^Video/)).toHaveValue("fake/fake-video");
   await expect(models).toContainText("The default, keyed-video (keyed), can't run here, so another is chosen.");

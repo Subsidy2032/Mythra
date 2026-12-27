@@ -1,11 +1,12 @@
 "use client";
 
-import Link from "next/link";
 import { startTransition, useActionState, useEffect, useState, type FormEvent } from "react";
 
 import { ActionBar } from "@/components/action-bar";
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
+import { LeaveLink } from "@/components/leave-link";
+import { useLeaveWarning } from "@/components/leave-warning";
 import { RailLayout, type RailItem } from "@/components/rail";
 import { Section } from "@/components/section";
 import { useNames } from "@/components/names";
@@ -21,6 +22,8 @@ import {
   fromScriptInput,
   referenceEntries,
   referenceNote,
+  scriptChanged,
+  toggled,
   toScriptInput,
   validateScript,
   type CueInput,
@@ -43,9 +46,6 @@ export type Bible = {
 /** The list with the item of key changed. */
 const changed = <T extends { key: number }>(items: T[], key: number, change: Partial<T>) =>
   items.map((item) => (item.key === key ? { ...item, ...change } : item));
-
-/** The list with id in it or not. */
-const toggled = (ids: string[], id: string, on: boolean) => (on ? [...ids, id] : ids.filter((each) => each !== id));
 
 /** What decides a shot's reference images, as a key: shots with the same send the same reference images. */
 const entriesKey = (shot: ShotInput) => JSON.stringify(referenceEntries(shot));
@@ -90,7 +90,11 @@ export function ScriptForm({
   const names = useNames();
   const place = scenePlace(useNumbering(), scene);
   const [state, dispatch, pending] = useActionState(action, undefined);
-  const [input, setInput] = useState(() => toScriptInput(script));
+  // The script as the editor opened with it, to tell what's changed since.
+  const [started] = useState(() => toScriptInput(script));
+  const [input, setInput] = useState(started);
+  const unsaved = scriptChanged(started, input);
+  useLeaveWarning(unsaved);
   const [invalid, setInvalid] = useState<string | null>(null);
   const back = `/projects/${encodeURIComponent(projectId)}/scenes/${scene}`;
 
@@ -141,9 +145,9 @@ export function ScriptForm({
         autoComplete="off"
       >
         <header>
-          <Link href={back} className={styles.back}>
+          <LeaveLink href={back} className={styles.back} unsaved={unsaved} saving={pending}>
             ← {projectTitle}, {names.scene} {place}
-          </Link>
+          </LeaveLink>
           <p className={controls.eyebrow}>
             {capitalized(names.scene)} {String(place).padStart(2, "0")}
           </p>
@@ -221,9 +225,9 @@ export function ScriptForm({
           error={invalid ?? state?.error}
           summary={`${input.shots.length} shot${input.shots.length === 1 ? "" : "s"}${busy ? " · wait until the script being written is done to save" : ""}`}
         >
-          <Link href={back} className={controls.secondary}>
+          <LeaveLink href={back} className={controls.secondary} unsaved={unsaved} saving={pending}>
             Cancel
-          </Link>
+          </LeaveLink>
           <button type="submit" className={controls.primary} disabled={pending || busy}>
             <Icon name="document" size={16} />
             {pending ? "Saving…" : "Save script"}
@@ -332,6 +336,8 @@ function ShotCard({
   onRemove: () => void;
 }) {
   const name = `Shot ${index + 1}`;
+  // The shot as its card started, for the places of what's unticked and ticked again.
+  const [started] = useState(shot);
   // What the shot was called in the saved script, which moving or removing shots changes.
   const was = useSceneLabels().shot;
   // The shot's entries with images besides their main one, whose images to show can be chosen.
@@ -483,16 +489,24 @@ function ShotCard({
       <Chips
         label="Characters in it"
         choices={bible.characters}
+        started={started.characters}
         chosen={shot.characters}
         onChange={(characters) => onChange({ characters })}
       />
-      <Chips label="Props in it" choices={bible.props} chosen={shot.props} onChange={(props) => onChange({ props })} />
+      <Chips
+        label="Props in it"
+        choices={bible.props}
+        started={started.props}
+        chosen={shot.props}
+        onChange={(props) => onChange({ props })}
+      />
       {shown.map((entry) => (
         <Chips
           key={entry.id}
           label={`Images of ${entry.name}`}
           hint="None chosen shows the main one."
           choices={[{ id: "main", name: "Main" }, ...entry.images.map(({ id, label }) => ({ id, name: label }))]}
+          started={started.images[entry.id] ?? []}
           chosen={shot.images[entry.id] ?? []}
           onChange={(ids) => onChange({ images: { ...shot.images, [entry.id]: ids } })}
         />
@@ -629,17 +643,19 @@ function SoundRow({
   );
 }
 
-/** Checkboxes as chips: which of choices are chosen. */
+/** Checkboxes as chips: which of choices are chosen. started: those the shot started with, in their order (see toggled). */
 function Chips({
   label,
   hint,
   choices,
+  started,
   chosen,
   onChange,
 }: {
   label: string;
   hint?: string;
   choices: { id: string; name: string }[];
+  started: string[];
   chosen: string[];
   onChange: (ids: string[]) => void;
 }) {
@@ -654,7 +670,7 @@ function Chips({
           <input
             type="checkbox"
             checked={chosen.includes(choice.id)}
-            onChange={(event) => onChange(toggled(chosen, choice.id, event.target.checked))}
+            onChange={(event) => onChange(toggled(started, chosen, choice.id, event.target.checked))}
           />
           {choice.name}
         </label>

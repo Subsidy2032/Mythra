@@ -536,6 +536,8 @@ function NeededToggle({
           checked={shown}
           disabled={disabled}
           title={title}
+          // A refresh or Back mustn't put back what the state doesn't have (Fields start afresh in docs/client.md).
+          autoComplete="off"
           onChange={(event) => {
             setShown(event.target.checked);
             onChange(event.target.checked);
@@ -1424,6 +1426,8 @@ function SeedPin({
         event.preventDefault();
         if (valid) onPin(number);
       }}
+      // A refresh or Back mustn't put back what the state doesn't have (Fields start afresh in docs/client.md).
+      autoComplete="off"
     >
       <label>
         Seed <span className={controls.optional}>{used}</span>

@@ -8,6 +8,7 @@ shows that generations overlap, or don't, without depending on timing.
 import itertools
 import json
 import threading
+import time
 from datetime import UTC, timedelta
 
 import pytest
@@ -878,6 +879,47 @@ def test_a_refused_target_waits_for_an_earlier_job_that_may_change_that(live_pip
     run_until_idle(worker, live_queue, live_project)
     finished = [live_queue.get(job.id) for job in (redo, effects)]
     assert [(job.status, job.error) for job in finished] == [("succeeded", None)] * 2
+    assert len(kit.calls_of(ModelType.SOUND)) == 1
+
+
+@pytest.mark.parametrize("voiced", [True, False], ids=["refused before", "not ready before"])
+def test_what_finishes_as_a_job_looks_for_what_to_start_counts_as_made(live_pipeline, live_queue, live_project, kit,
+                                                                       monkeypatch, voiced):
+    tower = {"visual": "A bell tower", "line": "It never stops.", "sounds": [LATE_BELL]}
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots=[tower]))
+    scene = scripted_scene(live_pipeline, live_project)
+    if voiced:
+        # In 3 s, so the bell starts after its clip ends.
+        live_pipeline.run(live_project, scene, "voice")
+    gate = Gate(ModelType.SPEECH)
+
+    def slower(request):
+        gate(request)
+        return AudioOutput(kit_mp3("slower", 5.0), 5.0)
+
+    kit.handlers[ModelType.SPEECH] = slower
+    live_queue.enqueue_run(live_project, scene, "redo", step="voice", shot="shot_01")
+    effects = live_queue.enqueue_run(live_project, scene, "run", step="sound_effect")
+    worker = make_worker(live_pipeline, live_queue)
+    worker.schedule()
+    assert gate.entered.wait(WAIT_SECONDS)
+    generations = live_queue.generations
+
+    def once_the_voice_is_made(project_id):
+        """What's being made, read just after the voice was finished."""
+        monkeypatch.setattr(live_queue, "generations", generations)
+        gate.opened.set()
+        end = time.monotonic() + WAIT_SECONDS
+        while generations(project_id):
+            assert time.monotonic() < end, "The voice never finished"
+            time.sleep(0.01)
+        return []
+
+    monkeypatch.setattr(live_queue, "generations", once_the_voice_is_made)
+    run_until_idle(worker, live_queue, live_project)
+
+    finished = live_queue.get(effects.id)
+    assert (finished.status, finished.error) == ("succeeded", None)
     assert len(kit.calls_of(ModelType.SOUND)) == 1
 
 

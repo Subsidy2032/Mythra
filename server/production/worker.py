@@ -18,7 +18,8 @@ No job but a change of a take starts an output its step refuses to make as thing
 Pipeline.scene_work for a scene run), which calls no model and so isn't such a failure. The job leaves it for last, with
 what's made from it, looks at it again each time it looks for what to start, makes it if what it's refused for has gone
 meanwhile, and otherwise makes the rest and ends failed, naming what it couldn't make. It waits for an earlier job that
-may still remake what the output is made from, as for any target, but for nothing else once only such outputs are left.
+may still remake what the output is made from, as for any target, but for nothing else once only such outputs are left
+(a scene run still waits for whatever is being made in the project, or queued before it, since that can give it more).
 
 A target whose request a provider refused for a rate limit, making nothing, is put off rather than failed: the model is
 left alone for a while (server/production/backoff.py), and the target starts again from the beginning after it. Nothing
@@ -363,9 +364,11 @@ class Worker:
         StepFailedError, and one whose model's limit for the day is used up fails, which all stop the job. The limit is
         recorded on the output, unless the job is a change of one of its takes, which leaves it as it was."""
         job = run.job
-        readiness = self.pipeline.readiness(job.project_id, job.scene, candidates)
         in_flight = {action for _, action in self.queue.generations(job.project_id)}
         unfinished = self.queue.for_project(job.project_id, ("queued", "running"))
+        # Read after what's being made and who may still make it, so what finishes between the looks counts as made, and
+        # what a step refuses is judged by it, not by what was there before.
+        readiness = self.pipeline.readiness(job.project_id, job.scene, candidates)
         earlier = [other for other in unfinished if other.id < job.id]
         # Read after what's being made, so what they still finished counts as made.
         stopped = [

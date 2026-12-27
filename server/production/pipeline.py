@@ -1479,7 +1479,8 @@ class Pipeline:
     @_logged
     def fail_target(self, project_id: str, scene: int | None, action: Action, message: str) -> StepFailedError:
         """Record that a target failed without running (its model's limit for the day is used up, say), as a failed
-        run records its error, so it shows up in status and can be retried; returns the error to raise."""
+        run records its error, so it shows up in status and can be retried; returns the error to raise. A change of a
+        take goes through fail_change instead, since it leaves its output as it was."""
         ctx = self._context(project_id, scene)
         slot = ctx.slot(action.step, action.target)
         slot.error = message
@@ -2182,6 +2183,17 @@ class Pipeline:
             self._save_recording(ctx, step, target, new, kind="change")
             _info("take changed", take=new.number, changed_from=source.number, seconds=_since(started))
 
+    @_logged
+    def fail_change(
+        self, project_id: str, scene: int | None, action: Action, take: int, message: str
+    ) -> StepFailedError:
+        """The error to raise for a change of a take that failed without running (its model's limit for the day is used
+        up, say). Nothing is saved, since the take in use is still as it was, as after any failed change."""
+        ctx = self._context(project_id, scene)
+        with log_context(step=action.step, target=action.target.describe()):
+            log_event(logger, logging.WARNING, "take change failed", error=message)
+        return StepFailedError(_change_failed(ctx, action.step, action.target, take, message))
+
     def _call_for_change(self, ctx: StepContext, step: Step, target: Target, take: int, client, request) -> Any:
         """The model's reply to a change of a take, raising StepFailedError, with what the person is told, when the
         call fails, or StepPutOffError when it'll be started again (see _put_off); the failed call's cost is recorded
@@ -2199,9 +2211,7 @@ class Pipeline:
             log_event(logger, logging.WARNING if failure.expected else logging.ERROR, "take change failed",
                       exc_info=_traceback(error, failure), seconds=_since(started), error=failure.detail,
                       ref=failure.ref)
-            raise StepFailedError(
-                f"Changing take {take} of {step.NAME} for {ctx.describe(target)} failed: {failure.message}"
-            ) from error
+            raise StepFailedError(_change_failed(ctx, step.NAME, target, take, failure.message)) from error
 
     def _change_script(
         self,
@@ -2817,6 +2827,11 @@ def _made_with(ctx: StepContext, step: Step, slot: Slot, plan: Plan, model: str)
 
 def _since(started: float) -> float:
     return round(time.perf_counter() - started, 3)
+
+
+def _change_failed(ctx: StepContext, step: str, target: Target, take: int, message: str) -> str:
+    """What the person is told when a change of a take fails: which take of what, and why."""
+    return f"Changing take {take} of {step} for {ctx.describe(target)} failed: {message}"
 
 
 def _put_off(ctx: StepContext, error: Exception) -> bool:

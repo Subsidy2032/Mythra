@@ -347,7 +347,8 @@ class Worker:
         """Start generations of the candidates that can start now (adding them to claimed, for the caller to run, each
         with its attempt at its model, if it has one), returning those that wait and why. A target that can't run,
         with nothing to wait for, raises StepNotReadyError, and one whose model's limit for the day is used up fails,
-        which both stop the job."""
+        which both stop the job. The limit is recorded on the output, unless the job is a change of one of its takes,
+        which leaves it as it was."""
         job = run.job
         readiness = self.pipeline.readiness(job.project_id, job.scene, candidates)
         in_flight = {action for _, action in self.queue.generations(job.project_id)}
@@ -419,7 +420,12 @@ class Worker:
             try:
                 reason = self.queue.start_generation(job, action, limit, state.exclusive)
             except DailyLimitError as error:
-                run.errors.append(self.pipeline.fail_target(job.project_id, job.scene, action, str(error)))
+                if job.kind == "change_take":
+                    take = required(job.take, "A change has a take")
+                    failed = self.pipeline.fail_change(job.project_id, job.scene, action, take, str(error))
+                else:
+                    failed = self.pipeline.fail_target(job.project_id, job.scene, action, str(error))
+                run.errors.append(failed)
                 break
             if reason is None:
                 claimed[action] = attempt

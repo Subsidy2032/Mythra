@@ -63,7 +63,7 @@ class GoogleVideoClient(GoogleClient[VideoInput, bytes], model_type=ModelType.VI
 
 - **`at_once`**: how many requests run at the same time (1 when not set).
 - **`per_minute`**: how many start in any minute (a rolling 60 seconds). More wait for the minute to pass.
-- **`per_day`**: how many start in any 24 hours (rolling, not the calendar day). More aren't waited for: the target fails with when the limit frees up ("… takes 10 a day, all used in the last 24 hours; more from 2026-10-31 14:05 UTC"), so a job doesn't run for hours, holding up edits to its project. The output shows up as failed, to run again later.
+- **`per_day`**: how many start in any 24 hours (rolling, not the calendar day). More aren't waited for: the target fails with when the limit frees up ("… takes 10 a day, all used in the last 24 hours; more from 2026-10-31 14:05 UTC"), so a job doesn't run for hours, holding up edits to its project. The output shows up as failed, to run again later, except when the job was a change of one of its takes, which leaves it as it was.
 
 A model that isn't listed runs one request at a time, with no limit per minute or day. List a model with its limits (a plain number is `at_once`), or put it in a group whose models share one limit, set once for the group:
 

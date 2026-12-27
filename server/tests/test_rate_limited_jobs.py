@@ -414,6 +414,29 @@ def test_a_change_of_a_take_waits_too_and_leaves_the_output_as_it_was_if_given_u
     assert states(pipeline, project_id, scene)[("keyframe", "shot_01")] == "done"
 
 
+def test_a_change_put_off_until_the_day_is_used_up_leaves_the_output_as_it_was(pipeline, queue, clock, project_id,
+                                                                               kit):
+    worker = ClockedWorker(pipeline, queue, clock, limits={"models": {"kit/kit-image": {"per_day": 1}}})
+    scene = pipeline.new_scene(project_id)
+    produce(pipeline, project_id, scene)
+    before, made = states(pipeline, project_id, scene), len(kit.calls_of(ModelType.IMAGE))
+    # Its first start uses up the day, though the provider refuses it.
+    refuse_first(kit, ModelType.IMAGE, rate_limited())
+    queue.enqueue_change(project_id, Action("keyframe", Target.for_shot(scene, "shot_01")), 1, "Brighter")
+
+    failed = worker.run_job()
+
+    failure, reason = (failed.error or "").split(": ", 1)
+    assert (failed.status, failure) == ("failed", "Changing take 1 of keyframe for scene 1, Shot 1 failed")
+    assert reason.startswith("kit/kit-image takes 1 a day")
+    assert len(kit.calls_of(ModelType.IMAGE)) == made + 1
+    slot = pipeline.slot(project_id, scene, "keyframe", shot="shot_01")
+    assert (len(slot.takes), slot.error) == (1, None)
+    assert states(pipeline, project_id, scene) == before
+    # A scene run has nothing to pay for again.
+    assert pipeline.next_actions(project_id, scene) == []
+
+
 def test_running_a_step_outside_a_job_fails_as_any_error_does(pipeline, project_id, kit):
     scene = scripted_scene(pipeline, project_id)
     refuse_first(kit, ModelType.SPEECH, rate_limited())

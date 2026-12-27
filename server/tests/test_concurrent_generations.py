@@ -11,7 +11,7 @@ import threading
 from datetime import UTC, timedelta
 
 import pytest
-from conftest import DEFAULT_OUTPUTS, kit_mp3, kit_png, kit_project, make_references, script_dict
+from conftest import DEFAULT_OUTPUTS, kit_mp3, kit_png, kit_project, make_references, produce, script_dict, states
 from sqlalchemy import func, select, update
 
 from server.constants.ai_platforms import Model, ModelType
@@ -299,6 +299,65 @@ def test_a_used_up_day_fails_the_target_saying_when_it_frees_up(pipeline, queue,
     voice = {status.target.shot: status for status in pipeline.status(project_id, scene) if status.step == "voice"}
     assert (voice["shot_02"].state, voice["shot_02"].message) == ("failed", reason)
     assert len(kit.calls_of(ModelType.SPEECH)) == 1
+
+
+def used_up_worker(pipeline, queue, db_sessions, model) -> Worker:
+    """A worker whose limit of 1 a day for a model is used up."""
+    with db_sessions.begin() as session:
+        session.add(LimitUseRow(limit_key=model))
+    limits = Limits.parse({"models": {model: {"per_day": 1}}})
+    return Worker(pipeline, queue, name="test-worker", threads=1, limits=limits)
+
+
+@pytest.mark.parametrize(("action", "model", "changed"), [
+    (Action("keyframe", SHOT_1), "kit/kit-image", "keyframe for scene 1, Shot 1"),
+    (SCRIPT, "kit/kit-text", "script for scene 1"),
+    (Action("reference_image", Target.for_asset("character", "hero")), "kit/kit-image",
+     "reference_image for character Hero"),
+], ids=["keyframe", "script", "reference image"])
+def test_a_change_refused_for_the_day_leaves_the_output_as_it_was(pipeline, queue, db_sessions, project_id, kit,
+                                                                  action, model, changed):
+    scene = pipeline.new_scene(project_id)
+    produce(pipeline, project_id, scene)
+
+    def slot():
+        if action.target.is_asset:
+            return pipeline.asset_slot(project_id, *action.target.asset_ref)
+        return pipeline.slot(project_id, scene, action.step, shot=action.target.shot)
+
+    before, calls = (slot(), states(pipeline, project_id, scene)), len(kit.calls)
+    assert (before[0].selected, before[0].error) == (1, None)
+    worker = used_up_worker(pipeline, queue, db_sessions, model)
+    job = queue.enqueue_change(project_id, action, 1, "Make it brighter")
+
+    worker.run_once()
+
+    finished = queue.get(job.id)
+    failure, reason = (finished.error or "").split(": ", 1)
+    assert (finished.status, failure) == ("failed", f"Changing take 1 of {changed} failed")
+    assert reason.startswith(f"{model} takes 1 a day, all used in the last 24 hours; more from ")
+    assert len(kit.calls) == calls
+    assert (slot(), states(pipeline, project_id, scene)) == before
+
+
+def test_a_redo_refused_for_the_day_marks_the_output_failed(pipeline, queue, db_sessions, project_id, kit):
+    scene = pipeline.new_scene(project_id)
+    produce(pipeline, project_id, scene)
+    calls = len(kit.calls)
+    worker = used_up_worker(pipeline, queue, db_sessions, "kit/kit-image")
+    job = queue.enqueue_run(project_id, scene, "redo", step="keyframe", shot="shot_01")
+
+    worker.run_once()
+
+    finished = queue.get(job.id)
+    failure, reason = (finished.error or "").split(": ", 1)
+    assert (finished.status, failure) == ("failed", "keyframe failed for scene 1, Shot 1")
+    assert reason.startswith("kit/kit-image takes 1 a day, all used in the last 24 hours; more from ")
+    keyframe = {status.target.shot: status for status in pipeline.status(project_id, scene)
+                if status.step == "keyframe"}["shot_01"]
+    # Unlike a change, it asked for a new take in place of the one in use, which stays selected.
+    assert (keyframe.state, keyframe.message, keyframe.selected) == ("failed", reason, 1)
+    assert len(kit.calls) == calls
 
 
 def test_a_job_records_what_it_waits_for(pipeline, queue, project_id):

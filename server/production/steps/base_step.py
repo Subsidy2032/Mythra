@@ -75,9 +75,17 @@ class Plan:
     # The seed the model is given. Planning sets the slot's pinned seed (an input, so it's hashed); a run without one
     # picks a new seed just before producing.
     seed: int | None = None
-    # Whether the run calls the step's model, which gets the seed; False for a plan carried out without it (a cropped
-    # keyframe), so a seed set for the model doesn't make its take stale, and none is recorded.
+    # Whether a seed set for the step's model is part of the plan; False for one carried out without the model (a
+    # cropped keyframe), so the seed doesn't make its take stale, and none is recorded. A copied track's plan has it
+    # all the same, though its run calls no model either (see calls_model).
     seeded: bool = True
+
+    @property
+    def calls_model(self) -> bool:
+        """Whether a run of the plan calls its step's model: not when there's nothing to make, when it's carried out
+        without the model (seeded), or when it copies a project's track in (track_plan). One that says no waits for no
+        model and counts toward no limit, and gets no client (StepContext.client)."""
+        return self.skip_reason is None and self.seeded and "track" not in self.params
 
 
 @dataclass(frozen=True)
@@ -314,8 +322,8 @@ def json_reply(reply: str, what: str) -> object:
 
 
 def plan_size(plan: Plan) -> Size | None:
-    """How much a plan asks of its model: None when it calls none (it's skipped, or copies a project track in)."""
-    if plan.skip_reason is not None or "track" in plan.params:
+    """How much a plan asks of its model: None when it calls none."""
+    if not plan.calls_model:
         return None
     return Size(chars=len(plan.prompt), seconds=plan.params.get("duration_seconds", 0), images=len(plan.files))
 

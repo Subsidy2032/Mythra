@@ -11,7 +11,7 @@ made, it isn't started again, but the model is left alone all the same, for what
 
     attempt = backoff.attempt(limit.key)   # as a generation starts
     backoff.refused(attempt, error)        # for each request of it refused: whether that's worth waiting out
-    backoff.made(attempt)                  # when it's made
+    backoff.made(attempt)                  # for each request of it that succeeded
     backoff.reason(limit.key)              # why the model's targets wait now, or None
 """
 

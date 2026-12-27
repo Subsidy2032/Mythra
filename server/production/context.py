@@ -4,6 +4,7 @@ import dataclasses
 import hashlib
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 from typing import Any, Literal
@@ -24,9 +25,25 @@ from server.production.workflow import Workflow, workflow_file
 
 # Where a target's seed comes from: its own pinned one, its bible entry's, or the project's for the model's type.
 SeedSource = Literal["output", "entry", "project"]
-# Told of each rate limit that refused one of a run's model calls before anything was made, and whether the run made
-# something all the same: whether it's worth waiting out (see Pipeline.run_target).
-TryAgain = Callable[[ProviderError, bool], bool]
+
+
+class OtherModelError(Exception):
+    """A run came to need another model than the one it was started for, or one when it was started for none, since the
+    project changed as it started. It called none and saved nothing, so its target is to be looked at again."""
+
+
+@dataclass(frozen=True)
+class ModelUse:
+    """What a job's run may ask of models, as the worker counted it toward their limits when it started the run, and
+    who's told of its calls. A run outside a job has none: it may call any model, and fails whatever refuses it."""
+
+    # The one model it may call ("platform/id"), or None for none.
+    model: str | None
+    # Told of each rate limit that refused one of its calls before anything was made, and whether the run made
+    # something all the same: whether it's worth waiting out (see Pipeline.run_target).
+    refused: Callable[[ProviderError, bool], bool] = lambda error, made_some: False
+    # Told of each call that succeeded, whatever becomes of the run.
+    made: Callable[[], None] = lambda: None
 
 
 class StepContext:
@@ -37,7 +54,7 @@ class StepContext:
         scene: SceneState | None = None,
         *,
         user_id: int | None = None,
-        try_again: TryAgain | None = None,
+        use: ModelUse | None = None,
     ) -> None:
         self.store = store
         self.project = project
@@ -46,8 +63,8 @@ class StepContext:
         # (Pipeline records them with what they made, server/costs/ledger.py).
         self.user_id = user_id
         self.calls: list[Call] = []
-        # None where a run fails whatever refused it, as one outside a job does.
-        self.try_again = try_again
+        # What the run may ask of models; None for one outside a job.
+        self.use = use
         self._scripts: dict[str, Script] = {}
         # Other scenes of the project, loaded to name their shots in messages.
         self._other_scenes: dict[int, SceneState | None] = {}
@@ -122,9 +139,31 @@ class StepContext:
         return self.catalog.model(choice.platform, choice.model_id)
 
     def client(self, step: Step, plan: Plan) -> LoggedClient:
-        """A client for the step's model, giving it the plan's seed; every call through it is logged, and kept in calls
-        to be recorded."""
-        return client_for(self.model(step), plan.seed, self.calls.append)
+        """A client for the step's model, giving it the plan's seed (see client_of). Raises RuntimeError for a plan that
+        says it calls no model, since the worker counted its run toward no limit."""
+        if not plan.calls_model:
+            raise RuntimeError(f"{step.NAME}'s plan calls no model, so its run can't")
+        return self.client_of(self.model(step), plan.seed)
+
+    def client_of(self, model: Model, seed: int | None) -> LoggedClient:
+        """The one place a run's clients are made: every call is logged, kept in calls to be recorded, and told to the
+        worker of the run's job. Raises OtherModelError for a model the worker didn't start the run for, which would be
+        called without counting toward its limits. The project is loaded once for a run, so that's always before its
+        first call."""
+        if self.use is not None and str(model) != self.use.model:
+            raise OtherModelError(f"Started for {self.use.model or 'no model'}, but it needs {model} now")
+        return client_for(model, seed, self._called)
+
+    def _called(self, call: Call) -> None:
+        self.calls.append(call)
+        if call.ok and self.use is not None:
+            self.use.made()
+
+    def model_called(self, step: Step, plan: Plan | None) -> Model | None:
+        """The model a run of the plan calls, or None when it calls none; without a plan, the step's."""
+        if step.MODEL_TYPE is None or (plan is not None and not plan.calls_model):
+            return None
+        return self.model(step)
 
     def take_calls(self) -> list[Call]:
         """The calls made since this was last asked, to record."""
@@ -198,7 +237,7 @@ class StepContext:
                 scene = self.store.load_scene(self.project.id, number)
             except LookupError as error:
                 raise StepError(f"{names().capital_scene} {self.scene_place(number)} isn't there any more") from error
-            context = StepContext(self.store, self.project, scene, user_id=self.user_id)
+            context = StepContext(self.store, self.project, scene, user_id=self.user_id, use=self.use)
             # Loaded once for the project, not again for each scene.
             context.__dict__["catalog"] = self.catalog
             self._scene_contexts[number] = context

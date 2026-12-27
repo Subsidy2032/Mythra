@@ -8,15 +8,18 @@ or several start no more than the model takes. How long it waits when it can sta
 MYTHRA_WORKER_POLL_SECONDS setting.
 
 A target waits, rather than starts, while one of its dependencies is being generated, or may still be by a job queued
-before its own: "redo the keyframe", then "make the video", makes the video from the new keyframe. A target whose
-dependencies aren't done, with nothing earlier to make them, fails its job, as running the step directly would. A
-failure or a cancel stops a job from starting more targets; those it started finish, since they're paid for.
+before its own: "redo the keyframe", then "make the video", makes the video from the new keyframe. If that job is a
+change of a take and fails, the target fails too, rather than be made, and paid for, from the take the change was to
+replace. A target whose dependencies aren't done, with nothing earlier to make them, fails its job, as running the step
+directly would. A failure or a cancel stops a job from starting more targets; those it started finish, since they're
+paid for.
 
 No job but a change of a take starts an output its step refuses to make as things are (Readiness.refused, and
 Pipeline.scene_work for a scene run), which calls no model and so isn't such a failure. The job leaves it for last, with
 what's made from it, looks at it again each time it looks for what to start, makes it if what it's refused for has gone
 meanwhile, and otherwise makes the rest and ends failed, naming what it couldn't make. It waits for an earlier job that
-may still remake what the output is made from, as for any target, but for nothing else once only such outputs are left.
+may still remake what the output is made from, as for any target, but for nothing else once only such outputs are left
+(a scene run still waits for whatever is being made in the project, or queued before it, since that can give it more).
 
 A target whose request a provider refused for a rate limit, making nothing, is put off rather than failed: the model is
 left alone for a while (server/production/backoff.py), and the target starts again from the beginning after it. Nothing
@@ -365,19 +368,25 @@ class Worker:
         """Start generations of the candidates that can start now (adding them to claimed, for the caller to run, each
         with what it may ask of models), returning those that wait and why. Those their step refuses to make are noted
         on the run (refused), as is all it leaves out for them (left_out). A target that can't run, with nothing to wait
-        for, raises StepNotReadyError, and one whose model's limit for the day is used up fails, which both stop the
-        job. The limit is recorded on the output, unless the job is a change of one of its takes, which leaves it as it
-        was."""
+        for, raises StepNotReadyError, one that waited for a change of a take that failed raises StepFailedError, and
+        one whose model's limit for the day is used up fails, which all stop the job. The limit is recorded on the
+        output, unless the job is a change of one of its takes, which leaves it as it was."""
         job = run.job
-        readiness = self.pipeline.readiness(job.project_id, job.scene, candidates, change=job.kind == "change_take")
         in_flight = {action for _, action in self.queue.generations(job.project_id)}
         unfinished = self.queue.for_project(job.project_id, ("queued", "running"))
+        # Read after what's being made and who may still make it, so what finishes between the looks counts as made, and
+        # what a step refuses is judged by it, not by what was there before.
+        readiness = self.pipeline.readiness(job.project_id, job.scene, candidates, change=job.kind == "change_take")
+        # And once more, for what another worker started meanwhile for a later job: it's waited for too.
+        in_flight |= {action for _, action in self.queue.generations(job.project_id)}
         earlier = [other for other in unfinished if other.id < job.id]
         # Read after what's being made, so what they still finished counts as made.
         stopped = [
             other for other in self.queue.jobs([other_id for other_id in self._stopped_waiting if other_id < job.id])
             if other.project_id == job.project_id
         ]
+        # Read after the unfinished jobs, so a change that fails between the two looks isn't missed.
+        failed_changes = self._failed_changes(run)
 
         def blocker(action: Action) -> str | None:
             """Why the action waits for a dependency being made, or one that an earlier job may still remake."""
@@ -396,6 +405,15 @@ class Worker:
                 other = next((other for other in earlier if other.covers(dep, state in NEEDS_WORK)), None)
                 if other is not None:
                     return f"Waits for job {other.id}, which may remake the {dep.step} of {blockers.name(dep.target)}"
+                changed = failed_changes.get(dep)
+                if changed is not None and state not in NEEDS_WORK:
+                    # It would be made, and paid for, from the take the change was to replace. (One that needs work
+                    # can't be used as it is anyway, which is said below.)
+                    raise StepFailedError(
+                        f"The change of the {changed.step} of {blockers.name(changed.target)} failed, so the "
+                        f"{action.step} of {blockers.name(action.target)} wasn't made from the take before it. Run it "
+                        "again to use that take."
+                    )
             return None
 
         if run.pending is not None:
@@ -480,6 +498,23 @@ class Worker:
         """The error of a job that the stopping worker doesn't wait any longer for, which later jobs then go by."""
         self._stopped_waiting.add(job.id)
         return StepFailedError(STOPPED_WAITING)
+
+    def _failed_changes(self, run: _Run) -> dict[Action, Action]:
+        """What the job isn't made from as it is, each with the output whose change failed while the job was queued
+        behind it: that output, and for a scene run, which waits for what's behind a reference image or set too (see
+        _candidates), what its scene made from one of those, directly or through others. Nothing for a change, which
+        is made from its own take."""
+        found: dict[Action, Action] = {}
+        if not run.needs_ready:
+            return found
+        job = run.job
+        for change in self.queue.failed_changes(job):
+            changed = change.change_action()
+            found[changed] = changed
+            if run.pending is None and changed.target.is_asset:
+                scene = required(job.scene, "A scene run has a scene")
+                found |= dict.fromkeys(self.pipeline.made_from(job.project_id, scene, changed), changed)
+        return found
 
     def _set_waiting(self, run: _Run, waits: list[tuple[Action, str]]) -> None:
         if waits != run.waits:

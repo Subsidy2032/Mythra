@@ -193,7 +193,19 @@ it("sets a type's new model on each of its steps", async () => {
   ]);
 });
 
-it("finishes a model's change that stopped halfway, or says why the model can't be set any more", async () => {
+it("finishes a model's change that stopped halfway", async () => {
+  const model = { platform: "fake", model_id: "new-image" };
+  const choices = { ...SAVED.model_choices, reference_image: model };
+  vi.mocked(getProject).mockResolvedValue({ ...SAVED, model_choices: choices });
+  const image = { platform: "fake", modelId: "new-image" };
+  await redirectOf(save({ ...UNCHANGED, models: { ...UNCHANGED.models, image }, chosenTypes: ["image"] }));
+  expect(vi.mocked(setStepModel).mock.calls).toEqual([
+    ["t1", "night-signal", "keyframe", model],
+    ["t1", "night-signal", "end_frame", model],
+  ]);
+});
+
+it("says why a model whose change stopped halfway can't be set any more", async () => {
   // The save that stopped set the reference images' model; since then the model can't run.
   const model = { platform: "fake", model_id: "new-image" };
   const choices = { ...SAVED.model_choices, reference_image: model };

@@ -725,7 +725,8 @@ export function modelsInUse(
 /**
  * What the edit form offers and says by a type whose select can't show what its steps use as one of the models offered:
  * the option that keeps it, and a note. That's when they use different models, or one that isn't offered any more
- * (retired, or without a client). Null otherwise. chosen: the model chosen for the type in the form, if any.
+ * (retired, or without a client). The note also says which of different ones can't run here. Null otherwise. chosen:
+ * the model chosen for the type in the form, if any.
  */
 export function keptModels(
   models: Model[],
@@ -734,9 +735,13 @@ export function keptModels(
 ): { option: string; note: string } | null {
   const named = (model: ModelRef | null) => (model ? `${model.modelId} (${model.platform})` : "the default");
   const offered = (model: ModelRef | null) => !!chosenModel(models, model ?? undefined);
+  const problem = (model: ModelRef | null) => {
+    if (!offered(model)) return ", not offered any more";
+    return chosenModel(models, model ?? undefined)?.unavailable ? ", can't run here" : "";
+  };
   if (used.length > 1) {
     const list = used
-      .map(({ model, steps }) => `${steps.join(", ")}: ${named(model)}${offered(model) ? "" : ", not offered any more"}`)
+      .map(({ model, steps }) => `${steps.join(", ")}: ${named(model)}${problem(model)}`)
       .join("; ");
     return {
       option: "Each step keeps its own",
@@ -752,7 +757,9 @@ export function keptModels(
     option: `${starting}, not offered any more`,
     note: chosen
       ? `Saving replaces ${name}, which isn't offered any more, so it can't be chosen again.`
-      : `${starting} isn't offered any more. The project keeps it until you choose another.`,
+      : used[0].model
+        ? `${starting} isn't offered any more. The project keeps it until you choose another.`
+        : "The default isn't offered any more. The project goes by the default until you choose a model.",
   };
 }
 

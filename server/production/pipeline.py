@@ -35,6 +35,7 @@ from server.clients.base_client import BaseClient, MissingApiKeyError
 from server.clients.errors import ProviderError
 from server.clients.logged_client import Call
 from server.clients.payloads import AudioOutput, SpeechInput, TextInput, Voice
+from server.clients.rate_limits import asking_briefly
 from server.clients.voices import VoiceCloning, Voices
 from server.constants.ai_platforms import Model, ModelType
 from server.costs.estimates import OutputCosts, ProjectCosts, SceneCosts
@@ -1058,7 +1059,9 @@ class Pipeline:
                 voices = _voices(self._suggestion_model(request, speaking.NAME))
             calls: list[Call] = []
             try:
-                suggestion = suggest(request, model, voices, on_call=calls.append)
+                # The person waits for it on the page, which gives up long before a job would.
+                with asking_briefly():
+                    suggestion = suggest(request, model, voices, on_call=calls.append)
             finally:
                 priced = costs.record(self.ledger, calls, user_id=user_id, project_id=request.project_id,
                                       kind="suggestion")
@@ -2356,6 +2359,13 @@ class Pipeline:
         found, target = self._asset(ctx, step, kind, asset_id, image)
         return dependents.in_scenes(self._scene_contexts(ctx.project), Action(found.NAME, target))
 
+    @_logged
+    def made_from(self, project_id: str, scene: int, output: Action) -> list[Action]:
+        """What of a scene is made from an output, directly or through others, and has a take in use; nothing for an
+        output the project's workflow doesn't have."""
+        found = dependents.in_scene(self._context(project_id, scene), output)
+        return [Action(each.step, each.target) for each in found]
+
     # Internals
 
     def _context(
@@ -2857,7 +2867,7 @@ def _put_off(ctx: StepContext, error: Exception) -> bool:
     rate limit refused every model call it made (a staged keyframe makes several at once) before anything was made, and
     the job's worker (the context's use) says each is worth waiting out. A run that made anything, or had a call fail in
     another way, fails, since starting over could pay for that again; the worker is told of its refusals all the same,
-    so its model is left alone for a while."""
+    so its model is left alone for a while, unless one is too long to wait out."""
     if ctx.use is None:
         return False
     refusals = [call.refusal for call in ctx.calls if call.refusal is not None]

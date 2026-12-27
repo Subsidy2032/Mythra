@@ -35,6 +35,7 @@ from server.clients.base_client import BaseClient, MissingApiKeyError
 from server.clients.errors import ProviderError
 from server.clients.logged_client import Call
 from server.clients.payloads import AudioOutput, SpeechInput, TextInput, Voice
+from server.clients.rate_limits import asking_briefly
 from server.clients.voices import VoiceCloning, Voices
 from server.constants.ai_platforms import Model, ModelType
 from server.costs.estimates import OutputCosts, ProjectCosts, SceneCosts
@@ -1052,7 +1053,9 @@ class Pipeline:
                 voices = _voices(self._suggestion_model(request, speaking.NAME))
             calls: list[Call] = []
             try:
-                suggestion = suggest(request, model, voices, on_call=calls.append)
+                # The person waits for it on the page, which gives up long before a job would.
+                with asking_briefly():
+                    suggestion = suggest(request, model, voices, on_call=calls.append)
             finally:
                 priced = costs.record(self.ledger, calls, user_id=user_id, project_id=request.project_id,
                                       kind="suggestion")

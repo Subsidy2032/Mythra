@@ -7,11 +7,13 @@ starting over would pay for the task twice. So it is when the provider can't be 
 moment (ProviderError's passing), which a request that submits is never sent again after: it may have been taken.
 """
 
+import contextlib
 import logging
 import math
 import time
 import urllib.error
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from email.utils import parsedate_to_datetime
 from typing import Protocol
 
@@ -24,6 +26,11 @@ logger = logging.getLogger(__name__)
 # minutes in all. A provider that says to wait longer is waited for as long as it says, up to errors.LONGEST_WAIT.
 FIRST_WAIT = 10.0
 MAX_WAITS = 5
+# How long someone who waits for the answer on a page is kept waiting in place, from the first failure, in seconds: the
+# web client gives up on the API after 5 minutes, and the request under way when this ends can take a minute or two.
+LONGEST_BRIEF_WAIT = 60.0
+
+_briefly: ContextVar[bool] = ContextVar("asking_briefly", default=False)
 
 
 class Headers(Protocol):
@@ -70,11 +77,25 @@ def wait_after(refusals: int, limit: RateLimit) -> float | None:
     return max(_doubled(refusals), limit.retry_after or 0)
 
 
-def asked_again[T](ask: Callable[[], T], until: float) -> T:
+@contextlib.contextmanager
+def asking_briefly() -> Iterator[None]:
+    """Has asked_again give up LONGEST_BRIEF_WAIT after the first failure, for a call that a person waits for on a page
+    (a suggestion) rather than a job."""
+    token = _briefly.set(True)
+    try:
+        yield
+    finally:
+        _briefly.reset(token)
+
+
+def asked_again[T](ask: Callable[[], T], until: float | None = None) -> T:
     """What ask gets about a task that's paid for. A rate limit is waited out until time.monotonic() reaches until, and
-    a failure that passes for LONGEST_WAIT from the first in a row, never past until. Then, or when the provider says to
-    wait longer, the last error is raised, as any other is at once. Never for a request that submits."""
+    a failure that passes for LONGEST_WAIT from the first in a row, never past until. Without until, it's LONGEST_WAIT
+    after the first of either, however long that one took to fail. Within asking_briefly, both end sooner. Then, or when
+    the provider says to wait longer, the last error is raised, as any other is at once. Never for a request that
+    submits."""
     tries = 0
+    longest = LONGEST_BRIEF_WAIT if _briefly.get() else LONGEST_WAIT
     failing_until: float | None = None
     while True:
         try:
@@ -83,13 +104,17 @@ def asked_again[T](ask: Callable[[], T], until: float) -> T:
             if error.rate_limit is None and not error.passing:
                 raise
             now, said = time.monotonic(), 0.0
+            if until is None:
+                until = now + longest
+            elif tries == 0 and _briefly.get():
+                until = min(until, now + longest)
             if error.rate_limit is not None:
                 # The provider answered, so a passing failure after it is the first in a row again.
                 end, failing_until = until, None
                 said = error.rate_limit.retry_after or 0.0
             else:
                 if failing_until is None:
-                    failing_until = min(until, now + LONGEST_WAIT)
+                    failing_until = min(until, now + longest)
                 end = failing_until
             left = end - now
             if left <= 0 or said > left:

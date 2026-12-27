@@ -369,6 +369,8 @@ class Worker:
         # Read after what's being made and who may still make it, so what finishes between the looks counts as made, and
         # what a step refuses is judged by it, not by what was there before.
         readiness = self.pipeline.readiness(job.project_id, job.scene, candidates)
+        # And once more, for what another worker started meanwhile for a later job: it's waited for too.
+        in_flight |= {action for _, action in self.queue.generations(job.project_id)}
         earlier = [other for other in unfinished if other.id < job.id]
         # Read after what's being made, so what they still finished counts as made.
         stopped = [

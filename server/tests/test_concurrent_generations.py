@@ -923,6 +923,36 @@ def test_what_finishes_as_a_job_looks_for_what_to_start_counts_as_made(live_pipe
     assert len(kit.calls_of(ModelType.SOUND)) == 1
 
 
+def test_what_another_worker_starts_as_a_job_looks_for_what_to_start_is_waited_for(live_pipeline, live_queue,
+                                                                                   live_project, kit, monkeypatch):
+    scene = video_ready(live_pipeline, live_project)
+    video = live_queue.enqueue_run(live_project, scene, "run", step="video", shot="shot_01")
+    readiness = live_pipeline.readiness
+    started = []
+
+    def as_the_keyframe_is_started(*args):
+        """What's ready, read just before another worker starts on a job queued since."""
+        monkeypatch.setattr(live_pipeline, "readiness", readiness)
+        ready = readiness(*args)
+        live_queue.enqueue_run(live_project, scene, "redo", step="keyframe", shot="shot_01")
+        started.append(live_queue.claim("other-worker"))
+        assert live_queue.start_generation(started[0], keyframe("shot_01"), None, False) is None
+        return ready
+
+    monkeypatch.setattr(live_pipeline, "readiness", as_the_keyframe_is_started)
+    worker = make_worker(live_pipeline, live_queue)
+    worker.schedule()
+
+    waiting = live_queue.get(video.id).waiting
+    assert [each["reason"] for each in waiting] == ["Waits for the keyframe of scene 1, Shot 1, which is being made"]
+    assert kit.calls_of(ModelType.VIDEO) == []
+
+    live_queue.finish_generation(started[0], keyframe("shot_01"), False)
+    live_queue.finish(started[0].id, "cancelled")
+    run_until_idle(worker, live_queue, live_project)
+    assert live_queue.get(video.id).status == "succeeded"
+
+
 def test_a_target_whose_dependencies_nothing_will_make_fails(live_pipeline, live_queue, live_project, kit):
     scene = scripted_scene(live_pipeline, live_project)
     job = live_queue.enqueue_run(live_project, scene, "run", step="video", shot="shot_01")

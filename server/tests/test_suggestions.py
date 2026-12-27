@@ -189,7 +189,7 @@ def test_a_suggestion_waits_a_minute_at_most_for_a_reply_already_taken(client, k
         looks.append(clock.now)
         raise ProviderError("busy", "Kit: HTTP 503", passing=True)
 
-    # As OpenAI's text client asks about a reply, which it waits up to an hour for.
+    # As OpenAI's text client asks about a reply, which it waits for much longer than the page does.
     kit_defaults.handlers[ModelType.TEXT] = lambda prompt: asked_again(unavailable, 3600)
     response = client.post("/suggestions", json={"field": "title", "draft": DRAFT})
 

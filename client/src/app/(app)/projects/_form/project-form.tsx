@@ -245,11 +245,16 @@ export default function ProjectForm({
   const chosenModels: ModelChoices = { ...ownModels, ...picked };
   const speaking = speakingType(workflow, rules);
   const speech = speaking ? speechFor(models, chosenModels[speaking]) : null;
-  const [aspectRatio, setAspectRatio] = useState(() => saved?.aspectRatio ?? ratiosFor(models, own, picked)[0]);
-  // The ratio that a model chosen since can't make, put back once the models can again.
-  const [displacedRatio, setDisplacedRatio] = useState<string | null>(null);
-  // A saved project's ratio stays on offer until another image or video model is chosen, even if its models can't make it.
+  // The types whose model a save from this form was sent for, whether it went through or not.
+  const [sentTypes, setSentTypes] = useState<ModelType[]>([]);
+  // The ratio saved or picked. The form goes by another while the models in use can't make it, except that a saved
+  // project's own models keep the saved ratio even if they can't.
+  const [wantedRatio, setWantedRatio] = useState(() => saved?.aspectRatio ?? ratiosFor(models, own, picked)[0]);
   const offeredRatios = ratiosFor(models, own, picked);
+  const picturingKeys = (choices: ModelChoices) => picturing(own, choices).map((used) => used && modelKey(used)).join();
+  const asSaved = wantedRatio === saved?.aspectRatio && picturingKeys(picked) === picturingKeys({});
+  const keepsRatio = asSaved || offeredRatios.includes(wantedRatio);
+  const aspectRatio = keepsRatio ? wantedRatio : (offeredRatios[0] ?? wantedRatio);
   const aspectRatios = offeredRatios.includes(aspectRatio) ? offeredRatios : [aspectRatio, ...offeredRatios];
   const [loudness, setLoudness] = useState(() => saved?.loudness ?? rules.loudness_standards[0]?.name ?? "");
   const [starting] = useState(() => startingLists(saved, speech));
@@ -337,31 +342,17 @@ export default function ProjectForm({
     ) as Record<TrackKind, number>,
   };
 
-  // Another model can make other aspect ratios and offer other voices, so choices it can't keep are reset. Null takes
-  // the choice back, and so does the one model that all the type's steps use: a saved project's steps keep the models
-  // they have. After a save that failed, some of those may have changed, so that model is a choice like any other.
+  // Another model can offer other voices, so those it can't keep are reset. Null takes the choice back, and so does the
+  // one model that all the type's steps use: a saved project's steps keep the models they have. Once a save was sent
+  // for the type, some of those may have changed, so that model is a choice like any other.
   function chooseModel(type: ModelType, model: ModelRef | null) {
     const next = { ...picked };
     const used = own?.[type] ?? [];
     const only = used.length === 1 ? used[0].model : null;
-    const takenBack = !state?.error && model && only && modelKey(model) === modelKey(only);
+    const takenBack = !sentTypes.includes(type) && model && only && modelKey(model) === modelKey(only);
     if (model && !takenBack) next[type] = model;
     else delete next[type];
     setPicked(next);
-    if (type === "image" || type === "video") {
-      const ratios = ratiosFor(models, own, next);
-      // With its own models again, a saved project keeps its ratio even if they can't make it, as when the form opened.
-      const keys = (choices: ModelChoices) => picturing(own, choices).map((used) => used && modelKey(used)).join();
-      const wanted = displacedRatio ?? aspectRatio;
-      const asSaved = wanted === saved?.aspectRatio && keys(next) === keys({});
-      if (ratios.includes(wanted) || asSaved) {
-        setAspectRatio(wanted);
-        setDisplacedRatio(null);
-      } else {
-        if (!ratios.includes(aspectRatio)) setAspectRatio(ratios[0]);
-        setDisplacedRatio(wanted);
-      }
-    }
     if (type === speaking) keepVoices(speechFor(models, model ?? ownModels[type]));
   }
 
@@ -410,6 +401,7 @@ export default function ProjectForm({
       validateProject(input, rules, { voiceRequired: !!speech && !speech.defaultVoice && speaking === "speech" });
     setInvalid(problem);
     if (problem) return;
+    setSentTypes((sent) => [...new Set([...sent, ...input.chosenTypes])]);
     startTransition(() => dispatch(toFormData(input)));
   }
 
@@ -537,10 +529,7 @@ export default function ProjectForm({
                   Aspect ratio
                   <select
                     value={aspectRatio}
-                    onChange={(event) => {
-                      setAspectRatio(event.target.value);
-                      setDisplacedRatio(null);
-                    }}
+                    onChange={(event) => setWantedRatio(event.target.value)}
                   >
                     {aspectRatios.map((ratio) => (
                       <option key={ratio}>{ratio}</option>

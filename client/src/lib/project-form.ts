@@ -725,7 +725,8 @@ export function modelsInUse(
 /**
  * What the edit form offers and says by a type whose select can't show what its steps use as one of the models offered:
  * the option that keeps it, and a note. That's when they use different models, or one that isn't offered any more
- * (retired, or without a client). The note also says which of different ones can't run here. Null otherwise. chosen: the model chosen for the type in the form, if any.
+ * (retired, or without a client). The note also says which of different ones can't run here. Null otherwise. chosen:
+ * the model chosen for the type in the form, if any.
  */
 export function keptModels(
   models: Model[],

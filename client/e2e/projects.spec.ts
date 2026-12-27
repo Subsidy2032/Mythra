@@ -430,6 +430,17 @@ test("the aspect ratio that another model can't make is back with the model that
   expect(await asksBeforeLeaving(page)).toBe(false);
 });
 
+test("saves the aspect ratio shown, not one the model chosen can't make", async ({ page, request }) => {
+  const call = await savedProject(request);
+  await call("PATCH", "/projects/night-signal", { data: { aspect_ratio: "1:1" } });
+  await openEditor(page);
+  await page.getByRole("region", { name: "Models" }).getByLabel(/^Image/).selectOption("fake/fake-image-wide");
+  await expect(page.getByLabel("Aspect ratio")).toHaveValue("16:9");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  expect((await call("GET", "/projects/night-signal")).aspect_ratio).toBe("16:9");
+});
+
 test("an aspect ratio picked since the one saved stays when models are chosen back", async ({ page, request }) => {
   const call = await savedProject(request);
   await call("PATCH", "/projects/night-signal", { data: { aspect_ratio: "1:1" } });

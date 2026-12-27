@@ -2341,6 +2341,13 @@ class Pipeline:
         found, target = self._asset(ctx, step, kind, asset_id, image)
         return dependents.in_scenes(self._scene_contexts(ctx.project), Action(found.NAME, target))
 
+    @_logged
+    def made_from(self, project_id: str, scene: int, output: Action) -> list[Action]:
+        """What of a scene is made from an output, directly or through others, and has a take in use; nothing for an
+        output the project's workflow doesn't have."""
+        found = dependents.in_scene(self._context(project_id, scene), output)
+        return [Action(each.step, each.target) for each in found]
+
     # Internals
 
     def _context(

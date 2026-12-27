@@ -23,7 +23,7 @@ from server.clients.sync_client import sync_api
 from server.constants.ai_platforms import ModelType
 from server.logs import ROOT_LOGGER
 from server.production import failures
-from server.production.failures import KeyCheckResult, failure_of, key_check
+from server.production.failures import Failure, KeyCheckResult, failure_of, key_check
 from server.production.pipeline import StepFailedError
 from server.production.steps.base_step import StepError
 
@@ -304,6 +304,14 @@ def test_a_missing_key_needs_no_reference_to_the_log():
     assert ProviderError("refused", "nope", api_key="missing").api_key is None
 
 
+def test_advice_on_a_setup_problem_is_told_with_no_reference_to_the_log():
+    error = ProviderError("setup", "Connection refused", provider="The local text model", advice="it's off. Start it.")
+
+    assert error.message == "The local text model can't be used right now: it's off. Start it."
+    assert failure_of(error) == Failure(error.message, "Connection refused", None, True)
+    assert ProviderError("busy", "HTTP 503", advice="Start it.").advice is None
+
+
 def test_a_model_this_server_doesnt_run_says_why_with_no_reference_to_the_log():
     for error in (NotInstalledError("Not installed on this server"), PlatformNotRunError("Not in this demo")):
         failure = failure_of(error)
@@ -370,6 +378,27 @@ def test_a_failed_step_tells_the_slot_and_logs_the_providers_words(pipeline, pro
     assert (failed.fields["error"], failed.fields["ref"]) == ("HTTP 402: credits exhausted (code 1102)", REF)
 
 
+OLLAMA_GONE = (
+    "The local text model can't be used right now: it runs on Ollama, which isn't answering at MYTHRA_OLLAMA_URL. "
+    "Start Ollama (with compose.gpu.yaml: docker compose up -d ollama), or correct the address if it's elsewhere, and "
+    "try again."
+)
+
+
+def test_a_script_step_that_finds_ollama_gone_says_to_start_it(pipeline, project_id, monkeypatch, logged):
+    pipeline.set_model(project_id, "script", "local", "qwen3.5-9b")
+    scene = pipeline.new_scene(project_id)
+    unreachable(monkeypatch)
+    with pytest.raises(StepFailedError):
+        pipeline.run(project_id, scene, "script")
+
+    assert pipeline.slot(project_id, scene, "script").error == OLLAMA_GONE
+    [failed] = records(logged, "step failed")
+    assert failed.levelno == logging.WARNING and not failed.exc_info
+    assert failed.fields["error"].endswith("isn't reachable: Name or service not known")
+    assert "ref" not in failed.fields
+
+
 # The API
 
 
@@ -390,6 +419,15 @@ def test_a_provider_failing_a_request_is_a_502_saying_what_to_do(client, kit_def
     }
     [failed] = records(logged, "provider failed")
     assert (failed.levelno, failed.fields["error"]) == (logging.WARNING, "HTTP 400: policy")
+
+
+def test_a_suggestion_that_finds_ollama_gone_says_to_start_it(client, store, monkeypatch):
+    store.set_default_model("local", "qwen3.5-9b")
+    unreachable(monkeypatch)
+    response = client.post("/suggestions", json={"field": "title", "draft": DRAFT})
+
+    assert response.status_code == 502
+    assert response.json() == {"detail": OLLAMA_GONE, "kind": "setup", "ref": None}
 
 
 def test_a_refused_request_has_a_reference_to_its_log_line_and_says_when_the_page_is_out_of_date(

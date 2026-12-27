@@ -269,6 +269,8 @@ test("costs show with each take, each shot, the scene and the project", async ({
   await expect(drawer(page)).toContainText("Another take costs about $0.80.");
   await expect(drawer(page)).toContainText("Spent on it in all: $0.80");
   await page.keyboard.press("Escape");
+  // Closing the panel navigates to the page without it; opening it again before that lands would be undone.
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
 
   // Another take of the video puts what's made from it out of date, so there's more to make.
   await shots(page).nth(1).getByRole("link", { name: "Video: Done, take 1" }).click();

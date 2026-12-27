@@ -114,6 +114,14 @@ def test_one_title_created_twice_at_once_is_refused_once(pipeline, create_at_onc
     assert pipeline.load_project("zoe").premise == "The rival's premise"
 
 
+def test_a_guests_id_taken_at_once_gets_another_suffix(pipeline, create_at_once):
+    # Not a number, or a refusal that quotes the other's title: either would tell the guest of it.
+    suffixes = iter(["abc123", "def456"])
+    created = create_at_once("Zoe", rival="Zoe abc123", new_id_suffix=lambda: next(suffixes))
+    assert created.id == "zoe-def456"
+    assert pipeline.load_project("zoe-abc123").title == "Zoe abc123"
+
+
 def test_a_given_id_taken_at_once_isnt_changed(pipeline, create_at_once):
     with pytest.raises(ConcurrentEditError):
         create_at_once("Another", rival="Zoe", project_id="zoe")

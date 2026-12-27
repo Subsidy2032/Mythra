@@ -23,7 +23,14 @@ from server.clients.errors import LONGEST_WAIT, ProviderError, RateLimit, durati
 from server.clients.google_client import gemini_api
 from server.clients.kling_client import kling_api
 from server.clients.openai_client import openai_api, openai_text_client
-from server.clients.rate_limits import asked_again, rate_limit_of, retry_after, wait_after
+from server.clients.rate_limits import (
+    LONGEST_BRIEF_WAIT,
+    asked_again,
+    asking_briefly,
+    rate_limit_of,
+    retry_after,
+    wait_after,
+)
 from server.clients.sync_client import sync_api
 from server.logs import ROOT_LOGGER
 
@@ -160,6 +167,26 @@ def test_a_rate_limit_between_failures_starts_their_5_minutes_over(clock):
     ask = asking(passing(), rate_limited(290, nothing_made=False), passing(), "done")
     assert asked_again(ask, 1800) == "done"
     assert clock.slept == [10, 290, 40]
+
+
+@pytest.mark.parametrize("problem", [passing(), rate_limited(nothing_made=False)], ids=["failure", "rate limit"])
+def test_someone_waiting_on_the_page_is_kept_waiting_for_a_minute_at_most(clock, problem):
+    with pytest.raises(ProviderError), asking_briefly():
+        asked_again(asking(*[problem] * 4), 1800)
+    assert clock.slept == [10, 20, 30]
+    assert clock.now == LONGEST_BRIEF_WAIT
+
+    # A job after it waits as long as ever.
+    clock.now, clock.slept = 0.0, []
+    assert asked_again(asking(*[problem] * 5, "done"), 1800) == "done"
+    assert clock.slept[:4] == [10, 20, 40, 80]
+
+
+def test_failures_of_both_kinds_share_the_minute_of_someone_waiting_on_the_page(clock):
+    refused = rate_limited(nothing_made=False)
+    with pytest.raises(ProviderError), asking_briefly():
+        asked_again(asking(passing(), refused, passing(), refused), 1800)
+    assert clock.now == LONGEST_BRIEF_WAIT
 
 
 @pytest.mark.parametrize("error", [
@@ -355,6 +382,25 @@ def test_a_finished_tasks_file_is_asked_for_again_for_a_few_minutes(monkeypatch,
     assert clock.now == LONGEST_WAIT
 
 
+@pytest.mark.parametrize("problem", [PASSING["timed out"], lambda: http_error(429)], ids=["no answer", "rate limit"])
+@pytest.mark.parametrize("download", [kling_api.download, modelark_api.download, sync_api.download])
+def test_a_file_whose_first_try_takes_longer_than_the_wait_to_fail_is_still_asked_for_again(monkeypatch, clock,
+                                                                                           download, problem):
+    tries = []
+
+    def slow_then_answered(request, timeout):
+        tries.append(clock.now)
+        if len(tries) == 1:
+            # A file that trickles in, then breaks off: the timeout is for each read, not for the whole.
+            clock.now += LONGEST_WAIT + 60
+            raise problem()
+        return Answer(b"the video")
+
+    monkeypatch.setattr(urllib.request, "urlopen", slow_then_answered)
+    assert download(URL) == b"the video"
+    assert tries == [0, LONGEST_WAIT + 70]
+
+
 # An answer that isn't JSON (a proxy's page, or one cut off with nothing to say so) passes too, where JSON is read.
 UNREADABLE = {
     "a page": lambda: Answer(b"<html>Bad gateway</html>"),
@@ -401,7 +447,7 @@ def test_a_status_that_always_fails_is_given_up_on_5_minutes_after_its_first_fai
     *((STATUSES[provider][0], 4, 540) for provider in ("kling", "modelark", "sync")),
     # Each look, and the cancel, takes a minute at most.
     (STATUSES["openai"][0], 5, 480),
-    *((functools.partial(download, URL), 3, 390) for download in DOWNLOADS.values()),
+    *((functools.partial(download, URL), 4, 540) for download in DOWNLOADS.values()),
 ], ids=[*STATUSES, *(f"{provider}'s file" for provider in DOWNLOADS)])
 def test_a_provider_that_never_answers_is_given_up_on_before_a_stopping_worker_is_killed(monkeypatch, clock, ask,
                                                                                        looks, seconds):

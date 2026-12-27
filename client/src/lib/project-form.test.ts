@@ -625,10 +625,19 @@ describe("a saved project's models", () => {
     const unknown = [{ model: null, steps: ["Script"] }];
     expect(keptModels(FAKE, unknown, undefined)).toEqual({
       option: "The default, not offered any more",
-      note: "The default isn't offered any more. The project keeps it until you choose another.",
+      note: "The default isn't offered any more. The project goes by the default until you choose a model.",
     });
     expect(keptModels(FAKE, unknown, ref("writer"))?.note).toBe(
       "Saving replaces the default, which isn't offered any more, so it can't be chosen again.",
+    );
+  });
+
+  it("are listed with which of them can't run here", () => {
+    const why = { unavailable: "Fake's API key isn't set", unavailable_kind: "api_key" as const };
+    const models = [apiModel({ type: "image", id: "small" }), apiModel({ type: "image", id: "large", ...why })];
+    const used = [{ model: ref("small"), steps: ["Reference images"] }, { model: ref("large"), steps: ["Keyframe"] }];
+    expect(keptModels(models, used, undefined)?.note).toContain(
+      "Reference images: small (fake); Keyframe: large (fake), can't run here.",
     );
   });
 

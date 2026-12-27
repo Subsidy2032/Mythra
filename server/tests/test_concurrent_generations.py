@@ -8,6 +8,7 @@ shows that generations overlap, or don't, without depending on timing.
 import itertools
 import json
 import threading
+import time
 from datetime import UTC, timedelta
 
 import pytest
@@ -24,11 +25,12 @@ from conftest import (
 )
 from sqlalchemy import func, select, update
 
+from server.clients.errors import ProviderError
 from server.clients.payloads import AudioOutput
 from server.constants.ai_platforms import Model, ModelType
-from server.db.tables import LimitUseRow
+from server.db.tables import JobRow, LimitUseRow
 from server.production.context import StepContext
-from server.production.jobs import DailyLimitError, JobFinishedError, ProjectBusyError
+from server.production.jobs import STALE_AFTER, DailyLimitError, JobFinishedError, ProjectBusyError
 from server.production.limits import Limit, Limits
 from server.production.models import Slot
 from server.production.pipeline import STEPS_BY_NAME
@@ -649,6 +651,202 @@ def test_a_target_waits_for_a_dependency_an_earlier_job_redoes(live_pipeline, li
     assert [each.take for each in take.inputs if each.output == keyframe] == [2]
 
 
+def used_up_day(pipeline, queue, sessions, kit):
+    """Another worker fails the change: its model's limit for the day is used up."""
+    used_up_worker(pipeline, queue, sessions, "kit/kit-image").run_once()
+
+
+def provider_error(pipeline, queue, sessions, kit):
+    """The worker that holds the later job too is to fail the change."""
+    def refuse(request):
+        raise ProviderError("failed", "HTTP 500", provider="Kit")
+
+    kit.handlers[ModelType.IMAGE] = refuse
+
+
+def killed_worker(pipeline, queue, sessions, kit):
+    """The change's worker is gone, so the next one that looks for a job marks the change failed."""
+    change = queue.claim("killed-worker")
+    with sessions.begin() as session:
+        old = func.now() - 2 * STALE_AFTER
+        session.execute(update(JobRow).where(JobRow.id == change.id).values(heartbeat_at=old))
+
+
+def why_not_made(output, changed):
+    """What the person is told of an output that isn't made from the take a failed change was to replace."""
+    return (
+        f"The change of the {changed} failed, so the {output} wasn't made from the take before it. Run it again to use "
+        "that take."
+    )
+
+
+def keyframes_used(pipeline, project_id):
+    """The takes of Shot 1's keyframe that its video in use was made from."""
+    take = pipeline.slot(project_id, 1, "video", shot="shot_01").selected_take()
+    return [each.take for each in take.inputs if each.output == SHOT_1.slot_key("keyframe")]
+
+
+@pytest.mark.parametrize("fail", [used_up_day, provider_error, killed_worker])
+def test_a_target_isnt_made_from_the_take_a_failed_change_was_to_replace(live_pipeline, live_queue, live_sessions,
+                                                                         live_project, kit, fail):
+    scene = video_ready(live_pipeline, live_project)
+    change = live_queue.enqueue_change(live_project, keyframe("shot_01"), 1, "Make it brighter")
+    video = live_queue.enqueue_run(live_project, scene, "run", step="video", shot="shot_01")
+    fail(live_pipeline, live_queue, live_sessions, kit)
+    worker = make_worker(live_pipeline, live_queue)
+
+    run_until_idle(worker, live_queue, live_project)
+
+    assert live_queue.get(change.id).status == "failed"
+    finished = live_queue.get(video.id)
+    assert (finished.status, finished.error) == (
+        "failed", why_not_made("video of scene 1, Shot 1", "keyframe of scene 1, Shot 1")
+    )
+    assert kit.calls_of(ModelType.VIDEO) == []
+
+    # Queued since the change failed, it's made from the take there is.
+    again = live_queue.enqueue_run(live_project, scene, "run", step="video", shot="shot_01")
+    run_until_idle(worker, live_queue, live_project)
+    finished = live_queue.get(again.id)
+    assert (finished.status, finished.error) == ("succeeded", None)
+    assert keyframes_used(live_pipeline, live_project) == [1]
+
+
+@pytest.mark.parametrize(("made", "first"), [((), "keyframe"), (("voice", "keyframe"), "video")],
+                         ids=["keyframes to make", "videos to make"])
+def test_a_scene_run_stops_at_what_a_failed_change_of_an_image_is_behind(live_pipeline, live_queue, live_sessions,
+                                                                         live_project, kit, made, first):
+    # A video model that isn't sent the reference images, so a video is made from the hero's only through its keyframe.
+    live_pipeline.store.add_model(Model("kit", "kit-video-plain", ModelType.VIDEO, supports_first_frame=True,
+                                        clip_seconds=(4, 8), aspect_ratios=("16:9", "1:1")))
+    live_pipeline.set_model(live_project, "video", "kit", "kit-video-plain")
+    scene = scripted_scene(live_pipeline, live_project)
+    make_references(live_pipeline, live_project, scene)
+    for step in made:
+        live_pipeline.run(live_project, scene, step)
+    hero = Action("reference_image", Target.for_asset("character", "hero"))
+    live_queue.enqueue_change(live_project, hero, 1, "Give him a hat")
+    run = live_queue.enqueue_run(live_project, scene, "run_all")
+    used_up_day(live_pipeline, live_queue, live_sessions, kit)
+    calls = len(kit.calls)
+
+    run_until_idle(make_worker(live_pipeline, live_queue), live_queue, live_project)
+
+    finished = live_queue.get(run.id)
+    assert (finished.status, finished.error) == (
+        "failed", why_not_made(f"{first} of scene 1, Shot 2", "reference_image of character Hero")
+    )
+    assert len(kit.calls) == calls
+
+
+def test_what_a_scene_made_from_an_image_leaves_out_what_its_workflow_doesnt_have(pipeline, project_id):
+    scene = pipeline.new_scene(project_id)
+    produce(pipeline, project_id, scene)
+
+    assert Action("keyframe", Target.for_shot(scene, "shot_02")) in pipeline.made_from(
+        project_id, scene, Action("reference_image", Target.for_asset("character", "hero"))
+    )
+    # The project isn't staged in 3D (any more): a set's failed change stops nothing.
+    assert pipeline.made_from(project_id, scene, Action("set", Target.for_asset("location", "town"))) == []
+
+
+@pytest.mark.parametrize("shots", [["shot_01"], None], ids=["another shot", "every shot"])
+def test_a_failed_change_of_a_script_stops_what_was_to_be_made_from_it(live_pipeline, live_queue, live_sessions,
+                                                                       live_project, kit, shots):
+    # Of another shot too: what a shot is made from can come from the others' words (a staging, say).
+    scene = video_ready(live_pipeline, live_project)
+    live_queue.enqueue_change(live_project, SCRIPT, 1, "Make it funnier", shots=shots)
+    job = live_queue.enqueue_run(live_project, scene, "run", step="keyframe", shot="shot_02")
+    used_up_worker(live_pipeline, live_queue, live_sessions, "kit/kit-text").run_once()
+    images = len(kit.calls_of(ModelType.IMAGE))
+
+    run_until_idle(make_worker(live_pipeline, live_queue), live_queue, live_project)
+
+    finished = live_queue.get(job.id)
+    assert (finished.status, finished.error) == (
+        "failed", why_not_made("keyframe of scene 1, Shot 2", "script of scene 1")
+    )
+    assert len(kit.calls_of(ModelType.IMAGE)) == images
+
+
+def test_a_target_uses_the_take_another_change_made_after_one_failed(live_pipeline, live_queue, live_sessions,
+                                                                     live_project, kit):
+    scene = video_ready(live_pipeline, live_project)
+    failed = live_queue.enqueue_change(live_project, keyframe("shot_01"), 1, "Make it brighter")
+    change = live_queue.enqueue_change(live_project, keyframe("shot_01"), 1, "Make it darker")
+    video = live_queue.enqueue_run(live_project, scene, "run", step="video", shot="shot_01")
+    used_up_day(live_pipeline, live_queue, live_sessions, kit)
+    gate = kit.handlers[ModelType.IMAGE] = Gate(ModelType.IMAGE)
+    worker = make_worker(live_pipeline, live_queue)
+    try:
+        worker.schedule()
+        assert gate.entered.wait(WAIT_SECONDS)
+        worker.schedule()
+        # The second change is still being made, so it waits for that rather than fail for the first.
+        assert live_queue.get(video.id).status == "running"
+        assert kit.calls_of(ModelType.VIDEO) == []
+    finally:
+        gate.opened.set()
+
+    run_until_idle(worker, live_queue, live_project)
+    assert [live_queue.get(job.id).status for job in (failed, change, video)] == ["failed", "succeeded", "succeeded"]
+    assert keyframes_used(live_pipeline, live_project) == [2]
+
+
+@pytest.mark.parametrize("later", ["another shot's keyframe", "a change of the video"])
+def test_what_isnt_made_from_a_failed_changes_output_goes_on(live_pipeline, live_queue, live_sessions, live_project,
+                                                             kit, later):
+    scene = video_ready(live_pipeline, live_project)
+    if later == "a change of the video":
+        live_pipeline.run(live_project, scene, "video", "shot_01")
+    live_queue.enqueue_change(live_project, keyframe("shot_01"), 1, "Make it brighter")
+    if later == "a change of the video":
+        # It's made from the video's own take, not from the keyframe.
+        job = live_queue.enqueue_change(live_project, Action("video", SHOT_1), 1, "Remove the water")
+    else:
+        job = live_queue.enqueue_run(live_project, scene, "run", step="keyframe", shot="shot_02")
+    used_up_day(live_pipeline, live_queue, live_sessions, kit)
+
+    run_until_idle(make_worker(live_pipeline, live_queue), live_queue, live_project)
+
+    finished = live_queue.get(job.id)
+    assert (finished.status, finished.error) == ("succeeded", None)
+
+
+def test_a_target_queued_behind_a_cancelled_change_uses_the_take_there_is(live_pipeline, live_queue, live_project,
+                                                                          kit):
+    scene = video_ready(live_pipeline, live_project)
+    change = live_queue.enqueue_change(live_project, keyframe("shot_01"), 1, "Make it brighter")
+    video = live_queue.enqueue_run(live_project, scene, "run", step="video", shot="shot_01")
+    live_queue.request_cancel(change.id)
+
+    run_until_idle(make_worker(live_pipeline, live_queue), live_queue, live_project)
+
+    assert [live_queue.get(job.id).status for job in (change, video)] == ["cancelled", "succeeded"]
+    assert keyframes_used(live_pipeline, live_project) == [1]
+
+
+def test_only_a_change_that_failed_since_a_job_was_queued_and_made_nothing_counts(pipeline, queue, db_sessions,
+                                                                                 project_id):
+    scene = video_ready(pipeline, project_id)
+    change = queue.enqueue_change(project_id, keyframe("shot_01"), 1, "Make it brighter")
+    video = queue.enqueue_run(project_id, scene, "run", step="video", shot="shot_01")
+    queue.finish(change.id, "failed", "It failed")
+
+    def counted(**values):
+        with db_sessions.begin() as session:
+            session.execute(update(JobRow).where(JobRow.id == change.id).values(**values))
+        return [job.id for job in queue.failed_changes(video)]
+
+    second = timedelta(seconds=1)
+    # At the very moment the job was queued (the test's now() doesn't move), before it, and since.
+    assert counted(finished_at=video.created_at) == []
+    assert counted(finished_at=video.created_at - second) == []
+    assert counted(finished_at=video.created_at + second) == [change.id]
+    # Its worker stopped once the new take was made, before it could finish the job.
+    assert counted(progress=[{"step": "keyframe", "scene": scene, "shot": "shot_01"}]) == []
+
+
 def test_a_refused_target_waits_for_an_earlier_job_that_may_change_that(live_pipeline, live_queue, live_project, kit):
     tower = {"visual": "A bell tower", "line": "It never stops.", "sounds": [LATE_BELL]}
     kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots=[tower]))
@@ -682,6 +880,77 @@ def test_a_refused_target_waits_for_an_earlier_job_that_may_change_that(live_pip
     finished = [live_queue.get(job.id) for job in (redo, effects)]
     assert [(job.status, job.error) for job in finished] == [("succeeded", None)] * 2
     assert len(kit.calls_of(ModelType.SOUND)) == 1
+
+
+@pytest.mark.parametrize("voiced", [True, False], ids=["refused before", "not ready before"])
+def test_what_finishes_as_a_job_looks_for_what_to_start_counts_as_made(live_pipeline, live_queue, live_project, kit,
+                                                                       monkeypatch, voiced):
+    tower = {"visual": "A bell tower", "line": "It never stops.", "sounds": [LATE_BELL]}
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots=[tower]))
+    scene = scripted_scene(live_pipeline, live_project)
+    if voiced:
+        # In 3 s, so the bell starts after its clip ends.
+        live_pipeline.run(live_project, scene, "voice")
+    gate = Gate(ModelType.SPEECH)
+
+    def slower(request):
+        gate(request)
+        return AudioOutput(kit_mp3("slower", 5.0), 5.0)
+
+    kit.handlers[ModelType.SPEECH] = slower
+    live_queue.enqueue_run(live_project, scene, "redo", step="voice", shot="shot_01")
+    effects = live_queue.enqueue_run(live_project, scene, "run", step="sound_effect")
+    worker = make_worker(live_pipeline, live_queue)
+    worker.schedule()
+    assert gate.entered.wait(WAIT_SECONDS)
+    generations = live_queue.generations
+
+    def once_the_voice_is_made(project_id):
+        """What's being made, read just after the voice was finished."""
+        monkeypatch.setattr(live_queue, "generations", generations)
+        gate.opened.set()
+        end = time.monotonic() + WAIT_SECONDS
+        while generations(project_id):
+            assert time.monotonic() < end, "The voice never finished"
+            time.sleep(0.01)
+        return []
+
+    monkeypatch.setattr(live_queue, "generations", once_the_voice_is_made)
+    run_until_idle(worker, live_queue, live_project)
+
+    finished = live_queue.get(effects.id)
+    assert (finished.status, finished.error) == ("succeeded", None)
+    assert len(kit.calls_of(ModelType.SOUND)) == 1
+
+
+def test_what_another_worker_starts_as_a_job_looks_for_what_to_start_is_waited_for(live_pipeline, live_queue,
+                                                                                   live_project, kit, monkeypatch):
+    scene = video_ready(live_pipeline, live_project)
+    video = live_queue.enqueue_run(live_project, scene, "run", step="video", shot="shot_01")
+    readiness = live_pipeline.readiness
+    started = []
+
+    def as_the_keyframe_is_started(*args, **kwargs):
+        """What's ready, read just before another worker starts on a job queued since."""
+        monkeypatch.setattr(live_pipeline, "readiness", readiness)
+        ready = readiness(*args, **kwargs)
+        live_queue.enqueue_run(live_project, scene, "redo", step="keyframe", shot="shot_01")
+        started.append(live_queue.claim("other-worker"))
+        assert live_queue.start_generation(started[0], keyframe("shot_01"), None, False) is None
+        return ready
+
+    monkeypatch.setattr(live_pipeline, "readiness", as_the_keyframe_is_started)
+    worker = make_worker(live_pipeline, live_queue)
+    worker.schedule()
+
+    waiting = live_queue.get(video.id).waiting
+    assert [each["reason"] for each in waiting] == ["Waits for the keyframe of scene 1, Shot 1, which is being made"]
+    assert kit.calls_of(ModelType.VIDEO) == []
+
+    live_queue.finish_generation(started[0], keyframe("shot_01"), False)
+    live_queue.finish(started[0].id, "cancelled")
+    run_until_idle(worker, live_queue, live_project)
+    assert live_queue.get(video.id).status == "succeeded"
 
 
 def test_a_target_whose_dependencies_nothing_will_make_fails(live_pipeline, live_queue, live_project, kit):

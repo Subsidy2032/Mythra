@@ -159,6 +159,20 @@ def test_an_ollama_that_connected_and_gave_no_answer_is_busy(model, monkeypatch,
     assert str(error).endswith(said)
 
 
+@pytest.mark.parametrize("problem", [
+    http.client.IncompleteRead(b'{"err'), ConnectionResetError("Connection reset by peer"), TimeoutError("timed out"),
+], ids=["cut-short", "reset", "timed-out"])
+def test_a_refusal_cut_short_is_told_by_its_code(model, monkeypatch, problem):
+    class CutShort(io.BytesIO):
+        def read(self, *args):
+            raise problem
+
+    failing(monkeypatch, urllib.error.HTTPError("url", 500, "Internal Server Error", Message(), CutShort()))
+
+    error = refused(model)
+    assert (error.kind, str(error)) == ("busy", "Ollama refused qwen3.5:9b: HTTP 500")
+
+
 @pytest.mark.parametrize("address", ["", "ollama", "http://ollama:port"], ids=["blank", "no-scheme", "bad-port"])
 def test_a_bad_address_is_told_as_ollama_not_answering(model, monkeypatch, address):
     # The real urllib refuses each before reaching for the network. The exact message has no address in it.
@@ -169,8 +183,9 @@ def test_a_bad_address_is_told_as_ollama_not_answering(model, monkeypatch, addre
     assert str(error).startswith(f"Ollama at {address} gave no answer to read: ")
 
 
-@pytest.mark.parametrize("problem", [b"<html>not Ollama</html>", http.client.BadStatusLine("not HTTP")],
-                         ids=["not-json", "not-http"])
+@pytest.mark.parametrize("problem", [
+    b"<html>not Ollama</html>", b'{"status": "ok"}', b"[]", http.client.BadStatusLine("not HTTP"),
+], ids=["not-json", "other-json", "a-list", "not-http"])
 def test_an_answer_that_isnt_ollamas_is_told_as_ollama_not_answering(model, monkeypatch, problem):
     def respond(request, timeout):
         if isinstance(problem, Exception):

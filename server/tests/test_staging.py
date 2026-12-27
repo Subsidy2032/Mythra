@@ -503,6 +503,18 @@ def test_every_refusal_of_a_staged_keyframe_is_told(pipeline, project_id, kit, c
         assert after == before
 
 
+def test_a_refusal_beside_a_layer_that_was_drawn_is_told_as_such(pipeline, project_id, kit, clock, pair):
+    # So partly drawn keyframes don't add up to their model being given up on (see Backoff.refused).
+    drawn_together(kit, clock, {"Hero": [rate_limited()], "Ada": [None]})
+    told = []
+
+    with pytest.raises(StepFailedError):
+        pipeline.run_target(project_id, pair, Action("keyframe", Target.for_shot(pair, "shot_01")), redo=True,
+                            try_again=lambda error, made_some: told.append(made_some) or True)
+
+    assert told == [True]
+
+
 def test_moving_someone_puts_their_keyframes_out_of_date_but_not_the_plates(pipeline, project_id, kit):
     scene = staged_project(pipeline, project_id, kit)
     produce(pipeline, project_id, scene)

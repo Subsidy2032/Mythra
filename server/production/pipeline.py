@@ -2341,6 +2341,13 @@ class Pipeline:
         found, target = self._asset(ctx, step, kind, asset_id, image)
         return dependents.in_scenes(self._scene_contexts(ctx.project), Action(found.NAME, target))
 
+    @_logged
+    def made_from(self, project_id: str, scene: int, output: Action) -> list[Action]:
+        """What of a scene is made from an output, directly or through others, and has a take in use; nothing for an
+        output the project's workflow doesn't have."""
+        found = dependents.in_scene(self._context(project_id, scene), output)
+        return [Action(each.step, each.target) for each in found]
+
     # Internals
 
     def _context(
@@ -2840,7 +2847,7 @@ def _put_off(ctx: StepContext, error: Exception) -> bool:
     rate limit refused every model call it made (a staged keyframe makes several at once) before anything was made, and
     the context's try_again says each is worth waiting out. A run that made anything, or had a call fail in another way,
     fails, since starting over could pay for that again; try_again is told of its refusals all the same, so its model is
-    left alone for a while."""
+    left alone for a while, unless one is too long to wait out."""
     try_again = ctx.try_again
     if try_again is None:
         return False

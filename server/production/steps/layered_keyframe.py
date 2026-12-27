@@ -181,6 +181,8 @@ def draw(ctx, step: Step, target: Target, plan: Plan) -> bytes:
 
     for level in sorted({layer.level for layer in shot_layers.people}):
         group = [layer for layer in shot_layers.people if layer.level == level]
+        # Leaving the pool waits for every call it started, even after one failed, so what each came to is known by the
+        # time the run ends: _put_off (server/production/pipeline.py) relies on it to tell whether anything was made.
         with ThreadPoolExecutor(min(AT_ONCE, len(group))) as pool:
             drawn = list(pool.map(person, group, [picture] * len(group)))
         for each in drawn:

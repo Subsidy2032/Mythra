@@ -96,7 +96,7 @@ class Ledger:
             return []
         prices = self.prices.current_prices()
         priced = [
-            Priced(Decimal(0)) if call.nothing_made else prices.cost(call.model, call.usage) for call in calls
+            Priced(Decimal(0)) if call.refusal is not None else prices.cost(call.model, call.usage) for call in calls
         ]
         with self.sessions.begin() as session:
             slot_id = None

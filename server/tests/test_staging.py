@@ -5,16 +5,21 @@ the picture it's asked to work on, as an image model that edits keeps what it is
 
 import itertools
 import json
+import threading
+from decimal import Decimal
 
 import numpy as np
 import pytest
 from conftest import ClockedWorker, produce, rate_limited, script_dict, shot, states
+from sqlalchemy import select
 
+from server.clients.errors import ProviderError
 from server.clients.mock_client.mock_text_client import _SET, SET_PROMPT_OPENING, STAGING_PROMPT_OPENING, staging_for
 from server.constants.ai_platforms import Model, ModelType
+from server.db.tables import ChargeRow
 from server.production import layers, render
 from server.production.models import Project, Script
-from server.production.pipeline import StepFailedError
+from server.production.pipeline import StepFailedError, StepPutOffError
 from server.production.staging import (
     Camera,
     Person,
@@ -31,6 +36,7 @@ from server.production.staging import (
     seen_from,
 )
 from server.production.steps import set_step, staging_step
+from server.production.target import Action, Target
 
 # A small room with one red box in the middle, and a camera by the entrance looking at it.
 ROOM = Set(room=Room(width=4, depth=6, height=3),
@@ -254,12 +260,13 @@ ADA = "Close on Ada"
 EMPTY = "The room, empty"
 
 
-def staged_project(pipeline, project_id, kit, *, staging=staging_for):
-    """Stage the project in 3D, with a scene of three shots in one place: two people, one, and no one."""
+def staged_project(pipeline, project_id, kit, *, staging=staging_for, shots=3):
+    """Stage the project in 3D, with a scene of three shots in one place: two people, one, and no one; or only the
+    first few of them."""
     pipeline.set_workflow(project_id, "film", {"staging": "three_d"})
     script = script_dict(
         shots=[shot(TWO, characters=["hero", "ada"], location="town"), shot(ADA, characters=["ada"], location="town"),
-               shot(EMPTY, location="town")],
+               shot(EMPTY, location="town")][:shots],
         new_characters=[{"id": "hero", "name": "Hero", "description": "A tired traveller"},
                         {"id": "ada", "name": "Ada", "description": "A sharp innkeeper"}],
     )
@@ -331,6 +338,181 @@ def test_a_staged_keyframe_refused_after_its_first_layer_isnt_started_over(pipel
     assert "Kit is busy" in (finished.error or "")
     layers_asked = [request.prompt for request in kit.calls_of(ModelType.IMAGE)]
     assert len(layers_asked) >= 2 and len(layers_asked) == len(set(layers_asked))
+
+
+def test_a_staged_keyframe_refused_partway_holds_its_model_back(pipeline, queue, project_id, kit, clock):
+    scene = staged_project(pipeline, project_id, kit)
+    produce(pipeline, project_id, scene)
+    draw, calls = kit.handlers[ModelType.IMAGE], itertools.count()
+
+    def one_layer(request):
+        if next(calls) == 0:
+            return draw(request)
+        raise rate_limited()
+
+    kit.handlers[ModelType.IMAGE] = one_layer
+    worker = ClockedWorker(pipeline, queue, clock)
+    queue.enqueue_run(project_id, scene, "redo", step="keyframe", shot="shot_01")
+    assert (worker.run_job().status, clock.now) == ("failed", 0)
+
+    # The next staged keyframe waits rather than pay for layers it could lose the same way.
+    asked = []
+
+    def noted(request):
+        asked.append(clock.now)
+        return draw(request)
+
+    kit.handlers[ModelType.IMAGE] = noted
+    job = queue.enqueue_run(project_id, scene, "redo", step="keyframe", shot="shot_02")
+    reasons = []
+    worker.while_waiting = lambda: reasons.extend(each["reason"] for each in queue.get(job.id).waiting)
+
+    assert (worker.run_job().status, clock.now) == ("succeeded", 10)
+    assert asked and set(asked) == {10}
+    assert reasons == ["Waits for kit/kit-image: Kit takes no more requests for now, so it's asked again within "
+                       "10 seconds"] * 10
+
+
+# A shot whose people are drawn at the same time
+
+
+def without_extras(prompt):
+    """A staging with no extras, so the first calls of shot_01's keyframe are Hero's and Ada's, both at once."""
+    return staging_for(prompt) | {"extras": []}
+
+
+def drawn_together(kit, clock, answers) -> dict[str, list[float]]:
+    """From now on, have the image model give each person drawn, by name, the next of their answers: an error to raise,
+    a picture, or None for what they'd normally get. Hero's and Ada's calls wait for each other first, so neither is
+    called off before it starts, and a test fails if they aren't drawn together. Returns when each was asked for."""
+    draw, together = kit.handlers[ModelType.IMAGE], threading.Barrier(2, timeout=30)
+    left = {name: iter(each) for name, each in answers.items()}
+    asked: dict[str, list[float]] = {name: [] for name in answers}
+
+    def image(request):
+        if not request.prompt.startswith("Image 1 is a film still in which"):
+            return draw(request)
+        name = request.prompt.split(" dummy with ")[1].split(",")[0]
+        asked[name].append(clock.now)
+        together.wait()
+        answer = next(left[name])
+        if isinstance(answer, Exception):
+            raise answer
+        return draw(request) if answer is None else answer
+
+    kit.handlers[ModelType.IMAGE] = image
+    return asked
+
+
+@pytest.fixture
+def pair(pipeline, project_id, kit):
+    """A staged scene that's made, whose one shot's people are drawn at the same time."""
+    scene = staged_project(pipeline, project_id, kit, staging=without_extras, shots=1)
+    produce(pipeline, project_id, scene)
+    return scene
+
+
+def test_a_staged_keyframe_whose_first_layers_are_all_refused_waits_and_is_then_made(
+    pipeline, queue, project_id, kit, clock, db_sessions, pair
+):
+    before = pipeline.slot(project_id, pair, "keyframe", shot="shot_01")
+    charged = select(ChargeRow).where(ChargeRow.step == "keyframe").order_by(ChargeRow.id)
+    with db_sessions() as session:
+        earlier = len(session.scalars(charged).all())
+    asked = drawn_together(kit, clock, {"Hero": [rate_limited(), None], "Ada": [rate_limited(), None]})
+    queue.enqueue_run(project_id, pair, "redo", step="keyframe", shot="shot_01")
+
+    finished = ClockedWorker(pipeline, queue, clock).run_job()
+
+    assert (finished.status, finished.error, clock.now) == ("succeeded", None, 10)
+    assert asked == {"Hero": [0, 10], "Ada": [0, 10]}
+    slot = pipeline.slot(project_id, pair, "keyframe", shot="shot_01")
+    assert (len(slot.takes), slot.error) == (len(before.takes) + 1, None)
+    with db_sessions() as session:
+        charges = session.scalars(charged).all()[earlier:]
+    # The refused calls are recorded, and cost nothing.
+    assert [(row.succeeded, row.take) for row in charges] == [(False, None)] * 2 + [(True, slot.selected)] * 2
+    assert [row.cost for row in charges[:2]] == [Decimal(0)] * 2
+
+
+def test_a_staged_keyframe_always_refused_fails_after_five_waits(pipeline, queue, project_id, kit, clock, pair):
+    before = pipeline.slot(project_id, pair, "keyframe", shot="shot_01")
+    asked = drawn_together(kit, clock, {name: itertools.repeat(rate_limited()) for name in ("Hero", "Ada")})
+    queue.enqueue_run(project_id, pair, "redo", step="keyframe", shot="shot_01")
+
+    finished = ClockedWorker(pipeline, queue, clock).run_job()
+
+    assert asked == {name: [0, 10, 30, 70, 150, 310] for name in ("Hero", "Ada")}
+    busy = "Kit is busy or can't be reached right now. Try again in a few minutes."
+    assert (finished.status, finished.error) == ("failed", f"keyframe failed for scene 1, Shot 1: {busy}")
+    slot = pipeline.slot(project_id, pair, "keyframe", shot="shot_01")
+    assert (slot.takes, slot.selected, slot.error) == (before.takes, before.selected, busy)
+
+
+@pytest.mark.parametrize(("refused", "other"), [("Hero", "Ada"), ("Ada", "Hero")], ids=["Hero", "Ada"])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        None,
+        ProviderError("refused", "Not this", provider="Kit"),
+        ProviderError("busy", "HTTP 503", provider="Kit"),
+        # About a task already submitted, so it may have been paid for: its 60 seconds aren't the model's to wait.
+        rate_limited(60, nothing_made=False),
+        b"not an image",
+    ],
+    ids=["drawn", "refused for its content", "overloaded", "submitted", "not an image"],
+)
+def test_a_staged_keyframe_refused_beside_a_layer_that_may_be_paid_for_fails_and_holds_its_model_back(
+    pipeline, queue, project_id, kit, clock, pair, refused, other, answer
+):
+    asked = drawn_together(kit, clock, {refused: [rate_limited()], other: [answer]})
+    queue.enqueue_run(project_id, pair, "redo", step="keyframe", shot="shot_01")
+    worker = ClockedWorker(pipeline, queue, clock)
+
+    finished = worker.run_job()
+
+    assert (finished.status, clock.now) == ("failed", 0)
+    assert asked == {"Hero": [0], "Ada": [0]}
+    reason = worker.backoff.reason("kit/kit-image")
+    assert reason is not None and reason.endswith("within 10 seconds")
+
+
+@pytest.mark.parametrize(
+    ("hero", "ada", "raised"),
+    [(1, 2, StepPutOffError), (3600, 2, StepFailedError), (1, 3600, StepFailedError), (3600, 7200, StepFailedError)],
+    ids=["both waited out", "Hero's too long", "Ada's too long", "both too long"],
+)
+def test_every_refusal_of_a_staged_keyframe_is_told(pipeline, project_id, kit, clock, pair, hero, ada, raised):
+    before = pipeline.slot(project_id, pair, "keyframe", shot="shot_01")
+    drawn_together(kit, clock, {"Hero": [rate_limited(hero)], "Ada": [rate_limited(ada)]})
+    told = []
+
+    def try_again(error, made_some):
+        told.append((error.rate_limit.retry_after, made_some))
+        return not error.rate_limit.too_long
+
+    with pytest.raises(raised):
+        pipeline.run_target(project_id, pair, Action("keyframe", Target.for_shot(pair, "shot_01")), redo=True,
+                            try_again=try_again)
+
+    # In the order the two calls ended, which can be either.
+    assert sorted(told) == sorted([(hero, False), (ada, False)])
+    after = pipeline.slot(project_id, pair, "keyframe", shot="shot_01")
+    assert after.takes == before.takes
+    if raised is StepPutOffError:
+        assert after == before
+
+
+def test_a_refusal_beside_a_layer_that_was_drawn_is_told_as_such(pipeline, project_id, kit, clock, pair):
+    # So partly drawn keyframes don't add up to their model being given up on (see Backoff.refused).
+    drawn_together(kit, clock, {"Hero": [rate_limited()], "Ada": [None]})
+    told = []
+
+    with pytest.raises(StepFailedError):
+        pipeline.run_target(project_id, pair, Action("keyframe", Target.for_shot(pair, "shot_01")), redo=True,
+                            try_again=lambda error, made_some: told.append(made_some) or True)
+
+    assert told == [True]
 
 
 def test_moving_someone_puts_their_keyframes_out_of_date_but_not_the_plates(pipeline, project_id, kit):

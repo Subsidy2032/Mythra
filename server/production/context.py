@@ -24,9 +24,9 @@ from server.production.workflow import Workflow, workflow_file
 
 # Where a target's seed comes from: its own pinned one, its bible entry's, or the project's for the model's type.
 SeedSource = Literal["output", "entry", "project"]
-# Told of the rate limit that refused a target's one model call, which made nothing: whether the target will be started
-# again later, rather than fail (see Pipeline.run_target).
-TryAgain = Callable[[ProviderError], bool]
+# Told of each rate limit that refused one of a run's model calls before anything was made, and whether the run made
+# something all the same: whether it's worth waiting out (see Pipeline.run_target).
+TryAgain = Callable[[ProviderError, bool], bool]
 
 
 class StepContext:

@@ -6,8 +6,11 @@ would be refused too, and refused requests can count toward the provider's limit
 https://developers.openai.com/api/docs/guides/rate-limits, read 2026-12-25). It's kept in the worker's memory: another
 worker learns of the limit by having a request of its own refused, which makes nothing.
 
+A generation can make several requests (a staged keyframe's layers): each one refused is told. When others of them were
+made, it isn't started again, but the model is left alone all the same, for what uses it next.
+
     attempt = backoff.attempt(limit.key)   # as a generation starts
-    backoff.refused(attempt, error)        # when its request is refused: whether to start it again after a wait
+    backoff.refused(attempt, error)        # for each request of it refused: whether that's worth waiting out
     backoff.made(attempt)                  # when it's made
     backoff.reason(limit.key)              # why the model's targets wait now, or None
 """
@@ -63,14 +66,19 @@ class Backoff:
             wait = self._current(key)
             return Attempt(key) if wait is None else Attempt(key, wait.refusals, wait.changes)
 
-    def refused(self, attempt: Attempt, error: ProviderError) -> bool:
+    def refused(self, attempt: Attempt, error: ProviderError, made_some: bool = False) -> bool:
         """Leave the model alone for a while after an attempt was refused, longer after each refusal in a row; False
-        when it's been refused too many times, or for too long, to go on waiting, so the attempt fails."""
+        when it's been refused too many times, or for too long, to go on waiting, so the attempt fails. An attempt can
+        have several requests refused: they count once, and the longest wait holds. made_some: whether it made something
+        all the same, which starts the refusals over as made() does, so this one counts as the first in a row."""
         if error.rate_limit is None:
             return False
         with self._lock:
             # Forgotten while the attempt went on, its refusals carry on from the attempt: they're still in a row.
             wait = self._current(attempt.key) or _Wait(attempt.refusals, attempt.changes)
+            if made_some:
+                wait.refusals = 0
+                wait.changes += 1
             # Attempts that started together and were refused together count once: the first of them counts, and the
             # others find the refusals changed since they started. So does one refused after another was made
             # meanwhile, which starts them over, so a model isn't given up on while it lets some through.

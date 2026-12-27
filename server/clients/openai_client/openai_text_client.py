@@ -71,7 +71,9 @@ class OpenAITextClient(OpenAIClient[TextInput, str], model_type=ModelType.TEXT):
 def finished(answer: dict[str, Any], key: str) -> dict[str, Any]:
     """A background response once it's done, asked for every POLL_SECONDS; cancelled, with an error, when it runs
     past MAX_SECONDS. It's paid for, so asking for it again after a rate limit goes on until then too, or until OpenAI
-    says to wait longer than that. It's cancelled whenever it's given up on."""
+    says to wait longer than that, and after a failure that passes for a few minutes (asked_again); both for a
+    minute at most in a suggestion (asking_briefly). It's cancelled whenever it's given up on, since nobody would read
+    it."""
     deadline = time.monotonic() + MAX_SECONDS
     path = f"/responses/{urllib.parse.quote(str(answer.get('id', '')), safe='')}"
     ask = functools.partial(openai_api.get, path, key)

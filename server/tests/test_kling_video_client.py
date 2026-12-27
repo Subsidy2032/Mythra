@@ -233,6 +233,31 @@ def test_a_failed_task_says_why(api):
     assert VIDEO_URL not in [request.full_url for request in api.requests]
 
 
+def test_a_clip_that_cant_be_downloaded_still_reports_what_it_used(api, clock, monkeypatch):
+    answered = urllib.request.urlopen
+
+    def without_the_file(request, timeout):
+        if request.full_url == VIDEO_URL:
+            raise urllib.error.HTTPError(VIDEO_URL, 404, "Not Found", Message(), Response(b""))
+        return answered(request, timeout)
+
+    monkeypatch.setattr(urllib.request, "urlopen", without_the_file)
+    client = KlingVideoClient(MODEL)
+
+    with pytest.raises(kling_api.KlingApiError, match="couldn't be downloaded: its server answered HTTP 404"):
+        client.generate(VideoInput("A mug", 5))
+    # Kling made it, so it's paid for.
+    assert client.usage == {"seconds": 5}
+
+
+def test_a_failed_task_reports_nothing_used(api):
+    api.statuses = [task("failed", message="Failure to pass the risk control system")]
+    client = KlingVideoClient(MODEL)
+    with pytest.raises(kling_api.KlingApiError):
+        client.generate(VideoInput("A mug", 5))
+    assert client.usage is None
+
+
 def test_a_task_that_runs_too_long_is_given_up_on(api, monkeypatch):
     clock = iter([0.0, kling_api.TASK_TIMEOUT_SECONDS + 1])
     monkeypatch.setattr(kling_api.time, "monotonic", lambda: next(clock))

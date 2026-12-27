@@ -16,7 +16,17 @@ import urllib.request
 from collections.abc import Iterable
 from typing import Any
 
-from server.clients.errors import LONGEST_WAIT, ProblemKind, ProviderError, http_kind, http_out_of_credit, not_reached
+from server.clients.errors import (
+    NO_ANSWER,
+    ProblemKind,
+    ProviderError,
+    error_answer,
+    http_kind,
+    http_out_of_credit,
+    http_passes,
+    not_reached,
+    passes,
+)
 from server.clients.rate_limits import asked_again, file_rate_limit, rate_limit_of
 
 # Singapore (ap-southeast-1), where the account's key and models are. A key only works in its own region.
@@ -78,8 +88,9 @@ def generate_image(key: str, body: dict[str, Any]) -> dict[str, Any]:
 
 
 def wait_for(key: str, task_id: str) -> dict[str, Any]:
-    """The task once it has ended (succeeded, failed, cancelled or expired). The task is paid for, so a status request
-    refused for a rate limit is asked again, for as long as the task is waited for."""
+    """The task once it has ended (succeeded, failed, cancelled or expired). The task is paid for, so its status is
+    asked for again after a rate limit, for as long as the task is waited for, and after a failure that passes, for a
+    few minutes (asked_again)."""
     deadline = time.monotonic() + TASK_TIMEOUT_SECONDS
     ask = functools.partial(_request, key, f"{API_URL}{TASKS_PATH}/{task_id}")
     while True:
@@ -104,17 +115,17 @@ def check_key(key: str) -> None:
 
 def download(url: str) -> bytes:
     """A finished task's video, from the link it gives (no key needed; it lasts 24 hours), asked again for a few minutes
-    when it's refused for a rate limit."""
-    return asked_again(functools.partial(_download, url), time.monotonic() + LONGEST_WAIT)
+    after a rate limit or a failure that passes."""
+    return asked_again(functools.partial(_download, url))
 
 
 def _download(url: str) -> bytes:
     try:
         with urllib.request.urlopen(urllib.request.Request(url), timeout=REQUEST_TIMEOUT_SECONDS) as response:
             return response.read()
-    except OSError as error:
-        detail = f"BytePlus's video couldn't be downloaded: {error}"
-        raise ModelArkApiError("busy", detail, rate_limit=file_rate_limit(error)) from error
+    except NO_ANSWER as error:
+        detail = f"BytePlus's video couldn't be downloaded: its server {not_reached(error)}"
+        raise ModelArkApiError("busy", detail, rate_limit=file_rate_limit(error), passing=passes(error)) from error
 
 
 def code_kind(code: Any, fallback: ProblemKind) -> ProblemKind:
@@ -139,8 +150,8 @@ def _request(key: str, url: str, body: bytes | None = None) -> Any:
             return json.load(response)
     except urllib.error.HTTPError as error:
         raise _refusal(error, submits=body is not None) from error
-    except OSError as error:
-        raise ModelArkApiError("busy", f"BytePlus {not_reached(error)}") from error
+    except NO_ANSWER as error:
+        raise ModelArkApiError("busy", f"BytePlus {not_reached(error)}", passing=passes(error)) from error
 
 
 def _refusal(refused: urllib.error.HTTPError, *, submits: bool) -> ModelArkApiError:
@@ -155,14 +166,12 @@ def _refusal(refused: urllib.error.HTTPError, *, submits: bool) -> ModelArkApiEr
         message,
         out_of_credit=_coded(code, OUT_OF_CREDIT_CODES) or http_out_of_credit(status),
         rate_limit=rate_limit_of(status, refused.headers, nothing_made=submits),
+        passing=http_passes(status),
     )
 
 
 def _error(error: urllib.error.HTTPError) -> dict[str, Any]:
     """The error in a refusal's answer, {"error": {"code", "message", ...}}, or nothing when it has none."""
-    try:
-        answer = json.load(error)
-    except (ValueError, AttributeError):
-        return {}
+    answer = error_answer(error)
     found = answer.get("error") if isinstance(answer, dict) else None
     return found if isinstance(found, dict) else {}

@@ -4,7 +4,7 @@ import json
 import urllib.request
 
 import pytest
-from conftest import use_api_keys
+from conftest import PASSING, met, use_api_keys
 
 from server.clients.base_client import BaseClient
 from server.clients.errors import RateLimit
@@ -152,10 +152,8 @@ def test_a_background_response_is_asked_for_until_its_done(monkeypatch):
 
 @pytest.mark.parametrize("error", [
     openai_api.OpenAIApiError("busy", "HTTP 429", rate_limit=RateLimit(retry_after=MAX_SECONDS * 2)),
-    openai_api.OpenAIApiError("busy", "HTTP 503"),
-    # An answer cut off, or that isn't JSON.
-    ValueError("not JSON"),
-], ids=["rate limit", "unavailable", "unreadable"])
+    openai_api.OpenAIApiError("invalid", "HTTP 404"),
+], ids=["rate limit", "not found"])
 def test_a_background_response_given_up_on_is_cancelled(monkeypatch, error):
     calls = []
 
@@ -169,6 +167,56 @@ def test_a_background_response_given_up_on_is_cancelled(monkeypatch, error):
     with pytest.raises(type(error), match=str(error)):
         openai_text_client.finished({"id": "resp_3", "status": "queued"}, "test-key")
     assert calls == [("GET", "/responses/resp_3"), ("POST", "/responses/resp_3/cancel", False)]
+
+
+@pytest.fixture
+def background(monkeypatch, clock):
+    """Has every look at a background response meet a problem, the first times looks or all of them, until it's done;
+    the requests are recorded, with their timeouts."""
+
+    def start(problem, times: int | None = None):
+        requests = []
+
+        def fake_urlopen(request, timeout):
+            path = request.full_url.removeprefix("https://api.openai.com/v1")
+            requests.append((request.get_method(), path, timeout))
+            if request.get_method() == "POST":
+                return Response({"id": "resp_1", "model": "gpt-6.3-astra", "status": "queued"})
+            looks = [method for method, _, _ in requests].count("GET")
+            if times is None or looks <= times:
+                return met(problem)
+            return Response(answer(text("The set")) | {"id": "resp_1"})
+
+        monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+        return requests
+
+    return start
+
+
+@pytest.mark.parametrize("problem", PASSING)
+def test_a_background_response_is_kept_through_a_failure_that_passes(background, clock, problem):
+    requests = background(PASSING[problem], 1)
+    client = OpenAITextClient(ASTRA)
+
+    assert client.generate(TextInput("Build the set")) == "The set"
+
+    assert client.usage == {"input_tokens": 1000, "cache_read_tokens": 200, "output_tokens": 300}
+    # Submitted once and never cancelled. Only the submission is waited for longer than a minute.
+    look = ("GET", "/responses/resp_1", 60)
+    assert requests == [("POST", "/responses", 300), look, look]
+    assert clock.slept == [3, 10]
+
+
+def test_a_background_response_whose_looks_always_fail_is_cancelled_after_5_minutes(background, clock):
+    requests = background(PASSING["HTTP 503"])
+
+    with pytest.raises(openai_api.OpenAIApiError, match="HTTP 503"):
+        OpenAITextClient(ASTRA).generate(TextInput("Build the set"))
+
+    assert [request for request in requests if request[0] == "POST"] == [
+        ("POST", "/responses", 300), ("POST", "/responses/resp_1/cancel", 60),
+    ]
+    assert clock.now == 303
 
 
 def test_a_failed_or_cancelled_response_fails(respond):

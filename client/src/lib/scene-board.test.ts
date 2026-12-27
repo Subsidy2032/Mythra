@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import type { Numbering, Script, SlotState, SlotStatus, StepInfo, Target } from "@/lib/api";
+import type { Job, Numbering, Script, SlotState, SlotStatus, StepInfo, Target } from "@/lib/api";
 import { sceneLabels } from "@/lib/numbering";
 import {
   buildBoard,
@@ -24,9 +24,11 @@ import {
   runSummary,
   shotWaitsFor,
   slotOf,
+  stepRunTitle,
   turnedOff,
   waitingImages,
   waitingOnUser,
+  type Cell,
 } from "@/lib/scene-board";
 import { apiJob } from "@/test/models";
 import { apiEntry, apiProject } from "@/test/projects";
@@ -284,6 +286,35 @@ it("leaves out of a run what a step refuses to make and what waits for it, and s
     { outputs: "Sound effects · Shot 2, Effect 2 and Subtitles", reason: late },
   ]);
   expect(refusedOutputs(buildBoard(STEPS, STATUS, SCRIPT, []), labels)).toEqual([]);
+});
+
+it("says apart what a step can make now and what it refuses to, with why", () => {
+  const pending = { state: "pending", selected: null, takes: 0 } as const;
+  const late = "Effect 1 starts at 5s but Shot 2's clip is 4s; move it or lengthen the shot";
+  const effects = (refusals: (string | null)[], jobs: Job[] = []) =>
+    buildBoard(
+      STEPS,
+      refusals.map((refusal, i) => status("sound_effect", { shot: "shot_01", effect: `sfx_0${i + 1}` }, { ...pending, refusal, message: refusal })),
+      SCRIPT,
+      jobs,
+    ).progress[0];
+  const keys = (cells: Cell[]) => cells.map(({ key }) => key);
+
+  const some = effects([late, null, null]);
+  expect(keys(some.runnable)).toEqual(["sound_effect/shot_01/sfx_02", "sound_effect/shot_01/sfx_03"]);
+  expect(keys(some.refused)).toEqual(["sound_effect/shot_01/sfx_01"]);
+  expect(stepRunTitle(some, "scene")).toBe(
+    `Make the 2 sound effects that can be made now; 1 can't be made as the scene is now: ${late}`,
+  );
+
+  const only = effects([late, "It's too long"]);
+  expect([keys(only.runnable), only.refused.length]).toEqual([[], 2]);
+  expect(stepRunTitle(only, "spot")).toBe(`Sound effects can't be made as the spot is now: ${late} (and 1 more)`);
+
+  expect(stepRunTitle(effects([null]), "scene")).toBe("Make the one sound effects that can be made now");
+  // While a job has the step, the button has nothing to say of either.
+  const queued = effects([late, null], [job({ kind: "run", step: "sound_effect" })]);
+  expect([queued.runnable, queued.refused]).toEqual([[], []]);
 });
 
 it("lists apart what a run may go on to make: what it puts out of date, and what waits for images being made", () => {

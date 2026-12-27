@@ -527,6 +527,20 @@ class ClockedWorker(Worker):
         self.clock.sleep(1.0)
 
 
+class UnwaitingWorker(ClockedWorker):
+    """A worker for jobs that never have to wait while nothing is being made: one that does fails its test, which would
+    otherwise go on for ever."""
+
+    def __init__(self, pipeline, queue, *, limits=None) -> None:
+        super().__init__(pipeline, queue, Clock(), limits=limits)
+        self.while_waiting = lambda: pytest.fail("The job waits, though nothing is being made")
+
+
+@pytest.fixture
+def unwaiting_worker(pipeline, queue):
+    return UnwaitingWorker(pipeline, queue)
+
+
 def rate_limited(retry_after: float | None = None, *, nothing_made: bool = True) -> ProviderError:
     """The error of a kit model whose provider refused it for asking too often, saying to wait retry_after seconds."""
     return ProviderError("busy", "HTTP 429: slow down", provider="Kit", rate_limit=RateLimit(retry_after, nothing_made))

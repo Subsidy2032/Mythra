@@ -2,7 +2,7 @@ import json
 
 import pydantic
 import pytest
-from conftest import DEFAULT_OUTPUTS, make_references, produce, script_dict, shot, states
+from conftest import DEFAULT_OUTPUTS, ClockedWorker, make_references, produce, rate_limited, script_dict, shot, states
 
 from server.clients.errors import ProviderError
 from server.clients.mock_client.mock_mp4 import frame_size, mp4, panning
@@ -114,11 +114,17 @@ def test_effect_starting_after_its_shot_ends_fails_before_calling_the_provider(p
     assert shutter(pipeline, project_id, scene).error is None
 
 
+def move_effect(pipeline, project_id, scene, effect_id, start):
+    """Plan an effect to start at start."""
+    script = pipeline.script(project_id, scene)
+    [moved] = [each for each_shot in script.shots for each in each_shot.sounds if each.id == effect_id]
+    moved.start_seconds = start
+    pipeline.edit_script(project_id, scene, script)
+
+
 def move_shutter(pipeline, project_id, scene, start):
     """Plan the first shot's second effect (the shutter) to start at start."""
-    script = pipeline.script(project_id, scene)
-    script.shots[0].sounds[1].start_seconds = start
-    pipeline.edit_script(project_id, scene, script)
+    move_effect(pipeline, project_id, scene, "sfx_02", start)
 
 
 def upload_clip(pipeline, project_id, scene, shot_id, seconds):
@@ -208,18 +214,19 @@ def test_an_effect_refused_for_a_shorter_clip_is_done_again_once_it_fits(pipelin
     assert len(kit.calls_of(ModelType.SOUND)) == 3
 
 
-def test_a_scene_run_makes_nothing_once_what_was_refused_fits_again(pipeline, queue, worker, project_id, scene, kit):
+def test_a_scene_run_makes_nothing_once_what_was_refused_fits_again(pipeline, queue, unwaiting_worker, project_id,
+                                                                    scene, kit):
     move_shutter(pipeline, project_id, scene, 3.8)
     produce(pipeline, project_id, scene)
     upload_clip(pipeline, project_id, scene, "shot_01", 3.5)
     refused = queue.enqueue_run(project_id, scene, "run", step="sound_effect", shot="shot_01", effect="sfx_02")
-    assert (worker.run_once().id, queue.get(refused.id).status) == (refused.id, "failed")
+    assert (unwaiting_worker.run_job().id, queue.get(refused.id).status) == (refused.id, "failed")
     assert "Shot 1's clip is 3.5s" in queue.get(refused.id).error
     pipeline.select_take(project_id, scene, "video", 1, shot="shot_01")
     calls = len(kit.calls)
 
     queue.enqueue_run(project_id, scene, "run_all")
-    finished = worker.run_once()
+    finished = unwaiting_worker.run_job()
 
     assert (finished.status, finished.progress, len(kit.calls)) == ("succeeded", [], calls)
     assert shutter(pipeline, project_id, scene).selected == 1
@@ -562,6 +569,182 @@ def test_running_a_scene_directly_makes_the_rest_then_says_what_is_refused(pipel
     assert [refused.action.step for refused in pipeline.scene_work(project_id, late).refused] == [
         "sound_effect", "subtitles",
     ]
+
+
+def test_a_scene_run_leaves_out_what_an_edit_makes_refused_as_its_about_to_start(pipeline, queue, unwaiting_worker,
+                                                                                 project_id, scene, kit, monkeypatch):
+    produce(pipeline, project_id, scene)
+    script = pipeline.script(project_id, scene)
+    for each_shot in script.shots:
+        for each in each_shot.sounds:
+            each.description += ", far away"
+    pipeline.edit_script(project_id, scene, script)
+    takes = {name: status.takes for name, status in effect_statuses(pipeline, project_id, scene).items()}
+    readiness = pipeline.readiness
+
+    def after_an_edit(*args):
+        monkeypatch.setattr(pipeline, "readiness", readiness)
+        move_effect(pipeline, project_id, scene, "sfx_01", 5.0)
+        return readiness(*args)
+
+    monkeypatch.setattr(pipeline, "readiness", after_an_edit)
+    queue.enqueue_run(project_id, scene, "run_all")
+
+    finished = unwaiting_worker.run_job()
+
+    assert finished.status == "failed"
+    assert finished.error.startswith(f"Everything else it could make is made, but {late_error(1, 1)}")
+    assert {name: status.takes - takes[name] for name, status in effect_statuses(pipeline, project_id, scene).items()} \
+        == {"sfx_01": 0, "sfx_02": 1, "sfx_03": 1}
+
+
+# Runs of the sound effects alone past what the step refuses, which wait for nothing else.
+
+
+def late_error(shot_number, effect_number):
+    return (f"sound_effect failed for scene 1, Shot {shot_number}, Effect {effect_number}: Effect {effect_number} "
+            f"starts at 5s but Shot {shot_number}'s clip is 4s; move it or lengthen the shot")
+
+
+def run_effects(queue, worker, project_id, scene, action="run", **only):
+    """A job of the sound effects, or of one, run to its end."""
+    queue.enqueue_run(project_id, scene, action, step="sound_effect", **only)
+    return worker.run_job()
+
+
+def effects_done(job):
+    return [made["effect"] for made in job.progress]
+
+
+@pytest.mark.parametrize(("late_effect", "error"), [
+    ("sfx_01", late_error(1, 1)), ("sfx_02", late_error(1, 2)), ("sfx_03", late_error(2, 1)),
+], ids=["first", "middle", "last"])
+def test_a_run_of_every_effect_makes_all_but_the_refused_one(pipeline, queue, unwaiting_worker, project_id, scene, kit,
+                                                             late_effect, error):
+    move_effect(pipeline, project_id, scene, late_effect, 5.0)
+
+    job = run_effects(queue, unwaiting_worker, project_id, scene)
+
+    assert (job.status, job.waiting) == ("failed", [])
+    assert job.error == f"Everything else it could make is made, but {error}"
+    others = [each for each in ("sfx_01", "sfx_02", "sfx_03") if each != late_effect]
+    assert effects_done(job) == others
+    assert len(kit.calls_of(ModelType.SOUND)) == 2
+    # Never tried, so it's as it was.
+    status = effect_statuses(pipeline, project_id, scene)[late_effect]
+    assert (status.state, status.takes) == ("pending", 0)
+
+
+def test_a_run_of_effects_that_are_all_refused_makes_nothing_and_says_why(pipeline, queue, unwaiting_worker,
+                                                                          project_id, scene, kit):
+    for each in ("sfx_01", "sfx_02", "sfx_03"):
+        move_effect(pipeline, project_id, scene, each, 5.0)
+
+    job = run_effects(queue, unwaiting_worker, project_id, scene)
+
+    assert (job.status, job.error, job.progress) == ("failed", f"{late_error(1, 1)} (and 2 more failed)", [])
+    assert kit.calls_of(ModelType.SOUND) == []
+
+
+def test_a_redo_of_every_effect_leaves_the_refused_one_its_take(pipeline, queue, unwaiting_worker, project_id, scene):
+    pipeline.run(project_id, scene, "sound_effect")
+    move_shutter(pipeline, project_id, scene, 5.0)
+
+    job = run_effects(queue, unwaiting_worker, project_id, scene, "redo")
+
+    assert (job.status, job.error) == ("failed", f"Everything else it could make is made, but {SHUTTER_FAILED}")
+    assert {name: (status.takes, status.selected)
+            for name, status in effect_statuses(pipeline, project_id, scene).items()} == {
+        "sfx_01": (2, 2), "sfx_02": (1, 1), "sfx_03": (2, 2),
+    }
+
+
+def test_a_run_of_every_effect_makes_a_refused_one_once_it_fits(pipeline, queue, unwaiting_worker, project_id, scene,
+                                                                kit):
+    move_effect(pipeline, project_id, scene, "sfx_01", 5.0)
+    seen = []
+
+    def move_it_during_the_first_call(request):
+        if not seen:
+            [job] = queue.for_project(project_id, ["running"])
+            seen.append(job.waiting)
+            move_effect(pipeline, project_id, scene, "sfx_01", 0.5)
+        return DEFAULT_OUTPUTS[ModelType.SOUND](request)
+
+    kit.handlers[ModelType.SOUND] = move_it_during_the_first_call
+    job = run_effects(queue, unwaiting_worker, project_id, scene)
+
+    # What's refused comes first, so it can be put right while the others are made.
+    [refused, other] = seen[0]
+    assert refused == {"step": "sound_effect", "scene": scene, "shot": "shot_01", "effect": "sfx_01",
+                       "reason": "Effect 1 starts at 5s but Shot 1's clip is 4s; move it or lengthen the shot"}
+    assert (other["effect"], other["reason"]) == ("sfx_03", "Waits for this worker, which runs 1 at a time")
+    assert (job.status, job.error, sorted(effects_done(job))) == ("succeeded", None, ["sfx_01", "sfx_02", "sfx_03"])
+
+
+def test_a_providers_failure_stops_a_run_of_every_effect_and_is_all_it_tells(pipeline, queue, unwaiting_worker,
+                                                                             project_id, scene, kit):
+    move_effect(pipeline, project_id, scene, "sfx_01", 5.0)
+
+    def busy(request):
+        raise ProviderError("busy", "HTTP 503")
+
+    kit.handlers[ModelType.SOUND] = busy
+    job = run_effects(queue, unwaiting_worker, project_id, scene)
+
+    assert (job.status, job.progress) == ("failed", [])
+    assert job.error.startswith("sound_effect failed for scene 1, Shot 1, Effect 2: ")
+    assert "more failed" not in job.error and "starts at" not in job.error
+    assert len(kit.calls_of(ModelType.SOUND)) == 1
+
+
+@pytest.mark.parametrize("action", ["run", "redo"])
+def test_a_job_of_one_refused_effect_fails_saying_only_why(pipeline, queue, unwaiting_worker, project_id, scene, kit,
+                                                           action):
+    move_shutter(pipeline, project_id, scene, 5.0)
+
+    job = run_effects(queue, unwaiting_worker, project_id, scene, action, shot="shot_01", effect="sfx_02")
+
+    assert (job.status, job.error, job.progress) == ("failed", SHUTTER_FAILED, [])
+    assert (kit.calls_of(ModelType.SOUND), shutter(pipeline, project_id, scene).error) == ([], None)
+
+
+def test_a_cancelled_run_of_every_effect_with_a_refused_one_is_cancelled(pipeline, queue, unwaiting_worker, project_id,
+                                                                         scene, kit):
+    move_shutter(pipeline, project_id, scene, 5.0)
+
+    def cancel(request):
+        [job] = queue.for_project(project_id, ["running"])
+        queue.request_cancel(job.id)
+        return DEFAULT_OUTPUTS[ModelType.SOUND](request)
+
+    kit.handlers[ModelType.SOUND] = cancel
+    job = run_effects(queue, unwaiting_worker, project_id, scene)
+
+    assert (job.status, job.error, effects_done(job)) == ("cancelled", None, ["sfx_01"])
+
+
+def test_a_run_with_a_refused_effect_still_waits_out_a_rate_limit(pipeline, queue, clock, project_id, scene, kit):
+    move_shutter(pipeline, project_id, scene, 5.0)
+    refusals = [rate_limited()]
+
+    def refuse_the_first(request):
+        if refusals:
+            raise refusals.pop()
+        return DEFAULT_OUTPUTS[ModelType.SOUND](request)
+
+    kit.handlers[ModelType.SOUND] = refuse_the_first
+    worker = ClockedWorker(pipeline, queue, clock, limits={"models": {"kit/kit-sound": 1}})
+
+    def for_10_seconds():
+        assert clock.now < 10, "The job still waits once the rate limit is over"
+
+    worker.while_waiting = for_10_seconds
+    job = run_effects(queue, worker, project_id, scene)
+
+    assert clock.now == 10
+    assert (job.status, effects_done(job)) == ("failed", ["sfx_01", "sfx_03"])
+    assert job.error == f"Everything else it could make is made, but {SHUTTER_FAILED}"
 
 
 # Ambience

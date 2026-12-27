@@ -7,9 +7,11 @@ import json
 import av
 import pytest
 from conftest import kit_project, produce, script_dict, shot
+from sqlalchemy import select, update
 
 from server.clients.mock_client.mock_mp4 import mp4_shape
 from server.constants.ai_platforms import ModelType
+from server.db.tables import SlotRow, TakeRow
 from server.production.captions import read_webvtt
 from server.production.models import Edge
 from server.production.pipeline import StepNotReadyError
@@ -235,6 +237,26 @@ def test_a_film_job_for_scenes_not_put_together_fails_saying_so(pipeline, queue,
 
     assert finished.status == "failed"
     assert "waits on assembly for scene 2 (pending)" in finished.error
+
+
+def test_a_film_job_that_cant_time_a_scene_fails_saying_so(pipeline, queue, unwaiting_worker, project_id, kit,
+                                                           db_sessions):
+    scene = made_scene(pipeline, project_id, kit)
+    # As a scene put together before takes recorded their length is.
+    with db_sessions.begin() as session:
+        slots = select(SlotRow.id).where(SlotRow.project_id == project_id, SlotRow.step == "assembly")
+        session.execute(update(TakeRow).where(TakeRow.slot_id.in_(slots)).values(duration_seconds=None))
+    assert pipeline.slot(project_id, scene, "assembly").selected_take().duration_seconds is None
+    assert [status.ready for status in pipeline.film(project_id)] == [True, False]
+    queue.enqueue_film(project_id)
+
+    finished = unwaiting_worker.run_job()
+
+    # The film itself is made from the captions this job was to make first, so it's left out with them.
+    assert (finished.status, finished.progress) == ("failed", [])
+    assert finished.error == (
+        "film_subtitles failed for the whole film: Scene 1's length isn't known; put it together again"
+    )
 
 
 def test_a_film_job_covers_the_films_outputs_only(queue, project_id):

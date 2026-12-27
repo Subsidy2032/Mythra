@@ -234,7 +234,7 @@ export type SlotStatus = {
   // What the user has to do before it can run, such as marking the speaker's face; it isn't ready until then.
   needs: string | null;
   // Why its step refuses to make it as things are, once nothing else holds it back, such as a sound effect that starts
-  // after its clip ends; no model was asked. A scene run makes it only if that stops holding.
+  // after its clip ends; no model was asked. A job leaves it out, and makes it only if that stops holding.
   refusal: string | null;
   // What the user set on it for its model (as on its slot).
   settings: SlotSettings;
@@ -476,8 +476,8 @@ export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancell
 export type JobTarget = { step: string } & Partial<Target>;
 
 /**
- * A target a running job waits to start, and why: "Waits for kling/kling-4.0, which runs 1 at a time". A scene run's
- * start with what its steps refuse to make as things are (SlotStatus.refusal), which it only makes if that changes.
+ * A target a running job waits to start, and why: "Waits for kling/kling-4.0, which runs 1 at a time". A job's start
+ * with what its steps refuse to make as things are (SlotStatus.refusal), which it only makes if that changes.
  */
 export type JobWait = JobTarget & { reason: string };
 

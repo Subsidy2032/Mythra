@@ -85,8 +85,9 @@ export type ShotRow = { id: string; shot: Shot | null; cells: Record<string, Cel
 
 /**
  * How far a step is: its outputs that are done (or not needed) out of all, the state that matters most, the outputs
- * a run of the step would make now (they need work, what they're made from is done, and no job has them), and how many
- * others need work but wait for what they're made from.
+ * a run of the step would make now (they need work, what they're made from is done, and no job has them), those it would
+ * leave out since the step refuses to make them as things are (SlotStatus.refusal), and how many others need work but
+ * wait for what they're made from.
  */
 export type StepProgress = {
   step: StepInfo;
@@ -94,6 +95,7 @@ export type StepProgress = {
   total: number;
   state: CellState | null;
   runnable: Cell[];
+  refused: Cell[];
   waiting: number;
 };
 
@@ -295,12 +297,28 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
     .map((step) => {
       const cells = cellsOf.get(step.name)!;
       const done = cells.filter((each) => each.state === "done" || each.state === "skipped").length;
-      const runnable = cells.filter((each) => NEEDS_WORK.includes(each.state as SlotState));
+      const free = cells.filter((each) => NEEDS_WORK.includes(each.state as SlotState));
+      const runnable = free.filter((each) => each.status.refusal === null);
+      const refused = free.filter((each) => each.status.refusal !== null);
       const waiting = cells.filter((each) => each.state === "waiting").length;
       const state = mostPressing(cells.map((each) => each.state));
-      return { step, done, total: cells.length, state, runnable, waiting };
+      return { step, done, total: cells.length, state, runnable, refused, waiting };
     });
   return board;
+}
+
+/**
+ * What a step's button in the strip makes, in words, and what it leaves out since the step refuses to make it, with
+ * why: "Make the 2 sound effects that can be made now; 1 can't be made as the scene is now: Effect 2 starts at 5s…".
+ * sceneName: what the project's workflow calls a scene.
+ */
+export function stepRunTitle({ step, runnable, refused }: StepProgress, sceneName: string): string {
+  const count = runnable.length === 1 ? "the one" : `the ${runnable.length}`;
+  const makes = `Make ${count} ${step.label.toLowerCase()} that can be made now`;
+  if (!refused.length) return makes;
+  const more = refused.length > 1 ? ` (and ${refused.length - 1} more)` : "";
+  const why = `can't be made as the ${sceneName} is now: ${refused[0].status.refusal}${more}`;
+  return runnable.length ? `${makes}; ${refused.length} ${why}` : `${step.label} ${why}`;
 }
 
 /** Every one of a scene's outputs on the board but its reference images and set. */

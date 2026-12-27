@@ -1391,9 +1391,17 @@ const fields = (step: string, at: FakeTarget) => ({
   ...Object.fromEntries(Object.entries(at).filter(([, value]) => value !== null)),
 });
 
-/** What a scene run leaves out since its steps refuse to make it as things are, as Pipeline.scene_work says. */
+/** Whether a run or a redo of one step is for an output: any of the step's, or only its shot's or its sound effect's. */
+const isOfStep = (job: FakeJob, row: FakeStatus) =>
+  row.step === job.step &&
+  (job.shot === null || row.target.shot === job.shot) &&
+  (job.effect === null || row.target.effect === job.effect);
+
+/** What a run of a scene or of a step leaves out since its steps refuse to make it as things are, as the worker does. */
 function refusedBy(job: FakeJob, project: Project): FakeStatus[] {
-  return job.kind === "run_all" ? sceneStatus(project, sceneOf(project.id, job.scene!)).filter((row) => row.refusal) : [];
+  if (!["run_all", "run", "redo"].includes(job.kind)) return [];
+  const rows = sceneStatus(project, sceneOf(project.id, job.scene!));
+  return rows.filter((row) => row.refusal && (job.kind === "run_all" || isOfStep(job, row)));
 }
 
 /** The outputs a job makes, in order, given how the scene stands; run_all goes on until nothing is left it can make. */
@@ -1414,15 +1422,11 @@ function nextTarget(job: FakeJob, project: Project): FakeStatus | undefined {
   const scene = sceneOf(project.id, job.scene!);
   const done = (row: FakeStatus) => job.progress.some((each) => JSON.stringify(each) === JSON.stringify(fields(row.step, row.target)));
   return sceneStatus(project, scene).find((row) => {
-    if (done(row)) return false;
-    // A scene run doesn't make reference images, which have their own jobs, nor what a step refuses to make.
-    if (job.kind === "run_all") return NEEDS_WORK.includes(row.state) && row.ready && !row.refusal && !["reference_image", "set"].includes(row.step);
-    return (
-      row.step === job.step &&
-      (job.shot === null || row.target.shot === job.shot) &&
-      (job.effect === null || row.target.effect === job.effect) &&
-      (job.kind === "redo" || NEEDS_WORK.includes(row.state))
-    );
+    // No run makes what a step refuses to make.
+    if (done(row) || row.refusal) return false;
+    // A scene run doesn't make reference images, which have their own jobs.
+    if (job.kind === "run_all") return NEEDS_WORK.includes(row.state) && row.ready && !["reference_image", "set"].includes(row.step);
+    return isOfStep(job, row) && (job.kind === "redo" || NEEDS_WORK.includes(row.state));
   });
 }
 

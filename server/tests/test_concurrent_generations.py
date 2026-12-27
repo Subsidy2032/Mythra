@@ -11,9 +11,20 @@ import threading
 from datetime import UTC, timedelta
 
 import pytest
-from conftest import DEFAULT_OUTPUTS, kit_mp3, kit_png, kit_project, make_references, produce, script_dict, states
+from conftest import (
+    DEFAULT_OUTPUTS,
+    UnwaitingWorker,
+    kit_mp3,
+    kit_png,
+    kit_project,
+    make_references,
+    produce,
+    script_dict,
+    states,
+)
 from sqlalchemy import func, select, update
 
+from server.clients.payloads import AudioOutput
 from server.constants.ai_platforms import Model, ModelType
 from server.db.tables import LimitUseRow
 from server.production.context import StepContext
@@ -301,12 +312,11 @@ def test_a_used_up_day_fails_the_target_saying_when_it_frees_up(pipeline, queue,
     assert len(kit.calls_of(ModelType.SPEECH)) == 1
 
 
-def used_up_worker(pipeline, queue, db_sessions, model) -> Worker:
+def used_up_worker(pipeline, queue, db_sessions, model) -> UnwaitingWorker:
     """A worker whose limit of 1 a day for a model is used up."""
     with db_sessions.begin() as session:
         session.add(LimitUseRow(limit_key=model))
-    limits = Limits.parse({"models": {model: {"per_day": 1}}})
-    return Worker(pipeline, queue, name="test-worker", threads=1, limits=limits)
+    return UnwaitingWorker(pipeline, queue, limits={"models": {model: {"per_day": 1}}})
 
 
 @pytest.mark.parametrize(("action", "model", "changed"), [
@@ -358,6 +368,28 @@ def test_a_redo_refused_for_the_day_marks_the_output_failed(pipeline, queue, db_
     # Unlike a change, it asked for a new take in place of the one in use, which stays selected.
     assert (keyframe.state, keyframe.message, keyframe.selected) == ("failed", reason, 1)
     assert len(kit.calls) == calls
+
+
+# A sound effect after its shot's clip ends, which its step refuses to make.
+LATE_BELL = {"description": "A bell", "start_seconds": 5.0, "duration_seconds": 1.0}
+
+
+def test_a_refused_output_says_so_rather_than_that_the_day_is_used_up(pipeline, queue, db_sessions, project_id, kit):
+    tower = {"visual": "A bell tower", "seconds": 4, "sounds": [LATE_BELL]}
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots=[tower]))
+    scene = scripted_scene(pipeline, project_id)
+    pipeline.run(project_id, scene, "voice")
+    worker = used_up_worker(pipeline, queue, db_sessions, "kit/kit-sound")
+    queue.enqueue_run(project_id, scene, "run", step="sound_effect")
+
+    finished = worker.run_job()
+
+    assert (finished.status, finished.error) == (
+        "failed", "sound_effect failed for scene 1, Shot 1, Effect 1: Effect 1 starts at 5s but Shot 1's clip is 4s; "
+                  "move it or lengthen the shot"
+    )
+    slot = pipeline.slot(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_01")
+    assert (slot.error, slot.takes) == (None, [])
 
 
 def test_a_job_records_what_it_waits_for(pipeline, queue, project_id):
@@ -617,6 +649,41 @@ def test_a_target_waits_for_a_dependency_an_earlier_job_redoes(live_pipeline, li
     assert [each.take for each in take.inputs if each.output == keyframe] == [2]
 
 
+def test_a_refused_target_waits_for_an_earlier_job_that_may_change_that(live_pipeline, live_queue, live_project, kit):
+    tower = {"visual": "A bell tower", "line": "It never stops.", "sounds": [LATE_BELL]}
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots=[tower]))
+    scene = scripted_scene(live_pipeline, live_project)
+    live_pipeline.run(live_project, scene, "voice")
+    [effect] = [each for each in live_pipeline.status(live_project, scene) if each.step == "sound_effect"]
+    assert "Shot 1's clip is 4s" in effect.refusal
+    gate = Gate(ModelType.SPEECH)
+
+    def slower(request):
+        # 5 s rather than 3, so the clip has to be longer than the 5 s the effect starts at.
+        gate(request)
+        return AudioOutput(kit_mp3("slower", 5.0), 5.0)
+
+    kit.handlers[ModelType.SPEECH] = slower
+    redo = live_queue.enqueue_run(live_project, scene, "redo", step="voice", shot="shot_01")
+    effects = live_queue.enqueue_run(live_project, scene, "run", step="sound_effect")
+    worker = make_worker(live_pipeline, live_queue)
+    try:
+        worker.schedule()
+        assert gate.entered.wait(WAIT_SECONDS)
+        worker.schedule()
+        waiting = live_queue.get(effects.id)
+        assert (waiting.status, [each["reason"] for each in waiting.waiting]) == (
+            "running", ["Waits for the voice of scene 1, Shot 1, which is being made"]
+        )
+    finally:
+        gate.opened.set()
+
+    run_until_idle(worker, live_queue, live_project)
+    finished = [live_queue.get(job.id) for job in (redo, effects)]
+    assert [(job.status, job.error) for job in finished] == [("succeeded", None)] * 2
+    assert len(kit.calls_of(ModelType.SOUND)) == 1
+
+
 def test_a_target_whose_dependencies_nothing_will_make_fails(live_pipeline, live_queue, live_project, kit):
     scene = scripted_scene(live_pipeline, live_project)
     job = live_queue.enqueue_run(live_project, scene, "run", step="video", shot="shot_01")
@@ -633,8 +700,7 @@ def test_a_target_whose_dependencies_nothing_will_make_fails(live_pipeline, live
 
 def test_a_scene_run_makes_an_effect_once_its_lengthened_shots_video_is_made(live_pipeline, live_queue, live_project,
                                                                              kit):
-    bell = {"description": "A bell", "start_seconds": 5.0, "duration_seconds": 1.0}
-    tower = {"visual": "A bell tower", "seconds": 4, "sounds": [bell]}
+    tower = {"visual": "A bell tower", "seconds": 4, "sounds": [LATE_BELL]}
     kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots=[tower]))
     scene = scripted_scene(live_pipeline, live_project)
     worker = make_worker(live_pipeline, live_queue)

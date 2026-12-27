@@ -106,7 +106,8 @@ class Job(Record):
     # JobQueue.ensure_editable); edits of anything but what it's generating are, otherwise.
     exclusive: bool = False
     # What a running job waits to start, the same way with why, such as {"step": "video", "scene": 1, "shot": "s2",
-    # "reason": "Waits for kling/kling-4.0, which runs 1 at a time"}.
+    # "reason": "Waits for kling/kling-4.0, which runs 1 at a time"}. First what its steps refuse to make as things
+    # are, which it only makes if that changes.
     waiting: list[dict] = []
     error: str | None
     worker: str | None

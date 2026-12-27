@@ -189,7 +189,7 @@ class SlotStatus:
     needs: str | None = None
     # Why its step refuses to make it as things are, once nothing else holds it back: a sound effect that starts after
     # its clip ends, say. It's what the step's own plan says, before any model is called, never a provider's refusal of
-    # what it was asked, which is a failure. A scene run makes it only if that stops holding (see scene_work).
+    # what it was asked, which is a failure. A job makes it only if that stops holding (see Readiness.refused).
     refusal: str | None = None
     # What the user set on it for its model (Slot.settings), such as lip sync's speaker, or turning it off.
     settings: dict[str, Any] = field(default_factory=dict)
@@ -207,7 +207,7 @@ class SlotStatus:
 
 @dataclass(frozen=True)
 class Refused:
-    """An output of a scene that needs work and that its step refuses to make as things are (SlotStatus.refusal)."""
+    """An output that a run is to make and that its step refuses to make as things are (SlotStatus.refusal)."""
 
     action: Action
     # What people call its target (StepContext.describe).
@@ -302,6 +302,8 @@ class Readiness:
     model: Model | None
     # Whether its step is EXCLUSIVE.
     exclusive: bool
+    # Set when its step refuses to make it as things are, once nothing else holds it back (as SlotStatus.refusal is).
+    refused: Refused | None
 
 
 @dataclass(frozen=True)
@@ -1448,11 +1450,15 @@ class Pipeline:
         readiness = {}
         for action in actions:
             step = ctx.workflow.step(action.step)
+            standing = output_state(ctx, step, action.target)
+            blockers = self._blockers(ctx, step, action.target)
+            refusal = None if blockers else standing.refusal
             readiness[action] = Readiness(
-                state=output_state(ctx, step, action.target).state,
-                blockers=self._blockers(ctx, step, action.target),
+                state=standing.state,
+                blockers=blockers,
                 model=None if step.MODEL_TYPE is None else ctx.model(step),
                 exclusive=step.EXCLUSIVE,
+                refused=None if refusal is None else Refused(action, ctx.describe(action.target), refusal),
             )
         return readiness
 

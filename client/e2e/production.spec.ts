@@ -473,6 +473,40 @@ test("a step runs on its own from the strip", async ({ page, request }) => {
   expect([job.kind, job.step, job.shot]).toEqual(["run", "voice", null]);
 });
 
+test("a step runs from the strip past what can't be made", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  const script = await call("GET", "/projects/night-signal/scenes/1/script");
+  script.shots[0].sounds[0].start_seconds = 5;
+  script.shots[1].sounds.push({ description: "A gull cries", start_seconds: 1, duration_seconds: 1 });
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: script });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await moveJobs(request, "finish");
+  await openScene(page);
+
+  const late = "Effect 1 starts at 5s but Shot 1's clip is 4s; move it or lengthen the shot";
+  const effects = page.getByRole("navigation", { name: "Steps" }).getByRole("listitem").filter({ hasText: "Sound effects" });
+  const make = effects.getByRole("button", { name: "Make sound effects" });
+  await expect(effects).toContainText("0/2");
+  // The count leaves out the one that can't be made, and the title says why.
+  await expect(make).toHaveAttribute(
+    "title", `Make the one sound effects that can be made now; 1 can't be made as the scene is now: ${late}`,
+  );
+  await make.click();
+  await expect(jobsBar(page)).toContainText("Sound effects · Scene 1");
+  await moveJobs(request, "start");
+  await expect(jobsBar(page)).toContainText(`Sound effects · Scene 1, Shot 1, Effect 1: ${late}`);
+  await moveJobs(request, "finish");
+
+  await expect(jobsBar(page).getByRole("alert")).toContainText(
+    `failed: Everything else it could make is made, but sound_effect failed for scene 1, Shot 1, Effect 1: ${late}`,
+  );
+  const jobs = (await apiState(request)).jobs.filter((job: { step: string }) => job.step === "sound_effect");
+  expect(jobs.map((job: { kind: string; shot: string | null }) => [job.kind, job.shot])).toEqual([["run", null]]);
+  await expect(effects).toContainText("1/2");
+  await expect(make).toBeDisabled();
+  await expect(make).toHaveAttribute("title", `Sound effects can't be made as the scene is now: ${late}`);
+});
+
 test("a failed job says why, and stopping cancels what waits", async ({ page, request }) => {
   await project(request, { scripted: true });
   const call = await asAlice(request);

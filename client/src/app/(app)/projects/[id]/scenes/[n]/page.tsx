@@ -177,7 +177,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
               />
             )}
           </div>
-          <StepStrip {...context} progress={board.progress} />
+          <StepStrip {...context} progress={board.progress} names={workflow.names} />
           <ScenePlayer {...context} project={project} board={board} editing={scene.editing} rules={rules} names={workflow.names} />
           <ReferenceStrip project={project} cells={board.references} steps={rules.steps} />
           <Storyboard

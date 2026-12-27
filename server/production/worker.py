@@ -12,9 +12,11 @@ before its own: "redo the keyframe", then "make the video", makes the video from
 dependencies aren't done, with nothing earlier to make them, fails its job, as running the step directly would. A
 failure or a cancel stops a job from starting more targets; those it started finish, since they're paid for.
 
-A scene run never starts an output its step refuses to make as things are (Pipeline.scene_work), which calls no model
-and so isn't such a failure. It looks at it again each time it looks for what to start, makes it if what it's refused
-for has gone meanwhile, and otherwise makes the rest and ends failed, naming what it couldn't make.
+No job but a change of a take starts an output its step refuses to make as things are (Readiness.refused, and
+Pipeline.scene_work for a scene run), which calls no model and so isn't such a failure. The job leaves it for last, with
+what's made from it, looks at it again each time it looks for what to start, makes it if what it's refused for has gone
+meanwhile, and otherwise makes the rest and ends failed, naming what it couldn't make. It waits for an earlier job that
+may still remake what the output is made from, as for any target, but for nothing else once only such outputs are left.
 
 A target whose request a provider refused for a rate limit, making nothing, is put off rather than failed: the model is
 left alone for a while (server/production/backoff.py), and the target starts again from the beginning after it. Nothing
@@ -88,10 +90,14 @@ class _Run:
     errors: list[BaseException] = field(default_factory=list)
     # What it waits to start and why, as last recorded on the job.
     waits: list[tuple[Action, str]] = field(default_factory=list)
-    # What of a scene run's its steps refuse to make, as of its last look: not failures, so the rest is still made.
+    # What its steps refuse to make, as of its last look: not failures, so the rest is still made.
     refused: list[Refused] = field(default_factory=list)
+    # Of what it still has to start, what it won't make as things are, as of its last look: what's refused, and what's
+    # made from that, directly or through others. It doesn't go on for these alone.
+    left_out: set[Action] = field(default_factory=set)
     cancelled: bool = False
-    # Whether it has nothing left to start: its list is empty, or a scene run found nothing to do.
+    # Whether it has nothing left to start: its list is empty or only has what it leaves out, or a scene run found
+    # nothing to do.
     exhausted: bool = False
     # A scene run's: whether reference images (or sets) were being made, or about to be, as it last looked at its scene.
     # It left what they put out of date for later, so it looks again before it ends.
@@ -319,17 +325,20 @@ class Worker:
         claimed: dict[Action, Attempt | None] = {}
         try:
             candidates = self._candidates(run)
-            # First, so the person sees what won't be made while the run can still be stopped, or the script fixed.
-            waits += [(each.action, each.reason) for each in run.refused]
             if not candidates:
                 # A scene run waits while anything in the project may still make more of its outputs ready.
                 run.exhausted = run.pending is not None or not (
                     run.running or run.images_coming or self._project_busy(job)
                 )
             elif self._free_threads() == 0:
-                waits += [(action, self._busy_reason()) for action in candidates]
+                waits = [(action, self._busy_reason()) for action in candidates if action not in run.left_out]
             else:
-                waits += self._claim(run, candidates, claimed)
+                waits = self._claim(run, candidates, claimed)
+                if run.pending is not None and not (claimed or waits or run.running):
+                    # All that's left is what it leaves out, and nothing it still makes can change that.
+                    run.exhausted = True
+            # First, so the person sees what won't be made while the job can still be stopped, or the script fixed.
+            waits = [(each.action, each.reason) for each in run.refused] + waits
         except Exception as error:
             run.errors.append(error)
         self._set_waiting(run, waits if run.starting else [])
@@ -346,10 +355,11 @@ class Worker:
         self, run: _Run, candidates: list[Action], claimed: dict[Action, Attempt | None]
     ) -> list[tuple[Action, str]]:
         """Start generations of the candidates that can start now (adding them to claimed, for the caller to run, each
-        with its attempt at its model, if it has one), returning those that wait and why. A target that can't run,
-        with nothing to wait for, raises StepNotReadyError, and one whose model's limit for the day is used up fails,
-        which both stop the job. The limit is recorded on the output, unless the job is a change of one of its takes,
-        which leaves it as it was."""
+        with its attempt at its model, if it has one), returning those that wait and why. Those their step refuses to
+        make are noted on the run (refused), as is all it leaves out for them (left_out). A target that can't run, with
+        nothing to wait for, raises StepNotReadyError, and one whose model's limit for the day is used up fails, which
+        both stop the job. The limit is recorded on the output, unless the job is a change of one of its takes, which
+        leaves it as it was."""
         job = run.job
         readiness = self.pipeline.readiness(job.project_id, job.scene, candidates)
         in_flight = {action for _, action in self.queue.generations(job.project_id)}
@@ -380,6 +390,10 @@ class Worker:
                     return f"Waits for job {other.id}, which may remake the {dep.step} of {blockers.name(dep.target)}"
             return None
 
+        if run.pending is not None:
+            # A scene run's are found with its candidates.
+            run.refused = []
+        run.left_out = set()
         waits: list[tuple[Action, str]] = []
         startable = []
         for action in candidates:
@@ -389,13 +403,27 @@ class Worker:
                 if run.pending is not None:
                     run.pending.remove(action)
                 continue
+            # Before what its step refuses: a job queued before this one may remake what the refusal rests on.
             reason = blocker(action)
             if reason is not None:
                 waits.append((action, reason))
                 continue
-            if state.blockers and run.needs_ready:
-                raise StepNotReadyError(f"{action.step} can't run yet: {state.blockers.describe(action.target)}")
+            if run.needs_ready:
+                if state.blockers:
+                    raise StepNotReadyError(f"{action.step} can't run yet: {state.blockers.describe(action.target)}")
+                if state.refused is not None:
+                    run.refused.append(state.refused)
+                    run.left_out.add(action)
+                    continue
             startable.append(action)
+        # What's made from those waits for what this job was to make first and won't, so it would wait for ever. Looked
+        # for until no more is found, since an edit can have put a target before what it's made from.
+        while behind := {
+            action for action, _ in waits
+            if action not in run.left_out and not run.left_out.isdisjoint(readiness[action].blockers.dependencies)
+        }:
+            run.left_out |= behind
+        waits = [(action, reason) for action, reason in waits if action not in run.left_out]
         free = self._free_threads()
         # The limits as they are now (the settings page may have changed them), the same for every action here.
         limits = self.limits.current_limits()

@@ -4,11 +4,12 @@ the same from shot to shot."""
 import json
 
 import pytest
-from conftest import kit_png, produce, script_dict, shot, states
+from conftest import DEFAULT_OUTPUTS, kit_png, make_references, produce, script_dict, shot, states
 
 from server.constants.ai_platforms import Model, ModelType
 from server.production.models import LeftOutInput, TakeInput
 from server.production.steps.base_step import StepError
+from server.production.steps.keyframe_step import KeyframeStep
 from server.production.steps.shot_prompt import MATCHED
 
 WIDE = "The hero walks into the town square"
@@ -119,6 +120,75 @@ def test_a_keyframe_job_waits_for_the_keyframe_it_makes_first(pipeline, queue, w
 
     assert (finished.id, finished.status, finished.error) == (job.id, "succeeded", None)
     assert set(states(pipeline, project_id, scene, "keyframe").values()) == {"done"}
+
+
+def refuse_keyframe(monkeypatch, refused):
+    """Have the keyframe step refuse to make a shot's keyframe as things are."""
+    plan = KeyframeStep.plan
+
+    def refusing(self, ctx, target):
+        if target.shot == refused:
+            raise StepError("It can't be drawn")
+        return plan(self, ctx, target)
+
+    monkeypatch.setattr(KeyframeStep, "plan", refusing)
+
+
+def keyframe_takes(pipeline, project_id, scene):
+    return {status.target.shot: status.takes for status in pipeline.status(project_id, scene)
+            if status.step == "keyframe"}
+
+
+def test_a_redo_of_every_keyframe_leaves_out_those_drawn_from_a_refused_one(pipeline, queue, unwaiting_worker,
+                                                                            project_id, kit, monkeypatch):
+    scene = produced(pipeline, project_id, kit, shot(WIDE, location="town"),
+                     shot(CLOSE, location="town", match_shot=1), shot("Rain", location="town", match_shot=2),
+                     shot("The sky"))
+    refuse_keyframe(monkeypatch, "shot_01")
+    # The second is done, so nothing says that the third, drawn with it, has a refused one behind it.
+    assert states(pipeline, project_id, scene, "keyframe") == {
+        ("keyframe", "shot_01"): "stale", ("keyframe", "shot_02"): "done", ("keyframe", "shot_03"): "done",
+        ("keyframe", "shot_04"): "done",
+    }
+    queue.enqueue_run(project_id, scene, "redo", step="keyframe")
+
+    finished = unwaiting_worker.run_job()
+
+    assert (finished.status, finished.error) == (
+        "failed", "Everything else it could make is made, but keyframe failed for scene 1, Shot 1: It can't be drawn"
+    )
+    assert keyframe_takes(pipeline, project_id, scene) == {"shot_01": 1, "shot_02": 1, "shot_03": 1, "shot_04": 2}
+
+
+def test_a_keyframe_an_edit_makes_from_a_later_refused_one_is_left_out(pipeline, queue, unwaiting_worker, project_id,
+                                                                       kit, monkeypatch):
+    scripted(kit, shot(WIDE), shot(CLOSE), shot("Rain"), shot("The sky"))
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    make_references(pipeline, project_id, scene)
+    refuse_keyframe(monkeypatch, "shot_04")
+
+    def turn_them_round(request):
+        # The job lists the shots in the order they had when it started: the second before the third, which it's now
+        # drawn with, and that before the fourth.
+        kit.handlers[ModelType.IMAGE] = DEFAULT_OUTPUTS[ModelType.IMAGE]
+        script = pipeline.script(project_id, scene).model_copy(deep=True)
+        first, second, third, fourth = script.shots
+        second.match_shot, third.match_shot = third.id, fourth.id
+        script.shots = [first, fourth, third, second]
+        pipeline.edit_script(project_id, scene, script)
+        return DEFAULT_OUTPUTS[ModelType.IMAGE](request)
+
+    kit.handlers[ModelType.IMAGE] = turn_them_round
+    queue.enqueue_run(project_id, scene, "run", step="keyframe")
+
+    finished = unwaiting_worker.run_job()
+
+    # It's the scene's second shot now.
+    assert (finished.status, finished.error) == (
+        "failed", "Everything else it could make is made, but keyframe failed for scene 1, Shot 2: It can't be drawn"
+    )
+    assert keyframe_takes(pipeline, project_id, scene) == {"shot_01": 1, "shot_02": 0, "shot_03": 0, "shot_04": 0}
 
 
 @pytest.mark.parametrize(("matched", "error"), [

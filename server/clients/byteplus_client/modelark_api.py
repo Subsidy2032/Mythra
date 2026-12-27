@@ -17,7 +17,6 @@ from collections.abc import Iterable
 from typing import Any
 
 from server.clients.errors import (
-    LONGEST_WAIT,
     NO_ANSWER,
     ProblemKind,
     ProviderError,
@@ -117,7 +116,7 @@ def check_key(key: str) -> None:
 def download(url: str) -> bytes:
     """A finished task's video, from the link it gives (no key needed; it lasts 24 hours), asked again for a few minutes
     after a rate limit or a failure that passes."""
-    return asked_again(functools.partial(_download, url), time.monotonic() + LONGEST_WAIT)
+    return asked_again(functools.partial(_download, url))
 
 
 def _download(url: str) -> bytes:

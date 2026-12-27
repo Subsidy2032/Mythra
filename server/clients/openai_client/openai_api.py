@@ -26,7 +26,8 @@ API_URL = "https://api.openai.com/v1"
 # OpenAI says a complex image can take up to 2 minutes; this leaves room for a busy day.
 TIMEOUT_SECONDS = 300
 # A request that makes nothing (a response's status, its cancel, the list of models) is answered at once. A status that
-# isn't is asked for again for minutes, within the time a worker told to stop has (stop_grace_period in compose.yaml).
+# isn't is asked for again for minutes, usually within the time a worker told to stop has (stop_grace_period in
+# compose.yaml; see Waits in place in docs/backlog.md).
 ASK_TIMEOUT_SECONDS = 60
 
 # What an error's code says, where it says more than the HTTP status: running out of credits, or reaching a limit on

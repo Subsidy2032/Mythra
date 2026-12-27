@@ -349,8 +349,8 @@ test("puts a type's first model back after a save that stopped halfway", async (
   await request.post(`${API_URL}/__fail-model/keyframe`);
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(formError(page)).toHaveText(
-    "The project was changed by someone else; try again. Changes before it were saved: reload the page to see the " +
-      "project as it is now.",
+    "Project 'night-signal' was changed by someone else since it was loaded. Changes before it were saved: reload the " +
+      "page to see the project as it is now.",
   );
   expect(await imageModels(call)).toEqual({ ...allImages("fake-image"), reference_image: "fake-image-wide" });
   // The model the form started with, which the reference images no longer have.
@@ -358,6 +358,34 @@ test("puts a type's first model back after a save that stopped halfway", async (
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page).toHaveURL("/projects/night-signal");
   expect(await imageModels(call)).toEqual(allImages("fake-image"));
+});
+
+test("a type's own model chosen back is no choice, so a step changed elsewhere meanwhile keeps its model", async ({ page, request }) => {
+  const call = await savedProject(request);
+  await openEditor(page);
+  const image = page.getByRole("region", { name: "Models" }).getByLabel(/^Image/);
+  await image.selectOption("fake/fake-image-wide");
+  await image.selectOption("fake/fake-image");
+  // As the take panel does, in another tab.
+  await widenKeyframe(call);
+  await page.getByLabel(/^Title/).fill("Night Signals");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  expect((await apiState(request)).projects[0].title).toBe("Night Signals");
+  expect(await imageModels(call)).toEqual({ ...allImages("fake-image"), keyframe: "fake-image-wide" });
+});
+
+test("the aspect ratio that another model can't make is back with the model that can", async ({ page, request }) => {
+  const call = await savedProject(request);
+  await call("PATCH", "/projects/night-signal", { data: { aspect_ratio: "1:1" } });
+  await openEditor(page);
+  const image = page.getByRole("region", { name: "Models" }).getByLabel(/^Image/);
+  const ratio = page.getByLabel("Aspect ratio");
+  await image.selectOption("fake/fake-image-wide");
+  await expect(ratio).toHaveValue("16:9");
+  await image.selectOption("fake/fake-image");
+  await expect(ratio).toHaveValue("1:1");
+  expect(await asksBeforeLeaving(page)).toBe(false);
 });
 
 test("the edit form is as it was saved once its models are chosen back", async ({ page, request }) => {

@@ -2069,7 +2069,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       if (!(step in PROJECT_RULES.model_steps)) throw new HttpError(400, `Unknown step '${step}'`);
       if (failModel === step) {
         failModel = null;
-        throw new HttpError(409, "The project was changed by someone else; try again");
+        throw new HttpError(409, `Project '${id}' was changed by someone else since it was loaded`);
       }
       kept.get(id)!.steps[step] = (await readJson(request)) as { platform: string; model_id: string };
       return [204];

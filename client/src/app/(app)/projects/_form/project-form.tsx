@@ -1,13 +1,12 @@
 "use client";
 
-import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { startTransition, useActionState, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 
 import { ActionBar } from "@/components/action-bar";
-import { ConfirmDialog } from "@/components/confirm-dialog";
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
+import { LeaveLink } from "@/components/leave-link";
+import { useLeaveWarning } from "@/components/leave-warning";
 import { RailLayout, type RailItem } from "@/components/rail";
 import { Section } from "@/components/section";
 import type { SaveState } from "@/lib/action-errors";
@@ -48,7 +47,6 @@ import {
 import type { SavedEntry, SavedProject } from "@/lib/saved-project";
 
 import { resolveWorkflow } from "./actions";
-import { useLeaveWarning } from "./leave-warning";
 import { ModelChooser } from "./models";
 import styles from "./project-form.module.css";
 import { RemoveButton } from "./remove-button";
@@ -228,7 +226,6 @@ export default function ProjectForm({
   workflows: Workflow[];
   workflow: ResolvedWorkflow;
 }) {
-  const router = useRouter();
   const [state, dispatch, pending] = useActionState(action, undefined);
   const [title, setTitle] = useState(saved?.title ?? "");
   const [premise, setPremise] = useState(saved?.premise ?? "");
@@ -616,39 +613,17 @@ export default function ProjectForm({
                 </>
               }
             >
-              {/* Leaving within the app isn't seen by the browser, so Cancel asks itself; untouched, it just goes. */}
-              <ConfirmDialog
-                trigger={(open) => (
-                  <Link
-                    href={cancelHref}
-                    className={controls.secondary}
-                    onNavigate={(event) => {
-                      if (!unsaved) return;
-                      event.preventDefault();
-                      open();
-                    }}
-                  >
-                    Cancel
-                  </Link>
-                )}
-                title="Leave without saving?"
-                confirm="Leave"
-                cancel="Keep editing"
-                onConfirm={() => router.push(cancelHref)}
+              <LeaveLink
+                href={cancelHref}
+                className={controls.secondary}
+                unsaved={unsaved}
+                saving={pending}
+                notSaved={saved ? undefined : "The project isn't created yet"}
+                stillSaving={saved ? undefined : "The project is still being created"}
+                alsoLost={shownSuggestions > 0 ? ", and suggestions not used yet would cost again to make" : ""}
               >
-                {pending ? (
-                  <>
-                    {saved ? "Your changes are" : "The project is"} still being {saved ? "saved" : "created"}. Leaving
-                    doesn&apos;t stop that, but you won&apos;t be told if part of it fails.
-                  </>
-                ) : (
-                  <>
-                    {saved ? "Your changes aren't saved" : "The project isn't created yet"}: leaving loses what&apos;s
-                    filled in here
-                    {shownSuggestions > 0 ? ", and suggestions not used yet would cost again to make" : ""}.
-                  </>
-                )}
-              </ConfirmDialog>
+                Cancel
+              </LeaveLink>
               <button type="submit" className={controls.primary} disabled={pending}>
                 <Icon name="story" size={16} />
                 {saved ? (pending ? "Saving…" : "Save changes") : pending ? "Creating…" : "Create project"}

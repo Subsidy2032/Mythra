@@ -62,6 +62,8 @@ export function ScriptChangeForm({
         event.preventDefault();
         if (!why) onChange(trimmed, shots, keep);
       }}
+      // A refresh or Back mustn't put back what the state doesn't have (Fields start afresh in docs/client.md).
+      autoComplete="off"
     >
       {notKept.length > 0 && (
         <div className={styles.rulesNotKept} data-testid="rules-not-kept">

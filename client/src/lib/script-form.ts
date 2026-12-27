@@ -1,5 +1,6 @@
 import type { Model, ReferenceLimit, Script, Shot, ShotEntries, ShotReference } from "@/lib/api";
 import { newKey } from "@/lib/keys";
+import { sameValue } from "@/lib/same-value";
 
 // A scene's script as the script editor holds it, and back. Fields are kept as typed (numbers as text) until the
 // script is sent; IDs of saved shots and sound effects go back as they were, so their takes stay theirs. The API checks
@@ -177,6 +178,23 @@ export function fromScriptInput(input: ScriptInput): Script {
     })),
     ...input.added,
   };
+}
+
+/**
+ * Whether saving would make another script than the one the editor started with. Compared as sent, so what isn't sent
+ * (an item's key, the words of a last frame that's off) is no change, nor is something typed and taken back.
+ */
+export function scriptChanged(start: ScriptInput, now: ScriptInput): boolean {
+  return !sameValue(fromScriptInput(start), fromScriptInput(now));
+}
+
+/**
+ * chosen with id in it or not. One the shot started with goes back to its place: the order is part of what the shot's
+ * outputs are made from, and says which reference images a model that takes fewer leaves out.
+ */
+export function toggled(started: string[], chosen: string[], id: string, on: boolean): string[] {
+  const now = on ? [...chosen, id] : chosen.filter((each) => each !== id);
+  return [...started.filter((each) => now.includes(each)), ...now.filter((each) => !started.includes(each))];
 }
 
 /**

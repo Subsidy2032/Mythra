@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { ALICE_PASSWORD, apiState, jobsBar, logIn, moveJobs, openScene, project, resetApi } from "./helpers";
+import { ALICE_PASSWORD, apiState, jobsBar, leaveAndComeBack, logIn, moveJobs, openScene, project, resetApi } from "./helpers";
 
 test.beforeEach(async ({ request }) => {
   await resetApi(request);
@@ -79,4 +79,22 @@ test("a change of the shots chosen can be kept as a rule for every script after"
   expect((await apiState(request)).projects[0].rules).toEqual([SEATING]);
   // Only shot 2 was checked against the rule, so the script still says it was written before it.
   await expect(drawer(page).getByTestId("rules-not-kept")).toContainText(SEATING);
+});
+
+test("a change of the script starts afresh on Back, showing only what it would send", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  await openScene(page);
+  await scriptCard(page).getByRole("link", { name: "Ask for a change" }).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1?output=script");
+  const form = drawer(page).getByTestId("script-change");
+  const words = form.getByLabel(/Change take 1/);
+  await words.fill(SEATING);
+  await form.getByLabel("Only the shots chosen").check();
+  await form.getByRole("checkbox", { name: /Shot 1/ }).check();
+  await form.getByLabel(/Keep it as a rule/).check();
+
+  await leaveAndComeBack(page, words);
+  await expect(words).toHaveValue("");
+  await expect(form.getByLabel("Every shot")).toBeChecked();
+  await expect(form.getByLabel(/Keep it as a rule/)).not.toBeChecked();
 });

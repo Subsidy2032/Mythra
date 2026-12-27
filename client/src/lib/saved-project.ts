@@ -4,13 +4,13 @@ import {
   getAssetSlot,
   getProject,
   getScriptUses,
+  type ApiModelChoice,
   type BibleEntry,
   type Project,
-  type ProjectRules,
   type ScriptUse,
 } from "@/lib/api";
 import { fileUrl, referenceUrl } from "@/lib/files";
-import { modelsByType, type EntryKind, type ModelChoices, type Seeds, type TrackKind } from "@/lib/project-form";
+import type { EntryKind, Seeds, TrackKind } from "@/lib/project-form";
 
 // A saved project as the edit form starts from it: its fields, and the URLs the browser loads its files from (see
 // src/lib/files.ts). What scenes' scripts use has the scenes, since removing it puts their scripts out of date.
@@ -52,8 +52,8 @@ export type SavedProject = {
   style: string;
   aspectRatio: string;
   loudness: string;
-  // By type, as the form chooses them.
-  models: ModelChoices;
+  // By step, for those with one saved; the form chooses them by type.
+  modelChoices: Record<string, ApiModelChoice>;
   seeds: Seeds;
   // The workflow it runs, and the option it picked for each choice.
   workflow: string;
@@ -110,7 +110,7 @@ async function savedEntries(token: string, project: Project, uses: ScriptUse[], 
 }
 
 /** The project as the edit form starts from it. */
-export async function loadSavedProject(token: string, projectId: string, rules: ProjectRules): Promise<SavedProject> {
+export async function loadSavedProject(token: string, projectId: string): Promise<SavedProject> {
   const [project, uses] = await Promise.all([getProject(token, projectId), getScriptUses(token, projectId)]);
   const [characters, locations, props] = await Promise.all([
     savedEntries(token, project, uses, "character", project.characters),
@@ -124,7 +124,7 @@ export async function loadSavedProject(token: string, projectId: string, rules: 
     style: project.style,
     aspectRatio: project.aspect_ratio,
     loudness: project.loudness,
-    models: modelsByType(project.model_choices, rules.model_steps),
+    modelChoices: project.model_choices,
     seeds: project.seeds,
     workflow: project.workflow,
     workflowChoices: project.workflow_choices,

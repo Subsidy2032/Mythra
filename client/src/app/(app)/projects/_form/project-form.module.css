@@ -195,7 +195,7 @@
   color: var(--muted);
 }
 
-/* Said by a type's model: its default can't run here. */
+/* Said by a type's model: its default can't run here, or the steps of a saved project keep models of their own. */
 .modelNote {
   font-size: 0.8rem;
   color: var(--warning);

@@ -22,8 +22,11 @@ import {
   imageError,
   initialModels,
   modelKey,
+  modelsByType,
+  modelsInUse,
   pictureSoundProblem,
   speakingType,
+  stepModels,
   suggestionRequest,
   toFormData,
   trackKindRule,
@@ -36,6 +39,7 @@ import {
   type ModelChoices,
   type ModelRef,
   type ModelType,
+  type OwnModels,
   type Seeds,
   type SuggestionField,
   type SuggestionRequest,
@@ -108,10 +112,17 @@ const PLACEHOLDERS: Record<EntryKind, { name: string; description: string }> = {
 /** "3 characters", "1 location": a count with the word for one or many. */
 const counted = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
 
-/** The aspect ratios the chosen image and video models can both make. */
-function ratiosFor(models: Model[], choices: ModelChoices): string[] {
-  const ratiosOf = (type: ModelType) => chosenModel(models, choices[type])?.aspect_ratios ?? [];
-  return commonAspectRatios(ratiosOf("image"), ratiosOf("video"));
+/** The video and image models in use: those chosen in the form, or else those a saved project's steps use. */
+const picturing = (own: OwnModels | undefined, chosen: ModelChoices) =>
+  ["video", "image"].flatMap((type) => modelsInUse(own, chosen, type));
+
+/**
+ * The aspect ratios that every image and video model in use can make, in the video model's order. One that isn't offered
+ * any more is left out, since its ratios aren't known.
+ */
+function ratiosFor(models: Model[], own: OwnModels | undefined, chosen: ModelChoices): string[] {
+  const offered = picturing(own, chosen).flatMap((model) => chosenModel(models, model) ?? []);
+  return commonAspectRatios(offered.map((model) => model.aspect_ratios));
 }
 
 /**
@@ -146,15 +157,6 @@ function keptVoice(
     sample: canClone ? value.sample : null,
     consent: canClone && value.consent,
   };
-}
-
-/** The models a saved project's form starts with: its own, where they're still listed, or else a new project's. */
-function startingModels(models: Model[], rules: ProjectRules, saved?: SavedProject): ModelChoices {
-  const choices = initialModels(models, rules.model_types);
-  for (const [type, model] of Object.entries(saved?.models ?? {})) {
-    if (chosenModel(models, model)) choices[type] = model;
-  }
-  return choices;
 }
 
 /**
@@ -231,16 +233,28 @@ export default function ProjectForm({
   const [title, setTitle] = useState(saved?.title ?? "");
   const [premise, setPremise] = useState(saved?.premise ?? "");
   const [style, setStyle] = useState(saved?.style ?? "");
-  const [chosenModels, setChosenModels] = useState(() => startingModels(models, rules, saved));
   const [seeds, setSeeds] = useState<Seeds>(saved?.seeds ?? newSeeds);
   // The workflow as it runs with the options chosen, which says what makes the lines and which models are used.
   const [workflow, setWorkflow] = useState(startingWorkflow);
   const [workflowProblem, setWorkflowProblem] = useState<string | null>(null);
+  // The models chosen in the form. A saved project's types start without one: their steps keep the models they have.
+  const [picked, setPicked] = useState<ModelChoices>(() => (saved ? {} : initialModels(models, rules.model_types)));
+  const own = saved && stepModels(saved.modelChoices, rules, workflow, models);
+  // The model in use of each type, which suggestions, voices and tracks go by.
+  const ownModels = modelsByType(own ?? {});
+  const chosenModels: ModelChoices = { ...ownModels, ...picked };
   const speaking = speakingType(workflow, rules);
   const speech = speaking ? speechFor(models, chosenModels[speaking]) : null;
-  const [aspectRatio, setAspectRatio] = useState(() => saved?.aspectRatio ?? ratiosFor(models, chosenModels)[0]);
-  // A saved project's ratio stays on offer until another model is chosen, even if its models can't make it.
-  const offeredRatios = ratiosFor(models, chosenModels);
+  // The types whose model a save from this form was sent for, whether it went through or not.
+  const [sentTypes, setSentTypes] = useState<ModelType[]>([]);
+  // The ratio saved or picked. The form goes by another while the models in use can't make it, except that a saved
+  // project's own models keep the saved ratio even if they can't.
+  const [wantedRatio, setWantedRatio] = useState(() => saved?.aspectRatio ?? ratiosFor(models, own, picked)[0]);
+  const offeredRatios = ratiosFor(models, own, picked);
+  const picturingKeys = (choices: ModelChoices) => picturing(own, choices).map((used) => used && modelKey(used)).join();
+  const asSaved = wantedRatio === saved?.aspectRatio && picturingKeys(picked) === picturingKeys({});
+  const keepsRatio = asSaved || offeredRatios.includes(wantedRatio);
+  const aspectRatio = keepsRatio ? wantedRatio : (offeredRatios[0] ?? wantedRatio);
   const aspectRatios = offeredRatios.includes(aspectRatio) ? offeredRatios : [aspectRatio, ...offeredRatios];
   const [loudness, setLoudness] = useState(() => saved?.loudness ?? rules.loudness_standards[0]?.name ?? "");
   const [starting] = useState(() => startingLists(saved, speech));
@@ -291,6 +305,7 @@ export default function ProjectForm({
     narratorVoiceSample: narrator.sample,
     narratorVoiceConsent: narrator.consent,
     models: chosenModels,
+    chosenTypes: Object.keys(picked),
     seeds,
     workflow: workflow.id,
     workflowChoices: workflow.choices,
@@ -327,14 +342,18 @@ export default function ProjectForm({
     ) as Record<TrackKind, number>,
   };
 
-  // Another model can make other aspect ratios and offer other voices, so choices it can't keep are reset.
-  function chooseModel(type: ModelType, model: ModelRef) {
-    const next = { ...chosenModels, [type]: model };
-    setChosenModels(next);
-    const ratios = ratiosFor(models, next);
-    if (!ratios.includes(aspectRatio)) setAspectRatio(ratios[0]);
-    if (type !== speaking) return;
-    keepVoices(speechFor(models, model));
+  // Another model can offer other voices, so those it can't keep are reset. Null takes the choice back, and so does the
+  // one model that all the type's steps use: a saved project's steps keep the models they have. Once a save was sent
+  // for the type, some of those may have changed, so that model is a choice like any other.
+  function chooseModel(type: ModelType, model: ModelRef | null) {
+    const next = { ...picked };
+    const used = own?.[type] ?? [];
+    const only = used.length === 1 ? used[0].model : null;
+    const takenBack = !sentTypes.includes(type) && model && only && modelKey(model) === modelKey(only);
+    if (model && !takenBack) next[type] = model;
+    else delete next[type];
+    setPicked(next);
+    if (type === speaking) keepVoices(speechFor(models, model ?? ownModels[type]));
   }
 
   /** Speakers' voices as far as the model that now speaks the lines can keep them (see keptVoice). */
@@ -382,6 +401,7 @@ export default function ProjectForm({
       validateProject(input, rules, { voiceRequired: !!speech && !speech.defaultVoice && speaking === "speech" });
     setInvalid(problem);
     if (problem) return;
+    setSentTypes((sent) => [...new Set([...sent, ...input.chosenTypes])]);
     startTransition(() => dispatch(toFormData(input)));
   }
 
@@ -507,7 +527,10 @@ export default function ProjectForm({
               <div className={styles.ratioRow}>
                 <label className={styles.narrow}>
                   Aspect ratio
-                  <select value={aspectRatio} onChange={(event) => setAspectRatio(event.target.value)}>
+                  <select
+                    value={aspectRatio}
+                    onChange={(event) => setWantedRatio(event.target.value)}
+                  >
                     {aspectRatios.map((ratio) => (
                       <option key={ratio}>{ratio}</option>
                     ))}
@@ -540,11 +563,11 @@ export default function ProjectForm({
             <ModelChooser
               models={models}
               types={workflow.model_types}
-              chosen={chosenModels}
+              own={own}
+              chosen={picked}
               onChoose={chooseModel}
               seeds={seeds}
               onSeed={chooseSeed}
-              saved={!!saved}
             />
 
             <EntryList

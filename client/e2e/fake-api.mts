@@ -4,10 +4,10 @@
 //
 // Tests set it up with POST /__reset {"users": [{username, password, must_change_password}], "failUploads"?, "demo"?}
 // (demo: what a guest may use, as GET /deployment says, to be a public demo, whose guests "Try the demo" starts), make
-// uploads fail later with POST /__fail-uploads, say what a project's scenes' scripts use with POST
-// /__script-uses/<project> (a list as GET /projects/<project>/script-uses returns it), and read what the client
-// created (and the suggestions it asked for) with GET /__state. Projects can also be listed, read and edited, as the
-// home and edit pages do.
+// uploads fail later with POST /__fail-uploads, or a step's next change of model with POST /__fail-model/<step>, say
+// what a project's scenes' scripts use with POST /__script-uses/<project> (a list as GET
+// /projects/<project>/script-uses returns it), and read what the client created (and the suggestions it asked for) with
+// GET /__state. Projects can also be listed, read and edited, as the home and edit pages do.
 //
 // Scenes run a pretend pipeline: the steps of PROJECT_RULES, with a fixed script, each output made as one take. Jobs
 // wait until a test moves them on: POST /__jobs/start starts the first queued one, /__jobs/finish finishes the running
@@ -116,6 +116,8 @@ let projects = new Map<string, Project>();
 let kept = new Map<string, Kept & { files: Files }>();
 let deletedProjects: string[] = [];
 let failUploads = false;
+// The step whose next change of model is refused, once.
+let failModel: string | null = null;
 // What a guest may use when this is a public demo, as GET /deployment gives it; null otherwise.
 let demo: Record<string, number> | null = null;
 // When every guest expires: fixed, so the tests are the same every run.
@@ -1523,6 +1525,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       ownLimits = {};
       planChecks = {};
       failUploads = Boolean(body.failUploads);
+      failModel = null;
       demo = (body.demo as Record<string, number> | undefined) ?? null;
       return [204];
     },
@@ -1533,6 +1536,15 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/__fail-uploads$/,
     async () => {
       failUploads = true;
+      return [204];
+    },
+    "public",
+  ],
+  [
+    "POST",
+    /^\/__fail-model\/(\w+)$/,
+    async (_request, [step]) => {
+      failModel = step;
       return [204];
     },
     "public",
@@ -2055,6 +2067,10 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async (request, [id, step]) => {
       projectOf(id);
       if (!(step in PROJECT_RULES.model_steps)) throw new HttpError(400, `Unknown step '${step}'`);
+      if (failModel === step) {
+        failModel = null;
+        throw new HttpError(409, `Project '${id}' was changed by someone else since it was loaded`);
+      }
       kept.get(id)!.steps[step] = (await readJson(request)) as { platform: string; model_id: string };
       return [204];
     },

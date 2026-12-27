@@ -571,6 +571,33 @@ def test_running_a_scene_directly_makes_the_rest_then_says_what_is_refused(pipel
     ]
 
 
+def test_a_scene_run_leaves_out_what_an_edit_makes_refused_as_its_about_to_start(pipeline, queue, unwaiting_worker,
+                                                                                 project_id, scene, kit, monkeypatch):
+    produce(pipeline, project_id, scene)
+    script = pipeline.script(project_id, scene)
+    for each_shot in script.shots:
+        for each in each_shot.sounds:
+            each.description += ", far away"
+    pipeline.edit_script(project_id, scene, script)
+    takes = {name: status.takes for name, status in effect_statuses(pipeline, project_id, scene).items()}
+    readiness = pipeline.readiness
+
+    def after_an_edit(*args):
+        monkeypatch.setattr(pipeline, "readiness", readiness)
+        move_effect(pipeline, project_id, scene, "sfx_01", 5.0)
+        return readiness(*args)
+
+    monkeypatch.setattr(pipeline, "readiness", after_an_edit)
+    queue.enqueue_run(project_id, scene, "run_all")
+
+    finished = unwaiting_worker.run_job()
+
+    assert finished.status == "failed"
+    assert finished.error.startswith(f"Everything else it could make is made, but {late_error(1, 1)}")
+    assert {name: status.takes - takes[name] for name, status in effect_statuses(pipeline, project_id, scene).items()} \
+        == {"sfx_01": 0, "sfx_02": 1, "sfx_03": 1}
+
+
 # Runs of the sound effects alone past what the step refuses, which wait for nothing else.
 
 

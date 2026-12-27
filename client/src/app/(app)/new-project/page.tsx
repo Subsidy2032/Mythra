@@ -4,13 +4,14 @@ import { getProjectRules, getResolvedWorkflow, listModels, listWorkflows } from 
 import { initialSeeds } from "@/lib/project-form";
 import { getSessionToken, requireUser } from "@/lib/session";
 
-import ProjectForm from "../_form/project-form";
+import ProjectForm from "../projects/_form/project-form";
 import { createNewProject } from "./actions";
 
 export const metadata: Metadata = {
   title: "New project · Mythra",
 };
 
+/** The form for a new project. Its address isn't under /projects/, where any word can be a project's ID. */
 export default async function NewProjectPage() {
   await requireUser();
   // Only models that can run: their platform has a client for their type. Voices are listed by the fields that ask.

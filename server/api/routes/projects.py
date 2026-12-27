@@ -63,8 +63,8 @@ def list_projects(pipeline: PipelineDep, user: CurrentUserDep) -> list[ProjectSu
 
 @router.post("/projects", status_code=201, dependencies=[ProjectRoom])
 def create_project(body: ProjectCreate, pipeline: PipelineDep, user: CurrentUserDep) -> Project:
-    """A project owned by the user. A guest's ID, made from the title, ends with a random suffix, so guests' titles
-    never clash."""
+    """A project owned by the user. Its ID, made from the title, gets a number when a project of another title has it; a
+    guest's ends with a random suffix instead, so guests' titles never clash."""
     models = {model_type: ModelChoice(**choice.model_dump()) for model_type, choice in body.models.items()}
     return pipeline.create_project(
         body.title,
@@ -78,7 +78,7 @@ def create_project(body: ProjectCreate, pipeline: PipelineDep, user: CurrentUser
         workflow=body.workflow,
         workflow_choices=body.workflow_choices,
         owner_id=user.id,
-        id_suffix=guest_id_suffix() if user.guest else None,
+        new_id_suffix=guest_id_suffix if user.guest else None,
     )
 
 

@@ -177,6 +177,11 @@ class ProjectStore:
         with self.sessions() as session:
             return session.get(ProjectRow, project_id) is not None
 
+    def project_title(self, project_id: str) -> str | None:
+        """The title of the project that has an ID; None when none has."""
+        with self.sessions() as session:
+            return session.scalar(select(ProjectRow.title).where(ProjectRow.id == project_id))
+
     def project_ids(self, owner_id: int | None = None) -> list[str]:
         """Every project's ID, or with owner_id, those of the projects that user created."""
         with self.sessions() as session:

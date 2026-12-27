@@ -28,7 +28,7 @@ test("the model selects list the models a demo doesn't run after its own, disabl
   await page.goto("/login");
   await page.getByRole("button", { name: "Try the demo" }).click();
   await expect(page).toHaveURL("/");
-  await page.goto("/projects/new");
+  await page.goto("/new-project");
 
   const models = page.getByRole("region", { name: "Models" });
   await expect(models).toContainText("This demo runs only the mock models");

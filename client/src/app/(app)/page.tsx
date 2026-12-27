@@ -47,7 +47,7 @@ export default async function Home() {
 
 function NewProjectLink() {
   return (
-    <Link href="/projects/new" className={styles.newProject}>
+    <Link href="/new-project" className={styles.newProject}>
       <Icon name="plus" size={16} />
       New project
     </Link>

@@ -52,11 +52,10 @@ from server.production.dependents import Dependent
 from server.production.editor import Timeline, edit_problems, timeline
 from server.production.failures import Failure, failure_of
 from server.production.graphics import read_graphic
-from server.production.ids import id_from_name, new_id
+from server.production.ids import new_id, new_project_id
 from server.production.models import (
     DEFAULT_WORKFLOW,
     MAIN_IMAGE,
-    MAX_ID_CHARS,
     MAX_SEED,
     AssetKind,
     ChangeReferences,
@@ -124,7 +123,7 @@ from server.production.steps.staged import (
 )
 from server.production.steps.staging_step import StagingStep
 from server.production.steps.tracks import track_steps
-from server.production.store import ProjectNotFoundError, ProjectStore
+from server.production.store import ConcurrentEditError, ProjectNotFoundError, ProjectStore
 from server.production.suggestions import (
     IMAGE_STEP,
     TEXT_STEP,
@@ -425,7 +424,7 @@ class Pipeline:
         workflow: str = DEFAULT_WORKFLOW,
         workflow_choices: dict[str, str] | None = None,
         owner_id: int | None = None,
-        id_suffix: str | None = None,
+        new_id_suffix: Callable[[], str] | None = None,
     ) -> Project:
         """Create a project, owned by owner_id (the user who creates it, if one does). Every step of a type in models
         uses the model chosen for it; the others, the catalog's default model of their type. A chosen model must be
@@ -437,18 +436,15 @@ class Pipeline:
         Every output made by a model of a type in seeds uses its seed (see set_project_seed); without seeds, each type
         gets one at random, so a project's outputs are repeatable from the start.
 
-        Without project_id, its ID is made from the title, with "-" and id_suffix after it if one is given (a guest's
-        projects get a random one, so guests' titles never clash).
+        Without project_id, its ID is made from the title, with a number when a project of another title has it; one of
+        the same title refuses this one. With new_id_suffix, which makes a random suffix each time, it ends with one
+        instead (a guest's projects do, so guests' titles never clash; see new_project_id).
         """
-        # What the person gave, to name the project by if there's one already.
-        given = title if project_id is None else project_id
+        given = project_id
         if project_id is None:
-            project_id = id_from_name(title, "project", "-")
-            if id_suffix is not None:
-                # Shortened to leave room for the suffix within an ID's length.
-                project_id = f"{project_id[:MAX_ID_CHARS - 1 - len(id_suffix)].rstrip('-')}-{id_suffix}"
-        if self.store.project_exists(project_id):
-            raise ValueError(f"Project '{given}' already exists")
+            project_id = new_project_id(title, self.store.project_title, new_id_suffix)
+        elif self.store.project_exists(project_id):
+            raise ValueError(f"Project '{project_id}' already exists")
         if seeds is None:
             seeds = {model_type: _new_seed() for model_type in ModelType}
         for seed in seeds.values():
@@ -478,7 +474,14 @@ class Pipeline:
             },
             seeds=seeds,
         )
-        self.store.save_project(project, owner_id=owner_id)
+        try:
+            self.store.save_project(project, owner_id=owner_id)
+        except ConcurrentEditError:
+            if given is not None:
+                raise
+            # Another project took the ID since it was chosen: it's chosen again beside that one.
+            project.id = new_project_id(title, self.store.project_title, new_id_suffix)
+            self.store.save_project(project, owner_id=owner_id)
         _info("project created", project=project.id)
         return project
 

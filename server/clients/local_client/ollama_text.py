@@ -26,10 +26,21 @@ TIMEOUT_SECONDS = 600
 LIST_SECONDS = 1.0
 KEPT_SECONDS = 10.0
 
+# Why the models can't run while Ollama isn't there, in words for the person, to follow the model's name. It names the
+# setting rather than the address in it, which everyone who can choose a model or run a step would see.
+NOT_ANSWERING = "runs on Ollama, which isn't answering at MYTHRA_OLLAMA_URL"
+
+# What a step says to do about it.
+START_OLLAMA = (
+    f"it {NOT_ANSWERING}. Start Ollama (with compose.gpu.yaml: docker compose up -d ollama), or correct the address if "
+    "it's elsewhere, and try again."
+)
+
 
 class OllamaError(ProviderError):
-    """Ollama couldn't be reached, or refused the request. It runs beside Mythra, so it not answering, or not having
-    the model, is Mythra's setup."""
+    """Ollama couldn't be reached, refused the request, or stopped before it answered. It runs beside Mythra, so it not
+    being there, or not having the model, is Mythra's setup, with advice on what to do about it. Once it took the
+    request, being too slow or stopping partway is busy: trying again may work."""
 
     PROVIDER = "The local text model"
 
@@ -51,20 +62,36 @@ def chat(model: str, prompt: str, seed: int | None, *, think: bool) -> str:
         "keep_alive": 0,
         "options": options,
     }
-    request = urllib.request.Request(
-        f"{url}/api/chat", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}
-    )
     try:
+        # Inside the try, since it refuses an address that isn't a URL.
+        request = urllib.request.Request(
+            f"{url}/api/chat", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}
+        )
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
             return json.load(response)["message"]["content"]
     except urllib.error.HTTPError as error:
-        message = _error_text(error)
+        said = f"Ollama refused {model}: {_error_text(error)}"
         if error.code == 404:
-            message += f"; {how_to_pull(model)}"
-        kind = "setup" if error.code == 404 else http_kind(error.code)
-        raise OllamaError(kind, f"Ollama refused {model}: {message}") from error
+            advice = f"{not_pulled(model)}. Then try again."
+            raise OllamaError("setup", f"{said}; {how_to_pull(model)}", advice=advice) from error
+        raise OllamaError(http_kind(error.code), said) from error
+    except urllib.error.URLError as error:
+        raise OllamaError("setup", f"Ollama at {url} {not_reached(error)}", advice=START_OLLAMA) from error
     except OSError as error:
-        raise OllamaError("setup", f"Ollama at {url} {not_reached(error)}") from error
+        # It had connected: Ollama is slow, or stopped partway. Before HTTPException, since a connection closed without
+        # an answer (RemoteDisconnected) is both.
+        raise OllamaError("busy", f"Ollama at {url} {not_reached(error)}") from error
+    except http.client.IncompleteRead as error:
+        raise OllamaError("busy", f"Ollama at {url} stopped partway through its answer: {error}") from error
+    except (ValueError, http.client.HTTPException) as error:
+        # The address isn't one, or what answers at it doesn't speak HTTP or JSON, so isn't Ollama.
+        said = f"{type(error).__name__}: {error}"
+        raise OllamaError("setup", f"Ollama at {url} gave no answer to read: {said}", advice=START_OLLAMA) from error
+
+
+def not_pulled(model: str) -> str:
+    """That Ollama doesn't have the model, and what to run for it to, in words for the person."""
+    return f"Ollama doesn't have {model} yet; {how_to_pull(model)}"
 
 
 def how_to_pull(model: str) -> str:

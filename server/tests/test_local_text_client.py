@@ -90,6 +90,31 @@ def test_thinks_only_when_asked_to_reason(model, requests):
     assert requests[0][1]["think"] is False
 
 
+GONE = (
+    "The local text model can't be used right now: it runs on Ollama, which isn't answering at MYTHRA_OLLAMA_URL. "
+    "Start Ollama (with compose.gpu.yaml: docker compose up -d ollama), or correct the address if it's elsewhere, and "
+    "try again."
+)
+
+
+def use_address(monkeypatch, address):
+    settings = get_settings().model_copy(update={"mythra_ollama_url": address})
+    monkeypatch.setattr(ollama_text, "get_settings", lambda: settings)
+
+
+def failing(monkeypatch, error):
+    def fail(request, timeout):
+        raise error
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail)
+
+
+def refused(model) -> ollama_text.OllamaError:
+    with pytest.raises(ollama_text.OllamaError) as caught:
+        LocalTextClient(model).generate(TextInput("Write a scene"))
+    return caught.value
+
+
 def test_a_model_not_pulled_says_how_to_pull_it(model, monkeypatch):
     def refuse(request, timeout):
         body = io.BytesIO(json.dumps({"error": "model 'qwen3.5:9b' not found"}).encode())
@@ -97,18 +122,66 @@ def test_a_model_not_pulled_says_how_to_pull_it(model, monkeypatch):
 
     monkeypatch.setattr(urllib.request, "urlopen", refuse)
 
-    with pytest.raises(ollama_text.OllamaError, match=r"not found; pull it with: .*ollama pull qwen3\.5:9b"):
+    with pytest.raises(
+        ollama_text.OllamaError, match=r"not found; pull it with: .*ollama pull qwen3\.5:9b"
+    ) as caught:
         LocalTextClient(model).generate(TextInput("Write a scene"))
+    assert caught.value.kind == "setup"
+    assert caught.value.message == (
+        "The local text model can't be used right now: Ollama doesn't have qwen3.5:9b yet; pull it with: ollama pull "
+        "qwen3.5:9b (or with compose.gpu.yaml: docker compose exec ollama ollama pull qwen3.5:9b). Then try again."
+    )
 
 
 def test_says_when_ollama_isnt_reachable(model, monkeypatch):
-    def unreachable(request, timeout):
-        raise urllib.error.URLError("Connection refused")
+    use_address(monkeypatch, "http://gpu-box:11434")
+    failing(monkeypatch, urllib.error.URLError("Connection refused"))
 
-    monkeypatch.setattr(urllib.request, "urlopen", unreachable)
+    error = refused(model)
+    assert (error.kind, error.message) == ("setup", GONE)
+    # The address is for the log: everyone who can run a step sees the message.
+    assert "gpu-box" not in error.message
+    assert str(error) == "Ollama at http://gpu-box:11434 isn't reachable: Connection refused"
 
-    with pytest.raises(ollama_text.OllamaError, match=r"at .* isn't reachable: Connection refused"):
-        LocalTextClient(model).generate(TextInput("Write a scene"))
+
+@pytest.mark.parametrize(("problem", "said"), [
+    (TimeoutError("timed out"), "didn't answer in time"),
+    (ConnectionResetError("Connection reset by peer"), "isn't reachable: Connection reset by peer"),
+    # Both a ConnectionResetError and a BadStatusLine: Ollama stopped while it was writing.
+    (http.client.RemoteDisconnected("closed without response"), "isn't reachable: closed without response"),
+    (http.client.IncompleteRead(b'{"mess'), "stopped partway through its answer: IncompleteRead(6 bytes read)"),
+], ids=["timed-out", "reset", "disconnected", "cut-short"])
+def test_an_ollama_that_connected_and_gave_no_answer_is_busy(model, monkeypatch, problem, said):
+    failing(monkeypatch, problem)
+
+    error = refused(model)
+    assert (error.kind, error.advice) == ("busy", None)
+    assert str(error).endswith(said)
+
+
+@pytest.mark.parametrize("address", ["", "ollama", "http://ollama:port"], ids=["blank", "no-scheme", "bad-port"])
+def test_a_bad_address_is_told_as_ollama_not_answering(model, monkeypatch, address):
+    # The real urllib refuses each before reaching for the network. The exact message has no address in it.
+    use_address(monkeypatch, address)
+
+    error = refused(model)
+    assert (error.kind, error.message) == ("setup", GONE)
+    assert str(error).startswith(f"Ollama at {address} gave no answer to read: ")
+
+
+@pytest.mark.parametrize("problem", [b"<html>not Ollama</html>", http.client.BadStatusLine("not HTTP")],
+                         ids=["not-json", "not-http"])
+def test_an_answer_that_isnt_ollamas_is_told_as_ollama_not_answering(model, monkeypatch, problem):
+    def respond(request, timeout):
+        if isinstance(problem, Exception):
+            raise problem
+        return Response(problem)
+
+    monkeypatch.setattr(urllib.request, "urlopen", respond)
+
+    error = refused(model)
+    assert (error.kind, error.message) == ("setup", GONE)
+    assert "gave no answer to read: " in str(error)
 
 
 # Whether Ollama is there, where models are listed and chosen

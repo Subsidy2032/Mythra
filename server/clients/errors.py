@@ -18,7 +18,8 @@ from typing import ClassVar, Literal
 # failed: the provider took the request and couldn't make it, or gave back something unusable: trying again may work.
 ProblemKind = Literal["refused", "busy", "setup", "invalid", "failed"]
 
-# Kinds whoever runs Mythra has to look into: logged as errors, and told to the person with a reference to the log.
+# Kinds whoever runs Mythra has to look into: logged as errors, and told to the person with a reference to the log,
+# unless the message already says what to do (see failure_of in server/production/failures.py).
 NEEDS_ATTENTION: tuple[ProblemKind, ...] = ("setup", "invalid")
 
 # The longest, in seconds, a provider's rate limit is waited out (rate_limits.py): past it, what was asked for fails,
@@ -48,8 +49,10 @@ class ProviderError(RuntimeError):
     name, where the class doesn't say it (PROVIDER); out_of_credit: whether the provider said Mythra's account ran out
     of credit or quota, or is in arrears (only kept for setup), so the person is told what has to be done; api_key:
     that the platform's API key isn't set ("missing") or can't be read ("unreadable"), which the person can fix on the
-    settings page (only kept for setup); rate_limit: what the provider said when it refused for asking too much or too
-    often, which can be waited out (only kept for busy, so a 429 about the account's credit has none)."""
+    settings page (only kept for setup); advice: what to do about a problem with the setup, when the client knows: whole
+    sentences in Mythra's own words, never the provider's, since the person is told them after a colon (only kept for
+    setup); rate_limit: what the provider said when it refused for asking too much or too often, which can be waited out
+    (only kept for busy, so a 429 about the account's credit has none)."""
 
     # The provider's name, as the person making the film knows it.
     PROVIDER: ClassVar[str] = "The model's provider"
@@ -63,6 +66,7 @@ class ProviderError(RuntimeError):
         provider: str | None = None,
         out_of_credit: bool = False,
         api_key: Literal["missing", "unreadable"] | None = None,
+        advice: str | None = None,
         rate_limit: RateLimit | None = None,
     ) -> None:
         super().__init__(detail)
@@ -71,6 +75,7 @@ class ProviderError(RuntimeError):
         self.reason = reason.strip().rstrip(".") if reason and kind in ("refused", "failed") else None
         self.out_of_credit = out_of_credit and kind == "setup"
         self.api_key = api_key if kind == "setup" else None
+        self.advice = advice if kind == "setup" else None
         self.rate_limit = rate_limit if kind == "busy" else None
 
     @property
@@ -95,6 +100,8 @@ class ProviderError(RuntimeError):
                 )
             case "setup" if self.out_of_credit:
                 return f"{provider} can't be used right now: Mythra's account with it is out of credit."
+            case "setup" if self.advice is not None:
+                return f"{provider} can't be used right now: {self.advice}"
             case "setup":
                 return f"{provider} can't be used right now: Mythra's account or setup with it needs attention."
             case "invalid":

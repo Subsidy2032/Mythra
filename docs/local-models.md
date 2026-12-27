@@ -52,6 +52,8 @@ Text clients only get a prompt, not a JSON schema, so the model isn't held to th
 
 Where models are listed and chosen, the server asks Ollama which models it has (`GET /api/tags`). While it isn't answering, or hasn't pulled the model, the model is listed as not installed, saying which, and can't be chosen. The page waits at most 1 second for the answer, which is kept for 10 (`LIST_SECONDS` and `KEPT_SECONDS` in `ollama_text.py`), so a started Ollama or a finished pull shows soon after. Running steps don't go by it: a project that already uses the model keeps it and its cost estimates, and a step calls Ollama whatever the last answer was.
 
+A step, or a suggestion, that finds Ollama gone says to start it, or to correct the address in `MYTHRA_OLLAMA_URL` (without showing the address, which is in the log), and one that finds it without the model gives the command that pulls it. One that takes over 10 minutes (`TIMEOUT_SECONDS`), or whose Ollama stops partway, is told as `busy`: to try again in a few minutes (see Errors in `docs/api.md`).
+
 ## Kokoro-82M
 
 A small text-to-speech model that runs on the CPU, so it never competes with the image model for the GPU (`kokoro_speech.py`). It offers its 28 English voices, American and British, and `af_heart`, its best, is the Local platform's default voice. It can't clone voices and takes no seed: the same line and voice always sound the same. Lines are saved as MP3. A 5-second line takes 1–2 s once the model is loaded (about 5 s for the first line in a process).

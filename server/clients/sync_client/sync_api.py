@@ -13,7 +13,6 @@ import uuid
 from typing import Any
 
 from server.clients.errors import (
-    LONGEST_WAIT,
     NO_ANSWER,
     ProviderError,
     error_answer,
@@ -85,7 +84,7 @@ def check_key(key: str) -> None:
 def download(url: str) -> bytes:
     """A finished job's output, from the URL it gives (no key needed), asked again for a few minutes after a rate
     limit or a failure that passes."""
-    return asked_again(functools.partial(_download, url), time.monotonic() + LONGEST_WAIT)
+    return asked_again(functools.partial(_download, url))
 
 
 def _download(url: str) -> bytes:

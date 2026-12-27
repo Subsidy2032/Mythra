@@ -83,8 +83,8 @@ def chat(model: str, prompt: str, seed: int | None, *, think: bool) -> str:
         raise OllamaError("busy", f"Ollama at {url} {not_reached(error)}") from error
     except http.client.IncompleteRead as error:
         raise OllamaError("busy", f"Ollama at {url} stopped partway through its answer: {error}") from error
-    except (ValueError, http.client.HTTPException) as error:
-        # The address isn't one, or what answers at it doesn't speak HTTP or JSON, so isn't Ollama.
+    except (ValueError, KeyError, TypeError, http.client.HTTPException) as error:
+        # The address isn't one, or what answers at it doesn't speak HTTP or JSON, or not as Ollama does, so isn't it.
         said = f"{type(error).__name__}: {error}"
         raise OllamaError("setup", f"Ollama at {url} gave no answer to read: {said}", advice=START_OLLAMA) from error
 
@@ -159,7 +159,8 @@ def pulled() -> frozenset[str] | None:
 
 
 def _error_text(error: urllib.error.HTTPError) -> str:
+    """What Ollama said was wrong, or the answer's code when it didn't say, or stopped while it did."""
     try:
         return json.load(error)["error"]
-    except (ValueError, KeyError, TypeError):
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
         return f"HTTP {error.code}"

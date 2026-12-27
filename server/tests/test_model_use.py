@@ -14,7 +14,7 @@ from dataclasses import replace
 import pytest
 from conftest import KIT_MODELS, ClockedWorker, make_references, produce, rate_limited, script_dict, shot, states, wav
 from sqlalchemy import func, select
-from test_concurrent_generations import run_until_idle, used_up_worker, video_ready
+from test_concurrent_generations import used_up_worker, video_ready
 from test_cropped_shots import scripted, two_shots
 from test_staging import staged_project
 
@@ -432,7 +432,10 @@ def test_an_earlier_job_still_waits_for_what_is_started_again_for_another_model(
     worker.wait(None)
     clock.sleep(60)
 
-    run_until_idle(worker, live_queue, live_project)
+    while live_queue.for_project(live_project, ("queued", "running")):
+        worker.schedule()
+        # As run_once waits: for what's being made, however long it takes.
+        worker.wait(None if worker._free_threads() < worker.threads else 0)
 
     keyframe, video = Action("keyframe", SHOT_1), Action("video", SHOT_1)
     assert worker.started == [keyframe, keyframe, video]

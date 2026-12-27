@@ -603,7 +603,8 @@ class Worker:
                     if isinstance(error, StepPutOffError):
                         run.waited.add(action)
                     else:
-                        # It waits out nothing: it starts again at once, even in a worker told to stop.
+                        # It waited out nothing, so even a worker told to stop starts it again, if its model may be
+                        # asked.
                         run.looks_first = True
                 else:
                     run.errors.append(error)

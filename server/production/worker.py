@@ -381,15 +381,23 @@ class Worker:
                 other = next((other for other in earlier if other.covers(dep, state in NEEDS_WORK)), None)
                 if other is not None:
                     return f"Waits for job {other.id}, which may remake the {dep.step} of {blockers.name(dep.target)}"
-                changed = failed_changes.get(dep)
-                if changed is not None and state not in NEEDS_WORK:
-                    # It would be made, and paid for, from the take the change was to replace. (One that needs work
-                    # can't be used as it is anyway, which is said below.)
+                # One that needs work can't be used as it is anyway, which is said below.
+                for change in failed_changes.get(dep, []) if state not in NEEDS_WORK else []:
+                    if change.shots is not None and shots_used(action).isdisjoint(change.shots):
+                        # It was to rewrite other shots of the script, and leave this one's as they are.
+                        continue
+                    # It would be made, and paid for, from the take the change was to replace.
+                    changed = change.change_action()
                     raise StepFailedError(
-                        f"The change of the {changed.step} of {blockers.name(changed.target)} failed, so this wasn't "
-                        "made from the take before it. Run this again to use that take."
+                        f"The change of the {changed.step} of {blockers.name(changed.target)} failed, so the "
+                        f"{action.step} of {blockers.name(action.target)} wasn't made from the take before it. Run it "
+                        "again to use that take."
                     )
             return None
+
+        def shots_used(action: Action) -> set[str | None]:
+            """The shot an action is for, and those of what it's made from (a keyframe drawn with another shot's)."""
+            return {action.target.shot, *(dep.target.shot for dep in readiness[action].blockers.dependencies)}
 
         waits: list[tuple[Action, str]] = []
         startable = []
@@ -450,23 +458,23 @@ class Worker:
         self._stopped_waiting.add(job.id)
         return StepFailedError(STOPPED_WAITING)
 
-    def _failed_changes(self, run: _Run) -> dict[Action, Action]:
-        """What the job isn't made from as it is, each with the output whose change failed while the job was queued
-        behind it: that output, and for a scene run, which waits for what's behind a reference image or set too (see
-        _candidates), what's made from one of those, directly or through others. Nothing for a change, which is made
-        from its own take."""
-        found: dict[Action, Action] = {}
+    def _failed_changes(self, run: _Run) -> dict[Action, list[Job]]:
+        """What the job isn't made from as it is, each with the changes that failed while the job was queued behind
+        them: the output each was of, and for a scene run, which waits for what's behind a reference image or set too
+        (see _candidates), what its scene made from one of those, directly or through others. Nothing for a change,
+        which is made from its own take."""
+        found: dict[Action, list[Job]] = {}
         if not run.needs_ready:
             return found
-        for change in self.queue.failed_changes(run.job):
+        job = run.job
+        for change in self.queue.failed_changes(job):
             changed = change.change_action()
-            found[changed] = changed
+            outputs = [changed]
             if run.pending is None and changed.target.is_asset:
-                kind, asset_id = changed.target.asset_ref
-                behind = self.pipeline.asset_dependents(
-                    run.job.project_id, kind, asset_id, image=changed.target.image, step=changed.step
-                )
-                found |= {Action(each.step, each.target): changed for each in behind}
+                scene = required(job.scene, "A scene run has a scene")
+                outputs += self.pipeline.made_from(job.project_id, scene, changed)
+            for output in outputs:
+                found.setdefault(output, []).append(change)
         return found
 
     def _set_waiting(self, run: _Run, waits: list[tuple[Action, str]]) -> None:

@@ -16,7 +16,7 @@ export const MAX_TOTAL_TRACK_BYTES = 60 * 1024 * 1024;
 export const MAX_TOTAL_VOICE_SAMPLE_BYTES = 30 * 1024 * 1024;
 // Documents are read in the browser, as text.
 export const DOCUMENT_EXTENSIONS = [".txt", ".md"];
-// Offered when the default image and video models list no aspect ratios in common.
+// Offered when the image and video models in use list no aspect ratios in common.
 export const FALLBACK_ASPECT_RATIOS = ["16:9", "9:16", "1:1"];
 
 export type EntryKind = "character" | "location" | "prop";
@@ -109,6 +109,9 @@ export type ProjectInput = {
   // Types left out use the default model of their type. Voice IDs belong to the platform of the model that speaks
   // the lines (see speakingType).
   models: ModelChoices;
+  // The types whose model was chosen in the form. Saving a project sets only theirs: the other types' steps keep the
+  // models they have, whatever models says.
+  chosenTypes: ModelType[];
   seeds: Seeds;
   // The workflow it runs, and the option picked for each of its choices.
   workflow: string;
@@ -378,7 +381,8 @@ export function rulesProblem(rules: string[], limits: Pick<ProjectRules, "max_ru
 
 /**
  * Fields: title, premise, style, aspect_ratio, loudness, narrator_voice, narrator_voice_sample, narrator_voice_consent,
- * model.<type> ("<platform>/<model ID>"), seed.<type>, workflow, choice.<choice ID> (the option); character.<n>.name / .description / .image / .seed /
+ * model.<type> ("<platform>/<model ID>"), chosen_model.<type> (for a type whose model was chosen in the form),
+ * seed.<type>, workflow, choice.<choice ID> (the option); character.<n>.name / .description / .image / .seed /
  * .extra.<m>.label / .extra.<m>.description / .extra.<m>.image / .voice / .voice_sample / .voice_consent (and location,
  * and prop with .must_match, without .seed when it's set);
  * track.<n>.name / .description / .kind / .owner ("<kind>.<n>") / .seconds / .file; document.<n>.name / .text;
@@ -396,6 +400,7 @@ export function toFormData(input: ProjectInput): FormData {
   if (input.narratorVoiceSample) data.set("narrator_voice_sample", input.narratorVoiceSample);
   if (input.narratorVoiceConsent) data.set("narrator_voice_consent", "on");
   for (const [type, model] of Object.entries(input.models)) if (model) data.set(`model.${type}`, modelKey(model));
+  for (const type of input.chosenTypes) data.set(`chosen_model.${type}`, "on");
   for (const [type, seed] of Object.entries(input.seeds)) if (seed !== undefined) data.set(`seed.${type}`, String(seed));
   data.set("workflow", input.workflow);
   for (const [choice, option] of Object.entries(input.workflowChoices)) data.set(`choice.${choice}`, option);
@@ -527,6 +532,9 @@ export function fromFormData(data: FormData): ProjectInput {
         .filter((key) => key.startsWith("model.") && text(key))
         .map((key) => [key.slice("model.".length), modelRef(text(key))]),
     ),
+    chosenTypes: [...data.keys()]
+      .filter((key) => key.startsWith("chosen_model."))
+      .map((key) => key.slice("chosen_model.".length)),
     seeds: Object.fromEntries(
       [...data.keys()].filter((key) => key.startsWith("seed.")).map((key) => [key.slice("seed.".length), number(key)]),
     ),
@@ -656,43 +664,112 @@ export function chosenModel(models: Model[], choice: ModelRef | undefined): Mode
   return choice && models.find((model) => model.platform === choice.platform && model.id === choice.modelId);
 }
 
-/** Ratios both chosen models can produce, in the video model's order; see FALLBACK_ASPECT_RATIOS. */
-export function commonAspectRatios(imageRatios: string[], videoRatios: string[]): string[] {
-  const common = videoRatios.filter((ratio) => imageRatios.includes(ratio));
+/** The ratios in every model's list, in the first one's order; see FALLBACK_ASPECT_RATIOS. */
+export function commonAspectRatios([first = [], ...others]: string[][]): string[] {
+  const common = first.filter((ratio) => others.every((ratios) => ratios.includes(ratio)));
   return common.length ? common : FALLBACK_ASPECT_RATIOS;
 }
 
 /**
- * A saved project's model of each type: the one its steps of the type use (ProjectRules.model_steps), from the first
- * such step, since the form chooses one per type.
+ * The models a type's steps use, each with the labels of its steps, the first step's first. model: null for the type's
+ * default when that isn't offered any more, since GET /models then doesn't say which it is.
  */
-export function modelsByType(choices: Record<string, ApiModelChoice>, modelSteps: Record<string, ModelType>): ModelChoices {
-  const models: ModelChoices = {};
-  for (const [step, type] of Object.entries(modelSteps)) {
+export type StepModels = { model: ModelRef | null; steps: string[] }[];
+export type OwnModels = Partial<Record<ModelType, StepModels>>;
+
+/**
+ * The models a saved project's steps use, by type: those of the steps its workflow runs, or where it runs none of a
+ * type, of all of them. A step without a saved model, such as one added since, uses its type's default.
+ */
+export function stepModels(
+  choices: Record<string, ApiModelChoice>,
+  rules: Pick<ProjectRules, "model_steps" | "steps">,
+  workflow: Pick<ResolvedWorkflow, "steps" | "model_types">,
+  models: Model[],
+): OwnModels {
+  const own: Record<ModelType, StepModels> = {};
+  for (const [step, type] of Object.entries(rules.model_steps)) {
+    if (workflow.model_types.includes(type) && !workflow.steps.includes(step)) continue;
     const choice = choices[step];
-    if (choice && !models[type]) models[type] = { platform: choice.platform, modelId: choice.model_id };
+    const standard = models.find((model) => model.type === type && model.is_default);
+    const model = choice
+      ? { platform: choice.platform, modelId: choice.model_id }
+      : standard ? { platform: standard.platform, modelId: standard.id } : null;
+    const label = rules.steps.find(({ name }) => name === step)?.label ?? step;
+    const used = (own[type] ??= []);
+    const same = used.find((each) => (each.model && modelKey(each.model)) === (model && modelKey(model)));
+    if (same) same.steps.push(label);
+    else used.push({ model, steps: [label] });
   }
-  return models;
+  return own;
+}
+
+/** The model the form goes by for each type of a saved project: the first step's, where its steps use different ones. */
+export function modelsByType(own: OwnModels): ModelChoices {
+  return Object.fromEntries(Object.entries(own).map(([type, used]) => [type, used?.[0]?.model ?? undefined]));
 }
 
 /**
- * The steps whose model has to change for each step of a type to use the model chosen for it, with that model. A type
- * whose model is still the project's own but can't run now (see listed, the models GET /models lists) is left as it is:
- * the API refuses to choose it, and nobody chose it here. One chosen here is sent even then, so its refusal is told.
+ * A type's models in use: the one chosen in the form, or else those a saved project's steps use, undefined for a default
+ * that isn't known (see StepModels).
+ */
+export function modelsInUse(
+  own: OwnModels | undefined,
+  chosen: ModelChoices,
+  type: ModelType,
+): (ModelRef | undefined)[] {
+  const choice = chosen[type];
+  return choice ? [choice] : (own?.[type] ?? []).map(({ model }) => model ?? undefined);
+}
+
+/**
+ * What the edit form offers and says by a type whose select can't show what its steps use as one of the models offered:
+ * the option that keeps it, and a note. That's when they use different models, or one that isn't offered any more
+ * (retired, or without a client). Null otherwise. chosen: the model chosen for the type in the form, if any.
+ */
+export function keptModels(
+  models: Model[],
+  used: StepModels,
+  chosen: ModelRef | undefined,
+): { option: string; note: string } | null {
+  const named = (model: ModelRef | null) => (model ? `${model.modelId} (${model.platform})` : "the default");
+  const offered = (model: ModelRef | null) => !!chosenModel(models, model ?? undefined);
+  if (used.length > 1) {
+    const list = used
+      .map(({ model, steps }) => `${steps.join(", ")}: ${named(model)}${offered(model) ? "" : ", not offered any more"}`)
+      .join("; ");
+    return {
+      option: "Each step keeps its own",
+      note: chosen
+        ? `Saving sets this model for all its steps, which use different ones now. ${list}.`
+        : `Its steps use different models. ${list}. A model chosen here is set for all of them.`,
+    };
+  }
+  if (!used.length || offered(used[0].model)) return null;
+  const name = named(used[0].model);
+  const starting = used[0].model ? name : "The default";
+  return {
+    option: `${starting}, not offered any more`,
+    note: chosen
+      ? `Saving replaces ${name}, which isn't offered any more, so it can't be chosen again.`
+      : `${starting} isn't offered any more. The project keeps it until you choose another.`,
+  };
+}
+
+/**
+ * The steps whose model a save has to change, each with its new one: those of a type chosen in the form that use another
+ * or have none saved. The form says which types were chosen, since after a save that stopped partway the project can't.
+ * One that can't run is sent too, for the API to say why.
  */
 export function changedStepModels(
   choices: Record<string, ApiModelChoice>,
   modelSteps: Record<string, ModelType>,
-  models: ModelChoices,
-  listed: Model[],
+  { models, chosenTypes }: Pick<ProjectInput, "models" | "chosenTypes">,
 ): [string, ApiModelChoice][] {
-  const own = modelsByType(choices, modelSteps);
   return Object.entries(modelSteps).flatMap(([step, type]) => {
-    const model = models[type];
+    const model = chosenTypes.includes(type) ? models[type] : undefined;
     const current = choices[step];
     if (!model || (current?.platform === model.platform && current.model_id === model.modelId)) return [];
-    const kept = own[type] && modelKey(own[type]) === modelKey(model);
-    if (kept && chosenModel(listed, model)?.unavailable) return [];
     return [[step, { platform: model.platform, model_id: model.modelId }]];
   });
 }

@@ -16,7 +16,7 @@ const png = () =>
 
 /**
  * Night Signal as saved: Mara with an image, a side view and a voice; the lighthouse; a theme of Mara's; a brief and
- * old notes.
+ * old notes. Returns what calls the fake API, to change it further.
  */
 async function savedProject(request: APIRequestContext) {
   const call = await asAlice(request);
@@ -34,6 +34,7 @@ async function savedProject(request: APIRequestContext) {
   await call("POST", "/projects/night-signal/tracks", { multipart: { ...track, file: audio } });
   await call("POST", "/projects/night-signal/documents", { data: { name: "Brief", text: "Keep it quiet." } });
   await call("POST", "/projects/night-signal/documents", { data: { name: "Old notes", text: "Gone." } });
+  return call;
 }
 
 async function openEditor(page: Page) {
@@ -251,6 +252,135 @@ test("says what was saved before a change failed", async ({ page, request }) => 
   await expect(page).toHaveURL("/projects/night-signal/edit");
   // The form keeps what was filled in.
   await expect(page.getByLabel(/^Title/)).toHaveValue("Night Signals");
+});
+
+const IMAGE_STEPS = ["reference_image", "keyframe", "end_frame", "plate"];
+
+/** The model each image step of Night Signal has, by step. */
+async function imageModels(call: Awaited<ReturnType<typeof savedProject>>) {
+  const { model_choices } = await call("GET", "/projects/night-signal");
+  return Object.fromEntries(IMAGE_STEPS.map((step) => [step, model_choices[step].model_id]));
+}
+
+const allImages = (model: string) => Object.fromEntries(IMAGE_STEPS.map((step) => [step, model]));
+
+/** Gives the keyframe a model of its own, as its take panel does. */
+const widenKeyframe = (call: Awaited<ReturnType<typeof savedProject>>) =>
+  call("PUT", "/projects/night-signal/models/keyframe", { data: { platform: "fake", model_id: "fake-image-wide" } });
+
+test("keeps a step's own model until one is chosen for all of its type's", async ({ page, request }) => {
+  const call = await savedProject(request);
+  await widenKeyframe(call);
+  const kept = { ...allImages("fake-image"), keyframe: "fake-image-wide" };
+  await openEditor(page);
+  const models = page.getByRole("region", { name: "Models" });
+  const image = models.getByLabel(/^Image/);
+  await expect(image).toHaveValue("");
+  await expect(image.locator("option:checked")).toHaveText("Each step keeps its own");
+  const list = "Reference images, End frame: fake-image (fake); Keyframe: fake-image-wide (fake).";
+  await expect(image).toHaveAccessibleDescription(
+    `Its steps use different models. ${list} A model chosen here is set for all of them.`,
+  );
+  // Only what both can make: fake-image makes 1:1 too, which the keyframe's model can't.
+  await expect(page.getByLabel("Aspect ratio").locator("option")).toHaveText(["16:9"]);
+  await page.getByLabel(/^Title/).fill("Night Signals");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  expect((await apiState(request)).projects[0].title).toBe("Night Signals");
+  expect(await imageModels(call)).toEqual(kept);
+
+  await page.getByRole("link", { name: "Edit film" }).click();
+  await image.selectOption("fake/fake-image");
+  await expect(image).toHaveAccessibleDescription(
+    `Saving sets this model for all its steps, which use different ones now. ${list}`,
+  );
+  // It's the first step's own, but a change all the same.
+  await page.getByRole("link", { name: "Cancel" }).click();
+  const asked = page.getByRole("dialog", { name: "Leave without saving?" });
+  await asked.getByRole("button", { name: "Keep editing" }).click();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  expect(await imageModels(call)).toEqual(allImages("fake-image"));
+});
+
+test("keeps a model that isn't offered any more until another is chosen", async ({ page, request }) => {
+  const call = await savedProject(request);
+  await call("PUT", "/projects/night-signal/models/voice", { data: { platform: "fake", model_id: "old-speech" } });
+  const voiceModel = async () => (await call("GET", "/projects/night-signal")).model_choices.voice;
+  await openEditor(page);
+  const speech = page.getByRole("region", { name: "Models" }).getByLabel(/^Speech/);
+  await expect(speech.locator("option:checked")).toHaveText("old-speech (fake), not offered any more");
+  await expect(speech).toHaveAccessibleDescription(
+    "old-speech (fake) isn't offered any more. The project keeps it until you choose another.",
+  );
+  // Its voices aren't known, so none are asked for.
+  const mara = page.getByRole("group", { name: "Character 1" });
+  await expect(mara.getByRole("group", { name: "Voice" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Narrator" })).toHaveCount(0);
+
+  // Suggestions go by it too, rather than by a default nobody chose: the API says why it can't be used.
+  await page.getByRole("button", { name: "Suggest title" }).click();
+  await page.getByRole("group", { name: "Suggested title" }).getByRole("button", { name: "Use" }).click();
+  const { suggestions } = await apiState(request);
+  expect(suggestions[0].models.speech).toEqual({ platform: "fake", model_id: "old-speech" });
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  expect((await apiState(request)).projects[0].title).toBe("Suggested title");
+  expect(await voiceModel()).toEqual({ platform: "fake", model_id: "old-speech" });
+  expect((await apiState(request)).projects[0].voices).toEqual({ "character/mara": { fake: "gravel" } });
+
+  await page.getByRole("link", { name: "Edit film" }).click();
+  await speech.selectOption("fake/fake-speech");
+  await expect(speech).toHaveAccessibleDescription(
+    "Saving replaces old-speech (fake), which isn't offered any more, so it can't be chosen again.",
+  );
+  await mara.getByRole("button", { name: "Show voices" }).click();
+  await expect(mara.getByRole("combobox", { name: /^Voice/ })).toHaveValue("gravel");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  expect(await voiceModel()).toEqual({ platform: "fake", model_id: "fake-speech" });
+});
+
+test("puts a type's first model back after a save that stopped halfway", async ({ page, request }) => {
+  const call = await savedProject(request);
+  await openEditor(page);
+  const image = page.getByRole("region", { name: "Models" }).getByLabel(/^Image/);
+  await image.selectOption("fake/fake-image-wide");
+  await request.post(`${API_URL}/__fail-model/keyframe`);
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(formError(page)).toHaveText(
+    "The project was changed by someone else; try again. Changes before it were saved: reload the page to see the " +
+      "project as it is now.",
+  );
+  expect(await imageModels(call)).toEqual({ ...allImages("fake-image"), reference_image: "fake-image-wide" });
+  // The model the form started with, which the reference images no longer have.
+  await image.selectOption("fake/fake-image");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  expect(await imageModels(call)).toEqual(allImages("fake-image"));
+});
+
+test("the edit form is as it was saved once its models are chosen back", async ({ page, request }) => {
+  const call = await savedProject(request);
+  await widenKeyframe(call);
+  // A ratio that the keyframe's model can't make.
+  await call("PATCH", "/projects/night-signal", { data: { aspect_ratio: "1:1" } });
+  await openEditor(page);
+  const models = page.getByRole("region", { name: "Models" });
+  const image = models.getByLabel(/^Image/);
+  const ratio = page.getByLabel("Aspect ratio");
+  await expect(ratio.locator("option")).toHaveText(["1:1", "16:9"]);
+  await models.getByLabel(/^Speech/).selectOption("other/basic-speech");
+  await expect(ratio).toHaveValue("1:1");
+  await image.selectOption("fake/fake-image");
+  await expect(ratio.locator("option")).toHaveText(["16:9", "1:1"]);
+  await expect(ratio).toHaveValue("1:1");
+
+  await image.selectOption({ label: "Each step keeps its own" });
+  await models.getByLabel(/^Speech/).selectOption("fake/fake-speech");
+  await expect(ratio).toHaveValue("1:1");
+  await expect(image.locator("option:checked")).toHaveText("Each step keeps its own");
+  expect(await asksBeforeLeaving(page)).toBe(false);
 });
 
 test("the edit form doesn't ask before leaving as it was saved", async ({ page, request }) => {

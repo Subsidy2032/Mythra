@@ -32,7 +32,6 @@ import {
   uploadReferenceImage,
   uploadTrack,
   type BibleEntry,
-  type Model,
   type Project,
 } from "@/lib/api";
 import {
@@ -58,20 +57,20 @@ const isEmpty = (fields: object) => Object.keys(fields).length === 0;
 /**
  * Saves the edit form, then goes back to the project. It loads the project as it is now and changes only what differs:
  * it deletes what was removed from the form (characters, locations, props, their extra images, tracks and documents),
- * then changes the project's fields, its steps' models and its models' seeds, its characters, locations and props
- * (adding new ones, setting their seeds, uploading the images chosen, setting voices), the narrator's voice, and its
- * tracks (with new audio, if chosen) and documents.
+ * then changes the project's fields, its steps' models (only those of the types chosen in the form) and its models'
+ * seeds, its characters, locations and props (adding new ones, setting their seeds, uploading the images chosen, setting
+ * voices), the narrator's voice, and its tracks (with new audio, if chosen) and documents.
  *
  * Each change is its own request, so one that fails leaves those before it saved, and the error says so. Sending the
  * form again can't add anything twice: what the failed save added isn't in the form, so it's deleted and added afresh.
+ * It also sets the models of a type's steps that the failed save didn't get to.
  */
 export async function saveProject(projectId: string, _state: SaveState, formData: FormData): Promise<SaveState> {
   const token = await getSessionToken();
   if (!token) redirect("/login");
   const input = fromFormData(formData);
-  const [rules, models, workflow] = await Promise.all([
+  const [rules, workflow] = await Promise.all([
     getProjectRules(token),
-    listModels(token),
     getResolvedWorkflow(token, input.workflow, input.workflowChoices).catch(() => null),
   ]);
   if (!workflow) return { error: "Choose a workflow" };
@@ -102,7 +101,7 @@ export async function saveProject(projectId: string, _state: SaveState, formData
     return errorState(error);
   }
   try {
-    await saveChanges(token, project, input, rules.model_steps, models, speakingType(workflow, rules), pngs);
+    await saveChanges(token, project, input, rules.model_steps, speakingType(workflow, rules), pngs);
   } catch (error) {
     const state = errorState(error);
     // Every change saves the project, which counts its versions.
@@ -129,7 +128,6 @@ async function saveChanges(
   project: Project,
   input: ProjectInput,
   modelSteps: Record<string, string>,
-  models: Model[],
   speaking: string | null,
   pngs: Map<File, Uint8Array>,
 ) {
@@ -178,7 +176,7 @@ async function saveChanges(
   if (input.workflow !== project.workflow || !sameChoices) {
     await setProjectWorkflow(token, projectId, input.workflow, choices);
   }
-  for (const [step, model] of changedStepModels(project.model_choices, modelSteps, input.models, models)) {
+  for (const [step, model] of changedStepModels(project.model_choices, modelSteps, input)) {
     await setStepModel(token, projectId, step, model);
   }
   for (const [type, seed] of changedSeeds(project.seeds, input.seeds)) {

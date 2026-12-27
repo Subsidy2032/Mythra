@@ -33,6 +33,7 @@ const PROJECT: ProjectInput = {
   narratorVoiceSample: null,
   narratorVoiceConsent: false,
   models: { speech: { platform: "mock", modelId: "mock-speech" } },
+  chosenTypes: [],
   seeds: {},
   workflow: "film",
   workflowChoices: {},

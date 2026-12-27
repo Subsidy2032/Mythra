@@ -20,7 +20,7 @@ export default async function EditProjectPage({ params }: PageProps<"/projects/[
   // Like the new-project page: with the models that can't run now, which say why.
   const [models, rules, workflows] = await Promise.all([listModels(token), getProjectRules(token), listWorkflows(token)]);
   const [saved, workflow, numbering] = await Promise.all([
-    loadSavedProject(token, id, rules),
+    loadSavedProject(token, id),
     getProjectWorkflow(token, id),
     getNumbering(token, id),
   ]).catch((error) => {

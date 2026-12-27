@@ -11,11 +11,14 @@ import { modelLabel } from "@/lib/models";
 import {
   chosenModel,
   defaultModelNote,
+  keptModels,
   modelKey,
   modelRef,
+  modelsInUse,
   type ModelChoices,
   type ModelRef,
   type ModelType,
+  type OwnModels,
   type Seeds,
 } from "@/lib/project-form";
 
@@ -24,33 +27,36 @@ import { useRules } from "./rules";
 import { SeedField } from "./suggestions";
 
 /**
- * A model for each type that has one that can run; every step of the type uses it. Each type has a seed too, which
- * everything its model makes uses (unless an entry or an output has its own), so redoing something makes it the same
- * way; empty for a new seed each time. A new project is told where a type's default can't run here, since another was
- * chosen for it.
+ * A model for each type that has one to offer; every step of the type uses it. A saved project's steps keep the models
+ * they have until one is chosen here for their type: where those are different, or one that isn't offered any more, an
+ * option of its own keeps them and a note says so. A new project is told where a type's default can't run here, since
+ * another was chosen for it. Each type has a seed too, which everything its model makes uses (unless an entry or an
+ * output has its own), so redoing something makes it the same way; empty for a new seed each time.
  */
 export function ModelChooser({
   models,
-  types: used,
+  types: usedTypes,
+  own,
   chosen,
   onChoose,
   seeds,
   onSeed,
-  saved,
 }: {
   models: Model[];
   // The types of model the project's workflow uses; only those are offered.
   types: ModelType[];
+  // The models a saved project's steps use; none for a new project.
+  own?: OwnModels;
+  // Those chosen in the form.
   chosen: ModelChoices;
-  onChoose: (type: ModelType, model: ModelRef) => void;
+  // With null, a type's steps keep their own.
+  onChoose: (type: ModelType, model: ModelRef | null) => void;
   seeds: Seeds;
   onSeed: (type: ModelType, seed: number | null) => void;
-  // Whether the project is saved: it keeps its own models, so only a new one is told about a default that can't run.
-  saved: boolean;
 }) {
   const demo = useDemo();
   const types = useRules().model_types.filter(
-    (type) => used.includes(type) && models.some((model) => model.type === type),
+    (type) => usedTypes.includes(type) && models.some((model) => model.type === type),
   );
   return (
     <Section
@@ -76,8 +82,15 @@ export function ModelChooser({
         {types.map((type) => {
           const choice = chosen[type];
           const label = modelLabel(type);
-          const seedable = !!chosenModel(models, choice)?.supports_seed;
-          const note = saved || demo ? null : defaultModelNote(models, type, choice);
+          const inUse = modelsInUse(own, chosen, type);
+          const kept = keptModels(models, own?.[type] ?? [], choice);
+          // Whether a model that isn't offered any more takes one isn't known, so nothing is said of it.
+          const seedless = inUse.every((model) => {
+            const offered = chosenModel(models, model);
+            return offered && !offered.supports_seed;
+          });
+          const newNote = own || demo ? null : defaultModelNote(models, type, choice);
+          const note = kept?.note ?? newNote;
           return (
             <div key={type} className={styles.model}>
               <label>
@@ -87,15 +100,16 @@ export function ModelChooser({
                 </span>
                 {label.makes && <span className={styles.modelMakes}>{label.makes}</span>}
                 <select
-                  value={choice ? modelKey(choice) : ""}
-                  aria-describedby={note ? `default-${type}` : undefined}
-                  onChange={(event) => onChoose(type, modelRef(event.target.value))}
+                  value={(choice || !kept) && inUse[0] ? modelKey(inUse[0]) : ""}
+                  aria-describedby={note ? `model-note-${type}` : undefined}
+                  onChange={(event) => onChoose(type, event.target.value ? modelRef(event.target.value) : null)}
                 >
+                  {kept && <option value="">{kept.option}</option>}
                   <ModelOptions models={models.filter((model) => model.type === type)} />
                 </select>
               </label>
               {note && (
-                <span id={`default-${type}`} className={styles.modelNote}>
+                <span id={`model-note-${type}`} className={styles.modelNote}>
                   {note}
                 </span>
               )}
@@ -106,7 +120,7 @@ export function ModelChooser({
                 onSeed={(seed) => onSeed(type, seed)}
                 placeholder="New each time"
               />
-              {!seedable && <span className={styles.modelMakes}>This model doesn&apos;t take a seed.</span>}
+              {seedless && <span className={styles.modelMakes}>This model doesn&apos;t take a seed.</span>}
             </div>
           );
         })}

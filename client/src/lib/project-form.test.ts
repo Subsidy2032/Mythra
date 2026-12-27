@@ -13,21 +13,26 @@ import {
   initialModels,
   initialSeeds,
   isSeed,
+  keptModels,
   MAX_IMAGE_BYTES,
   modelKey,
   modelRef,
   modelsByType,
+  modelsInUse,
   nameWords,
   randomSeed,
+  stepModels,
   suggestionRequest,
   toFormData,
   validateProject,
   type EntryInput,
+  type OwnModels,
   type ProjectInput,
   type TrackInput,
 } from "@/lib/project-form";
 import { apiModel } from "@/test/models";
 import { RULES } from "@/test/rules";
+import { FILM, SPOKEN_FILM } from "@/test/workflows";
 
 const entry = (name: string, image: File | null = null): EntryInput => ({ name, description: `${name}, described`, image });
 const track = (name: string, audio: File | null, change: Partial<TrackInput> = {}): TrackInput => ({
@@ -56,6 +61,7 @@ const PROJECT: ProjectInput = {
   narratorVoiceSample: null,
   narratorVoiceConsent: false,
   models: {},
+  chosenTypes: [],
   seeds: {},
   workflow: "film",
   workflowChoices: {},
@@ -125,10 +131,11 @@ describe("form data", () => {
     expect(fromFormData(toFormData(input))).toEqual(input);
   });
 
-  it("round-trips the models chosen, by type, even with slashes in their IDs", () => {
+  it("round-trips the models in use, by type, even with slashes in their IDs, and which were chosen in the form", () => {
     const input = {
       ...PROJECT,
       models: { speech: { platform: "mock", modelId: "mock-speech" }, video: { platform: "fal", modelId: "veo/4" } },
+      chosenTypes: ["video"],
     };
     expect(fromFormData(toFormData(input))).toEqual(input);
   });
@@ -510,48 +517,128 @@ describe("voice validation", () => {
 });
 
 describe("a saved project's models", () => {
-  const STEPS = { script: "text", reference_image: "image", keyframe: "image", voice: "speech" };
-  const old = { platform: "fake", model_id: "old" };
+  const RULED = {
+    model_steps: {
+      ...{ script: "text", reference_image: "image", plate: "image", keyframe: "image" },
+      ...{ voice: "speech", lipsync: "lipsync" },
+    },
+    steps: [...RULES.steps, { ...RULES.steps[0], name: "plate", label: "Plate" }],
+  };
+  const FAKE = [
+    apiModel({ type: "text", id: "writer", is_default: true }),
+    apiModel({ type: "image", id: "small", is_default: true }),
+    apiModel({ type: "image", id: "large" }),
+  ];
+  const chosen = (model_id: string) => ({ platform: "fake", model_id });
+  const ref = (modelId: string) => ({ platform: "fake", modelId });
 
-  it("are the models its steps use, by type", () => {
-    const choices = { script: { platform: "fake", model_id: "writer" }, reference_image: old, keyframe: old };
-    expect(modelsByType(choices, STEPS)).toEqual({
-      text: { platform: "fake", modelId: "writer" },
-      image: { platform: "fake", modelId: "old" },
+  it("are the models its workflow's steps use, by type, each with its steps", () => {
+    const choices = {
+      ...{ script: chosen("writer"), reference_image: chosen("small"), plate: chosen("old"), keyframe: chosen("large") },
+      ...{ end_frame: chosen("small"), voice: chosen("reader"), lipsync: chosen("mouth") },
+    };
+    const rules = { ...RULED, model_steps: { ...RULED.model_steps, end_frame: "image" } };
+    // The film as it's set here doesn't run the plate step.
+    expect(stepModels(choices, rules, FILM, FAKE)).toEqual({
+      text: [{ model: ref("writer"), steps: ["Script"] }],
+      image: [
+        { model: ref("small"), steps: ["Reference images", "End frame"] },
+        { model: ref("large"), steps: ["Keyframe"] },
+      ],
+      speech: [{ model: ref("reader"), steps: ["Voice"] }],
+      lipsync: [{ model: ref("mouth"), steps: ["Lip sync"] }],
+    });
+    // A workflow that runs no step of a type: all of the type's.
+    const own = stepModels(choices, rules, SPOKEN_FILM, FAKE);
+    expect(own.speech).toEqual([{ model: ref("reader"), steps: ["Voice"] }]);
+    expect(own.lipsync).toEqual([{ model: ref("mouth"), steps: ["Lip sync"] }]);
+  });
+
+  it("are the default for a step without one saved, which isn't known once it isn't offered", () => {
+    const staged = { ...FILM, steps: [...FILM.steps, "plate"] };
+    const choices = { reference_image: chosen("large"), keyframe: chosen("large") };
+    expect(stepModels(choices, RULED, staged, FAKE).image).toEqual([
+      { model: ref("large"), steps: ["Reference images", "Keyframe"] },
+      { model: ref("small"), steps: ["Plate"] },
+    ]);
+    expect(stepModels(choices, RULED, staged, [FAKE[2]]).image).toEqual([
+      { model: ref("large"), steps: ["Reference images", "Keyframe"] },
+      { model: null, steps: ["Plate"] },
+    ]);
+  });
+
+  const own: OwnModels = {
+    text: [{ model: null, steps: ["Script"] }],
+    image: [
+      { model: ref("small"), steps: ["Reference images"] },
+      { model: ref("large"), steps: ["Keyframe"] },
+    ],
+  };
+
+  it("are in use until another is chosen, the first step's standing for its type", () => {
+    expect(modelsByType(own)).toEqual({ text: undefined, image: ref("small") });
+    expect(modelsInUse(own, {}, "image")).toEqual([ref("small"), ref("large")]);
+    expect(modelsInUse(own, { image: ref("large") }, "image")).toEqual([ref("large")]);
+    expect(modelsInUse(own, {}, "text")).toEqual([undefined]);
+    expect(modelsInUse(undefined, {}, "image")).toEqual([]);
+  });
+
+  it("change only for a type chosen in the form, on each step that uses another or has none", () => {
+    const choices = { reference_image: chosen("small"), keyframe: chosen("large") };
+    const models = { image: ref("large"), text: ref("writer") };
+    expect(changedStepModels(choices, RULED.model_steps, { models, chosenTypes: [] })).toEqual([]);
+    expect(changedStepModels(choices, RULED.model_steps, { models, chosenTypes: ["image"] })).toEqual([
+      ["reference_image", chosen("large")],
+      ["plate", chosen("large")],
+    ]);
+  });
+
+  it("are kept by an option of their own where the steps use different ones, with a note listing them", () => {
+    const used = [
+      { model: ref("small"), steps: ["Reference images", "End frame"] },
+      { model: ref("old"), steps: ["Keyframe"] },
+      { model: null, steps: ["Plate"] },
+    ];
+    const list =
+      "Reference images, End frame: small (fake); Keyframe: old (fake), not offered any more; " +
+      "Plate: the default, not offered any more.";
+    expect(keptModels(FAKE, used, undefined)).toEqual({
+      option: "Each step keeps its own",
+      note: `Its steps use different models. ${list} A model chosen here is set for all of them.`,
+    });
+    expect(keptModels(FAKE, used, ref("small"))).toEqual({
+      option: "Each step keeps its own",
+      note: `Saving sets this model for all its steps, which use different ones now. ${list}`,
     });
   });
 
-  const image = (modelId: string) => ({ image: { platform: "fake", modelId } });
-  const canRun = [apiModel({ type: "image", id: "old" }), apiModel({ type: "image", id: "new" })];
-
-  it("change on each step of a type that uses another", () => {
-    // The keyframe step already uses the new model; voice has none chosen, so it stays.
-    const choices = { reference_image: old, keyframe: { platform: "fake", model_id: "new" } };
-    expect(changedStepModels(choices, STEPS, image("new"), canRun)).toEqual([
-      ["reference_image", { platform: "fake", model_id: "new" }],
-    ]);
-    // A step without a choice of its own, such as one added since the project was made, is given the type's too.
-    expect(changedStepModels(choices, { ...STEPS, plate: "image" }, image("old"), canRun)).toEqual([
-      ["keyframe", { platform: "fake", model_id: "old" }],
-      ["plate", { platform: "fake", model_id: "old" }],
-    ]);
+  it("are kept by an option of their own where one isn't offered any more", () => {
+    const used = [{ model: ref("old"), steps: ["Keyframe"] }];
+    expect(keptModels(FAKE, used, undefined)).toEqual({
+      option: "old (fake), not offered any more",
+      note: "old (fake) isn't offered any more. The project keeps it until you choose another.",
+    });
+    expect(keptModels(FAKE, used, ref("small"))).toEqual({
+      option: "old (fake), not offered any more",
+      note: "Saving replaces old (fake), which isn't offered any more, so it can't be chosen again.",
+    });
+    const unknown = [{ model: null, steps: ["Script"] }];
+    expect(keptModels(FAKE, unknown, undefined)).toEqual({
+      option: "The default, not offered any more",
+      note: "The default isn't offered any more. The project keeps it until you choose another.",
+    });
+    expect(keptModels(FAKE, unknown, ref("writer"))?.note).toBe(
+      "Saving replaces the default, which isn't offered any more, so it can't be chosen again.",
+    );
   });
 
-  it("stay as they are when the project's own model can't run now, and nobody chose another", () => {
-    const steps = { ...STEPS, plate: "image" };
-    const choices = { reference_image: old, keyframe: { platform: "fake", model_id: "new" } };
+  it("need no option of their own where the steps use one that's offered, even one that can't run", () => {
     const why = { unavailable: "Not installed on this server", unavailable_kind: "not_installed" as const };
-    const oldCant = [apiModel({ type: "image", id: "old", ...why }), canRun[1]];
-    expect(changedStepModels(choices, steps, image("old"), oldCant)).toEqual([]);
-    expect(changedStepModels(choices, steps, image("new"), oldCant).map(([step]) => step)).toEqual([
-      "reference_image",
-      "plate",
-    ]);
-    // One chosen here that can't run any more is still sent, for the API to say why.
-    const newCant = [canRun[0], apiModel({ type: "image", id: "new", ...why })];
-    expect(changedStepModels({ reference_image: old }, { reference_image: "image" }, image("new"), newCant)).toEqual([
-      ["reference_image", { platform: "fake", model_id: "new" }],
-    ]);
+    const used = [{ model: ref("large"), steps: ["Keyframe"] }];
+    expect(keptModels([apiModel({ type: "image", id: "large", ...why })], used, undefined)).toBeNull();
+    expect(keptModels(FAKE, used, ref("small"))).toBeNull();
+    // A new project has none.
+    expect(keptModels(FAKE, [], ref("small"))).toBeNull();
   });
 });
 
@@ -643,9 +730,12 @@ describe("names and aspect ratios", () => {
     expect(nameWords("!!!")).toBe("");
   });
 
-  it("offers the ratios both chosen models can make, in the video model's order", () => {
-    expect(commonAspectRatios(["1:1", "16:9", "4:3"], ["16:9", "9:16", "1:1"])).toEqual(["16:9", "1:1"]);
-    expect(commonAspectRatios([], ["16:9"])).toEqual(FALLBACK_ASPECT_RATIOS);
+  it("offers the ratios all the models in use can make, in the first one's order", () => {
+    expect(commonAspectRatios([["16:9", "9:16", "1:1"], ["1:1", "16:9", "4:3"]])).toEqual(["16:9", "1:1"]);
+    expect(commonAspectRatios([["16:9", "9:16", "1:1"], ["1:1", "16:9", "4:3"], ["1:1"]])).toEqual(["1:1"]);
+    expect(commonAspectRatios([["16:9", "9:16"]])).toEqual(["16:9", "9:16"]);
+    expect(commonAspectRatios([["16:9"], []])).toEqual(FALLBACK_ASPECT_RATIOS);
+    expect(commonAspectRatios([])).toEqual(FALLBACK_ASPECT_RATIOS);
   });
 });
 
@@ -689,6 +779,8 @@ describe("unsaved changes", () => {
     ["an entry removed", { characters: [] }],
     ["an extra image's label", { characters: [{ ...mara, extraImages: [{ label: "Back view", image: null }] }] }],
     ["a track's owner", { tracks: [{ ...STARTED.tracks[0], owner: null }] }],
+    ["a model chosen", { models: { text: { platform: "openai", modelId: "gpt-2" } } }],
+    ["the same model chosen for all of a type's steps", { chosenTypes: ["text"] }],
     ["a seed set", { seeds: { image: 7, text: 3 } }],
     ["a workflow's option", { workflowChoices: { sound: "video" } }],
     ["a file where there was none", { tracks: [{ ...STARTED.tracks[0], file: file("theme.mp3", "audio/mpeg") }] }],

@@ -117,6 +117,7 @@ const UNCHANGED: ProjectInput = {
   narratorVoiceSample: null,
   narratorVoiceConsent: false,
   models: { image: { platform: "fake", modelId: "old-image" }, speech: SPEECH },
+  chosenTypes: [],
   seeds: {},
   workflow: "film",
   workflowChoices: {},
@@ -168,15 +169,13 @@ it("sends only the project's fields that changed", async () => {
   });
 });
 
-it("saves the rest when the project's own model can't run here, leaving a step with its own or none", async () => {
+it("leaves the models of a type nobody chose one for, whatever its steps have", async () => {
   const choices: Project["model_choices"] = {
     ...SAVED.model_choices,
     keyframe: { platform: "fake", model_id: "other-image" },
   };
   delete choices.end_frame;
   vi.mocked(getProject).mockResolvedValue({ ...SAVED, model_choices: choices });
-  const why = { unavailable: "Not installed on this server", unavailable_kind: "not_installed" as const };
-  vi.mocked(listModels).mockResolvedValue([apiModel({ type: "image", id: "old-image", ...why })]);
   await redirectOf(save({ ...UNCHANGED, title: "Night Signals", seeds: { image: 7 } }));
   expect(updateProject).toHaveBeenCalledWith("t1", "night-signal", { title: "Night Signals" });
   expect(setStepModel).not.toHaveBeenCalled();
@@ -185,13 +184,27 @@ it("saves the rest when the project's own model can't run here, leaving a step w
 
 it("sets a type's new model on each of its steps", async () => {
   const image = { platform: "fake", modelId: "new-image" };
-  await redirectOf(save({ ...UNCHANGED, models: { ...UNCHANGED.models, image } }));
+  await redirectOf(save({ ...UNCHANGED, models: { ...UNCHANGED.models, image }, chosenTypes: ["image"] }));
   const model = { platform: "fake", model_id: "new-image" };
   expect(vi.mocked(setStepModel).mock.calls).toEqual([
     ["t1", "night-signal", "reference_image", model],
     ["t1", "night-signal", "keyframe", model],
     ["t1", "night-signal", "end_frame", model],
   ]);
+});
+
+it("finishes a model's change that stopped halfway, or says why the model can't be set any more", async () => {
+  // The save that stopped set the reference images' model; since then the model can't run.
+  const model = { platform: "fake", model_id: "new-image" };
+  const choices = { ...SAVED.model_choices, reference_image: model };
+  vi.mocked(getProject).mockResolvedValue({ ...SAVED, model_choices: choices });
+  const why = { unavailable: "Fake's API key isn't set", unavailable_kind: "api_key" as const };
+  vi.mocked(listModels).mockResolvedValue([apiModel({ type: "image", id: "new-image", ...why })]);
+  vi.mocked(setStepModel).mockRejectedValue(new ApiError(400, "fake/new-image can't run: Fake's API key isn't set"));
+  const image = { platform: "fake", modelId: "new-image" };
+  const state = await save({ ...UNCHANGED, models: { ...UNCHANGED.models, image }, chosenTypes: ["image"] });
+  expect(vi.mocked(setStepModel).mock.calls).toEqual([["t1", "night-signal", "keyframe", model]]);
+  expect(state).toEqual({ error: "fake/new-image can't run: Fake's API key isn't set" });
 });
 
 it("sets the seeds that changed, of the models and the entries", async () => {

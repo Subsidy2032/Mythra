@@ -717,11 +717,10 @@ def test_what_a_scene_made_from_an_image_leaves_out_what_its_workflow_doesnt_hav
     assert pipeline.made_from(project_id, scene, Action("set", Target.for_asset("location", "town"))) == []
 
 
-@pytest.mark.parametrize(("shots", "status"), [
-    (["shot_01"], "succeeded"), (["shot_02"], "failed"), (None, "failed"),
-], ids=["another shot", "its shot", "every shot"])
-def test_a_failed_change_of_some_of_a_scripts_shots_stops_only_theirs(live_pipeline, live_queue, live_sessions,
-                                                                      live_project, kit, shots, status):
+@pytest.mark.parametrize("shots", [["shot_01"], None], ids=["another shot", "every shot"])
+def test_a_failed_change_of_a_script_stops_what_was_to_be_made_from_it(live_pipeline, live_queue, live_sessions,
+                                                                       live_project, kit, shots):
+    # Of another shot too: what a shot is made from can come from the others' words (a staging, say).
     scene = video_ready(live_pipeline, live_project)
     live_queue.enqueue_change(live_project, SCRIPT, 1, "Make it funnier", shots=shots)
     job = live_queue.enqueue_run(live_project, scene, "run", step="keyframe", shot="shot_02")
@@ -731,9 +730,10 @@ def test_a_failed_change_of_some_of_a_scripts_shots_stops_only_theirs(live_pipel
     run_until_idle(make_worker(live_pipeline, live_queue), live_queue, live_project)
 
     finished = live_queue.get(job.id)
-    error = None if status == "succeeded" else why_not_made("keyframe of scene 1, Shot 2", "script of scene 1")
-    assert (finished.status, finished.error) == (status, error)
-    assert len(kit.calls_of(ModelType.IMAGE)) == images + (status == "succeeded")
+    assert (finished.status, finished.error) == (
+        "failed", why_not_made("keyframe of scene 1, Shot 2", "script of scene 1")
+    )
+    assert len(kit.calls_of(ModelType.IMAGE)) == images
 
 
 def test_a_target_uses_the_take_another_change_made_after_one_failed(live_pipeline, live_queue, live_sessions,

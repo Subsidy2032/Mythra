@@ -1357,6 +1357,8 @@ function ModelChoice({
           value={chosenKey}
           disabled={disabled}
           title={title}
+          // A refresh or Back mustn't put back what the state doesn't have (Fields start afresh in docs/client.md).
+          autoComplete="off"
           onChange={(event) => {
             const { platform, modelId } = modelRef(event.target.value);
             onChoose({ platform, model_id: modelId });

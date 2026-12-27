@@ -6,6 +6,7 @@ import {
   asAlice,
   formError,
   jobsBar,
+  leaveAndComeBack,
   logIn,
   moveJobs,
   openScene,
@@ -764,6 +765,23 @@ test("a step's model is changed for the whole project from an output's takes", a
   expect(saved.model_choices.reference_image).toEqual({ platform: "fake", model_id: "fake-image" });
 });
 
+test("a step's model changed meanwhile shows on Back, not the one chosen before", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await openScene(page);
+  await shots(page).nth(1).getByRole("link", { name: /^Keyframe/ }).click();
+  const model = drawer(page).getByLabel(/^Keyframe model/);
+  await model.selectOption("fake/fake-image-wide");
+  // Saved, and the panel shows it.
+  await expect(drawer(page).getByLabel(/^Seed/)).toHaveCount(0);
+  await expect(model).toHaveValue("fake/fake-image-wide");
+
+  await leaveAndComeBack(page, model, () =>
+    call("PUT", "/projects/night-signal/models/keyframe", { data: { platform: "fake", model_id: "fake-image" } }),
+  );
+  await expect(drawer(page).getByLabel(/^Seed/)).toBeVisible();
+  await expect(model).toHaveValue("fake/fake-image");
+});
+
 test("a reference image is made from the project's page", async ({ page, request }) => {
   await project(request);
   await logIn(page, "alice", ALICE_PASSWORD);
@@ -822,6 +840,26 @@ test("the script is edited shot by shot, and what changed goes out of date", asy
   expect(script.shots[0].first_frame).toBe("The lighthouse, its lamp dark");
   expect(script.shots[0].sounds.map((sound: { description: string }) => sound.description)).toEqual(["A gull cries", "Thunder"]);
   expect(script.shots[1]).toMatchObject({ line_kind: "dialogue", speaker: "mara", line: "It's them." });
+});
+
+test("the script editor starts from the saved script on Back, not from what was typed", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  await openScene(page);
+  await page.goto("/projects/night-signal/scenes/1/script");
+  const first = page.getByRole("group", { name: "Shot 1", exact: true });
+  const frame = first.getByLabel(/^First frame/);
+  const line = first.getByLabel("Line");
+  await expect(line).toHaveValue("");
+  await first.getByLabel("What happens").fill("The lighthouse at dawn");
+  await frame.fill("The lighthouse, its lamp dark");
+  await line.selectOption({ label: "Said by Mara" });
+
+  // The shots' reference images never get their answer, which would draw every field again from the form's state.
+  await page.route("**/scenes/1/script", (route) => (route.request().method() === "POST" ? undefined : route.continue()));
+  await leaveAndComeBack(page, frame);
+  await expect(first.getByLabel("What happens")).toHaveValue("The lighthouse at dusk");
+  await expect(frame).toHaveValue("");
+  await expect(line).toHaveValue("");
 });
 
 test("a shot gets an end frame and matches an earlier shot in the script editor", async ({ page, request }) => {

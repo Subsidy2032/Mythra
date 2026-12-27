@@ -67,6 +67,8 @@ function DefaultModelField({ type, current, models }: { type: ModelType; current
         <select
           value={current ? keyOf(current) : ""}
           disabled={pending || offered.length === 0}
+          // A refresh or Back mustn't put back what the state doesn't have (Fields start afresh in docs/client.md).
+          autoComplete="off"
           onChange={(event) => choose(event.target.value)}
         >
           {!current && <option value="">None</option>}

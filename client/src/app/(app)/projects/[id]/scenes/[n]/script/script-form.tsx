@@ -133,7 +133,13 @@ export function ScriptForm({
   const tracksOf = (kind: Track["kind"]) => bible.tracks.filter((track) => track.kind === kind);
   return (
     <RailLayout title={`${capitalized(names.scene)} ${place} script`} items={rail}>
-      <form className={`${styles.form} ${controls.fields}`} onSubmit={submit} noValidate>
+      <form
+        className={`${styles.form} ${controls.fields}`}
+        onSubmit={submit}
+        noValidate
+        // A refresh or Back mustn't put back what the state doesn't have (Fields start afresh in docs/client.md).
+        autoComplete="off"
+      >
         <header>
           <Link href={back} className={styles.back}>
             ← {projectTitle}, {names.scene} {place}

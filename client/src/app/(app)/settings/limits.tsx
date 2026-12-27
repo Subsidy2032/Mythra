@@ -68,7 +68,14 @@ function LimitRow({ info }: { info: LimitInfo }) {
     save(() => saveLimit(info.name, fields));
   }
   return (
-    <form className={styles.limit} onSubmit={submit} role="group" aria-label={info.name}>
+    <form
+      className={styles.limit}
+      onSubmit={submit}
+      role="group"
+      aria-label={info.name}
+      // A refresh or Back mustn't put back what the state doesn't have (Fields start afresh in docs/client.md).
+      autoComplete="off"
+    >
       <div className={styles.limitName}>
         <span className={styles.modelName}>
           {/* A model's name may break after its platform, before the rest has to break anywhere. */}

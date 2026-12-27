@@ -30,6 +30,8 @@ from server.db.tables import (
     ProjectRow,
     PropRow,
     SceneRow,
+    SlotRow,
+    TakeRow,
 )
 from server.logs import log_event
 from server.production.limits import Limit
@@ -297,6 +299,21 @@ class JobQueue:
                 query = query.where(JobRow.status.in_(statuses))
             return _jobs(session, session.scalars(query))
 
+    def failed_changes(self, job: Job) -> list[Job]:
+        """The changes of takes a job was queued behind that failed since, oldest first, as long as the take in use is
+        one from before that: the one the job wasn't to be made from (see Worker._claim). A change that failed at the
+        very moment the job was queued counts as failed before it."""
+        query = select(JobRow).where(
+            JobRow.project_id == job.project_id,
+            JobRow.status == "failed",
+            JobRow.kind == "change_take",
+            JobRow.id < job.id,
+            # Both are the database's times.
+            JobRow.finished_at > job.created_at,
+        ).order_by(JobRow.id)
+        with self.sessions() as session:
+            return [change for change in _jobs(session, session.scalars(query)) if _left_as_it_was(session, change)]
+
     def generations(self, project_id: str) -> list[tuple[int, Action]]:
         """What the project's jobs are generating now, as (job ID, action), in the order they started."""
         with self.sessions() as session:
@@ -549,6 +566,19 @@ def _generation_action(row: GenerationRow) -> Action:
         image=row.asset_image,
     )
     return Action(row.step, target)
+
+
+def _left_as_it_was(session: Session, change: Job) -> bool:
+    """Whether the output of a change that failed still has a take from before that in use: not one made since (by a
+    second change, a redo, by hand), nor the change's own, which its worker can stop just after making. False for an
+    output deleted since."""
+    action = change.change_action()
+    in_use = and_(SlotRow.id == TakeRow.slot_id, SlotRow.selected == TakeRow.number)
+    before = select(TakeRow.number).join(SlotRow, in_use).where(
+        target_matches(SlotRow, change.project_id, action.step, action.target),
+        TakeRow.created_at <= change.finished_at,
+    )
+    return not change.progress and session.scalar(before) is not None
 
 
 def _jobs(session: Session, rows: Iterable[JobRow]) -> list[Job]:

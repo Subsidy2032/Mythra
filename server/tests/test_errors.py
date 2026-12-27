@@ -1,20 +1,23 @@
 """How failures are told to the person making the film and to the log: providers' errors sorted by kind, and what a
 failed step, job or request says (see server/clients/errors.py and server/production/failures.py)."""
 
+import http.client
 import io
 import json
 import logging
+import ssl
 import urllib.error
 import urllib.request
 from email.message import Message
 
 import pytest
+from conftest import Answer, CutOffAnswer, http_error, met
 from test_suggestions import DRAFT, kit_defaults  # noqa: F401 (a fixture)
 
 from server.clients.base_client import MissingApiKeyError, NotInstalledError, PlatformNotRunError
 from server.clients.byteplus_client import modelark_api
 from server.clients.elevenlabs_client import elevenlabs_api
-from server.clients.errors import ProviderError, RateLimit, http_kind
+from server.clients.errors import ProviderError, RateLimit, http_kind, http_passes, not_reached, passes
 from server.clients.google_client import gemini_api
 from server.clients.kling_client import kling_api
 from server.clients.local_client import ollama_text
@@ -268,6 +271,54 @@ def test_a_provider_that_stops_answering_is_busy_not_mythras_fault(monkeypatch, 
     error = raised(call)
     assert error.kind == "busy" and said in str(error)
     assert failure_of(error).expected
+
+
+@pytest.mark.parametrize("call", [
+    lambda: kling_api.create_task("key", "/omni-video/kling-4.0", {}),
+    openai_images,
+    lambda: sync_api.create_generation("key", {}, {}),
+    lambda: modelark_api.create_task("key", {}),
+])
+@pytest.mark.parametrize(("problem", "said"), [
+    (CutOffAnswer, "stopped partway through its answer: IncompleteRead(7 bytes read, 100 more expected)"),
+    (lambda: Answer(b"<html>Bad gateway</html>"), "gave an answer that can't be read: Expecting value"),
+    (lambda: Answer(b'{"id": "\xff'), "gave an answer that can't be read: 'utf-8' codec can't decode"),
+    (lambda: http.client.BadStatusLine("<html>Bad gateway"), "gave an answer that can't be read: BadStatusLine"),
+    (lambda: http_error(503, CutOffAnswer()), "(HTTP 503)"),
+])
+def test_an_answer_that_cant_be_read_whole_is_busy_not_mythras_fault(monkeypatch, call, problem, said):
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout: met(problem))
+    error = raised(call)
+    assert error.kind == "busy" and said in str(error) and "html" not in str(error)
+    assert failure_of(error).expected
+
+
+def test_which_failures_pass():
+    assert [status for status in (400, 401, 402, 403, 404, 408, 409, 410, 422, 429, 500, 503, 524, 529)
+            if http_passes(status)] == [408, 500, 503, 524, 529]
+    untrusted = ssl.SSLCertVerificationError(1, "certificate verify failed")
+    assert passes(http_error(503)) and passes(TimeoutError()) and passes(http.client.IncompleteRead(b""))
+    assert passes(urllib.error.URLError(ConnectionRefusedError(111, "Connection refused")))
+    assert not passes(http_error(404))
+    assert not passes(untrusted) and not passes(urllib.error.URLError(untrusted))
+    assert not passes(http.client.InvalidURL("nonnumeric port"))
+
+
+def test_only_a_busy_provider_can_be_failing_for_the_moment():
+    assert ProviderError("busy", "HTTP 503", passing=True).passing
+    assert not ProviderError("busy", "HTTP 409").passing
+    for kind in ("refused", "setup", "invalid", "failed"):
+        assert not ProviderError(kind, "HTTP 503", passing=True).passing
+
+
+def test_a_call_that_got_no_answer_is_told_without_the_address_asked():
+    # A finished task's file has a signed link, which http.client and a redirect's refusal repeat.
+    link = "https://files.example/a b.mp4?sig=secret"
+    assert not_reached(http.client.InvalidURL(f"URL can't contain control characters. {link!r}")) == (
+        "can't be asked: the address isn't a valid one"
+    )
+    redirect = f"Found - Redirection to url '{link}' is not allowed"
+    assert not_reached(urllib.error.HTTPError(link, 302, redirect, Message(), None)) == "answered HTTP 302"
 
 
 # What the person is told

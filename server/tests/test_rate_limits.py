@@ -2,7 +2,10 @@
 which refused requests may be asked for again from the start, since a wrong answer pays for something twice."""
 
 import functools
+import http.client
 import json
+import logging
+import ssl
 import urllib.error
 import urllib.request
 from email.message import Message
@@ -11,7 +14,7 @@ from io import BytesIO
 import anthropic
 import httpx2
 import pytest
-from conftest import rate_limited
+from conftest import PASSING, PROVIDERS_WORDS, Answer, http_error, met, rate_limited
 
 from server.clients.anthropic_client.anthropic_client import AnthropicClient, claude, refusal
 from server.clients.byteplus_client import modelark_api
@@ -22,8 +25,10 @@ from server.clients.kling_client import kling_api
 from server.clients.openai_client import openai_api, openai_text_client
 from server.clients.rate_limits import asked_again, rate_limit_of, retry_after, wait_after
 from server.clients.sync_client import sync_api
+from server.logs import ROOT_LOGGER
 
-URL = "https://files.example/output.mp4"
+# A signed link, as the providers give to what they made.
+URL = "https://files.example/output.mp4?sig=secret"
 
 
 # What an answer says
@@ -127,9 +132,47 @@ def test_a_wait_past_the_time_left_isnt_begun(clock):
     assert clock.slept == []
 
 
-def test_any_other_problem_isnt_asked_again(clock):
+def passing(detail: str = "HTTP 503") -> ProviderError:
+    return ProviderError("busy", detail, passing=True)
+
+
+def test_a_failure_that_passes_is_asked_again_for_5_minutes(clock):
+    assert asked_again(asking(*[passing()] * 5, "done"), 1800) == "done"
+    assert clock.slept == [10, 20, 40, 80, 150]
+
+    clock.now, clock.slept = 0.0, []
+    last = passing("the last")
+    with pytest.raises(ProviderError) as raised:
+        asked_again(asking(*[passing()] * 5, last), 1800)
+    assert raised.value is last
+    assert clock.now == LONGEST_WAIT
+
+
+def test_a_failure_that_passes_isnt_asked_again_past_the_tasks_own_time(clock):
+    last = passing("the last")
+    with pytest.raises(ProviderError) as raised:
+        asked_again(asking(*[passing()] * 4, last), 100)
+    assert raised.value is last
+    assert clock.slept == [10, 20, 40, 30]
+
+
+def test_a_rate_limit_between_failures_starts_their_5_minutes_over(clock):
+    ask = asking(passing(), rate_limited(290, nothing_made=False), passing(), "done")
+    assert asked_again(ask, 1800) == "done"
+    assert clock.slept == [10, 290, 40]
+
+
+@pytest.mark.parametrize("error", [
+    ProviderError("busy", "HTTP 409"),
+    # Whatever the answer's status, its code says that asking again won't help.
+    ProviderError("setup", "HTTP 503", passing=True),
+    ProviderError("refused", "HTTP 500", passing=True),
+    ProviderError("invalid", "HTTP 500", passing=True),
+    ProviderError("failed", "HTTP 500", passing=True),
+])
+def test_any_other_problem_isnt_asked_again(clock, error):
     with pytest.raises(ProviderError):
-        asked_again(asking(ProviderError("busy", "HTTP 503")), 1800)
+        asked_again(asking(error), 1800)
     assert clock.slept == []
 
 
@@ -159,7 +202,8 @@ def refusing(monkeypatch, clock):
     return requests
 
 
-@pytest.mark.parametrize("submit", [
+# Every request that asks for something to be made.
+SUBMISSIONS = [
     lambda: openai_api.post("/images/generations", {"model": "m"}, "key"),
     lambda: openai_api.post("/responses", {"model": "m"}, "key"),
     lambda: gemini_api.create_interaction({"model": "m"}, "key"),
@@ -170,7 +214,10 @@ def refusing(monkeypatch, clock):
     lambda: elevenlabs_api.text_to_speech("key", "voice", {}),
     lambda: elevenlabs_api.compose_music("key", {}),
     lambda: elevenlabs_api.sound_effect("key", {}),
-])
+]
+
+
+@pytest.mark.parametrize("submit", SUBMISSIONS)
 def test_a_refused_request_that_submits_made_nothing(refusing, submit):
     with pytest.raises(ProviderError) as raised:
         submit()
@@ -203,6 +250,38 @@ def test_any_other_refused_request_may_be_about_something_paid_for(refusing, ask
     assert [request.get_method() for request in asked] == ["GET"]
 
 
+@pytest.fixture
+def meeting(monkeypatch, clock):
+    """Has every request meet a problem, the first times requests or all of them, then get an answer; the requests are
+    recorded, with when each was made."""
+
+    def start(problem, times: int | None = None, answer: bytes = b""):
+        requests = []
+
+        def respond(request, timeout):
+            requests.append((request.get_method(), request.full_url, clock.now))
+            return met(problem) if times is None or len(requests) <= times else Answer(answer)
+
+        monkeypatch.setattr(urllib.request, "urlopen", respond)
+        return requests
+
+    return start
+
+
+@pytest.mark.parametrize("problem", PASSING)
+@pytest.mark.parametrize("submit", SUBMISSIONS)
+def test_a_request_that_submits_is_never_sent_again_after_a_failure_that_passes(meeting, clock, submit, problem):
+    # It may have been taken, and paid for, all the same.
+    requests = meeting(PASSING[problem])
+    # Gemini's and ElevenLabs' clients don't sort an answer that's cut off.
+    with pytest.raises((ProviderError, http.client.IncompleteRead)) as raised:
+        submit()
+    assert [method for method, _, _ in requests] == ["POST"]
+    assert clock.slept == []
+    # Nor does the worker start its target over.
+    assert getattr(raised.value, "rate_limit", None) is None
+
+
 def test_a_refused_cancel_isnt_a_refused_submission(refusing):
     # It's a POST, as a submission is.
     with pytest.raises(ProviderError) as raised:
@@ -211,14 +290,6 @@ def test_a_refused_cancel_isnt_a_refused_submission(refusing):
 
 
 # Asking again in place
-
-
-class Response(BytesIO):
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return None
 
 
 STATUSES = {
@@ -239,8 +310,8 @@ def refused_first(monkeypatch, times: int, answer: bytes):
     def respond(request, timeout):
         requests.append(request)
         if len(requests) <= times:
-            raise urllib.error.HTTPError(request.full_url, 429, "Refused", Message(), Response(b"{}"))
-        return Response(answer)
+            raise urllib.error.HTTPError(request.full_url, 429, "Refused", Message(), Answer(b"{}"))
+        return Answer(answer)
 
     monkeypatch.setattr(urllib.request, "urlopen", respond)
     return requests
@@ -284,15 +355,147 @@ def test_a_finished_tasks_file_is_asked_for_again_for_a_few_minutes(monkeypatch,
     assert clock.now == LONGEST_WAIT
 
 
-def test_a_file_that_isnt_there_isnt_asked_for_again(monkeypatch, clock):
-    def missing(request, timeout):
-        raise urllib.error.HTTPError(request.full_url, 404, "Not Found", Message(), Response(b""))
+# An answer that isn't JSON (a proxy's page, or one cut off with nothing to say so) passes too, where JSON is read.
+UNREADABLE = {
+    "a page": lambda: Answer(b"<html>Bad gateway</html>"),
+    "not text": lambda: Answer(b'{"id": "\xff'),
+}
+DOWNLOADS = {"kling": kling_api.download, "modelark": modelark_api.download, "sync": sync_api.download}
 
-    monkeypatch.setattr(urllib.request, "urlopen", missing)
+
+@pytest.mark.parametrize("problem", PASSING | UNREADABLE)
+@pytest.mark.parametrize("provider", STATUSES)
+def test_a_status_that_meets_a_failure_that_passes_is_asked_for_again(meeting, clock, provider, problem):
+    wait_for, done = STATUSES[provider]
+    requests = meeting((PASSING | UNREADABLE)[problem], 2, json.dumps(done).encode())
+
+    assert wait_for()["status"] in ("succeeded", "COMPLETED", "completed")
+
+    assert [method for method, _, _ in requests] == ["GET"] * 3
+    assert clock.slept[-2:] == [10, 20]
+
+
+@pytest.mark.parametrize("problem", PASSING)
+@pytest.mark.parametrize("provider", DOWNLOADS)
+def test_a_file_that_meets_a_failure_that_passes_is_asked_for_again(meeting, clock, provider, problem):
+    requests = meeting(PASSING[problem], 2, b"the video")
+    assert DOWNLOADS[provider](URL) == b"the video"
+    assert [url for _, url, _ in requests] == [URL] * 3
+    assert clock.slept == [10, 20]
+
+
+@pytest.mark.parametrize("provider", STATUSES)
+def test_a_status_that_always_fails_is_given_up_on_5_minutes_after_its_first_failure(meeting, clock, provider):
+    wait_for, _ = STATUSES[provider]
+    requests = meeting(PASSING["HTTP 503"])
+
     with pytest.raises(ProviderError) as raised:
-        kling_api.download(URL)
+        wait_for()
+
+    assert (raised.value.kind, raised.value.rate_limit) == ("busy", None)
+    first = requests[0][2]
+    assert [when - first for method, _, when in requests if method == "GET"] == [0, 10, 30, 70, 150, 300]
+
+
+@pytest.mark.parametrize(("ask", "looks", "seconds"), [
+    *((STATUSES[provider][0], 4, 540) for provider in ("kling", "modelark", "sync")),
+    # Each look, and the cancel, takes a minute at most.
+    (STATUSES["openai"][0], 5, 480),
+    *((functools.partial(download, URL), 3, 390) for download in DOWNLOADS.values()),
+], ids=[*STATUSES, *(f"{provider}'s file" for provider in DOWNLOADS)])
+def test_a_provider_that_never_answers_is_given_up_on_before_a_stopping_worker_is_killed(monkeypatch, clock, ask,
+                                                                                       looks, seconds):
+    started = []
+
+    def hang(request, timeout):
+        started.append((request.get_method(), clock.now))
+        clock.now += timeout
+        raise TimeoutError("The read operation timed out")
+
+    monkeypatch.setattr(urllib.request, "urlopen", hang)
+    with pytest.raises(ProviderError, match="didn't answer in time"):
+        ask()
+
+    assert [method for method, _ in started].count("GET") == looks
+    assert clock.now - started[0][1] == seconds
+    # The 10 minutes of stop_grace_period in compose.yaml.
+    assert seconds < 600
+
+
+def untrusted() -> urllib.error.URLError:
+    return urllib.error.URLError(ssl.SSLCertVerificationError(1, "certificate verify failed"))
+
+
+FINAL = {
+    **{f"HTTP {status}": lambda status=status: http_error(status) for status in (400, 401, 403, 404, 409, 410)},
+    "untrusted certificate": untrusted,
+    "not an address": lambda: http.client.InvalidURL(f"URL can't contain control characters. {URL!r}"),
+}
+
+
+@pytest.mark.parametrize("problem", FINAL)
+@pytest.mark.parametrize("ask", [
+    *(wait_for for wait_for, _ in STATUSES.values()),
+    *(functools.partial(download, URL) for download in DOWNLOADS.values()),
+], ids=[*STATUSES, *(f"{provider}'s file" for provider in DOWNLOADS)])
+def test_a_final_answer_is_asked_for_once(meeting, clock, ask, problem):
+    requests = meeting(FINAL[problem])
+    with pytest.raises(ProviderError) as raised:
+        ask()
+    assert [method for method, _, _ in requests].count("GET") == 1
+    # At most the wait before the first look.
+    assert len(clock.slept) <= 1
     assert raised.value.rate_limit is None
-    assert clock.slept == []
+    # Neither the person nor the log is given the signed link.
+    assert "secret" not in str(raised.value) and "secret" not in raised.value.message
+
+
+def test_a_task_its_provider_says_failed_is_asked_about_once(meeting, clock):
+    requests = meeting(PASSING["HTTP 503"], 0, json.dumps({"id": "task-1", "status": "failed"}).encode())
+    assert modelark_api.wait_for("key", "task-1")["status"] == "failed"
+    assert (len(requests), clock.slept) == (1, [])
+
+
+def test_klings_servers_failing_inside_a_200_answer_pass_too(meeting, clock):
+    wait_for, done = STATUSES["kling"]
+    failing = json.dumps({"code": 5001, "message": PROVIDERS_WORDS}).encode()
+    meeting(lambda: Answer(failing), 2, json.dumps(done).encode())
+    assert wait_for()["status"] == "succeeded"
+    assert clock.slept == [kling_api.POLL_SECONDS, 10, 20]
+
+
+def test_openai_can_say_that_a_failure_wont_pass(monkeypatch, clock):
+    asked = []
+
+    def refuse(request, timeout):
+        asked.append(request.get_method())
+        error = http_error(503)
+        error.headers["x-should-retry"] = "false"
+        raise error
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    with pytest.raises(ProviderError):
+        STATUSES["openai"][0]()
+    # Its cancel is the POST.
+    assert asked == ["GET", "POST"]
+
+
+def test_each_wait_is_logged_without_the_providers_words_or_the_link(meeting, clock, caplog):
+    caplog.set_level(logging.INFO, logger=ROOT_LOGGER)
+    meeting(PASSING["HTTP 503"], 1, b"the video")
+    kling_api.download(URL)
+    meeting(PASSING["HTTP 503"], 1, json.dumps(STATUSES["sync"][1]).encode())
+    STATUSES["sync"][0]()
+    meeting(lambda: Answer(json.dumps({"code": 5001, "message": PROVIDERS_WORDS}).encode()), 1,
+            json.dumps(STATUSES["kling"][1]).encode())
+    STATUSES["kling"][0]()
+
+    assert [(record.getMessage(), record.levelno, record.fields) for record in caplog.records] == [
+        ("asking again about a task", logging.WARNING, {"provider": provider, "seconds": 10, "problem": problem})
+        for provider, problem in (
+            ("Kling", "answered HTTP 503"), ("sync.so", "answered HTTP 503"), ("Kling", "answered with an error"),
+        )
+    ]
 
 
 # Claude, through the real SDK

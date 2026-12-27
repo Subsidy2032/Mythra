@@ -12,7 +12,18 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from server.clients.errors import LONGEST_WAIT, ProblemKind, ProviderError, http_kind, http_out_of_credit, not_reached
+from server.clients.errors import (
+    LONGEST_WAIT,
+    NO_ANSWER,
+    ProblemKind,
+    ProviderError,
+    error_answer,
+    http_kind,
+    http_out_of_credit,
+    http_passes,
+    not_reached,
+    passes,
+)
 from server.clients.rate_limits import Headers, asked_again, file_rate_limit, rate_limit_of
 
 API_URL = "https://api-singapore.klingai.com"
@@ -22,7 +33,8 @@ POLL_SECONDS = 10
 TASK_TIMEOUT_SECONDS = 1800
 REQUEST_TIMEOUT_SECONDS = 120
 FINISHED = {"succeeded", "failed"}
-
+# The codes that say its servers failed for a moment.
+SERVER_CODES = range(5000, 6000)
 
 # What each of Kling's error codes says (https://kling.ai/document-api/api/get-started/error-codes): 1000-1004 the
 # key, 1100-1103 the account (in arrears, out of credits), 1200-1203 the request, 1300 and 1301 its platform and
@@ -33,7 +45,7 @@ CODE_KINDS: tuple[tuple[range, ProblemKind], ...] = (
     (range(1300, 1302), "refused"),
     (range(1302, 1304), "busy"),
     (range(1304, 1305), "setup"),
-    (range(5000, 6000), "busy"),
+    (SERVER_CODES, "busy"),
 )
 # The account's codes that say it's out of credit: in arrears (1101), or its balance or resource pack used up (1102).
 OUT_OF_CREDIT_CODES = (1101, 1102)
@@ -54,8 +66,9 @@ def create_task(key: str, path: str, body: dict[str, Any]) -> dict[str, Any]:
 
 
 def wait_for(key: str, task: dict[str, Any]) -> dict[str, Any]:
-    """The task's status once it has ended (succeeded or failed). The task is paid for, so a status request refused for
-    a rate limit is asked again, for as long as the task is waited for."""
+    """The task's status once it has ended (succeeded or failed). The task is paid for, so its status is asked for
+    again after a rate limit, for as long as the task is waited for, and after a failure that passes, for a few minutes
+    (asked_again)."""
     deadline = time.monotonic() + TASK_TIMEOUT_SECONDS
     ask = functools.partial(_request, key, f"{API_URL}/tasks?{urllib.parse.urlencode({'task_ids': task['id']})}")
     while task["status"] not in FINISHED:
@@ -73,8 +86,8 @@ def get(key: str, path: str, query: dict[str, Any] | None = None) -> Any:
 
 
 def download(url: str) -> bytes:
-    """A finished task's output, from the URL it gives (no key needed), asked again for a few minutes when it's refused
-    for a rate limit."""
+    """A finished task's output, from the URL it gives (no key needed), asked again for a few minutes after a rate
+    limit or a failure that passes."""
     return asked_again(functools.partial(_download, url), time.monotonic() + LONGEST_WAIT)
 
 
@@ -82,9 +95,9 @@ def _download(url: str) -> bytes:
     try:
         with urllib.request.urlopen(urllib.request.Request(url), timeout=REQUEST_TIMEOUT_SECONDS) as response:
             return response.read()
-    except OSError as error:
-        detail = f"Kling's output couldn't be downloaded: {error}"
-        raise KlingApiError("busy", detail, rate_limit=file_rate_limit(error)) from error
+    except NO_ANSWER as error:
+        detail = f"Kling's output couldn't be downloaded: its server {not_reached(error)}"
+        raise KlingApiError("busy", detail, rate_limit=file_rate_limit(error), passing=passes(error)) from error
 
 
 def _request(key: str, url: str, body: bytes | None = None) -> Any:
@@ -97,10 +110,11 @@ def _request(key: str, url: str, body: bytes | None = None) -> Any:
         with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
             answer = json.load(response)
     except urllib.error.HTTPError as error:
-        answer = _error_answer(error)
+        answer = error_answer(error)
+        answer = answer if isinstance(answer, dict) else None
         raise _refusal(error.code, answer, error.reason, headers=error.headers, submits=submits) from error
-    except OSError as error:
-        raise KlingApiError("busy", f"Kling {not_reached(error)}") from error
+    except NO_ANSWER as error:
+        raise KlingApiError("busy", f"Kling {not_reached(error)}", passing=passes(error)) from error
     if answer.get("code") != 0:
         raise _refusal(None, answer, submits=submits)
     return answer["data"]
@@ -129,15 +143,8 @@ def _refusal(
         answer.get("message") if answer else None,
         out_of_credit=code in OUT_OF_CREDIT_CODES or (status is not None and http_out_of_credit(status)),
         rate_limit=rate_limit_of(429 if code in RATE_LIMIT_CODES else status, headers, nothing_made=submits),
+        passing=code in SERVER_CODES or (status is not None and http_passes(status)),
     )
-
-
-def _error_answer(error: urllib.error.HTTPError) -> dict[str, Any] | None:
-    try:
-        answer = json.load(error)
-    except (ValueError, AttributeError):
-        return None
-    return answer if isinstance(answer, dict) else None
 
 
 def _message(answer: dict[str, Any]) -> str:

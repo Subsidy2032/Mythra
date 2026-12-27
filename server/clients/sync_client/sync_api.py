@@ -12,7 +12,17 @@ import urllib.request
 import uuid
 from typing import Any
 
-from server.clients.errors import LONGEST_WAIT, ProviderError, http_kind, http_out_of_credit, not_reached
+from server.clients.errors import (
+    LONGEST_WAIT,
+    NO_ANSWER,
+    ProviderError,
+    error_answer,
+    http_kind,
+    http_out_of_credit,
+    http_passes,
+    not_reached,
+    passes,
+)
 from server.clients.rate_limits import asked_again, file_rate_limit, rate_limit_of
 
 API_URL = "https://api.sync.so/v2"
@@ -45,18 +55,19 @@ def create_generation(key: str, fields: dict[str, str], files: dict[str, tuple[s
         )
         parts.append(header.encode() + data + b"\r\n")
     body = b"".join(parts) + f"--{boundary}--\r\n".encode()
-    return json.loads(_request(key, f"{API_URL}/generate", body, f"multipart/form-data; boundary={boundary}"))
+    return _request(key, f"{API_URL}/generate", body, f"multipart/form-data; boundary={boundary}")
 
 
 def wait_for(key: str, generation: dict[str, Any]) -> dict[str, Any]:
-    """The job's status once it has ended (completed, failed or rejected). The job is paid for, so a status request
-    refused for a rate limit is asked again, for as long as the job is waited for."""
+    """The job's status once it has ended (completed, failed or rejected). The job is paid for, so its status is asked
+    for again after a rate limit, for as long as the job is waited for, and after a failure that passes, for a few
+    minutes (asked_again)."""
     deadline = time.monotonic() + JOB_TIMEOUT_SECONDS
     ask = functools.partial(_request, key, f"{API_URL}/generate/{generation['id']}?wait=true&timeout={WAIT_SECONDS}")
     while generation["status"] not in FINISHED:
         if time.monotonic() > deadline:
             raise SyncApiError("busy", f"sync.so job {generation['id']} didn't finish in {JOB_TIMEOUT_SECONDS} s")
-        generation = json.loads(asked_again(ask, deadline))
+        generation = asked_again(ask, deadline)
     return generation
 
 
@@ -72,8 +83,8 @@ def check_key(key: str) -> None:
 
 
 def download(url: str) -> bytes:
-    """A finished job's output, from the URL it gives (no key needed), asked again for a few minutes when it's refused
-    for a rate limit."""
+    """A finished job's output, from the URL it gives (no key needed), asked again for a few minutes after a rate
+    limit or a failure that passes."""
     return asked_again(functools.partial(_download, url), time.monotonic() + LONGEST_WAIT)
 
 
@@ -82,32 +93,32 @@ def _download(url: str) -> bytes:
     try:
         with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
             return response.read()
-    except OSError as error:
-        detail = f"sync.so's output couldn't be downloaded: {error}"
-        raise SyncApiError("busy", detail, rate_limit=file_rate_limit(error)) from error
+    except NO_ANSWER as error:
+        detail = f"sync.so's output couldn't be downloaded: its server {not_reached(error)}"
+        raise SyncApiError("busy", detail, rate_limit=file_rate_limit(error), passing=passes(error)) from error
 
 
-def _request(key: str, url: str, body: bytes | None = None, content_type: str | None = None) -> bytes:
+def _request(key: str, url: str, body: bytes | None = None, content_type: str | None = None) -> Any:
     """The API's answer. Only the request that creates a job has a body."""
     headers = {"x-api-key": key, "User-Agent": USER_AGENT} | ({"Content-Type": content_type} if content_type else {})
     request = urllib.request.Request(url, data=body, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-            return response.read()
+            return json.load(response)
     except urllib.error.HTTPError as error:
         detail = f"sync.so refused the request (HTTP {error.code}): {_error_text(error)}"
         raise SyncApiError(
             http_kind(error.code), detail, out_of_credit=http_out_of_credit(error.code),
             rate_limit=rate_limit_of(error.code, error.headers, nothing_made=body is not None),
+            passing=http_passes(error.code),
         ) from error
-    except OSError as error:
-        raise SyncApiError("busy", f"sync.so {not_reached(error)}") from error
+    except NO_ANSWER as error:
+        raise SyncApiError("busy", f"sync.so {not_reached(error)}", passing=passes(error)) from error
 
 
 def _error_text(error: urllib.error.HTTPError) -> str:
-    try:
-        body = json.load(error)
-    except ValueError:
+    body = error_answer(error)
+    if body is None:
         return error.reason or "no details"
     if isinstance(body, dict):
         return str(body.get("message") or body.get("error") or body.get("detail") or body)

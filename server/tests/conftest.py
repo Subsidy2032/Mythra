@@ -1,12 +1,15 @@
 """Shared test helpers: the test database, and a fake "kit" platform whose clients return controllable outputs."""
 
+import http.client
 import io
 import json
 import logging
 import struct
+import urllib.error
 import wave
 import zlib
 from collections.abc import Callable
+from email.message import Message
 from types import SimpleNamespace
 from typing import Any
 
@@ -527,6 +530,55 @@ class ClockedWorker(Worker):
 def rate_limited(retry_after: float | None = None, *, nothing_made: bool = True) -> ProviderError:
     """The error of a kit model whose provider refused it for asking too often, saying to wait retry_after seconds."""
     return ProviderError("busy", "HTTP 429: slow down", provider="Kit", rate_limit=RateLimit(retry_after, nothing_made))
+
+
+class Answer(io.BytesIO):
+    """An HTTP response, as urlopen returns it."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return None
+
+
+class CutOffAnswer(Answer):
+    """One whose connection drops partway through its body, as http.client says so."""
+
+    def read(self, *args):
+        raise http.client.IncompleteRead(b'{"code"', 100)
+
+
+# What a provider writes in its refusals, which mustn't be told or logged while it's asked again.
+PROVIDERS_WORDS = "upstream pod kx-7 is down"
+
+
+def http_error(status: int, body: io.BytesIO | None = None) -> urllib.error.HTTPError:
+    """A refusal with an HTTP status, as urlopen raises it, with a body in the provider's own words unless given one."""
+    said = {"message": PROVIDERS_WORDS, "error": {"message": PROVIDERS_WORDS}}
+    return urllib.error.HTTPError("https://provider.example/?sig=secret", status, PROVIDERS_WORDS, Message(),
+                                  body or Answer(json.dumps(said).encode()))
+
+
+# The ways a request can fail that pass by themselves, by name: each makes what urlopen raises or returns, a new one
+# each time, since an answer is read once.
+PASSING: dict[str, Callable[[], Exception | Answer]] = {
+    **{f"HTTP {status}": lambda status=status: http_error(status) for status in (408, 500, 502, 503, 504, 524)},
+    "a refusal cut off": lambda: http_error(503, CutOffAnswer()),
+    "not reached": lambda: urllib.error.URLError("Name or service not known"),
+    "timed out": lambda: TimeoutError("The read operation timed out"),
+    "reset": lambda: ConnectionResetError("Connection reset by peer"),
+    "closed": lambda: http.client.RemoteDisconnected("Remote end closed connection without response"),
+    "cut off": CutOffAnswer,
+}
+
+
+def met(problem: Callable[[], Exception | Answer]) -> Answer:
+    """What urlopen does when a request meets a problem: raises it, or returns an answer that can't be read whole."""
+    found = problem()
+    if isinstance(found, Exception):
+        raise found
+    return found
 
 
 @pytest.fixture

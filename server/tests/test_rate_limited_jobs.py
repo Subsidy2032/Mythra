@@ -11,8 +11,11 @@ from io import BytesIO
 import pytest
 from conftest import (
     DEFAULT_OUTPUTS,
+    PASSING,
+    Answer,
     ClockedWorker,
     make_references,
+    met,
     produce,
     rate_limited,
     states,
@@ -135,6 +138,8 @@ def test_a_wait_longer_than_5_minutes_fails_at_once_saying_when_to_try_again(pip
     # The request refused was about something already submitted.
     rate_limited(5, nothing_made=False),
     ProviderError("busy", "HTTP 503", provider="Kit"),
+    # It may have been taken all the same, though the failure passes.
+    ProviderError("busy", "HTTP 503", provider="Kit", passing=True),
 ])
 def test_what_waiting_wont_help_or_would_pay_for_twice_fails_at_once(pipeline, queue, worker, clock, project_id, kit,
                                                                      error):
@@ -527,11 +532,13 @@ VIDEO_URL = "https://v1-kling.klingai.com/output/task-1.mp4"
 
 
 class Kling:
-    """Kling's API, answering create, status and download requests, each refused with a 429 while refusing says so."""
+    """Kling's API, answering create, status and download requests, each refused with a 429 while refusing says so, or
+    meeting problem instead when there is one."""
 
-    def __init__(self, refusing) -> None:
+    def __init__(self, refusing, problem=None) -> None:
         # How many requests of each kind to refuse first.
         self.refusing = dict(refusing)
+        self.problem = problem
         self.asked = {"create": 0, "status": 0, "download": 0}
 
     def __call__(self, request, timeout):
@@ -539,6 +546,8 @@ class Kling:
         kind = "download" if url == VIDEO_URL else "status" if "/tasks?" in url else "create"
         self.asked[kind] += 1
         if self.asked[kind] <= self.refusing.get(kind, 0):
+            if self.problem is not None:
+                return met(self.problem)
             answer = BytesIO(json.dumps({"code": 1302, "message": "Slow down"}).encode())
             raise urllib.error.HTTPError(url, 429, "Refused", Message(), answer)
         task = {"id": "task-1", "status": "submitted"}
@@ -548,17 +557,10 @@ class Kling:
                        "download": lambda: CLIP}[kind]())
 
 
-class Answer(BytesIO):
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return None
-
-
 @pytest.fixture
 def kling_job(pipeline, queue, project_id, kit, keys, monkeypatch):
-    """Queues a new take of a shot's video by Kling, whose API refuses what refusing says; returns the API."""
+    """Queues a new take of a shot's video by Kling, whose API refuses what refusing says, or has it meet
+    problem; returns the API."""
     kit.handlers[ModelType.IMAGE] = lambda request: PNG
     scene = pipeline.new_scene(project_id)
     produce(pipeline, project_id, scene)
@@ -566,8 +568,8 @@ def kling_job(pipeline, queue, project_id, kit, keys, monkeypatch):
     use_api_keys(monkeypatch, kling="test-key")
     pipeline.set_model(project_id, "video", "kling", "kling-4.0")
 
-    def start(**refusing) -> Kling:
-        kling = Kling(refusing)
+    def start(problem=None, **refusing) -> Kling:
+        kling = Kling(refusing, problem)
         monkeypatch.setattr(urllib.request, "urlopen", kling)
         queue.enqueue_run(project_id, scene, "redo", step="video", shot="shot_01")
         return kling
@@ -605,3 +607,45 @@ def test_a_submitted_task_whose_answers_are_always_refused_fails(kling_job, work
     assert kling.asked["create"] == 1
     # Kling's other clips needn't wait: it took this one.
     assert worker.backoff.reason("kling/kling-4.0") is None
+
+
+@pytest.mark.parametrize("problem", PASSING)
+def test_a_submitted_task_is_kept_through_failures_that_pass(kling_job, worker, pipeline, project_id, clock, problem):
+    kling = kling_job(PASSING[problem], status=2, download=2)
+
+    finished = worker.run_job()
+
+    assert (finished.status, finished.error) == ("succeeded", None)
+    assert kling.asked == {"create": 1, "status": 3, "download": 3}
+    assert len(pipeline.slot(project_id, 1, "video", shot="shot_01").takes) == 2
+    assert clock.slept == [kling_api.POLL_SECONDS, 10, 20, 10, 20]
+
+
+@pytest.mark.parametrize("problem", PASSING)
+def test_a_submission_that_meets_a_failure_that_passes_is_never_sent_again(kling_job, worker, clock, problem):
+    kling = kling_job(PASSING[problem], create=1)
+
+    finished = worker.run_job()
+
+    assert finished.status == "failed" and "Kling is busy" in finished.error
+    assert kling.asked == {"create": 1, "status": 0, "download": 0}
+    assert clock.now == 0
+
+
+def test_a_clip_that_never_downloads_fails_and_costs_what_it_used(kling_job, worker, clock, db_sessions, caplog):
+    kling = kling_job(PASSING["HTTP 503"], download=1000)
+
+    finished = worker.run_job()
+
+    assert finished.status == "failed" and "Kling is busy" in finished.error
+    assert kling.asked == {"create": 1, "status": 1, "download": 6}
+    assert clock.now == kling_api.POLL_SECONDS + 300
+    with db_sessions() as session:
+        [(succeeded, usage)] = session.execute(
+            select(ChargeRow.succeeded, ChargeRow.usage).where(ChargeRow.model == "kling/kling-4.0")
+        ).all()
+    assert not succeeded and usage["seconds"] > 0
+    # The link to the clip is signed, so the log doesn't have it.
+    logged = [record.fields for record in caplog.records if hasattr(record, "fields")]
+    assert any("couldn't be downloaded" in str(fields) for fields in logged)
+    assert VIDEO_URL not in str(logged)

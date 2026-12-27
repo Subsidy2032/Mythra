@@ -6,9 +6,13 @@ said, for the logs and whoever runs Mythra; message is what the person making th
 provider's own words out unless they're the only way to know what to change (why it refused, or why its task failed).
 """
 
+import http.client
+import json
 import math
+import ssl
+import urllib.error
 from dataclasses import dataclass
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal
 
 # refused: the provider won't make this (its content rules, say): the person can change what it's asked for.
 # busy: rate limited, overloaded, timed out or unreachable: trying again later may work.
@@ -22,9 +26,14 @@ ProblemKind = Literal["refused", "busy", "setup", "invalid", "failed"]
 # unless the message already says what to do (see failure_of in server/production/failures.py).
 NEEDS_ATTENTION: tuple[ProblemKind, ...] = ("setup", "invalid")
 
-# The longest, in seconds, a provider's rate limit is waited out (rate_limits.py): past it, what was asked for fails,
-# and the person is told when to try again.
+# The longest, in seconds, a provider's rate limit is waited out, and a task that's paid for is asked about again after
+# failures that pass (rate_limits.py): past it, what was asked for fails, and the person is told when to try again.
 LONGEST_WAIT = 5 * 60
+
+# What urllib and json raise when a request gets no answer, or not a whole one. IncompleteRead, an answer that stops
+# partway, isn't an OSError.
+UNREADABLE = (json.JSONDecodeError, UnicodeDecodeError)
+NO_ANSWER = (OSError, http.client.HTTPException, *UNREADABLE)
 
 
 @dataclass(frozen=True)
@@ -52,7 +61,10 @@ class ProviderError(RuntimeError):
     settings page (only kept for setup); advice: what to do about a problem with the setup, when the client knows: whole
     sentences in Mythra's own words, never the provider's, since the person is told them after a colon (only kept for
     setup); rate_limit: what the provider said when it refused for asking too much or too often, which can be waited out
-    (only kept for busy, so a 429 about the account's credit has none)."""
+    (only kept for busy, so a 429 about the account's credit has none); passing: whether the provider's servers, or the
+    way to them, only failed for the moment (only kept for busy). A request is asked again after one only when it's
+    about a task already submitted (asked_again in rate_limits.py): one that submits may have been taken, and paid for,
+    all the same."""
 
     # The provider's name, as the person making the film knows it.
     PROVIDER: ClassVar[str] = "The model's provider"
@@ -68,6 +80,7 @@ class ProviderError(RuntimeError):
         api_key: Literal["missing", "unreadable"] | None = None,
         advice: str | None = None,
         rate_limit: RateLimit | None = None,
+        passing: bool = False,
     ) -> None:
         super().__init__(detail)
         self.kind: ProblemKind = kind
@@ -77,6 +90,7 @@ class ProviderError(RuntimeError):
         self.api_key = api_key if kind == "setup" else None
         self.advice = advice if kind == "setup" else None
         self.rate_limit = rate_limit if kind == "busy" else None
+        self.passing = passing and kind == "busy"
 
     @property
     def message(self) -> str:
@@ -124,10 +138,22 @@ def duration(seconds: float) -> str:
     return f"{math.ceil(whole / 3600)} hours"
 
 
-def not_reached(error: OSError) -> str:
-    """What went wrong with a call that got no answer, to follow the provider's name: it couldn't connect (a URLError,
-    with its reason), or the connection dropped or timed out while waiting (a bare OSError such as TimeoutError, which
-    urllib raises unwrapped once it's connected)."""
+def not_reached(error: Exception) -> str:
+    """What went wrong with a call that got no answer, or not a whole one (NO_ANSWER), to follow the provider's name: it
+    couldn't connect (a URLError, with its reason), the connection dropped or timed out while waiting (a bare OSError
+    such as TimeoutError, which urllib raises unwrapped once it's connected), or what came can't be used. It never has
+    the answer's own words, nor the address asked, which can be a signed link."""
+    if isinstance(error, urllib.error.HTTPError):
+        return f"answered HTTP {error.code}"
+    if isinstance(error, http.client.InvalidURL):
+        return "can't be asked: the address isn't a valid one"
+    if isinstance(error, http.client.IncompleteRead):
+        return f"stopped partway through its answer: {error}"
+    if isinstance(error, UNREADABLE):
+        return f"gave an answer that can't be read: {error}"
+    if isinstance(error, http.client.HTTPException) and not isinstance(error, OSError):
+        # Its text can be the answer's first line.
+        return f"gave an answer that can't be read: {type(error).__name__}"
     reason = getattr(error, "reason", error)
     if isinstance(reason, TimeoutError):
         return "didn't answer in time"
@@ -141,6 +167,29 @@ def http_kind(status: int) -> ProblemKind:
     if status in (408, 409, 429) or status >= 500:
         return "busy"
     return "invalid"
+
+
+def http_passes(status: int) -> bool:
+    """Whether an HTTP status says the provider's servers, or what's in front of them, couldn't answer just now. Not a
+    429, which says when to ask again (RateLimit), nor any other status, which is an answer (an expired link's too)."""
+    return status == 408 or status >= 500
+
+
+def passes(error: Exception) -> bool:
+    """Whether what kept a request from its answer (NO_ANSWER) may be over if it's asked again soon. A certificate that
+    isn't trusted and an address that isn't valid stay so."""
+    if isinstance(error, urllib.error.HTTPError):
+        return http_passes(error.code)
+    lasting = (ssl.SSLCertVerificationError, http.client.InvalidURL)
+    return not isinstance(error, lasting) and not isinstance(getattr(error, "reason", None), lasting)
+
+
+def error_answer(error: urllib.error.HTTPError) -> Any:
+    """The JSON a refusal came with, or None when it has none or it can't be read whole."""
+    try:
+        return json.load(error)
+    except (ValueError, AttributeError, OSError, http.client.HTTPException):
+        return None
 
 
 def http_out_of_credit(status: int) -> bool:

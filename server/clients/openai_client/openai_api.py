@@ -9,13 +9,25 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from server.clients.errors import ProblemKind, ProviderError, http_kind, http_out_of_credit, not_reached
+from server.clients.errors import (
+    NO_ANSWER,
+    ProblemKind,
+    ProviderError,
+    error_answer,
+    http_kind,
+    http_out_of_credit,
+    http_passes,
+    not_reached,
+    passes,
+)
 from server.clients.rate_limits import rate_limit_of
 
 API_URL = "https://api.openai.com/v1"
 # OpenAI says a complex image can take up to 2 minutes; this leaves room for a busy day.
 TIMEOUT_SECONDS = 300
-
+# A request that makes nothing (a response's status, its cancel, the list of models) is answered at once. A status that
+# isn't is asked for again for minutes, within the time a worker told to stop has (stop_grace_period in compose.yaml).
+ASK_TIMEOUT_SECONDS = 60
 
 # What an error's code says, where it says more than the HTTP status: running out of credits, or reaching a limit on
 # spending, is a 429 like a rate limit. Those from credit_balance_exhausted on, and that the first may be the error's
@@ -70,8 +82,9 @@ def _request(path: str, key: str, body: dict[str, Any] | None, asked: str, *, su
         data=None if body is None else json.dumps(body).encode(),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
     )
+    timeout = TIMEOUT_SECONDS if submits else ASK_TIMEOUT_SECONDS
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.load(response)
     except urllib.error.HTTPError as error:
         code, message = _error_text(error)
@@ -82,18 +95,19 @@ def _request(path: str, key: str, body: dict[str, Any] | None, asked: str, *, su
         said = f"{message} ({code})" if code else message
         detail = f"The OpenAI API refused {asked} (HTTP {error.code}): {said}"
         out_of_credit = code in OUT_OF_CREDIT_CODES or http_out_of_credit(error.code)
-        raise OpenAIApiError(kind, detail, message, out_of_credit=out_of_credit, rate_limit=limit) from error
-    except OSError as error:
-        raise OpenAIApiError("busy", f"The OpenAI API {not_reached(error)}") from error
+        raise OpenAIApiError(kind, detail, message, out_of_credit=out_of_credit, rate_limit=limit,
+                             passing=not hopeless and http_passes(error.code)) from error
+    except NO_ANSWER as error:
+        raise OpenAIApiError("busy", f"The OpenAI API {not_reached(error)}", passing=passes(error)) from error
 
 
 def _error_text(error: urllib.error.HTTPError) -> tuple[str | None, str]:
     """The error's code (such as moderation_blocked), when there is one, and its message. An error of the type
     insufficient_quota has that as its code, whatever else its code says."""
     try:
-        details = json.load(error)["error"]
+        details = error_answer(error)["error"]
         message = details["message"]
-    except (ValueError, KeyError, TypeError):
+    except (KeyError, TypeError):
         return None, error.reason or "no details"
     code = "insufficient_quota" if details.get("type") == "insufficient_quota" else details.get("code")
     return code if isinstance(code, str) else None, message

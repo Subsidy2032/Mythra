@@ -47,7 +47,7 @@ from server.logs import log_context, log_event
 from server.production import changes, costs, crops, dependents, layers
 from server.production.audio import read_audio
 from server.production.captions import read_webvtt, render_srt
-from server.production.context import SeedSource, StepContext, TryAgain, client_for
+from server.production.context import ModelUse, OtherModelError, SeedSource, StepContext, client_for
 from server.production.dependents import Dependent
 from server.production.editor import Timeline, edit_problems, timeline
 from server.production.failures import Failure, failure_of
@@ -299,7 +299,8 @@ class Readiness:
 
     state: SlotState
     blockers: Blockers
-    # The model it calls, or None for a step that calls none.
+    # The model a run of it calls, or None when it calls none: its step has none, or its plan does without
+    # (Plan.calls_model).
     model: Model | None
     # Whether its step is EXCLUSIVE.
     exclusive: bool
@@ -1447,8 +1448,12 @@ class Pipeline:
         return self._targets(ctx, ctx.workflow.step(step_name), scene, shot, effect, redo=redo)
 
     @_logged
-    def readiness(self, project_id: str, scene: int | None, actions: Collection[Action]) -> dict[Action, Readiness]:
-        """What a worker needs to know to start each action (in the scene, or of bible assets with None)."""
+    def readiness(
+        self, project_id: str, scene: int | None, actions: Collection[Action], *, change: bool = False
+    ) -> dict[Action, Readiness]:
+        """What a worker needs to know to start each action (in the scene, or of bible assets with None). change:
+        whether it's to change a take of each, which always calls the step's model, whatever the output's plan does (a
+        cropped keyframe's calls none)."""
         ctx = self._context(project_id, scene)
         readiness = {}
         for action in actions:
@@ -1459,7 +1464,7 @@ class Pipeline:
             readiness[action] = Readiness(
                 state=standing.state,
                 blockers=blockers,
-                model=None if step.MODEL_TYPE is None else ctx.model(step),
+                model=ctx.model_called(step, None if change else standing.plan),
                 exclusive=step.EXCLUSIVE,
                 refused=None if refusal is None else Refused(action, ctx.describe(action.target), refusal),
             )
@@ -1474,15 +1479,16 @@ class Pipeline:
         *,
         redo: bool = False,
         user_id: int | None = None,
-        try_again: TryAgain | None = None,
+        use: ModelUse | None = None,
     ) -> None:
         """Run a step for one target (in the scene, or a bible asset's with None), from the project as it is now, so
         it sees what other runs saved. Unless it's a redo, an output that no longer needs work (another run made it)
-        is left as it is. Its model calls are recorded for user_id. try_again is told of each rate limit that refused
-        one of them before anything was made. When every call was refused so, and it says each is worth waiting out,
-        this raises StepPutOffError and leaves the output as it was, for the target to be started again; otherwise the
-        step fails, as after any error."""
-        ctx = self._context(project_id, scene, user_id=user_id, try_again=try_again)
+        is left as it is. Its model calls are recorded for user_id. use: what a job's run may ask of models, which is
+        told of each call that succeeded, and of each rate limit that refused one before anything was made. When every
+        call was refused so, and it says each is worth waiting out, this raises StepPutOffError and leaves the output as
+        it was, for the target to be started again; otherwise the step fails, as after any error. When the output needs
+        another model than the one use is for, this raises OtherModelError, with no call made and nothing saved."""
+        ctx = self._context(project_id, scene, user_id=user_id, use=use)
         step = ctx.workflow.step(action.step)
         if not redo and output_state(ctx, step, action.target).state not in NEEDS_WORK:
             _info("step not needed", step=step.NAME, target=action.target.describe())
@@ -2140,7 +2146,7 @@ class Pipeline:
         shots: list[str] | None = None,
         keep_as_rule: bool = False,
         user_id: int | None = None,
-        try_again: TryAgain | None = None,
+        use: ModelUse | None = None,
     ) -> None:
         """Make a new take of an image or video output (in the scene, or a bible asset's with None) from one of its
         takes, changed as described, such as "remove the water": the step's model gets the take with the words and
@@ -2152,9 +2158,9 @@ class Pipeline:
         now, so it stays done until that changes. It records the take it was changed from as its first input, so a
         chain of changes can be followed back, then the references, and a new seed for a model that takes one. A
         failure doesn't mark the output failed, since the take in use is still as it was. Its model call is recorded
-        for user_id. try_again is told of a rate limit, as run_target's is.
+        for user_id. use: what a job's run may ask of models, as for run_target.
         """
-        ctx = self._context(project_id, scene, user_id=user_id, try_again=try_again)
+        ctx = self._context(project_id, scene, user_id=user_id, use=use)
         step, target = ctx.workflow.step(action.step), action.target
         with log_context(step=step.NAME, target=target.describe()):
             if step.NAME == ScriptStep.NAME:
@@ -2174,7 +2180,7 @@ class Pipeline:
             seed = _new_seed() if model.supports_seed else None
             request = step.change_request(ctx, plan, source, [(each.name, each.take) for each in chosen], change)
             started = time.perf_counter()
-            data = self._call_for_change(ctx, step, target, take, client_for(model, seed, ctx.calls.append), request)
+            data = self._call_for_change(ctx, step, target, take, ctx.client_of(model, seed), request)
             slot = ctx.slot(step.NAME, target)
             new = self.store.add_take(
                 ctx.project.id,
@@ -2256,7 +2262,7 @@ class Pipeline:
         seed = _new_seed() if model.supports_seed else None
         prompt = script_change_prompt(ctx, script, chosen, words)
         started = time.perf_counter()
-        client = client_for(model, seed, ctx.calls.append)
+        client = ctx.client_of(model, seed)
         reply = self._call_for_change(ctx, step, target, take, client, TextInput(prompt, reasoning=True))
         try:
             changed = changed_script(script, reply, chosen)
@@ -2301,7 +2307,7 @@ class Pipeline:
         seed = _new_seed() if model.supports_seed else None
         prompt = step.change_prompt(ctx, target, source.content or {}, words)
         started = time.perf_counter()
-        client = client_for(model, seed, ctx.calls.append)
+        client = ctx.client_of(model, seed)
         reply = self._call_for_change(ctx, step, target, take, client, TextInput(prompt, reasoning=True))
         try:
             content = step.changed_content(ctx, target, reply)
@@ -2363,14 +2369,13 @@ class Pipeline:
     # Internals
 
     def _context(
-        self, project_id: str, scene: int | None = None, *, user_id: int | None = None,
-        try_again: TryAgain | None = None,
+        self, project_id: str, scene: int | None = None, *, user_id: int | None = None, use: ModelUse | None = None,
     ) -> StepContext:
         """The project (and scene) as saved now. What its workflow calls a project and a scene is said from here on
         (see names.py)."""
         project = self.store.load_project(project_id)
         state = None if scene is None else self.store.load_scene(project_id, scene)
-        ctx = StepContext(self.store, project, state, user_id=user_id, try_again=try_again)
+        ctx = StepContext(self.store, project, state, user_id=user_id, use=use)
         try:
             with_names(ctx.workflow.names)
         except WorkflowError:
@@ -2518,7 +2523,7 @@ class Pipeline:
         """An output's status; earlier: the statuses worked out before it, by output, which it reads what its
         dependencies wait for from (one not among them is worked out here). remade: the outputs before it that a scene
         run makes, or may make again (see _survey)."""
-        state, message, refusal = output_state(ctx, step, target)
+        state, message, refusal, _ = output_state(ctx, step, target)
         slot = ctx.slot(step.NAME, target)
         seed, seed_from = ctx.seed(step, target)
         blockers = self._blockers(ctx, step, target)
@@ -2667,6 +2672,9 @@ class Pipeline:
                         for left in plan.left_out
                     ],
                 )
+        except OtherModelError:
+            # Nothing was called, so nothing is recorded: the worker looks at the target again.
+            raise
         except Exception as error:
             if plan is None and isinstance(error, StepError):
                 # Refused before any model was called, so the output is left as it was: its status plans it again each
@@ -2857,16 +2865,15 @@ def _change_failed(ctx: StepContext, step: str, target: Target, take: int, messa
 def _put_off(ctx: StepContext, error: Exception) -> bool:
     """Whether a run that failed will be started again instead, since nothing was made that would be paid for twice: a
     rate limit refused every model call it made (a staged keyframe makes several at once) before anything was made, and
-    the context's try_again says each is worth waiting out. A run that made anything, or had a call fail in another way,
-    fails, since starting over could pay for that again; try_again is told of its refusals all the same, so its model is
-    left alone for a while, unless one is too long to wait out."""
-    try_again = ctx.try_again
-    if try_again is None:
+    the job's worker (the context's use) says each is worth waiting out. A run that made anything, or had a call fail in
+    another way, fails, since starting over could pay for that again; the worker is told of its refusals all the same,
+    so its model is left alone for a while, unless one is too long to wait out."""
+    if ctx.use is None:
         return False
     refusals = [call.refusal for call in ctx.calls if call.refusal is not None]
     made_some = any(call.ok for call in ctx.calls)
     # Each is told, even after one that's given up on: the longest wait holds.
-    waits = [try_again(refusal, made_some) for refusal in refusals]
+    waits = [ctx.use.refused(refusal, made_some) for refusal in refusals]
     return error in refusals and len(refusals) == len(ctx.calls) and all(waits)
 
 

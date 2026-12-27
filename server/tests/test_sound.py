@@ -582,10 +582,10 @@ def test_a_scene_run_leaves_out_what_an_edit_makes_refused_as_its_about_to_start
     takes = {name: status.takes for name, status in effect_statuses(pipeline, project_id, scene).items()}
     readiness = pipeline.readiness
 
-    def after_an_edit(*args):
+    def after_an_edit(*args, **kwargs):
         monkeypatch.setattr(pipeline, "readiness", readiness)
         move_effect(pipeline, project_id, scene, "sfx_01", 5.0)
-        return readiness(*args)
+        return readiness(*args, **kwargs)
 
     monkeypatch.setattr(pipeline, "readiness", after_an_edit)
     queue.enqueue_run(project_id, scene, "run_all")

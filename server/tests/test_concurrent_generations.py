@@ -930,10 +930,10 @@ def test_what_another_worker_starts_as_a_job_looks_for_what_to_start_is_waited_f
     readiness = live_pipeline.readiness
     started = []
 
-    def as_the_keyframe_is_started(*args):
+    def as_the_keyframe_is_started(*args, **kwargs):
         """What's ready, read just before another worker starts on a job queued since."""
         monkeypatch.setattr(live_pipeline, "readiness", readiness)
-        ready = readiness(*args)
+        ready = readiness(*args, **kwargs)
         live_queue.enqueue_run(live_project, scene, "redo", step="keyframe", shot="shot_01")
         started.append(live_queue.claim("other-worker"))
         assert live_queue.start_generation(started[0], keyframe("shot_01"), None, False) is None

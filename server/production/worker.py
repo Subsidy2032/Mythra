@@ -27,6 +27,12 @@ that may have been paid for is started again (see Pipeline.run_target): a target
 of a staged keyframe's layers) fails, but its model is left alone all the same. A worker told to stop doesn't wait: a
 job that would fails, and so does a later one it holds that waited for what that job was to make.
 
+What a run makes without calling its step's model (a project's track copied in, a keyframe cropped out of another's, a
+take cleared since it isn't needed: Plan.calls_model) waits for no model and counts toward no limit. Since the project
+can be edited between the look that finds so and the run, a run is given the one model it was counted for (ModelUse),
+and can call no other: when it needs another by then, it calls none, and its target goes back first in its job's list
+(OtherModelError), to be looked at again and wait for that one.
+
 In a public demo (MYTHRA_DEMO), it runs only the mock models, and deletes expired guests with everything they made every
 few minutes (server/deployment/demo.py).
 """
@@ -47,9 +53,11 @@ from server.auth.users import UserStore
 from server.clients.base_client import BaseClient
 from server.clients.errors import ProviderError
 from server.config import get_settings
+from server.constants.ai_platforms import Model
 from server.deployment.demo import DEMO_PLATFORMS, NOT_IN_DEMO, SWEEP_EVERY, sweep_guests
 from server.logs import configure_logging, log_context, log_event
 from server.production.backoff import Attempt, Backoff
+from server.production.context import ModelUse, OtherModelError
 from server.production.failures import Failure, failure_of
 from server.production.jobs import HEARTBEAT_SECONDS, DailyLimitError, Job, JobQueue
 from server.production.limits import LimitSource
@@ -91,6 +99,8 @@ class _Run:
     waited: set[Action] = field(default_factory=set)
     done: list[Action] = field(default_factory=list)
     errors: list[BaseException] = field(default_factory=list)
+    # Whether a target of it came to need another model as it started, so it's to look again before other jobs do.
+    looks_first: bool = False
     # What it waits to start and why, as last recorded on the job.
     waits: list[tuple[Action, str]] = field(default_factory=list)
     # What its steps refuse to make, as of its last look: not failures, so the rest is still made.
@@ -205,7 +215,10 @@ class Worker:
         are free (with claim), and finish the jobs that are done."""
         self._collect()
         self._refresh()
-        for run in list(self._runs.values()):
+        # First those with a target that came to need another model. It isn't being made until it's started again, and
+        # an earlier job that waited for it would make, and pay for, something from the take it's to replace.
+        for run in sorted(self._runs.values(), key=lambda run: not run.looks_first):
+            run.looks_first = False
             self._start(run)
         while claim and self._free_threads() > 0 and len(self._runs) < MAX_JOBS:
             job = self.queue.claim(self.name)
@@ -325,7 +338,7 @@ class Worker:
             return
         job = run.job
         waits: list[tuple[Action, str]] = []
-        claimed: dict[Action, Attempt | None] = {}
+        claimed: dict[Action, ModelUse] = {}
         try:
             candidates = self._candidates(run)
             if not candidates:
@@ -345,30 +358,30 @@ class Worker:
         except Exception as error:
             run.errors.append(error)
         self._set_waiting(run, waits if run.starting else [])
-        for action, attempt in claimed.items():
+        for action, use in claimed.items():
             if run.pending is not None:
                 run.pending.remove(action)
-            future = run.running[action] = self._pool.submit(self._generate, job, action, run.redo, attempt)
+            future = run.running[action] = self._pool.submit(self._generate, job, action, run.redo, use)
             # Called once the generation counts as done, so the pass it wakes the worker for finds it so.
             future.add_done_callback(lambda _: self._wake.set())
         if run.pending is not None and not run.pending:
             run.exhausted = True
 
     def _claim(
-        self, run: _Run, candidates: list[Action], claimed: dict[Action, Attempt | None]
+        self, run: _Run, candidates: list[Action], claimed: dict[Action, ModelUse]
     ) -> list[tuple[Action, str]]:
         """Start generations of the candidates that can start now (adding them to claimed, for the caller to run, each
-        with its attempt at its model, if it has one), returning those that wait and why. Those their step refuses to
-        make are noted on the run (refused), as is all it leaves out for them (left_out). A target that can't run, with
-        nothing to wait for, raises StepNotReadyError, one that waited for a change of a take that failed raises
-        StepFailedError, and one whose model's limit for the day is used up fails, which all stop the job. The limit is
-        recorded on the output, unless the job is a change of one of its takes, which leaves it as it was."""
+        with what it may ask of models), returning those that wait and why. Those their step refuses to make are noted
+        on the run (refused), as is all it leaves out for them (left_out). A target that can't run, with nothing to wait
+        for, raises StepNotReadyError, one that waited for a change of a take that failed raises StepFailedError, and
+        one whose model's limit for the day is used up fails, which all stop the job. The limit is recorded on the
+        output, unless the job is a change of one of its takes, which leaves it as it was."""
         job = run.job
         in_flight = {action for _, action in self.queue.generations(job.project_id)}
         unfinished = self.queue.for_project(job.project_id, ("queued", "running"))
         # Read after what's being made and who may still make it, so what finishes between the looks counts as made, and
         # what a step refuses is judged by it, not by what was there before.
-        readiness = self.pipeline.readiness(job.project_id, job.scene, candidates)
+        readiness = self.pipeline.readiness(job.project_id, job.scene, candidates, change=job.kind == "change_take")
         # And once more, for what another worker started meanwhile for a later job: it's waited for too.
         in_flight |= {action for _, action in self.queue.generations(job.project_id)}
         earlier = [other for other in unfinished if other.id < job.id]
@@ -451,7 +464,7 @@ class Worker:
             # Taken before asking whether the model is left alone, so a refusal just after it counts for both once.
             attempt = None if limit is None else self.backoff.attempt(limit.key)
             reason = None if attempt is None else self.backoff.reason(attempt.key)
-            if self._stopping.is_set() and (reason is not None or action in run.waited):
+            if attempt is not None and self._stopping.is_set() and (reason is not None or action in run.waited):
                 # A clip submitted after a wait could still be under way when the time to stop runs out, and be paid
                 # for and lost. Its output is left as it was.
                 run.errors.append(self._stop_waiting(job))
@@ -475,10 +488,16 @@ class Worker:
                 run.errors.append(failed)
                 break
             if reason is None:
-                claimed[action] = attempt
+                claimed[action] = self._use(state.model, attempt)
             else:
                 waits.append((action, reason))
         return waits
+
+    def _use(self, model: Model | None, attempt: Attempt | None) -> ModelUse:
+        """What a run may ask of models: the one it's started for, whose attempt is told how its calls go."""
+        if model is None or attempt is None:
+            return ModelUse(None)
+        return ModelUse(str(model), partial(self.backoff.refused, attempt), partial(self.backoff.made, attempt))
 
     def _stop_waiting(self, job: Job) -> StepFailedError:
         """The error of a job that the stopping worker doesn't wait any longer for, which later jobs then go by."""
@@ -543,10 +562,9 @@ class Worker:
             candidates.append(action)
         return candidates
 
-    def _generate(self, job: Job, action: Action, redo: bool, attempt: Attempt | None) -> None:
-        """Run one target of a job, in a thread of the pool. attempt: its attempt at its model, None without one."""
+    def _generate(self, job: Job, action: Action, redo: bool, use: ModelUse) -> None:
+        """Run one target of a job, in a thread of the pool. use: what it may ask of models."""
         done = False
-        try_again = None if attempt is None else partial(self.backoff.refused, attempt)
         try:
             with log_context(job=job.id, project=job.project_id, scene=job.scene):
                 if job.kind == "change_take":
@@ -554,20 +572,23 @@ class Worker:
                     take, change = required(job.take, "A change has a take"), job.change or ""
                     self.pipeline.change_take(job.project_id, job.scene, action, take=take, change=change,
                                               references=job.references, shots=job.shots,
-                                              keep_as_rule=job.keep_as_rule, user_id=job.user_id,
-                                              try_again=try_again)
+                                              keep_as_rule=job.keep_as_rule, user_id=job.user_id, use=use)
                 else:
                     self.pipeline.run_target(job.project_id, job.scene, action, redo=redo, user_id=job.user_id,
-                                             try_again=try_again)
+                                             use=use)
             done = True
-            if attempt is not None:
-                self.backoff.made(attempt)
+        except OtherModelError as error:
+            with log_context(job=job.id, project=job.project_id, scene=job.scene):
+                log_event(logger, logging.INFO, "to be looked at again", step=action.step,
+                          target=action.target.describe(), reason=str(error))
+            raise
         finally:
             self.queue.finish_generation(job, action, done)
 
     def _collect(self) -> None:
-        """Take in the generations that ended since the last pass. One that was put off goes back first in its job's
-        list; a scene run finds it again, as its output still needs work."""
+        """Take in the generations that ended since the last pass. One that was put off, or that came to need another
+        model than it was started for, goes back first in its job's list; a scene run finds it again, as its output
+        still needs work."""
         for run in self._runs.values():
             put_off: list[Action] = []
             for action, future in list(run.running.items()):
@@ -577,13 +598,17 @@ class Worker:
                 error = future.exception()
                 if error is None:
                     run.done.append(action)
-                elif isinstance(error, StepPutOffError):
+                elif isinstance(error, (StepPutOffError, OtherModelError)):
                     put_off.append(action)
+                    if isinstance(error, StepPutOffError):
+                        run.waited.add(action)
+                    else:
+                        # It waits out nothing: it starts again at once, even in a worker told to stop.
+                        run.looks_first = True
                 else:
                     run.errors.append(error)
             if put_off:
                 run.exhausted = False
-                run.waited.update(put_off)
                 if run.pending is not None:
                     run.pending[:0] = put_off
 

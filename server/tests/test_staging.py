@@ -18,6 +18,7 @@ from server.clients.mock_client.mock_text_client import _SET, SET_PROMPT_OPENING
 from server.constants.ai_platforms import Model, ModelType
 from server.db.tables import ChargeRow
 from server.production import layers, render
+from server.production.context import ModelUse, OtherModelError
 from server.production.models import Project, Script
 from server.production.pipeline import StepFailedError, StepPutOffError
 from server.production.staging import (
@@ -487,13 +488,13 @@ def test_every_refusal_of_a_staged_keyframe_is_told(pipeline, project_id, kit, c
     drawn_together(kit, clock, {"Hero": [rate_limited(hero)], "Ada": [rate_limited(ada)]})
     told = []
 
-    def try_again(error, made_some):
+    def refused(error, made_some):
         told.append((error.rate_limit.retry_after, made_some))
         return not error.rate_limit.too_long
 
     with pytest.raises(raised):
         pipeline.run_target(project_id, pair, Action("keyframe", Target.for_shot(pair, "shot_01")), redo=True,
-                            try_again=try_again)
+                            use=ModelUse("kit/kit-image", refused=refused))
 
     # In the order the two calls ended, which can be either.
     assert sorted(told) == sorted([(hero, False), (ada, False)])
@@ -503,6 +504,22 @@ def test_every_refusal_of_a_staged_keyframe_is_told(pipeline, project_id, kit, c
         assert after == before
 
 
+def test_a_staged_keyframe_started_for_another_model_draws_no_layer(pipeline, project_id, kit, db_sessions, pair):
+    before, calls = pipeline.slot(project_id, pair, "keyframe", shot="shot_01"), len(kit.calls)
+    made = []
+    use = ModelUse("kit/kit-image-2", made=lambda: made.append(True))
+    with db_sessions() as session:
+        charged = len(session.scalars(select(ChargeRow)).all())
+
+    with pytest.raises(OtherModelError, match="Started for kit/kit-image-2, but it needs kit/kit-image now"):
+        pipeline.run_target(project_id, pair, Action("keyframe", Target.for_shot(pair, "shot_01")), redo=True, use=use)
+
+    assert (len(kit.calls), made) == (calls, [])
+    assert pipeline.slot(project_id, pair, "keyframe", shot="shot_01") == before
+    with db_sessions() as session:
+        assert len(session.scalars(select(ChargeRow)).all()) == charged
+
+
 def test_a_refusal_beside_a_layer_that_was_drawn_is_told_as_such(pipeline, project_id, kit, clock, pair):
     # So partly drawn keyframes don't add up to their model being given up on (see Backoff.refused).
     drawn_together(kit, clock, {"Hero": [rate_limited()], "Ada": [None]})
@@ -510,7 +527,7 @@ def test_a_refusal_beside_a_layer_that_was_drawn_is_told_as_such(pipeline, proje
 
     with pytest.raises(StepFailedError):
         pipeline.run_target(project_id, pair, Action("keyframe", Target.for_shot(pair, "shot_01")), redo=True,
-                            try_again=lambda error, made_some: told.append(made_some) or True)
+                            use=ModelUse("kit/kit-image", lambda error, made_some: told.append(made_some) or True))
 
     assert told == [True]
 

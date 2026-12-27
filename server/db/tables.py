@@ -392,8 +392,8 @@ class GenerationRow(Base):
     asset_kind: Mapped[str | None] = mapped_column(String(16))
     asset_id: Mapped[str | None] = mapped_column(Id)
     asset_image: Mapped[str | None] = mapped_column(Id)
-    # What it counts against: its model's group or name (server/production/limits.py); NULL for a step that uses
-    # no model.
+    # What it counts against: its model's group or name (server/production/limits.py); NULL for a run that
+    # calls no model.
     limit_key: Mapped[str | None] = mapped_column(Text)
     # Whether its step changes more of the project than its output, so nothing else in the project runs beside it.
     exclusive: Mapped[bool] = mapped_column(Boolean)

@@ -397,7 +397,7 @@ class JobQueue:
         has to wait.
 
         It waits while the target is being generated already, something exclusive is being generated in the project
-        (anything, for an exclusive one), or its model's limit (None for a step without a model) has as many running
+        (anything, for an exclusive one), or its model's limit (None for what calls no model) has as many running
         as it takes at once, or has started as many as it takes in a minute. A limit per day isn't waited for: when
         it's used up, this raises DailyLimitError, saying when it frees up. Raises JobFinishedError if the job isn't
         running any more (its heartbeat went stale, say).

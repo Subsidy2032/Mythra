@@ -2,7 +2,7 @@
 
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
-from server.production.steps.base_step import Step, StepError
+from server.production.steps.base_step import Plan, Step, StepError
 from server.production.target import Target
 
 if TYPE_CHECKING:
@@ -15,20 +15,29 @@ SATISFIED = ("done", "skipped")
 
 class Standing(NamedTuple):
     """An output's state; what keeps it from being made, or else why it failed, is out of date or isn't needed, when
-    there's a reason; and what its step's plan refuses, if it does, whether or not what it's made from is done."""
+    there's a reason; what its step's plan refuses, if it does, whether or not what it's made from is done; and the
+    plan, None when it's refused."""
 
     state: SlotState
     message: str | None
     refusal: str | None = None
+    plan: Plan | None = None
 
 
 def output_state(ctx: "StepContext", step: Step, target: Target) -> Standing:
     """Where an output stands."""
-    slot = ctx.slot(step.NAME, target)
     try:
         plan, refusal = ctx.plan(step, target), None
     except StepError as error:
         plan, refusal = None, str(error)
+    return _standing(ctx, step, target, plan, refusal)._replace(plan=plan)
+
+
+def _standing(
+    ctx: "StepContext", step: Step, target: Target, plan: Plan | None, refusal: str | None
+) -> Standing:
+    """Where an output stands, by its step's plan, or what the plan refuses."""
+    slot = ctx.slot(step.NAME, target)
 
     def made_from_plan(recorded: str) -> bool:
         return plan is not None and ctx.made_from(step, plan, recorded)

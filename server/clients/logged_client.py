@@ -21,13 +21,14 @@ PROMPT_PREVIEW_CHARS = 300
 
 @dataclass(frozen=True)
 class Call:
-    """One call of a model: what it used, in its provider's units, and whether it succeeded. nothing_made: whether its
-    provider refused it for a rate limit before making anything, so it cost nothing, whatever its model's price."""
+    """One call of a model: what it used, in its provider's units, and whether it succeeded. refusal: the error of a
+    call its provider refused for a rate limit before anything was made or used, so it cost nothing, whatever its
+    model's price; None for any other call."""
 
     model: Model
     usage: Usage
     ok: bool
-    nothing_made: bool = False
+    refusal: ProviderError | None = None
 
 
 type OnCall = Callable[[Call], None]
@@ -63,20 +64,23 @@ class LoggedClient:
         except Exception as error:
             log_event(logger, logging.WARNING, "model call failed", model=model, seconds=_since(started),
                       error=f"{type(error).__name__}: {error}")
-            limit = error.rate_limit if isinstance(error, ProviderError) else None
-            self._report(input_data, ok=False, nothing_made=limit is not None and limit.nothing_made)
+            refusal = None
+            if isinstance(error, ProviderError) and error.rate_limit is not None and error.rate_limit.nothing_made:
+                # One that reports what it used was charged for it, whatever its error says.
+                refusal = None if self.client.usage else error
+            self._report(input_data, ok=False, refusal=refusal)
             raise
         usage = self._report(input_data, ok=True)
         log_event(logger, logging.INFO, "model call finished", model=model, seconds=_since(started),
                   prompt_chars=None if prompt is None else len(prompt), seed=self.seed, usage=usage)
         return output
 
-    def _report(self, input_data: Any, *, ok: bool, nothing_made: bool = False) -> Usage:
+    def _report(self, input_data: Any, *, ok: bool, refusal: ProviderError | None = None) -> Usage:
         usage = self.client.usage
         if usage is None:
             usage = self.client.expected_usage(size_of(input_data)) if ok else {}
         if self.on_call is not None:
-            self.on_call(Call(self.model, dict(usage), ok, nothing_made))
+            self.on_call(Call(self.model, dict(usage), ok, refusal))
         return usage
 
 

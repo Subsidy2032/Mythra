@@ -1466,9 +1466,10 @@ class Pipeline:
     ) -> None:
         """Run a step for one target (in the scene, or a bible asset's with None), from the project as it is now, so
         it sees what other runs saved. Unless it's a redo, an output that no longer needs work (another run made it)
-        is left as it is. Its model call is recorded for user_id. With try_again, a rate limit that kept anything from
-        being made is told to it, and when it says the target will be started again, this raises StepPutOffError and
-        leaves the output as it was; otherwise it fails the step, as any error does."""
+        is left as it is. Its model calls are recorded for user_id. try_again is told of each rate limit that refused
+        one of them before anything was made. When every call was refused so, and it says each is worth waiting out,
+        this raises StepPutOffError and leaves the output as it was, for the target to be started again; otherwise the
+        step fails, as after any error."""
         ctx = self._context(project_id, scene, user_id=user_id, try_again=try_again)
         step = ctx.workflow.step(action.step)
         if not redo and output_state(ctx, step, action.target).state not in NEEDS_WORK:
@@ -2679,7 +2680,7 @@ class Pipeline:
         self, ctx: StepContext, step: Step, target: Target, error: Exception, started: float,
         *, kind: ChargeKind = "take",
     ) -> None:
-        """Record the refused call of a run that's put off, and log it. Nothing is saved: the output's state and error
+        """Record the refused calls of a run that's put off, and log it. Nothing is saved: the output's state and error
         stay as they were before the run."""
         costs.record_take(self.ledger, ctx, step, target, None, kind=kind)
         log_event(logger, logging.WARNING, "step put off", seconds=_since(started), error=str(error))
@@ -2836,12 +2837,18 @@ def _change_failed(ctx: StepContext, step: str, target: Target, take: int, messa
 
 def _put_off(ctx: StepContext, error: Exception) -> bool:
     """Whether a run that failed will be started again instead, since nothing was made that would be paid for twice: a
-    rate limit refused the request that submits, and it was the run's one model call. A run that made another before it
-    (a staged keyframe's layers) fails, since starting over would make that again. The context's try_again has the last
-    word."""
-    if ctx.try_again is None or not isinstance(error, ProviderError) or error.rate_limit is None:
+    rate limit refused every model call it made (a staged keyframe makes several at once) before anything was made, and
+    the context's try_again says each is worth waiting out. A run that made anything, or had a call fail in another way,
+    fails, since starting over could pay for that again; try_again is told of its refusals all the same, so its model is
+    left alone for a while."""
+    try_again = ctx.try_again
+    if try_again is None:
         return False
-    return error.rate_limit.nothing_made and len(ctx.calls) == 1 and ctx.try_again(error)
+    refusals = [call.refusal for call in ctx.calls if call.refusal is not None]
+    made_some = any(call.ok for call in ctx.calls)
+    # Each is told, even after one that's given up on: the longest wait holds.
+    waits = [try_again(refusal, made_some) for refusal in refusals]
+    return error in refusals and len(refusals) == len(ctx.calls) and all(waits)
 
 
 def _traceback(error: Exception, failure: Failure) -> bool:

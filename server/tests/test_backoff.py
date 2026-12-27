@@ -76,6 +76,19 @@ def test_the_longest_wait_of_those_refused_together_holds(backoff, clock):
     assert reason is not None and reason.endswith("within 60 seconds")
 
 
+def test_several_refusals_of_one_attempt_count_once_and_the_longest_wait_holds(backoff, clock):
+    # A staged keyframe asks for several layers at once.
+    attempt = backoff.attempt(KLING)
+    assert all(backoff.refused(attempt, rate_limited(seconds)) for seconds in (None, 60, 20))
+
+    clock.sleep(59)
+    reason = backoff.reason(KLING)
+    assert reason is not None and reason.endswith("within 60 seconds")
+    clock.sleep(1)
+    assert backoff.reason(KLING) is None
+    assert next_wait(backoff) == "within 20 seconds"
+
+
 def test_one_made_starts_the_count_over_and_leaves_a_wait_under_way(backoff, clock):
     refused_in_a_row(backoff, clock, 3)
     made, refused = backoff.attempt(KLING), backoff.attempt(KLING)
@@ -97,6 +110,27 @@ def test_a_model_that_lets_some_through_isnt_given_up_on(backoff, clock):
         assert all(backoff.refused(attempt, rate_limited()) for attempt in refused)
         clock.sleep(10)
         assert backoff.reason(KLING) is None
+
+
+def test_refusals_of_attempts_that_each_made_something_dont_add_up(backoff, clock):
+    for _ in range(20):
+        assert backoff.refused(backoff.attempt(KLING), rate_limited(), True)
+        reason = backoff.reason(KLING)
+        assert reason is not None and reason.endswith("within 10 seconds")
+        clock.sleep(10)
+        assert backoff.reason(KLING) is None
+    # Each still counts as the first in a row for those after it.
+    assert next_wait(backoff) == "within 20 seconds"
+
+
+def test_an_attempt_that_made_something_doesnt_carry_on_refusals_forgotten_meanwhile(backoff, clock):
+    assert refused_in_a_row(backoff, clock, 5) == [True] * 5
+    attempt = backoff.attempt(KLING)
+    clock.sleep(LONGEST_WAIT + 1)
+
+    assert backoff.refused(attempt, rate_limited(), True)
+    reason = backoff.reason(KLING)
+    assert reason is not None and reason.endswith("within 10 seconds")
 
 
 def test_refusals_are_forgotten_a_while_after_the_last_wait(backoff, clock):

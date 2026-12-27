@@ -18,8 +18,9 @@ for has gone meanwhile, and otherwise makes the rest and ends failed, naming wha
 
 A target whose request a provider refused for a rate limit, making nothing, is put off rather than failed: the model is
 left alone for a while (server/production/backoff.py), and the target starts again from the beginning after it. Nothing
-that may have been paid for is started again (see Pipeline.run_target). A worker told to stop doesn't wait: a job that
-would fails, and so does a later one it holds that waited for what that job was to make.
+that may have been paid for is started again (see Pipeline.run_target): a target that had made part of its output (some
+of a staged keyframe's layers) fails, but its model is left alone all the same. A worker told to stop doesn't wait: a
+job that would fails, and so does a later one it holds that waited for what that job was to make.
 
 In a public demo (MYTHRA_DEMO), it runs only the mock models, and deletes expired guests with everything they made every
 few minutes (server/deployment/demo.py).

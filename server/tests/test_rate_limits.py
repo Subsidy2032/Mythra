@@ -171,7 +171,7 @@ def test_a_rate_limit_between_failures_starts_their_5_minutes_over(clock):
 
 @pytest.mark.parametrize("problem", [passing(), rate_limited(nothing_made=False)], ids=["failure", "rate limit"])
 def test_someone_waiting_on_the_page_is_kept_waiting_for_a_minute_at_most(clock, problem):
-    with asking_briefly(), pytest.raises(ProviderError):
+    with pytest.raises(ProviderError), asking_briefly():
         asked_again(asking(*[problem] * 4), 1800)
     assert clock.slept == [10, 20, 30]
     assert clock.now == LONGEST_BRIEF_WAIT
@@ -184,7 +184,7 @@ def test_someone_waiting_on_the_page_is_kept_waiting_for_a_minute_at_most(clock,
 
 def test_failures_of_both_kinds_share_the_minute_of_someone_waiting_on_the_page(clock):
     refused = rate_limited(nothing_made=False)
-    with asking_briefly(), pytest.raises(ProviderError):
+    with pytest.raises(ProviderError), asking_briefly():
         asked_again(asking(passing(), refused, passing(), refused), 1800)
     assert clock.now == LONGEST_BRIEF_WAIT
 

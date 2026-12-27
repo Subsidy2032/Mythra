@@ -99,6 +99,8 @@ class _Run:
     waited: set[Action] = field(default_factory=set)
     done: list[Action] = field(default_factory=list)
     errors: list[BaseException] = field(default_factory=list)
+    # Whether a target of it came to need another model as it started, so it's to look again before other jobs do.
+    looks_first: bool = False
     # What it waits to start and why, as last recorded on the job.
     waits: list[tuple[Action, str]] = field(default_factory=list)
     # What its steps refuse to make, as of its last look: not failures, so the rest is still made.
@@ -213,7 +215,10 @@ class Worker:
         are free (with claim), and finish the jobs that are done."""
         self._collect()
         self._refresh()
-        for run in list(self._runs.values()):
+        # First those with a target that came to need another model. It isn't being made until it's started again, and
+        # an earlier job that waited for it would make, and pay for, something from the take it's to replace.
+        for run in sorted(self._runs.values(), key=lambda run: not run.looks_first):
+            run.looks_first = False
             self._start(run)
         while claim and self._free_threads() > 0 and len(self._runs) < MAX_JOBS:
             job = self.queue.claim(self.name)
@@ -596,8 +601,10 @@ class Worker:
                 elif isinstance(error, (StepPutOffError, OtherModelError)):
                     put_off.append(action)
                     if isinstance(error, StepPutOffError):
-                        # The other waits out nothing, so a stopping worker still starts it.
                         run.waited.add(action)
+                    else:
+                        # It waits out nothing: it starts again at once, even in a worker told to stop.
+                        run.looks_first = True
                 else:
                     run.errors.append(error)
             if put_off:

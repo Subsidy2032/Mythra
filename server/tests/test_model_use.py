@@ -14,7 +14,7 @@ from dataclasses import replace
 import pytest
 from conftest import KIT_MODELS, ClockedWorker, make_references, produce, rate_limited, script_dict, shot, states, wav
 from sqlalchemy import func, select
-from test_concurrent_generations import used_up_worker
+from test_concurrent_generations import run_until_idle, used_up_worker, video_ready
 from test_cropped_shots import scripted, two_shots
 from test_staging import staged_project
 
@@ -414,6 +414,29 @@ def test_a_model_chosen_as_a_line_starts_is_counted_under_its_own_name(
     lines = 1 if queued == "step" else 2
     assert (len(kit.calls_of(ModelType.SPEECH)), uses(live_sessions)) == (
         lines, {"kit/kit-speech": 1, str(other): lines})
+
+
+def test_an_earlier_job_still_waits_for_what_is_started_again_for_another_model(
+    live_pipeline, live_queue, live_project, kit, clock
+):
+    scene = video_ready(live_pipeline, live_project)
+    other = another(live_pipeline, ModelType.IMAGE)
+    worker = GapWorker(
+        live_pipeline, live_queue, clock, lambda: live_pipeline.set_model(live_project, "keyframe", "kit", other.id)
+    )
+    # The video's model is left alone, so a keyframe redone by a later job starts before the video.
+    refuse(worker, "kit/kit-video")
+    live_queue.enqueue_run(live_project, scene, "run", step="video", shot="shot_01")
+    live_queue.enqueue_run(live_project, scene, "redo", step="keyframe", shot="shot_01")
+    worker.schedule()
+    worker.wait(None)
+    clock.sleep(60)
+
+    run_until_idle(worker, live_queue, live_project)
+
+    keyframe, video = Action("keyframe", SHOT_1), Action("video", SHOT_1)
+    assert worker.started == [keyframe, keyframe, video]
+    assert states(live_pipeline, live_project, scene)[("video", "shot_01")] == "done"
 
 
 # A change of a take, which always calls its model

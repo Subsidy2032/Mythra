@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
 
-import { ALICE_PASSWORD, apiState, asksBeforeLeaving, formError, GENERATED, logIn, resetApi } from "./helpers";
+import { ALICE_PASSWORD, apiState, asksBeforeLeaving, formError, GENERATED, leaveAndComeBack, logIn, resetApi } from "./helpers";
 
 test.beforeEach(async ({ request }) => {
   await resetApi(request);
@@ -295,6 +295,22 @@ test("doesn't ask before leaving once the project is created", async ({ page }) 
   await expect(page).toHaveURL("/projects/night-signal");
   await expect(page.getByRole("heading", { name: "Night Signal", level: 1 })).toBeVisible();
   expect(await asksBeforeLeaving(page)).toBe(false);
+});
+
+test("the form starts afresh on Back, showing only what it uses", async ({ page }) => {
+  await openForm(page);
+  await fillProject(page);
+  const image = page.getByRole("region", { name: "Models" }).getByLabel(/^Image/);
+  await expect(image).toHaveValue("fake/fake-image");
+  await image.selectOption("fake/fake-image-wide");
+  const playing = page.getByLabel(/^Where it will play/);
+  await playing.selectOption("ebu_r128");
+
+  await leaveAndComeBack(page, image);
+  await expect(page.getByLabel(/^Title/)).toHaveValue("");
+  await expect(page.getByLabel(/^Premise/)).toHaveValue("");
+  await expect(image).toHaveValue("fake/fake-image");
+  await expect(playing).toHaveValue("web");
 });
 
 test("suggests a field from the form as it is, to use or dismiss", async ({ page, request }) => {

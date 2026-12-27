@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { ALICE_PASSWORD, apiState, asAlice, logIn, project, resetApi } from "./helpers";
+import { ALICE_PASSWORD, apiState, asAlice, leaveAndComeBack, logIn, project, resetApi } from "./helpers";
 
 test.beforeEach(async ({ request }) => {
   await resetApi(request);
@@ -34,6 +34,35 @@ test("a new default model is what new projects start with, and projects that exi
   await expect(section(page, "Models").getByLabel(/^Image/)).toHaveValue("fake/fake-image-wide");
   const existing = await call("GET", "/projects/night-signal");
   expect(existing.model_choices.keyframe).toEqual({ platform: "fake", model_id: "fake-image" });
+});
+
+test("a default model changed meanwhile shows on Back, not the one chosen before", async ({ page, request }) => {
+  const call = await asAlice(request);
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+  await page.goto("/settings");
+  const image = section(page, "Default models").getByLabel(/^Image/);
+  await image.selectOption("fake/fake-image-wide");
+  await expect.poll(async () => (await apiState(request)).defaults.image).toBe("fake/fake-image-wide");
+  await expect(image).toBeEnabled();
+  await expect(image).toHaveValue("fake/fake-image-wide");
+
+  await leaveAndComeBack(page, image, () =>
+    call("PUT", "/settings/default-models/image", { data: { platform: "fake", model_id: "fake-image" } }),
+  );
+  await expect(image).toHaveValue("fake/fake-image");
+});
+
+test("a billing chosen but not saved is gone on Back", async ({ page }) => {
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+  await page.goto("/settings");
+  const billing = section(page, "Prices").getByRole("group", { name: "Keyed", exact: true }).getByLabel("Billing");
+  await expect(billing).toHaveValue("per_use");
+  await billing.selectOption("allowance");
+
+  await leaveAndComeBack(page, billing);
+  await expect(billing).toHaveValue("per_use");
 });
 
 test("a provider's key is saved, tested, shown by its end and removed, and its models can run meanwhile", async ({ page, request }) => {

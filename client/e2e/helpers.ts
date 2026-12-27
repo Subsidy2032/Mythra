@@ -1,4 +1,4 @@
-import { expect, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 
 import { API_URL } from "./servers";
 
@@ -119,4 +119,20 @@ export async function asksBeforeLeaving(page: Page): Promise<boolean> {
   await page.close({ runBeforeUnload: true });
   await closed;
   return asked;
+}
+
+/**
+ * Opens another page and comes Back, for what the browser puts back in a page's controls. Chromium does that on Back,
+ * not on a reload, and before the page's load event, which goBack waits for. control: one of the page's; it's waited
+ * for until React has taken it over (its props are on the element), so what it shows then is what it goes on showing.
+ */
+export async function leaveAndComeBack(page: Page, control: Locator, meanwhile?: () => Promise<unknown>) {
+  const left = page.url();
+  await page.goto("/");
+  await meanwhile?.();
+  await page.goBack();
+  await expect(page).toHaveURL(left);
+  await expect
+    .poll(() => control.evaluate((element) => Object.keys(element).some((key) => key.startsWith("__reactProps$"))))
+    .toBe(true);
 }

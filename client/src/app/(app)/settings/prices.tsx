@@ -205,7 +205,12 @@ function PlatformCard({ info, currency, plans }: { info: PlatformPrices; currenc
         </span>
       </div>
       {info.problem && <p className={styles.warning}>What was set can&apos;t be used: {info.problem}</p>}
-      <form className={styles.planForm} onSubmit={submit}>
+      <form
+        className={styles.planForm}
+        onSubmit={submit}
+        // A refresh or Back mustn't put back what the state doesn't have (Fields start afresh in docs/client.md).
+        autoComplete="off"
+      >
         <label>
           Billing
           <select value={billing} disabled={pending} onChange={(event) => change(setBilling)(event.target.value as Billing)}>
@@ -330,7 +335,13 @@ function RatesTable({
     save(() => saveAllRates(platform, billing, byModel));
   }
   return (
-    <form className={styles.rates} onSubmit={submit} aria-label={`${platform}'s rates`}>
+    <form
+      className={styles.rates}
+      onSubmit={submit}
+      aria-label={`${platform}'s rates`}
+      // A refresh or Back mustn't put back what the state doesn't have (Fields start afresh in docs/client.md).
+      autoComplete="off"
+    >
       <table className={styles.rateTable}>
         <thead>
           <tr>

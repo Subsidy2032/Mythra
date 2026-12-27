@@ -404,7 +404,13 @@ export default function ProjectForm({
     <RulesProvider value={rules}>
       <ShownSuggestionsProvider value={showSuggestion}>
         <RailLayout title="Production bible" items={rail}>
-          <form className={`${styles.form} ${controls.fields}`} onSubmit={submit} noValidate>
+          <form
+            className={`${styles.form} ${controls.fields}`}
+            onSubmit={submit}
+            noValidate
+            // A refresh or Back mustn't put back what the state doesn't have (Fields start afresh in docs/client.md).
+            autoComplete="off"
+          >
             <header className={styles.hero}>
               <div>
                 {saved ? (

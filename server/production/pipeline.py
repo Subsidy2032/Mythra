@@ -2840,7 +2840,7 @@ def _put_off(ctx: StepContext, error: Exception) -> bool:
     rate limit refused every model call it made (a staged keyframe makes several at once) before anything was made, and
     the context's try_again says each is worth waiting out. A run that made anything, or had a call fail in another way,
     fails, since starting over could pay for that again; try_again is told of its refusals all the same, so its model is
-    left alone for a while."""
+    left alone for a while, unless one is too long to wait out."""
     try_again = ctx.try_again
     if try_again is None:
         return False

@@ -7,7 +7,7 @@ import urllib.request
 from email.message import Message
 
 import pytest
-from conftest import Clock
+from conftest import PROVIDERS_WORDS, Clock, http_error
 
 from server.clients.base_client import BaseClient
 from server.clients.local_client import ollama_text
@@ -145,18 +145,92 @@ def test_says_when_ollama_isnt_reachable(model, monkeypatch):
 
 
 @pytest.mark.parametrize(("problem", "said"), [
-    (TimeoutError("timed out"), "didn't answer in time"),
     (ConnectionResetError("Connection reset by peer"), "isn't reachable: Connection reset by peer"),
     # Both a ConnectionResetError and a BadStatusLine: Ollama stopped while it was writing.
     (http.client.RemoteDisconnected("closed without response"), "isn't reachable: closed without response"),
     (http.client.IncompleteRead(b'{"mess'), "stopped partway through its answer: IncompleteRead(6 bytes read)"),
-], ids=["timed-out", "reset", "disconnected", "cut-short"])
+], ids=["reset", "disconnected", "cut-short"])
 def test_an_ollama_that_connected_and_gave_no_answer_is_busy(model, monkeypatch, problem, said):
     failing(monkeypatch, problem)
 
     error = refused(model)
     assert (error.kind, error.advice) == ("busy", None)
     assert str(error).endswith(said)
+
+
+def refusal(status: int, body: bytes) -> urllib.error.HTTPError:
+    return http_error(status, io.BytesIO(body))
+
+
+TOO_SLOW = (
+    "The local text model can't be used right now: it took too long to answer, so it was given up on. That can happen "
+    "while something else uses the GPU: try again in a few minutes. If it keeps happening, the model may be running on "
+    "the CPU, which is much slower (see docs/local-models.md), or be too slow for this machine: choose another text "
+    "model."
+)
+
+
+@pytest.mark.parametrize(("problem", "said"), [
+    (TimeoutError("timed out"), "didn't answer in time"),
+    (refusal(504, b"<html>Gateway Time-out</html>"), "answered HTTP 504"),
+    (refusal(524, b"<html>A timeout occurred</html>"), "answered HTTP 524"),
+], ids=["timed-out", "proxy-504", "proxy-524"])
+def test_an_answer_that_took_too_long_says_what_else_it_can_be(model, monkeypatch, problem, said):
+    use_address(monkeypatch, "http://gpu-box:11434")
+    failing(monkeypatch, problem)
+
+    error = refused(model)
+    assert (error.kind, error.message, error.rate_limit) == ("busy", TOO_SLOW, None)
+    assert str(error) == f"Ollama at http://gpu-box:11434 {said}"
+
+
+@pytest.mark.parametrize(("status", "body"), [
+    (404, b"404 page not found, says the other server"),
+    (404, b'{"error": "Not Found, says the other server", "path": "/api/chat"}'),
+    (405, b"405 method not allowed, says the other server"),
+    (405, b'{"error": "Method Not Allowed, says the other server"}'),
+    (307, b""),
+    (400, b"<html>Bad Request, says the other server</html>"),
+    (401, b"<html>Log in, says the other server</html>"),
+    (403, b""),
+    (502, b"<html>Bad Gateway, says the other server</html>"),
+    (503, b""),
+    # conftest's own body, whose "error" is an object, as other providers' are.
+    (404, None),
+], ids=["404-text", "404-json", "405-text", "405-json", "307", "400-html", "401-html", "403-empty", "502-html",
+        "503-empty", "error-object"])
+def test_a_refusal_that_isnt_ollamas_says_to_check_the_address(model, monkeypatch, status, body):
+    use_address(monkeypatch, "http://gpu-box:11434/ollama")
+    failing(monkeypatch, http_error(status) if body is None else refusal(status, body))
+
+    error = refused(model)
+    assert (error.kind, error.message) == ("setup", GONE)
+    # The status is for the log, without the other server's words.
+    assert str(error) == f"Ollama at http://gpu-box:11434/ollama answered HTTP {status}"
+    for words in ("says the other server", PROVIDERS_WORDS):
+        assert words not in error.message and words not in str(error)
+
+
+@pytest.mark.parametrize(("status", "kind"), [
+    (400, "invalid"), (403, "setup"), (429, "busy"), (500, "busy"), (502, "busy"), (503, "busy"),
+])
+def test_ollamas_own_refusals_go_by_their_status(model, monkeypatch, status, kind):
+    failing(monkeypatch, refusal(status, b'{"error": "llama runner process has terminated"}'))
+
+    error = refused(model)
+    assert (error.kind, error.advice) == (kind, None)
+    assert str(error) == "Ollama refused qwen3.5:9b: llama runner process has terminated"
+    assert "llama runner" not in error.message
+
+
+@pytest.mark.parametrize("status", [429, 500])
+def test_a_failure_without_ollamas_words_is_busy(model, monkeypatch, status):
+    # Ollama can fail without a word.
+    failing(monkeypatch, refusal(status, b""))
+
+    error = refused(model)
+    assert (error.kind, error.advice) == ("busy", None)
+    assert str(error) == f"Ollama refused qwen3.5:9b: HTTP {status}"
 
 
 @pytest.mark.parametrize("problem", [
@@ -197,6 +271,8 @@ def test_an_answer_that_isnt_ollamas_is_told_as_ollama_not_answering(model, monk
     error = refused(model)
     assert (error.kind, error.message) == ("setup", GONE)
     assert "gave no answer to read: " in str(error)
+    # The first line of an answer that isn't HTTP is the other server's words.
+    assert "not HTTP" not in str(error)
 
 
 # Whether Ollama is there, where models are listed and chosen
@@ -274,17 +350,34 @@ def test_an_ollama_that_hangs_counts_as_not_answering():
         answer.set()
 
 
+class Listing(Response):
+    """Ollama's list of the models it has, from the address that answered."""
+
+    def __init__(self, url: str, *tags: str) -> None:
+        super().__init__(json.dumps({"models": [{"name": tag} for tag in tags]}).encode())
+        self.url = url
+
+
 def test_asks_ollama_which_models_it_has(monkeypatch):
     asked = []
 
     def answer(url, timeout):
         asked.append((url, timeout))
-        return Response(json.dumps({"models": [{"name": "qwen3.5:9b"}, {"name": "another:1b"}]}).encode())
+        return Listing(url, "qwen3.5:9b", "another:1b")
 
     monkeypatch.setattr(urllib.request, "urlopen", answer)
 
     assert ollama_text._ask_pulled() == {"qwen3.5:9b", "another:1b"}
     assert asked == [(f"{get_settings().mythra_ollama_url}/api/tags", ollama_text.LIST_SECONDS)]
+
+
+def test_an_address_that_redirects_is_no_answer(monkeypatch):
+    # The list comes all the same, from where it was sent on to, but a step's request wouldn't follow.
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda url, timeout: Listing("https://gpu-box/api/tags", "qwen3.5:9b")
+    )
+
+    assert ollama_text._ask_pulled() is None
 
 
 @pytest.mark.parametrize("answer", [

@@ -1,5 +1,6 @@
 import type { ApiModelChoice, Model, ProjectRules, ResolvedWorkflow, TrackKindRule } from "@/lib/api";
 import { sameValue } from "@/lib/same-value";
+import { asSentence } from "@/lib/sentences";
 
 // The project form's fields (for a new project, or one being edited), how they travel as FormData to the Server
 // Action, and the checks both sides run: the browser before submitting, the action again on what it receives. What
@@ -651,13 +652,14 @@ export function initialModels(models: Model[], modelTypes: ModelType[]): ModelCh
 
 /**
  * What a new project's form says by a type whose default model can't run here, with the API's reason, while another is
- * chosen for it: initialModels takes the first that can run, which may be one that's paid for. Null otherwise.
+ * chosen for it: initialModels takes the first that can run, which may be one that's paid for. Null otherwise. models:
+ * those that aren't offered too (listUnofferedModels), since the default can be one.
  */
 export function defaultModelNote(models: Model[], type: ModelType, choice: ModelRef | undefined): string | null {
   const standard = models.find((model) => model.type === type && model.is_default);
   if (!standard?.unavailable || !choice) return null;
   if (modelKey(choice) === modelKey({ platform: standard.platform, modelId: standard.id })) return null;
-  return `The default, ${standard.id} (${standard.platform}), can't run here, so another is chosen. ${standard.unavailable}`;
+  return `The default, ${standard.id} (${standard.platform}), can't run here, so another is chosen. ${asSentence(standard.unavailable)}`;
 }
 
 /** The catalog model a choice refers to, if it's offered. */

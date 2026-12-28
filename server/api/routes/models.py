@@ -11,7 +11,7 @@ router = APIRouter(tags=["models"])
 
 @router.get("/models")
 def available_models(pipeline: PipelineDep, type: ModelType | None = None) -> list[ModelOut]:
-    """Models that can be chosen: not retired, and with a client to run them. Each says why it can't run now, if it
+    """Models that can be chosen: not retired, and with a client that lists them. Each says why it can't run now, if it
     can't (a demo doesn't run its platform, its client's libraries aren't installed, the service it runs on isn't
     answering or doesn't have it, or its platform's API key isn't set), and the kind of reason. Speech models also say
     their platform's default voice."""
@@ -29,7 +29,8 @@ def available_models(pipeline: PipelineDep, type: ModelType | None = None) -> li
 
 @router.get("/models/unavailable")
 def models_without_clients(pipeline: PipelineDep) -> list[ModelOut]:
-    """Current models that can't run yet because no client is registered for them."""
+    """Current models that can't be chosen because no client lists them, such as a type's default (is_default) that its
+    client dropped, each saying so."""
     return [ModelOut.of(model, unavailable=pipeline.unavailable(model)) for model in pipeline.models_without_clients()]
 
 

@@ -176,6 +176,8 @@ const MODELS = [
   // A provider's model, which can only run once its platform's key is set.
   { platform: "keyed", id: "keyed-video", type: "video", aspect_ratios: ["16:9"], is_default: false },
 ];
+// A model its client dropped, which the catalog keeps only while it's the default of its type.
+const DROPPED_MODEL = { ...MODELS.find((model) => model.id === "fake-video")!, platform: "gone", id: "old-video", is_default: false };
 // The platforms that take an API key, as GET /settings/keys lists them.
 const KEY_PLATFORMS = [{ platform: "keyed", provider: "Keyed", note: "A test key" }];
 // The key the fake provider takes when one is tested.
@@ -212,6 +214,18 @@ function listedModels(type?: string) {
       unavailable_kind: notInDemo ? "not_run" : unavailable === null ? null : "api_key",
     };
   });
+}
+
+/** The models no client runs, as GET /models/unavailable lists them: the dropped one, while it's the default. */
+function unofferedModels() {
+  if (defaults[DROPPED_MODEL.type] !== modelName(DROPPED_MODEL)) return [];
+  const unavailable = `No client runs ${modelName(DROPPED_MODEL)} any more`;
+  return [{ ...DROPPED_MODEL, is_default: true, unavailable, unavailable_kind: "no_client" }];
+}
+
+/** The model that's the default of a type, one no client runs too. */
+function defaultModel(type: string) {
+  return [...listedModels(type), ...unofferedModels()].find((model) => model.type === type && model.is_default);
 }
 
 /** Why a platform's models can't run for want of a key, as the real API words it; null when they can. */
@@ -343,7 +357,7 @@ function keyPlatform(platform: string) {
 function defaultModels() {
   return MODEL_TYPES.map((type) => ({
     type,
-    model: listedModels(type).find((model) => model.is_default) ?? null,
+    model: defaultModel(type) ?? null,
   }));
 }
 
@@ -478,7 +492,7 @@ function publicProject(project: Project) {
 function stepModels(models: Project["models"]): Kept["steps"] {
   return Object.fromEntries(
     Object.entries(PROJECT_RULES.model_steps).flatMap(([step, type]) => {
-      const fallback = listedModels(type).find((model) => model.is_default);
+      const fallback = defaultModel(type);
       const choice = models[type] ?? (fallback && { platform: fallback.platform, model_id: fallback.id });
       return choice ? [[step, choice]] : [];
     }),
@@ -951,7 +965,7 @@ function writtenScript(project: Project, scene: FakeScene): FakeScript {
 function seedOf(project: Project, step: string, at: FakeTarget, pinned: number | null) {
   const type = PROJECT_RULES.model_steps[step as keyof typeof PROJECT_RULES.model_steps];
   const choice = kept.get(project.id)!.steps[step];
-  const model = MODELS.find((each) => each.platform === choice?.platform && each.id === choice?.model_id);
+  const model = [...MODELS, DROPPED_MODEL].find((each) => each.platform === choice?.platform && each.id === choice?.model_id);
   if (!type || !model?.supports_seed) return { seed: null, seed_from: null };
   if (pinned !== null) return { seed: pinned, seed_from: "output" };
   const entry = at.asset_kind ? entriesOf(project, at.asset_kind).find((each) => each.id === at.asset_id) : undefined;
@@ -1621,6 +1635,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   ],
   ["GET", /^\/models\?type=(\w+)$/, async (_request, [type]) => [200, listedModels(type)], "active"],
   ["GET", /^\/models$/, async () => [200, listedModels()], "active"],
+  ["GET", /^\/models\/unavailable$/, async () => [200, unofferedModels()], "active"],
   ["GET", /^\/settings\/default-models$/, async () => [200, defaultModels()], "active"],
   ["GET", /^\/settings\/keys$/, async () => [200, keyInfos()], "active"],
   ["GET", /^\/settings\/prices$/, async () => [200, priceTable()], "active"],
@@ -1752,7 +1767,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/settings\/default-models\/(\w+)$/,
     async (request, [type]) => {
       const body = await readJson(request);
-      const model = MODELS.find((each) => each.platform === body.platform && each.id === body.model_id);
+      // The real API refuses the dropped one; here it's how a test has the catalog keep it as the default.
+      const model = [...MODELS, DROPPED_MODEL].find((each) => each.platform === body.platform && each.id === body.model_id);
       if (!model) throw new HttpError(404, `${body.platform} has no model '${body.model_id}'`);
       if (model.type !== type) {
         throw new HttpError(400, `The default ${type} model needs a ${type} model, not ${model.type}`);

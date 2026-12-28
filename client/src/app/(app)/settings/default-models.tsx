@@ -9,6 +9,7 @@ import { Section } from "@/components/section";
 import type { DefaultModel, Model } from "@/lib/api";
 import { modelLabel } from "@/lib/models";
 import { modelKey, modelRef, type ModelType } from "@/lib/project-form";
+import { asSentence } from "@/lib/sentences";
 
 import { chooseDefaultModel } from "./actions";
 import styles from "./settings.module.css";
@@ -79,7 +80,7 @@ function DefaultModelField({ type, current, models }: { type: ModelType; current
           ))}
         </select>
       </label>
-      {current?.unavailable && <p className={styles.warning}>{current.unavailable}. Choose another.</p>}
+      {current?.unavailable && <p className={styles.warning}>{asSentence(current.unavailable)} Choose another.</p>}
       {offered.length === 0 && <p className={styles.modelMakes}>No {label.name.toLowerCase()} model can run.</p>}
       {error && (
         <p className={styles.error} role="alert">

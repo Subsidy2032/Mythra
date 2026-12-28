@@ -206,11 +206,13 @@ function startingLists(saved: SavedProject | undefined, speech: SpeechModel | nu
 
 /**
  * The project form: a new project's, or with saved, one being edited. action: the Server Action that saves it.
- * models: those that can run, of every type. seeds: a new project's, to start with (a saved one has its own).
+ * models: those that can run, of every type. unoffered: those no client runs, only for a new project's form to say so
+ * where a type's default is one. seeds: a new project's, to start with (a saved one has its own).
  * workflows: every workflow; workflow: the one it starts with, as it runs with the options it starts with.
  */
 export default function ProjectForm({
   models,
+  unoffered = [],
   rules,
   action,
   saved,
@@ -219,6 +221,7 @@ export default function ProjectForm({
   workflow: startingWorkflow,
 }: {
   models: Model[];
+  unoffered?: Model[];
   rules: ProjectRules;
   action: (state: SaveState, data: FormData) => Promise<SaveState>;
   saved?: SavedProject;
@@ -559,6 +562,7 @@ export default function ProjectForm({
             />
             <ModelChooser
               models={models}
+              unoffered={unoffered}
               types={workflow.model_types}
               own={own}
               chosen={picked}

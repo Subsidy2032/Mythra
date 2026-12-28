@@ -295,7 +295,17 @@ def test_listing_a_model_of_another_type_or_platform_fails(platform, other_platf
         client_listing(platform, text_model(platform))
     with pytest.raises(base_client.DeclaredModelError, match="lists beta/beta-video"):
         client_listing(platform, video_model(other_platform))
-    assert not BaseClient.has_client(platform, VIDEO)
+    assert (platform, VIDEO) not in BaseClient._registry
+
+
+def test_a_client_runs_the_models_it_lists(platform, other_platform):
+    client_listing(platform, video_model(platform))
+
+    assert BaseClient.has_client(video_model(platform))
+    assert not BaseClient.has_client(ai_platforms.Model(platform, "dropped", VIDEO))
+    # No client is registered for these: another type's, and another platform's.
+    assert not BaseClient.has_client(text_model(platform))
+    assert not BaseClient.has_client(video_model(other_platform))
 
 
 def test_retired_and_default_are_left_to_the_database(platform):

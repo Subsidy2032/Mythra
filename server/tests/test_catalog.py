@@ -94,7 +94,7 @@ def test_seeded_catalog_has_consistent_models(store):
 def test_every_type_has_a_runnable_default(store, model_type):
     model = store.load_catalog().default_model(model_type)
     assert not model.retired
-    assert BaseClient.has_client(model.platform, model.type)
+    assert BaseClient.has_client(model)
 
 
 def test_changing_the_default_model(store):

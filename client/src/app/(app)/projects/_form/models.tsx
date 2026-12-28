@@ -35,6 +35,7 @@ import { SeedField } from "./suggestions";
  */
 export function ModelChooser({
   models,
+  unoffered,
   types: usedTypes,
   own,
   chosen,
@@ -43,6 +44,8 @@ export function ModelChooser({
   onSeed,
 }: {
   models: Model[];
+  // Those no client runs, for the note on a type's default that is one; they can't be chosen.
+  unoffered: Model[];
   // The types of model the project's workflow uses; only those are offered.
   types: ModelType[];
   // The models a saved project's steps use; none for a new project.
@@ -89,7 +92,7 @@ export function ModelChooser({
             const offered = chosenModel(models, model);
             return offered && !offered.supports_seed;
           });
-          const newNote = own || demo ? null : defaultModelNote(models, type, choice);
+          const newNote = own || demo ? null : defaultModelNote([...models, ...unoffered], type, choice);
           const note = kept?.note ?? newNote;
           return (
             <div key={type} className={styles.model}>

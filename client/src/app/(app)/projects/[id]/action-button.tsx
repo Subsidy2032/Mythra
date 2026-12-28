@@ -1,10 +1,11 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useState, useTransition, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import controls from "@/components/controls.module.css";
-import type { SaveState } from "@/lib/action-errors";
+import type { ActionState } from "@/lib/action-errors";
+
+import { useRun } from "./use-run";
 
 /**
  * A button that runs a Server Action (such as queuing a run), then refreshes the page so it shows what changed, and
@@ -18,16 +19,14 @@ export function ActionButton({
   title,
   disabled = false,
 }: {
-  action: () => Promise<SaveState>;
+  action: () => Promise<ActionState>;
   children: ReactNode;
   pendingLabel?: ReactNode;
   className?: string;
   title?: string;
   disabled?: boolean;
 }) {
-  const router = useRouter();
-  const [pending, startTransition] = useTransition();
-  const [error, setError] = useState<string | null>(null);
+  const { pending, error, run } = useRun();
   return (
     <>
       <button
@@ -35,13 +34,7 @@ export function ActionButton({
         className={className}
         title={title}
         disabled={disabled || pending}
-        onClick={() =>
-          startTransition(async () => {
-            const result = await action();
-            setError(result?.error ?? null);
-            router.refresh();
-          })
-        }
+        onClick={() => run(action)}
       >
         {pending && pendingLabel ? pendingLabel : children}
       </button>

@@ -2,13 +2,12 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, useTransition, type FormEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { ModelOptions } from "@/components/model-options";
 import { StateBadge } from "@/components/state-badge";
-import type { SaveState } from "@/lib/action-errors";
 import type {
   ApiModelChoice,
   CropBox,
@@ -45,6 +44,7 @@ import {
 } from "./take-actions";
 import { ScriptChangeForm, type ScriptChangeInfo } from "./script-change";
 import styles from "./take-drawer.module.css";
+import { useRun } from "./use-run";
 
 const DATE = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
 const SOURCES: Record<Take["source"], string> = {
@@ -176,8 +176,7 @@ export function TakeDrawer({
   const redoFailed = state === "failed" && slot.error !== null && slot.selected !== null;
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
-  const [pending, startTransition] = useTransition();
-  const [error, setError] = useState<string | null>(null);
+  const { pending, error, run } = useRun();
   // The take looked at: the one in use, until another is chosen; a new one in use is looked at when it comes.
   const [looked, setLooked] = useState(slot.selected ?? slot.takes.at(-1)?.number ?? null);
   const [lastSelected, setLastSelected] = useState(slot.selected);
@@ -194,21 +193,13 @@ export function TakeDrawer({
     if (!dialog.current?.open) dialog.current?.showModal();
   }, []);
 
-  function run(action: () => Promise<SaveState>) {
-    startTransition(async () => {
-      const result = await action();
-      setError(result?.error ?? null);
-      router.refresh();
-    });
-  }
-
   function upload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const data = new FormData(form);
     run(async () => {
       const result = await uploadOutputTake(projectId, output, step.media, data);
-      if (!result) form.reset();
+      if (!result?.error) form.reset();
       return result;
     });
   }
@@ -420,7 +411,7 @@ export function TakeDrawer({
             onChange={(form, words, references) =>
               run(async () => {
                 const result = await changeOutputTake(projectId, output, take.number, words, references);
-                if (!result) form.reset();
+                if (!result?.error) form.reset();
                 return result;
               })
             }

@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 
-import { errorState, type SaveState } from "@/lib/action-errors";
+import { act, errorState, queueJobs, type ActionState, type SaveState } from "@/lib/action-errors";
 import {
   deleteScene,
   queueSceneJob,
@@ -19,7 +19,8 @@ import { parseTargetSeconds, TARGET_SECONDS_ERROR } from "@/lib/scene-length";
 import { getSessionToken } from "@/lib/session";
 import { parseSeconds, secondsError } from "@/lib/transitions";
 
-// The scene page's actions. Each returns why it failed, if it did; the page refreshes itself after one succeeds.
+// The scene page's actions. Each returns why it failed, if it did, and one that queues jobs, which; the page refreshes
+// itself after one succeeds.
 
 async function token(): Promise<string> {
   const token = await getSessionToken();
@@ -28,12 +29,8 @@ async function token(): Promise<string> {
 }
 
 /** Queues a run of the scene: everything that can run, or one step (for one shot or effect), again with redo. */
-export async function runScene(projectId: string, scene: number, run: RunRequest): Promise<SaveState> {
-  try {
-    await queueSceneJob(await token(), projectId, scene, run);
-  } catch (error) {
-    return errorState(error);
-  }
+export async function runScene(projectId: string, scene: number, run: RunRequest): Promise<ActionState> {
+  return queueJobs([(token) => queueSceneJob(token, projectId, scene, run)]);
 }
 
 /**
@@ -45,15 +42,12 @@ export async function runTargets(
   scene: number,
   step: string,
   targets: { shot: string | null; effect: string | null }[],
-): Promise<SaveState> {
-  try {
-    const session = await token();
-    for (const { shot, effect } of targets) {
-      await queueSceneJob(session, projectId, scene, { action: "run", step, shot: shot ?? undefined, effect: effect ?? undefined });
-    }
-  } catch (error) {
-    return errorState(error);
-  }
+): Promise<ActionState> {
+  return queueJobs(
+    targets.map(({ shot, effect }) => (token) =>
+      queueSceneJob(token, projectId, scene, { action: "run", step, shot: shot ?? undefined, effect: effect ?? undefined }),
+    ),
+  );
 }
 
 /**
@@ -83,16 +77,15 @@ export async function writeScriptAgain(
   action: "run" | "redo",
   target: string,
   was: number | null,
-): Promise<SaveState> {
+): Promise<ActionState> {
   const seconds = parseTargetSeconds(target);
   if (seconds === undefined) return { error: TARGET_SECONDS_ERROR };
-  try {
-    const session = await token();
-    if (seconds !== was) await setSceneTargetLength(session, projectId, scene, seconds);
-    await queueSceneJob(session, projectId, scene, { action, step: "script" });
-  } catch (error) {
-    return errorState(error);
-  }
+  return queueJobs([
+    async (token) => {
+      if (seconds !== was) await setSceneTargetLength(token, projectId, scene, seconds);
+      return queueSceneJob(token, projectId, scene, { action, step: "script" });
+    },
+  ]);
 }
 
 /**
@@ -150,15 +143,12 @@ export async function saveEdges(
  * queues a run of each of steps, in order (the captions, then the scene), to put it together again; none just saves.
  * The API refuses an edit the scene can't be put together with, and says why.
  */
-export async function saveSceneEdit(projectId: string, scene: number, edit: SceneEdit, steps: string[]): Promise<SaveState> {
-  try {
-    const session = await token();
-    await setSceneEditing(session, projectId, scene, edit);
+export async function saveSceneEdit(projectId: string, scene: number, edit: SceneEdit, steps: string[]): Promise<ActionState> {
+  return (
+    (await act((token) => setSceneEditing(token, projectId, scene, edit))) ??
     // Each waits for the one queued before it where it's made from it.
-    for (const step of steps) await queueSceneJob(session, projectId, scene, { action: "run", step });
-  } catch (error) {
-    return errorState(error);
-  }
+    queueJobs(steps.map((step) => (token) => queueSceneJob(token, projectId, scene, { action: "run", step })))
+  );
 }
 
 /** Deletes the scene with everything made for it, then goes back to the project. */

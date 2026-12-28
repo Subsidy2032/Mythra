@@ -1,14 +1,12 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useState } from "react";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { useNames } from "@/components/names";
 import { useNumbering } from "@/components/numbering";
-import type { SaveState } from "@/lib/action-errors";
 import type { Output } from "@/lib/api";
 import { scenePlace } from "@/lib/numbering";
 import { andList } from "@/lib/project-form";
@@ -17,6 +15,7 @@ import { lengthNote } from "@/lib/scene-length";
 import { capitalized } from "@/lib/workflow";
 
 import { makeReferences } from "../../actions";
+import { useRun } from "../../use-run";
 import { removeScene, runScene, saveDirection } from "./actions";
 import styles from "./scene.module.css";
 
@@ -91,13 +90,11 @@ export function SceneHeader({
   const names = useNames();
   // Its place among the project's scenes, which is how people number it.
   const place = scenePlace(useNumbering(), scene);
-  const router = useRouter();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(direction ?? "");
   const [targetDraft, setTargetDraft] = useState(targetSeconds === null ? "" : String(targetSeconds));
   const length = lengthNote(plannedSeconds, targetSeconds);
-  const [pending, startPending] = useTransition();
-  const [error, setError] = useState<string | null>(null);
+  const { pending, error, run } = useRun();
   const count = images.toMake.length;
   const imagesTitle = count
     ? `Makes ${count === 1 ? "the reference image" : `${count} reference images`} the ${names.scene} waits for (` +
@@ -116,16 +113,6 @@ export function SceneHeader({
     ? `${refused[0].outputs} can't be made as the ${names.scene} is now: ${refused[0].reason}`
     : "What's left waits for reference images, or for you";
 
-  /** Runs an action, then shows its error or what changed. */
-  function act(action: () => Promise<SaveState>, then?: () => void) {
-    startPending(async () => {
-      const result = await action();
-      setError(result?.error ?? null);
-      if (!result?.error) then?.();
-      router.refresh();
-    });
-  }
-
   return (
     <header className={styles.header}>
       <div className={styles.heading}>
@@ -135,7 +122,7 @@ export function SceneHeader({
             className={`${styles.directionForm} ${controls.fields}`}
             onSubmit={(event) => {
               event.preventDefault();
-              act(() => saveDirection(projectId, scene, draft, targetDraft), () => setEditing(false));
+              run(() => saveDirection(projectId, scene, draft, targetDraft), () => setEditing(false));
             }}
           >
             <label>
@@ -192,7 +179,7 @@ export function SceneHeader({
         <ConfirmDialog
           title={`Delete ${names.scene} ${place}?`}
           confirm="Delete"
-          onConfirm={() => act(() => removeScene(projectId, scene))}
+          onConfirm={() => run(() => removeScene(projectId, scene))}
           trigger={(open) => (
             <button type="button" className={controls.secondary} onClick={open} disabled={busy || making} title={busy ? EDITS_WAIT : making ? MAKING : undefined}>
               Delete
@@ -205,7 +192,7 @@ export function SceneHeader({
           <button
             type="button"
             className={controls.secondary}
-            onClick={() => act(() => makeReferences(projectId, images.toMake))}
+            onClick={() => run(() => makeReferences(projectId, images.toMake))}
             disabled={!count || pending}
             title={imagesTitle}
           >
@@ -217,7 +204,7 @@ export function SceneHeader({
           <button
             type="button"
             className={controls.secondary}
-            onClick={() => act(() => makeReferences(projectId, sets.toMake))}
+            onClick={() => run(() => makeReferences(projectId, sets.toMake))}
             disabled={!setCount || pending}
             title={setsTitle}
           >
@@ -230,7 +217,7 @@ export function SceneHeader({
           confirm="Run"
           cancel="Not now"
           danger={false}
-          onConfirm={() => act(() => runScene(projectId, scene, { action: "run_all" }))}
+          onConfirm={() => run(() => runScene(projectId, scene, { action: "run_all" }))}
           trigger={(open) => (
             <button
               type="button"

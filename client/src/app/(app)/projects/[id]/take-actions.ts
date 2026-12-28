@@ -1,6 +1,6 @@
 "use server";
 
-import { act, readablePng, type SaveState } from "@/lib/action-errors";
+import { act, queueJobs, readablePng, type ActionState, type SaveState } from "@/lib/action-errors";
 import {
   acceptReference,
   acceptTake,
@@ -29,8 +29,8 @@ import {
 import { slotOf } from "@/lib/scene-board";
 
 // What the take panel does to one output: a scene's, a shot's or a sound effect's (by its scene slot), an entry's
-// reference image or a location's set (by its asset, with the step), or the whole film's (by the project's slot). Each returns why it failed, if it did;
-// the panel refreshes the page after.
+// reference image or a location's set (by its asset, with the step), or the whole film's (by the project's slot). Each
+// returns why it failed, if it did, and one that queues a job, which; the panel refreshes the page after.
 
 export type { Output };
 
@@ -82,20 +82,21 @@ export async function chooseModel(projectId: string, step: string, model: ApiMod
  * Queues a run that makes the output (again, with redo: a new take even if it's done). The whole film's outputs are
  * made together, by the film's job, as far as they need work.
  */
-export async function makeTake(projectId: string, output: Output, redo: boolean): Promise<SaveState> {
+export async function makeTake(projectId: string, output: Output, redo: boolean): Promise<ActionState> {
   const { step, target } = output;
-  return act((token) =>
-    target.asset_kind
-      ? queueReference(token, projectId, ...asset(output), output.step)
-      : target.scene === null
-        ? queueFilm(token, projectId)
-        : queueSceneJob(token, projectId, target.scene, {
-            action: redo ? "redo" : "run",
-            step,
-            shot: target.shot ?? undefined,
-            effect: target.effect ?? undefined,
-          }),
-  );
+  return queueJobs([
+    (token) =>
+      target.asset_kind
+        ? queueReference(token, projectId, ...asset(output), output.step)
+        : target.scene === null
+          ? queueFilm(token, projectId)
+          : queueSceneJob(token, projectId, target.scene, {
+              action: redo ? "redo" : "run",
+              step,
+              shot: target.shot ?? undefined,
+              effect: target.effect ?? undefined,
+            }),
+  ]);
 }
 
 /**
@@ -108,14 +109,15 @@ export async function changeOutputTake(
   take: number,
   change: string,
   references: TakeInput[] = [],
-): Promise<SaveState> {
+): Promise<ActionState> {
   const words = change.trim();
   if (!words) return { error: "Describe the change to make" };
-  return act((token) =>
-    output.target.asset_kind
-      ? changeReferenceTake(token, projectId, ...asset(output), take, words, references, output.step)
-      : changeTake(token, projectId, slotOf(output.step, output.target), take, words, references),
-  );
+  return queueJobs([
+    (token) =>
+      output.target.asset_kind
+        ? changeReferenceTake(token, projectId, ...asset(output), take, words, references, output.step)
+        : changeTake(token, projectId, slotOf(output.step, output.target), take, words, references),
+  ]);
 }
 
 /** Cuts a new take of a shot's keyframe or end frame out of take where the crop is drawn; it's in use at once. */
@@ -135,11 +137,11 @@ export async function changeScriptTake(
   change: string,
   shots: string[] | null,
   keepAsRule: boolean,
-): Promise<SaveState> {
+): Promise<ActionState> {
   const words = change.trim();
   if (keepAsRule && !words) return { error: "Describe the rule to keep" };
   if (shots && !shots.length) return { error: "Choose the shots to change" };
-  return act((token) => changeScript(token, projectId, scene, take, words, shots, keepAsRule));
+  return queueJobs([(token) => changeScript(token, projectId, scene, take, words, shots, keepAsRule)]);
 }
 
 /**

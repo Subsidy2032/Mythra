@@ -3,54 +3,69 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
-import type { LiveJobs } from "@/app/live/[project]/route";
 import type { Job } from "@/lib/api";
+import { alsoFollowing, dismissed, heard, opened, reloaded, signature, toTell, type LiveJobs } from "@/lib/live-jobs";
 
 // How often the jobs are checked while some haven't finished, in milliseconds.
 const POLL_EVERY = 2000;
 
-/** What changes the page: which jobs there are, how far each is, what each is working on, and what it waits for. */
-const signature = (jobs: Job[]) =>
-  JSON.stringify(
-    jobs.map((job) => [job.id, job.status, job.cancel_requested, job.progress.length, job.current, job.waiting]),
-  );
+// What to tell of jobs an action queued: the page's useLiveJobs. The buttons that queue them are beside what follows
+// them (the jobs bar), not inside it, so they reach it here.
+const followers = new Set<(ids: number[]) => void>();
 
 /**
- * Follows the project's unfinished jobs (through /live/{project}) and refreshes the page as each moves on, so what it
- * shows updates; it stops when none is left. loaded: those that hadn't finished when the page was loaded. failed:
- * those that failed since, until dismissed.
+ * Has the page follow the jobs an action queued, by ID (useRun does), so one that ends before the page is loaded with
+ * it isn't missed.
+ */
+export function followJobs(ids: number[]) {
+  for (const follow of followers) follow(ids);
+}
+
+/**
+ * Follows the project's unfinished jobs (through /live/{project}), those an action on the page queued too, and
+ * refreshes the page as each moves on, so what it shows updates. It asks about each until it knows how the job ended,
+ * though the page may have been loaded again without it, and stops when none is left. loaded: those that hadn't
+ * finished when the page was loaded. failed: those that failed since, until dismissed.
  */
 export function useLiveJobs(
   projectId: string,
   loaded: Job[],
 ): { jobs: Job[]; failed: Job[]; dismiss: (id: number) => void } {
   const router = useRouter();
-  const [jobs, setJobs] = useState(loaded);
-  const [failed, setFailed] = useState<Job[]>([]);
+  const [known, setKnown] = useState(() => opened(loaded));
+  const { jobs, following } = known;
   // The page loaded again (refreshed, or after an action queued a job): it knows the jobs as they are now.
   const [lastLoaded, setLastLoaded] = useState(loaded);
   if (loaded !== lastLoaded) {
     setLastLoaded(loaded);
-    setJobs(loaded);
+    setKnown((known) => reloaded(known, loaded));
   }
 
   useEffect(() => {
-    if (!jobs.length) return;
+    const follow = (ids: number[]) => setKnown((known) => alsoFollowing(known, ids));
+    followers.add(follow);
+    return () => {
+      followers.delete(follow);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!following.length) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     async function check() {
       try {
-        const response = await fetch(
-          `/live/${encodeURIComponent(projectId)}?seen=${jobs.map((job) => job.id).join(",")}`,
-          { cache: "no-store" },
-        );
+        const response = await fetch(`/live/${encodeURIComponent(projectId)}?seen=${following.join(",")}`, {
+          cache: "no-store",
+        });
         if (stopped) return;
         if (response.ok) {
           const live: LiveJobs = await response.json();
           if (stopped) return;
-          if (signature(live.active) !== signature(jobs)) {
-            setFailed((shown) => [...shown, ...live.finished.filter((job) => job.status === "failed")]);
-            setJobs(live.active);
+          const ended = following.some((id) => !live.active.some((job) => job.id === id));
+          if (ended || signature(live.active) !== signature(jobs)) {
+            // What's known now starts the next check, or none.
+            setKnown((known) => heard(known, following, live));
             router.refresh();
             return;
           }
@@ -65,7 +80,7 @@ export function useLiveJobs(
       stopped = true;
       clearTimeout(timer);
     };
-  }, [jobs, projectId, router]);
+  }, [jobs, following, projectId, router]);
 
-  return { jobs, failed, dismiss: (id) => setFailed((shown) => shown.filter((job) => job.id !== id)) };
+  return { jobs, failed: toTell(known), dismiss: (id) => setKnown((known) => dismissed(known, id)) };
 }

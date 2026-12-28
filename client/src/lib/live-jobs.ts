@@ -1,0 +1,79 @@
+import type { Job } from "@/lib/api";
+
+// What a page knows of its project's jobs while it follows them (useLiveJobs, in the project's use-live-jobs.ts), and
+// what each thing it hears makes of that.
+
+/** What the browser hears of a project's jobs while they run, from /live/{project}. */
+export type LiveJobs = {
+  // The jobs that haven't finished, oldest first.
+  active: Job[];
+  // Those of the jobs it asked about (?seen=) that have finished since, so it can say how they ended.
+  finished: Job[];
+};
+
+/** What's known of the project's jobs. */
+export type FollowedJobs = {
+  // The unfinished ones, as the page was last loaded with or a check last found them.
+  jobs: Job[];
+  // Those to ask about until it's known how each ended, by ID: also ones the page was loaded again without.
+  following: number[];
+  // Those that failed, each once: the dismissed ones stay, so that none is told again.
+  failed: Job[];
+  dismissed: number[];
+};
+
+const idsOf = (jobs: Job[]) => jobs.map((job) => job.id);
+
+/** What changes the page: which jobs there are, how far each is, what each is working on, and what it waits for. */
+export const signature = (jobs: Job[]) =>
+  JSON.stringify(
+    jobs.map((job) => [job.id, job.status, job.cancel_requested, job.progress.length, job.current, job.waiting]),
+  );
+
+/** What's known as the page opens. loaded: the jobs that hadn't finished when it was loaded. */
+export const opened = (loaded: Job[]): FollowedJobs => ({
+  jobs: loaded,
+  following: idsOf(loaded),
+  failed: [],
+  dismissed: [],
+});
+
+/** The jobs with these IDs are followed too, such as those an action queued; the same object when they all were. */
+export function alsoFollowing(known: FollowedJobs, ids: number[]): FollowedJobs {
+  const added = ids.filter((id) => !known.following.includes(id));
+  return added.length ? { ...known, following: [...known.following, ...added] } : known;
+}
+
+/**
+ * The page was loaded again, with the unfinished jobs as they were then. One it no longer has is still followed: it
+ * ended since the last check, and how isn't known yet.
+ */
+export const reloaded = (known: FollowedJobs, loaded: Job[]): FollowedJobs =>
+  alsoFollowing({ ...known, jobs: loaded }, idsOf(loaded));
+
+/**
+ * A check answered about the jobs asked about, by ID: each is active, or finished, or gone with its scene, so only the
+ * active ones are followed on, with any an action queued since it was asked.
+ */
+export function heard(known: FollowedJobs, asked: number[], { active, finished }: LiveJobs): FollowedJobs {
+  const told = idsOf(known.failed);
+  const rest = known.following.filter((id) => !asked.includes(id));
+  return alsoFollowing(
+    {
+      ...known,
+      jobs: active,
+      following: rest,
+      failed: [...known.failed, ...finished.filter((job) => job.status === "failed" && !told.includes(job.id))],
+    },
+    idsOf(active),
+  );
+}
+
+/** The person has read why the job failed. */
+export const dismissed = (known: FollowedJobs, id: number): FollowedJobs => ({
+  ...known,
+  dismissed: [...known.dismissed, id],
+});
+
+/** The failed jobs to tell the person about: those not dismissed. */
+export const toTell = (known: FollowedJobs): Job[] => known.failed.filter((job) => !known.dismissed.includes(job.id));

@@ -97,8 +97,9 @@ export function ScriptForm({
   const place = scenePlace(useNumbering(), scene);
   const [state, dispatch, pending] = useActionState(action, undefined);
   useLiveJobs(projectId, jobs);
-  // From the page's own jobs rather than those followed: they come with the script as it is now, so saving is never
-  // offered before the form knows of a newer script.
+  // From the page's own jobs rather than those followed: they come with the script as it is now, so saving that waited
+  // for a script is only offered again once the form knows of it. One written whole between two looks at the jobs is
+  // still met late (see the script editor in docs/backlog.md).
   const busy = editsWait(jobs);
   const current = useMemo(() => toScriptInput(script), [script]);
   // The script the form started from, to tell what's changed since: as the page opened with it, or a newer one opened
@@ -108,6 +109,8 @@ export function ScriptForm({
   // How many newer scripts were opened: the shots' cards start afresh with each, though their keys are the same.
   const [opened, setOpened] = useState(0);
   const [invalid, setInvalid] = useState<string | null>(null);
+  // What the last save said when a newer script was opened: it was about the script that's gone.
+  const [past, setPast] = useState(state);
   const unsaved = scriptChanged(started, input);
   useLeaveWarning(unsaved);
   // Compared field by field, unlike unsaved: opening another script also loses what wouldn't be sent, such as the words
@@ -119,6 +122,7 @@ export function ScriptForm({
     setInput(next);
     setOpened(opened + 1);
     setInvalid(null);
+    setPast(state);
   }
   // Only as a script arrives, so taking back the last change later doesn't put another script in place.
   const [loaded, setLoaded] = useState(script);
@@ -283,7 +287,7 @@ export function ScriptForm({
               </>
             )
           }
-          error={invalid ?? state?.error}
+          error={invalid ?? (state === past ? undefined : state?.error)}
           summary={`${input.shots.length} shot${input.shots.length === 1 ? "" : "s"}${busy ? " · wait until the script being written is done to save" : ""}`}
         >
           <LeaveLink href={back} className={controls.secondary} unsaved={unsaved} saving={pending}>

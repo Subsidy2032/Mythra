@@ -5,6 +5,7 @@ import { notFound } from "next/navigation";
 
 import { NamesProvider } from "@/components/names";
 import { NumberingProvider } from "@/components/numbering";
+import { afterJobs } from "@/lib/after-jobs";
 import {
   ApiError,
   getProject,
@@ -17,7 +18,6 @@ import {
   getNumbering,
   getScript,
   getStaging,
-  listJobs,
   REFERENCE_STEP,
   type SceneLength,
   type Script,
@@ -75,19 +75,23 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
     if (error instanceof ApiError && error.status === 409) return null;
     throw error;
   };
-  const [project, allRules, workflow, scene, statuses, jobs, script, length, costs, numbering] = await Promise.all([
-    getProject(token, id),
-    getProjectRules(token),
-    getProjectWorkflow(token, id),
-    getScene(token, id, number),
-    getSceneStatus(token, id, number),
-    listJobs(token, id, ["queued", "running"]),
-    getScript(token, id, number).catch(unlessConflict<Script>),
-    // Also 409 when a shot's clip length can't be worked out, such as a line too long for any clip.
-    getSceneLength(token, id, number).catch(unlessConflict<SceneLength>),
-    getSceneCosts(token, id, number),
-    getNumbering(token, id),
-  ]).catch((error) => {
+  const [jobs, [project, allRules, workflow, scene, statuses, script, length, costs, numbering]] = await afterJobs(
+    token,
+    id,
+    () =>
+      Promise.all([
+        getProject(token, id),
+        getProjectRules(token),
+        getProjectWorkflow(token, id),
+        getScene(token, id, number),
+        getSceneStatus(token, id, number),
+        getScript(token, id, number).catch(unlessConflict<Script>),
+        // Also 409 when a shot's clip length can't be worked out, such as a line too long for any clip.
+        getSceneLength(token, id, number).catch(unlessConflict<SceneLength>),
+        getSceneCosts(token, id, number),
+        getNumbering(token, id),
+      ]),
+  ).catch((error) => {
     if (error instanceof ApiError && error.status === 404) notFound();
     throw error;
   });

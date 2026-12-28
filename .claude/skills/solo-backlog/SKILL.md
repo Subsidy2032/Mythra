@@ -1,6 +1,6 @@
 ---
 name: solo-backlog
-description: An experiment in working alone. Pick an item from docs/backlog.md, plan it at an effort chosen for its difficulty (high, xhigh or max), implement and test it at high effort, and open a pull request from a new branch off the last item's (the first item's off the current one); then pick the next item, and keep going until none is left or the session runs out. Runs only when the user types /solo-backlog.
+description: An experiment in working alone. Pick an item from docs/backlog.md, plan it at an effort chosen for its difficulty (high, xhigh or max), implement and test it at high effort, and open a pull request from a new branch off the last item's (the first item's off the current one); then pick the next item, and keep going until none is left or the session runs out. Runs only when the user types /solo-backlog, or as a phase of /solo-loop.
 argument-hint: "[a backlog item to do first instead of choosing one]"
 disable-model-invocation: true
 ---

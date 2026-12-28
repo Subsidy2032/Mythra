@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # What scripts/server-tests.sh runs (Ruff, Pyright, all of pytest but test_static_checks.py), split into parts that run
 # at the same time: each in its own container, with its own database in the review copy's Postgres.
-#   server-tests-split.sh [shards]        needs the copy to be up
+#   server-tests-split.sh [shards]        needs the copy to be up; 16 shards, or 4 in a cloud session, which has 4 cores
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); cd "$(cat "$HERE/root")" || exit 1
-N=${1:-16}; OUT=$(mktemp -d "$HERE/runs/server.XXXX")
+if [ "${CLAUDE_CODE_REMOTE:-}" = true ]; then N=4; else N=16; fi; N=${1:-$N}; OUT=$(mktemp -d "$HERE/runs/server.XXXX")
 mkdir -p "$HERE/runs/testimage"; cp server/pyproject.toml "$HERE/runs/testimage/"
 docker build -q -t mythra-review-tests -f "$HERE/server-tests.Dockerfile" "$HERE/runs/testimage" >/dev/null || exit 1
 docker exec mythra-review-postgres-1 true 2>/dev/null || { echo "The copy isn't up: review-copy.sh up -d"; exit 1; }

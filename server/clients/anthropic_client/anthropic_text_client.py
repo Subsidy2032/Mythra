@@ -9,7 +9,8 @@ A safety classifier can decline a request (a refusal). For Claude Opus 5.6 and 5
 Anthropic recommends for that kind of refusal (fallbacks "default"); Claude Haiku 5.5 has no such fallback.
 
 Each call reports the tokens the API billed (its usage): input and output tokens, the output including the thinking. A
-refused or cut-off reply is billed too, so it's reported before the error is raised.
+refused reply, or one cut off at a limit of tokens, is billed too, so it's reported before the error is raised. One
+whose stream ends early reports only what the API said as it began, and one whose connection drops reports nothing.
 """
 
 import base64

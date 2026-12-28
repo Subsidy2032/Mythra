@@ -1,10 +1,15 @@
-"""Reading audio files that users upload (what format they are and how long they last), and starting audio later."""
+"""Reading audio files that users upload (what format they are and how long they last), decoding sound, and starting
+audio later."""
 
 import io
 import wave
+from collections.abc import Iterable, Iterator
 
 import av
 import mutagen
+from av.audio.frame import AudioFrame
+from av.audio.stream import AudioStream
+from av.container import InputContainer
 from av.error import FFmpegError
 from mutagen.flac import FLAC
 from mutagen.mp3 import MP3
@@ -40,37 +45,127 @@ _WAV_RATE = 48_000
 _WAV_CHANNELS = 2
 _WAV_SAMPLE_BYTES = 2
 
+# A file's sound is damaged when more packets than this can't be decoded, and more than this share of them. Many files
+# that play well have one or two that can't: what's behind an MP3's end, a last frame cut short. In a very short effect
+# those few are a large share, which is why the share alone doesn't decide.
+_LOST_PACKETS = 3
+_LOST_SHARE = 0.1
+
+_UNREADABLE = "The file can't be read as audio"
+
 
 class InvalidAudioError(ValueError):
     """The file isn't audio in a format that's accepted, or its length can't be read."""
 
 
 def read_audio(data: bytes) -> tuple[str, float]:
-    """The file's extension and its length in seconds."""
-    try:
-        audio = mutagen.File(io.BytesIO(data), options=list(EXTENSIONS))
-    except mutagen.MutagenError as error:
-        raise InvalidAudioError(f"The file can't be read as audio: {error}") from error
-    if audio is None:
-        raise InvalidAudioError("The file isn't MP3, WAV, M4A, Ogg or FLAC audio")
+    """The file's extension and its length in seconds, as its header gives it, which a file can have wrong. What a
+    user uploads goes through read_sound (uploads.py), which decodes it."""
+    audio = _tagged(data)
     seconds = getattr(audio.info, "length", 0) or 0
     if seconds <= 0:
         raise InvalidAudioError("The audio's length can't be read, or it's empty")
     return EXTENSIONS[type(audio)], round(seconds, 3)
 
 
+def audio_extension(data: bytes) -> str:
+    """The file's extension, whatever length its header gives: one written as a stream may give none."""
+    return EXTENSIONS[type(_tagged(data))]
+
+
+def _tagged(data: bytes) -> mutagen.FileType:
+    """The file as mutagen reads it: its format, tags and header."""
+    try:
+        audio = mutagen.File(io.BytesIO(data), options=list(EXTENSIONS))
+    except Exception as error:
+        # Not only a MutagenError: a damaged file can also get an IndexError out of it.
+        raise InvalidAudioError(_UNREADABLE) from error
+    if audio is None:
+        raise InvalidAudioError("The file isn't MP3, WAV, M4A, Ogg or FLAC audio")
+    return audio
+
+
+class DecodedSound:
+    """The frames of a file's sound, to go over once: each is decoded when it's reached, and not kept. What can't be
+    decoded is left out, as players do, so what follows it comes sooner.
+
+    seconds is how long the frames so far last, packets how many pieces the file held them in, and lost how many of
+    those couldn't be decoded."""
+
+    def __init__(self, source: InputContainer, stream: AudioStream):
+        self._packets = source.demux(stream)
+        self.seconds = 0.0
+        self.packets = 0
+        self.lost = 0
+
+    def __iter__(self) -> Iterator[AudioFrame]:
+        while True:
+            try:
+                packet = next(self._packets, None)
+            except FFmpegError:
+                # The rest of the file can't be read.
+                self.packets += 1
+                self.lost += 1
+                return
+            if packet is None:
+                return
+            # The last one is empty: it gets what the decoder still holds.
+            held = packet.size > 0
+            self.packets += held
+            try:
+                frames = packet.decode()
+            except FFmpegError:
+                # Every packet's, when there's no decoder for the sound.
+                self.lost += held
+                continue
+            for frame in frames:
+                self.seconds += frame.samples / frame.sample_rate
+                yield frame
+
+    @property
+    def unreadable(self) -> bool:
+        """Whether nothing could be decoded, though the file has something: an empty one is only silent."""
+        return self.lost > 0 and not self.seconds
+
+    @property
+    def damaged(self) -> bool:
+        """Whether much of the sound couldn't be decoded."""
+        return self.lost > max(_LOST_PACKETS, _LOST_SHARE * self.packets)
+
+
+def resampled(frames: Iterable[AudioFrame], sample_format: str, rate: int) -> Iterator[AudioFrame]:
+    """The frames in stereo, in the sample format and at the rate. They can change partway, as in an MP3 joined from
+    two. Raises InvalidAudioError for sound that can't be made stereo."""
+    resampler = shape = None
+    try:
+        for frame in frames:
+            its_shape = (frame.format.name, frame.layout.name, frame.sample_rate)
+            if resampler is None or its_shape != shape:
+                if resampler is not None:
+                    yield from resampler.resample(None)
+                resampler, shape = av.AudioResampler(format=sample_format, layout="stereo", rate=rate), its_shape
+            yield from resampler.resample(frame)
+        if resampler is not None:
+            yield from resampler.resample(None)
+    except FFmpegError as error:
+        raise InvalidAudioError(_UNREADABLE) from error
+
+
 def with_silence_before(data: bytes, seconds: float) -> bytes:
     """The audio as a WAV file that starts with seconds of silence. WAV whatever it came as, since the encoders of
     compressed formats add a delay of their own, which would move the audio from where it's meant to start."""
-    resampler = av.AudioResampler(format="s16", layout="stereo", rate=_WAV_RATE)
     samples = bytearray(round(seconds * _WAV_RATE) * _WAV_CHANNELS * _WAV_SAMPLE_BYTES)
     try:
         with open_media(data) as source:
-            for frame in source.decode(audio=0):
-                samples += b"".join(chunk.to_ndarray().tobytes() for chunk in resampler.resample(frame))
+            if not source.streams.audio:
+                raise InvalidAudioError(_UNREADABLE)
+            sound = DecodedSound(source, source.streams.audio[0])
+            for frame in resampled(sound, "s16", _WAV_RATE):
+                samples += frame.to_ndarray().tobytes()
     except FFmpegError as error:
-        raise InvalidAudioError(f"The file can't be read as audio: {error}") from error
-    samples += b"".join(chunk.to_ndarray().tobytes() for chunk in resampler.resample(None))
+        raise InvalidAudioError(_UNREADABLE) from error
+    if not sound.seconds:
+        raise InvalidAudioError(_UNREADABLE)
     output = io.BytesIO()
     with wave.open(output, "wb") as target:
         target.setnchannels(_WAV_CHANNELS)

@@ -15,6 +15,7 @@ A scene can end on a card: a graphic (a logo, with its transparency, or a whole 
 picture and held after it over a background colour, which the last clip fades out to. The beds play on under it.
 """
 
+import logging
 import struct
 from collections.abc import Generator, Iterator
 from contextlib import closing
@@ -34,10 +35,14 @@ from av.video.stream import VideoStream
 
 from server.clients.media_files import open_media
 from server.clients.video_files import CRF, mp4_file
+from server.logs import log_event
+from server.production.audio import DecodedSound, InvalidAudioError, resampled
 from server.production.captions import Cue, plain_segments
 from server.production.graphics import graphic_pixels, graphic_size
 from server.production.loudness import Loudness, normalized
 from server.production.models import required
+
+logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 48_000
 # AAC encodes 1024 samples a frame.
@@ -491,20 +496,25 @@ def _mix(
 
 
 def _samples(path: Path, *, silent_without_audio: bool = False) -> np.ndarray:
-    """The file's sound as stereo samples at SAMPLE_RATE, shape (2, samples); none for a file without sound, with
-    silent_without_audio."""
-    resampler = av.AudioResampler(format="fltp", layout="stereo", rate=SAMPLE_RATE)
-    chunks = []
+    """The file's sound as stereo samples at SAMPLE_RATE, shape (2, samples), without what can't be decoded (see
+    DecodedSound); with silent_without_audio, none for a file without sound, or with none that can be read."""
     with _open(path) as source:
         if silent_without_audio and not source.streams.audio:
             return np.zeros((2, 0), dtype=np.float32)
-        stream = _audio_stream(source, path)
-        for frame in source.decode(stream):
-            chunks.extend(resampled.to_ndarray() for resampled in resampler.resample(frame))
-    chunks.extend(resampled.to_ndarray() for resampled in resampler.resample(None))
+        sound = DecodedSound(source, _audio_stream(source, path))
+        try:
+            chunks = [frame.to_ndarray() for frame in resampled(sound, "fltp", SAMPLE_RATE)]
+            readable = not sound.unreadable
+        except InvalidAudioError as error:
+            log_event(logger, logging.WARNING, "file can't be read", file=path.name, error=str(error.__cause__))
+            chunks, readable = [], False
+    if sound.lost:
+        log_event(logger, logging.WARNING, "sound left out", file=path.name, lost=sound.lost, packets=sound.packets)
+    if not readable and not silent_without_audio:
+        raise AssemblyError(f"{path.name} has no sound that can be read")
     if not chunks:
         return np.zeros((2, 0), dtype=np.float32)
-    return np.concatenate(chunks, axis=1).astype(np.float32)
+    return np.concatenate(chunks, axis=1).astype(np.float32, copy=False)
 
 
 def _looped(samples: np.ndarray, length: int, skip: int = 0) -> np.ndarray:
@@ -606,7 +616,9 @@ def _open(path: Path) -> InputContainer:
     try:
         return open_media(path)
     except FFmpegError as error:
-        raise AssemblyError(f"{path.name} can't be read: {error}") from error
+        # The person is told the message as it is, and nothing else logs what FFmpeg said.
+        log_event(logger, logging.WARNING, "file can't be read", file=path.name, error=str(error))
+        raise AssemblyError(f"{path.name} can't be read") from error
 
 
 def _video_stream(source: InputContainer, path: Path) -> VideoStream:

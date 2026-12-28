@@ -7,7 +7,7 @@ import wave
 import numpy as np
 import pydantic
 import pytest
-from conftest import kit_lipsync, produce, script_dict, shot, states
+from conftest import kit_lipsync, kit_mp3, produce, script_dict, shot, states
 
 from server.constants.ai_platforms import ModelType
 from server.production import assembly as assembly_module
@@ -171,6 +171,13 @@ def test_silence_goes_before_the_audio_and_nothing_is_lost():
     assert (sound == 8000).all()
 
 
-def test_silence_cant_go_before_what_isnt_audio():
-    with pytest.raises(InvalidAudioError):
-        with_silence_before(b"not audio at all", 1.0)
+def test_silence_goes_before_audio_with_something_behind_it():
+    whole = with_silence_before(kit_mp3("line", 1), 0.5)
+    assert with_silence_before(kit_mp3("line", 1) + bytes(500), 0.5) == whole
+
+
+@pytest.mark.parametrize("data", [b"not audio at all", tone_wav(0)], ids=["text", "empty"])
+def test_silence_cant_go_before_what_isnt_audio(data):
+    with pytest.raises(InvalidAudioError) as refused:
+        with_silence_before(data, 1.0)
+    assert str(refused.value) == "The file can't be read as audio"

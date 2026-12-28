@@ -1,5 +1,5 @@
-"""Files a user made elsewhere and uploads as takes: what each kind can be, reading what a file really is (whatever
-its name says), and the types media files are served as."""
+"""Files a user made elsewhere and uploads, as takes, or as a project's tracks and voice recordings: what each kind can
+be, reading what a file really is (whatever its name says), and the types media files are served as."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -10,7 +10,7 @@ from av.stream import Disposition
 from server.clients.media_files import open_media
 from server.production.audio import EXTENSIONS as AUDIO_EXTENSIONS
 from server.production.audio import MEDIA_TYPES as AUDIO_TYPES
-from server.production.audio import read_audio
+from server.production.audio import DecodedSound, audio_extension
 from server.production.captions import read_webvtt
 from server.production.graphics import read_image
 
@@ -18,6 +18,9 @@ from server.production.graphics import read_image
 MAX_UPLOAD_BYTES = 150 * 1024 * 1024
 # Hours of captions; more would only keep the API busy reading them.
 MAX_CAPTION_BYTES = 2 * 1024 * 1024
+# Longer than any scene's sound. A small file can hold hundreds of hours of silence, so its size doesn't limit how long
+# reading it takes, or how much memory it needs once a scene is put together.
+MAX_SOUND_SECONDS = 60 * 60
 
 # What can be uploaded for each kind of file the steps make, by the extension the steps' own files have.
 ACCEPTED: dict[str, tuple[str, ...]] = {
@@ -62,17 +65,32 @@ def _picture(data: bytes) -> Upload:
     return Upload(read_image(data, "picture")[0], ".png")
 
 
-def _sound(data: bytes) -> Upload:
-    extension, seconds = read_audio(data)
+def read_sound(data: bytes) -> tuple[str, float]:
+    """The extension of a file of sound and its length in seconds, decoding it as assembly will: a header can be wrong
+    about the length, and doesn't tell whether what's behind it plays. Raises ValueError, saying what's wrong with it,
+    for a file with nothing to play, one with much of its sound damaged, or one that's too long; a little that can't
+    be decoded is let through, since players and assembly leave it out."""
+    extension = audio_extension(data)
+    seconds, damaged = 0.0, False
     try:
-        # As assembly opens it, which goes by more than the tags and headers that say how long it is.
         with open_media(data) as source:
-            readable = bool(source.streams.audio)
-    except FFmpegError:
-        readable = False
-    if not readable:
+            if source.streams.audio:
+                sound = DecodedSound(source, source.streams.audio[0])
+                for _ in sound:
+                    if round(sound.seconds, 3) > MAX_SOUND_SECONDS:
+                        raise ValueError(f"A file can hold at most {MAX_SOUND_SECONDS // 60} minutes of sound")
+                seconds, damaged = sound.seconds, sound.damaged
+    except FFmpegError as error:
+        raise ValueError("The file can't be read as sound") from error
+    if not seconds:
         raise ValueError("The file can't be read as sound")
-    return Upload(data, extension, seconds)
+    if damaged:
+        raise ValueError("The file is damaged: much of its sound can't be read. Export it again, and upload that")
+    return extension, round(seconds, 3)
+
+
+def _sound(data: bytes) -> Upload:
+    return Upload(data, *read_sound(data))
 
 
 def _captions(data: bytes) -> Upload:

@@ -31,8 +31,9 @@ export function StepStrip({
       <ol>
         {progress.map((each) => {
           const { step, done, total, state, runnable, refused, waiting } = each;
-          // A run of the whole step fails while some of its outputs wait, so then each that can is run on its own. It
-          // goes past what the step refuses to make, and its job then says why that's left.
+          // A run of the whole step goes past what the step refuses to make, and its job then says why that's left. It
+          // would go past what waits too, but end failed for it, and show it as queued until then, though the button
+          // doesn't promise it, so while some outputs wait, each that can be made is run on its own.
           const run =
             step.scope === "asset"
               ? makeReferences.bind(null, projectId, runnable.map(({ status }) => ({ step: status.step, target: status.target })))

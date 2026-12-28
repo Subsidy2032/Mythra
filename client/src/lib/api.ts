@@ -477,7 +477,9 @@ export type JobTarget = { step: string } & Partial<Target>;
 
 /**
  * A target a running job waits to start, and why: "Waits for kling/kling-4.0, which runs 1 at a time". A job's start
- * with what its steps refuse to make as things are (SlotStatus.refusal), which it only makes if that changes.
+ * with what it can't make as things are, which it only makes if that changes: what its step refuses
+ * (SlotStatus.refusal), and what isn't ready, with what it waits on or what the user has to do first
+ * (SlotStatus.needs).
  */
 export type JobWait = JobTarget & { reason: string };
 

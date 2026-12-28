@@ -283,14 +283,42 @@ class Blockers:
 
     def describe(self, target: Target) -> str:
         """Why the target can't run, such as "scene 1, Shot 2 waits on video for scene 1, Shot 2 (pending)"."""
+        name = self.name(target)
+        return self._told(f"{name} waits on", f"{name}: ")
+
+    @property
+    def reason(self) -> str:
+        """The same where the target is named already: "Waits on video for scene 1, Shot 2 (pending)", or what the user
+        has to do first."""
+        return self._told("Waits on")
+
+    def _told(self, waits: str, needs: str = "") -> str:
+        """What holds it back, with the words before what it waits on, and before what the user has to do."""
         reasons = []
         if self.waiting_on:
             waiting = ", ".join(f"{dep.step} for {self.name(dep.target)} ({self.dependencies[dep]})"
                                 for dep in self.waiting_on)
-            reasons.append(f"{self.name(target)} waits on {waiting}")
+            reasons.append(f"{waits} {waiting}")
         if self.needs is not None:
-            reasons.append(f"{self.name(target)}: {self.needs}")
+            reasons.append(f"{needs}{self.needs}")
         return "; ".join(reasons)
+
+
+@dataclass(frozen=True)
+class NotReady:
+    """An output that a job is to make and that can't run as things are: what it's made from isn't done, or the user
+    has something to do first (see Blockers)."""
+
+    action: Action
+    blockers: Blockers
+
+    @property
+    def reason(self) -> str:
+        return self.blockers.reason
+
+    def error(self) -> StepNotReadyError:
+        """What a job that leaves it out ends with, in the words of a run that tried it."""
+        return StepNotReadyError(f"{self.action.step} can't run yet: {self.blockers.describe(self.action.target)}")
 
 
 @dataclass(frozen=True)
@@ -2627,7 +2655,7 @@ class Pipeline:
     def _run_target_logged(self, ctx: StepContext, step: Step, target: Target) -> None:
         blockers = self._blockers(ctx, step, target)
         if blockers:
-            raise StepNotReadyError(f"{step.NAME} can't run yet: {blockers.describe(target)}")
+            raise NotReady(Action(step.NAME, target), blockers).error()
         slot = ctx.slot(step.NAME, target)
         started = time.perf_counter()
         _info("step started")

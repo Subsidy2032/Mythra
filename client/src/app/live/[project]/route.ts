@@ -1,7 +1,7 @@
 import { ApiError, getJob, listJobs, type Job } from "@/lib/api";
 import { getSessionToken } from "@/lib/session";
 
-/** What the browser follows while a project's jobs run (src/components/live-jobs.tsx polls it). */
+/** What the browser follows while a project's jobs run (useLiveJobs polls it, in the project's use-live-jobs.ts). */
 export type LiveJobs = {
   // The jobs that haven't finished, oldest first.
   active: Job[];

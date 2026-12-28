@@ -4,11 +4,22 @@ import styles from "./action-bar.module.css";
 
 /**
  * A form's bar kept at the bottom of the window: why it can't be sent (error), or else what it holds so far
- * (summary), then its buttons.
+ * (summary), then its buttons. notice: something to know before sending it, with what to do about it, in a row above.
  */
-export function ActionBar({ error, summary, children }: { error?: string | null; summary: ReactNode; children: ReactNode }) {
+export function ActionBar({
+  notice,
+  error,
+  summary,
+  children,
+}: {
+  notice?: ReactNode;
+  error?: string | null;
+  summary: ReactNode;
+  children: ReactNode;
+}) {
   return (
     <footer className={styles.bar}>
+      {notice && <div className={styles.notice}>{notice}</div>}
       {error ? (
         <p className={styles.error} role="alert">
           {error}

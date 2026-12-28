@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
 import {
   ALICE_PASSWORD,
@@ -1051,6 +1051,191 @@ test("the script editor asks after a refused save, and not once the script is sa
   await expect(page).toHaveURL("/projects/night-signal/scenes/1");
   await expect(shots(page).nth(1)).toContainText("The lighthouse at dawn");
   expect(await asksBeforeLeaving(page)).toBe(false);
+});
+
+// While the script editor is open, a script is written: the jobs are queued through the API, as by another tab.
+
+const saveScript = (page: Page) => page.getByRole("button", { name: "Save script" });
+const openNewScript = (page: Page) => page.getByRole("button", { name: "Open the new script" });
+const shotCard = (page: Page, number: number) => page.getByRole("group", { name: `Shot ${number}`, exact: true });
+
+test("saving a script waits for another scene's to be written, then goes on with what was typed", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes", { data: { direction: "The ship answers" } });
+  await call("POST", "/projects/night-signal/scenes/2/jobs", { data: { step: "script" } });
+  await moveJobs(request, "start");
+  await openScene(page);
+  const first = await openScript(page);
+  await first.getByLabel("What happens").fill("The lighthouse at dawn");
+  await expect(saveScript(page)).toBeDisabled();
+  await expect(page.getByText("wait until the script being written is done to save")).toBeVisible();
+
+  await moveJobs(request, "finish");
+  await expect(saveScript(page)).toBeEnabled();
+  await expect(first.getByLabel("What happens")).toHaveValue("The lighthouse at dawn");
+  await expect(openNewScript(page)).toHaveCount(0);
+  await saveScript(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  const { takes } = (await apiState(request)).scenes["night-signal"]["1"].slots.script;
+  expect(takes).toHaveLength(2);
+  expect(takes[1].content.shots[0].visual).toBe("The lighthouse at dawn");
+});
+
+/**
+ * Opens the script editor while the scene's script is being written again, to a new direction, changes its first shot,
+ * then has the job finish. Returns the first shot's card.
+ */
+async function editWhileWrittenAgain(page: Page, request: APIRequestContext) {
+  const call = await project(request, { scripted: true });
+  await call("PUT", "/projects/night-signal/scenes/1/direction", { data: { direction: "The signal stops" } });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "script" } });
+  await moveJobs(request, "start");
+  await openScene(page);
+  const first = await openScript(page);
+  await first.getByLabel("What happens").fill("The lighthouse at dawn");
+  await expect(saveScript(page)).toBeDisabled();
+  await moveJobs(request, "finish");
+  await expect(page.getByRole("status").filter({ hasText: "The scene's script has changed since this was opened" })).toBeVisible();
+  return first;
+}
+
+test("a script edited while it's written again is kept, and saved over the new one knowingly", async ({ page, request }) => {
+  const first = await editWhileWrittenAgain(page, request);
+  await expect(saveScript(page)).toBeEnabled();
+  await expect(first.getByLabel("What happens")).toHaveValue("The lighthouse at dawn");
+  // Its shots are still called what they were in the script it started from.
+  await expect(first).not.toContainText("was ");
+  await page.getByRole("button", { name: "Move Shot 2 up" }).click();
+  await expect(shotCard(page, 1)).toContainText("was Shot 2");
+  await page.getByRole("button", { name: "Move Shot 1 down" }).click();
+
+  await saveScript(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  const { takes, selected } = (await apiState(request)).scenes["night-signal"]["1"].slots.script;
+  expect([takes.length, selected]).toEqual([3, 3]);
+  expect(takes[1].content.summary).toBe("The signal stops.");
+  expect(takes[2].content.shots.map(({ id, visual }: { id: string; visual: string }) => [id, visual])).toEqual([
+    ["shot_01", "The lighthouse at dawn"],
+    ["shot_02", "Mara looks up"],
+  ]);
+});
+
+test("a script written again while it's edited can be opened instead, asking first", async ({ page, request }) => {
+  const first = await editWhileWrittenAgain(page, request);
+  const asked = page.getByRole("dialog", { name: "Open the new script?" });
+  await openNewScript(page).click();
+  await expect(asked).toContainText("Your changes aren't saved: opening it loses what's filled in here.");
+  await asked.getByRole("button", { name: "Keep editing" }).click();
+  await expect(asked).toBeHidden();
+  await expect(first.getByLabel("What happens")).toHaveValue("The lighthouse at dawn");
+
+  await openNewScript(page).click();
+  await asked.getByRole("button", { name: "Open it" }).click();
+  await expect(page.getByRole("textbox", { name: "Summary" })).toHaveValue("The signal stops.");
+  await expect(first.getByLabel("What happens")).toHaveValue("The lighthouse at dusk");
+  await expect(openNewScript(page)).toHaveCount(0);
+  await expect(first).not.toContainText("was ");
+
+  // What's changed is told from the new script now.
+  const mara = shotCard(page, 2).getByRole("checkbox", { name: "Mara" });
+  await mara.uncheck();
+  await mara.check();
+  await page.getByRole("link", { name: "Cancel" }).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+});
+
+test("opening the new script takes away why the last save was refused", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "script" } });
+  await openScene(page);
+  const first = await openScript(page);
+  // Saved before the editor hears that the script's job has started.
+  await page.route("**/live/**", (route) => route.abort());
+  await first.getByLabel("What happens").fill("The lighthouse at dawn");
+  await moveJobs(request, "start");
+  await saveScript(page).click();
+  await expect(formError(page)).toContainText("nothing else can be changed until it's done");
+  await page.unroute("**/live/**");
+
+  await moveJobs(request, "finish");
+  await openNewScript(page).click();
+  await page.getByRole("dialog", { name: "Open the new script?" }).getByRole("button", { name: "Open it" }).click();
+  await expect(first.getByLabel("What happens")).toHaveValue("The lighthouse at dusk");
+  await expect(formError(page)).toHaveCount(0);
+});
+
+test("the shots of a script that's opened in place of another start afresh", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/characters", { data: { name: "Kane", description: "A captain" } });
+  const { content } = (await apiState(request)).scenes["night-signal"]["1"].slots.script.takes[0];
+  content.shots[1].characters = ["kane", "mara"];
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: content });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "script" } });
+  await openScene(page);
+  const first = await openScript(page);
+  await first.getByLabel("What happens").fill("The lighthouse at dawn");
+  await moveJobs(request, "finish");
+  await openNewScript(page).click();
+  await page.getByRole("dialog", { name: "Open the new script?" }).getByRole("button", { name: "Open it" }).click();
+
+  // Kane was first in the old script's shot, and is new to this one's, so he goes last.
+  await expect(shotCard(page, 2).getByRole("checkbox", { name: "Kane" })).not.toBeChecked();
+  await shotCard(page, 2).getByRole("checkbox", { name: "Kane" }).check();
+  await saveScript(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  const { takes } = (await apiState(request)).scenes["night-signal"]["1"].slots.script;
+  expect(takes.at(-1).content.shots[1].characters).toEqual(["mara", "kane"]);
+});
+
+test("a script written again is opened without asking once what was typed is taken back", async ({ page, request }) => {
+  const first = await editWhileWrittenAgain(page, request);
+  await first.getByLabel("What happens").fill("The lighthouse at dusk");
+  await expect(page.getByRole("textbox", { name: "Summary" })).toHaveValue("Mara hears the signal.");
+  await openNewScript(page).click();
+  await expect(page.getByRole("textbox", { name: "Summary" })).toHaveValue("The signal stops.");
+  await expect(openNewScript(page)).toHaveCount(0);
+});
+
+test("an untouched script editor goes on from the script written meanwhile", async ({ page, request }) => {
+  const call = await project(request);
+  await call("POST", "/projects/night-signal/scenes", { data: { direction: "Mara hears the signal" } });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "script" } });
+  await moveJobs(request, "start");
+  await openScene(page);
+  await page.goto("/projects/night-signal/scenes/1/script");
+  await expect(page.getByRole("heading", { name: "Write the script", level: 1 })).toBeVisible();
+  await expect(saveScript(page)).toBeDisabled();
+
+  await moveJobs(request, "finish");
+  await expect(page.getByRole("heading", { name: "Edit the script", level: 1 })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Summary" })).toHaveValue("Mara hears the signal.");
+  await expect(shotCard(page, 1).getByLabel("What happens")).toHaveValue("The lighthouse at dusk");
+  await expect(shotCard(page, 2).getByLabel("What happens")).toHaveValue("Mara looks up");
+  await expect(saveScript(page)).toBeEnabled();
+  await expect(openNewScript(page)).toHaveCount(0);
+});
+
+test("the script editor follows jobs queued before it opened, one of which fails", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes", { data: { direction: "The ship answers" } });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "script" } });
+  await call("POST", "/projects/night-signal/scenes/2/jobs", { data: { step: "script" } });
+  await openScene(page);
+  const first = await openScript(page);
+  await first.getByLabel("What happens").fill("The lighthouse at dawn");
+  await expect(saveScript(page)).toBeEnabled();
+
+  await moveJobs(request, "start");
+  await expect(saveScript(page)).toBeDisabled();
+  await moveJobs(request, "fail", "The text model is overloaded");
+  await expect(saveScript(page)).toBeEnabled();
+  await expect(openNewScript(page)).toHaveCount(0);
+  await moveJobs(request, "start");
+  await expect(saveScript(page)).toBeDisabled();
+  await moveJobs(request, "finish");
+  await expect(saveScript(page)).toBeEnabled();
+  await expect(openNewScript(page)).toHaveCount(0);
+  await expect(first.getByLabel("What happens")).toHaveValue("The lighthouse at dawn");
 });
 
 test("a shot gets an end frame and matches an earlier shot in the script editor", async ({ page, request }) => {

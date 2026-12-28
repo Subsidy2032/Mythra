@@ -296,6 +296,8 @@ describe("unsaved changes", () => {
     ["a sound removed", withFirst({ sounds: [] })],
     ["a line's speaker", withSecond({ speaker: "kane" })],
     ["a character added", withSecond({ characters: ["mara", "kane"] })],
+    // As when the script is written again: the shots are other shots, whatever their words.
+    ["the same words in new shots", { shots: [{ ...first, id: "shot_03" }, { ...second, id: "shot_04" }] }],
     ["the music's track", { music: { ...STARTED.music, track: "storm" } }],
     // Not a number, which is sent as none is in JSON.
     ["a length that isn't a number", withSecond({ seconds: "soon" })],

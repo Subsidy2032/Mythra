@@ -14,7 +14,6 @@ import {
   type BibleEntry,
   type Script,
 } from "@/lib/api";
-import { editsWait } from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
 
 import { saveSceneScript } from "./actions";
@@ -34,7 +33,14 @@ export default async function ScriptPage({ params }: PageProps<"/projects/[id]/s
   const scene = Number(n);
   if (!Number.isInteger(scene) || scene < 1) notFound();
   const token = (await getSessionToken())!;
-  const [project, workflow, script, jobs, numbering, videoModels] = await Promise.all([
+  const missing = (error: unknown): never => {
+    if (error instanceof ApiError && error.status === 404) notFound();
+    throw error;
+  };
+  // The jobs first: once none of them is writing a script, what's read after them has the one it wrote, and what that
+  // brought into the bible. Read beside them, it could be older, with no job left to refresh the page.
+  const jobs = await listJobs(token, id, ["queued", "running"]).catch(missing);
+  const [project, workflow, script, numbering, videoModels] = await Promise.all([
     getProject(token, id),
     getProjectWorkflow(token, id),
     // 409 while the scene has no script.
@@ -42,13 +48,9 @@ export default async function ScriptPage({ params }: PageProps<"/projects/[id]/s
       if (error instanceof ApiError && error.status === 409) return null;
       throw error;
     }),
-    listJobs(token, id, ["running"]),
     getNumbering(token, id),
     listModels(token, "video"),
-  ]).catch((error) => {
-    if (error instanceof ApiError && error.status === 404) notFound();
-    throw error;
-  });
+  ]).catch(missing);
   // The project's video model, or the default one when it chose none: what it takes says which stills reach it.
   const choice = project.model_choices[workflow.picture];
   const video =
@@ -68,7 +70,7 @@ export default async function ScriptPage({ params }: PageProps<"/projects/[id]/s
             tracks: project.tracks.map(({ id: trackId, name, kind }) => ({ id: trackId, name, kind })),
           }}
           stills={{ optionalKeyframes: workflow.optional_keyframes, video }}
-          busy={editsWait(jobs)}
+          jobs={jobs}
           action={saveSceneScript.bind(null, project.id, scene)}
         />
       </NumberingProvider>

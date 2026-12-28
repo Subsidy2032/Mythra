@@ -22,8 +22,25 @@ import styles from "./scene.module.css";
 const MAKING = "Wait until what's being made in it is done";
 
 /** The bible's outputs of one kind that a scene waits for (see SceneHeader's images and sets). */
-type ToMake = { toMake: Output[]; names: string[]; cost: string; making: boolean };
+type ToMake = {
+  toMake: Output[];
+  names: string[];
+  cost: string;
+  making: boolean;
+  refused: { count: number; why: string } | null;
+};
 
+/**
+ * What the title of "Make the reference images" or "Make the sets" says: makes, which is what it makes, then how many
+ * their step refuses to make, with why. With none it can make, it says that the others are being made, or that they
+ * can't be. what: what they are ("The sets").
+ */
+function toMakeTitle({ toMake, making, refused }: ToMake, what: string, makes: string): string {
+  if (toMake.length) return refused ? `${makes} ${refused.count} ${refused.why}` : makes;
+  if (refused && !making) return `${what} ${refused.why}`;
+  const onTheirWay = `${what} it waits for are being made`;
+  return refused ? `${onTheirWay}; ${refused.count} ${refused.why}` : onTheirWay;
+}
 
 /**
  * The scene's number and direction (what happens in it, which the script is written from) with about how long it
@@ -35,9 +52,10 @@ type ToMake = { toMake: Output[]; names: string[]; cost: string; making: boolean
  * scripted: the scene has a script, so the summary counts its shots' outputs. waiting: the outputs a run stops before,
  * since they need the user first. refused: the outputs their steps refuse to make as the scene is now, which a run
  * leaves out, and why. images: the reference images the scene's outputs wait for, which a run doesn't make:
- * those "Make the reference images" queues (toMake, with their names and what one take of each costs), and whether
- * others are queued or being made already. sets: the same for the sets of a project staged in 3D ("Make the sets"),
- * which are made from their locations' images. shotsWaiting: the shots whose outputs wait for them, with their names.
+ * those "Make the reference images" queues (toMake, with their names and what one take of each costs), whether
+ * others are queued or being made already, and how many their step refuses to make as the scene is now, with why
+ * (refused). sets: the same for the sets of a project staged in 3D ("Make the sets"), which are made from their
+ * locations' images. shotsWaiting: the shots whose outputs wait for them, with their names.
  * stalled: some of what's left waits, so with nothing a run can make, it isn't all done. running: one of the scene's
  * jobs hasn't finished. busy: a script is being written, so edits wait. making: one of the scene's outputs is being
  * made, so deleting the scene waits.
@@ -96,17 +114,21 @@ export function SceneHeader({
   const length = lengthNote(plannedSeconds, targetSeconds);
   const { pending, error, run } = useRun();
   const count = images.toMake.length;
-  const imagesTitle = count
-    ? `Makes ${count === 1 ? "the reference image" : `${count} reference images`} the ${names.scene} waits for (` +
+  const imagesTitle = toMakeTitle(
+    images,
+    "The reference images",
+    `Makes ${count === 1 ? "the reference image" : `${count} reference images`} the ${names.scene} waits for (` +
       `${andList(images.names)})${images.cost ? `, ${images.cost}` : ""}. Check each and choose a take before running ` +
-      `the ${names.scene}: running it doesn't make them.`
-    : "The reference images it waits for are being made";
+      `the ${names.scene}: running it doesn't make them.`,
+  );
   const setCount = sets.toMake.length;
-  const setsTitle = setCount
-    ? `Makes ${setCount === 1 ? "the set" : `${setCount} sets`} the ${names.scene} is staged in (${andList(sets.names)})` +
+  const setsTitle = toMakeTitle(
+    sets,
+    "The sets",
+    `Makes ${setCount === 1 ? "the set" : `${setCount} sets`} the ${names.scene} is staged in (${andList(sets.names)})` +
       `${sets.cost ? `, ${sets.cost}` : ""}: a simple 3D model of the place, from its reference images. Check it from ` +
-      `above before staging the ${names.scene}.`
-    : "The sets it waits for are being made";
+      `above before staging the ${names.scene}.`,
+  );
 
   // Why there's nothing to run, though some of it isn't made.
   const stalledTitle = refused.length
@@ -188,7 +210,7 @@ export function SceneHeader({
         >
           <p>Its script, shots and every take made for it are deleted for good, including paid ones. Other {names.scenes} keep their numbers.</p>
         </ConfirmDialog>
-        {(count > 0 || images.making) && (
+        {(count > 0 || images.making || images.refused) && (
           <button
             type="button"
             className={controls.secondary}
@@ -197,10 +219,10 @@ export function SceneHeader({
             title={imagesTitle}
           >
             <Icon name="image" size={16} />
-            {count ? "Make the reference images" : "Making the reference images…"}
+            {!count && images.making ? "Making the reference images…" : "Make the reference images"}
           </button>
         )}
-        {(setCount > 0 || sets.making) && (
+        {(setCount > 0 || sets.making || sets.refused) && (
           <button
             type="button"
             className={controls.secondary}
@@ -209,7 +231,7 @@ export function SceneHeader({
             title={setsTitle}
           >
             <Icon name="location" size={16} />
-            {setCount ? "Make the sets" : "Making the sets…"}
+            {!setCount && sets.making ? "Making the sets…" : "Make the sets"}
           </button>
         )}
         <ConfirmDialog

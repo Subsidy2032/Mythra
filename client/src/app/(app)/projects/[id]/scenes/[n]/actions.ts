@@ -35,7 +35,7 @@ export async function runScene(projectId: string, scene: number, run: RunRequest
 
 /**
  * Queues a run of one step for each target given (a shot, or a sound effect in one), one job each: a run of the whole
- * step would end failed for those that wait for what they're made from, and show them as queued until then.
+ * step would end failed for those that wait for what they're made from.
  */
 export async function runTargets(
   projectId: string,

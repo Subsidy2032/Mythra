@@ -12,6 +12,9 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // What a failed browser test leaves (see .gitignore).
+    "playwright-report/**",
+    "test-results/**",
   ]),
 ]);
 

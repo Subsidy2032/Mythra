@@ -18,7 +18,14 @@ from typing import Any
 import anthropic
 from anthropic.types.beta import BetaMessage, BetaUsage
 
-from server.clients.anthropic_client.anthropic_client import AnthropicClient, ClaudeApiError, claude, refusal
+from server.clients.anthropic_client.anthropic_client import (
+    NO_REPLY,
+    AnthropicClient,
+    ClaudeApiError,
+    claude,
+    no_reply,
+    refusal,
+)
 from server.clients.errors import ProviderError
 from server.clients.image_files import image_type
 from server.clients.payloads import TextInput
@@ -76,8 +83,8 @@ class AnthropicTextClient(AnthropicClient[TextInput, str], model_type=ModelType.
                 message = stream.get_final_message()
         except anthropic.APIStatusError as error:
             raise refusal(error, self.model.id, submits=True) from error
-        except anthropic.APIConnectionError as error:
-            raise ClaudeApiError("busy", f"The Claude API isn't reachable: {error}") from error
+        except NO_REPLY as error:
+            raise no_reply(error) from error
         self.usage = billed(message.usage)
         return reply_text(message)
 
@@ -129,6 +136,9 @@ def reply_text(message: BetaMessage) -> str:
         raise ClaudeRefusalError("refused", detail, details.explanation if details is not None else None)
     if message.stop_reason in ("max_tokens", "model_context_window_exceeded"):
         raise ClaudeRefusalError("failed", f"{message.model}'s reply was cut off ({message.stop_reason})")
+    if message.stop_reason is None:
+        # The stream ended without an error, but before the event that says why Claude stopped.
+        raise ClaudeApiError("busy", f"The Claude API ended its reply to {message.model} before it was finished")
     text = "".join(block.text for block in message.content if block.type == "text")
     if not text.strip():
         raise ClaudeRefusalError("failed", f"{message.model} gave no text (stop reason {message.stop_reason})")

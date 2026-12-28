@@ -5,15 +5,29 @@ from collections.abc import Callable
 from typing import Any
 
 import anthropic
+import httpx2
 
 from server.clients.api_keys import ApiKey, KeyCheck
 from server.clients.base_client import BaseClient, InputT, OutputT
-from server.clients.errors import ProblemKind, ProviderError, http_kind, http_out_of_credit, http_refused_key
+from server.clients.errors import (
+    UNREADABLE,
+    ProblemKind,
+    ProviderError,
+    http_kind,
+    http_out_of_credit,
+    http_refused_key,
+    not_reached,
+)
 from server.clients.rate_limits import rate_limit_of
 
 # The code of a 429 that isn't a rate limit: the account spent what its tier may in a month, so it goes on until the
 # next one or a higher tier (https://platform.claude.com/docs/en/api/errors, read 2026-12-25, not met in a call).
 SPEND_CAP_CODE = "enforced_spend_limit_reached"
+
+# What a call raises when it gets no answer, or not a whole one: the SDK's own error when none began, and httpx2's and
+# json's as they are for one that stops partway or can't be read, since the SDK leaves those from a streamed reply, and
+# from a refusal to stream one, unwrapped.
+NO_REPLY = (anthropic.APIConnectionError, httpx2.RequestError, *UNREADABLE)
 
 
 class ClaudeApiError(ProviderError):
@@ -37,8 +51,8 @@ class AnthropicClient(
             claude(key).models.list(limit=1)
         except anthropic.APIStatusError as error:
             raise refusal(error, "the list of models", submits=False) from error
-        except anthropic.APIConnectionError as error:
-            raise ClaudeApiError("busy", f"The Claude API isn't reachable: {error}") from error
+        except NO_REPLY as error:
+            raise no_reply(error) from error
 
 
 def claude(key: str) -> anthropic.Anthropic:
@@ -75,6 +89,19 @@ def refusal(error: anthropic.APIStatusError, asked: str, *, submits: bool) -> Cl
     # A 401 is only ever about the key (its errors page, read 2026-12-28, not met in a call).
     api_key = "refused" if http_refused_key(status) else None
     return ClaudeApiError(kind, detail, out_of_credit=out_of_credit, api_key=api_key, rate_limit=limit)
+
+
+def no_reply(error: Exception) -> ClaudeApiError:
+    """The error for a call that got no answer, or not a whole one (NO_REPLY). It has no rate limit, so nothing starts
+    it over: the reply may have been made, and charged for, all the same."""
+    if isinstance(error, httpx2.RequestError):
+        # Its text can have the answer's own words.
+        said = f"stopped partway through its answer: {type(error).__name__}"
+    elif isinstance(error, UNREADABLE):
+        said = not_reached(error)
+    else:
+        said = f"isn't reachable: {error}"
+    return ClaudeApiError("busy", f"The Claude API {said}")
 
 
 def _error_code(error: anthropic.APIStatusError) -> str | None:

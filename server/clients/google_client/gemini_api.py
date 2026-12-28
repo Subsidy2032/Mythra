@@ -9,9 +9,11 @@ import urllib.request
 from typing import Any
 
 from server.clients.errors import (
+    NO_ANSWER,
     ProblemKind,
     ProviderError,
     RateLimit,
+    error_answer,
     http_kind,
     http_out_of_credit,
     http_refused_key,
@@ -91,7 +93,7 @@ def _answer(request: urllib.request.Request, asked: str, timeout: float) -> dict
         out_of_credit = http_out_of_credit(error.code)
         api_key = "refused" if _refused_key(error.code, details) else None
         raise GeminiApiError(kind, detail, out_of_credit=out_of_credit, api_key=api_key, rate_limit=limit) from error
-    except OSError as error:
+    except NO_ANSWER as error:
         raise GeminiApiError("busy", f"The Gemini API {not_reached(error)}") from error
 
 
@@ -145,9 +147,9 @@ def _dicts(value: Any) -> list[dict[str, Any]]:
 def _error_text(error: urllib.error.HTTPError) -> tuple[str | None, list[dict[str, Any]], str]:
     """The error's status (such as RESOURCE_EXHAUSTED), when there is one, its details, and its message."""
     try:
-        details = json.load(error)["error"]
+        details = error_answer(error)["error"]
         message = details["message"]
-    except (ValueError, KeyError, TypeError):
+    except (KeyError, TypeError):
         return None, [], f"HTTP {error.code}"
     status = details.get("status")
     return status if isinstance(status, str) else None, _dicts(details.get("details")), message

@@ -1,13 +1,16 @@
 import base64
+import functools
+import json
 from types import SimpleNamespace
 
 import anthropic
 import httpx2
 import pytest
 from anthropic.types.beta import BetaMessage
-from conftest import use_api_keys
+from conftest import PROVIDERS_WORDS, use_api_keys
 
 from server.clients.anthropic_client import anthropic_text_client
+from server.clients.anthropic_client.anthropic_client import AnthropicClient
 from server.clients.anthropic_client.anthropic_text_client import (
     FALLBACK_BETA,
     MAX_TOKENS,
@@ -16,8 +19,10 @@ from server.clients.anthropic_client.anthropic_text_client import (
     ClaudeRefusalError,
 )
 from server.clients.base_client import BaseClient, MissingApiKeyError
+from server.clients.logged_client import Call, LoggedClient
 from server.clients.payloads import TextInput
 from server.constants.ai_platforms import ModelType
+from server.production.failures import failure_of
 
 OPUS_5_6, OPUS, HAIKU = AnthropicTextClient.MODELS
 REQUEST = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
@@ -253,3 +258,124 @@ def test_images_go_before_the_prompt_each_labelled_with_its_number(claude):
                                      "data": base64.b64encode(jpeg).decode()}},
         {"type": "text", "text": "Build the set"},
     ]
+
+
+# Answers that are cut off, through the real SDK
+
+
+@pytest.fixture
+def claude_api(monkeypatch):
+    """Answers the SDK's requests with status and body, whose parts are sent in turn, the errors among them raised as
+    httpx2 raises them while the body is read; the requests are recorded, and what the SDK sleeps."""
+    api = SimpleNamespace(status=200, type="text/event-stream", body=[], requests=[], slept=[])
+
+    def sent():
+        for part in api.body:
+            if isinstance(part, Exception):
+                raise part
+            yield part
+
+    def answer(request):
+        api.requests.append(request)
+        return httpx2.Response(api.status, headers={"content-type": api.type}, content=sent())
+
+    http_client = httpx2.Client(transport=httpx2.MockTransport(answer))
+    monkeypatch.setattr(anthropic, "Anthropic", functools.partial(anthropic.Anthropic, http_client=http_client))
+    monkeypatch.setattr("anthropic._base_client.time.sleep", api.slept.append)
+    return api
+
+
+def event(type_, **data) -> bytes:
+    return f"event: {type_}\ndata: {json.dumps({'type': type_, **data})}\n\n".encode()
+
+
+# A reply as the API streams it, up to half its text, and the rest of it.
+HALF = [
+    event("message_start", message={
+        "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "content": [],
+        "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 900, "output_tokens": 1},
+    }),
+    event("content_block_start", index=0, content_block=text("")),
+    event("content_block_delta", index=0, delta={"type": "text_delta", "text": "Half"}),
+]
+REST = [
+    event("content_block_delta", index=0, delta={"type": "text_delta", "text": " and half"}),
+    event("content_block_stop", index=0),
+    event("message_delta", delta={"stop_reason": "end_turn", "stop_sequence": None}, usage={"output_tokens": 5}),
+    event("message_stop"),
+]
+
+
+def cut_off(api) -> ClaudeApiError:
+    """The error of a reply that's cut off, which was asked for only once."""
+    with pytest.raises(ClaudeApiError) as caught:
+        AnthropicTextClient(OPUS).generate(TextInput("Write"))
+    error = caught.value
+    # Sent again, or started over by the worker, it could be paid for twice.
+    assert [request.method for request in api.requests] == ["POST"]
+    assert api.slept == []
+    assert (error.kind, error.rate_limit) == ("busy", None)
+    assert error.message == "Claude is busy or can't be reached right now. Try again in a few minutes."
+    assert failure_of(error).expected
+    return error
+
+
+def test_a_streamed_reply_is_read_whole(claude_api):
+    claude_api.body = [*HALF, *REST]
+    client = AnthropicTextClient(OPUS)
+
+    assert client.generate(TextInput("Write")) == "Half and half"
+    assert client.usage == {"input_tokens": 900, "output_tokens": 5}
+
+
+@pytest.mark.parametrize("problem", [
+    # As h11 says it, with the answer's own words.
+    httpx2.RemoteProtocolError(f"illegal chunk header: {PROVIDERS_WORDS!r}"),
+    httpx2.ReadError("Connection reset by peer"),
+    httpx2.ReadTimeout("The read operation timed out"),
+    httpx2.DecodingError("Error -3 while decompressing data"),
+], ids=lambda problem: type(problem).__name__)
+def test_a_reply_whose_connection_drops_is_busy_and_never_asked_for_again(claude_api, problem):
+    claude_api.body = [*HALF, problem]
+
+    assert str(cut_off(claude_api)) == f"The Claude API stopped partway through its answer: {type(problem).__name__}"
+
+
+def test_a_refusal_that_is_cut_off_is_busy(claude_api):
+    claude_api.status, claude_api.type = 400, "application/json"
+    claude_api.body = [b'{"type": "error"', httpx2.RemoteProtocolError("peer closed connection")]
+
+    assert "stopped partway through its answer" in str(cut_off(claude_api))
+
+
+@pytest.mark.parametrize("garbled", [
+    b'event: content_block_delta\ndata: {"type": "content_blo\n\n',
+    b'event: content_block_delta\ndata: {"type": "\xff"}\n\n',
+], ids=["not JSON", "not text"])
+def test_a_reply_that_cant_be_read_is_busy(claude_api, garbled):
+    claude_api.body = [*HALF, garbled, *REST]
+
+    assert "gave an answer that can't be read" in str(cut_off(claude_api))
+
+
+def test_a_reply_that_ends_early_without_an_error_fails_instead_of_returning_half(claude_api):
+    claude_api.body = HALF
+
+    assert str(cut_off(claude_api)) == "The Claude API ended its reply to claude-opus-5-5 before it was finished"
+
+
+def test_a_reply_that_ends_early_is_recorded_with_the_tokens_it_began_with(claude_api):
+    claude_api.body = HALF
+    calls = []
+
+    with pytest.raises(ClaudeApiError):
+        LoggedClient(AnthropicTextClient(OPUS), on_call=calls.append).generate(TextInput("Write"))
+    assert calls == [Call(OPUS, {"input_tokens": 900, "output_tokens": 1}, ok=False, refusal=None)]
+
+
+def test_checking_a_key_whose_answer_cant_be_read_is_busy(claude_api):
+    claude_api.type, claude_api.body = "application/json", [b'{"data": [{"id": "claude-op']
+
+    with pytest.raises(ClaudeApiError, match="gave an answer that can't be read") as caught:
+        AnthropicClient.check_key("key")
+    assert caught.value.kind == "busy"

@@ -549,6 +549,8 @@ def rate_limited(retry_after: float | None = None, *, nothing_made: bool = True)
 class Answer(io.BytesIO):
     """An HTTP response, as urlopen returns it."""
 
+    headers = Message()
+
     def __enter__(self):
         return self
 

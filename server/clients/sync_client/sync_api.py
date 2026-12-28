@@ -19,6 +19,7 @@ from server.clients.errors import (
     http_kind,
     http_out_of_credit,
     http_passes,
+    http_refused_key,
     not_reached,
     passes,
 )
@@ -106,8 +107,10 @@ def _request(key: str, url: str, body: bytes | None = None, content_type: str | 
             return json.load(response)
     except urllib.error.HTTPError as error:
         detail = f"sync.so refused the request (HTTP {error.code}): {_error_text(error)}"
+        # A 401 is only ever about the key (from the documentation, read 2026-12-28, not met in a call).
         raise SyncApiError(
             http_kind(error.code), detail, out_of_credit=http_out_of_credit(error.code),
+            api_key="refused" if http_refused_key(error.code) else None,
             rate_limit=rate_limit_of(error.code, error.headers, nothing_made=body is not None),
             passing=http_passes(error.code),
         ) from error

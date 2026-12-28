@@ -48,6 +48,9 @@ CODE_KINDS: tuple[tuple[range, ProblemKind], ...] = (
 )
 # The account's codes that say it's out of credit: in arrears (1101), or its balance or resource pack used up (1102).
 OUT_OF_CREDIT_CODES = (1101, 1102)
+# The codes that say the key itself is refused, not the account or the IP allowlist (from the error codes page, read
+# 2026-12-28, not met in a call).
+KEY_CODES = range(1000, 1005)
 # Its rate limits' codes: too many requests, and more tasks at once than the account's resource pack runs. They say so
 # whatever HTTP status they come with (from the error codes page, read 2026-12-25, not met in a call).
 RATE_LIMIT_CODES = (1302, 1303)
@@ -141,6 +144,7 @@ def _refusal(
         f"Kling refused the request{http}: {said}",
         answer.get("message") if answer else None,
         out_of_credit=code in OUT_OF_CREDIT_CODES or (status is not None and http_out_of_credit(status)),
+        api_key="refused" if code in KEY_CODES else None,
         rate_limit=rate_limit_of(429 if code in RATE_LIMIT_CODES else status, headers, nothing_made=submits),
         passing=code in SERVER_CODES or (status is not None and http_passes(status)),
     )

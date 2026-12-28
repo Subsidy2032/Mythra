@@ -56,6 +56,10 @@ OUT_OF_CREDIT_CODES = (
     "organization_spend_limit_exceeded",
     "organization_usage_limit_exceeded",
 )
+# The codes among those that say the key itself is refused. A 401 with another code isn't about the key (an IP allowlist
+# is ip_not_authorized), and one without can be a permission it lacks (from the same page, read 2026-12-28, not met in a
+# call).
+REFUSED_KEY_CODES = ("invalid_api_key",)
 
 
 class OpenAIApiError(ProviderError):
@@ -96,7 +100,8 @@ def _request(path: str, key: str, body: dict[str, Any] | None, asked: str, *, su
         said = f"{message} ({code})" if code else message
         detail = f"The OpenAI API refused {asked} (HTTP {error.code}): {said}"
         out_of_credit = code in OUT_OF_CREDIT_CODES or http_out_of_credit(error.code)
-        raise OpenAIApiError(kind, detail, message, out_of_credit=out_of_credit, rate_limit=limit,
+        api_key = "refused" if code in REFUSED_KEY_CODES else None
+        raise OpenAIApiError(kind, detail, message, out_of_credit=out_of_credit, api_key=api_key, rate_limit=limit,
                              passing=not hopeless and http_passes(error.code)) from error
     except NO_ANSWER as error:
         raise OpenAIApiError("busy", f"The OpenAI API {not_reached(error)}", passing=passes(error)) from error

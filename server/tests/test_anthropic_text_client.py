@@ -182,6 +182,21 @@ def test_running_out_of_credit_is_mythras_setup_though_it_comes_as_a_400(claude)
     assert caught.value.message == "Claude can't be used right now: Mythra's account with it is out of credit."
 
 
+@pytest.mark.parametrize(("status", "said", "key", "out_of_credit"), [
+    (401, "invalid x-api-key", "refused", False),
+    # What the key may do, and an account without credit, aren't the key itself.
+    (403, "Your API key does not have permission to use the specified resource", None, False),
+    (401, "Your credit balance is too low to access the Anthropic API.", None, True),
+])
+def test_only_a_401_says_the_key_itself_is_refused(claude, status, said, key, out_of_credit):
+    claude.answer = anthropic.APIStatusError(said, response=httpx2.Response(status, request=REQUEST), body=None)
+
+    with pytest.raises(ClaudeApiError) as caught:
+        AnthropicTextClient(OPUS).generate(TextInput("Write"))
+    error = caught.value
+    assert (error.kind, error.api_key, error.out_of_credit) == ("setup", key, out_of_credit)
+
+
 def test_says_when_the_api_isnt_reachable(claude):
     claude.answer = anthropic.APIConnectionError(request=REQUEST)
 

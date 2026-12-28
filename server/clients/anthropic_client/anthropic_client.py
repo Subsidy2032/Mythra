@@ -8,7 +8,7 @@ import anthropic
 
 from server.clients.api_keys import ApiKey, KeyCheck
 from server.clients.base_client import BaseClient, InputT, OutputT
-from server.clients.errors import ProblemKind, ProviderError, http_kind, http_out_of_credit
+from server.clients.errors import ProblemKind, ProviderError, http_kind, http_out_of_credit, http_refused_key
 from server.clients.rate_limits import rate_limit_of
 
 # The code of a 429 that isn't a rate limit: the account spent what its tier may in a month, so it goes on until the
@@ -72,7 +72,9 @@ def refusal(error: anthropic.APIStatusError, asked: str, *, submits: bool) -> Cl
     said = f"stopped its reply to {asked}" if begun else f"refused {asked} (HTTP {status})"
     detail = f"The Claude API {said}: {error.message}"
     limit = rate_limit_of(status, error.response.headers, nothing_made=submits)
-    return ClaudeApiError(kind, detail, out_of_credit=out_of_credit, rate_limit=limit)
+    # A 401 is only ever about the key (its errors page, read 2026-12-28, not met in a call).
+    api_key = "refused" if http_refused_key(status) else None
+    return ClaudeApiError(kind, detail, out_of_credit=out_of_credit, api_key=api_key, rate_limit=limit)
 
 
 def _error_code(error: anthropic.APIStatusError) -> str | None:

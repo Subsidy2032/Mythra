@@ -17,6 +17,20 @@
   box-shadow: 0 20px 48px -16px rgb(0 0 0 / 0.45);
 }
 
+.notice {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 0.85rem;
+}
+
+.notice > p {
+  flex: 1 1 240px;
+  margin: 0;
+}
+
 .summary,
 .error {
   flex: 1 1 240px;

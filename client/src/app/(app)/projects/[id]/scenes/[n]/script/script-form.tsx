@@ -1,8 +1,9 @@
 "use client";
 
-import { startTransition, useActionState, useEffect, useState, type FormEvent } from "react";
+import { startTransition, useActionState, useEffect, useMemo, useState, type FormEvent } from "react";
 
 import { ActionBar } from "@/components/action-bar";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { LeaveLink } from "@/components/leave-link";
@@ -10,10 +11,12 @@ import { useLeaveWarning } from "@/components/leave-warning";
 import { RailLayout, type RailItem } from "@/components/rail";
 import { Section } from "@/components/section";
 import { useNames } from "@/components/names";
-import { useNumbering, useSceneLabels } from "@/components/numbering";
+import { useNumbering } from "@/components/numbering";
 import type { SaveState } from "@/lib/action-errors";
-import type { ExtraImage, Model, ReferenceLimit, Script, ShotReference, Track } from "@/lib/api";
+import type { ExtraImage, Job, Model, ReferenceLimit, Script, ShotReference, Track } from "@/lib/api";
 import { scenePlace } from "@/lib/numbering";
+import { sameValue } from "@/lib/same-value";
+import { editsWait } from "@/lib/scene-board";
 import { capitalized } from "@/lib/workflow";
 import {
   blankShot,
@@ -27,10 +30,12 @@ import {
   toScriptInput,
   validateScript,
   type CueInput,
+  type ScriptInput,
   type ShotInput,
   type SoundInput,
 } from "@/lib/script-form";
 
+import { useLiveJobs } from "../../../use-live-jobs";
 import { shotReferences } from "./actions";
 import styles from "./script-form.module.css";
 
@@ -65,8 +70,9 @@ export type Stills = { optionalKeyframes: boolean; video: Pick<Model, "supports_
 /**
  * The scene's script as a form: its summary, its music and ambience, and a card per shot (what it shows, who and what
  * is in it, its line and its sound effects), which can be added, moved and removed. Only what's in the bible can be
- * chosen. Saving makes a new take of the script, and what changed shots made goes out of date. busy: a script is being
- * written, so saving waits.
+ * chosen. Saving makes a new take of the script, and what changed shots made goes out of date. jobs: the project's
+ * unfinished ones, which it follows: saving waits while one writes a script. When that was this scene's, an untouched
+ * form goes on from the new script; one with changes keeps them, says so and offers to open it.
  */
 export function ScriptForm({
   projectId,
@@ -75,7 +81,7 @@ export function ScriptForm({
   script,
   bible,
   stills,
-  busy,
+  jobs,
   action,
 }: {
   projectId: string;
@@ -84,18 +90,42 @@ export function ScriptForm({
   script: Script | null;
   bible: Bible;
   stills: Stills;
-  busy: boolean;
+  jobs: Job[];
   action: (state: SaveState, script: Script) => Promise<SaveState>;
 }) {
   const names = useNames();
   const place = scenePlace(useNumbering(), scene);
   const [state, dispatch, pending] = useActionState(action, undefined);
-  // The script as the editor opened with it, to tell what's changed since.
-  const [started] = useState(() => toScriptInput(script));
+  useLiveJobs(projectId, jobs);
+  // From the page's own jobs rather than those followed: they come with the script as it is now, so saving is never
+  // offered before the form knows of a newer script.
+  const busy = editsWait(jobs);
+  const current = useMemo(() => toScriptInput(script), [script]);
+  // The script the form started from, to tell what's changed since: as the page opened with it, or a newer one opened
+  // since.
+  const [started, setStarted] = useState(current);
   const [input, setInput] = useState(started);
+  // How many newer scripts were opened: the shots' cards start afresh with each, though their keys are the same.
+  const [opened, setOpened] = useState(0);
+  const [invalid, setInvalid] = useState<string | null>(null);
   const unsaved = scriptChanged(started, input);
   useLeaveWarning(unsaved);
-  const [invalid, setInvalid] = useState<string | null>(null);
+  // Compared field by field, unlike unsaved: opening another script also loses what wouldn't be sent, such as the words
+  // of a last frame that's off.
+  const untouched = sameValue(started, input);
+  const newer = scriptChanged(started, current);
+  function open(next: ScriptInput) {
+    setStarted(next);
+    setInput(next);
+    setOpened(opened + 1);
+    setInvalid(null);
+  }
+  // Only as a script arrives, so taking back the last change later doesn't put another script in place.
+  const [loaded, setLoaded] = useState(script);
+  if (script !== loaded) {
+    setLoaded(script);
+    if (newer && untouched) open(current);
+  }
   const back = `/projects/${encodeURIComponent(projectId)}/scenes/${scene}`;
 
   // The API says which reference images what a shot shows sends; only shots showing something new are asked about,
@@ -114,6 +144,11 @@ export function ScriptForm({
     });
   }, [projectId, unknown]);
 
+  // What a shot was called in the script the form started from, which moving or removing shots changes.
+  const placeBefore = ({ id }: ShotInput) => {
+    const index = id ? started.shots.findIndex((each) => each.id === id) : -1;
+    return index < 0 ? null : `Shot ${index + 1}`;
+  };
   const setShots = (shots: ShotInput[]) => setInput({ ...input, shots });
   function move(index: number, by: number) {
     const shots = [...input.shots];
@@ -194,9 +229,10 @@ export function ScriptForm({
         >
           {input.shots.map((shot, index) => (
             <ShotCard
-              key={shot.key}
+              key={`${opened}/${shot.key}`}
               shot={shot}
               index={index}
+              was={placeBefore(shot)}
               count={input.shots.length}
               earlier={input.shots.slice(0, index)}
               bible={bible}
@@ -222,6 +258,31 @@ export function ScriptForm({
         </Section>
 
         <ActionBar
+          notice={
+            // Not while saving: the newer script may be the one just saved.
+            newer &&
+            !pending && (
+              <>
+                <p role="status">
+                  The {names.scene}&apos;s script has changed since this was opened. Saving puts yours in use instead; the
+                  other stays among its takes.
+                </p>
+                <ConfirmDialog
+                  trigger={(ask) => (
+                    <button type="button" className={controls.secondary} onClick={() => (untouched ? open(current) : ask())}>
+                      Open the new script
+                    </button>
+                  )}
+                  title="Open the new script?"
+                  confirm="Open it"
+                  cancel="Keep editing"
+                  onConfirm={() => open(current)}
+                >
+                  Your changes aren&apos;t saved: opening it loses what&apos;s filled in here.
+                </ConfirmDialog>
+              </>
+            )
+          }
           error={invalid ?? state?.error}
           summary={`${input.shots.length} shot${input.shots.length === 1 ? "" : "s"}${busy ? " · wait until the script being written is done to save" : ""}`}
         >
@@ -306,12 +367,14 @@ function CueField({
 }
 
 /**
- * One shot: what it shows, its camera and place, who and what is in it, its line, and its sound effects. references:
- * its reference images, once the API said, with what each step's model takes (limits).
+ * One shot: what it shows, its camera and place, who and what is in it, its line, and its sound effects. was: what it
+ * was called in the script the form started from, null for a new shot. pictures: its reference images, once the API
+ * said, with what each step's model takes (limits).
  */
 function ShotCard({
   shot,
   index,
+  was,
   count,
   earlier,
   bible,
@@ -324,6 +387,7 @@ function ShotCard({
 }: {
   shot: ShotInput;
   index: number;
+  was: string | null;
   count: number;
   // The shots before it, which it can match.
   earlier: ShotInput[];
@@ -338,8 +402,6 @@ function ShotCard({
   const name = `Shot ${index + 1}`;
   // The shot as its card started, for the places of what's unticked and ticked again.
   const [started] = useState(shot);
-  // What the shot was called in the saved script, which moving or removing shots changes.
-  const was = useSceneLabels().shot;
   // The shot's entries with images besides their main one, whose images to show can be chosen.
   const shown = [
     ...bible.characters.filter((each) => shot.characters.includes(each.id)),
@@ -367,7 +429,7 @@ function ShotCard({
         {name}
         {/* A moved shot keeps its ID, and with it what was made for it. */}
         {!shot.id && <span className={styles.shotId}>new</span>}
-        {shot.id && was(shot.id) !== name && <span className={styles.shotId}>was {was(shot.id)}</span>}
+        {was && was !== name && <span className={styles.shotId}>was {was}</span>}
       </legend>
       <div className={styles.shotTools}>
         <button type="button" onClick={() => onMove(-1)} disabled={index === 0} aria-label={`Move ${name} up`}>

@@ -36,18 +36,18 @@ def new_reference() -> str:
 def failure_of(error: BaseException) -> Failure:
     """How an error that stopped something is told and logged.
 
-    A provider's error is told by its kind (see ProviderError.message); an API key that isn't set or can't be read is
-    expected, since the message says to set it in Settings, and so is a setup problem whose client gave advice, since
-    the message says what to do (start Ollama, say). So is a model this process doesn't run (a demo's other platforms, a
-    client whose libraries aren't installed): the reason is written for the person and says why. A StepError, and a
-    ValueError, are problems with the project, written for the person (a shot without a voice, a line too long for the
-    model), and are told as they are; a ValueError may still be a bug, so it's logged as one. Anything else is a problem
-    in Mythra.
+    A provider's error is told by its kind (see ProviderError.message); an API key that isn't set, can't be read or was
+    refused by the provider is expected, since the message says to set or check it in Settings, and so is a setup
+    problem whose client gave advice, since the message says what to do (start Ollama, say). So is a model this process
+    doesn't run (a demo's other platforms, a client whose libraries aren't installed): the reason is written for the
+    person and says why. A StepError, and a ValueError, are problems with the project, written for the person (a shot
+    without a voice, a line too long for the model), and are told as they are; a ValueError may still be a bug, so it's
+    logged as one. Anything else is a problem in Mythra.
     """
     detail = str(error) or type(error).__name__
     if isinstance(error, ProviderError):
-        # A key that isn't set, or can't be read, says where to set it, and advice says what to do: nobody has to look
-        # in the log.
+        # A key that isn't set, can't be read or was refused by the provider says where to set or check it, and advice
+        # says what to do: nobody has to look in the log.
         if error.kind not in NEEDS_ATTENTION or error.api_key is not None or error.advice is not None:
             return Failure(error.message, detail, None, True)
         ref = new_reference()

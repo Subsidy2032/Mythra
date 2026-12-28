@@ -240,17 +240,88 @@ def test_a_provider_saying_the_account_is_out_of_credit_is_told_so(monkeypatch, 
     answering(monkeypatch, status, body)
     error = raised(call)
     assert (error.kind, error.out_of_credit) == ("setup", out_of_credit)
-    assert error.message.endswith("is out of credit." if out_of_credit else "needs attention.")
+    assert error.message.endswith("is out of credit.") == out_of_credit
 
 
-PROVIDER_CALLS = [
-    lambda: kling_api.get("key", "/v1/anything"),
-    lambda: elevenlabs_api.subscription("key"),
-    lambda: openai_api.post("/images/generations", {"model": "m"}, "key"),
-    lambda: gemini_api.create_interaction({"model": "m"}, "key"),
-    lambda: sync_api.create_generation("key", {}, {}),
-    lambda: modelark_api.create_task("key", {}),
-]
+def kling_voices():
+    return kling_api.get("key", "/v1/anything")
+
+
+def elevenlabs_plan():
+    return elevenlabs_api.subscription("key")
+
+
+def modelark_task():
+    return modelark_api.create_task("key", {})
+
+
+def gemini_video():
+    return gemini_api.create_interaction({"model": "m"}, "key")
+
+
+def sync_job():
+    return sync_api.create_generation("key", {}, {})
+
+
+def google_error(status: str, *reasons: str) -> dict:
+    """A Google API's error answer, with a detail for each reason."""
+    details = [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason} for reason in reasons]
+    return {"error": {"message": "Refused", "status": status, "details": details}}
+
+
+@pytest.mark.parametrize(("call", "status", "body"), [
+    (kling_voices, 401, {"code": 1000, "message": "Authentication failed"}),
+    (kling_voices, 401, {"code": 1002, "message": "Wrong key"}),
+    (kling_voices, 401, {"code": 1004, "message": "Expired"}),
+    (openai_images, 401, {"error": {"message": "X", "code": "invalid_api_key"}}),
+    (elevenlabs_plan, 401, {"detail": {"status": "invalid_api_key", "message": "X"}}),
+    (elevenlabs_plan, 401, {"detail": {"code": "invalid_api_key", "message": "X"}}),
+    (modelark_task, 401, {"error": {"code": "AuthenticationError", "message": "X"}}),
+    (gemini_video, 400, google_error("INVALID_ARGUMENT", "API_KEY_INVALID")),
+    (gemini_video, 401, google_error("UNAUTHENTICATED")),
+    (sync_job, 401, {"message": "Wrong key"}),
+])
+def test_a_provider_refusing_the_key_itself_says_to_check_it(monkeypatch, call, status, body):
+    answering(monkeypatch, status, body)
+    error = raised(call)
+    assert (error.kind, error.api_key) == ("setup", "refused")
+    failure = failure_of(error)
+    assert (failure.ref, failure.expected) == (None, True)
+    assert failure.message.endswith("Check it in Settings.")
+
+
+@pytest.mark.parametrize(("call", "status", "body"), [
+    # What the key may do, the account, or where it's used from; or an answer that doesn't say which it is.
+    (kling_voices, 403, {"code": 1103, "message": "No access"}),
+    (kling_voices, 429, {"code": 1100, "message": "Account exception"}),
+    (kling_voices, 403, {"code": 1304, "message": "IP not allowed"}),
+    (kling_voices, 401, {"message": "Unauthorized"}),
+    (openai_images, 401, {"error": {"message": "X", "code": "ip_not_authorized"}}),
+    (openai_images, 401, {"error": {"message": "X", "code": None}}),
+    (openai_images, 403, {"error": {"message": "X", "code": None}}),
+    (elevenlabs_plan, 401, {"detail": {"status": "missing_permissions", "message": "X"}}),
+    (elevenlabs_plan, 401, {"detail": {"status": "quota_exceeded", "message": "X"}}),
+    (elevenlabs_plan, 401, {"detail": {"status": "detected_unusual_activity", "message": "X"}}),
+    (elevenlabs_plan, 401, {"detail": {"message": "X"}}),
+    (modelark_task, 401, {"error": {"code": "InvalidAccountStatus", "message": "X"}}),
+    (modelark_task, 401, {}),
+    (modelark_task, 403, {"error": {"code": "AccessDenied", "message": "X"}}),
+    (modelark_task, 404, {"error": {"code": "ModelNotOpen", "message": "X"}}),
+    (gemini_video, 403, google_error("PERMISSION_DENIED")),
+    (gemini_video, 403, google_error("PERMISSION_DENIED", "API_KEY_SERVICE_BLOCKED")),
+    (gemini_video, 401, google_error("UNAUTHENTICATED", "API_KEY_SERVICE_BLOCKED")),
+    (gemini_video, 401, google_error("UNAUTHENTICATED", "ACCESS_TOKEN_TYPE_UNSUPPORTED")),
+    (sync_job, 402, {"message": "Out of credits"}),
+    (sync_job, 403, {"message": "Forbidden"}),
+])
+def test_a_refusal_about_anything_but_the_key_itself_needs_attention(monkeypatch, call, status, body):
+    answering(monkeypatch, status, body)
+    error = raised(call)
+    assert (error.kind, error.api_key) == ("setup", None)
+    assert failure_of(error).ref == REF
+
+
+PROVIDER_CALLS = [kling_voices, elevenlabs_plan, openai_images, gemini_video, sync_job, modelark_task]
 
 
 @pytest.mark.parametrize("call", PROVIDER_CALLS)
@@ -355,6 +426,24 @@ def test_a_missing_key_needs_no_reference_to_the_log():
     assert ProviderError("refused", "nope", api_key="missing").api_key is None
 
 
+def test_a_refused_key_says_to_check_it_with_no_reference_to_the_log():
+    error = ProviderError("setup", "HTTP 401: wrong key", provider="Kling", api_key="refused")
+
+    assert failure_of(error) == Failure(
+        "Kling refused Mythra's API key: it may have been revoked or have expired. Check it in Settings.",
+        "HTTP 401: wrong key", None, True,
+    )
+    assert ProviderError("busy", "HTTP 503", api_key="refused").api_key is None
+
+
+def test_an_account_out_of_credit_is_told_so_rather_than_that_its_key_is_refused():
+    error = ProviderError("setup", "HTTP 401", provider="Kling", out_of_credit=True, api_key="refused")
+
+    assert error.api_key is None
+    assert error.message == "Kling can't be used right now: Mythra's account with it is out of credit."
+    assert failure_of(error).ref == REF
+
+
 def test_advice_on_a_setup_problem_is_told_with_no_reference_to_the_log():
     error = ProviderError("setup", "Connection refused", provider="The local text model", advice="it's off. Start it.")
 
@@ -373,9 +462,10 @@ def test_what_a_key_check_says():
     assert key_check("Kling", None) == KeyCheckResult(True, "Kling took the key.")
     poor = ProviderError("setup", "HTTP 402", out_of_credit=True)
     assert key_check("Kling", poor).works is True
-    assert key_check("Kling", ProviderError("setup", "HTTP 401")) == KeyCheckResult(
-        False, "Kling refused the key. Check that it was copied whole and is still active."
-    )
+    for refused in (ProviderError("setup", "HTTP 401"), ProviderError("setup", "HTTP 401", api_key="refused")):
+        assert key_check("Kling", refused) == KeyCheckResult(
+            False, "Kling refused the key. Check that it was copied whole and is still active."
+        )
     assert key_check("Kling", ProviderError("busy", "HTTP 503")).works is None
     odd = key_check("Kling", ProviderError("invalid", "HTTP 400"))
     assert (odd.works, odd.ref is not None) == (None, True)
@@ -429,6 +519,28 @@ def test_a_failed_step_tells_the_slot_and_logs_the_providers_words(pipeline, pro
     assert (failed.fields["error"], failed.fields["ref"]) == ("HTTP 402: credits exhausted (code 1102)", REF)
 
 
+REFUSED_KEY = (
+    "The model's provider refused Mythra's API key: it may have been revoked or have expired. Check it in Settings."
+)
+
+
+def test_a_step_whose_key_is_refused_says_to_check_it_and_logs_a_warning(pipeline, project_id, kit, logged):
+    def refuse(request):
+        raise ProviderError("setup", "HTTP 401: Wrong key (code 1002)", api_key="refused")
+
+    kit.handlers[ModelType.SPEECH] = refuse
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    with pytest.raises(StepFailedError):
+        pipeline.run(project_id, scene, "voice")
+
+    assert pipeline.slot(project_id, scene, "voice", shot="shot_01").error == REFUSED_KEY
+    [failed] = records(logged, "step failed")
+    assert failed.levelno == logging.WARNING and not failed.exc_info
+    assert failed.fields["error"] == "HTTP 401: Wrong key (code 1002)"
+    assert "ref" not in failed.fields
+
+
 OLLAMA_GONE = (
     "The local text model can't be used right now: it runs on Ollama, which isn't answering at MYTHRA_OLLAMA_URL. "
     "Start Ollama (with compose.gpu.yaml: docker compose up -d ollama), or correct the address if it's elsewhere, and "
@@ -470,6 +582,17 @@ def test_a_provider_failing_a_request_is_a_502_saying_what_to_do(client, kit_def
     }
     [failed] = records(logged, "provider failed")
     assert (failed.levelno, failed.fields["error"]) == (logging.WARNING, "HTTP 400: policy")
+
+
+def test_a_suggestion_whose_key_is_refused_says_to_check_it(client, kit_defaults):  # noqa: F811
+    def refuse(prompt):
+        raise ProviderError("setup", "HTTP 401: Wrong key", api_key="refused")
+
+    kit_defaults.handlers[ModelType.TEXT] = refuse
+    response = client.post("/suggestions", json={"field": "title", "draft": DRAFT})
+
+    assert response.status_code == 502
+    assert response.json() == {"detail": REFUSED_KEY, "kind": "setup", "ref": None}
 
 
 def test_a_suggestion_that_finds_ollama_gone_says_to_start_it(client, store, monkeypatch):

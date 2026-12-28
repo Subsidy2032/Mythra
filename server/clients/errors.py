@@ -57,14 +57,15 @@ class ProviderError(RuntimeError):
     words on why, when they're the only way to know what to change (only kept for refused and failed); provider: its
     name, where the class doesn't say it (PROVIDER); out_of_credit: whether the provider said Mythra's account ran out
     of credit or quota, or is in arrears (only kept for setup), so the person is told what has to be done; api_key:
-    that the platform's API key isn't set ("missing") or can't be read ("unreadable"), which the person can fix on the
-    settings page (only kept for setup); advice: what to do about a problem with the setup, when the client knows: whole
-    sentences in Mythra's own words, never the provider's, since the person is told them after a colon (only kept for
-    setup); rate_limit: what the provider said when it refused for asking too much or too often, which can be waited out
-    (only kept for busy, so a 429 about the account's credit has none); passing: whether the provider's servers, or the
-    way to them, only failed for the moment (only kept for busy). A request is asked again after one only when it's
-    about a task already submitted (asked_again in rate_limits.py): one that submits may have been taken, and paid for,
-    all the same."""
+    that the platform's API key isn't set ("missing"), can't be read ("unreadable") or was refused by the provider
+    ("refused": the key itself, not what it may do, the account or where it's used from), which the person can fix on
+    the settings page (only kept for setup, and not when the account is out of credit); advice: what to do about a
+    problem with the setup, when the client knows: whole sentences in Mythra's own words, never the provider's, since
+    the person is told them after a colon (only kept for setup); rate_limit: what the provider said when it refused for
+    asking too much or too often, which can be waited out (only kept for busy, so a 429 about the account's credit has
+    none); passing: whether the provider's servers, or the way to them, only failed for the moment (only kept for busy).
+    A request is asked again after one only when it's about a task already submitted (asked_again in rate_limits.py):
+    one that submits may have been taken, and paid for, all the same."""
 
     # The provider's name, as the person making the film knows it.
     PROVIDER: ClassVar[str] = "The model's provider"
@@ -77,7 +78,7 @@ class ProviderError(RuntimeError):
         *,
         provider: str | None = None,
         out_of_credit: bool = False,
-        api_key: Literal["missing", "unreadable"] | None = None,
+        api_key: Literal["missing", "unreadable", "refused"] | None = None,
         advice: str | None = None,
         rate_limit: RateLimit | None = None,
         passing: bool = False,
@@ -87,7 +88,7 @@ class ProviderError(RuntimeError):
         self.provider = provider or self.PROVIDER
         self.reason = reason.strip().rstrip(".") if reason and kind in ("refused", "failed") else None
         self.out_of_credit = out_of_credit and kind == "setup"
-        self.api_key = api_key if kind == "setup" else None
+        self.api_key = api_key if kind == "setup" and not out_of_credit else None
         self.advice = advice if kind == "setup" else None
         self.rate_limit = rate_limit if kind == "busy" else None
         self.passing = passing and kind == "busy"
@@ -111,6 +112,11 @@ class ProviderError(RuntimeError):
                 return (
                     f"{provider}'s API key can't be read: Mythra's secret key file changed since it was saved. "
                     "Enter it again in Settings."
+                )
+            case "setup" if self.api_key == "refused":
+                return (
+                    f"{provider} refused Mythra's API key: it may have been revoked or have expired. Check it in "
+                    "Settings."
                 )
             case "setup" if self.out_of_credit:
                 return f"{provider} can't be used right now: Mythra's account with it is out of credit."
@@ -196,3 +202,10 @@ def http_out_of_credit(status: int) -> bool:
     """Whether an HTTP status says the account ran out of credit, when the provider's answer says nothing more
     specific: 402 Payment Required."""
     return status == 402
+
+
+def http_refused_key(status: int) -> bool:
+    """Whether an HTTP status says the provider refused the API key itself: 401 Unauthorized. Only for a provider whose
+    401 says nothing else: others also give one for an IP allowlist, a permission the key lacks or a used-up quota, and
+    are read by their codes. A 403 is about what the key may do."""
+    return status == 401

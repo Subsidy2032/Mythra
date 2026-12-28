@@ -8,7 +8,15 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from server.clients.errors import ProblemKind, ProviderError, RateLimit, http_kind, http_out_of_credit, not_reached
+from server.clients.errors import (
+    ProblemKind,
+    ProviderError,
+    RateLimit,
+    http_kind,
+    http_out_of_credit,
+    http_refused_key,
+    not_reached,
+)
 from server.clients.rate_limits import rate_limit_of, seconds_of
 
 API_URL = "https://generativelanguage.googleapis.com/v1beta"
@@ -81,7 +89,8 @@ def _answer(request: urllib.request.Request, asked: str, timeout: float) -> dict
         # Only the request that asks for something to be made has a body.
         limit = _rate_limit(error, details, submits=request.data is not None)
         out_of_credit = http_out_of_credit(error.code)
-        raise GeminiApiError(kind, detail, out_of_credit=out_of_credit, rate_limit=limit) from error
+        api_key = "refused" if _refused_key(error.code, details) else None
+        raise GeminiApiError(kind, detail, out_of_credit=out_of_credit, api_key=api_key, rate_limit=limit) from error
     except OSError as error:
         raise GeminiApiError("busy", f"The Gemini API {not_reached(error)}") from error
 
@@ -94,6 +103,14 @@ def _kind(code: int, status: str | None, details: list[dict[str, Any]]) -> Probl
         if isinstance(reason, str) and reason in REASON_KINDS:
             return REASON_KINDS[reason]
     return STATUS_KINDS.get(status or "") or http_kind(code)
+
+
+def _refused_key(code: int, details: list[dict[str, Any]]) -> bool:
+    """Whether an error says the key itself is refused: by its reason, or by a 401 that gives none. Any other reason is
+    about something else, such as an API the key may not use (API_KEY_SERVICE_BLOCKED). From the documentation, read
+    2026-12-28, not met in a call."""
+    reasons = [each["reason"] for each in details if isinstance(each.get("reason"), str)]
+    return "API_KEY_INVALID" in reasons or (not reasons and http_refused_key(code))
 
 
 def _rate_limit(error: urllib.error.HTTPError, details: list[dict[str, Any]], *, submits: bool) -> RateLimit | None:

@@ -69,6 +69,9 @@ CODE_KINDS: dict[str, ProblemKind] = {
 }
 # The codes among those that say the account is out of credit: in arrears, or its trial quota used up.
 OUT_OF_CREDIT_CODES = ("AccountOverdueError", "ServiceOverdue", "QuotaExceeded")
+# The codes among those that say the key itself is refused. A 401 alone doesn't: an account that's suspended gives one
+# too, as InvalidAccountStatus (from the documentation, read 2026-12-28, not met in a call).
+REFUSED_KEY_CODES = ("AuthenticationError",)
 
 
 class ModelArkApiError(ProviderError):
@@ -165,6 +168,7 @@ def _refusal(refused: urllib.error.HTTPError, *, submits: bool) -> ModelArkApiEr
         f"BytePlus refused the request (HTTP {status}): {said}",
         message,
         out_of_credit=_coded(code, OUT_OF_CREDIT_CODES) or http_out_of_credit(status),
+        api_key="refused" if _coded(code, REFUSED_KEY_CODES) else None,
         rate_limit=rate_limit_of(status, refused.headers, nothing_made=submits),
         passing=http_passes(status),
     )

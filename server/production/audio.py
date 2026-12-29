@@ -104,7 +104,8 @@ class DecodedSound:
         self._packets = source.demux(stream)
         # What's left of what may be read; no limit on the bytes when the file's size isn't known.
         self._pieces_left = _MOST_PACKETS
-        self._bytes_left = float(_MOST_TIMES_ITS_SIZE * source.size) if source.size > 0 else math.inf
+        size = source.size or 0
+        self._bytes_left = _MOST_TIMES_ITS_SIZE * size if size > 0 else math.inf
         self.seconds = 0.0
         self.packets = 0
         self.lost = 0

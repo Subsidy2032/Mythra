@@ -170,17 +170,25 @@ TOO_SLOW = (
 )
 
 
-@pytest.mark.parametrize(("problem", "said"), [
-    (TimeoutError("timed out"), "didn't answer in time"),
-    (refusal(504, b"<html>Gateway Time-out</html>"), "answered HTTP 504"),
-    (refusal(524, b"<html>A timeout occurred</html>"), "answered HTTP 524"),
+# A proxy that gave up after its own time says nothing of how slow the model is.
+PROXY_WAITED = (
+    "The local text model can't be used right now: a proxy between Mythra and its Ollama stopped waiting for the "
+    "answer. Check that Ollama is running, and that the proxy waits long enough, since writing a scene can take "
+    "minutes (see docs/local-models.md). Then try again."
+)
+
+
+@pytest.mark.parametrize(("problem", "message", "said"), [
+    (TimeoutError("timed out"), TOO_SLOW, "didn't answer in time"),
+    (refusal(504, b"<html>Gateway Time-out</html>"), PROXY_WAITED, "answered HTTP 504"),
+    (refusal(524, b"<html>A timeout occurred</html>"), PROXY_WAITED, "answered HTTP 524"),
 ], ids=["timed-out", "proxy-504", "proxy-524"])
-def test_an_answer_that_took_too_long_says_what_else_it_can_be(model, monkeypatch, problem, said):
+def test_an_answer_that_took_too_long_says_what_else_it_can_be(model, monkeypatch, problem, message, said):
     use_address(monkeypatch, "http://gpu-box:11434")
     failing(monkeypatch, problem)
 
     error = refused(model)
-    assert (error.kind, error.message, error.rate_limit) == ("busy", TOO_SLOW, None)
+    assert (error.kind, error.message, error.rate_limit) == ("busy", message, None)
     assert str(error) == f"Ollama at http://gpu-box:11434 {said}"
 
 
@@ -369,6 +377,16 @@ def test_asks_ollama_which_models_it_has(monkeypatch):
 
     assert ollama_text._ask_pulled() == {"qwen3.5:9b", "another:1b"}
     assert asked == [(f"{get_settings().mythra_ollama_url}/api/tags", ollama_text.LIST_SECONDS)]
+
+
+def test_an_address_with_spaces_around_it_isnt_taken_for_one_that_redirects(monkeypatch):
+    use_address(monkeypatch, " http://gpu-box:11434/ ")
+    # The address that answers, as urllib gives it: without spaces.
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda url, timeout: Listing(urllib.request.Request(url).full_url, "qwen3.5:9b")
+    )
+
+    assert ollama_text._ask_pulled() == {"qwen3.5:9b"}
 
 
 def test_an_address_that_redirects_is_no_answer(monkeypatch):

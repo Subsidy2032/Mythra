@@ -16,7 +16,7 @@ step() {
 }
 docker_up() {
   docker info >/dev/null 2>&1 && return
-  service docker start || (nohup dockerd >"$HERE/runs/dockerd.log" 2>&1 &)
+  service docker start || setsid -f nohup dockerd >"$HERE/runs/dockerd.log" 2>&1 </dev/null
   for _ in $(seq 30); do docker info >/dev/null 2>&1 && return; sleep 1; done
   return 1
 }
@@ -28,10 +28,21 @@ packages() {
   [ "$(cat "$HERE/runs/packages" 2>/dev/null)" = "$now" ] && [ -d client/node_modules ] && return
   (cd client && npm ci) && echo "$now" > "$HERE/runs/packages"
 }
+# client-checks.sh copies the client with it.
+rsync_there() { command -v rsync || apt-get install -y -qq rsync || { apt-get update -qq; apt-get install -y -qq rsync; }; }
+step "rsync" rsync_there
 step "Docker" docker_up
 step "Settings" settings
-step "Server image" docker compose build migrate
-step "The copy" "$HERE/review-copy.sh" up -d --build
-step "Client packages" packages
+images() {
+  local p; "$HERE/cloud-images.sh" || return 1
+  COMPOSE_FILE=compose.yaml:compose.dev.yaml:$HERE/cloud-build.yaml docker compose build migrate & p=$!
+  docker compose pull -q postgres caddy || { wait $p; return 1; }
+  wait $p
+}
+# The packages are only downloaded meanwhile, so they take nothing the build needs.
+packages >"$HERE/runs/packages.log" 2>&1 & packages=$!
+step "Server image" images
+step "The copy" "$HERE/review-copy.sh" up -d --build --timeout 15
+step "Client packages" wait $packages
 echo "Node $(node --version), browser: ${CHROME_PATH:-none}, repository: $GH_REPO"
 echo "== Ready"

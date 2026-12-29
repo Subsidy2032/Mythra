@@ -6,7 +6,8 @@ set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); cd "$(cat "$HERE/root")" || exit 1
 if [ "${CLAUDE_CODE_REMOTE:-}" = true ]; then N=4; else N=16; fi; N=${1:-$N}; OUT=$(mktemp -d "$HERE/runs/server.XXXX")
 mkdir -p "$HERE/runs/testimage"; cp server/pyproject.toml "$HERE/runs/testimage/"
-docker build -q -t mythra-review-tests -f "$HERE/server-tests.Dockerfile" "$HERE/runs/testimage" >/dev/null || exit 1
+net=(); if [ "${CLAUDE_CODE_REMOTE:-}" = true ]; then net=(--network host --build-arg "https_proxy=$HTTPS_PROXY" --build-arg "no_proxy=$NO_PROXY"); fi
+docker build "${net[@]}" -q -t mythra-review-tests -f "$HERE/server-tests.Dockerfile" "$HERE/runs/testimage" >/dev/null || exit 1
 docker exec mythra-review-postgres-1 true 2>/dev/null || { echo "The copy isn't up: review-copy.sh up -d"; exit 1; }
 cat > "$HERE/runs/tests.yaml" <<Y
 services:

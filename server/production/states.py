@@ -11,6 +11,14 @@ if TYPE_CHECKING:
 SlotState = Literal["pending", "done", "skipped", "failed", "stale"]
 NEEDS_WORK = ("pending", "failed", "stale")
 SATISFIED = ("done", "skipped")
+# What a message calls each state, in the words of the scene page's badges.
+STATE_WORDS: dict[SlotState, str] = {
+    "pending": "not made yet",
+    "done": "done",
+    "skipped": "not needed",
+    "failed": "failed",
+    "stale": "out of date",
+}
 
 
 class Standing(NamedTuple):

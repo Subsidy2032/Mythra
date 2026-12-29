@@ -227,7 +227,7 @@ test("running the scene says what can't be made as it is, makes the rest and end
   await moveJobs(request, "finish");
 
   await expect(jobsBar(page).getByRole("alert")).toContainText(
-    `failed: Everything else it could make is made, but sound_effect failed for scene 1, Shot 1, Effect 1: ${late}`,
+    `failed: Everything else it could make is made, but sound effects failed for scene 1, Shot 1, Effect 1: ${late}`,
   );
   await expect(page.getByRole("link", { name: "Music: Done, take 1" })).toBeVisible();
   // With nothing else a run could make, the button says why.
@@ -513,7 +513,7 @@ test("a step runs from the strip past what can't be made", async ({ page, reques
   await moveJobs(request, "finish");
 
   await expect(jobsBar(page).getByRole("alert")).toContainText(
-    `failed: Everything else it could make is made, but sound_effect failed for scene 1, Shot 1, Effect 1: ${late}`,
+    `failed: Everything else it could make is made, but sound effects failed for scene 1, Shot 1, Effect 1: ${late}`,
   );
   const jobs = (await apiState(request)).jobs.filter((job: { step: string }) => job.step === "sound_effect");
   expect(jobs.map((job: { kind: string; shot: string | null }) => [job.kind, job.shot])).toEqual([["run", null]]);

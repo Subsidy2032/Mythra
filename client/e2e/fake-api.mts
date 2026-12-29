@@ -2336,7 +2336,10 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         const name = [`scene ${job.scene}`, shot >= 0 && `Shot ${shot + 1}`, effect >= 0 && `Effect ${effect + 1}`].filter(Boolean).join(", ");
         const lead = job.progress.length ? "Everything else it could make is made, but " : "";
         const more = others.length ? ` (and ${others.length} more failed)` : "";
-        Object.assign(job, { status: "failed", error: `${lead}${step} failed for ${name}: ${refusal}${more}` });
+        // Its step by its label, as the pages show it: in lower case after the lead, which it follows in the sentence.
+        const label = stepOf(step)?.label ?? step;
+        const said = lead ? label.toLowerCase() : label;
+        Object.assign(job, { status: "failed", error: `${lead}${said} failed for ${name}: ${refusal}${more}` });
       }
       return [200, job];
     },

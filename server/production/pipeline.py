@@ -87,7 +87,7 @@ from server.production.models import (
 from server.production.names import Names, in_words, names, with_names
 from server.production.outputs import output_key
 from server.production.staging import Set, Staging
-from server.production.states import NEEDS_WORK, SATISFIED, SlotState, output_state
+from server.production.states import NEEDS_WORK, SATISFIED, STATE_WORDS, SlotState, output_state
 from server.production.steps.base_step import ChangesContent, Plan, Step, StepError
 from server.production.steps.keyframe_step import FoundCrop, KeyframeStep, find_crop
 from server.production.steps.lipsync_step import FoundSpeaker, LipSyncStep, find_speaker
@@ -98,7 +98,7 @@ from server.production.steps.reference_image_step import (
     picture_steps,
     shot_references,
 )
-from server.production.steps.registry import all_steps
+from server.production.steps.registry import all_steps, step_label
 from server.production.steps.script_step import (
     ScriptStep,
     ScriptUse,
@@ -214,9 +214,10 @@ class Refused:
     name: str
     reason: str
 
-    def error(self) -> StepFailedError:
-        """What a run that leaves it out ends with, in the words of one that tried it."""
-        return StepFailedError(f"{self.action.step} failed for {self.name}: {self.reason}")
+    def error(self, mid_sentence: bool = False) -> StepFailedError:
+        """What a run that leaves it out ends with, in the words of one that tried it. mid_sentence: whether the words
+        follow others in their sentence, as _step_failed has it."""
+        return StepFailedError(_step_failed(self.action.step, self.name, self.reason, mid_sentence=mid_sentence))
 
 
 @dataclass(frozen=True)
@@ -281,22 +282,26 @@ class Blockers:
         return bool(self.waiting_on) or self.needs is not None
 
     def describe(self, target: Target) -> str:
-        """Why the target can't run, such as "scene 1, Shot 2 waits on video for scene 1, Shot 2 (pending)"."""
+        """Why the target can't run, such as "scene 1, Shot 2 waits on video for scene 1, Shot 2 (not made yet)"."""
         name = self.name(target)
         return self._told(f"{name} waits on", f"{name}: ")
 
     @property
     def reason(self) -> str:
-        """The same where the target is named already: "Waits on video for scene 1, Shot 2 (pending)", or what the user
-        has to do first."""
+        """The same where the target is named already: "Waits on video for scene 1, Shot 2 (not made yet)", or what the
+        user has to do first."""
         return self._told("Waits on")
 
     def _told(self, waits: str, needs: str = "") -> str:
-        """What holds it back, with the words before what it waits on, and before what the user has to do."""
+        """What holds it back, with the words before what it waits on, and before what the user has to do. Each output
+        it waits on is said as the pages say it: by its step's label (step_label) and its state's words (STATE_WORDS),
+        as in "reference images for character Hero (out of date)"."""
         reasons = []
         if self.waiting_on:
-            waiting = ", ".join(f"{dep.step} for {self.name(dep.target)} ({self.dependencies[dep]})"
-                                for dep in self.waiting_on)
+            waiting = ", ".join(
+                f"{step_label(dep.step)} for {self.name(dep.target)} ({STATE_WORDS[self.dependencies[dep]]})"
+                for dep in self.waiting_on
+            )
             reasons.append(f"{waits} {waiting}")
         if self.needs is not None:
             reasons.append(f"{needs}{self.needs}")
@@ -319,9 +324,10 @@ class NotReady:
         """What holds the action back, in the words of the project being looked at."""
         return cls(action, blockers.reason, blockers.describe(action.target))
 
-    def error(self) -> StepNotReadyError:
-        """What a job that leaves it out ends with, in the words of a run that tried it."""
-        return StepNotReadyError(f"{self.action.step} can't run yet: {self.described}")
+    def error(self, mid_sentence: bool = False) -> StepNotReadyError:
+        """What a job that leaves it out ends with, in the words of a run that tried it. mid_sentence: whether the
+        words follow others in their sentence, as _cant_run has it."""
+        return StepNotReadyError(_cant_run(self.action.step, self.described, mid_sentence=mid_sentence))
 
 
 @dataclass(frozen=True)
@@ -1537,7 +1543,7 @@ class Pipeline:
         self.store.save_slot(project_id, action.step, action.target, slot)
         with log_context(step=action.step, target=action.target.describe()):
             log_event(logger, logging.WARNING, "step failed", error=message)
-        return StepFailedError(f"{action.step} failed for {ctx.describe(action.target)}: {message}")
+        return StepFailedError(_step_failed(action.step, ctx.describe(action.target), message))
 
     # Editing
 
@@ -1579,8 +1585,7 @@ class Pipeline:
         try:
             plan = ctx.plan(step, target)
         except StepError as error:
-            raise StepNotReadyError(f"Can't change the {step.LABEL.lower()} of {ctx.describe(target)} yet: {error}"
-                                    ) from error
+            raise StepNotReadyError(_cant_change(ctx, step, target, error)) from error
         if plan.skip_reason is not None:
             raise ValueError(f"{step.LABEL} for {ctx.describe(target)} isn't needed: {plan.skip_reason}")
         take = self.store.add_take(ctx.project.id, step.NAME, target, ctx.slot(step.NAME, target), content=content,
@@ -2206,7 +2211,7 @@ class Pipeline:
             try:
                 plan = ctx.plan(step, target)
             except StepError as error:
-                raise StepNotReadyError(f"Can't change {step.NAME} for {ctx.describe(target)} yet: {error}") from error
+                raise StepNotReadyError(_cant_change(ctx, step, target, error)) from error
             model = ctx.model(step)
             seed = _new_seed() if model.supports_seed else None
             request = step.change_request(ctx, plan, source, [(each.name, each.take) for each in chosen], change)
@@ -2288,7 +2293,7 @@ class Pipeline:
         try:
             plan = ctx.plan(step, target)
         except StepError as error:
-            raise StepNotReadyError(f"Can't change {step.NAME} for {ctx.describe(target)} yet: {error}") from error
+            raise StepNotReadyError(_cant_change(ctx, step, target, error)) from error
         model = ctx.model(step)
         seed = _new_seed() if model.supports_seed else None
         prompt = script_change_prompt(ctx, script, chosen, words)
@@ -2333,7 +2338,7 @@ class Pipeline:
         try:
             plan = ctx.plan(step, target)
         except StepError as error:
-            raise StepNotReadyError(f"Can't change {step.NAME} for {ctx.describe(target)} yet: {error}") from error
+            raise StepNotReadyError(_cant_change(ctx, step, target, error)) from error
         model = ctx.model(step)
         seed = _new_seed() if model.supports_seed else None
         prompt = step.change_prompt(ctx, target, source.content or {}, words)
@@ -2624,7 +2629,7 @@ class Pipeline:
         }
         if not_ready:
             details = "; ".join(blockers.describe(t) for t, blockers in not_ready.items())
-            raise StepNotReadyError(f"{step_name} can't run yet: {details}")
+            raise StepNotReadyError(_cant_run(step_name, details))
         for target in targets:
             action = Action(step_name, target)
             if on_start is not None:
@@ -2712,7 +2717,7 @@ class Pipeline:
                 # time, and says this itself for as long as it holds (see output_state). Only the plan's refusals are:
                 # what a run finds wrong after it, status can't see, so it's recorded below.
                 log_event(logger, logging.WARNING, "step failed", seconds=_since(started), error=str(error))
-                raise StepFailedError(f"{step.NAME} failed for {ctx.describe(target)}: {error}") from error
+                raise StepFailedError(_step_failed(step.NAME, ctx.describe(target), str(error))) from error
             if _put_off(ctx, error):
                 self._record_put_off(ctx, step, target, error, started)
                 raise StepPutOffError(f"{step.NAME} was put off for {ctx.describe(target)}") from error
@@ -2727,7 +2732,7 @@ class Pipeline:
             log_event(logger, logging.WARNING if failure.expected else logging.ERROR, "step failed",
                       exc_info=_traceback(error, failure), seconds=_since(started), error=failure.detail,
                       ref=failure.ref)
-            raise StepFailedError(f"{step.NAME} failed for {ctx.describe(target)}: {slot.error}") from error
+            raise StepFailedError(_step_failed(step.NAME, ctx.describe(target), slot.error)) from error
         self._save_recording(ctx, step, target, take)
         if take is None:
             _info("step skipped", reason=plan.skip_reason)
@@ -2888,9 +2893,29 @@ def _since(started: float) -> float:
     return round(time.perf_counter() - started, 3)
 
 
+def _step_failed(step: str, where: str, reason: str, *, mid_sentence: bool = False) -> str:
+    """What the person is told when an output wasn't made: its step by its label (step_label), what it's of (where) and
+    why, as in "Sound effects failed for scene 1, Shot 1, Effect 2: …". mid_sentence: whether the words follow others
+    in their sentence (a job's "Everything else it could make is made, but "), so the label is in lower case."""
+    return f"{step_label(step, start=not mid_sentence)} failed for {where}: {reason}"
+
+
+def _cant_run(step: str, described: str, *, mid_sentence: bool = False) -> str:
+    """What the person is told when a step's outputs can't run as things are: the step by its label, and what holds
+    each back (Blockers.describe), as in "Keyframe can't run yet: scene 1, Shot 2 waits on reference images for
+    character Hero (not made yet)". mid_sentence: as for _step_failed."""
+    return f"{step_label(step, start=not mid_sentence)} can't run yet: {described}"
+
+
+def _cant_change(ctx: StepContext, step: Step, target: Target, refusal: StepError) -> str:
+    """What the person is told when a take can't be changed, or one changed by hand saved, since the step's plan refuses
+    the output as things are."""
+    return f"Can't change the {step.LABEL.lower()} of {ctx.describe(target)} yet: {refusal}"
+
+
 def _change_failed(ctx: StepContext, step: str, target: Target, take: int, message: str) -> str:
     """What the person is told when a change of a take fails: which take of what, and why."""
-    return f"Changing take {take} of {step} for {ctx.describe(target)} failed: {message}"
+    return f"Changing take {take} of the {step_label(step)} for {ctx.describe(target)} failed: {message}"
 
 
 def _put_off(ctx: StepContext, error: Exception) -> bool:

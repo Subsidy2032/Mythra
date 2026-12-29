@@ -212,6 +212,22 @@ def test_an_exclusive_generation_runs_alone_in_its_project(pipeline, queue, proj
     assert queue.start_generation(elsewhere, VOICE_1, None, exclusive=False) is None
 
 
+def test_what_waits_for_a_generation_that_runs_alone_says_its_step_by_its_label(pipeline, queue, project_id):
+    first, second = running_jobs(queue, pipeline, project_id)
+    lip_sync = Action("lipsync", SHOT_1)
+
+    assert queue.start_generation(first, VOICE_1, None, exclusive=False) is None
+    assert queue.start_generation(second, lip_sync, None, exclusive=True) == (
+        "The lip sync runs alone in the film, so it waits for what's being made there"
+    )
+
+    queue.finish_generation(first, VOICE_1, done=True)
+    assert queue.start_generation(second, lip_sync, None, exclusive=True) is None
+    assert queue.start_generation(first, VOICE_2, None, exclusive=False) == (
+        "Waits while the lip sync is made, since nothing else in the film runs beside it"
+    )
+
+
 def test_edits_wait_only_for_the_script_or_an_output_they_change_being_made(pipeline, queue, project_id):
     (job,) = running_jobs(queue, pipeline, project_id, count=1)
     # Running, but generating nothing yet: it loads the project as it starts each target.
@@ -305,7 +321,7 @@ def test_a_used_up_day_fails_the_target_saying_when_it_frees_up(pipeline, queue,
 
     finished = queue.get(job.id)
     failure, reason = (finished.error or "").split(": ", 1)
-    assert (finished.status, failure) == ("failed", "voice failed for scene 1, Shot 2")
+    assert (finished.status, failure) == ("failed", "Voice failed for scene 1, Shot 2")
     assert reason.startswith("kit/kit-speech takes 1 a day, all used in the last 24 hours; more from ")
     assert (finished.progress, finished.waiting) == ([{"step": "voice", "scene": scene, "shot": "shot_01"}], [])
     # It shows up as a failed output, which can be run again once the limit frees up.
@@ -322,10 +338,10 @@ def used_up_worker(pipeline, queue, db_sessions, model) -> UnwaitingWorker:
 
 
 @pytest.mark.parametrize(("action", "model", "changed"), [
-    (Action("keyframe", SHOT_1), "kit/kit-image", "keyframe for scene 1, Shot 1"),
-    (SCRIPT, "kit/kit-text", "script for scene 1"),
+    (Action("keyframe", SHOT_1), "kit/kit-image", "the keyframe for scene 1, Shot 1"),
+    (SCRIPT, "kit/kit-text", "the script for scene 1"),
     (Action("reference_image", Target.for_asset("character", "hero")), "kit/kit-image",
-     "reference_image for character Hero"),
+     "the reference images for character Hero"),
 ], ids=["keyframe", "script", "reference image"])
 def test_a_change_refused_for_the_day_leaves_the_output_as_it_was(pipeline, queue, db_sessions, project_id, kit,
                                                                   action, model, changed):
@@ -363,7 +379,7 @@ def test_a_redo_refused_for_the_day_marks_the_output_failed(pipeline, queue, db_
 
     finished = queue.get(job.id)
     failure, reason = (finished.error or "").split(": ", 1)
-    assert (finished.status, failure) == ("failed", "keyframe failed for scene 1, Shot 1")
+    assert (finished.status, failure) == ("failed", "Keyframe failed for scene 1, Shot 1")
     assert reason.startswith("kit/kit-image takes 1 a day, all used in the last 24 hours; more from ")
     keyframe = {status.target.shot: status for status in pipeline.status(project_id, scene)
                 if status.step == "keyframe"}["shot_01"]
@@ -387,7 +403,7 @@ def test_a_refused_output_says_so_rather_than_that_the_day_is_used_up(pipeline, 
     finished = worker.run_job()
 
     assert (finished.status, finished.error) == (
-        "failed", "sound_effect failed for scene 1, Shot 1, Effect 1: Effect 1 starts at 5s but Shot 1's clip is 4s; "
+        "failed", "Sound effects failed for scene 1, Shot 1, Effect 1: Effect 1 starts at 5s but Shot 1's clip is 4s; "
                   "move it or lengthen the shot"
     )
     slot = pipeline.slot(project_id, scene, "sound_effect", shot="shot_01", effect="sfx_01")
@@ -734,7 +750,7 @@ def test_a_scene_run_stops_at_what_a_failed_change_of_an_image_is_behind(live_pi
 
     finished = live_queue.get(run.id)
     assert (finished.status, finished.error) == (
-        "failed", why_not_made(f"{first} of scene 1, Shot 2", "reference_image of character Hero")
+        "failed", why_not_made(f"{first} of scene 1, Shot 2", "reference images of character Hero")
     )
     assert len(kit.calls) == calls
 
@@ -871,7 +887,7 @@ def test_a_refused_target_waits_for_an_earlier_job_that_may_change_that(live_pip
         worker.schedule()
         waiting = live_queue.get(effects.id)
         assert (waiting.status, [each["reason"] for each in waiting.waiting]) == (
-            "running", ["Waits for the voice of scene 1, Shot 1, which is being made"]
+            "running", ["Waits for the voice of scene 1, Shot 1, being made now"]
         )
     finally:
         gate.opened.set()
@@ -944,13 +960,43 @@ def test_what_another_worker_starts_as_a_job_looks_for_what_to_start_is_waited_f
     worker.schedule()
 
     waiting = live_queue.get(video.id).waiting
-    assert [each["reason"] for each in waiting] == ["Waits for the keyframe of scene 1, Shot 1, which is being made"]
+    assert [each["reason"] for each in waiting] == ["Waits for the keyframe of scene 1, Shot 1, being made now"]
     assert kit.calls_of(ModelType.VIDEO) == []
 
     live_queue.finish_generation(started[0], keyframe("shot_01"), False)
     live_queue.finish(started[0].id, "cancelled")
     run_until_idle(worker, live_queue, live_project)
     assert live_queue.get(video.id).status == "succeeded"
+
+
+def test_a_target_that_waits_for_an_image_being_made_says_it_by_its_steps_label(live_pipeline, live_queue,
+                                                                                live_project, kit):
+    scene = scripted_scene(live_pipeline, live_project)
+    live_pipeline.generate_asset(live_project, "location", "town")
+    hero = Action("reference_image", Target.for_asset("character", "hero"))
+    # Another worker is making the hero's image, which the second shot's keyframe is drawn with.
+    live_queue.enqueue_asset(live_project, "character", "hero")
+    image = live_queue.claim("other-worker")
+    assert live_queue.start_generation(image, hero, None, False) is None
+    job = live_queue.enqueue_run(live_project, scene, "run", step="keyframe", shot="shot_02")
+    images = len(kit.calls_of(ModelType.IMAGE))
+    worker = make_worker(live_pipeline, live_queue)
+
+    worker.schedule()
+
+    waiting = live_queue.get(job.id).waiting
+    assert [each["reason"] for each in waiting] == ["Waits for the reference images of character Hero, being made now"]
+    assert len(kit.calls_of(ModelType.IMAGE)) == images
+
+    # The other worker gives up, so nothing will make the image, and the job says what its keyframe lacks.
+    live_queue.finish_generation(image, hero, False)
+    live_queue.finish(image.id, "cancelled")
+    run_until_idle(worker, live_queue, live_project)
+    finished = live_queue.get(job.id)
+    assert (finished.status, finished.error) == (
+        "failed", "Keyframe can't run yet: scene 1, Shot 2 waits on reference images for character Hero (not made yet)"
+    )
+    assert len(kit.calls_of(ModelType.IMAGE)) == images
 
 
 def test_a_target_whose_dependencies_nothing_will_make_fails(live_pipeline, live_queue, live_project, kit):
@@ -962,7 +1008,7 @@ def test_a_target_whose_dependencies_nothing_will_make_fails(live_pipeline, live
     finished = live_queue.get(job.id)
     assert finished.status == "failed"
     assert finished.error.startswith(
-        "video can't run yet: scene 1, Shot 1 waits on voice for scene 1, Shot 1 (pending)"
+        "Video can't run yet: scene 1, Shot 1 waits on voice for scene 1, Shot 1 (not made yet)"
     )
     assert kit.calls_of(ModelType.VIDEO) == []
 
@@ -981,7 +1027,7 @@ def test_what_isnt_ready_is_told_in_its_own_projects_words(live_pipeline, live_q
 
     failed = live_queue.get(left_out.id)
     assert failed.status == "failed"
-    assert failed.error.startswith("video can't run yet: clip 1, Shot 1 waits on ")
+    assert failed.error.startswith("Video can't run yet: clip 1, Shot 1 waits on ")
     assert live_queue.get(voice.id).status == "succeeded"
 
 
@@ -1001,7 +1047,7 @@ def second_line_then_videos(pipeline, queue, project_id, scene, worker, gate):
         assert gate.entered.wait(WAIT_SECONDS)
         waiting = queue.get(videos.id).waiting
         assert [(each["shot"], each["reason"]) for each in waiting] == [
-            ("shot_02", "Waits for the voice of scene 1, Shot 2, which is being made")
+            ("shot_02", "Waits for the voice of scene 1, Shot 2, being made now")
         ]
     finally:
         gate.opened.set()
@@ -1055,7 +1101,7 @@ def test_an_output_a_run_left_out_is_made_once_when_a_later_job_is_to_make_it_to
         worker.schedule()
         assert gate.entered.wait(WAIT_SECONDS)
         assert [(each["shot"], each["reason"]) for each in live_queue.get(every.id).waiting] == [
-            ("shot_02", "Waits on reference_image for character Hero (pending)")
+            ("shot_02", "Waits on reference images for character Hero (not made yet)")
         ]
         image = live_queue.enqueue_asset(live_project, "character", "hero")
         second = live_queue.enqueue_run(live_project, scene, "run", step="keyframe", shot="shot_02")

@@ -67,6 +67,7 @@ from server.production.limits import LimitSource
 from server.production.models import AssetKind, required
 from server.production.pipeline import NotReady, Pipeline, Refused, StepFailedError, StepNotReadyError, StepPutOffError
 from server.production.states import NEEDS_WORK
+from server.production.steps.registry import step_label
 from server.production.target import Action
 from server.production.workflow import workflow_files
 
@@ -314,7 +315,7 @@ class Worker:
                 log_event(logger, logging.INFO, "job cancelled", done=len(run.done))
             elif run.held_back:
                 lead = "Everything else it could make is made, but " if run.done else ""
-                self._fail(job, [each.error() for each in run.held_back], lead)
+                self._fail(job, [each.error(mid_sentence=bool(lead)) for each in run.held_back], lead)
             else:
                 self.queue.finish(job.id, "succeeded")
                 log_event(logger, logging.INFO, "job finished", done=len(run.done))
@@ -422,28 +423,33 @@ class Worker:
         def blocker(action: Action) -> str | None:
             """Why the action waits for a dependency being made, or one that an earlier job may still remake."""
             blockers = readiness[action].blockers
+
+            def said(output: Action) -> str:
+                """An output as the pages say it, such as "the reference images of character Hero"."""
+                return f"the {step_label(output.step)} of {blockers.name(output.target)}"
+
             for dep, state in blockers.dependencies.items():
                 if dep in in_flight:
-                    return f"Waits for the {dep.step} of {blockers.name(dep.target)}, which is being made"
+                    # Worded so that no verb has to agree with a label, which can be plural (reference images).
+                    return f"Waits for {said(dep)}, being made now"
                 # One of its own targets that it starts first (a keyframe drawn with an earlier shot's).
                 if dep in run.running or (
                     run.pending is not None and dep in run.pending and (run.redo or state in NEEDS_WORK)
                 ):
-                    return f"Waits for the {dep.step} of {blockers.name(dep.target)}, which this job makes first"
+                    return f"Waits for {said(dep)}, which this job makes first"
                 if any(other.covers(dep, state in NEEDS_WORK) for other in stopped):
                     # It won't be made, and this would use, and pay for something made from, what's there from before.
                     raise self._stop_waiting(job)
                 other = next((other for other in earlier if other.covers(dep, state in NEEDS_WORK)), None)
                 if other is not None:
-                    return f"Waits for job {other.id}, which may remake the {dep.step} of {blockers.name(dep.target)}"
+                    return f"Waits for job {other.id}, which may remake {said(dep)}"
                 changed = failed_changes.get(dep)
                 if changed is not None and state not in NEEDS_WORK:
                     # It would be made, and paid for, from the take the change was to replace. (One that needs work
                     # can't be used as it is anyway, which is said below.)
                     raise StepFailedError(
-                        f"The change of the {changed.step} of {blockers.name(changed.target)} failed, so the "
-                        f"{action.step} of {blockers.name(action.target)} wasn't made from the take before it. Run it "
-                        "again to use that take."
+                        f"The change of {said(changed)} failed, so {said(action)} wasn't made from the take before "
+                        "it. Run it again to use that take."
                     )
             return None
 

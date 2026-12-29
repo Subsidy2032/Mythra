@@ -106,7 +106,7 @@ def test_a_job_for_lipsync_whose_speaker_isnt_found_fails_saying_so(pipeline, qu
 
     assert (finished.id, finished.status) == (job.id, "failed")
     assert finished.error == (
-        "lipsync failed for scene 1, Shot 2: Hero's face wasn't found in the video. Mark it on the keyframe, or turn "
+        "Lip sync failed for scene 1, Shot 2: Hero's face wasn't found in the video. Mark it on the keyframe, or turn "
         "lip sync off for this shot if their mouth isn't seen"
     )
 
@@ -181,7 +181,7 @@ def test_failed_step_fails_the_job(pipeline, queue, worker, project_id, kit):
     finished = worker.run_once()
 
     assert finished.status == "failed"
-    assert finished.error.startswith("script failed for scene 1")
+    assert finished.error.startswith("Script failed for scene 1")
     assert finished.progress == []
 
 
@@ -288,7 +288,7 @@ def test_a_cancelled_job_whose_target_fails_is_failed(pipeline, queue, worker, p
     finished = worker.run_once()
 
     assert (finished.status, finished.cancel_requested) == ("failed", True)
-    assert finished.error.startswith("reference_image failed for character Hero: ")
+    assert finished.error.startswith("Reference images failed for character Hero: ")
 
 
 @pytest.mark.parametrize(("earlier_job", "status"), [(False, "succeeded"), (True, "cancelled")],

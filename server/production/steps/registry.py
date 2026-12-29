@@ -36,3 +36,12 @@ def all_steps() -> dict[str, Step]:
             raise TypeError(f"{cls.__name__} makes lines, so it must be a LineMaker")
         found[cls.NAME] = cls()
     return found
+
+
+def step_label(name: str, *, start: bool = False) -> str:
+    """What a message calls a step's output, by the step's name: its label, as the pages show it (StepOut.label), in
+    lower case within a sentence ("the lip sync of scene 1, Shot 2"), and as it is at the start of one (start). A name
+    no step has is said as it is."""
+    step = all_steps().get(name)
+    label = name if step is None else step.LABEL
+    return label if start else label.lower()

@@ -300,13 +300,12 @@ def meeting(monkeypatch, clock):
 def test_a_request_that_submits_is_never_sent_again_after_a_failure_that_passes(meeting, clock, submit, problem):
     # It may have been taken, and paid for, all the same.
     requests = meeting(PASSING[problem])
-    # Gemini's and ElevenLabs' clients don't sort an answer that's cut off.
-    with pytest.raises((ProviderError, http.client.IncompleteRead)) as raised:
+    with pytest.raises(ProviderError) as raised:
         submit()
     assert [method for method, _, _ in requests] == ["POST"]
     assert clock.slept == []
     # Nor does the worker start its target over.
-    assert getattr(raised.value, "rate_limit", None) is None
+    assert (raised.value.kind, raised.value.rate_limit) == ("busy", None)
 
 
 def test_a_refused_cancel_isnt_a_refused_submission(refusing):

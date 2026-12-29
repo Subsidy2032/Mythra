@@ -345,10 +345,7 @@ def test_a_provider_that_stops_answering_is_busy_not_mythras_fault(monkeypatch, 
 
 
 @pytest.mark.parametrize("call", [
-    lambda: kling_api.create_task("key", "/omni-video/kling-4.0", {}),
-    openai_images,
-    lambda: sync_api.create_generation("key", {}, {}),
-    lambda: modelark_api.create_task("key", {}),
+    *PROVIDER_CALLS, lambda: kling_api.create_task("key", "/omni-video/kling-4.0", {}),
 ])
 @pytest.mark.parametrize(("problem", "said"), [
     (CutOffAnswer, "stopped partway through its answer: IncompleteRead(7 bytes read, 100 more expected)"),
@@ -362,6 +359,49 @@ def test_an_answer_that_cant_be_read_whole_is_busy_not_mythras_fault(monkeypatch
     error = raised(call)
     assert error.kind == "busy" and said in str(error) and "html" not in str(error)
     assert failure_of(error).expected
+
+
+@pytest.mark.parametrize("call", [
+    lambda: elevenlabs_api.text_to_speech("key", "voice", {}),
+    lambda: elevenlabs_api.compose_music("key", {}),
+    lambda: elevenlabs_api.sound_effect("key", {}),
+], ids=["speech", "music", "sound"])
+@pytest.mark.parametrize(("problem", "said"), [
+    (CutOffAnswer, "ElevenLabs stopped partway through its answer"),
+    (lambda: http_error(503, CutOffAnswer()), "(HTTP 503)"),
+], ids=["audio", "refusal"])
+def test_elevenlabs_audio_that_is_cut_off_is_busy_and_never_started_over(monkeypatch, call, problem, said):
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout: met(problem))
+    error = raised(call)
+    assert (error.kind, error.rate_limit) == ("busy", None) and said in str(error)
+    assert failure_of(error).expected
+
+
+@pytest.mark.parametrize(("call", "nothing_made"), [
+    (lambda: elevenlabs_api.text_to_speech("key", "voice", {}), True),
+    (lambda: elevenlabs_api.voices("key"), False),
+], ids=["speech", "voices"])
+def test_a_rate_limit_whose_answer_is_cut_off_is_still_one(monkeypatch, call, nothing_made):
+    # The status alone says that nothing was made, so waiting it out can't pay for anything twice.
+    def limited():
+        return http_error(429, CutOffAnswer())
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout: met(limited))
+    error = raised(call)
+    assert (error.kind, error.rate_limit) == ("busy", RateLimit(None, nothing_made=nothing_made))
+
+
+@pytest.mark.parametrize(("call", "before"), [
+    (lambda: gemini_api.list_models("key"), []),
+    (lambda: elevenlabs_api.voices("key"), []),
+    (lambda: elevenlabs_api.voices("key"), [{"voices": [], "has_more": True, "next_page_token": "page2"}]),
+], ids=["gemini's models", "elevenlabs' voices", "their second page"])
+def test_a_list_that_is_cut_off_is_busy(monkeypatch, call, before):
+    answers = [*(Answer(json.dumps(page).encode()) for page in before), CutOffAnswer()]
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout: answers.pop(0))
+    error = raised(call)
+    assert error.kind == "busy" and "stopped partway through its answer" in str(error)
+    assert not answers
 
 
 def test_which_failures_pass():

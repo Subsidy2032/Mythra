@@ -15,15 +15,17 @@ from av.audio.stream import AudioStream
 from av.error import FFmpegError
 from av.video.stream import VideoStream
 from conftest import kit_mp3, kit_png, make_references, produce, script_dict, shot, states, wav
+from mutagen.id3 import APIC, ID3
 from mutagen.mp4 import MP4, MP4Cover
-from test_assembly import color_at, near
+from test_assembly import color_at, damaged_m4a, encoded, near
 
 from server.clients.media_files import MAX_SIDE, open_media
 from server.clients.mock_client.mock_mp4 import mp4, panning
 from server.constants.ai_platforms import ModelType
-from server.production import uploads
+from server.production import audio, uploads
+from server.production.audio import DecodedSound
 from server.production.pipeline import STEPS_BY_NAME
-from server.production.uploads import ACCEPTED, read_upload
+from server.production.uploads import ACCEPTED, read_sound, read_upload
 
 RED, GREEN, BLUE, GREY = (200, 40, 40), (40, 200, 40), (40, 40, 200), (128, 128, 128)
 WIDTH, HEIGHT = 160, 96
@@ -241,6 +243,148 @@ def test_a_given_length_doesnt_excuse_a_file_that_isnt_sound(pipeline, project_i
     assert pipeline.slot(project_id, scene, "voice", shot="shot_01").takes == []
 
 
+@pytest.mark.parametrize(("good", "message"), [
+    (0.25, "The file is damaged: much of its sound can't be read. Export it again, and upload that"),
+    (0, "The file can't be read as sound"),
+], ids=["most", "all"])
+def test_damaged_sound_is_refused_whatever_its_for(pipeline, project_id, store, kit, scene, good, message):
+    data = damaged_m4a(2, good)
+    pipeline.add_track(project_id, "Jingle", wav(1.0))
+    before = sorted(store.media.keys())
+
+    for send in [
+        lambda: pipeline.upload(project_id, scene, "voice", data, shot="shot_01"),
+        lambda: pipeline.add_track(project_id, "Theme", data),
+        lambda: pipeline.replace_track_file(project_id, "jingle", data),
+        lambda: pipeline.clone_voice(project_id, None, data, consent_by="alice"),
+    ]:
+        with pytest.raises(ValueError) as refused:
+            send()
+        assert str(refused.value) == message
+
+    assert sorted(store.media.keys()) == before
+    assert pipeline.slot(project_id, scene, "voice", shot="shot_01").takes == []
+    assert [track.id for track in pipeline.load_project(project_id).tracks] == ["jingle"]
+    assert pipeline.track_path(project_id, "jingle").read_bytes() == wav(1.0)
+    assert kit.clones == []
+
+
+def test_the_api_says_why_a_track_is_refused(client, project_id):
+    refused = client.post(f"/projects/{project_id}/tracks", data={"name": "Jingle"},
+                          files={"file": ("jingle.m4a", damaged_m4a(2, good=0.25))})
+    assert (refused.status_code, refused.json()) == (400, {
+        "detail": "The file is damaged: much of its sound can't be read. Export it again, and upload that",
+    })
+
+
+MP3 = encoded("mp3", "libmp3lame", 2)
+FLAC = encoded("flac", "flac", 2)
+WAV = wav(2.0)
+
+
+def with_cover(mp3: bytes) -> bytes:
+    song = io.BytesIO(mp3)
+    tags = ID3()
+    tags.add(APIC(mime="image/png", type=3, data=kit_png("cover")))
+    tags.save(song)
+    return song.getvalue()
+
+
+def with_frame_count(mp3: bytes, count: int) -> bytes:
+    """The MP3 with another number of frames in the header its encoder wrote."""
+    at = mp3.index(b"Info") + 8
+    return mp3[:at] + struct.pack(">I", count) + mp3[at + 4 :]
+
+
+@pytest.mark.parametrize(("data", "extension"), [
+    (MP3, ".mp3"),
+    (MP3 + bytes(500), ".mp3"),
+    (MP3 + b"\r\n" * 100, ".mp3"),
+    (MP3 + b"LYRICSBEGININD00002000000LYRICS200", ".mp3"),
+    (with_cover(MP3), ".mp3"),
+    (with_frame_count(MP3, 100_000), ".mp3"),
+    (encoded("mp3", "libmp3lame", 2, write_xing="0"), ".mp3"),
+    (MP3[:-50], ".mp3"),
+    (FLAC[:-20], ".flac"),
+    # Written as a stream, whose length wasn't known yet: the lower 36 bits of these 8 bytes count its samples.
+    (FLAC[:21] + bytes([FLAC[21] & 0xF0]) + bytes(4) + FLAC[26:], ".flac"),
+    (encoded("ipod", "aac", 2, movflags="frag_keyframe+empty_moov+default_base_moof", frag_duration="500000"), ".m4a"),
+    (WAV[:4] + b"\xff" * 4 + WAV[8:40] + b"\xff" * 4 + WAV[44:], ".wav"),
+], ids=["whole", "zeros-behind", "newlines-behind", "lyrics-behind", "cover", "wrong-frame-count", "no-frame-count",
+        "last-frame-cut", "flac-cut-short", "flac-stream", "m4a-stream", "wav-stream"])
+def test_sound_that_plays_is_taken_with_the_length_it_plays_for(data, extension):
+    upload = read_upload(".mp3", data)
+    assert (upload.data, upload.extension) == (data, extension)
+    assert upload.seconds == pytest.approx(2.0, abs=0.15)
+
+
+def test_sound_can_only_be_so_long(monkeypatch):
+    monkeypatch.setattr(uploads, "MAX_SOUND_SECONDS", 60)
+    with pytest.raises(ValueError, match="A file can hold at most 1 minutes of sound"):
+        read_sound(wav(61))
+    # It goes by what's there, not by a header that says hours.
+    hours = wav(60)[:4] + b"\xff" * 4 + wav(60)[8:40] + b"\xff" * 4 + wav(60)[44:]
+    assert read_sound(hours) == (".wav", 60)
+
+
+def without_decoder_setup(m4a: bytes) -> bytes:
+    """The M4A with what sets its AAC decoder up (tag 5 of its esds) zeroed, so the decoder can't be opened."""
+    tag = m4a.index(b"\x05\x80\x80\x80", m4a.index(b"esds"))
+    start = tag + 5
+    return m4a[:start] + bytes(m4a[tag + 4]) + m4a[start + m4a[tag + 4]:]
+
+
+def test_sound_whose_decoder_cant_be_opened_is_refused_in_mythras_words():
+    # PyAV says so with another kind of error from the second packet on.
+    with pytest.raises(ValueError) as refused:
+        read_sound(without_decoder_setup(encoded("ipod", "aac", 1)))
+    assert str(refused.value) == "The file can't be read as sound"
+
+
+def test_a_file_in_too_many_pieces_isnt_read_to_its_end(monkeypatch):
+    monkeypatch.setattr(audio, "_MOST_PACKETS", 10)
+    # None of them can be decoded, so they add nothing to its length.
+    data = damaged_m4a(2, good=0)
+    with open_media(data) as source:
+        sound = DecodedSound(source, source.streams.audio[0])
+        with pytest.raises(ValueError, match="too many pieces to read"):
+            list(sound)
+    assert sound.packets == 11
+    with pytest.raises(ValueError, match="too many pieces to read"):
+        read_sound(data)
+
+
+def test_a_file_that_names_its_bytes_over_and_over_isnt_read_to_its_end(monkeypatch):
+    read_sound(MP3)
+    # As if its pieces added up to more than a file may hold.
+    monkeypatch.setattr(audio, "_MOST_TIMES_ITS_SIZE", 0.5)
+    with pytest.raises(ValueError, match="too many pieces to read"):
+        read_sound(MP3)
+
+
+def test_sound_is_decoded_as_its_gone_over():
+    with open_media(MP3) as source:
+        sound = DecodedSound(source, source.streams.audio[0])
+        next(iter(sound))
+        assert (sound.packets, sound.lost) == (1, 0)
+        assert 0 < sound.seconds < 0.1
+
+
+def test_a_short_effect_can_lose_a_frame():
+    # Of its three frames, the last is cut short.
+    assert read_sound(encoded("flac", "flac", 0.2)[:-20]) == (".flac", 0.192)
+
+
+def test_a_scene_is_made_with_a_voice_with_something_behind_it(pipeline, project_id, kit):
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    pipeline.upload(project_id, scene, "voice", MP3 + bytes(500), shot="shot_02")
+
+    produce(pipeline, project_id, scene, marked=True)
+
+    assert states(pipeline, project_id, scene, "assembly") == {("assembly", None): "done"}
+
+
 # Video
 
 
@@ -348,6 +492,12 @@ def test_sound_that_names_something_else_to_open_isnt_followed(text):
     with pytest.raises(ValueError, match="can't be read as sound"):
         read_upload(".mp3", data)
     assert read_upload(".mp3", tagged(b"")).extension == ".mp3"
+
+
+def test_a_track_that_names_something_else_to_open_isnt_followed(pipeline, project_id):
+    with pytest.raises(ValueError, match="can't be read as sound"):
+        pipeline.add_track(project_id, "Jingle", tagged(b"ffconcat version 1.0\nfile 'other.wav'\n"))
+    assert pipeline.load_project(project_id).tracks == []
 
 
 def test_a_playlist_kept_as_a_take_isnt_followed(tmp_path):

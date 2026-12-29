@@ -6,6 +6,7 @@ from fractions import Fraction
 import av
 import numpy as np
 import pytest
+from av.audio.stream import AudioStream
 from conftest import (
     KIT_LIPSYNC_COLOR,
     KIT_VIDEO_COLOR,
@@ -29,6 +30,7 @@ from server.production.assembly import (
     Sound,
     Span,
     _mix,
+    _samples,
     assemble,
 )
 from server.production.captions import Cue, Part, joined
@@ -60,6 +62,29 @@ def wav_of(wave_data: np.ndarray) -> bytes:
         file.setframerate(SAMPLE_RATE)
         file.writeframes(wave_data.tobytes())
     return buffer.getvalue()
+
+
+def encoded(container: str, codec: str, seconds: float, rate: int = SAMPLE_RATE, **options: str) -> bytes:
+    """A mono file of a sine tone, written by FFmpeg in the container (with options of its writer) and codec."""
+    output = io.BytesIO()
+    with av.open(output, "w", format=container, options=options) as target:
+        stream = target.add_stream(codec, rate=rate, layout="mono")
+        assert isinstance(stream, AudioStream)
+        whole = av.AudioFrame.from_ndarray(samples_of(seconds)[None], "s16", "mono")
+        whole.sample_rate, whole.pts = SAMPLE_RATE, 0
+        resampler = av.AudioResampler(stream.format, stream.layout, stream.rate, stream.frame_size or None)
+        for frame in [*resampler.resample(whole), *resampler.resample(None)]:
+            target.mux(stream.encode(frame))
+        target.mux(stream.encode())
+    return output.getvalue()
+
+
+def damaged_m4a(seconds: float, good: float) -> bytes:
+    """An M4A whose sound is overwritten after its first good part (from 0 to 1), up to the index behind it."""
+    data = encoded("ipod", "aac", seconds)
+    start, end = data.index(b"mdat") + 4, data.index(b"moov") - 4
+    first = start + int((end - start) * good)
+    return data[:first] + b"\xff" * (end - first) + data[end:]
 
 
 @pytest.fixture
@@ -386,6 +411,75 @@ def test_the_scene_has_its_mix_as_sound(files):
         assert (audio.codec_context.name, audio.sample_rate, audio.channels) == ("aac", SAMPLE_RATE, 2)
         assert audio.duration is not None
         assert float(audio.duration * audio.time_base) == pytest.approx(2.0, abs=0.03)
+
+
+@pytest.mark.parametrize(("data", "seconds"), [
+    # Its last frame, of 4608 samples, is the one cut short.
+    (encoded("flac", "flac", 2)[:-20], 1.92),
+    (encoded("mp3", "libmp3lame", 2) + bytes(500), 2),
+    # The second starts with a header of its own that isn't sound, at another rate.
+    (encoded("mp3", "libmp3lame", 1) + encoded("mp3", "libmp3lame", 1, rate=44_100), 2),
+], ids=["flac-cut-short", "zeros-behind-an-mp3", "joined-mp3s"])
+def test_what_cant_be_decoded_is_left_out(files, data, seconds):
+    mix = _mix(3 * SAMPLE_RATE, [Sound(files("line", data), 0, 0)], [], [])
+
+    whole = level(_mix(SAMPLE_RATE, [Sound(files("tone.wav", tone(1)), 0, 0)], [], []), 0.1, 0.9)
+    assert level(mix, 0.1, 0.9) == pytest.approx(whole, rel=0.05)
+    assert level(mix, seconds - 0.4, seconds - 0.1) == pytest.approx(whole, rel=0.05)
+    assert level(mix, seconds + 0.1, 3) == 0
+
+
+def test_sound_with_nothing_that_can_be_decoded_fails(files):
+    line = files("line.m4a", damaged_m4a(1, good=0))
+    with pytest.raises(AssemblyError) as failed:
+        _mix(SAMPLE_RATE, [Sound(line, 0, 0)], [], [])
+    assert str(failed.value) == "line.m4a has no sound that can be read"
+
+
+def test_a_clip_whose_sound_cant_be_decoded_is_silent(files):
+    clip = files("clip.mp4", damaged_m4a(1, good=0))
+    assert not _mix(SAMPLE_RATE, [Sound(clip, 0, 0, silent_without_audio=True)], [], []).any()
+
+
+def test_what_ffmpeg_said_of_the_sound_left_out_is_logged(files, caplog):
+    _mix(SAMPLE_RATE, [Sound(files("line.mp3", encoded("mp3", "libmp3lame", 1) + bytes(500)), 0, 0)], [], [])
+    [record] = [record for record in caplog.records if record.getMessage() == "sound left out"]
+    assert (record.fields["lost"], bool(record.fields["error"])) == (1, True)
+
+
+def test_an_empty_sound_is_silent(files):
+    assert not _mix(SAMPLE_RATE, [Sound(files("line.wav", tone(0)), 0, 0)], [], []).any()
+
+
+@pytest.mark.parametrize("data", [
+    encoded("mp3", "libmp3lame", 1, rate=44_100), encoded("ipod", "aac", 1), encoded("flac", "flac", 1), tone(1),
+], ids=["mp3", "m4a", "flac", "wav"])
+def test_a_sound_file_that_decodes_whole_is_played_whole(files, data):
+    resampler = av.AudioResampler(format="fltp", layout="stereo", rate=SAMPLE_RATE)
+    with av.open(io.BytesIO(data), "r") as source:
+        pieces = [piece for frame in source.decode(audio=0) for piece in resampler.resample(frame)]
+    pieces += resampler.resample(None)
+
+    assert np.array_equal(_samples(files("line", data)), np.concatenate([p.to_ndarray() for p in pieces], axis=1))
+
+
+def test_what_ffmpeg_said_about_a_file_is_only_logged(files, caplog):
+    with pytest.raises(AssemblyError) as failed:
+        _mix(SAMPLE_RATE, [Sound(files("line.mp3", b"not sound"), 0, 0)], [], [])
+    assert str(failed.value) == "line.mp3 can't be read"
+    [record] = [record for record in caplog.records if record.getMessage() == "file can't be read"]
+    assert "Invalid data" in record.fields["error"]
+
+
+def test_sound_with_too_many_channels_to_mix_fails(files, caplog):
+    nine = tone(1)
+    # The header's number of channels, of 16-bit samples, and how many bytes one sample of each takes.
+    nine = nine[:22] + b"\x09\0" + nine[24:32] + b"\x12\0" + nine[34:]
+    with pytest.raises(AssemblyError) as failed:
+        _mix(SAMPLE_RATE, [Sound(files("line.wav", nine), 0, 0)], [], [])
+    assert str(failed.value) == "line.wav has no sound that can be read"
+    [record] = [record for record in caplog.records if record.getMessage() == "file can't be read"]
+    assert "Invalid argument" in record.fields["error"]
 
 
 # Scenes joined, as the whole film joins them (film_step.join)

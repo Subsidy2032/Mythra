@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import use_api_keys
+from test_assembly import encoded
 
 from server.clients.base_client import BaseClient, MissingApiKeyError
 from server.clients.mock_client.mock_client import silent_mp3
@@ -101,6 +102,14 @@ def test_sends_the_video_and_voice_then_waits_and_downloads_the_result(api):
     assert [poll.full_url for poll in polls] == [f"{sync_api.API_URL}/generate/gen-1?wait=true&timeout=10"] * 2
     assert all(poll.get_header("X-api-key") == "test-key" for poll in polls)
     assert fetch.full_url == OUTPUT_URL
+
+
+def test_a_voice_whose_header_gives_no_length_is_sent_too(api):
+    flac = encoded("flac", "flac", 1)
+    # The lower 36 bits of these 8 bytes count its samples.
+    stream = flac[:21] + bytes([flac[21] & 0xF0]) + bytes(4) + flac[26:]
+    SyncLipSyncClient(PRO).generate(LipSyncInput(VIDEO, stream))
+    assert form(api.requests[0])["audio"] == ("audio.flac", "audio/flac", stream)
 
 
 @pytest.mark.parametrize(("model", "model_id"), [(SYNC_3, b"sync-3"), (DRAFT, b"lipsync-2")])

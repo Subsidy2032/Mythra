@@ -45,7 +45,6 @@ from server.deployment.keys import ApiKeyStore
 from server.deployment.settings import DeploymentSettings
 from server.logs import log_context, log_event
 from server.production import changes, costs, crops, dependents, layers
-from server.production.audio import read_audio
 from server.production.captions import read_webvtt, render_srt
 from server.production.context import ModelUse, OtherModelError, SeedSource, StepContext, client_for
 from server.production.dependents import Dependent
@@ -133,7 +132,7 @@ from server.production.suggestions import (
 )
 from server.production.target import Action, Target, asset_target, bible_image_targets
 from server.production.timing import scene_timeline
-from server.production.uploads import read_upload
+from server.production.uploads import read_sound, read_upload
 from server.production.workflow import Workflow, WorkflowError, WorkflowFile, workflow_file, workflow_files
 
 logger = logging.getLogger(__name__)
@@ -820,7 +819,7 @@ class Pipeline:
         ambience, of the whole project or belonging to one of its characters, locations or props."""
         if len(data) > MAX_TRACK_BYTES:
             raise ValueError(f"A track can be at most {MAX_TRACK_BYTES // 1024 // 1024} MB")
-        extension, seconds = read_audio(data)
+        extension, seconds = read_sound(data)
         project = self.store.load_project(project_id)
         _check_owner(project, owner)
         track_id = track_id or new_id(name, "track", _names_by_id(project.tracks))
@@ -873,7 +872,7 @@ class Pipeline:
         hears the track."""
         if len(data) > MAX_TRACK_BYTES:
             raise ValueError(f"A track can be at most {MAX_TRACK_BYTES // 1024 // 1024} MB")
-        extension, seconds = read_audio(data)
+        extension, seconds = read_sound(data)
         project = self.store.load_project(project_id)
         track = _require(project.track(track_id), f"No track {track_id!r}")
         old_key = track.media_key
@@ -997,7 +996,7 @@ class Pipeline:
             raise ValueError("Confirm that you have the speaker's permission to clone their voice")
         if len(recording) > MAX_VOICE_SAMPLE_BYTES:
             raise ValueError(f"A voice recording can be at most {MAX_VOICE_SAMPLE_BYTES // 1024 // 1024} MB")
-        extension, seconds = read_audio(recording)
+        extension, seconds = read_sound(recording)
         ctx = self._context(project_id)
         project = ctx.project
         character = None

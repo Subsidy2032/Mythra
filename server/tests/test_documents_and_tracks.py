@@ -1,6 +1,7 @@
 import json
 from datetime import timedelta
 
+import mutagen
 import pydantic
 import pytest
 from conftest import script_dict, shot, states, wav
@@ -114,6 +115,17 @@ def test_audio_files_are_read_for_their_format_and_length():
     assert read_audio(wav(2.5)) == (".wav", 2.5)
     with pytest.raises(InvalidAudioError, match="isn't MP3, WAV"):
         read_audio(b"not audio")
+
+
+def test_a_file_that_breaks_its_reader_isnt_audio(monkeypatch):
+    # As a damaged Ogg file can.
+    def broken(*args, **kwargs):
+        raise IndexError("list index out of range")
+
+    monkeypatch.setattr(mutagen, "File", broken)
+    with pytest.raises(InvalidAudioError) as refused:
+        read_audio(wav())
+    assert str(refused.value) == "The file can't be read as audio"
 
 
 def test_tracks_are_saved_with_their_file(pipeline, project_id, store):

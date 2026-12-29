@@ -7,8 +7,10 @@ import wave
 import numpy as np
 import pydantic
 import pytest
-from conftest import kit_lipsync, produce, script_dict, shot, states
+from conftest import kit_lipsync, kit_mp3, make_references, produce, script_dict, shot, states
+from test_assembly import damaged_m4a
 
+from server.clients.payloads import AudioOutput
 from server.constants.ai_platforms import ModelType
 from server.production import assembly as assembly_module
 from server.production.audio import InvalidAudioError, read_audio, with_silence_before
@@ -126,6 +128,24 @@ def test_lip_sync_gets_a_line_that_starts_with_its_shot_as_it_is(pipeline, proje
     assert audio[0] == pipeline.read_take(project_id, scene, "voice", shot="shot_01")
 
 
+@pytest.mark.parametrize("line_start", [0, 0.5])
+@pytest.mark.parametrize("voice", [damaged_m4a(3, good=0.25), tone_wav(0)], ids=["damaged", "empty"])
+def test_a_voice_that_cant_be_used_isnt_sent_to_lip_sync(pipeline, project_id, kit, voice, line_start):
+    # As one saved before uploads were decoded can be: what's left of it would be sent, and paid for.
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_with(spoken_shot(line_start)))
+    kit.handlers[ModelType.SPEECH] = lambda request: AudioOutput(voice, 3.0)
+    audio = recording_lipsync(kit)
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    make_references(pipeline, project_id, scene)
+    for step in ("voice", "keyframe", "video"):
+        pipeline.run(project_id, scene, step)
+
+    with pytest.raises(StepFailedError, match="Shot 1's voice can't be lip-synced: it's damaged, or there's no"):
+        pipeline.run(project_id, scene, "lipsync")
+    assert audio == []
+
+
 def test_moving_a_line_within_its_clip_keeps_the_video(pipeline, project_id, kit):
     scene = produced(pipeline, project_id, kit, script_with(spoken_shot(0)))
 
@@ -171,6 +191,13 @@ def test_silence_goes_before_the_audio_and_nothing_is_lost():
     assert (sound == 8000).all()
 
 
-def test_silence_cant_go_before_what_isnt_audio():
-    with pytest.raises(InvalidAudioError):
-        with_silence_before(b"not audio at all", 1.0)
+def test_silence_goes_before_audio_with_something_behind_it():
+    whole = with_silence_before(kit_mp3("line", 1), 0.5)
+    assert with_silence_before(kit_mp3("line", 1) + bytes(500), 0.5) == whole
+
+
+@pytest.mark.parametrize("data", [b"not audio at all", tone_wav(0)], ids=["text", "empty"])
+def test_silence_cant_go_before_what_isnt_audio(data):
+    with pytest.raises(InvalidAudioError) as refused:
+        with_silence_before(data, 1.0)
+    assert str(refused.value) == "The file can't be read as audio"

@@ -60,10 +60,11 @@ class ProviderError(RuntimeError):
     that the platform's API key isn't set ("missing"), can't be read ("unreadable") or was refused by the provider
     ("refused": the key itself, not what it may do, the account or where it's used from), which the person can fix on
     the settings page (only kept for setup, and not when the account is out of credit); advice: what to do about a
-    problem with the setup, when the client knows: whole sentences in Mythra's own words, never the provider's, since
-    the person is told them after a colon (only kept for setup); rate_limit: what the provider said when it refused for
-    asking too much or too often, which can be waited out (only kept for busy, so a 429 about the account's credit has
-    none); passing: whether the provider's servers, or the way to them, only failed for the moment (only kept for busy).
+    problem with the setup, or one that trying again may not solve, when the client knows: whole sentences in Mythra's
+    own words, never the provider's, since the person is told them after a colon (only kept for setup and busy);
+    rate_limit: what the provider said when it refused for asking too much or too often, which can be waited out (only
+    kept for busy, so a 429 about the account's credit has none); passing: whether the provider's servers, or the way to
+    them, only failed for the moment (only kept for busy).
     A request is asked again after one only when it's about a task already submitted (asked_again in rate_limits.py):
     one that submits may have been taken, and paid for, all the same."""
 
@@ -89,7 +90,7 @@ class ProviderError(RuntimeError):
         self.reason = reason.strip().rstrip(".") if reason and kind in ("refused", "failed") else None
         self.out_of_credit = out_of_credit and kind == "setup"
         self.api_key = api_key if kind == "setup" and not out_of_credit else None
-        self.advice = advice if kind == "setup" else None
+        self.advice = advice if kind in ("setup", "busy") else None
         self.rate_limit = rate_limit if kind == "busy" else None
         self.passing = passing and kind == "busy"
 
@@ -104,6 +105,8 @@ class ProviderError(RuntimeError):
             case "busy" if self.rate_limit is not None and self.rate_limit.too_long:
                 wait = duration(self.rate_limit.retry_after or 0)
                 return f"{provider} takes no more requests from Mythra's account for now. Try again in about {wait}."
+            case "busy" if self.advice is not None:
+                return f"{provider} can't be used right now: {self.advice}"
             case "busy":
                 return f"{provider} is busy or can't be reached right now. Try again in a few minutes."
             case "setup" if self.api_key == "missing":

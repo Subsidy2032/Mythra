@@ -208,8 +208,9 @@ def test_sync_goes_by_its_http_status(monkeypatch):
 
 
 def test_ollama_without_the_model_or_not_answering_is_mythras_setup(monkeypatch):
-    answering(monkeypatch, 404, {"error": "model not found"})
-    assert raised(lambda: ollama_text.chat("qwen", "Hi", None, think=False)).kind == "setup"
+    answering(monkeypatch, 404, {"error": "model 'qwen' not found"})
+    missing = raised(lambda: ollama_text.chat("qwen", "Hi", None, think=False))
+    assert missing.kind == "setup" and "ollama pull qwen" in missing.message
     unreachable(monkeypatch)
     assert raised(lambda: ollama_text.chat("qwen", "Hi", None, think=False)).kind == "setup"
 
@@ -489,7 +490,18 @@ def test_advice_on_a_setup_problem_is_told_with_no_reference_to_the_log():
 
     assert error.message == "The local text model can't be used right now: it's off. Start it."
     assert failure_of(error) == Failure(error.message, "Connection refused", None, True)
-    assert ProviderError("busy", "HTTP 503", advice="Start it.").advice is None
+    assert ProviderError("failed", "no picture", advice="Start it.").advice is None
+
+
+def test_advice_on_a_busy_problem_is_told_unless_the_provider_says_how_long_to_wait():
+    error = ProviderError("busy", "timed out", provider="The local text model", advice="it's slow. Choose another.")
+
+    assert error.message == "The local text model can't be used right now: it's slow. Choose another."
+    assert failure_of(error) == Failure(error.message, "timed out", None, True)
+    waiting = ProviderError("busy", "HTTP 429", provider="Kling", advice="Wait.", rate_limit=RateLimit(3600))
+    assert waiting.message == (
+        "Kling takes no more requests from Mythra's account for now. Try again in about 60 minutes."
+    )
 
 
 def test_a_model_this_server_doesnt_run_says_why_with_no_reference_to_the_log():

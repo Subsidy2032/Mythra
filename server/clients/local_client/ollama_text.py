@@ -14,12 +14,13 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 
-from server.clients.errors import ProviderError, http_kind, not_reached
+from server.clients.errors import ProviderError, error_answer, http_kind, not_reached
 from server.config import get_settings
 
 # Tokens of context: script prompts carry the project's documents, up to 60,000 characters, besides the bible.
 CONTEXT_TOKENS = 32768
-# Loading the model and writing a whole scene can take minutes on a busy GPU.
+# The longest wait for each read. The answer isn't streamed, so nothing comes until it's whole, and this limits the
+# whole answer: loading the model and writing a whole scene can take minutes on a busy GPU.
 TIMEOUT_SECONDS = 600
 # How long a page waits to hear which models Ollama has, and how long what it heard is kept. Ollama lists them in
 # milliseconds, so it's asked again soon: once it's started, or a model is pulled, the next look says so.
@@ -36,19 +37,42 @@ START_OLLAMA = (
     "it's elsewhere, and try again."
 )
 
+# What a request that took too long says to do. Mythra can't tell a GPU that was taken from a model that's always this
+# slow here, so it says both.
+TOO_SLOW = (
+    "it took too long to answer, so it was given up on. That can happen while something else uses the GPU: try again "
+    "in a few minutes. If it keeps happening, the model may be running on the CPU, which is much slower (see "
+    "docs/local-models.md), or be too slow for this machine: choose another text model."
+)
+
+# What a proxy in front of Ollama answers when it stops waiting for it: 504, or Cloudflare's 524. Many wait a minute
+# unless they're told otherwise, and some answer the same when Ollama's machine is off, so it says to look at both.
+PROXY_GAVE_UP = (504, 524)
+PROXY_WAITED = (
+    "a proxy between Mythra and its Ollama stopped waiting for the answer. Check that Ollama is running, and that the "
+    "proxy waits long enough, since writing a scene can take minutes (see docs/local-models.md). Then try again."
+)
+
 
 class OllamaError(ProviderError):
     """Ollama couldn't be reached, refused the request, or stopped before it answered. It runs beside Mythra, so it not
     being there, or not having the model, is Mythra's setup, with advice on what to do about it. Once it took the
-    request, being too slow or stopping partway is busy: trying again may work."""
+    request, being too slow or stopping partway is busy: trying again may work. Being too slow has advice too, for when
+    it doesn't."""
 
     PROVIDER = "The local text model"
+
+
+def address() -> str:
+    """Where Ollama is (MYTHRA_OLLAMA_URL), without what a request drops from it, so it can be compared with where an
+    answer came from."""
+    return get_settings().mythra_ollama_url.strip().rstrip("/")
 
 
 def chat(model: str, prompt: str, seed: int | None, *, think: bool) -> str:
     """The model's answer to the prompt, after thinking if asked to (the thinking isn't returned); the same seed and
     prompt give the same answer."""
-    url = get_settings().mythra_ollama_url.rstrip("/")
+    url = address()
     options: dict[str, int] = {"num_ctx": CONTEXT_TOKENS}
     if seed is not None:
         options["seed"] = seed
@@ -70,23 +94,44 @@ def chat(model: str, prompt: str, seed: int | None, *, think: bool) -> str:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
             return json.load(response)["message"]["content"]
     except urllib.error.HTTPError as error:
-        said = f"Ollama refused {model}: {_error_text(error)}"
-        if error.code == 404:
-            advice = f"{not_pulled(model)}. Then try again."
-            raise OllamaError("setup", f"{said}; {how_to_pull(model)}", advice=advice) from error
-        raise OllamaError(http_kind(error.code), said) from error
+        raise _refusal(url, model, error) from error
     except urllib.error.URLError as error:
         raise OllamaError("setup", f"Ollama at {url} {not_reached(error)}", advice=START_OLLAMA) from error
-    except OSError as error:
+    except (OSError, http.client.IncompleteRead) as error:
         # It had connected: Ollama is slow, or stopped partway. Before HTTPException, since a connection closed without
-        # an answer (RemoteDisconnected) is both.
-        raise OllamaError("busy", f"Ollama at {url} {not_reached(error)}") from error
-    except http.client.IncompleteRead as error:
-        raise OllamaError("busy", f"Ollama at {url} stopped partway through its answer: {error}") from error
+        # an answer (RemoteDisconnected) is both an OSError and one.
+        advice = TOO_SLOW if isinstance(error, TimeoutError) else None
+        raise OllamaError("busy", f"Ollama at {url} {not_reached(error)}", advice=advice) from error
     except (ValueError, KeyError, TypeError, http.client.HTTPException) as error:
         # The address isn't one, or what answers at it doesn't speak HTTP or JSON, or not as Ollama does, so isn't it.
-        said = f"{type(error).__name__}: {error}"
+        said = type(error).__name__
+        if not isinstance(error, http.client.HTTPException) or isinstance(error, http.client.InvalidURL):
+            # Another HTTPException's text can be the answer's first line, which is the other server's words.
+            said = f"{said}: {error}"
         raise OllamaError("setup", f"Ollama at {url} gave no answer to read: {said}", advice=START_OLLAMA) from error
+
+
+def _refusal(url: str, model: str, error: urllib.error.HTTPError) -> OllamaError:
+    """What a request answered with an HTTP error is told as. Ollama's own refusals say why in an "error" of their own,
+    and go by their status. Most statuses without those words come from something else at its address (a wrong path,
+    another server, a redirect, a proxy whose Ollama is down), so the address has to be corrected, or Ollama started.
+    Ollama can also fail without a word, so a 500 without them is told by its code."""
+    answer = error_answer(error)
+    said = answer.get("error") if isinstance(answer, dict) else None
+    if not isinstance(said, str):
+        said = None
+    if error.code == 404 and said and model in said:
+        advice = f"{not_pulled(model)}. Then try again."
+        return OllamaError("setup", f"Ollama refused {model}: {said}; {how_to_pull(model)}", advice=advice)
+    # The status alone: what another server said is neither told nor logged.
+    answered = f"Ollama at {url} {not_reached(error)}"
+    if not said and error.code in PROXY_GAVE_UP:
+        return OllamaError("busy", answered, advice=PROXY_WAITED)
+    kind = http_kind(error.code)
+    # Ollama's own 404 names the model, and it never answers this request with a 405.
+    if error.code in (404, 405) or (not said and (kind != "busy" or error.code > 500)):
+        return OllamaError("setup", answered, advice=START_OLLAMA)
+    return OllamaError(kind, f"Ollama refused {model}: {said or f'HTTP {error.code}'}")
 
 
 def not_pulled(model: str) -> str:
@@ -101,11 +146,13 @@ def how_to_pull(model: str) -> str:
 
 
 def _ask_pulled() -> frozenset[str] | None:
-    """The tags of the models pulled into Ollama, or None when it doesn't answer as Ollama does."""
-    url = get_settings().mythra_ollama_url.rstrip("/")
+    """The tags of the models pulled into Ollama, or None when it doesn't answer as Ollama does, or the address
+    redirects: a redirect is followed here, but not by a step's POST, so the address has to be the one that answers."""
+    url = f"{address()}/api/tags"
     try:
-        with urllib.request.urlopen(f"{url}/api/tags", timeout=LIST_SECONDS) as response:
-            return frozenset(model["name"] for model in json.load(response)["models"])
+        with urllib.request.urlopen(url, timeout=LIST_SECONDS) as response:
+            tags = frozenset(model["name"] for model in json.load(response)["models"])
+            return tags if response.url == url else None
     except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
         return None
 
@@ -156,11 +203,3 @@ def pulled() -> frozenset[str] | None:
     """The tags of the models pulled into Ollama, as it said within the last KEPT_SECONDS; None when it isn't
     answering."""
     return _PULLED.tags()
-
-
-def _error_text(error: urllib.error.HTTPError) -> str:
-    """What Ollama said was wrong, or the answer's code when it didn't say, or stopped while it did."""
-    try:
-        return json.load(error)["error"]
-    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
-        return f"HTTP {error.code}"

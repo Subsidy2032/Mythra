@@ -6,10 +6,11 @@ from typing import Annotated, Any
 
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import TypeAdapter, ValidationError
 
 from server.auth.users import AuthenticationError, PasswordChangeRequiredError, User, UserStore
 from server.deployment.demo import Demo, DemoLimitError
-from server.production.jobs import JobQueue
+from server.production.jobs import JobNotFoundError, JobQueue
 from server.production.models import AssetKind
 from server.production.pipeline import Pipeline
 from server.production.store import ProjectNotFoundError
@@ -154,17 +155,37 @@ def ensure_own_project(user: User, project_id: str, pipeline: Pipeline) -> None:
         raise ProjectNotFoundError(f"No project {project_id!r}")
 
 
+# A job_id as the routes read theirs: an int in the path, which FastAPI has pydantic read from its text.
+_job_id = TypeAdapter(int)
+
+
 def require_own_project(request: Request, user: ActiveUserDep, pipeline: PipelineDep, queue: QueueDep) -> None:
     """The project a route's path names, by its project_id or the project of its job_id, is one the user may reach
-    (ensure_own_project). A route that names a project elsewhere (in its body) checks it itself."""
+    (ensure_own_project). A job of a project they may not reach is JobNotFoundError, as if the job didn't exist, so the
+    answer doesn't name its project. So is a job_id that isn't a number, which the route refuses for other users (422):
+    a guest is told the same of everything that isn't a job of theirs. A route that names a project elsewhere (in its
+    body) checks it itself."""
     if not user.guest:
         return
     project_id = request.path_params.get("project_id")
     job_id = request.path_params.get("job_id")
-    if project_id is None and job_id is not None:
-        project_id = queue.get(int(job_id)).project_id
     if project_id is not None:
         ensure_own_project(user, project_id, pipeline)
+    elif job_id is not None:
+        try:
+            # Read as the route reads it, so that "12.0", which is job 12 to the route, is checked as job 12.
+            number = _job_id.validate_python(job_id)
+        except ValidationError:
+            # Not a number ("abc"), so no job. It isn't left to the route to refuse, as it does for other users: this
+            # check then wouldn't hold for a job_id the route could read and this couldn't. The 404 tells a guest
+            # nothing.
+            raise JobNotFoundError(f"No job {job_id}") from None
+        job = queue.get(number)
+        try:
+            ensure_own_project(user, job.project_id, pipeline)
+        except ProjectNotFoundError:
+            # Worded as JobQueue.get words a job that isn't there.
+            raise JobNotFoundError(f"No job {job.id}") from None
 
 
 # Added to every router but /auth in create_app, beside LoggedIn.

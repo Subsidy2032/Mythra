@@ -1,6 +1,7 @@
 """Audio handling shared by the local music and sound models: reading a track as samples, and saving their output.
 
-numpy, soundfile and soxr are the optional "local" extra, so they're imported inside the functions.
+soundfile and soxr are the optional "local" extra, so they're imported inside the functions; numpy, which every
+server has, is imported beside them.
 """
 
 import io

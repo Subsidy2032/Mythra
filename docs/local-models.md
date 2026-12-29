@@ -156,7 +156,7 @@ From the venv, with [Ollama](https://ollama.com/download) installed on the host 
 ollama pull qwen3.5:9b
 ```
 
-The tests don't need the extra: they replace the model, and count every client's libraries as installed (`missing_libraries` in `server/tests/conftest.py`), so they run the same with or without it. They never ask a real Ollama which models it has either: it counts as having them all (`ollama`, in the same file).
+The tests don't need the extra: they replace the model, and count every client's libraries as installed (`missing_libraries` in `server/tests/conftest.py`), so they run the same with or without it. One of them reads the local clients' source, without importing it, to check each client's `LIBRARIES` against what its modules import (`server/tests/test_client_libraries.py`). They never ask a real Ollama which models it has either: it counts as having them all (`ollama`, in the same file).
 
 ## Things to know
 

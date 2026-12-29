@@ -967,6 +967,114 @@ def test_a_target_whose_dependencies_nothing_will_make_fails(live_pipeline, live
     assert kit.calls_of(ModelType.VIDEO) == []
 
 
+def test_what_isnt_ready_is_told_in_its_own_projects_words(live_pipeline, live_queue, live_project, kit):
+    # The worker looks at the film's job before it ends the series', whose scenes are called clips.
+    series = kit_project(live_pipeline, "Other Movie", workflow="clip")
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots=script_dict()["shots"][:1]))
+    clip, scene = scripted_scene(live_pipeline, series), scripted_scene(live_pipeline, live_project)
+    left_out = live_queue.enqueue_run(series, clip, "run", step="video", shot="shot_01")
+    voice = live_queue.enqueue_run(live_project, scene, "run", step="voice", shot="shot_01")
+
+    worker = make_worker(live_pipeline, live_queue)
+    run_until_idle(worker, live_queue, series)
+    run_until_idle(worker, live_queue, live_project)
+
+    failed = live_queue.get(left_out.id)
+    assert failed.status == "failed"
+    assert failed.error.startswith("video can't run yet: clip 1, Shot 1 waits on ")
+    assert live_queue.get(voice.id).status == "succeeded"
+
+
+def lacking_a_line(pipeline, project_id) -> int:
+    """A scene whose videos only lack the second shot's voice."""
+    scene = video_ready(pipeline, project_id)
+    pipeline.run(project_id, scene, "keyframe", "shot_02")
+    return scene
+
+
+def second_line_then_videos(pipeline, queue, project_id, scene, worker, gate):
+    """A job of the second shot's voice, then one of every video, looked at while the voice waits at its gate."""
+    voice = queue.enqueue_run(project_id, scene, "run", step="voice", shot="shot_02")
+    videos = queue.enqueue_run(project_id, scene, "run", step="video")
+    try:
+        worker.schedule()
+        assert gate.entered.wait(WAIT_SECONDS)
+        waiting = queue.get(videos.id).waiting
+        assert [(each["shot"], each["reason"]) for each in waiting] == [
+            ("shot_02", "Waits for the voice of scene 1, Shot 2, which is being made")
+        ]
+    finally:
+        gate.opened.set()
+    run_until_idle(worker, queue, project_id)
+    return queue.get(voice.id), queue.get(videos.id)
+
+
+def test_a_run_of_every_video_waits_for_a_line_an_earlier_job_makes(live_pipeline, live_queue, live_project, kit):
+    scene = lacking_a_line(live_pipeline, live_project)
+    gate = kit.handlers[ModelType.SPEECH] = Gate(ModelType.SPEECH)
+
+    jobs = second_line_then_videos(live_pipeline, live_queue, live_project, scene,
+                                   make_worker(live_pipeline, live_queue), gate)
+
+    assert [(job.status, job.error) for job in jobs] == [("succeeded", None)] * 2
+    assert len(kit.calls_of(ModelType.VIDEO)) == 2
+
+
+def test_a_run_of_every_video_leaves_out_one_whose_line_an_earlier_job_failed_to_make(live_pipeline, live_queue,
+                                                                                      live_project, kit):
+    scene = lacking_a_line(live_pipeline, live_project)
+    gate = Gate(ModelType.SPEECH)
+
+    def fail(request):
+        gate(request)
+        raise ProviderError("failed", "HTTP 500", provider="Kit")
+
+    kit.handlers[ModelType.SPEECH] = fail
+    voice, videos = second_line_then_videos(live_pipeline, live_queue, live_project, scene,
+                                            make_worker(live_pipeline, live_queue), gate)
+
+    assert (voice.status, videos.status) == ("failed", "failed")
+    assert videos.error == ("Everything else it could make is made, but video can't run yet: scene 1, Shot 2 waits on "
+                            "voice for scene 1, Shot 2 (failed)")
+    assert [made["shot"] for made in videos.progress] == ["shot_01"]
+    assert len(kit.calls_of(ModelType.VIDEO)) == 1
+
+
+def test_an_output_a_run_left_out_is_made_once_when_a_later_job_is_to_make_it_too(live_pipeline, live_queue,
+                                                                                  live_project, kit):
+    scene = scripted_scene(live_pipeline, live_project)
+    live_pipeline.generate_asset(live_project, "location", "town")
+    gate = Gate(ModelType.IMAGE)
+    # Only the first shot's keyframe is held; the hero's image and the second shot's keyframe go through.
+    kit.handlers[ModelType.IMAGE] = lambda request: (
+        gate(request) if request.prompt.startswith("The town at dawn") else DEFAULT_OUTPUTS[ModelType.IMAGE](request)
+    )
+    worker = make_worker(live_pipeline, live_queue, {"models": {"kit/kit-image": 4}})
+    every = live_queue.enqueue_run(live_project, scene, "run", step="keyframe")
+    try:
+        worker.schedule()
+        assert gate.entered.wait(WAIT_SECONDS)
+        assert [(each["shot"], each["reason"]) for each in live_queue.get(every.id).waiting] == [
+            ("shot_02", "Waits on reference_image for character Hero (pending)")
+        ]
+        image = live_queue.enqueue_asset(live_project, "character", "hero")
+        second = live_queue.enqueue_run(live_project, scene, "run", step="keyframe", shot="shot_02")
+        # From here the image is being made, or is made, so the first job doesn't end without the second shot.
+        worker.schedule()
+    finally:
+        gate.opened.set()
+
+    run_until_idle(worker, live_queue, live_project)
+
+    finished = [live_queue.get(job.id) for job in (every, image, second)]
+    assert [(job.status, job.error) for job in finished] == [("succeeded", None)] * 3
+    takes = [len(live_pipeline.slot(live_project, scene, "keyframe", shot=each).takes)
+             for each in ("shot_01", "shot_02")]
+    assert takes == [1, 1]
+    assert len([request for request in kit.calls_of(ModelType.IMAGE)
+                if request.prompt.startswith("The hero looks up")]) == 1
+
+
 def test_a_scene_run_makes_an_effect_once_its_lengthened_shots_video_is_made(live_pipeline, live_queue, live_project,
                                                                              kit):
     tower = {"visual": "A bell tower", "seconds": 4, "sounds": [LATE_BELL]}

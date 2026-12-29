@@ -646,6 +646,24 @@ def test_a_run_of_effects_that_are_all_refused_makes_nothing_and_says_why(pipeli
     assert kit.calls_of(ModelType.SOUND) == []
 
 
+def test_a_run_of_every_effect_leaves_out_a_refused_one_and_one_whose_voice_isnt_made(
+    pipeline, queue, unwaiting_worker, project_id, kit
+):
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(SOUNDY)
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    pipeline.run(project_id, scene, "voice", shot="shot_01")
+    move_effect(pipeline, project_id, scene, "sfx_01", 5.0)
+
+    job = run_effects(queue, unwaiting_worker, project_id, scene)
+
+    assert (job.status, job.error) == (
+        "failed", f"Everything else it could make is made, but {late_error(1, 1)} (and 1 more failed)"
+    )
+    assert effects_done(job) == ["sfx_02"]
+    assert len(kit.calls_of(ModelType.SOUND)) == 1
+
+
 def test_a_redo_of_every_effect_leaves_the_refused_one_its_take(pipeline, queue, unwaiting_worker, project_id, scene):
     pipeline.run(project_id, scene, "sound_effect")
     move_shutter(pipeline, project_id, scene, 5.0)

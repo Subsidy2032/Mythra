@@ -20,8 +20,8 @@ import { andList, type EntryKind } from "@/lib/project-form";
 // from the API's rules (StepInfo), so a new step needs no change here.
 
 /**
- * Where a cell stands: the API's state, or, while a job covers it, queued or making; waiting when it needs work but
- * what it's made from isn't done yet.
+ * Where a cell stands: the API's state, or, while a job covers it and doesn't leave it out (leavesOut), queued or
+ * making; waiting when it needs work but what it's made from isn't done yet.
  */
 export type CellState = SlotState | "waiting" | "queued" | "making";
 
@@ -66,10 +66,13 @@ export function sceneProblem({ sceneVideo, captions }: Board): string | null {
 /**
  * Whether a scene run stops before the output: it waits, directly or through what it's made from, for reference
  * images (which a run doesn't make), for something the user has to do or for what a step refuses to make
- * (SlotStatus.waits_for), or needs the user or is refused itself.
+ * (SlotStatus.waits_for), or needs the user or is refused itself. coming: whether a reference image (or set) is queued
+ * or being made, which a run waits for, so what waits only for those isn't held. Don't pass held itself to filter or
+ * some: the index would become coming.
  */
-export const held = (status: SlotStatus) =>
-  status.needs !== null || status.refusal !== null || status.waits_for.length > 0;
+export const held = (status: SlotStatus, coming: (image: Output) => boolean = () => false) =>
+  status.needs !== null || status.refusal !== null ||
+  !status.waits_for.every((each) => each.target.asset_kind !== null && coming(each));
 
 /**
  * Whether the user turned the output off (its needed setting), so it isn't needed: unlike one the script makes
@@ -122,12 +125,22 @@ const PRIORITY: CellState[] = ["making", "failed", "queued", "stale", "pending",
 
 const TARGET_FIELDS = ["scene", "shot", "effect", "asset_kind", "asset_id", "image"] as const;
 
-/** Whether a job's target (one of its current or its progress) is the status's. */
-function isTarget(jobTarget: JobTarget, status: SlotStatus): boolean {
+/** Whether a job's target (one of its current or its progress) is the output, such as a status's. */
+function isTarget(jobTarget: JobTarget, output: Output): boolean {
   return (
-    jobTarget.step === status.step &&
-    TARGET_FIELDS.every((field) => (jobTarget[field] ?? null) === (status.target[field] ?? null))
+    jobTarget.step === output.step &&
+    TARGET_FIELDS.every((field) => (jobTarget[field] ?? null) === (output.target[field] ?? null))
   );
+}
+
+/**
+ * The one output of a job that makes a reference image's new take or changes a take, which it works on whatever state
+ * that's in; null for a job that looks for what to make.
+ */
+function ownOutput(job: Job): JobTarget | null {
+  if (job.kind !== "generate_asset" && job.kind !== "change_take") return null;
+  const { scene, shot, effect, asset_kind, asset_id, asset_image: image } = job;
+  return { step: job.step ?? "", scene, shot, effect, asset_kind, asset_id, image };
 }
 
 /**
@@ -137,11 +150,8 @@ function isTarget(jobTarget: JobTarget, status: SlotStatus): boolean {
 function covers(job: Job, status: SlotStatus): boolean {
   if (job.progress.some((done) => isTarget(done, status))) return false;
   const { target } = status;
-  // A reference image's new take, or a change of a take: its one output, whatever state it's in.
-  if (job.kind === "generate_asset" || job.kind === "change_take") {
-    const { scene, shot, effect, asset_kind, asset_id, asset_image: image } = job;
-    return isTarget({ step: job.step ?? "", scene, shot, effect, asset_kind, asset_id, image }, status);
-  }
+  const own = ownOutput(job);
+  if (own) return isTarget(own, status);
   // The whole film's: its outputs, as far as they need work, never a scene's.
   if (job.kind === "make_film") return isProject(target) && needsWork(status.state);
   if (job.scene !== target.scene) return false;
@@ -154,6 +164,44 @@ function covers(job: Job, status: SlotStatus): boolean {
     (job.kind === "redo" || needsWork(status.state))
   );
 }
+
+/**
+ * Whether a run of several outputs leaves out one it covers, as things are (held): it then shows as it stands, and its
+ * takes say why. What waits for something the run makes first isn't held, so it's queued. If that changes while the run
+ * goes on, its status says so by then. A job of that one output is still its own, though it may fail at once, so it
+ * isn't queued twice. jobs: the project's that haven't finished: the run waits for a reference image that one of them
+ * is making now, or that one queued before the run is to make, as the worker does (_candidates and _claim in
+ * server/production/worker.py), but not for one queued after it.
+ */
+function leavesOut(job: Job, status: SlotStatus, jobs: Job[]): boolean {
+  if (job.kind !== "run_all" && job.kind !== "run" && job.kind !== "redo") return false;
+  const { shot, effect } = status.target;
+  if (job.kind !== "run_all" && job.shot === shot && job.effect === effect) return false;
+  return held(status, (image) =>
+    jobs.some((each) => {
+      const own = ownOutput(each);
+      if (own === null || !isTarget(own, image)) return false;
+      return each.id < job.id || each.current.some((target) => isTarget(target, image));
+    }),
+  );
+}
+
+/**
+ * Whether a run going on leaves the output out for now. It would still go on from it once it's done, so a take changed
+ * or cropped meanwhile could have the run make, and pay for, what "Run scene" said it leaves out, and then make the
+ * output itself again. Making it is another matter: it's what the run would do, and only one of the two does. A scene
+ * run makes again what it made already, once an edit puts that out of date, so what it has done doesn't count here. One
+ * asked to stop goes on from nothing.
+ */
+export function leftOutOfRun(status: SlotStatus, jobs: Job[]): boolean {
+  return jobs.some((job) => {
+    const ahead = job.kind === "run_all" ? { ...job, progress: [] } : job;
+    return !job.cancel_requested && covers(ahead, status) && leavesOut(job, status, jobs);
+  });
+}
+
+/** Why a take can't be changed or cropped while leftOutOfRun. */
+export const LEFT_OUT_WAITS = "Wait until the run that leaves it out is done, since it would go on from the new take";
 
 /**
  * Whether a job is making an exclusive step's output (the script), which the API saves no edit of the project beside.
@@ -188,7 +236,7 @@ export function cellState(status: SlotStatus, jobs: Job[]): CellState {
   if (status.state === "skipped") return "skipped";
   const making = jobs.some((job) => job.status === "running" && job.current.some((each) => isTarget(each, status)));
   if (making) return "making";
-  if (jobs.some((job) => covers(job, status))) return "queued";
+  if (jobs.some((job) => covers(job, status) && !leavesOut(job, status, jobs))) return "queued";
   if (needsWork(status.state) && !status.ready) return "waiting";
   return status.state;
 }
@@ -310,15 +358,41 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
 /**
  * What a step's button in the strip makes, in words, and what it leaves out since the step refuses to make it, with
  * why: "Make the 2 sound effects that can be made now; 1 can't be made as the scene is now: Effect 2 starts at 5s…".
- * sceneName: what the project's workflow calls a scene.
+ * With none it can make, how many it can't, unless that's all of them. sceneName: what the project's workflow calls a
+ * scene.
  */
-export function stepRunTitle({ step, runnable, refused }: StepProgress, sceneName: string): string {
+export function stepRunTitle({ step, total, runnable, refused }: StepProgress, sceneName: string): string {
   const count = runnable.length === 1 ? "the one" : `the ${runnable.length}`;
   const makes = `Make ${count} ${step.label.toLowerCase()} that can be made now`;
   if (!refused.length) return makes;
+  const why = whyRefused(refused, sceneName);
+  if (runnable.length) return `${makes}; ${refused.length} ${why}`;
+  return refused.length < total ? `${step.label}: ${refused.length} ${why}` : `${step.label} ${why}`;
+}
+
+/**
+ * What the title of "Make the reference images" or "Make the sets" says: makes, which is what it makes, then how many
+ * their step refuses to make, with why. With none it can make, it says that the others are being made, or that they
+ * can't be. what: what they are ("The sets").
+ */
+export function toMakeTitle(
+  { toMake, making, refused }: { toMake: Output[]; making: boolean; refused: { count: number; why: string } | null },
+  what: string,
+  makes: string,
+): string {
+  if (toMake.length) return refused ? `${makes} ${refused.count} ${refused.why}` : makes;
+  if (refused && !making) return `${what} ${refused.why}`;
+  const onTheirWay = `${what} it waits for are being made`;
+  return refused ? `${onTheirWay}; ${refused.count} ${refused.why}` : onTheirWay;
+}
+
+/**
+ * Why outputs that their step refuses to make (at least one) aren't made, to say after what they are, with the first
+ * one's reason: "can't be made as the scene is now: Effect 2 starts at 5s… (and 1 more)". sceneName: as in stepRunTitle.
+ */
+export function whyRefused(refused: Cell[], sceneName: string): string {
   const more = refused.length > 1 ? ` (and ${refused.length - 1} more)` : "";
-  const why = `can't be made as the ${sceneName} is now: ${refused[0].status.refusal}${more}`;
-  return runnable.length ? `${makes}; ${refused.length} ${why}` : `${step.label} ${why}`;
+  return `can't be made as the ${sceneName} is now: ${refused[0].status.refusal}${more}`;
 }
 
 /** Every one of a scene's outputs on the board but its reference images and set. */
@@ -361,8 +435,7 @@ export function runMayMake(board: Board): StepCount[] {
   const outputs = sceneOutputs(board);
   const next = outputs.filter(
     ({ status }) =>
-      needsWork(status.state) && status.needs === null && status.refusal === null && status.waits_for.length > 0 &&
-      status.waits_for.every((each) => coming.has(outputKey(each))),
+      needsWork(status.state) && held(status) && !held(status, (each) => coming.has(outputKey(each))),
   );
   const made = new Set([...runMakes(board), ...next].map(({ key }) => key));
   for (const key of coming) made.add(key);
@@ -405,10 +478,18 @@ export function waitingImages(board: Board): Cell[] {
  * Of the reference images (or sets) a scene waits for, those "Make the reference images" ("Make the sets") queues: not
  * made yet, failed or out of date. One that's queued or being made is left out, so it isn't queued twice, and so is
  * one that waits itself: a must-match prop's image, which waits for the user to upload it, and a set, which waits for
- * its location's images.
+ * its location's images. So is one its step refuses to make (imagesRefused), whose job would only fail.
  */
 export function imagesToMake(images: Cell[]): Cell[] {
-  return images.filter((cell) => NEEDS_WORK.includes(cell.state as SlotState));
+  return images.filter((cell) => NEEDS_WORK.includes(cell.state as SlotState) && cell.status.refusal === null);
+}
+
+/**
+ * Of the reference images (or sets) a scene waits for, those no job has that need work and that their step refuses to
+ * make as things are (SlotStatus.refusal).
+ */
+export function imagesRefused(images: Cell[]): Cell[] {
+  return images.filter((cell) => NEEDS_WORK.includes(cell.state as SlotState) && cell.status.refusal !== null);
 }
 
 /** Of the reference images that outputs wait for, those a scene run doesn't wait for: neither queued nor being made. */

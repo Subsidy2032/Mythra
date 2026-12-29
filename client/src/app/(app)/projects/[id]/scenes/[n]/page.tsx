@@ -28,6 +28,7 @@ import {
   buildBoard,
   editsWait,
   held,
+  imagesRefused,
   imagesToAskFor,
   imagesToMake,
   makingInScene,
@@ -39,6 +40,7 @@ import {
   shotWaitsFor,
   waitingImages,
   waitingOnUser,
+  whyRefused,
   type Cell,
 } from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
@@ -113,16 +115,18 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
     return `${unknown ? "at least " : "about "}${formatCost(cost, costs.currency)}`;
   };
   // The reference images and sets the scene's outputs wait for, which a run doesn't make: "Make the reference images"
-  // and "Make the sets" queue those they can, and the shots that wait say which.
+  // and "Make the sets" queue those they can and say why the others can't be made, and the shots that wait say which.
   const imageName = (cell: Cell) => referenceName(project, cell.status.target);
   const waited = waitingImages(board);
   const toMakeOf = (cells: Cell[]) => {
     const toMake = imagesToMake(cells);
+    const refused = imagesRefused(cells);
     return {
       toMake: toMake.map(({ status }) => ({ step: status.step, target: status.target })),
       names: toMake.map(imageName),
       cost: priced(toMake.map((cell) => cell.key)),
       making: cells.some((cell) => cell.state === "queued" || cell.state === "making"),
+      refused: refused.length ? { count: refused.length, why: whyRefused(refused, workflow.names.scene) } : null,
     };
   };
   const shotsWaiting = board.shots

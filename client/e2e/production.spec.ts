@@ -190,6 +190,12 @@ test("running the scene while its reference images are made says what it goes on
   await expect(dialog).toContainText("a line that comes out longer than its clip makes the clip longer, which costs more");
   // Its shots aren't said to wait until the images are checked, since the run won't.
   await expect(dialog).not.toContainText("It leaves out these shots");
+
+  // Nor do they show as waiting once it runs: they're its own to make, when the images are done.
+  await dialog.getByRole("button", { name: "Run" }).click();
+  await expect(page.getByRole("button", { name: "Running…" })).toBeDisabled();
+  await expect(shots(page).nth(1).getByRole("link", { name: "Keyframe: Queued" })).toBeVisible();
+  await expect(shots(page).nth(2).getByRole("link", { name: "Keyframe: Queued" })).toBeVisible();
 });
 
 test("running the scene says what can't be made as it is, makes the rest and ends saying so", async ({ page, request }) => {
@@ -215,6 +221,9 @@ test("running the scene says what can't be made as it is, makes the rest and end
   // The jobs bar says it while the run goes on.
   await moveJobs(request, "start");
   await expect(jobsBar(page)).toContainText(`Sound effects · Scene 1, Shot 1, Effect 1: ${late} (and 1 more waiting)`);
+  // What it leaves out shows as it stands, not as queued.
+  await expect(page.getByRole("link", { name: "Subtitles: Not made yet" })).toBeVisible();
+  await expect(shots(page).nth(1).getByRole("link", { name: "Keyframe: Waiting" })).toBeVisible();
   await moveJobs(request, "finish");
 
   await expect(jobsBar(page).getByRole("alert")).toContainText(
@@ -498,6 +507,9 @@ test("a step runs from the strip past what can't be made", async ({ page, reques
   await expect(jobsBar(page)).toContainText("Sound effects · Scene 1");
   await moveJobs(request, "start");
   await expect(jobsBar(page)).toContainText(`Sound effects · Scene 1, Shot 1, Effect 1: ${late}`);
+  // While the job has the other, there's nothing else to make, and the button still says why.
+  await expect(make).toBeDisabled();
+  await expect(make).toHaveAttribute("title", `Sound effects: 1 can't be made as the scene is now: ${late}`);
   await moveJobs(request, "finish");
 
   await expect(jobsBar(page).getByRole("alert")).toContainText(
@@ -507,7 +519,28 @@ test("a step runs from the strip past what can't be made", async ({ page, reques
   expect(jobs.map((job: { kind: string; shot: string | null }) => [job.kind, job.shot])).toEqual([["run", null]]);
   await expect(effects).toContainText("1/2");
   await expect(make).toBeDisabled();
-  await expect(make).toHaveAttribute("title", `Sound effects can't be made as the scene is now: ${late}`);
+  await expect(make).toHaveAttribute("title", `Sound effects: 1 can't be made as the scene is now: ${late}`);
+});
+
+test("a take of what a run leaves out can't be changed until the run is done", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await call("POST", "/projects/night-signal/characters", { data: { name: "Kane", description: "A captain" } });
+  const script = await call("GET", "/projects/night-signal/scenes/1/script");
+  Object.assign(script.shots[1], { visual: "Mara and Kane look up", characters: ["mara", "kane"] });
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: script });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await moveJobs(request, "start");
+  await openScene(page);
+  await shots(page).nth(2).getByRole("link", { name: "Keyframe: Waiting" }).click();
+  await drawer(page).getByLabel(/Change take 1/).fill("Remove the water drops");
+
+  // The run would go on from the changed keyframe to the video, which it said it leaves out.
+  const change = drawer(page).getByRole("button", { name: "Change take 1" });
+  await expect(change).toBeDisabled();
+  await expect(change).toHaveAttribute("title", /^Wait until the run that leaves it out is done/);
+  await moveJobs(request, "finish");
+  await expect(change).toBeEnabled();
 });
 
 test("a failed job says why, and stopping cancels what waits", async ({ page, request }) => {

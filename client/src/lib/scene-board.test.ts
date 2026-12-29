@@ -11,8 +11,10 @@ import {
   editsWait,
   filmStep,
   filmWaitsFor,
+  imagesRefused,
   imagesToAskFor,
   imagesToMake,
+  leftOutOfRun,
   makingInScene,
   outputKey,
   parseOutputKey,
@@ -28,6 +30,8 @@ import {
   turnedOff,
   waitingImages,
   waitingOnUser,
+  toMakeTitle,
+  whyRefused,
   type Cell,
 } from "@/lib/scene-board";
 import { apiJob } from "@/test/models";
@@ -163,6 +167,19 @@ it("says why the scene can't be put together when its captions are what's refuse
   expect(sceneProblem(board({ ready: false }))).toBeNull();
   // Its own problem comes first.
   expect(sceneProblem(board({}, { state: "failed", ready: true, message: "The music ends early" }))).toBe("The music ends early");
+});
+
+it("says why the scene can't be put together while a run that leaves it out goes on", () => {
+  const refusal = "The dissolve doesn't fit";
+  const refused = { state: "stale", message: refusal, refusal } as const;
+  const captions = status("subtitles", {}, refused);
+  const waits_for = [{ step: captions.step, target: captions.target }];
+  const statuses = [...STATUS, captions, status("assembly", {}, { state: "stale", ready: false, waits_for })];
+  const problem = (jobs: Job[]) => sceneProblem(buildBoard(STEPS, statuses, SCRIPT, jobs));
+
+  expect(problem([job({ status: "running" })])).toBe(refusal);
+  // A job of the captions alone tries them, and says itself what's wrong.
+  expect(problem([job({ kind: "run", step: "subtitles" })])).toBeNull();
 });
 
 it("says what's wrong with an output a player shows, but not that it waits for what it's made from", () => {
@@ -312,9 +329,49 @@ it("says apart what a step can make now and what it refuses to, with why", () =>
   expect(stepRunTitle(only, "spot")).toBe(`Sound effects can't be made as the spot is now: ${late} (and 1 more)`);
 
   expect(stepRunTitle(effects([null]), "scene")).toBe("Make the one sound effects that can be made now");
-  // While a job has the step, the button has nothing to say of either.
+  // While a job has the step, there's nothing else to make, and what the job leaves out still says why.
   const queued = effects([late, null], [job({ kind: "run", step: "sound_effect" })]);
-  expect([queued.runnable, queued.refused]).toEqual([[], []]);
+  expect([keys(queued.runnable), keys(queued.refused)]).toEqual([[], ["sound_effect/shot_01/sfx_01"]]);
+  // The other is on its way, so it isn't said of both.
+  expect(stepRunTitle(queued, "scene")).toBe(`Sound effects: 1 can't be made as the scene is now: ${late}`);
+});
+
+it("leaves out of the reference images to make those their step refuses", () => {
+  const pending = { state: "pending", selected: null, takes: 0 } as const;
+  const ratio = "fake/image can't make 21:9; choose another ratio or model";
+  const refused = { ...pending, refusal: ratio, message: ratio };
+  const mara = reference("mara", pending);
+  const tom = reference("tom", refused);
+  const town = { scene: null, asset_kind: "location", asset_id: "town" } as const;
+  const set = status("set", town, refused);
+  const waits_for = [mara, tom, set].map(({ step, target }) => ({ step, target }));
+  const statuses = [status("script"), mara, tom, set, status("keyframe", { shot: "shot_01" }, { ...pending, ready: false, waits_for })];
+  const images = (jobs: Job[]) => waitingImages(buildBoard(STAGED, statuses, SCRIPT, jobs));
+  const keys = (cells: Cell[]) => cells.map(({ key }) => key);
+
+  expect(keys(imagesToMake(images([])))).toEqual(["reference_image/character/mara"]);
+  expect(keys(imagesRefused(images([])))).toEqual(["reference_image/character/tom", "set/location/town"]);
+  expect(whyRefused(imagesRefused(images([])), "spot")).toBe(`can't be made as the spot is now: ${ratio} (and 1 more)`);
+  // The shots wait for them all the same.
+  expect(imagesToAskFor(images([])).length).toBe(3);
+
+  // One with a job of its own is that job's, refused or not.
+  const own = job({ kind: "generate_asset", scene: null, step: "reference_image", asset_kind: "character", asset_id: "tom" });
+  expect(keys(imagesToMake(images([own])))).toEqual(["reference_image/character/mara"]);
+  expect(keys(imagesRefused(images([own])))).toEqual(["set/location/town"]);
+  expect(whyRefused(imagesRefused(images([own])), "spot")).toBe(`can't be made as the spot is now: ${ratio}`);
+});
+
+it("says what the button of the reference images makes, and what it can't", () => {
+  const toMake = [{ step: "reference_image", target: { ...NO_TARGET, scene: null, asset_kind: "character" as const, asset_id: "mara" } }];
+  const refused = { count: 2, why: "can't be made as the scene is now: it's too wide (and 1 more)" };
+  const title = (images: Parameters<typeof toMakeTitle>[0]) => toMakeTitle(images, "The sets", "Makes the set.");
+
+  expect(title({ toMake, making: false, refused: null })).toBe("Makes the set.");
+  expect(title({ toMake, making: true, refused })).toBe(`Makes the set. 2 ${refused.why}`);
+  expect(title({ toMake: [], making: false, refused })).toBe(`The sets ${refused.why}`);
+  expect(title({ toMake: [], making: true, refused })).toBe(`The sets it waits for are being made; 2 ${refused.why}`);
+  expect(title({ toMake: [], making: true, refused: null })).toBe("The sets it waits for are being made");
 });
 
 it("lists apart what a run may go on to make: what it puts out of date, and what waits for images being made", () => {
@@ -408,6 +465,92 @@ it("shows what a job is making, and what it will make", () => {
   const changeImage = { ...image, kind: "change_take" as const, take: 2, change: "A hat" };
   expect(cellState(reference("mara"), [changeImage])).toBe("queued");
   expect(cellState(reference("mara", { target: { ...NO_TARGET, scene: null, asset_kind: "character", asset_id: "mara", image: "side" } }), [changeImage])).toBe("done");
+});
+
+it("shows what a run leaves out as it stands, and as queued what it goes on to", () => {
+  const pending = { state: "pending", selected: null, takes: 0 } as const;
+  const waiting = { ...pending, ready: false };
+  const refusal = "Effect 1 starts at 5s but Shot 1's clip is 4s; move it or lengthen the shot";
+  const outputOf = ({ step, target }: SlotStatus) => ({ step, target });
+  const effect = status("sound_effect", { shot: "shot_01", effect: "sfx_01" }, { ...pending, refusal, message: refusal });
+  const mara = reference("mara", pending);
+  const lipsync = status("lipsync", { shot: "shot_01" }, { ...waiting, needs: "Mark the speaker's face on the keyframe" });
+  const keyframe = status("keyframe", { shot: "shot_01" }, { ...waiting, waits_for: [outputOf(mara)] });
+  const scene = status("assembly", {}, { ...waiting, waits_for: [outputOf(effect)] });
+  const run = job({ id: 5, status: "running" });
+
+  expect(cellState(effect, [run])).toBe("pending");
+  expect(cellState({ ...effect, state: "stale" }, [run])).toBe("stale");
+  expect(cellState(lipsync, [run])).toBe("waiting");
+  expect(cellState(keyframe, [run])).toBe("waiting");
+  expect(cellState(scene, [run])).toBe("waiting");
+  // What waits for something the run makes first.
+  expect(cellState(status("video", { shot: "shot_01" }, waiting), [run])).toBe("queued");
+
+  // The run waits for an image that's on its way, by a job of its own, and then goes on, but not to what's refused.
+  const image = job({ id: 2, kind: "generate_asset", scene: null, step: "reference_image", asset_kind: "character", asset_id: "mara" });
+  expect(cellState(keyframe, [run, image])).toBe("queued");
+  expect(cellState(keyframe, [run, { ...image, kind: "change_take", take: 1, change: "A hat" }])).toBe("queued");
+  expect(cellState(keyframe, [run, { ...image, asset_id: "tom" }])).toBe("waiting");
+  // It doesn't wait for one queued after it, unless that's being made already.
+  const later = { ...image, id: 6 };
+  expect(cellState(keyframe, [run, later])).toBe("waiting");
+  expect(cellState(keyframe, [run, { ...later, status: "running", current: [outputOf(mara)].map(({ step, target }) => ({ step, ...target })) }])).toBe("queued");
+  expect(cellState({ ...scene, waits_for: [outputOf(mara), outputOf(effect)] }, [run, image])).toBe("waiting");
+  // Only images are waited for so: a change of a take the user has something to do for first isn't one on its way.
+  const change = job({ id: 3, kind: "change_take", step: "lipsync", shot: "shot_01", take: 1, change: "Slower" });
+  expect(cellState({ ...scene, waits_for: [outputOf(lipsync)] }, [run, change])).toBe("waiting");
+
+  // A run or a redo of the whole step, and one of all of a shot's effects.
+  for (const each of [
+    job({ kind: "run", step: "sound_effect" }),
+    job({ kind: "redo", step: "sound_effect" }),
+    job({ kind: "run", step: "sound_effect", shot: "shot_01" }),
+  ]) {
+    expect(cellState(effect, [each])).toBe("pending");
+    expect(cellState({ ...effect, refusal: null, message: null }, [each])).toBe("queued");
+  }
+});
+
+it("tells the outputs a run leaves out, whose takes it would go on from once they're changed", () => {
+  const stale = { state: "stale", ready: false } as const;
+  const image = { step: "reference_image", target: { ...NO_TARGET, scene: null, asset_kind: "character" as const, asset_id: "mara" } };
+  const keyframe = status("keyframe", { shot: "shot_01" }, { ...stale, waits_for: [image] });
+  const run = job({ status: "running" });
+
+  expect(leftOutOfRun(keyframe, [run])).toBe(true);
+  expect(leftOutOfRun(keyframe, [job({ kind: "run", step: "keyframe" })])).toBe(true);
+  expect(leftOutOfRun(keyframe, [])).toBe(false);
+  // Another scene's run, another step's, and what the run makes or that's done.
+  expect(leftOutOfRun(keyframe, [{ ...run, scene: 2 }, job({ kind: "run", step: "voice" })])).toBe(false);
+  expect(leftOutOfRun({ ...keyframe, waits_for: [] }, [run])).toBe(false);
+  expect(leftOutOfRun(status("keyframe", { shot: "shot_01" }), [run])).toBe(false);
+
+  // A scene run would make again what it made before an edit put it out of date; a step's run makes each output once.
+  const progress = [{ step: "keyframe", ...keyframe.target }];
+  expect(leftOutOfRun(keyframe, [{ ...run, progress }])).toBe(true);
+  expect(leftOutOfRun(keyframe, [job({ kind: "run", step: "keyframe", progress })])).toBe(false);
+  expect(leftOutOfRun(keyframe, [{ ...run, cancel_requested: true }])).toBe(false);
+});
+
+it("keeps an output queued for a job of its own, refused or not", () => {
+  const refusal = "It can't be made as things are";
+  const refused = { state: "pending", selected: null, takes: 0, message: refusal, refusal } as const;
+  const effect = status("sound_effect", { shot: "shot_01", effect: "sfx_01" }, refused);
+  const own = job({ id: 2, kind: "run", step: "sound_effect", shot: "shot_01", effect: "sfx_01" });
+
+  expect(cellState(effect, [own])).toBe("queued");
+  expect(cellState(effect, [{ ...own, kind: "redo" }])).toBe("queued");
+  // Also beside a run that leaves it out.
+  expect(cellState(effect, [job({ status: "running" }), own])).toBe("queued");
+  // The scene has one of its own outputs of each step, so a run of the step is that output's.
+  expect(cellState(status("subtitles", {}, refused), [job({ kind: "run", step: "subtitles" })])).toBe("queued");
+  const image = job({ kind: "generate_asset", scene: null, step: "reference_image", asset_kind: "character", asset_id: "mara" });
+  expect(cellState(reference("mara", refused), [image])).toBe("queued");
+  // The film's job is its outputs' own, though they wait for the scenes.
+  const waits_for = [{ step: "assembly", target: NO_TARGET }];
+  const makeFilm = job({ kind: "make_film", scene: null, step: null });
+  expect(cellState(film("film", { state: "pending", ready: false, waits_for }), [makeFilm])).toBe("queued");
 });
 
 it("names each output by a key the URL can carry, and reads it back", () => {

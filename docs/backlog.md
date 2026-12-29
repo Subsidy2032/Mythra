@@ -287,7 +287,6 @@ A public demo (`docs/demo.md`) runs only the mock models for guests, who see onl
 - **Visitors who aren't people.** "Try the demo" is a form, which most crawlers don't send, and each address starts a few guests an hour; a bot with many addresses could still fill `max_guests`. A challenge (Cloudflare Turnstile, say) would stop it.
 - **The address throttle is per process.** It counts in the API process's memory, so several API processes would each allow the count, and a restart forgets it.
 - **A guest's job IDs count everyone's jobs.** Job IDs come from one sequence and a guest is given their own, so they can tell how many jobs the demo has queued, and how many others queued between two of theirs. Nothing more follows from it: any job that isn't theirs answers as one that isn't there. IDs per project, or random ones, would hide it.
-- **A guest can ask whether an ID is taken.** `POST /projects` with an `"id"` of a guest's own choosing uses it as it is, without the random suffix, so the 400 for one that's taken tells them of someone else's project. The client never sends one, and the demo's API is only reached through the client. The API could add the suffix to it too, or refuse an `"id"` from a guest.
 
 ### More for workflows
 Projects run a workflow from a file (`server/workflows/`, `docs/workflows.md`): which steps run, which step makes each kind of sound (on its own or with the video), what the script writes, what a project and a scene are called, and options a project picks. What's left:

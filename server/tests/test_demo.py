@@ -221,6 +221,61 @@ def test_nothing_tells_a_guest_of_anothers_project(pipeline, queue, users, monke
     assert pipeline.store.project_owner("my-film-abc123") != pipeline.store.project_owner("my-film-def456")
 
 
+def choose(client: TestClient, headers: dict, project_id: str, **more) -> tuple[int, bytes]:
+    """The answer to creating a project with an ID of the user's own choosing."""
+    body = {"title": "Another", "premise": "A test.", "id": project_id, **more}
+    response = client.post("/projects", json=body, headers=headers)
+    return response.status_code, response.content
+
+
+def test_a_guest_cant_choose_a_project_id(pipeline, queue, users, suffix):
+    users.create_user("admin", "admin-password")
+    with demo_app(pipeline, queue, users) as client:
+        admin = {"Authorization": f"Bearer {users.login('admin', 'admin-password').token}"}
+        first, second = as_guest(client), as_guest(client)
+        assert create(client, admin) == "my-film"
+        assert create(client, first) == "my-film-abc123"
+        assert create(client, second, "Own") == "own-abc123"
+
+        # One that an account's project has, another guest's, their own, and one that's free: the same answer, whole.
+        refused = (400, b'{"detail":"A project\'s ID is made from its title in this demo. Leave out the \\"id\\"."}')
+        for project_id in ("my-film", "my-film-abc123", "own-abc123", "free"):
+            assert choose(client, second, project_id) == refused, project_id
+        # Refused before anything else of the project is looked at: a workflow that isn't there is said only of an ID
+        # that isn't taken.
+        assert choose(client, second, "my-film", workflow="no-such") == refused
+        assert choose(client, second, "free", workflow="no-such") == refused
+        assert b"No workflow 'no-such'" in choose(client, admin, "free", workflow="no-such")[1]
+        # Null is leaving it out.
+        made = client.post("/projects", json={"title": "Another", "premise": "A test.", "id": None}, headers=second)
+        assert (made.status_code, made.json()["id"]) == (201, "another-abc123")
+        mine = [each["id"] for each in client.get("/projects", headers=second).json()]
+    assert sorted(mine) == ["another-abc123", "own-abc123"]
+    assert pipeline.store.project_ids() == ["another-abc123", "my-film", "my-film-abc123", "own-abc123"]
+
+
+def test_a_guest_who_has_all_their_projects_is_told_so_whatever_id_they_send(pipeline, queue, users, suffix):
+    with demo_app(pipeline, queue, users, max_projects=1) as client:
+        first, second = as_guest(client), as_guest(client)
+        assert create(client, first) == "my-film-abc123"
+        assert create(client, second, "Own") == "own-abc123"
+        full = client.post("/projects", json={"title": "Another", "premise": "A test."}, headers=second)
+        assert full.json() == {"detail": "A guest can keep 1 projects at once in this demo. Delete one first."}
+        for project_id in ("my-film-abc123", "own-abc123", "free"):
+            assert choose(client, second, project_id) == (400, full.content), project_id
+
+
+def test_an_account_still_chooses_a_project_id_in_a_demo(pipeline, queue, users, suffix):
+    users.create_user("admin", "admin-password")
+    with demo_app(pipeline, queue, users) as client:
+        admin = {"Authorization": f"Bearer {users.login('admin', 'admin-password').token}"}
+        assert create(client, as_guest(client)) == "my-film-abc123"
+        taken = (400, b'{"detail":"Project \'my-film-abc123\' already exists"}')
+        assert choose(client, admin, "my-film-abc123") == taken
+        assert choose(client, admin, "chosen")[0] == 201
+    assert pipeline.store.project_ids() == ["chosen", "my-film-abc123"]
+
+
 def test_a_guests_title_can_be_in_any_script(pipeline, queue, users, suffix):
     with demo_app(pipeline, queue, users) as client:
         assert create(client, as_guest(client), "לילה") == "project-2642b4-abc123"

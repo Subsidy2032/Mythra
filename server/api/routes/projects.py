@@ -34,7 +34,7 @@ from server.api.schemas import (
     VoiceChoice,
 )
 from server.constants.ai_platforms import ModelType
-from server.deployment.demo import guest_id_suffix
+from server.deployment.demo import DemoLimitError, guest_id_suffix
 from server.production.models import Character, Location, ModelChoice, Project, Prop, Shot
 from server.production.uploads import MEDIA_TYPES
 from server.production.workflow import workflow_files
@@ -64,7 +64,11 @@ def list_projects(pipeline: PipelineDep, user: CurrentUserDep) -> list[ProjectSu
 @router.post("/projects", status_code=201, dependencies=[ProjectRoom])
 def create_project(body: ProjectCreate, pipeline: PipelineDep, user: CurrentUserDep) -> Project:
     """A project owned by the user. Its ID, made from the title, gets a number when a project of another title has it; a
-    guest's ends with a random suffix instead, so guests' titles never clash."""
+    guest's ends with a random suffix instead, so guests' titles never clash. A guest can't give an ID of their own:
+    the refusal of one that's taken would tell them of someone else's project, so any is refused, before it's looked
+    up."""
+    if user.guest and body.id is not None:
+        raise DemoLimitError('A project\'s ID is made from its title in this demo. Leave out the "id".')
     models = {model_type: ModelChoice(**choice.model_dump()) for model_type, choice in body.models.items()}
     return pipeline.create_project(
         body.title,

@@ -472,7 +472,9 @@ class Pipeline:
 
         Without project_id, its ID is made from the title, with a number when a project of another title has it; one of
         the same title refuses this one. With new_id_suffix, which makes a random suffix each time, it ends with one
-        instead (a guest's projects do, so guests' titles never clash; see new_project_id).
+        instead (a guest's projects do, so guests' titles never clash; see new_project_id). A project_id that's given
+        is used as it is, without a suffix, and refused when a project has it, which is why the API takes none from a
+        guest.
         """
         given = project_id
         if project_id is None:

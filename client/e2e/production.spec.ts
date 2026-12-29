@@ -564,6 +564,50 @@ test("a failed job says why, and stopping cancels what waits", async ({ page, re
   ]);
 });
 
+test("stopping a run shows what it hasn't started as it stands, to be made again", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await moveJobs(request, "start");
+  await openScene(page);
+  const strip = page.getByRole("navigation", { name: "Steps" });
+  const voice = strip.getByRole("listitem").filter({ hasText: "Voice" });
+  const make = voice.getByRole("button", { name: "Make voice" });
+  const effects = strip.getByRole("listitem").filter({ hasText: "Sound effects" });
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1, Shot 1");
+  await expect(shots(page).nth(1).getByRole("link", { name: "Voice: Making…" })).toBeVisible();
+  await expect(shots(page).nth(2).getByRole("link", { name: "Voice: Queued" })).toBeVisible();
+  await expect(effects).toContainText("Queued");
+  // The run has both voices, so there's none to make.
+  await expect(make).toHaveCount(0);
+
+  await jobsBar(page).getByRole("button", { name: "Stop" }).click();
+  await expect(jobsBar(page).getByRole("button", { name: "Stopping once these finish…" })).toBeDisabled();
+  // It finishes the voice it's making and starts nothing more, so the other can be queued again.
+  await expect(shots(page).nth(1).getByRole("link", { name: "Voice: Making…" })).toBeVisible();
+  await expect(shots(page).nth(2).getByRole("link", { name: "Voice: Not made yet" })).toBeVisible();
+  // The sound effect waits for the voice, with no job to go on to it.
+  await expect(effects).toContainText("Waiting");
+  await make.click();
+  // The click returns before the page queues the job, so the jobs are only moved on once the page shows it.
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1, Shot 1 · 1 more queued");
+  await expect(shots(page).nth(2).getByRole("link", { name: "Voice: Queued" })).toBeVisible();
+  // The new job can be stopped too, though the run was asked to already.
+  await expect(jobsBar(page).getByRole("button", { name: "Stop" })).toBeEnabled();
+
+  // The run ends having made the one voice, and the new job makes the other.
+  await moveJobs(request, "finish");
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1 · waiting for a worker to start it");
+  await expect(voice).toContainText("1/2");
+  await moveJobs(request, "finish");
+  await expect(jobsBar(page)).toBeHidden();
+  await expect(voice).toContainText("2/2");
+  const jobs = (await apiState(request)).jobs.slice(-2);
+  expect(
+    jobs.map((job: { kind: string; step: string | null; status: string; progress: unknown[] }) =>
+      [job.kind, job.step, job.status, job.progress.length]),
+  ).toEqual([["run_all", null, "cancelled", 1], ["run", "voice", "succeeded", 1]]);
+});
+
 test("a job that failed before the page was loaded again still says why", async ({ page, request }) => {
   await project(request, { scripted: true });
   // No check gets through, so only the page itself can say that the job is gone.

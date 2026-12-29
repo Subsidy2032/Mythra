@@ -30,6 +30,12 @@ export const signature = (jobs: Job[]) =>
     jobs.map((job) => [job.id, job.status, job.cancel_requested, job.progress.length, job.current, job.waiting]),
   );
 
+/**
+ * Whether every unfinished job was asked to stop, so there's nothing left to stop: they finish what they're making.
+ * While one wasn't, such as one queued after the others were stopped, it can still be.
+ */
+export const allStopping = (jobs: Job[]) => jobs.every((job) => job.cancel_requested);
+
 /** What's known as the page opens. loaded: the jobs that hadn't finished when it was loaded. */
 export const opened = (loaded: Job[]): FollowedJobs => ({
   jobs: loaded,

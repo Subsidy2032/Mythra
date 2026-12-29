@@ -275,6 +275,11 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
             raise ClientNotFoundError(f"No client registered for {platform}/{model_type.value}") from None
 
     @classmethod
+    def is_registered(cls, platform: str, model_type: ModelType) -> bool:
+        """Whether the platform has a client for the type at all, which can run a model it doesn't list any more."""
+        return (platform, model_type) in BaseClient._registry
+
+    @classmethod
     def lists(cls, model_id: str) -> bool:
         """Whether the client lists the model in MODELS. One it doesn't list any more was dropped, and the next sync of
         the catalog retires it, unless it's its type's default."""

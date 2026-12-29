@@ -240,9 +240,9 @@ export default function ProjectForm({
   const [workflowProblem, setWorkflowProblem] = useState<string | null>(null);
   // The models chosen in the form. A saved project's types start without one: their steps keep the models they have.
   const [picked, setPicked] = useState<ModelChoices>(() => (saved ? {} : initialModels(models, rules.model_types)));
+  const own = saved && stepModels(saved.modelChoices, rules, workflow, models);
   // What the models in use can do is told from these: one that can't be chosen any more can still be in use.
   const known = [...models, ...unoffered];
-  const own = saved && stepModels(saved.modelChoices, rules, workflow, known);
   // The model in use of each type, which suggestions, voices and tracks go by.
   const ownModels = modelsByType(own ?? {});
   const chosenModels: ModelChoices = { ...ownModels, ...picked };

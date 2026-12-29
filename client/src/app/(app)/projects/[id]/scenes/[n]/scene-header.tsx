@@ -10,7 +10,7 @@ import { useNumbering } from "@/components/numbering";
 import type { Output } from "@/lib/api";
 import { scenePlace } from "@/lib/numbering";
 import { andList } from "@/lib/project-form";
-import { EDITS_WAIT } from "@/lib/scene-board";
+import { EDITS_WAIT, toMakeTitle } from "@/lib/scene-board";
 import { lengthNote } from "@/lib/scene-length";
 import { capitalized } from "@/lib/workflow";
 
@@ -29,18 +29,6 @@ type ToMake = {
   making: boolean;
   refused: { count: number; why: string } | null;
 };
-
-/**
- * What the title of "Make the reference images" or "Make the sets" says: makes, which is what it makes, then how many
- * their step refuses to make, with why. With none it can make, it says that the others are being made, or that they
- * can't be. what: what they are ("The sets").
- */
-function toMakeTitle({ toMake, making, refused }: ToMake, what: string, makes: string): string {
-  if (toMake.length) return refused ? `${makes} ${refused.count} ${refused.why}` : makes;
-  if (refused && !making) return `${what} ${refused.why}`;
-  const onTheirWay = `${what} it waits for are being made`;
-  return refused ? `${onTheirWay}; ${refused.count} ${refused.why}` : onTheirWay;
-}
 
 /**
  * The scene's number and direction (what happens in it, which the script is written from) with about how long it

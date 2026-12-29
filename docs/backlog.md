@@ -370,7 +370,6 @@ Nothing says how good a take is. `check_take` (`server/production/steps/base_ste
 Found while reviewing pull requests, and left out of them:
 - **Two lists of why a model can't run.** `Pipeline.unavailable` and `_usable` (`server/production/pipeline.py`) go through the same reasons in the same order; `_usable` could raise what `unavailable` says, which changes some messages.
 - **"Will this run make it again?" is answered in several places**, by different rules: `_made_again` (`server/production/timing.py`), what a scene run may go on to make (`remade_after` and the outputs it holds back, in `pipeline.py`) and `in_scene` (`server/production/dependents.py`). One shared answer could also fix An effect's check can expect a video that the run won't make (in Found while building).
-- **ESLint reads the browser tests' output.** `client/eslint.config.mjs` doesn't ignore `playwright-report/` and `test-results/`, so `npm run lint` fails after a failed browser run that kept its traces.
 - **`SuggestState` has two comments** (`projects/_form/actions.ts`), the first out of date.
 - **Three downloads that are nearly the same.** `_download` in `kling_api.py`, `modelark_api.py` and `sync_api.py` differ by their error's class and words, and sync.so's user agent.
 

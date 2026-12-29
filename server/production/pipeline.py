@@ -487,7 +487,8 @@ class Pipeline:
         picked = _picked(workflow, workflow_choices or {})
         catalog = self.store.load_catalog()
         chosen = {
-            model_type: _chosen(catalog, model_type, choice, self.keys) for model_type, choice in (models or {}).items()
+            model_type: _choosable(*_type_model(catalog, model_type, choice), self.keys)
+            for model_type, choice in (models or {}).items()
         }
         defaults = {
             step.NAME: chosen.get(step.MODEL_TYPE) or catalog.default_model(step.MODEL_TYPE)
@@ -1046,7 +1047,7 @@ class Pipeline:
         step = _step(step_name)
         if step.MODEL_TYPE is None:
             raise ValueError(f"{step_name} doesn't use a model")
-        model = _usable(
+        model = _choosable(
             self.store.load_catalog().model(platform_name, model_id), step.MODEL_TYPE, step_name, self.keys
         )
         project = self.store.load_project(project_id)
@@ -1121,7 +1122,7 @@ class Pipeline:
         choice = request.models.get(step.MODEL_TYPE)
         if choice is None:
             return catalog.default_model(step.MODEL_TYPE)
-        return _chosen(catalog, step.MODEL_TYPE, choice, self.keys)
+        return _usable(*_type_model(catalog, step.MODEL_TYPE, choice), self.keys)
 
     def available_models(self, model_type: ModelType | None = None) -> list[Model]:
         """Catalog models that can be chosen: not retired, and with a client that lists them."""
@@ -1154,7 +1155,7 @@ class Pipeline:
     def set_default_model(self, model_type: ModelType, platform: str, model_id: str) -> Model:
         """Make a model the one new projects take for its type. Existing projects keep their own choices."""
         model = self.store.load_catalog().model(platform, model_id)
-        _usable(model, model_type, f"The default {model_type.value} model", self.keys)
+        _choosable(model, model_type, f"The default {model_type.value} model", self.keys)
         self.store.set_default_model(platform, model_id)
         return self.store.load_catalog().model(platform, model_id)
 
@@ -2934,16 +2935,15 @@ def _step(name: str) -> Step:
 
 def _usable(model: Model, model_type: ModelType, user: str, keys: ApiKeyStore) -> Model:
     """The model, if user (a step, or what a choice is for) can use it: of the type, not retired, with a client that
-    lists it and that this process runs (not another platform's in a demo), whose libraries are installed and whose
-    service, if it runs the model on one, has it, and with its platform's API key set where it takes one. Asked when a
-    model is chosen, not when a project's step runs (StepContext.model), so one its client dropped since goes on."""
+    this process runs (not another platform's in a demo), whose libraries are installed and whose service, if it runs
+    the model on one, has it, and with its platform's API key set where it takes one. One its client doesn't list any
+    more can be used while it's its type's default, by what goes by a project's own model (a suggestion, say), as the
+    project's steps do; choosing it is another matter (_choosable)."""
     if model.type is not model_type:
         raise ValueError(f"{user} needs a {model_type.value} model, not {model.type.value}")
     if model.retired:
         raise ValueError(f"{model} is retired")
     BaseClient.get_client_class(model.platform, model.type)
-    if (reason := _no_client(model)) is not None:
-        raise ValueError(reason)
     problem = (
         BaseClient.not_run(model.platform)
         or _not_installed(model)
@@ -2954,10 +2954,18 @@ def _usable(model: Model, model_type: ModelType, user: str, keys: ApiKeyStore) -
     return model
 
 
-def _chosen(catalog: Catalog, model_type: ModelType, choice: ModelChoice, keys: ApiKeyStore) -> Model:
-    """The model chosen for the steps of a type, which must be able to use it."""
-    model = catalog.model(choice.platform, choice.model_id)
-    return _usable(model, model_type, f"The {model_type.value} model", keys)
+def _choosable(model: Model, model_type: ModelType, user: str, keys: ApiKeyStore) -> Model:
+    """The model, if it can be chosen for user from now on: one that can use it (_usable), and that its client still
+    lists."""
+    _usable(model, model_type, user, keys)
+    if (reason := _no_client(model)) is not None:
+        raise ValueError(reason)
+    return model
+
+
+def _type_model(catalog: Catalog, model_type: ModelType, choice: ModelChoice) -> tuple[Model, ModelType, str]:
+    """The model a choice is of, with what _usable and _choosable say it's for: every step of the type."""
+    return catalog.model(choice.platform, choice.model_id), model_type, f"The {model_type.value} model"
 
 
 def _no_client(model: Model) -> str | None:

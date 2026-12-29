@@ -16,6 +16,7 @@ import {
   getProjectRules,
   getResolvedWorkflow,
   listModels,
+  listUnofferedModels,
   setCharacterVoice,
   setEntrySeed,
   setNarratorVoice,
@@ -45,6 +46,7 @@ import {
   type EntryKind,
   type ProjectInput,
 } from "@/lib/project-form";
+import { asSentence } from "@/lib/sentences";
 import { getSessionToken } from "@/lib/session";
 
 /** The fields of next whose values differ from current's. */
@@ -107,7 +109,7 @@ export async function saveProject(projectId: string, _state: SaveState, formData
     // Every change saves the project, which counts its versions.
     const now = await getProject(token, projectId).catch(() => project);
     if (now.version === project.version) return state;
-    return { error: `${state.error}. Changes before it were saved: reload the page to see the project as it is now.` };
+    return { error: `${asSentence(state.error)} Changes before it were saved: reload the page to see the project as it is now.` };
   }
   redirect(`/projects/${encodeURIComponent(projectId)}`);
 }
@@ -190,7 +192,8 @@ async function saveChanges(
   const voiceToSet = async (voice: string, current: Record<string, string>) => {
     if (!speech || !speaking || voice === (current[speech.platform] ?? "")) return null;
     if (voice) return voice;
-    defaultVoice ??= (await listModels(token, speaking)).find(
+    // One the project keeps though no client lists it (its type's default) has one too.
+    defaultVoice ??= [...(await listModels(token, speaking)), ...(await listUnofferedModels(token))].find(
       (model) => model.platform === speech.platform && model.id === speech.modelId,
     )?.default_voice;
     return defaultVoice ?? null;

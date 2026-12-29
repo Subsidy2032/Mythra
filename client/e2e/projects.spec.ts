@@ -303,6 +303,31 @@ test("keeps a step's own model until one is chosen for all of its type's", async
   expect(await imageModels(call)).toEqual(allImages("fake-image"));
 });
 
+test("a project on a default its client dropped keeps its voices and what the model can do", async ({ page, request }) => {
+  const call = await savedProject(request);
+  for (const [type, step, model_id] of [["speech", "voice", "old-voice"], ["video", "video", "old-video"]]) {
+    await call("PUT", `/settings/default-models/${type}`, { data: { platform: "gone", model_id } });
+    await call("PUT", `/projects/night-signal/models/${step}`, { data: { platform: "gone", model_id } });
+  }
+  for (const step of Object.keys(await imageModels(call))) {
+    await call("PUT", `/projects/night-signal/models/${step}`, { data: { platform: "fake", model_id: "fake-image-wide" } });
+  }
+  await openEditor(page);
+  const models = page.getByRole("region", { name: "Models" });
+  await expect(models.getByLabel(/^Speech/).locator("option:checked")).toHaveText("old-voice (gone), not offered any more");
+
+  // Its steps still run, so a voice can be chosen for whoever speaks.
+  const mara = page.getByRole("group", { name: "Character 1" });
+  await mara.getByRole("button", { name: "Show voices" }).click();
+  await mara.getByRole("combobox", { name: /^Voice/ }).selectOption("gravel");
+  await expect(page.getByRole("region", { name: "Narrator" })).toBeVisible();
+  // The ratios are those the video model makes too, not all the image model does.
+  await expect(page.getByLabel("Aspect ratio").locator("option")).toHaveText(["16:9"]);
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  expect((await apiState(request)).projects[0].voices["character/mara"]).toEqual({ fake: "gravel", gone: "gravel" });
+});
+
 test("keeps a model that isn't offered any more until another is chosen", async ({ page, request }) => {
   const call = await savedProject(request);
   await call("PUT", "/projects/night-signal/models/voice", { data: { platform: "fake", model_id: "old-speech" } });

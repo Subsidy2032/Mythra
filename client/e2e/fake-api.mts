@@ -176,8 +176,10 @@ const MODELS = [
   // A provider's model, which can only run once its platform's key is set.
   { platform: "keyed", id: "keyed-video", type: "video", aspect_ratios: ["16:9"], is_default: false },
 ];
-// A model its client dropped, which the catalog keeps only while it's the default of its type.
-const DROPPED_MODEL = { ...MODELS.find((model) => model.id === "fake-video")!, platform: "gone", id: "old-video", is_default: false };
+// Models their client dropped, each of which the catalog keeps only while it's the default of its type.
+const DROPPED_MODELS = [["fake-video", "old-video"], ["fake-speech", "old-voice"]].map(([like, id]) => (
+  { ...MODELS.find((model) => model.id === like)!, platform: "gone", id, is_default: false }
+));
 // The platforms that take an API key, as GET /settings/keys lists them.
 const KEY_PLATFORMS = [{ platform: "keyed", provider: "Keyed", note: "A test key" }];
 // The key the fake provider takes when one is tested.
@@ -216,11 +218,11 @@ function listedModels(type?: string) {
   });
 }
 
-/** The models no client runs, as GET /models/unavailable lists them: the dropped one, while it's the default. */
+/** The models no client runs, as GET /models/unavailable lists them: the dropped ones, while they're defaults. */
 function unofferedModels() {
-  if (defaults[DROPPED_MODEL.type] !== modelName(DROPPED_MODEL)) return [];
-  const unavailable = `No client runs ${modelName(DROPPED_MODEL)} any more`;
-  return [{ ...DROPPED_MODEL, is_default: true, unavailable, unavailable_kind: "no_client" }];
+  return DROPPED_MODELS.filter((model) => defaults[model.type] === modelName(model)).map((model) => (
+    { ...model, is_default: true, unavailable: `No client runs ${modelName(model)} any more`, unavailable_kind: "no_client" }
+  ));
 }
 
 /** The model that's the default of a type, one no client runs too. */
@@ -442,6 +444,7 @@ const VOICES = [
 // Each speech model's voices, by "<platform>/<id>". basic-speech's platform has no default voice.
 const VOICES_BY_MODEL: Record<string, typeof VOICES> = {
   "fake/fake-speech": VOICES,
+  "gone/old-voice": VOICES,
   "other/basic-speech": [{ id: "basic", name: "Basic", description: "", sample_url: null, is_default: false }],
 };
 // 2.5 seconds of silence as a real MP3, a voice's sample line: MPEG-1 Layer III frames whose data is all zero.
@@ -965,7 +968,7 @@ function writtenScript(project: Project, scene: FakeScene): FakeScript {
 function seedOf(project: Project, step: string, at: FakeTarget, pinned: number | null) {
   const type = PROJECT_RULES.model_steps[step as keyof typeof PROJECT_RULES.model_steps];
   const choice = kept.get(project.id)!.steps[step];
-  const model = [...MODELS, DROPPED_MODEL].find((each) => each.platform === choice?.platform && each.id === choice?.model_id);
+  const model = [...MODELS, ...DROPPED_MODELS].find((each) => each.platform === choice?.platform && each.id === choice?.model_id);
   if (!type || !model?.supports_seed) return { seed: null, seed_from: null };
   if (pinned !== null) return { seed: pinned, seed_from: "output" };
   const entry = at.asset_kind ? entriesOf(project, at.asset_kind).find((each) => each.id === at.asset_id) : undefined;
@@ -1767,8 +1770,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/settings\/default-models\/(\w+)$/,
     async (request, [type]) => {
       const body = await readJson(request);
-      // The real API refuses the dropped one; here it's how a test has the catalog keep it as the default.
-      const model = [...MODELS, DROPPED_MODEL].find((each) => each.platform === body.platform && each.id === body.model_id);
+      // The real API refuses a dropped one; here it's how a test has the catalog keep it as the default.
+      const model = [...MODELS, ...DROPPED_MODELS].find((each) => each.platform === body.platform && each.id === body.model_id);
       if (!model) throw new HttpError(404, `${body.platform} has no model '${body.model_id}'`);
       if (model.type !== type) {
         throw new HttpError(400, `The default ${type} model needs a ${type} model, not ${model.type}`);

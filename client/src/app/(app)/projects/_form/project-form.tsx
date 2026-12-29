@@ -116,7 +116,7 @@ const picturing = (own: OwnModels | undefined, chosen: ModelChoices) =>
 
 /**
  * The aspect ratios that every image and video model in use can make, in the video model's order. One that isn't offered
- * any more is left out, since its ratios aren't known.
+ * any more is left out, since its ratios aren't known, unless it's still its type's default (listUnofferedModels).
  */
 function ratiosFor(models: Model[], own: OwnModels | undefined, chosen: ModelChoices): string[] {
   const offered = picturing(own, chosen).flatMap((model) => chosenModel(models, model) ?? []);
@@ -206,8 +206,9 @@ function startingLists(saved: SavedProject | undefined, speech: SpeechModel | nu
 
 /**
  * The project form: a new project's, or with saved, one being edited. action: the Server Action that saves it.
- * models: those that can run, of every type. unoffered: those no client runs, only for a new project's form to say so
- * where a type's default is one. seeds: a new project's, to start with (a saved one has its own).
+ * models: those to choose from, of every type. unoffered: those no client lists, which can't be chosen: a new project's
+ * form says so where a type's default is one, and a saved project that uses such a default goes on using it. seeds: a
+ * new project's, to start with (a saved one has its own).
  * workflows: every workflow; workflow: the one it starts with, as it runs with the options it starts with.
  */
 export default function ProjectForm({
@@ -239,18 +240,20 @@ export default function ProjectForm({
   const [workflowProblem, setWorkflowProblem] = useState<string | null>(null);
   // The models chosen in the form. A saved project's types start without one: their steps keep the models they have.
   const [picked, setPicked] = useState<ModelChoices>(() => (saved ? {} : initialModels(models, rules.model_types)));
-  const own = saved && stepModels(saved.modelChoices, rules, workflow, models);
+  // What the models in use can do is told from these: one that can't be chosen any more can still be in use.
+  const known = [...models, ...unoffered];
+  const own = saved && stepModels(saved.modelChoices, rules, workflow, known);
   // The model in use of each type, which suggestions, voices and tracks go by.
   const ownModels = modelsByType(own ?? {});
   const chosenModels: ModelChoices = { ...ownModels, ...picked };
   const speaking = speakingType(workflow, rules);
-  const speech = speaking ? speechFor(models, chosenModels[speaking]) : null;
+  const speech = speaking ? speechFor(known, chosenModels[speaking]) : null;
   // The types whose model a save from this form was sent for, whether it went through or not.
   const [sentTypes, setSentTypes] = useState<ModelType[]>([]);
   // The ratio saved or picked. The form goes by another while the models in use can't make it, except that a saved
   // project's own models keep the saved ratio even if they can't.
-  const [wantedRatio, setWantedRatio] = useState(() => saved?.aspectRatio ?? ratiosFor(models, own, picked)[0]);
-  const offeredRatios = ratiosFor(models, own, picked);
+  const [wantedRatio, setWantedRatio] = useState(() => saved?.aspectRatio ?? ratiosFor(known, own, picked)[0]);
+  const offeredRatios = ratiosFor(known, own, picked);
   const picturingKeys = (choices: ModelChoices) => picturing(own, choices).map((used) => used && modelKey(used)).join();
   const asSaved = wantedRatio === saved?.aspectRatio && picturingKeys(picked) === picturingKeys({});
   const keepsRatio = asSaved || offeredRatios.includes(wantedRatio);
@@ -272,8 +275,8 @@ export default function ProjectForm({
   // Each speech model's voices, by modelKey, once a field asked for them: then every voice field shows them.
   const [voiceLists, setVoiceLists] = useState<Record<string, Voice[]>>({});
   const seedable: Seedable = {
-    text: !!chosenModel(models, chosenModels.text)?.supports_seed,
-    image: !!chosenModel(models, chosenModels.image)?.supports_seed,
+    text: !!chosenModel(known, chosenModels.text)?.supports_seed,
+    image: !!chosenModel(known, chosenModels.image)?.supports_seed,
   };
   const fallbackSeeds: FallbackSeeds = { text: seeds.text ?? null, image: seeds.image ?? null };
   const voicing: Voicing | null = speech && {
@@ -322,7 +325,7 @@ export default function ProjectForm({
   useLeaveWarning(unsaved);
   const requestFor: RequestFor = (field, entry, image) => suggestionRequest(input, field, { entry, image });
   // Each kind of track is made by the chosen model of its type.
-  const audioModel = (kind: TrackKind) => chosenModel(models, chosenModels[trackKindRule(rules, kind).model_type]);
+  const audioModel = (kind: TrackKind) => chosenModel(known, chosenModels[trackKindRule(rules, kind).model_type]);
   const trackMaking: TrackMaking = {
     request: (field, track) => suggestionRequest(input, field, { track }),
     seedable: {
@@ -353,7 +356,7 @@ export default function ProjectForm({
     if (model && !takenBack) next[type] = model;
     else delete next[type];
     setPicked(next);
-    if (type === speaking) keepVoices(speechFor(models, model ?? ownModels[type]));
+    if (type === speaking) keepVoices(speechFor(known, model ?? ownModels[type]));
   }
 
   /** Speakers' voices as far as the model that now speaks the lines can keep them (see keptVoice). */
@@ -379,7 +382,7 @@ export default function ProjectForm({
     setWorkflowProblem(null);
     setWorkflow(result.workflow);
     const nextSpeaking = speakingType(result.workflow, rules);
-    if (nextSpeaking !== speaking) keepVoices(nextSpeaking ? speechFor(models, chosenModels[nextSpeaking]) : null);
+    if (nextSpeaking !== speaking) keepVoices(nextSpeaking ? speechFor(known, chosenModels[nextSpeaking]) : null);
   }
 
   // A type without a seed gets a new one each time.
@@ -397,7 +400,7 @@ export default function ProjectForm({
     event.preventDefault();
     const problem =
       workflowProblem ??
-      pictureSoundProblem(workflow, chosenModel(models, chosenModels.video)) ??
+      pictureSoundProblem(workflow, chosenModel(known, chosenModels.video)) ??
       validateProject(input, rules, { voiceRequired: !!speech && !speech.defaultVoice && speaking === "speech" });
     setInvalid(problem);
     if (problem) return;

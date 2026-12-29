@@ -902,7 +902,7 @@ test("a video is still changed by a default model its client dropped, which can'
   await shots(page).nth(2).getByRole("link", { name: "Video: Done, take 1" }).click();
 
   const model = drawer(page).getByLabel(/^Video model/);
-  await expect(model.locator("option:checked")).toHaveText("old-video (gone), can't run");
+  await expect(model.locator("option:checked")).toHaveText("old-video (gone), not offered any more");
   await expect(model.locator("option:checked")).toHaveAttribute("disabled", "");
   await expect(drawer(page).getByLabel(/Change take 1/)).toBeVisible();
 });

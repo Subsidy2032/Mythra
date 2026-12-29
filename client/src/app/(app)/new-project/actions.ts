@@ -28,6 +28,7 @@ import {
   type EntryInput,
   type EntryKind,
 } from "@/lib/project-form";
+import { asSentence } from "@/lib/sentences";
 import { getSessionToken } from "@/lib/session";
 
 /**
@@ -137,7 +138,7 @@ export async function createNewProject(_state: SaveState, formData: FormData): P
     );
     const state = errorState(error);
     if (removed) return state;
-    return { error: `${state.error}. The project "${projectId}" was created but couldn't be removed.` };
+    return { error: `${asSentence(state.error)} The project "${projectId}" was created but couldn't be removed.` };
   }
   redirect(`/projects/${encodeURIComponent(projectId)}`);
 }

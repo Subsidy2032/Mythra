@@ -100,8 +100,6 @@ export type StepProgress = {
   runnable: Cell[];
   refused: Cell[];
   waiting: number;
-  // How many a job is making, or will.
-  underWay: number;
 };
 
 export type Board = {
@@ -191,10 +189,15 @@ function leavesOut(job: Job, status: SlotStatus, jobs: Job[]): boolean {
 /**
  * Whether a run going on leaves the output out for now. It would still go on from it once it's done, so a take changed
  * or cropped meanwhile could have the run make, and pay for, what "Run scene" said it leaves out, and then make the
- * output itself again. Making it is another matter: it's what the run would do, and only one of the two does.
+ * output itself again. Making it is another matter: it's what the run would do, and only one of the two does. A scene
+ * run makes again what it made already, once an edit puts that out of date, so what it has done doesn't count here. One
+ * asked to stop goes on from nothing.
  */
 export function leftOutOfRun(status: SlotStatus, jobs: Job[]): boolean {
-  return jobs.some((job) => covers(job, status) && leavesOut(job, status, jobs));
+  return jobs.some((job) => {
+    const ahead = job.kind === "run_all" ? { ...job, progress: [] } : job;
+    return !job.cancel_requested && covers(ahead, status) && leavesOut(job, status, jobs);
+  });
 }
 
 /** Why a take can't be changed or cropped while leftOutOfRun. */
@@ -346,9 +349,8 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
       const runnable = free.filter((each) => each.status.refusal === null);
       const refused = free.filter((each) => each.status.refusal !== null);
       const waiting = cells.filter((each) => each.state === "waiting").length;
-      const underWay = cells.filter((each) => each.state === "queued" || each.state === "making").length;
       const state = mostPressing(cells.map((each) => each.state));
-      return { step, done, total: cells.length, state, runnable, refused, waiting, underWay };
+      return { step, done, total: cells.length, state, runnable, refused, waiting };
     });
   return board;
 }
@@ -356,16 +358,16 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
 /**
  * What a step's button in the strip makes, in words, and what it leaves out since the step refuses to make it, with
  * why: "Make the 2 sound effects that can be made now; 1 can't be made as the scene is now: Effect 2 starts at 5s…".
- * While a job makes the others, only how many it can't. sceneName: what the project's workflow calls a scene.
+ * With none it can make, how many it can't, unless that's all of them. sceneName: what the project's workflow calls a
+ * scene.
  */
-export function stepRunTitle({ step, runnable, refused, underWay }: StepProgress, sceneName: string): string {
+export function stepRunTitle({ step, total, runnable, refused }: StepProgress, sceneName: string): string {
   const count = runnable.length === 1 ? "the one" : `the ${runnable.length}`;
-  const label = step.label.toLowerCase();
-  const makes = `Make ${count} ${label} that can be made now`;
+  const makes = `Make ${count} ${step.label.toLowerCase()} that can be made now`;
   if (!refused.length) return makes;
   const why = whyRefused(refused, sceneName);
   if (runnable.length) return `${makes}; ${refused.length} ${why}`;
-  return underWay ? `${refused.length} of the ${label} ${why}` : `${step.label} ${why}`;
+  return refused.length < total ? `${step.label}: ${refused.length} ${why}` : `${step.label} ${why}`;
 }
 
 /**

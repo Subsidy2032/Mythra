@@ -333,7 +333,7 @@ it("says apart what a step can make now and what it refuses to, with why", () =>
   const queued = effects([late, null], [job({ kind: "run", step: "sound_effect" })]);
   expect([keys(queued.runnable), keys(queued.refused)]).toEqual([[], ["sound_effect/shot_01/sfx_01"]]);
   // The other is on its way, so it isn't said of both.
-  expect(stepRunTitle(queued, "scene")).toBe(`1 of the sound effects can't be made as the scene is now: ${late}`);
+  expect(stepRunTitle(queued, "scene")).toBe(`Sound effects: 1 can't be made as the scene is now: ${late}`);
 });
 
 it("leaves out of the reference images to make those their step refuses", () => {
@@ -525,6 +525,12 @@ it("tells the outputs a run leaves out, whose takes it would go on from once the
   expect(leftOutOfRun(keyframe, [{ ...run, scene: 2 }, job({ kind: "run", step: "voice" })])).toBe(false);
   expect(leftOutOfRun({ ...keyframe, waits_for: [] }, [run])).toBe(false);
   expect(leftOutOfRun(status("keyframe", { shot: "shot_01" }), [run])).toBe(false);
+
+  // A scene run would make again what it made before an edit put it out of date; a step's run makes each output once.
+  const progress = [{ step: "keyframe", ...keyframe.target }];
+  expect(leftOutOfRun(keyframe, [{ ...run, progress }])).toBe(true);
+  expect(leftOutOfRun(keyframe, [job({ kind: "run", step: "keyframe", progress })])).toBe(false);
+  expect(leftOutOfRun(keyframe, [{ ...run, cancel_requested: true }])).toBe(false);
 });
 
 it("keeps an output queued for a job of its own, refused or not", () => {

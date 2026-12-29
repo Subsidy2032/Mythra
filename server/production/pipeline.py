@@ -310,15 +310,19 @@ class NotReady:
     has something to do first (see Blockers)."""
 
     action: Action
-    blockers: Blockers
+    # Why, where the output is named already (Blockers.reason), and naming it (Blockers.describe). Said as it's found,
+    # since a worker looks at other projects before it tells them, and each has its own names for things.
+    reason: str
+    described: str
 
-    @property
-    def reason(self) -> str:
-        return self.blockers.reason
+    @classmethod
+    def found(cls, action: Action, blockers: Blockers) -> "NotReady":
+        """What holds the action back, in the words of the project being looked at."""
+        return cls(action, blockers.reason, blockers.describe(action.target))
 
     def error(self) -> StepNotReadyError:
         """What a job that leaves it out ends with, in the words of a run that tried it."""
-        return StepNotReadyError(f"{self.action.step} can't run yet: {self.blockers.describe(self.action.target)}")
+        return StepNotReadyError(f"{self.action.step} can't run yet: {self.described}")
 
 
 @dataclass(frozen=True)
@@ -2652,7 +2656,7 @@ class Pipeline:
     def _run_target_logged(self, ctx: StepContext, step: Step, target: Target) -> None:
         blockers = self._blockers(ctx, step, target)
         if blockers:
-            raise NotReady(Action(step.NAME, target), blockers).error()
+            raise NotReady.found(Action(step.NAME, target), blockers).error()
         slot = ctx.slot(step.NAME, target)
         started = time.perf_counter()
         _info("step started")

@@ -967,6 +967,24 @@ def test_a_target_whose_dependencies_nothing_will_make_fails(live_pipeline, live
     assert kit.calls_of(ModelType.VIDEO) == []
 
 
+def test_what_isnt_ready_is_told_in_its_own_projects_words(live_pipeline, live_queue, live_project, kit):
+    # The worker looks at the film's job before it ends the series', whose scenes are called clips.
+    series = kit_project(live_pipeline, "Other Movie", workflow="clip")
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots=script_dict()["shots"][:1]))
+    clip, scene = scripted_scene(live_pipeline, series), scripted_scene(live_pipeline, live_project)
+    left_out = live_queue.enqueue_run(series, clip, "run", step="video", shot="shot_01")
+    voice = live_queue.enqueue_run(live_project, scene, "run", step="voice", shot="shot_01")
+
+    worker = make_worker(live_pipeline, live_queue)
+    run_until_idle(worker, live_queue, series)
+    run_until_idle(worker, live_queue, live_project)
+
+    failed = live_queue.get(left_out.id)
+    assert failed.status == "failed"
+    assert failed.error.startswith("video can't run yet: clip 1, Shot 1 waits on ")
+    assert live_queue.get(voice.id).status == "succeeded"
+
+
 def lacking_a_line(pipeline, project_id) -> int:
     """A scene whose videos only lack the second shot's voice."""
     scene = video_ready(pipeline, project_id)

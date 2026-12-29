@@ -13,6 +13,7 @@ import {
   getProjectRules,
   getResolvedWorkflow,
   listModels,
+  listUnofferedModels,
   replaceTrackFile,
   setCharacterVoice,
   setEntrySeed,
@@ -129,6 +130,7 @@ beforeEach(() => {
   jar.set(SESSION_COOKIE, "t1");
   vi.mocked(getProjectRules).mockResolvedValue(RULES);
   vi.mocked(listModels).mockResolvedValue([]);
+  vi.mocked(listUnofferedModels).mockResolvedValue([]);
   vi.mocked(getResolvedWorkflow).mockResolvedValue(FILM);
   vi.mocked(getProject).mockResolvedValue(SAVED);
   vi.mocked(addBibleEntry).mockImplementation(async (_token, _project, _kind, entry) =>
@@ -292,6 +294,13 @@ it("sets voices that changed, and the platform's default when it's chosen instea
   const [mara] = UNCHANGED.characters;
   await redirectOf(save({ ...UNCHANGED, characters: [{ ...mara, voice: "bright" }], narratorVoice: "" }));
   expect(setCharacterVoice).toHaveBeenCalledWith("t1", "night-signal", "mara", "fake", "bright");
+  expect(setNarratorVoice).toHaveBeenCalledWith("t1", "night-signal", "fake", "plain");
+
+  // Also of a default that its client dropped, which the project goes on using.
+  vi.mocked(setNarratorVoice).mockClear();
+  vi.mocked(listModels).mockResolvedValue([]);
+  vi.mocked(listUnofferedModels).mockResolvedValue([apiModel({ id: "fake-speech", type: "speech", default_voice: "plain" })]);
+  await redirectOf(save({ ...UNCHANGED, narratorVoice: "" }));
   expect(setNarratorVoice).toHaveBeenCalledWith("t1", "night-signal", "fake", "plain");
 });
 

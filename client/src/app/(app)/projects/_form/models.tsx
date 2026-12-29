@@ -44,7 +44,8 @@ export function ModelChooser({
   onSeed,
 }: {
   models: Model[];
-  // Those no client runs, for the note on a type's default that is one; they can't be chosen.
+  // Those no client lists, which can't be chosen: for the note on a type's default that is one, and whether one that a
+  // saved project uses takes a seed.
   unoffered: Model[];
   // The types of model the project's workflow uses; only those are offered.
   types: ModelType[];
@@ -87,10 +88,10 @@ export function ModelChooser({
           const label = modelLabel(type);
           const inUse = modelsInUse(own, chosen, type);
           const kept = keptModels(models, own?.[type] ?? [], choice);
-          // Whether a model that isn't offered any more takes one isn't known, so nothing is said of it.
+          // Whether a retired model takes one isn't known, so nothing is said of it.
           const seedless = inUse.every((model) => {
-            const offered = chosenModel(models, model);
-            return offered && !offered.supports_seed;
+            const known = chosenModel([...models, ...unoffered], model);
+            return known && !known.supports_seed;
           });
           const newNote = own || demo ? null : defaultModelNote([...models, ...unoffered], type, choice);
           const note = kept?.note ?? newNote;

@@ -509,7 +509,7 @@ test("a step runs from the strip past what can't be made", async ({ page, reques
   await expect(jobsBar(page)).toContainText(`Sound effects · Scene 1, Shot 1, Effect 1: ${late}`);
   // While the job has the other, there's nothing else to make, and the button still says why.
   await expect(make).toBeDisabled();
-  await expect(make).toHaveAttribute("title", `Sound effects can't be made as the scene is now: ${late}`);
+  await expect(make).toHaveAttribute("title", `Sound effects: 1 can't be made as the scene is now: ${late}`);
   await moveJobs(request, "finish");
 
   await expect(jobsBar(page).getByRole("alert")).toContainText(
@@ -519,7 +519,28 @@ test("a step runs from the strip past what can't be made", async ({ page, reques
   expect(jobs.map((job: { kind: string; shot: string | null }) => [job.kind, job.shot])).toEqual([["run", null]]);
   await expect(effects).toContainText("1/2");
   await expect(make).toBeDisabled();
-  await expect(make).toHaveAttribute("title", `Sound effects can't be made as the scene is now: ${late}`);
+  await expect(make).toHaveAttribute("title", `Sound effects: 1 can't be made as the scene is now: ${late}`);
+});
+
+test("a take of what a run leaves out can't be changed until the run is done", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await call("POST", "/projects/night-signal/characters", { data: { name: "Kane", description: "A captain" } });
+  const script = await call("GET", "/projects/night-signal/scenes/1/script");
+  Object.assign(script.shots[1], { visual: "Mara and Kane look up", characters: ["mara", "kane"] });
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: script });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await moveJobs(request, "start");
+  await openScene(page);
+  await shots(page).nth(2).getByRole("link", { name: "Keyframe: Waiting" }).click();
+  await drawer(page).getByLabel(/Change take 1/).fill("Remove the water drops");
+
+  // The run would go on from the changed keyframe to the video, which it said it leaves out.
+  const change = drawer(page).getByRole("button", { name: "Change take 1" });
+  await expect(change).toBeDisabled();
+  await expect(change).toHaveAttribute("title", /^Wait until the run that leaves it out is done/);
+  await moveJobs(request, "finish");
+  await expect(change).toBeEnabled();
 });
 
 test("a failed job says why, and stopping cancels what waits", async ({ page, request }) => {
@@ -881,7 +902,7 @@ test("a video is still changed by a default model its client dropped, which can'
   await shots(page).nth(2).getByRole("link", { name: "Video: Done, take 1" }).click();
 
   const model = drawer(page).getByLabel(/^Video model/);
-  await expect(model.locator("option:checked")).toHaveText("old-video (gone), can't run");
+  await expect(model.locator("option:checked")).toHaveText("old-video (gone), not offered any more");
   await expect(model.locator("option:checked")).toHaveAttribute("disabled", "");
   await expect(drawer(page).getByLabel(/Change take 1/)).toBeVisible();
 });
@@ -1226,6 +1247,49 @@ test("a script written again while it's edited can be opened instead, asking fir
   await mara.check();
   await page.getByRole("link", { name: "Cancel" }).click();
   await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+});
+
+test("opening the new script takes away why the last save was refused", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "script" } });
+  await openScene(page);
+  const first = await openScript(page);
+  // Saved before the editor hears that the script's job has started.
+  await page.route("**/live/**", (route) => route.abort());
+  await first.getByLabel("What happens").fill("The lighthouse at dawn");
+  await moveJobs(request, "start");
+  await saveScript(page).click();
+  await expect(formError(page)).toContainText("nothing else can be changed until it's done");
+  await page.unroute("**/live/**");
+
+  await moveJobs(request, "finish");
+  await openNewScript(page).click();
+  await page.getByRole("dialog", { name: "Open the new script?" }).getByRole("button", { name: "Open it" }).click();
+  await expect(first.getByLabel("What happens")).toHaveValue("The lighthouse at dusk");
+  await expect(formError(page)).toHaveCount(0);
+});
+
+test("the shots of a script that's opened in place of another start afresh", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/characters", { data: { name: "Kane", description: "A captain" } });
+  const { content } = (await apiState(request)).scenes["night-signal"]["1"].slots.script.takes[0];
+  content.shots[1].characters = ["kane", "mara"];
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: content });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "script" } });
+  await openScene(page);
+  const first = await openScript(page);
+  await first.getByLabel("What happens").fill("The lighthouse at dawn");
+  await moveJobs(request, "finish");
+  await openNewScript(page).click();
+  await page.getByRole("dialog", { name: "Open the new script?" }).getByRole("button", { name: "Open it" }).click();
+
+  // Kane was first in the old script's shot, and is new to this one's, so he goes last.
+  await expect(shotCard(page, 2).getByRole("checkbox", { name: "Kane" })).not.toBeChecked();
+  await shotCard(page, 2).getByRole("checkbox", { name: "Kane" }).check();
+  await saveScript(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  const { takes } = (await apiState(request)).scenes["night-signal"]["1"].slots.script;
+  expect(takes.at(-1).content.shots[1].characters).toEqual(["mara", "kane"]);
 });
 
 test("a script written again is opened without asking once what was typed is taken back", async ({ page, request }) => {

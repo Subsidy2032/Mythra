@@ -2,7 +2,15 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
 import { NumberingProvider } from "@/components/numbering";
-import { ApiError, getNumbering, getProjectRules, getProjectWorkflow, listModels, listWorkflows } from "@/lib/api";
+import {
+  ApiError,
+  getNumbering,
+  getProjectRules,
+  getProjectWorkflow,
+  listModels,
+  listUnofferedModels,
+  listWorkflows,
+} from "@/lib/api";
 import { loadSavedProject } from "@/lib/saved-project";
 import { getSessionToken, requireUser } from "@/lib/session";
 
@@ -17,8 +25,14 @@ export default async function EditProjectPage({ params }: PageProps<"/projects/[
   await requireUser();
   const { id } = await params;
   const token = (await getSessionToken())!;
-  // Like the new-project page: with the models that can't run now, which say why.
-  const [models, rules, workflows] = await Promise.all([listModels(token), getProjectRules(token), listWorkflows(token)]);
+  // Like the new-project page: with the models that can't run now, which say why, and those no client lists, since the
+  // project can use one that's still its type's default.
+  const [models, unoffered, rules, workflows] = await Promise.all([
+    listModels(token),
+    listUnofferedModels(token),
+    getProjectRules(token),
+    listWorkflows(token),
+  ]);
   const [saved, workflow, numbering] = await Promise.all([
     loadSavedProject(token, id),
     getProjectWorkflow(token, id),
@@ -32,6 +46,7 @@ export default async function EditProjectPage({ params }: PageProps<"/projects/[
     <NumberingProvider numbering={numbering}>
       <ProjectForm
         models={models}
+        unoffered={unoffered}
         rules={rules}
         action={saveProject.bind(null, saved.id)}
         saved={saved}

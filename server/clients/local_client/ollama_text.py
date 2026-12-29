@@ -45,8 +45,13 @@ TOO_SLOW = (
     "docs/local-models.md), or be too slow for this machine: choose another text model."
 )
 
-# What a proxy in front of Ollama answers when it stops waiting for it: 504, or Cloudflare's 524.
+# What a proxy in front of Ollama answers when it stops waiting for it: 504, or Cloudflare's 524. Many wait a minute
+# unless they're told otherwise, and some answer the same when Ollama's machine is off, so it says to look at both.
 PROXY_GAVE_UP = (504, 524)
+PROXY_WAITED = (
+    "a proxy between Mythra and its Ollama stopped waiting for the answer. Check that Ollama is running, and that the "
+    "proxy waits long enough, since writing a scene can take minutes (see docs/local-models.md). Then try again."
+)
 
 
 class OllamaError(ProviderError):
@@ -58,10 +63,16 @@ class OllamaError(ProviderError):
     PROVIDER = "The local text model"
 
 
+def address() -> str:
+    """Where Ollama is (MYTHRA_OLLAMA_URL), without what a request drops from it, so it can be compared with where an
+    answer came from."""
+    return get_settings().mythra_ollama_url.strip().rstrip("/")
+
+
 def chat(model: str, prompt: str, seed: int | None, *, think: bool) -> str:
     """The model's answer to the prompt, after thinking if asked to (the thinking isn't returned); the same seed and
     prompt give the same answer."""
-    url = get_settings().mythra_ollama_url.rstrip("/")
+    url = address()
     options: dict[str, int] = {"num_ctx": CONTEXT_TOKENS}
     if seed is not None:
         options["seed"] = seed
@@ -115,7 +126,7 @@ def _refusal(url: str, model: str, error: urllib.error.HTTPError) -> OllamaError
     # The status alone: what another server said is neither told nor logged.
     answered = f"Ollama at {url} {not_reached(error)}"
     if not said and error.code in PROXY_GAVE_UP:
-        return OllamaError("busy", answered, advice=TOO_SLOW)
+        return OllamaError("busy", answered, advice=PROXY_WAITED)
     kind = http_kind(error.code)
     # Ollama's own 404 names the model, and it never answers this request with a 405.
     if error.code in (404, 405) or (not said and (kind != "busy" or error.code > 500)):
@@ -137,7 +148,7 @@ def how_to_pull(model: str) -> str:
 def _ask_pulled() -> frozenset[str] | None:
     """The tags of the models pulled into Ollama, or None when it doesn't answer as Ollama does, or the address
     redirects: a redirect is followed here, but not by a step's POST, so the address has to be the one that answers."""
-    url = f"{get_settings().mythra_ollama_url.rstrip('/')}/api/tags"
+    url = f"{address()}/api/tags"
     try:
         with urllib.request.urlopen(url, timeout=LIST_SECONDS) as response:
             tags = frozenset(model["name"] for model in json.load(response)["models"])

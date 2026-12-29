@@ -2,6 +2,7 @@
 
 import pytest
 from conftest import KIT_PLATFORM, kit_project, make_references
+from test_suggestions import DRAFT
 
 from server.catalog_sync import sync_catalog
 from server.clients.base_client import BaseClient
@@ -148,6 +149,23 @@ def test_a_project_on_a_model_its_client_dropped_still_runs_it(client, pipeline,
     assert (queued.status_code, job.status, job.error) == (202, "succeeded", None)
     [take] = pipeline.slot(project_id, scene, "video", shot="shot_01").takes
     assert take.model == "mock/old-video"
+
+
+def test_what_goes_by_a_projects_own_model_still_uses_one_its_client_dropped(client, store):
+    # As the edit form asks for them: a suggestion with the project's text model, and a voice of its speech model.
+    store.add_model(Model("mock", "old-text", ModelType.TEXT))
+    store.add_model(Model("mock", "old-speech", ModelType.SPEECH))
+    for model_id in ("old-text", "old-speech"):
+        store.set_default_model("mock", model_id)
+    models = {"text": {"platform": "mock", "model_id": "old-text"},
+              "speech": {"platform": "mock", "model_id": "old-speech"}}
+
+    suggested = client.post("/suggestions", json={"field": "voice", "draft": DRAFT, "models": models})
+    sample = client.post("/models/mock/old-speech/voices/deep/sample")
+
+    assert (suggested.status_code, sample.status_code) == (200, 200)
+    [speech] = [model for model in client.get("/models/unavailable").json() if model["id"] == "old-speech"]
+    assert (speech["default_voice"], speech["has_voices"]) == ("default", True)
 
 
 def test_a_type_left_out_takes_its_default_even_one_that_cant_run(client, store, dropped_default):

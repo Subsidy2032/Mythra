@@ -378,6 +378,20 @@ def test_elevenlabs_audio_that_is_cut_off_is_busy_and_never_started_over(monkeyp
     assert failure_of(error).expected
 
 
+@pytest.mark.parametrize(("call", "nothing_made"), [
+    (lambda: elevenlabs_api.text_to_speech("key", "voice", {}), True),
+    (lambda: elevenlabs_api.voices("key"), False),
+], ids=["speech", "voices"])
+def test_a_rate_limit_whose_answer_is_cut_off_is_still_one(monkeypatch, call, nothing_made):
+    # The status alone says that nothing was made, so waiting it out can't pay for anything twice.
+    def limited():
+        return http_error(429, CutOffAnswer())
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout: met(limited))
+    error = raised(call)
+    assert (error.kind, error.rate_limit) == ("busy", RateLimit(None, nothing_made=nothing_made))
+
+
 @pytest.mark.parametrize(("call", "before"), [
     (lambda: gemini_api.list_models("key"), []),
     (lambda: elevenlabs_api.voices("key"), []),

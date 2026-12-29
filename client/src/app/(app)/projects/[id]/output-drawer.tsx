@@ -36,6 +36,7 @@ import {
   describeOutputs,
   editsWait,
   isProject,
+  leftOutOfRun,
   needsWork,
   outputKey,
   parseOutputKey,
@@ -394,6 +395,7 @@ export async function OutputDrawer({
       }
       status={status}
       state={cellState(status, jobs)}
+      leftOut={leftOutOfRun(status, jobs)}
       // The reference images it waits for, which running the scene doesn't make, each to open its takes.
       waitsFor={status.waits_for
         .filter((each) => each.target.asset_kind)

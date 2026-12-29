@@ -442,7 +442,7 @@ class Worker:
                 waits.append((action, reason))
                 continue
             if run.needs_ready:
-                held = NotReady(action, state.blockers) if state.blockers else state.refused
+                held = NotReady.found(action, state.blockers) if state.blockers else state.refused
                 if held is not None:
                     run.held_back.append(held)
                     run.left_out.add(action)

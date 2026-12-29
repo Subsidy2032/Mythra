@@ -509,7 +509,7 @@ test("a step runs from the strip past what can't be made", async ({ page, reques
   await expect(jobsBar(page)).toContainText(`Sound effects · Scene 1, Shot 1, Effect 1: ${late}`);
   // While the job has the other, there's nothing else to make, and the button still says why.
   await expect(make).toBeDisabled();
-  await expect(make).toHaveAttribute("title", `1 of the sound effects can't be made as the scene is now: ${late}`);
+  await expect(make).toHaveAttribute("title", `Sound effects: 1 can't be made as the scene is now: ${late}`);
   await moveJobs(request, "finish");
 
   await expect(jobsBar(page).getByRole("alert")).toContainText(
@@ -519,7 +519,7 @@ test("a step runs from the strip past what can't be made", async ({ page, reques
   expect(jobs.map((job: { kind: string; shot: string | null }) => [job.kind, job.shot])).toEqual([["run", null]]);
   await expect(effects).toContainText("1/2");
   await expect(make).toBeDisabled();
-  await expect(make).toHaveAttribute("title", `Sound effects can't be made as the scene is now: ${late}`);
+  await expect(make).toHaveAttribute("title", `Sound effects: 1 can't be made as the scene is now: ${late}`);
 });
 
 test("a take of what a run leaves out can't be changed until the run is done", async ({ page, request }) => {

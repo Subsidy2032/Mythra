@@ -275,8 +275,23 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
             raise ClientNotFoundError(f"No client registered for {platform}/{model_type.value}") from None
 
     @classmethod
-    def has_client(cls, platform: str, model_type: ModelType) -> bool:
+    def is_registered(cls, platform: str, model_type: ModelType) -> bool:
+        """Whether the platform has a client for the type at all, which can run a model it doesn't list any more."""
         return (platform, model_type) in BaseClient._registry
+
+    @classmethod
+    def lists(cls, model_id: str) -> bool:
+        """Whether the client lists the model in MODELS. One it doesn't list any more was dropped, and the next sync of
+        the catalog retires it, unless it's its type's default."""
+        return any(model.id == model_id for model in cls.MODELS)
+
+    @classmethod
+    def has_client(cls, model: Model) -> bool:
+        """Whether a client is registered for the model's platform and type, and lists the model. Asked only where
+        models are listed and chosen, not when a client is made: a project keeps a model its client dropped, and its
+        steps still call it."""
+        client = BaseClient._registry.get((model.platform, model.type))
+        return client is not None and client.lists(model.id)
 
     @abstractmethod
     def generate(self, input_data: InputT, seed: int | None = None) -> OutputT:

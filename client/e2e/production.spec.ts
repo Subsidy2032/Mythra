@@ -892,6 +892,21 @@ test("a step's model is changed for the whole project from an output's takes", a
   expect(saved.model_choices.reference_image).toEqual({ platform: "fake", model_id: "fake-image" });
 });
 
+test("a video is still changed by a default model its client dropped, which can't be chosen again", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  const dropped = { platform: "gone", model_id: "old-video" };
+  await call("PUT", "/settings/default-models/video", { data: dropped });
+  await call("PUT", "/projects/night-signal/models/video", { data: dropped });
+  await openScene(page);
+  await shots(page).nth(2).getByRole("link", { name: "Video: Done, take 1" }).click();
+
+  const model = drawer(page).getByLabel(/^Video model/);
+  await expect(model.locator("option:checked")).toHaveText("old-video (gone), not offered any more");
+  await expect(model.locator("option:checked")).toHaveAttribute("disabled", "");
+  await expect(drawer(page).getByLabel(/Change take 1/)).toBeVisible();
+});
+
 test("a step's model changed meanwhile shows on Back, not the one chosen before", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await openScene(page);

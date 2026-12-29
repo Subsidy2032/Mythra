@@ -236,3 +236,40 @@ test("a new project says when a default can't run, and a saved one doesn't", asy
   await expect(models.getByLabel(/^Video/)).toHaveValue("fake/fake-video");
   await expect(models).not.toContainText("so another is chosen");
 });
+
+test("a new project says when the default is one no client runs any more, and a saved one doesn't", async ({ page, request }) => {
+  const call = await project(request);
+  await call("PUT", "/settings/default-models/video", { data: { platform: "gone", model_id: "old-video" } });
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+
+  await page.goto("/new-project");
+  const models = section(page, "Models");
+  const video = models.getByLabel(/^Video/);
+  await expect(video).toHaveValue("fake/fake-video");
+  await expect(video).toHaveAccessibleDescription(
+    "The default, old-video (gone), can't run here, so another is chosen. No client runs gone/old-video any more.",
+  );
+  // Only the note tells of it: it can't be chosen.
+  await expect(video.locator("option", { hasText: "old-video" })).toHaveCount(0);
+
+  await page.goto("/projects/night-signal/edit");
+  await expect(video).toHaveValue("fake/fake-video");
+  await expect(models).not.toContainText("so another is chosen");
+});
+
+test("the settings say why a default can't run, each reason with one full stop", async ({ page, request }) => {
+  const call = await asAlice(request);
+  await call("PUT", "/settings/default-models/video", { data: { platform: "keyed", model_id: "keyed-video" } });
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+  await page.goto("/settings");
+  const defaults = section(page, "Default models");
+  await expect(
+    defaults.getByText("Keyed's API key isn't set. Add it in Settings to use its models. Choose another.", { exact: true }),
+  ).toBeVisible();
+
+  await call("PUT", "/settings/default-models/video", { data: { platform: "gone", model_id: "old-video" } });
+  await page.reload();
+  await expect(defaults.getByText("No client runs gone/old-video any more. Choose another.", { exact: true })).toBeVisible();
+});

@@ -12,6 +12,7 @@ import {
   getReferenceDependents,
   getSlot,
   listModels,
+  listUnofferedModels,
   REFERENCE_STEP,
   type Job,
   type Numbering,
@@ -327,11 +328,12 @@ export async function OutputDrawer({
   const cropped = step.settings.includes("crop") && target.shot
     ? script?.shots.find((each) => each.id === target.shot && each.crop && each.match_shot)
     : undefined;
-  const [slot, models, dependents, costs, references, foundSpeaker, foundCrop] = await Promise.all([
+  const [slot, models, unoffered, dependents, costs, references, foundSpeaker, foundCrop] = await Promise.all([
     target.asset_kind
       ? getAssetSlot(token, project.id, target.asset_kind, target.asset_id!, target.image ?? undefined, step.name)
       : getSlot(token, project.id, slotOf(step.name, target)),
     listModels(token),
+    listUnofferedModels(token),
     // What a changed or cropped take, in use once it's made, puts out of date: said before either is asked for.
     !step.changeable && !step.croppable
       ? []
@@ -367,9 +369,10 @@ export async function OutputDrawer({
   const poster = statuses.find(
     (each) => each.step === posterStep?.name && (!target.shot || each.target.shot === target.shot) && each.selected,
   );
-  // The step's model, or its type's default when the project chose none.
+  // The step's model, or its type's default when the project chose none. A default its client dropped still runs here,
+  // so its seed and its changes go by it, though it isn't one to choose.
   const choice = project.model_choices[step.name];
-  const model = models.find((each) =>
+  const model = [...models, ...unoffered].find((each) =>
     choice ? each.platform === choice.platform && each.id === choice.model_id : each.type === step.model_type && each.is_default,
   );
   const mustMatch = target.asset_kind === "prop" && project.props.some((prop) => prop.id === target.asset_id && prop.must_match);

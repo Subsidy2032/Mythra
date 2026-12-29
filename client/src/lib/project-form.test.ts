@@ -683,6 +683,14 @@ describe("models", () => {
     );
     expect(defaultModelNote(offered, "video", undefined)).toBeNull();
     expect(defaultModelNote(offered, "video", { platform: "fake", modelId: "kling" })).toBeNull();
+    // One its client dropped, whose reason has no full stop of its own.
+    const dropped = apiModel({
+      ...{ type: "video", platform: "gone", id: "old-video", is_default: true },
+      ...{ unavailable: "No client runs gone/old-video any more", unavailable_kind: "no_client" as const },
+    });
+    expect(defaultModelNote([model("video", "clip"), dropped], "video", clip)).toBe(
+      "The default, old-video (gone), can't run here, so another is chosen. No client runs gone/old-video any more.",
+    );
     // A default that can run, and a type without one.
     expect(defaultModelNote(models, "image", { platform: "fake", modelId: "small" })).toBeNull();
     expect(defaultModelNote(models, "video", clip)).toBeNull();

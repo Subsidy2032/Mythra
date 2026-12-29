@@ -639,9 +639,9 @@ export type Model = {
 };
 
 /**
- * Kinds of reason a model can't run: retired; no client for it; its platform isn't run here (a public demo's); its
- * client's libraries, or the service it runs on (Ollama, for the local text model), aren't on this server; its
- * platform's API key isn't set.
+ * Kinds of reason a model can't run: retired; no client lists it (any more, or at all); its platform isn't run here (a
+ * public demo's); its client's libraries, or the service it runs on (Ollama, for the local text model), aren't on this
+ * server; its platform's API key isn't set.
  */
 export type UnavailableKind = "retired" | "no_client" | "not_run" | "not_installed" | "api_key";
 
@@ -1912,6 +1912,11 @@ export function getProjectRules(token: string): Promise<ProjectRules> {
 /** The models a client runs, of one type or of every type; one that can't run now says why (unavailable). */
 export function listModels(token: string, type?: string): Promise<Model[]> {
   return request(type ? `/models?type=${encodeURIComponent(type)}` : "/models", { token });
+}
+
+/** The models no client runs, which GET /models leaves out: a type's default can be one, and says why (unavailable). */
+export function listUnofferedModels(token: string): Promise<Model[]> {
+  return request("/models/unavailable", { token });
 }
 
 /** The model new projects take for each type, every type in turn. */

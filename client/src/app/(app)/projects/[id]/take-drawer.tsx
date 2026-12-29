@@ -1362,7 +1362,7 @@ function ModelChoice({
         >
           {!offered && chosen && (
             <option value={chosenKey} disabled>
-              {chosen.model_id} ({chosen.platform}), can&apos;t run
+              {chosen.model_id} ({chosen.platform}), not offered any more
             </option>
           )}
           <ModelOptions models={models} />

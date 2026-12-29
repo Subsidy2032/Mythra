@@ -347,6 +347,12 @@ class Recording:
 
     model_type: ModelType
 
+    @classmethod
+    def lists(cls, model_id: str) -> bool:
+        """The kit clients declare no MODELS, which would put them in every sync of the catalog: tests add the kit's
+        models to the catalog themselves, some of their own too, so every one counts as listed."""
+        return True
+
     def generate(self, input_data: Any, seed: int | None = None) -> Any:
         KIT.calls.append((self.model_type, input_data))
         KIT.seeds.append((self.model_type, seed))

@@ -386,9 +386,9 @@ class ClonedVoice:
     sample: VoiceSample
 
 
-# Kinds of reason a model can't run now: retired; no client registered for it; its platform isn't run here (a public
-# demo's); its client's libraries, or the service it runs the model on (Ollama, or the model in it), aren't on this
-# server; its platform's API key isn't set or can't be read.
+# Kinds of reason a model can't run now: retired; no client lists it (its client dropped it, or none is registered for
+# it); its platform isn't run here (a public demo's); its client's libraries, or the service it runs the model on
+# (Ollama, or the model in it), aren't on this server; its platform's API key isn't set or can't be read.
 type UnavailableKind = Literal["retired", "no_client", "not_run", "not_installed", "api_key"]
 
 
@@ -487,7 +487,8 @@ class Pipeline:
         picked = _picked(workflow, workflow_choices or {})
         catalog = self.store.load_catalog()
         chosen = {
-            model_type: _chosen(catalog, model_type, choice, self.keys) for model_type, choice in (models or {}).items()
+            model_type: _choosable(*_type_model(catalog, model_type, choice), self.keys)
+            for model_type, choice in (models or {}).items()
         }
         defaults = {
             step.NAME: chosen.get(step.MODEL_TYPE) or catalog.default_model(step.MODEL_TYPE)
@@ -1046,7 +1047,7 @@ class Pipeline:
         step = _step(step_name)
         if step.MODEL_TYPE is None:
             raise ValueError(f"{step_name} doesn't use a model")
-        model = _usable(
+        model = _choosable(
             self.store.load_catalog().model(platform_name, model_id), step.MODEL_TYPE, step_name, self.keys
         )
         project = self.store.load_project(project_id)
@@ -1121,14 +1122,14 @@ class Pipeline:
         choice = request.models.get(step.MODEL_TYPE)
         if choice is None:
             return catalog.default_model(step.MODEL_TYPE)
-        return _chosen(catalog, step.MODEL_TYPE, choice, self.keys)
+        return _usable(*_type_model(catalog, step.MODEL_TYPE, choice), self.keys)
 
     def available_models(self, model_type: ModelType | None = None) -> list[Model]:
-        """Catalog models that can be chosen: not retired, and with a client to run them."""
+        """Catalog models that can be chosen: not retired, and with a client that lists them."""
         return [
             model
             for model in self.store.load_catalog().models(model_type=model_type)
-            if BaseClient.has_client(model.platform, model.type)
+            if BaseClient.has_client(model)
         ]
 
     def unavailable(self, model: Model, keys: Mapping[str, bool] | None = None) -> Unavailable | None:
@@ -1137,8 +1138,8 @@ class Pipeline:
         (ApiKeyStore.status()), read once for a list of models."""
         if model.retired:
             return Unavailable("retired", f"{model} is retired")
-        if not BaseClient.has_client(model.platform, model.type):
-            return Unavailable("no_client", f"No client runs {model} any more")
+        if (reason := _no_client(model)) is not None:
+            return Unavailable("no_client", reason)
         if (reason := BaseClient.not_run(model.platform)) is not None:
             return Unavailable("not_run", reason)
         if (reason := _not_installed(model)) is not None:
@@ -1154,7 +1155,7 @@ class Pipeline:
     def set_default_model(self, model_type: ModelType, platform: str, model_id: str) -> Model:
         """Make a model the one new projects take for its type. Existing projects keep their own choices."""
         model = self.store.load_catalog().model(platform, model_id)
-        _usable(model, model_type, f"The default {model_type.value} model", self.keys)
+        _choosable(model, model_type, f"The default {model_type.value} model", self.keys)
         self.store.set_default_model(platform, model_id)
         return self.store.load_catalog().model(platform, model_id)
 
@@ -1183,12 +1184,9 @@ class Pipeline:
             costs.record(self.ledger, calls, user_id=user_id, project_id=None, kind="voice_sample")
 
     def models_without_clients(self) -> list[Model]:
-        """Catalog models (not retired) that can't run because no client is registered for them."""
-        return [
-            model
-            for model in self.store.load_catalog().models()
-            if not BaseClient.has_client(model.platform, model.type)
-        ]
+        """Catalog models (not retired) that can't be chosen because no client lists them: a type's default its client
+        dropped, which the catalog sync keeps, or one whose client is gone."""
+        return [model for model in self.store.load_catalog().models() if not BaseClient.has_client(model)]
 
     # Scenes
 
@@ -2938,7 +2936,9 @@ def _step(name: str) -> Step:
 def _usable(model: Model, model_type: ModelType, user: str, keys: ApiKeyStore) -> Model:
     """The model, if user (a step, or what a choice is for) can use it: of the type, not retired, with a client that
     this process runs (not another platform's in a demo), whose libraries are installed and whose service, if it runs
-    the model on one, has it, and with its platform's API key set where it takes one."""
+    the model on one, has it, and with its platform's API key set where it takes one. One its client doesn't list any
+    more can be used while it's its type's default, by what goes by a project's own model (a suggestion, say), as the
+    project's steps do; choosing it is another matter (_choosable)."""
     if model.type is not model_type:
         raise ValueError(f"{user} needs a {model_type.value} model, not {model.type.value}")
     if model.retired:
@@ -2954,10 +2954,23 @@ def _usable(model: Model, model_type: ModelType, user: str, keys: ApiKeyStore) -
     return model
 
 
-def _chosen(catalog: Catalog, model_type: ModelType, choice: ModelChoice, keys: ApiKeyStore) -> Model:
-    """The model chosen for the steps of a type, which must be able to use it."""
-    model = catalog.model(choice.platform, choice.model_id)
-    return _usable(model, model_type, f"The {model_type.value} model", keys)
+def _choosable(model: Model, model_type: ModelType, user: str, keys: ApiKeyStore) -> Model:
+    """The model, if it can be chosen for user from now on: one that can use it (_usable), and that its client still
+    lists. That it doesn't is said before what the model would need to run (its key, say), which wouldn't help."""
+    dropped = BaseClient.is_registered(model.platform, model.type) and not BaseClient.has_client(model)
+    if dropped and model.type is model_type and not model.retired:
+        raise ValueError(_no_client(model))
+    return _usable(model, model_type, user, keys)
+
+
+def _type_model(catalog: Catalog, model_type: ModelType, choice: ModelChoice) -> tuple[Model, ModelType, str]:
+    """The model a choice is of, with what _usable and _choosable say it's for: every step of the type."""
+    return catalog.model(choice.platform, choice.model_id), model_type, f"The {model_type.value} model"
+
+
+def _no_client(model: Model) -> str | None:
+    """Why a model can't be chosen for want of a client that lists it, in words for the person; None when one does."""
+    return None if BaseClient.has_client(model) else f"No client runs {model} any more"
 
 
 def _not_installed(model: Model) -> str | None:

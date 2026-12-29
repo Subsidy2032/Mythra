@@ -11,6 +11,7 @@ import {
   getProjectWorkflow,
   getScript,
   listModels,
+  listUnofferedModels,
   type BibleEntry,
   type Script,
 } from "@/lib/api";
@@ -33,7 +34,7 @@ export default async function ScriptPage({ params }: PageProps<"/projects/[id]/s
   const scene = Number(n);
   if (!Number.isInteger(scene) || scene < 1) notFound();
   const token = (await getSessionToken())!;
-  const [jobs, [project, workflow, script, numbering, videoModels]] = await afterJobs(token, id, () =>
+  const [jobs, [project, workflow, script, numbering, videoModels, unoffered]] = await afterJobs(token, id, () =>
     Promise.all([
       getProject(token, id),
       getProjectWorkflow(token, id),
@@ -44,15 +45,19 @@ export default async function ScriptPage({ params }: PageProps<"/projects/[id]/s
       }),
       getNumbering(token, id),
       listModels(token, "video"),
+      listUnofferedModels(token),
     ]),
   ).catch((error) => {
     if (error instanceof ApiError && error.status === 404) notFound();
     throw error;
   });
   // The project's video model, or the default one when it chose none: what it takes says which stills reach it.
+  // A default its client dropped still runs here, so it counts too.
   const choice = project.model_choices[workflow.picture];
   const video =
-    videoModels.find((each) => (choice ? each.platform === choice.platform && each.id === choice.model_id : each.is_default)) ?? null;
+    [...videoModels, ...unoffered.filter((each) => each.type === "video")].find((each) =>
+      choice ? each.platform === choice.platform && each.id === choice.model_id : each.is_default,
+    ) ?? null;
   return (
     <NamesProvider names={workflow.names}>
       <NumberingProvider numbering={numbering} scene={scene}>

@@ -1,14 +1,19 @@
 """The settings routes (server/api/routes/settings.py)."""
 
-from conftest import KIT_PLATFORM, kit_project
+import pytest
+from conftest import KIT_PLATFORM, kit_project, make_references
+from test_suggestions import DRAFT
 
+from server.catalog_sync import sync_catalog
+from server.clients.base_client import BaseClient
 from server.clients.errors import ProviderError
 from server.clients.kling_client.kling_client import KlingClient
 from server.clients.local_client.local_client import LocalClient
 from server.clients.local_client.local_text_client import WITHOUT_OLLAMA
 from server.clients.usage import Subscription
-from server.constants.ai_platforms import Model, ModelType
+from server.constants.ai_platforms import Model, ModelType, Platform
 from server.costs.plans import Plans
+from server.production.models import ModelChoice
 
 
 def defaults(client) -> dict[str, str | None]:
@@ -85,6 +90,128 @@ def test_a_default_that_cant_run_says_why(client, store):
     unavailable = client.get("/models/unavailable").json()
     assert next(model for model in unavailable if model["id"] == "some-video")["unavailable"] == video["model"][
         "unavailable"]
+
+
+DROPPED = {"platform": "mock", "model_id": "old-video"}
+NOT_LISTED = "No client runs mock/old-video any more"
+
+
+@pytest.fixture
+def dropped_default(store):
+    """A default video model that its client, which still runs others, doesn't list any more, as the catalog sync keeps
+    it."""
+    store.add_model(Model("mock", "old-video", ModelType.VIDEO, supports_first_frame=True, clip_seconds=(4, 6, 8),
+                          aspect_ratios=("16:9",)))
+    store.set_default_model("mock", "old-video")
+
+
+def test_a_default_its_client_dropped_says_so(client, dropped_default):
+    assert "old-video" not in {model["id"] for model in client.get("/models").json()}
+    [unlisted] = [model for model in client.get("/models/unavailable").json() if model["id"] == "old-video"]
+    assert (unlisted["is_default"], unlisted["unavailable"], unlisted["unavailable_kind"]) == (
+        True, NOT_LISTED, "no_client",
+    )
+    [video] = [each["model"] for each in client.get("/settings/default-models").json() if each["type"] == "video"]
+    assert (video["id"], video["unavailable"], video["unavailable_kind"]) == ("old-video", NOT_LISTED, "no_client")
+
+
+def test_a_model_its_client_dropped_cant_be_chosen(client, store, project_id, dropped_default):
+    # It isn't retired until the next sync, even once another is the default.
+    store.set_default_model("mock", "mock-video")
+
+    refused = [
+        client.put("/settings/default-models/video", json=DROPPED),
+        client.put(f"/projects/{project_id}/models/video", json=DROPPED),
+        client.post("/projects", json={"title": "On a dropped model", "premise": "Later",
+                                       "models": {"video": DROPPED}}),
+    ]
+
+    assert [(each.status_code, each.json()["detail"]) for each in refused] == [(400, NOT_LISTED)] * 3
+    assert defaults(client)["video"] == "mock/mock-video"
+    assert store.load_project(project_id).model_choices["video"].platform == KIT_PLATFORM
+    assert not store.project_exists("on-a-dropped-model")
+
+
+def test_a_project_on_a_model_its_client_dropped_still_runs_it(client, pipeline, store, worker, project_id,
+                                                               dropped_default):
+    project = store.load_project(project_id)
+    project.model_choices["video"] = ModelChoice(**DROPPED)
+    store.save_project(project)
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    make_references(pipeline, project_id, scene)
+    for step in ("voice", "keyframe"):
+        pipeline.run(project_id, scene, step)
+
+    queued = client.post(f"/projects/{project_id}/scenes/{scene}/jobs", json={"step": "video", "shot": "shot_01"})
+    job = worker.run_once()
+
+    assert (queued.status_code, job.status, job.error) == (202, "succeeded", None)
+    [take] = pipeline.slot(project_id, scene, "video", shot="shot_01").takes
+    assert take.model == "mock/old-video"
+
+
+def test_what_goes_by_a_projects_own_model_still_uses_one_its_client_dropped(client, store):
+    # As the edit form asks for them: a suggestion with the project's text model, and a voice of its speech model.
+    store.add_model(Model("mock", "old-text", ModelType.TEXT))
+    store.add_model(Model("mock", "old-speech", ModelType.SPEECH))
+    for model_id in ("old-text", "old-speech"):
+        store.set_default_model("mock", model_id)
+    models = {"text": {"platform": "mock", "model_id": "old-text"},
+              "speech": {"platform": "mock", "model_id": "old-speech"}}
+
+    suggested = client.post("/suggestions", json={"field": "voice", "draft": DRAFT, "models": models})
+    sample = client.post("/models/mock/old-speech/voices/deep/sample")
+
+    assert (suggested.status_code, sample.status_code) == (200, 200)
+    [speech] = [model for model in client.get("/models/unavailable").json() if model["id"] == "old-speech"]
+    assert (speech["default_voice"], speech["has_voices"]) == ("default", True)
+
+
+def test_a_speech_model_whose_client_is_gone_has_no_voices_to_choose_from(client, store):
+    # Nothing can list them, so the edit form mustn't ask for one.
+    store.add_platform(Platform("closed"))
+    store.add_model(Model("closed", "closed-speech", ModelType.SPEECH))
+    store.set_default_model("closed", "closed-speech")
+
+    [speech] = [model for model in client.get("/models/unavailable").json() if model["platform"] == "closed"]
+    assert (speech["has_voices"], speech["unavailable_kind"]) == (False, "no_client")
+
+
+def test_a_dropped_model_is_refused_as_dropped_before_its_key_is_asked_for(client, store):
+    store.add_model(Model("kling", "old-kling", ModelType.VIDEO))
+
+    refused = client.put("/settings/default-models/video", json={"platform": "kling", "model_id": "old-kling"})
+
+    assert (refused.status_code, refused.json()["detail"]) == (400, "No client runs kling/old-kling any more")
+
+
+def test_a_type_left_out_takes_its_default_even_one_that_cant_run(client, store, dropped_default):
+    # Lip sync's default needs a key that isn't set; the video's isn't listed by its client.
+    store.set_default_model("sync", "sync-3")
+
+    created = client.post("/projects", json={"title": "Left out", "premise": "Later"})
+
+    assert created.status_code == 201
+    choices = store.load_project(created.json()["id"]).model_choices
+    assert (choices["video"].model_id, choices["lipsync"].model_id) == ("old-video", "sync-3")
+
+
+def test_a_dropped_default_is_retired_once_another_is_chosen(client, db_sessions, store):
+    dropped = Model("mock", "old-video", ModelType.VIDEO)
+    sync_catalog(db_sessions, [*BaseClient.declared_models(), dropped])
+    store.set_default_model("mock", "old-video")
+
+    sync_catalog(db_sessions)
+
+    assert NOT_LISTED in [model["unavailable"] for model in client.get("/models/unavailable").json()]
+
+    assert client.put("/settings/default-models/video", json={"platform": "mock",
+                                                              "model_id": "mock-video"}).status_code == 200
+    sync_catalog(db_sessions)
+
+    assert store.load_catalog().model("mock", "old-video").retired
+    assert "old-video" not in {model["id"] for model in client.get("/models/unavailable").json()}
 
 
 # API keys

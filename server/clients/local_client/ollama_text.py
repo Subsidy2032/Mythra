@@ -8,6 +8,7 @@ Where models are listed and chosen, pulled() says which models Ollama has, as it
 import http.client
 import json
 import math
+import re
 import threading
 import time
 import urllib.error
@@ -69,10 +70,30 @@ def address() -> str:
     return get_settings().mythra_ollama_url.strip().rstrip("/")
 
 
+# A user name or password before the host, up to the last @ there. It goes by the text, not by what a URL is, so an
+# address that isn't one (without a scheme, or with one slash after it) is covered too.
+_LOGIN = re.compile(r"^((?:[A-Za-z][A-Za-z0-9+.-]*:)?/+)?[^/?#]*@")
+
+
+def _without_login(url: str) -> str:
+    """The address without a user name or password before its host, as the log has it."""
+    return _LOGIN.sub(r"\1", url)
+
+
 def chat(model: str, prompt: str, seed: int | None, *, think: bool) -> str:
     """The model's answer to the prompt, after thinking if asked to (the thinking isn't returned); the same seed and
     prompt give the same answer."""
     url = address()
+    shown = _without_login(url)
+    if shown != url:
+        # Before anything is asked: urllib takes them for part of the host's name, so the address never works, and
+        # quotes it in what it raises. The lines below that have the address count on it having neither.
+        raise OllamaError(
+            "setup",
+            f"Ollama at {shown} can't be asked: its address has a user name or password before the host, which can't "
+            "be used (left out here)",
+            advice=START_OLLAMA,
+        )
     options: dict[str, int] = {"num_ctx": CONTEXT_TOKENS}
     if seed is not None:
         options["seed"] = seed
@@ -147,8 +168,12 @@ def how_to_pull(model: str) -> str:
 
 def _ask_pulled() -> frozenset[str] | None:
     """The tags of the models pulled into Ollama, or None when it doesn't answer as Ollama does, or the address
-    redirects: a redirect is followed here, but not by a step's POST, so the address has to be the one that answers."""
-    url = f"{address()}/api/tags"
+    redirects: a redirect is followed here, but not by a step's POST, so the address has to be the one that answers.
+    An address with a user name or password before the host is no answer either: it isn't asked, here or by a step."""
+    where = address()
+    if _without_login(where) != where:
+        return None
+    url = f"{where}/api/tags"
     try:
         with urllib.request.urlopen(url, timeout=LIST_SECONDS) as response:
             tags = frozenset(model["name"] for model in json.load(response)["models"])

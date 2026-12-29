@@ -614,6 +614,26 @@ def test_a_script_step_that_finds_ollama_gone_says_to_start_it(pipeline, project
     assert "ref" not in failed.fields
 
 
+def test_a_script_step_whose_ollama_address_has_a_password_logs_it_without_it(
+    pipeline, project_id, monkeypatch, logged
+):
+    settings = ollama_text.get_settings().model_copy(update={"mythra_ollama_url": "http://user:secret@gpu-box:11434"})
+    monkeypatch.setattr(ollama_text, "get_settings", lambda: settings)
+    pipeline.set_model(project_id, "script", "local", "qwen3.5-9b")
+    scene = pipeline.new_scene(project_id)
+    unreachable(monkeypatch)
+    with pytest.raises(StepFailedError):
+        pipeline.run(project_id, scene, "script")
+
+    assert pipeline.slot(project_id, scene, "script").error == OLLAMA_GONE
+    [failed] = records(logged, "step failed")
+    assert failed.levelno == logging.WARNING and not failed.exc_info
+    assert failed.fields["error"].startswith("Ollama at http://gpu-box:11434 ")
+    assert "secret" not in failed.fields["error"]
+    # Nor does any other line have it, such as the model call's.
+    assert not [record for record in logged.records if "secret" in str(getattr(record, "fields", {}))]
+
+
 # The API
 
 

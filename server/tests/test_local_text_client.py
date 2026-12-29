@@ -265,6 +265,52 @@ def test_a_bad_address_is_told_as_ollama_not_answering(model, monkeypatch, addre
     assert str(error).startswith(f"Ollama at {address} gave no answer to read: ")
 
 
+@pytest.mark.parametrize(("address", "shown"), [
+    ("http://user:secret@gpu-box:11434/", "http://gpu-box:11434"),
+    ("http://user:secret@gpu-box", "http://gpu-box"),
+    ("https://secret@gpu-box:11434/ollama", "https://gpu-box:11434/ollama"),
+    ("http://user:p@ss:secret@[::1]:11434", "http://[::1]:11434"),
+    ("user:secret@gpu-box:11434", "gpu-box:11434"),
+    ("//user:secret@gpu-box", "//gpu-box"),
+], ids=["with-a-port", "no-port", "only-a-name", "an-at-in-it", "no-scheme", "no-scheme-name"])
+def test_an_address_with_a_password_isnt_asked_and_is_logged_without_it(model, monkeypatch, address, shown):
+    use_address(monkeypatch, address)
+    asked = []
+
+    def fail(request, timeout):
+        asked.append(request.full_url)
+        raise urllib.error.URLError("Name or service not known")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail)
+
+    error = refused(model)
+    assert (error.kind, error.message) == ("setup", GONE)
+    assert str(error).startswith(f"Ollama at {shown} can't be asked: ")
+    assert "secret" not in str(error)
+    assert asked == []
+    # Nothing of urllib's, which quotes the address it refuses, comes with it.
+    assert error.__cause__ is None
+
+
+@pytest.mark.parametrize(("address", "shown"), [
+    ("http://user:secret@gpu-box:11434", "http://gpu-box:11434"),
+    ("http:/user:secret@gpu-box", "http:/gpu-box"),
+    ("http://gpu-box:11434", "http://gpu-box:11434"),
+    ("http://[::1]:11434", "http://[::1]:11434"),
+    ("http://[fe80::1%25eth0]:11434", "http://[fe80::1%25eth0]:11434"),
+    # An @ after the host is part of the path or the query.
+    ("http://gpu-box:11434/a@b", "http://gpu-box:11434/a@b"),
+    ("http://gpu-box:11434?key=a@b", "http://gpu-box:11434?key=a@b"),
+    ("http://gpu-box:11434#a@b", "http://gpu-box:11434#a@b"),
+    ("", ""),
+    ("ollama", "ollama"),
+    ("http://ollama:port", "http://ollama:port"),
+], ids=["a-password", "one-slash", "none", "ipv6", "ipv6-zone", "at-in-path", "at-in-query", "at-in-fragment", "blank",
+        "no-scheme", "bad-port"])
+def test_only_a_user_name_and_password_before_the_host_are_left_out(address, shown):
+    assert ollama_text._without_login(address) == shown
+
+
 @pytest.mark.parametrize("problem", [
     b"<html>not Ollama</html>", b'{"status": "ok"}', b"[]", http.client.BadStatusLine("not HTTP"),
 ], ids=["not-json", "other-json", "a-list", "not-http"])
@@ -417,6 +463,20 @@ def test_anything_but_a_list_of_models_is_no_answer(monkeypatch, answer):
     monkeypatch.setattr(urllib.request, "urlopen", respond)
 
     assert ollama_text._ask_pulled() is None
+
+
+def test_an_address_with_a_password_isnt_asked_which_models_it_has(monkeypatch):
+    use_address(monkeypatch, "http://user:secret@gpu-box:11434")
+    asked = []
+
+    def answer(url, timeout):
+        asked.append(url)
+        return Listing(url, "qwen3.5:9b")
+
+    monkeypatch.setattr(urllib.request, "urlopen", answer)
+
+    assert ollama_text._ask_pulled() is None
+    assert asked == []
 
 
 def test_a_blank_address_is_no_answer(monkeypatch):

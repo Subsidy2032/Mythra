@@ -2,6 +2,7 @@
 audio later."""
 
 import io
+import math
 import wave
 from collections.abc import Iterable, Iterator
 
@@ -51,13 +52,13 @@ _WAV_SAMPLE_BYTES = 2
 _LOST_PACKETS = 3
 _LOST_SHARE = 0.1
 
-# More pieces than an hour of any format's sound comes in (Opus's shortest, 2.5 ms, make 1.44 million). A small file can
-# name the same few bytes as millions of them, and one that can't be decoded doesn't add to the length, so without this
-# reading it could take as long as whoever made it likes.
+# More pieces than an hour of any format's sound comes in (Opus's shortest, 2.5 ms, make 1.44 million), and more than a
+# file's own size that they add up to. A small file can name the same bytes as millions of pieces, and one that can't be
+# decoded doesn't add to the length, so without these reading it could take as long as whoever made it likes.
 _MOST_PACKETS = 1_500_000
+_MOST_TIMES_ITS_SIZE = 4
 
 _UNREADABLE = "The file can't be read as audio"
-DAMAGED = "The file is damaged: much of its sound can't be read. Export it again, and upload that"
 
 
 class InvalidAudioError(ValueError):
@@ -97,10 +98,13 @@ class DecodedSound:
 
     seconds is how long the frames so far last, packets how many pieces the file held them in, lost how many of those
     couldn't be decoded, and reason what FFmpeg said of the first, for the log. Raises InvalidAudioError for a file in
-    more pieces than any sound comes in (_MOST_PACKETS)."""
+    more pieces than any sound comes in (_MOST_PACKETS), or that name the same bytes over and over."""
 
     def __init__(self, source: InputContainer, stream: AudioStream):
         self._packets = source.demux(stream)
+        # What's left of what may be read; no limit on the bytes when the file's size isn't known.
+        self._pieces_left = _MOST_PACKETS
+        self._bytes_left = float(_MOST_TIMES_ITS_SIZE * source.size) if source.size > 0 else math.inf
         self.seconds = 0.0
         self.packets = 0
         self.lost = 0
@@ -120,7 +124,10 @@ class DecodedSound:
             # The last one is empty: it gets what the decoder still holds.
             held = packet.size > 0
             self.packets += held
-            if self.packets > _MOST_PACKETS:
+            # Empty ones too, which a file can also have millions of.
+            self._pieces_left -= 1
+            self._bytes_left -= packet.size
+            if self._pieces_left < 0 or self._bytes_left < 0:
                 raise InvalidAudioError("The file's sound is in too many pieces to read")
             try:
                 frames = packet.decode()
@@ -168,8 +175,7 @@ def resampled(frames: Iterable[AudioFrame], sample_format: str, rate: int) -> It
 
 def with_silence_before(data: bytes, seconds: float) -> bytes:
     """The audio as a WAV file that starts with seconds of silence. WAV whatever it came as, since the encoders of
-    compressed formats add a delay of their own, which would move the audio from where it's meant to start. Raises
-    InvalidAudioError for audio that's empty or damaged: it's to be sent to a model, and paid for."""
+    compressed formats add a delay of their own, which would move the audio from where it's meant to start."""
     samples = bytearray(round(seconds * _WAV_RATE) * _WAV_CHANNELS * _WAV_SAMPLE_BYTES)
     try:
         with open_media(data) as source:
@@ -182,8 +188,6 @@ def with_silence_before(data: bytes, seconds: float) -> bytes:
         raise InvalidAudioError(_UNREADABLE) from error
     if not sound.seconds:
         raise InvalidAudioError(_UNREADABLE)
-    if sound.damaged:
-        raise InvalidAudioError(DAMAGED)
     output = io.BytesIO()
     with wave.open(output, "wb") as target:
         target.setnchannels(_WAV_CHANNELS)

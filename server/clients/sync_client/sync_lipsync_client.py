@@ -27,8 +27,7 @@ from server.clients.sync_client.sync_client import SyncClient
 from server.clients.usage import Size, Usage
 from server.clients.video_files import frame_size, video_length
 from server.constants.ai_platforms import Model, ModelType
-from server.production.audio import MEDIA_TYPES
-from server.production.uploads import read_sound
+from server.production.audio import MEDIA_TYPES, audio_extension
 
 # The frame rate the video models make clips at, for estimates before the video exists.
 ESTIMATED_FPS = 24
@@ -64,8 +63,7 @@ class SyncLipSyncClient(SyncClient[LipSyncInput, bytes], model_type=ModelType.LI
     )
 
     def generate(self, input_data: LipSyncInput, seed: int | None = None) -> bytes:
-        # Before anything is paid for: a voice saved before uploads were decoded can be damaged, or empty.
-        extension, _ = read_sound(input_data.audio)
+        extension = audio_extension(input_data.audio)
         key = self.api_key()
         try:
             generation = sync_api.create_generation(

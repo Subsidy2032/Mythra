@@ -8,9 +8,9 @@ from av.error import FFmpegError
 from av.stream import Disposition
 
 from server.clients.media_files import open_media
-from server.production.audio import DAMAGED, DecodedSound, audio_extension
 from server.production.audio import EXTENSIONS as AUDIO_EXTENSIONS
 from server.production.audio import MEDIA_TYPES as AUDIO_TYPES
+from server.production.audio import DecodedSound, audio_extension
 from server.production.captions import read_webvtt
 from server.production.graphics import read_image
 
@@ -85,7 +85,7 @@ def read_sound(data: bytes) -> tuple[str, float]:
     if not seconds:
         raise ValueError("The file can't be read as sound")
     if damaged:
-        raise ValueError(DAMAGED)
+        raise ValueError("The file is damaged: much of its sound can't be read. Export it again, and upload that")
     return extension, round(seconds, 3)
 
 

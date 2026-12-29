@@ -354,6 +354,14 @@ def test_a_file_in_too_many_pieces_isnt_read_to_its_end(monkeypatch):
         read_sound(data)
 
 
+def test_a_file_that_names_its_bytes_over_and_over_isnt_read_to_its_end(monkeypatch):
+    read_sound(MP3)
+    # As if its pieces added up to more than a file may hold.
+    monkeypatch.setattr(audio, "_MOST_TIMES_ITS_SIZE", 0.5)
+    with pytest.raises(ValueError, match="too many pieces to read"):
+        read_sound(MP3)
+
+
 def test_sound_is_decoded_as_its_gone_over():
     with open_media(MP3) as source:
         sound = DecodedSound(source, source.streams.audio[0])

@@ -2,7 +2,17 @@ import json
 
 import pydantic
 import pytest
-from conftest import DEFAULT_OUTPUTS, ClockedWorker, make_references, produce, rate_limited, script_dict, shot, states
+from conftest import (
+    DEFAULT_OUTPUTS,
+    ClockedWorker,
+    cancel_once_nothing_more_can_run,
+    make_references,
+    produce,
+    rate_limited,
+    script_dict,
+    shot,
+    states,
+)
 
 from server.clients.errors import ProviderError
 from server.clients.mock_client.mock_mp4 import frame_size, mp4, panning
@@ -559,6 +569,20 @@ def test_a_cancelled_scene_run_with_a_refused_output_is_cancelled(pipeline, queu
     assert (job.status, job.error, len(job.progress)) == ("cancelled", None, 1)
 
 
+def test_a_scene_run_cancelled_with_only_refused_outputs_left_is_cancelled(pipeline, queue, unwaiting_worker,
+                                                                           project_id, late, monkeypatch):
+    job = queue.enqueue_run(project_id, late, "run_all")
+    cancel_once_nothing_more_can_run(monkeypatch, pipeline, queue, job)
+
+    finished = unwaiting_worker.run_job()
+
+    # Not succeeded, since the shutter is left, and not failed naming it, since it was asked to stop.
+    assert (finished.status, finished.cancel_requested, finished.error) == ("cancelled", True, None)
+    assert unfinished(pipeline, project_id, late) == {
+        ("sound_effect", "sfx_02"): "pending", ("subtitles", None): "pending", ("assembly", None): "pending",
+    }
+
+
 def test_running_a_scene_directly_makes_the_rest_then_says_what_is_refused(pipeline, project_id, late, kit):
     with pytest.raises(StepFailedError) as failed:
         pipeline.run_all(project_id, late)
@@ -727,19 +751,23 @@ def test_a_job_of_one_refused_effect_fails_saying_only_why(pipeline, queue, unwa
     assert (kit.calls_of(ModelType.SOUND), shutter(pipeline, project_id, scene).error) == ([], None)
 
 
+@pytest.mark.parametrize(("during", "made"), [(1, ["sfx_01"]), (2, ["sfx_01", "sfx_03"])],
+                         ids=["the first", "the last it can make"])
 def test_a_cancelled_run_of_every_effect_with_a_refused_one_is_cancelled(pipeline, queue, unwaiting_worker, project_id,
-                                                                         scene, kit):
+                                                                         scene, kit, during, made):
     move_shutter(pipeline, project_id, scene, 5.0)
 
     def cancel(request):
-        [job] = queue.for_project(project_id, ["running"])
-        queue.request_cancel(job.id)
+        if len(kit.calls_of(ModelType.SOUND)) == during:
+            [job] = queue.for_project(project_id, ["running"])
+            queue.request_cancel(job.id)
         return DEFAULT_OUTPUTS[ModelType.SOUND](request)
 
     kit.handlers[ModelType.SOUND] = cancel
     job = run_effects(queue, unwaiting_worker, project_id, scene)
 
-    assert (job.status, job.error, effects_done(job)) == ("cancelled", None, ["sfx_01"])
+    # The refused shutter is left either way, so it's never succeeded, nor failed naming it.
+    assert (job.status, job.error, effects_done(job)) == ("cancelled", None, made)
 
 
 def test_a_run_with_a_refused_effect_still_waits_out_a_rate_limit(pipeline, queue, clock, project_id, scene, kit):

@@ -11,6 +11,8 @@ A target waits, rather than starts, while one of its dependencies is being gener
 before its own: "redo the keyframe", then "make the video", makes the video from the new keyframe. If that job is a
 change of a take and fails, the target fails too, rather than be made, and paid for, from the take the change was to
 replace. A failure or a cancel stops a job from starting more targets; those it started finish, since they're paid for.
+A job asked to cancel ends cancelled only when that left something of it unmade (Worker._left_undone): when what it was
+making was the last of it, it ends succeeded.
 
 No job but a change of a take starts an output its step refuses to make as things are (Readiness.refused, and
 Pipeline.scene_work for a scene run), or one that isn't ready and has nothing to wait for (Readiness.blockers: what it's
@@ -110,6 +112,8 @@ class _Run:
     # Of what it still has to start, what it won't make as things are, as of its last look: what's held back, and
     # what's made from that, directly or through others. It doesn't go on for these alone.
     left_out: set[Action] = field(default_factory=set)
+    # Whether it was asked to cancel, or isn't running any more (see Worker._refresh). It starts nothing more, and how
+    # it ends goes by whether that leaves anything of it unmade (Worker._left_undone).
     cancelled: bool = False
     # Whether it has nothing left to start: its list is empty or only has what it leaves out, or a scene run found
     # nothing to do.
@@ -305,7 +309,7 @@ class Worker:
         with log_context(job=job.id, project=job.project_id, scene=job.scene):
             if run.errors:
                 self._fail(job, run.errors)
-            elif run.cancelled:
+            elif run.cancelled and self._left_undone(run):
                 self.queue.finish(job.id, "cancelled")
                 log_event(logger, logging.INFO, "job cancelled", done=len(run.done))
             elif run.held_back:
@@ -314,6 +318,26 @@ class Worker:
             else:
                 self.queue.finish(job.id, "succeeded")
                 log_event(logger, logging.INFO, "job finished", done=len(run.done))
+
+    def _left_undone(self, run: _Run) -> bool:
+        """Whether a job asked to cancel leaves anything of it unmade, now that what it was making is finished. When it
+        doesn't, the cancel changed nothing, and the job ends succeeded.
+
+        For a list, that's whatever is still in it: what it hadn't started, what it left out as things were, and what
+        was put off (_collect put it back). For a scene run, it's whatever one more look at its scene finds: something
+        to make, something a step refuses, or something it would have waited to look again for, as _start does (a
+        reference image on its way, anything else being made in the project, or a job queued before it that's
+        unfinished). That look reads the project as any pass does, asks no model and starts nothing. One that fails
+        counts as something left, so the job ends cancelled, as it was asked to, rather than failed for a look that
+        only its end needed."""
+        if run.pending is not None:
+            return bool(run.pending)
+        try:
+            candidates = self._candidates(run)
+            return bool(candidates or run.held_back or run.images_coming or self._project_busy(run.job))
+        except Exception:
+            log_event(logger, logging.WARNING, "looking at a cancelled job's scene failed", exc_info=True)
+            return True
 
     def _fail(self, job: Job, errors: Sequence[BaseException], lead: str = "") -> None:
         """End a job as failed, telling the first of its errors, after lead, and how many more there are."""

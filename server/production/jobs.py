@@ -351,7 +351,8 @@ class JobQueue:
     # Cancelling
 
     def request_cancel(self, job_id: int) -> Job:
-        """Cancel a queued job, or ask a running one to stop once the targets it's working on finish."""
+        """Cancel a queued job, or ask a running one to stop once the targets it's working on finish. That one ends
+        cancelled unless what it was making was all it had left (see Worker._left_undone)."""
         with self.sessions.begin() as session:
             row = session.get(JobRow, job_id, with_for_update=True)
             if row is None:

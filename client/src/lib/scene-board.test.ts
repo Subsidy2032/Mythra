@@ -14,6 +14,7 @@ import {
   imagesRefused,
   imagesToAskFor,
   imagesToMake,
+  leftOutOfRun,
   makingInScene,
   outputKey,
   parseOutputKey,
@@ -29,6 +30,7 @@ import {
   turnedOff,
   waitingImages,
   waitingOnUser,
+  toMakeTitle,
   whyRefused,
   type Cell,
 } from "@/lib/scene-board";
@@ -330,6 +332,8 @@ it("says apart what a step can make now and what it refuses to, with why", () =>
   // While a job has the step, there's nothing else to make, and what the job leaves out still says why.
   const queued = effects([late, null], [job({ kind: "run", step: "sound_effect" })]);
   expect([keys(queued.runnable), keys(queued.refused)]).toEqual([[], ["sound_effect/shot_01/sfx_01"]]);
+  // The other is on its way, so it isn't said of both.
+  expect(stepRunTitle(queued, "scene")).toBe(`1 of the sound effects can't be made as the scene is now: ${late}`);
 });
 
 it("leaves out of the reference images to make those their step refuses", () => {
@@ -356,6 +360,18 @@ it("leaves out of the reference images to make those their step refuses", () => 
   expect(keys(imagesToMake(images([own])))).toEqual(["reference_image/character/mara"]);
   expect(keys(imagesRefused(images([own])))).toEqual(["set/location/town"]);
   expect(whyRefused(imagesRefused(images([own])), "spot")).toBe(`can't be made as the spot is now: ${ratio}`);
+});
+
+it("says what the button of the reference images makes, and what it can't", () => {
+  const toMake = [{ step: "reference_image", target: { ...NO_TARGET, scene: null, asset_kind: "character" as const, asset_id: "mara" } }];
+  const refused = { count: 2, why: "can't be made as the scene is now: it's too wide (and 1 more)" };
+  const title = (images: Parameters<typeof toMakeTitle>[0]) => toMakeTitle(images, "The sets", "Makes the set.");
+
+  expect(title({ toMake, making: false, refused: null })).toBe("Makes the set.");
+  expect(title({ toMake, making: true, refused })).toBe(`Makes the set. 2 ${refused.why}`);
+  expect(title({ toMake: [], making: false, refused })).toBe(`The sets ${refused.why}`);
+  expect(title({ toMake: [], making: true, refused })).toBe(`The sets it waits for are being made; 2 ${refused.why}`);
+  expect(title({ toMake: [], making: true, refused: null })).toBe("The sets it waits for are being made");
 });
 
 it("lists apart what a run may go on to make: what it puts out of date, and what waits for images being made", () => {
@@ -461,7 +477,7 @@ it("shows what a run leaves out as it stands, and as queued what it goes on to",
   const lipsync = status("lipsync", { shot: "shot_01" }, { ...waiting, needs: "Mark the speaker's face on the keyframe" });
   const keyframe = status("keyframe", { shot: "shot_01" }, { ...waiting, waits_for: [outputOf(mara)] });
   const scene = status("assembly", {}, { ...waiting, waits_for: [outputOf(effect)] });
-  const run = job({ status: "running" });
+  const run = job({ id: 5, status: "running" });
 
   expect(cellState(effect, [run])).toBe("pending");
   expect(cellState({ ...effect, state: "stale" }, [run])).toBe("stale");
@@ -476,6 +492,10 @@ it("shows what a run leaves out as it stands, and as queued what it goes on to",
   expect(cellState(keyframe, [run, image])).toBe("queued");
   expect(cellState(keyframe, [run, { ...image, kind: "change_take", take: 1, change: "A hat" }])).toBe("queued");
   expect(cellState(keyframe, [run, { ...image, asset_id: "tom" }])).toBe("waiting");
+  // It doesn't wait for one queued after it, unless that's being made already.
+  const later = { ...image, id: 6 };
+  expect(cellState(keyframe, [run, later])).toBe("waiting");
+  expect(cellState(keyframe, [run, { ...later, status: "running", current: [outputOf(mara)].map(({ step, target }) => ({ step, ...target })) }])).toBe("queued");
   expect(cellState({ ...scene, waits_for: [outputOf(mara), outputOf(effect)] }, [run, image])).toBe("waiting");
   // Only images are waited for so: a change of a take the user has something to do for first isn't one on its way.
   const change = job({ id: 3, kind: "change_take", step: "lipsync", shot: "shot_01", take: 1, change: "Slower" });
@@ -490,6 +510,21 @@ it("shows what a run leaves out as it stands, and as queued what it goes on to",
     expect(cellState(effect, [each])).toBe("pending");
     expect(cellState({ ...effect, refusal: null, message: null }, [each])).toBe("queued");
   }
+});
+
+it("tells the outputs a run leaves out, whose takes it would go on from once they're changed", () => {
+  const stale = { state: "stale", ready: false } as const;
+  const image = { step: "reference_image", target: { ...NO_TARGET, scene: null, asset_kind: "character" as const, asset_id: "mara" } };
+  const keyframe = status("keyframe", { shot: "shot_01" }, { ...stale, waits_for: [image] });
+  const run = job({ status: "running" });
+
+  expect(leftOutOfRun(keyframe, [run])).toBe(true);
+  expect(leftOutOfRun(keyframe, [job({ kind: "run", step: "keyframe" })])).toBe(true);
+  expect(leftOutOfRun(keyframe, [])).toBe(false);
+  // Another scene's run, another step's, and what the run makes or that's done.
+  expect(leftOutOfRun(keyframe, [{ ...run, scene: 2 }, job({ kind: "run", step: "voice" })])).toBe(false);
+  expect(leftOutOfRun({ ...keyframe, waits_for: [] }, [run])).toBe(false);
+  expect(leftOutOfRun(status("keyframe", { shot: "shot_01" }), [run])).toBe(false);
 });
 
 it("keeps an output queued for a job of its own, refused or not", () => {

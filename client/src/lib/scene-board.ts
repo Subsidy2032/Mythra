@@ -100,6 +100,8 @@ export type StepProgress = {
   runnable: Cell[];
   refused: Cell[];
   waiting: number;
+  // How many a job is making, or will.
+  underWay: number;
 };
 
 export type Board = {
@@ -166,10 +168,12 @@ function covers(job: Job, status: SlotStatus): boolean {
 }
 
 /**
- * Whether a run of several outputs leaves out one it covers, as things are (held): it then shows as it stands, with
- * why. What waits for something the run makes first isn't held, so it's queued. If that changes while the run goes on,
- * its status says so by then. A job of that one output is still its own, though it may fail at once, so it isn't queued
- * twice. jobs: the project's that haven't finished, which can be making the reference images it waits for.
+ * Whether a run of several outputs leaves out one it covers, as things are (held): it then shows as it stands, and its
+ * takes say why. What waits for something the run makes first isn't held, so it's queued. If that changes while the run
+ * goes on, its status says so by then. A job of that one output is still its own, though it may fail at once, so it
+ * isn't queued twice. jobs: the project's that haven't finished: the run waits for a reference image that one of them
+ * is making now, or that one queued before the run is to make, as the worker does (_candidates and _claim in
+ * server/production/worker.py), but not for one queued after it.
  */
 function leavesOut(job: Job, status: SlotStatus, jobs: Job[]): boolean {
   if (job.kind !== "run_all" && job.kind !== "run" && job.kind !== "redo") return false;
@@ -178,10 +182,23 @@ function leavesOut(job: Job, status: SlotStatus, jobs: Job[]): boolean {
   return held(status, (image) =>
     jobs.some((each) => {
       const own = ownOutput(each);
-      return own !== null && isTarget(own, image);
+      if (own === null || !isTarget(own, image)) return false;
+      return each.id < job.id || each.current.some((target) => isTarget(target, image));
     }),
   );
 }
+
+/**
+ * Whether a run going on leaves the output out for now. It would still go on from it once it's done, so a take changed
+ * or cropped meanwhile could have the run make, and pay for, what "Run scene" said it leaves out, and then make the
+ * output itself again. Making it is another matter: it's what the run would do, and only one of the two does.
+ */
+export function leftOutOfRun(status: SlotStatus, jobs: Job[]): boolean {
+  return jobs.some((job) => covers(job, status) && leavesOut(job, status, jobs));
+}
+
+/** Why a take can't be changed or cropped while leftOutOfRun. */
+export const LEFT_OUT_WAITS = "Wait until the run that leaves it out is done, since it would go on from the new take";
 
 /**
  * Whether a job is making an exclusive step's output (the script), which the API saves no edit of the project beside.
@@ -329,8 +346,9 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
       const runnable = free.filter((each) => each.status.refusal === null);
       const refused = free.filter((each) => each.status.refusal !== null);
       const waiting = cells.filter((each) => each.state === "waiting").length;
+      const underWay = cells.filter((each) => each.state === "queued" || each.state === "making").length;
       const state = mostPressing(cells.map((each) => each.state));
-      return { step, done, total: cells.length, state, runnable, refused, waiting };
+      return { step, done, total: cells.length, state, runnable, refused, waiting, underWay };
     });
   return board;
 }
@@ -338,14 +356,32 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
 /**
  * What a step's button in the strip makes, in words, and what it leaves out since the step refuses to make it, with
  * why: "Make the 2 sound effects that can be made now; 1 can't be made as the scene is now: Effect 2 starts at 5s…".
- * sceneName: what the project's workflow calls a scene.
+ * While a job makes the others, only how many it can't. sceneName: what the project's workflow calls a scene.
  */
-export function stepRunTitle({ step, runnable, refused }: StepProgress, sceneName: string): string {
+export function stepRunTitle({ step, runnable, refused, underWay }: StepProgress, sceneName: string): string {
   const count = runnable.length === 1 ? "the one" : `the ${runnable.length}`;
-  const makes = `Make ${count} ${step.label.toLowerCase()} that can be made now`;
+  const label = step.label.toLowerCase();
+  const makes = `Make ${count} ${label} that can be made now`;
   if (!refused.length) return makes;
   const why = whyRefused(refused, sceneName);
-  return runnable.length ? `${makes}; ${refused.length} ${why}` : `${step.label} ${why}`;
+  if (runnable.length) return `${makes}; ${refused.length} ${why}`;
+  return underWay ? `${refused.length} of the ${label} ${why}` : `${step.label} ${why}`;
+}
+
+/**
+ * What the title of "Make the reference images" or "Make the sets" says: makes, which is what it makes, then how many
+ * their step refuses to make, with why. With none it can make, it says that the others are being made, or that they
+ * can't be. what: what they are ("The sets").
+ */
+export function toMakeTitle(
+  { toMake, making, refused }: { toMake: Output[]; making: boolean; refused: { count: number; why: string } | null },
+  what: string,
+  makes: string,
+): string {
+  if (toMake.length) return refused ? `${makes} ${refused.count} ${refused.why}` : makes;
+  if (refused && !making) return `${what} ${refused.why}`;
+  const onTheirWay = `${what} it waits for are being made`;
+  return refused ? `${onTheirWay}; ${refused.count} ${refused.why}` : onTheirWay;
 }
 
 /**

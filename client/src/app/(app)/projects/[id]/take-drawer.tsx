@@ -26,7 +26,7 @@ import type {
 import { describeSpent, formatCost } from "@/lib/costs";
 import { centred, moved, resized, sameBox } from "@/lib/crop";
 import { modelKey, modelRef } from "@/lib/project-form";
-import { EDITS_WAIT, needsWork, outputKey, type CellState } from "@/lib/scene-board";
+import { EDITS_WAIT, LEFT_OUT_WAITS, needsWork, outputKey, type CellState } from "@/lib/scene-board";
 import { pointIn } from "@/lib/speaker";
 
 import {
@@ -112,6 +112,7 @@ export function TakeDrawer({
   title,
   status,
   state,
+  leftOut,
   waitsFor,
   slot,
   costs,
@@ -142,6 +143,8 @@ export function TakeDrawer({
   title: string;
   status: SlotStatus;
   state: CellState;
+  // A run going on leaves the output out, so its takes aren't changed or cropped meanwhile (leftOutOfRun).
+  leftOut: boolean;
   waitsFor: { key: string; name: string }[];
   slot: Slot;
   costs: OutputCosts;
@@ -406,8 +409,8 @@ export function TakeDrawer({
             change={change}
             suggested={change.references.suggested[take.number] ?? []}
             mustMatch={mustMatch}
-            disabled={pending || making}
-            title={making ? "Wait for the take being made" : undefined}
+            disabled={pending || making || leftOut}
+            title={making ? "Wait for the take being made" : leftOut ? LEFT_OUT_WAITS : undefined}
             onChange={(form, words, references) =>
               run(async () => {
                 const result = await changeOutputTake(projectId, output, take.number, words, references);
@@ -425,8 +428,8 @@ export function TakeDrawer({
             take={take.number}
             url={urls[take.number]}
             info={cropping}
-            disabled={pending || making || editsWait}
-            title={busyTitle ?? (making ? "Wait for the take being made" : undefined)}
+            disabled={pending || making || leftOut || editsWait}
+            title={busyTitle ?? (making ? "Wait for the take being made" : leftOut ? LEFT_OUT_WAITS : undefined)}
             onCrop={(box) => run(() => cropOutputTake(projectId, output, take.number, box))}
           />
         )}

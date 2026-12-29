@@ -71,6 +71,7 @@ from server.production.pipeline import (
     ShotReferences,
     SlotState,
     SlotStatus,
+    StepModel,
     Unavailable,
     UnavailableKind,
 )
@@ -702,6 +703,27 @@ class ModelOut(Model):
             **vars(model), default_voice=default_voice, has_voices=has_voices,
             unavailable=None if unavailable is None else unavailable.reason,
             unavailable_kind=None if unavailable is None else unavailable.kind,
+        )
+
+
+class StepModelOut(BaseModel):
+    """The model one of a project's steps would call if it ran now, and why it can't run here, if it can't."""
+
+    step: str
+    platform: str
+    model_id: str
+    # Why the step can't run it now, in words for the person, and its kind, as ModelOut has them; None when it can.
+    # A retired model, or one its client doesn't list any more, still runs for the project that has it, so no_client
+    # here is a platform with no client for the type at all, and retired is never said.
+    unavailable: str | None
+    unavailable_kind: UnavailableKind | None
+
+    @classmethod
+    def of(cls, each: StepModel) -> "StepModelOut":
+        return cls(
+            step=each.step.NAME, platform=each.model.platform, model_id=each.model.id,
+            unavailable=None if each.cant_run is None else each.cant_run.reason,
+            unavailable_kind=None if each.cant_run is None else each.cant_run.kind,
         )
 
 

@@ -240,6 +240,27 @@ function keyProblem(platform: string): string | null {
   return declared && !apiKeys[platform] ? `${declared.provider}'s API key isn't set. Add it in Settings to use its models.` : null;
 }
 
+/**
+ * The model each step of a project's workflow would call, as GET /projects/{id}/models gives them: the step's own, or
+ * its type's default, and none for a step with neither. Why it can't run goes by its platform, as the real API has it:
+ * "closed" has no client any more, a demo runs only the fake's, and a provider's needs its key. A model that's only not
+ * offered any more (the "gone" platform's) still runs.
+ */
+function projectStepModels(project: Project) {
+  const steps = kept.get(project.id)!.steps;
+  return resolvedWorkflow(project.workflow, project.workflowChoices).steps.flatMap((step) => {
+    const type = PROJECT_RULES.model_steps[step as keyof typeof PROJECT_RULES.model_steps];
+    const fallback = type && defaultModel(type);
+    const choice = steps[step] ?? (fallback && { platform: fallback.platform, model_id: fallback.id });
+    if (!type || !choice) return [];
+    const { platform, model_id } = choice;
+    let why: [string | null, string | null] = [keyProblem(platform), keyProblem(platform) && "api_key"];
+    if (platform === "closed") why = [`No client runs ${platform}/${model_id} any more`, "no_client"];
+    else if (demo && platform !== "fake") why = [NOT_IN_DEMO, "not_run"];
+    return [{ step, platform, model_id, unavailable: why[0], unavailable_kind: why[1] }];
+  });
+}
+
 /** Every platform that takes a key, as GET /settings/keys gives them. */
 function keyInfos() {
   return KEY_PLATFORMS.map(({ platform, provider, note }) => ({
@@ -2085,6 +2106,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     },
     "active",
   ],
+  ["GET", /^\/projects\/([\w-]+)\/models$/, async (_request, [id]) => [200, projectStepModels(projectOf(id))], "active"],
   [
     "PUT",
     /^\/projects\/([\w-]+)\/models\/(\w+)$/,

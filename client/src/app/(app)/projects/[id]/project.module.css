@@ -163,6 +163,21 @@
   font-weight: 600;
 }
 
+/* Under the poster: the models the project's steps use that can't run here, said as the film's messages are. */
+.modelNotice {
+  composes: filmMessage;
+  margin-top: 16px;
+}
+
+.modelNotice p {
+  margin: 0;
+}
+
+.modelNotice ul {
+  margin: 4px 0;
+  padding-left: 20px;
+}
+
 .emptyPart {
   margin: 0;
   padding: 24px;

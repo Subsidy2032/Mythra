@@ -44,6 +44,49 @@ test("a project's page adds a scene from its direction and opens it", async ({ p
   await expect(card).toContainText("No script yet");
 });
 
+test("a project's page says which of its steps' models can't run here any more, until they can", async ({ page, request }) => {
+  const call = await project(request);
+  // As chosen while they ran: a provider's model, whose key was removed since; one whose platform has no client any
+  // more; and one its client only dropped, which still runs.
+  await call("PUT", "/projects/night-signal/models/video", { data: { platform: "keyed", model_id: "keyed-video" } });
+  await call("PUT", "/projects/night-signal/models/music", { data: { platform: "closed", model_id: "closed-music" } });
+  await call("PUT", "/projects/night-signal/models/voice", { data: { platform: "gone", model_id: "old-voice" } });
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+  await page.goto("/projects/night-signal");
+
+  const notice = page.getByRole("complementary", { name: "Models that can't run here" });
+  await expect(notice).toContainText("This film uses models that can't run here, so the steps that use them would fail:");
+  await expect(notice.getByRole("listitem")).toHaveText([
+    "Video: keyed-video (keyed). Keyed's API key isn't set. Add it in Settings to use its models.",
+    "Music: closed-music (closed). No client runs closed/closed-music any more.",
+  ]);
+  await expect(notice).not.toContainText("old-voice");
+
+  // Its links lead to where each is put right: the key on the settings page, another model in the film's form.
+  await notice.getByRole("link", { name: "Settings" }).click();
+  await expect(page).toHaveURL("/settings#api-keys");
+  await expect(page.locator("#api-keys").getByRole("heading", { name: "API keys" })).toBeVisible();
+  await page.goBack();
+  await notice.getByRole("link", { name: "Choose another model" }).click();
+  await expect(page).toHaveURL("/projects/night-signal/edit#models");
+  await expect(page.locator("#models").getByRole("heading", { name: "Models" })).toBeVisible();
+
+  await call("PUT", "/settings/keys/keyed", { data: { key: "good-key-1234" } });
+  await page.goto("/projects/night-signal");
+  await expect(notice).toContainText("This film uses a model that can't run here, so the steps that use it would fail:");
+  await expect(notice.getByRole("listitem")).toHaveText([
+    "Music: closed-music (closed). No client runs closed/closed-music any more.",
+  ]);
+  // No key would help the one that's left.
+  await expect(notice.getByRole("link", { name: "Settings" })).toHaveCount(0);
+
+  await call("PUT", "/projects/night-signal/models/music", { data: { platform: "fake", model_id: "fake-music" } });
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Night Signal", level: 1 })).toBeVisible();
+  await expect(notice).toHaveCount(0);
+});
+
 test("a scene's length is set with its direction and shown against its plan", async ({ page, request }) => {
   await project(request);
   await logIn(page, "alice", ALICE_PASSWORD);

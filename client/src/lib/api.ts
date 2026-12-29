@@ -645,6 +645,20 @@ export type Model = {
  */
 export type UnavailableKind = "retired" | "no_client" | "not_run" | "not_installed" | "api_key";
 
+/**
+ * The model one of a project's steps would call if it ran now: the one saved for it, or its type's default. unavailable
+ * says why the step can't run it here, null when it can: unlike a Model's, it's null for a model that's only not
+ * offered any more (retired, or dropped by its client), which still runs, so "no_client" here is a platform without a
+ * client at all, and "retired" is never said.
+ */
+export type StepModel = {
+  step: string;
+  platform: string;
+  model_id: string;
+  unavailable: string | null;
+  unavailable_kind: UnavailableKind | null;
+};
+
 /** The model new projects take for a type; null when the type has none. */
 export type DefaultModel = { type: ModelType; model: Model | null };
 
@@ -1171,6 +1185,14 @@ export function updateProject(
   fields: Partial<{ title: string; premise: string; style: string; aspect_ratio: string; loudness: string }>,
 ): Promise<Project> {
   return request(`/projects/${encodeURIComponent(projectId)}`, { method: "PATCH", token, body: fields });
+}
+
+/**
+ * The model each step of the project's workflow would call, in the workflow's order, each saying why it can't run
+ * here, if it can't. Nothing is run to find out.
+ */
+export function getStepModels(token: string, projectId: string): Promise<StepModel[]> {
+  return request(`/projects/${encodeURIComponent(projectId)}/models`, { token });
 }
 
 /** Sets the model one step uses. */

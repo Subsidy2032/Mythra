@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # The client's checks, all at the same time: Vitest, ESLint, the type check, and every end-to-end test, in shards that
 # each have their own copy of the build, ports and fake API (the tests of one shard still run one by one).
-#   client-checks.sh [shards]
+#   client-checks.sh [shards]        6 shards, or 2 in a cloud session, which has 4 cores
 set -uo pipefail
-HERE=$(cd "$(dirname "$0")" && pwd); N=${1:-6}; OUT=$(mktemp -d "$HERE/runs/client.XXXX"); C=$(cat "$HERE/root")/client
+HERE=$(cd "$(dirname "$0")" && pwd); . "$HERE/cloud-env.sh"
+if [ "${CLAUDE_CODE_REMOTE:-}" = true ]; then N=2; else N=6; fi; N=${1:-$N}; OUT=$(mktemp -d "$HERE/runs/client.XXXX"); C=$(cat "$HERE/root")/client
 cd "$C" || exit 1
 started=$(date +%s)
 # The build and the type check both write .next's types, so the type check follows the build; the rest needn't wait.
@@ -22,6 +23,12 @@ if [ ${#failed[@]} -eq 0 ]; then
     cp -r "$C/.next/standalone" "$d/.next/standalone"; cp -r "$C/.next/static" "$d/.next/standalone/.next/"
     sed -i "s/APP_PORT = 3100/APP_PORT = $((3100+i))/; s/API_PORT = 4010/API_PORT = $((4010+i))/" "$d/e2e/servers.ts"
     sed -i 's#npm run build && cp -r .next/static .next/standalone/.next/ && ##' "$d/playwright.config.ts"
+    # A cloud session can't download Playwright's own browser, but has a Chrome.
+    if [ "${CLAUDE_CODE_REMOTE:-}" = true ] && [ -n "${CHROME_PATH:-}" ]; then
+      sed -i "s#trace: \"retain-on-failure\",#&\n    launchOptions: { executablePath: \"$CHROME_PATH\" },#" "$d/playwright.config.ts"
+      grep -q executablePath "$d/playwright.config.ts" ||
+        { echo "playwright.config.ts has changed: update client-checks.sh"; failed+=(e2e-setup); break; }
+    fi
     # The shards would share a server without these, if the files they change are ever written otherwise.
     grep -q "APP_PORT = $((3100+i))" "$d/e2e/servers.ts" && grep -q "API_PORT = $((4010+i))" "$d/e2e/servers.ts" &&
       ! grep -q "npm run build" "$d/playwright.config.ts" ||

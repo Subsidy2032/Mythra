@@ -1,6 +1,6 @@
 ---
 name: solo-review
-description: The other half of solo-backlog. Take the open pull requests from auto/<item-slug> branches one after another, oldest first, until none is left: bring each up to date with its base, review it for flaws and try to break it on a separate running copy, plan and fix what's wrong, then merge it once CI passes and delete its branch on GitHub. The review is at max effort when a flaw could be costly, such as a paid call nobody asked for. Runs only when the user types /solo-review.
+description: The other half of solo-backlog. Take the open pull requests from auto/<item-slug> branches one after another, oldest first, until none is left: bring each up to date with its base, review it for flaws and try to break it on a separate running copy, plan and fix what's wrong, then merge it once CI passes and delete its branch on GitHub. The review is at max effort when a flaw could be costly, such as a paid call nobody asked for. Runs only when the user types /solo-review, or as a phase of /solo-loop.
 argument-hint: "[a pull request's number, to review only that one]"
 disable-model-invocation: true
 ---

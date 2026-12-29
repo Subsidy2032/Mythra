@@ -6,7 +6,8 @@
 HERE=$(cd "$(dirname "$0")" && pwd)
 cd "$(cat "$HERE/root")" || exit 1
 export MYTHRA_DB_PORT=5444 MYTHRA_API_PORT=8010 MYTHRA_CLIENT_PORT=9753 MYTHRA_SERVER_EXTRAS=
-docker compose -p mythra-review -f compose.yaml -f compose.dev.yaml -f "$HERE/review-copy.yaml" "$@" || exit
+cloud=(); if [ -f "$HERE/cloud-build.yaml" ]; then cloud=(-f "$HERE/cloud-build.yaml"); fi
+docker compose -p mythra-review -f compose.yaml -f compose.dev.yaml -f "$HERE/review-copy.yaml" "${cloud[@]}" "$@" || exit
 # Told ready only once the API answers, so what comes next doesn't meet one that's still starting.
 case "$1" in
   up | restart | start)

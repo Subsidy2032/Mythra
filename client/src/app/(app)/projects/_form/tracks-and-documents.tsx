@@ -192,6 +192,7 @@ export function TrackList({
               <label>
                 Name
                 <input
+                  dir="auto"
                   value={track.name}
                   onChange={(event) => update(track.key, { name: event.target.value })}
                   placeholder={kindRule.example_name}
@@ -210,6 +211,7 @@ export function TrackList({
               <label>
                 Description <span className={styles.optional}>optional</span>
                 <textarea
+                  dir="auto"
                   value={track.description}
                   onChange={(event) => update(track.key, { description: event.target.value })}
                   rows={2}
@@ -320,6 +322,7 @@ export function DocumentList({
           <label>
             Name
             <input
+              dir="auto"
               value={document.name}
               onChange={(event) => update(document.key, { name: event.target.value })}
               placeholder="Brand brief"
@@ -329,6 +332,7 @@ export function DocumentList({
           <label>
             Text
             <textarea
+              dir="auto"
               value={document.text}
               onChange={(event) => update(document.key, { text: event.target.value })}
               rows={8}
@@ -395,6 +399,7 @@ export function RuleList({ rules, onChange }: { rules: Rule[]; onChange: (rules:
             Rule
             <textarea
               aria-label={`Rule ${index + 1}`}
+              dir="auto"
               value={rule.text}
               onChange={(event) => update(rule.key, { text: event.target.value })}
               rows={3}

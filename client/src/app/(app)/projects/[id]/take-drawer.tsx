@@ -243,7 +243,7 @@ export function TakeDrawer({
                 <span key={key}>
                   {index > 0 && ", "}
                   <Link href={`?output=${key}`} scroll={false}>
-                    {name}
+                    <bdi>{name}</bdi>
                   </Link>
                 </span>
               ))}
@@ -1068,6 +1068,7 @@ function ChangeForm({
         Change take {take} <span className={controls.optional}>describe what to change</span>
         <textarea
           name="change"
+          dir="auto"
           rows={2}
           maxLength={change.maxChars}
           required
@@ -1331,12 +1332,12 @@ function ScriptPreview({ script }: { script: Script | null }) {
   if (!script) return <p>This take has no script.</p>;
   return (
     <div className={styles.script}>
-      <p>{script.summary}</p>
+      <p dir="auto">{script.summary}</p>
       <ol>
         {script.shots.map((shot, index) => (
           <li key={shot.id ?? index}>
-            <strong>Shot {index + 1}</strong> {shot.visual}
-            {shot.line && <em> “{shot.line}”</em>}
+            <strong>Shot {index + 1}</strong> <bdi>{shot.visual}</bdi>
+            {shot.line && <em> “<bdi>{shot.line}</bdi>”</em>}
           </li>
         ))}
       </ol>

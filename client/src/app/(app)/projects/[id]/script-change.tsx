@@ -72,7 +72,7 @@ export function ScriptChangeForm({
           </p>
           <ul>
             {notKept.map((rule) => (
-              <li key={rule}>{rule}</li>
+              <li key={rule}><bdi>{rule}</bdi></li>
             ))}
           </ul>
           <p className={controls.hint}>Leave the change empty to have the text model apply them to every shot.</p>
@@ -85,6 +85,7 @@ export function ScriptChangeForm({
         </span>
         <textarea
           name="change"
+          dir="auto"
           rows={3}
           maxLength={info.maxChars}
           value={words}
@@ -110,7 +111,7 @@ export function ScriptChangeForm({
                   <label className={styles.inline}>
                     <input type="checkbox" checked={chosen.includes(shot.id)} onChange={() => toggle(shot.id!)} />
                     <span>
-                      <strong>Shot {index + 1}</strong> {shot.visual}
+                      <strong>Shot {index + 1}</strong> <bdi>{shot.visual}</bdi>
                     </span>
                   </label>
                 </li>
@@ -130,7 +131,7 @@ export function ScriptChangeForm({
           </summary>
           <ol>
             {info.rules.map((rule) => (
-              <li key={rule}>{rule}</li>
+              <li key={rule}><bdi>{rule}</bdi></li>
             ))}
           </ol>
         </details>

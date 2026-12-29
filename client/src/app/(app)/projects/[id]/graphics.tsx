@@ -142,7 +142,7 @@ function GraphicCard({
       <img className={styles.graphic} src={graphicUrl(projectId, graphic)} alt="" />
       {naming === null ? (
         <p className={styles.entryName}>
-          {graphic.name}
+          <bdi>{graphic.name}</bdi>
           <span className={controls.optional}>
             {graphic.width} × {graphic.height}
           </span>
@@ -156,7 +156,7 @@ function GraphicCard({
             setNaming(null);
           }}
         >
-          <input aria-label="Name" value={naming} autoFocus onChange={(event) => setNaming(event.target.value)} />
+          <input aria-label="Name" dir="auto" value={naming} autoFocus onChange={(event) => setNaming(event.target.value)} />
           <button type="submit" className={controls.secondary} disabled={disabled || !naming.trim()} title={title}>
             Save
           </button>

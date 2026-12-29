@@ -124,7 +124,7 @@ function EffectList({ cells, shot, labels }: { cells: Cell[]; shot: Shot | null;
                   {labels.effect(cell.status.target.effect!)}
                   {effect && ` · ${effect.start_seconds} s`}
                 </span>
-                {effect && <span className={styles.effectWhat}>{effect.description}</span>}
+                {effect && <span className={styles.effectWhat} dir="auto">{effect.description}</span>}
               </span>
             </Link>
           </li>
@@ -166,13 +166,17 @@ function ShotInfo({
             <Icon name="edit" size={13} />
             Edit
           </Link>
-          <p className={styles.visual}>{shot.visual}</p>
+          <p className={styles.visual} dir="auto">{shot.visual}</p>
           {(shot.camera || location) && (
-            <p className={styles.camera}>{[location, shot.camera].filter(Boolean).join(" · ")}</p>
+            <p className={styles.camera}>
+              {location && <bdi>{location}</bdi>}
+              {location && shot.camera && " · "}
+              {shot.camera && <bdi>{shot.camera}</bdi>}
+            </p>
           )}
           {shot.line && (
             <p className={styles.line}>
-              <span>{speaker(shot.speaker)}</span> “{shot.line}”
+              <span dir="auto">{speaker(shot.speaker)}</span> “<bdi>{shot.line}</bdi>”
             </p>
           )}
           {waitsFor.length > 0 && (
@@ -182,7 +186,7 @@ function ShotInfo({
                 <Fragment key={cell.key}>
                   {index > 0 && ", "}
                   <Link href={`?output=${cell.key}`} scroll={false}>
-                    {referenceName(project, cell.status.target)}
+                    <bdi>{referenceName(project, cell.status.target)}</bdi>
                   </Link>
                 </Fragment>
               ))}
@@ -363,7 +367,9 @@ export function ReferenceStrip({ project, cells, steps }: { project: Project; ce
                     <Icon name="image" size={18} />
                   </span>
                 )}
-                <span className={styles.referenceName}>{named(cell)}</span>
+                <span className={styles.referenceName}>
+                  <bdi>{named(cell)}</bdi>
+                </span>
                 <StateBadge state={cell.state} compact />
                 {/* What the user has to do first: upload a must-match prop's image. */}
                 {cell.status.needs && <span className={styles.referenceNeeds}>Upload a photo</span>}

@@ -1,6 +1,6 @@
 "use client";
 
-import { startTransition, useActionState, useEffect, useMemo, useState, type FormEvent } from "react";
+import { startTransition, useActionState, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 
 import { ActionBar } from "@/components/action-bar";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -185,7 +185,7 @@ export function ScriptForm({
       >
         <header>
           <LeaveLink href={back} className={styles.back} unsaved={unsaved} saving={pending}>
-            ← {projectTitle}, {names.scene} {place}
+            ← <bdi>{projectTitle}</bdi>, {names.scene} {place}
           </LeaveLink>
           <p className={controls.eyebrow}>
             {capitalized(names.scene)} {String(place).padStart(2, "0")}
@@ -201,6 +201,7 @@ export function ScriptForm({
           <label>
             Summary
             <textarea
+              dir="auto"
               value={input.summary}
               onChange={(event) => setInput({ ...input, summary: event.target.value })}
               rows={3}
@@ -349,6 +350,7 @@ function CueField({
         <label>
           What it sounds like
           <textarea
+            dir="auto"
             value={cue.description}
             onChange={(event) => onChange({ ...cue, description: event.target.value })}
             rows={2}
@@ -360,6 +362,7 @@ function CueField({
         <label>
           In the captions <span className={controls.optional}>{label === "Music" ? "without it, “Music”" : "without it, not mentioned"}</span>
           <input
+            dir="auto"
             value={cue.caption}
             onChange={(event) => onChange({ ...cue, caption: event.target.value })}
             placeholder={label === "Music" ? "Uneasy strings" : "Wind and surf"}
@@ -450,6 +453,7 @@ function ShotCard({
       <label className={styles.wide}>
         What happens
         <textarea
+          dir="auto"
           value={shot.visual}
           onChange={(event) => onChange({ visual: event.target.value })}
           rows={2}
@@ -459,6 +463,7 @@ function ShotCard({
       <label className={styles.wide}>
         First frame <span className={controls.optional}>optional</span>
         <textarea
+          dir="auto"
           value={shot.firstFrame}
           onChange={(event) => onChange({ firstFrame: event.target.value })}
           rows={2}
@@ -487,6 +492,7 @@ function ShotCard({
             <label className={styles.wide}>
               Last frame
               <textarea
+                dir="auto"
                 value={shot.lastFrame}
                 onChange={(event) => onChange({ lastFrame: event.target.value })}
                 rows={2}
@@ -529,7 +535,7 @@ function ShotCard({
       {frames && <p className={`${styles.wide} ${styles.leftOut}`}>{frames}</p>}
       <label>
         Camera <span className={controls.optional}>optional</span>
-        <input value={shot.camera} onChange={(event) => onChange({ camera: event.target.value })} placeholder="Slow push-in, low angle" />
+        <input dir="auto" value={shot.camera} onChange={(event) => onChange({ camera: event.target.value })} placeholder="Slow push-in, low angle" />
       </label>
       <label>
         Location
@@ -569,7 +575,7 @@ function ShotCard({
       {shown.map((entry) => (
         <Chips
           key={entry.id}
-          label={`Images of ${entry.name}`}
+          label={<>Images of <bdi>{entry.name}</bdi></>}
           hint="None chosen shows the main one."
           choices={[{ id: "main", name: "Main" }, ...entry.images.map(({ id, label }) => ({ id, name: label }))]}
           started={started.images[entry.id] ?? []}
@@ -610,6 +616,7 @@ function ShotCard({
         <label>
           Words <span className={controls.optional}>{shot.lineKind === "dialogue" ? "lip-synced" : "optional"}</span>
           <textarea
+            dir="auto"
             value={shot.line}
             onChange={(event) => onChange({ line: event.target.value })}
             rows={2}
@@ -689,7 +696,7 @@ function SoundRow({
       {!sound.track && (
         <label className={styles.soundWhat}>
           What it is
-          <input value={sound.description} onChange={(event) => onChange({ description: event.target.value })} placeholder="A door slams" />
+          <input dir="auto" value={sound.description} onChange={(event) => onChange({ description: event.target.value })} placeholder="A door slams" />
         </label>
       )}
       <label className={styles.seconds}>
@@ -718,7 +725,7 @@ function Chips({
   chosen,
   onChange,
 }: {
-  label: string;
+  label: ReactNode;
   hint?: string;
   choices: { id: string; name: string }[];
   started: string[];
@@ -738,7 +745,7 @@ function Chips({
             checked={chosen.includes(choice.id)}
             onChange={(event) => onChange(toggled(started, chosen, choice.id, event.target.checked))}
           />
-          {choice.name}
+          <bdi>{choice.name}</bdi>
         </label>
       ))}
     </fieldset>

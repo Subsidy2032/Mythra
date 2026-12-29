@@ -137,7 +137,7 @@ export function SceneHeader({
           >
             <label>
               What happens in this {names.scene}? <span className={controls.optional}>optional</span>
-              <textarea value={draft} onChange={(event) => setDraft(event.target.value)} rows={3} autoFocus />
+              <textarea dir="auto" value={draft} onChange={(event) => setDraft(event.target.value)} rows={3} autoFocus />
             </label>
             <label>
               About how long, in seconds? <span className={controls.optional}>optional</span>
@@ -155,7 +155,9 @@ export function SceneHeader({
           </form>
         ) : (
           <>
-            <h1 className={direction ? undefined : styles.muted}>{direction ?? `The story goes on from the ${names.scenes} before.`}</h1>
+            <h1 className={direction ? undefined : styles.muted} dir="auto">
+              {direction ?? `The story goes on from the ${names.scenes} before.`}
+            </h1>
             {length && (
               <p className={length.offTarget ? `${styles.length} ${styles.offTarget}` : styles.length}>
                 {length.text}

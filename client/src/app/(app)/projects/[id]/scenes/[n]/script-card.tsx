@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { Fragment } from "react";
 
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
@@ -67,15 +68,15 @@ export function ScriptCard({
       </header>
       {script ? (
         <>
-          <p className={styles.scriptSummary}>{script.summary}</p>
+          <p className={styles.scriptSummary} dir="auto">{script.summary}</p>
           <dl className={styles.cues}>
             <div>
               <dt>Music</dt>
-              <dd>{cue(project, script.music, "None")}</dd>
+              <dd dir="auto">{cue(project, script.music, "None")}</dd>
             </div>
             <div>
               <dt>Ambience</dt>
-              <dd>{cue(project, script.ambience, "None")}</dd>
+              <dd dir="auto">{cue(project, script.ambience, "None")}</dd>
             </div>
             <div>
               <dt>Shots</dt>
@@ -93,7 +94,12 @@ export function ScriptCard({
       {script && notKept.length > 0 && (
         <p className={styles.message} data-testid="script-rules">
           {notKept.length === 1 ? "Written before a rule: " : `Written before ${notKept.length} of the project's rules: `}
-          {notKept.map((rule) => `“${rule}”`).join(", ")}.{" "}
+          {notKept.map((rule, index) => (
+            <Fragment key={rule}>
+              {index > 0 && ", "}“<bdi>{rule}</bdi>”
+            </Fragment>
+          ))}
+          .{" "}
           <Link href="?output=script" scroll={false}>
             Apply {notKept.length === 1 ? "it" : "them"}
           </Link>

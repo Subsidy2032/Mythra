@@ -47,7 +47,7 @@ export function References({ project, references, jobs }: { project: Project; re
           {entries.map((entry) => (
             <li key={entry.id} className={styles.entry}>
               <p className={styles.entryName}>
-                {entry.name}
+                <bdi>{entry.name}</bdi>
                 {entry.must_match && <span className={controls.optional}>Uploaded only</span>}
               </p>
               <div className={styles.images}>
@@ -69,7 +69,7 @@ export function References({ project, references, jobs }: { project: Project; re
                           </span>
                         )}
                         <span className={styles.referenceLabel}>
-                          {label}
+                          <bdi>{label}</bdi>
                           <StateBadge state={cellState(status, jobs)} compact />
                         </span>
                       </Link>

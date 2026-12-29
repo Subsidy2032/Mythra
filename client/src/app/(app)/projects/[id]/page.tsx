@@ -177,8 +177,8 @@ function Hero({ project, rules, names, spent }: { project: Project; rules: Proje
     <header className={styles.hero} style={{ "--hue": hueOf(project.id) } as CSSProperties}>
       <div className={styles.heroText}>
         <p className={styles.heroEyebrow}>Production</p>
-        <h1>{project.title}</h1>
-        <p className={styles.premise}>{project.premise}</p>
+        <h1 dir="auto">{project.title}</h1>
+        <p className={styles.premise} dir="auto">{project.premise}</p>
         <p className={styles.meta}>
           <span>{project.aspect_ratio}</span>
           {loudness && <span>{loudness.label}</span>}
@@ -188,7 +188,7 @@ function Hero({ project, rules, names, spent }: { project: Project; rules: Proje
               {count === 1 ? "" : "s"}
             </span>
           ))}
-          {project.style && <span>{project.style}</span>}
+          {project.style && <span dir="auto">{project.style}</span>}
           <span>{spent}</span>
         </p>
       </div>
@@ -271,7 +271,7 @@ function SceneCard({
         <p className={styles.sceneNumber}>
           {capitalized(names.scene)} {String(place).padStart(2, "0")}
         </p>
-        <p className={what ? styles.sceneText : `${styles.sceneText} ${styles.muted}`}>
+        <p className={what ? styles.sceneText : `${styles.sceneText} ${styles.muted}`} dir="auto">
           {what ?? `The story goes on from the ${names.scenes} before.`}
         </p>
         <div

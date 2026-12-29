@@ -6,16 +6,19 @@ import {
   ApiError,
   cancelJob,
   changeReferenceTake,
+  changeScript,
   changeTake,
   createScene,
   cropTake,
   deleteScene,
+  queueFilm,
   queueReference,
   queueSceneJob,
   saveScript,
   selectReferenceTake,
   selectTake,
   setSceneDirection,
+  setSceneEditing,
   setAssetSettings,
   setSceneTargetLength,
   setSlotSeed,
@@ -23,18 +26,21 @@ import {
   uploadReferenceImage,
   uploadTake,
   type Job,
+  type SceneEdit,
   type Script,
   type Target,
 } from "@/lib/api";
 import { SESSION_COOKIE } from "@/lib/session-cookie";
 import { imageFile, isPng } from "@/test/images";
+import { apiJob } from "@/test/models";
 import { formData, jar, redirectOf } from "@/test/next";
 
-import { makeReferences, newScene, stopJobs } from "./actions";
-import { removeScene, runScene, runTargets, saveDirection, writeScriptAgain } from "./scenes/[n]/actions";
+import { makeFilm, makeReferences, newScene, stopJobs } from "./actions";
+import { removeScene, runScene, runTargets, saveDirection, saveSceneEdit, writeScriptAgain } from "./scenes/[n]/actions";
 import { saveSceneScript } from "./scenes/[n]/script/actions";
 import {
   changeOutputTake,
+  changeScriptTake,
   chooseTake,
   cropOutputTake,
   keepTake,
@@ -60,10 +66,51 @@ const SIDE_VIEW = { step: "reference_image", target: { ...NO_TARGET, scene: null
 const SET = { step: "set", target: { ...NO_TARGET, scene: null, asset_kind: "location" as const, asset_id: "bar" } };
 const BUSY = new ApiError(409, "Job 4 is making the script, and nothing else can be changed until it's done");
 
+const KEYFRAME: Output = { step: "keyframe", target: { ...NO_TARGET, shot: "shot_01" } };
+const SHOTS = ["shot_01", "shot_02", "shot_03"].map((shot) => ({ shot, effect: null }));
+const FILM: Output = { step: "film", target: { ...NO_TARGET, scene: null } };
+
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   jar.clear();
   jar.set(SESSION_COOKIE, "t1");
+  // Every call that queues a job answers with it, numbered from 5 on.
+  let last = 4;
+  for (const queue of [queueSceneJob, queueReference, queueFilm, changeTake, changeReferenceTake, changeScript]) {
+    vi.mocked<(...args: never[]) => Promise<Job>>(queue).mockImplementation(async () => apiJob({ id: ++last }));
+  }
+});
+
+it.each([
+  ["runScene", () => runScene("night-signal", 2, { action: "run_all" }), [5]],
+  ["runTargets", () => runTargets("night-signal", 2, "video", SHOTS.slice(0, 2)), [5, 6]],
+  ["writeScriptAgain", () => writeScriptAgain("night-signal", 2, "redo", "30", null), [5]],
+  ["saveSceneEdit", () => saveSceneEdit("night-signal", 2, {} as SceneEdit, ["subtitles", "assemble"]), [5, 6]],
+  ["makeReferences", () => makeReferences("night-signal", [SIDE_VIEW, SET]), [5, 6]],
+  ["makeFilm", () => makeFilm("night-signal"), [5]],
+  ["makeTake of a scene's output", () => makeTake("night-signal", EFFECT, true), [5]],
+  ["makeTake of a reference image", () => makeTake("night-signal", SIDE_VIEW, false), [5]],
+  ["makeTake of the film", () => makeTake("night-signal", FILM, false), [5]],
+  ["changeOutputTake of a scene's output", () => changeOutputTake("night-signal", KEYFRAME, 1, "More fog"), [5]],
+  ["changeOutputTake of a reference image", () => changeOutputTake("night-signal", SIDE_VIEW, 1, "A hat"), [5]],
+  ["changeScriptTake", () => changeScriptTake("night-signal", 2, 1, "More rain", null, false), [5]],
+])("says which jobs it queued, for the page to follow: %s", async (_name, action, queued) => {
+  expect(await action()).toEqual({ queued });
+});
+
+it("says which jobs were queued before one was refused", async () => {
+  vi.mocked(queueSceneJob).mockResolvedValueOnce(apiJob({ id: 5 })).mockRejectedValueOnce(BUSY);
+  expect(await runTargets("night-signal", 2, "video", SHOTS)).toEqual({ error: BUSY.message, queued: [5] });
+  expect(queueSceneJob).toHaveBeenCalledTimes(2);
+});
+
+it("puts the scene together again only once its edit is saved", async () => {
+  const edit = {} as SceneEdit;
+  expect(await saveSceneEdit("night-signal", 2, edit, [])).toEqual({ queued: [] });
+  expect(setSceneEditing).toHaveBeenCalledWith("t1", "night-signal", 2, edit);
+  vi.mocked(setSceneEditing).mockRejectedValue(BUSY);
+  expect(await saveSceneEdit("night-signal", 2, edit, ["subtitles", "assemble"])).toEqual({ error: BUSY.message });
+  expect(queueSceneJob).not.toHaveBeenCalled();
 });
 
 it("adds a scene and opens it; an empty direction lets the story go on", async () => {
@@ -93,7 +140,7 @@ it("stops jobs, leaving those that finished meanwhile", async () => {
 });
 
 it("queues the scene's runs: everything, a step, or a step for each target that can run", async () => {
-  expect(await runScene("night-signal", 2, { action: "run_all" })).toBeUndefined();
+  expect(await runScene("night-signal", 2, { action: "run_all" })).toEqual({ queued: [5] });
   await runTargets("night-signal", 2, "video", [
     { shot: "shot_01", effect: null },
     { shot: "shot_03", effect: null },
@@ -167,8 +214,7 @@ it("acts on a scene's output by its slot, and on a reference image by its entry"
 });
 
 it("queues a change of a take, of a scene's output or a reference image", async () => {
-  const keyframe: Output = { step: "keyframe", target: { ...NO_TARGET, shot: "shot_01" } };
-  expect(await changeOutputTake("night-signal", keyframe, 2, "  Remove the water ")).toBeUndefined();
+  expect(await changeOutputTake("night-signal", KEYFRAME, 2, "  Remove the water ")).toEqual({ queued: [5] });
   expect(changeTake).toHaveBeenCalledWith("t1", "night-signal", { scene: 2, step: "keyframe", shot: "shot_01", effect: null }, 2, "Remove the water", []);
   const hat = [{ output: "reference_image/prop/hat", take: 1 }];
   await changeOutputTake("night-signal", SIDE_VIEW, 1, "Give her a hat", hat);
@@ -177,32 +223,31 @@ it("queues a change of a take, of a scene's output or a reference image", async 
   );
 
   // Words are needed, and the API's refusal comes back as the error.
-  expect(await changeOutputTake("night-signal", keyframe, 2, "   ")).toEqual({ error: "Describe the change to make" });
+  expect(await changeOutputTake("night-signal", KEYFRAME, 2, "   ")).toEqual({ error: "Describe the change to make" });
   vi.mocked(changeTake).mockRejectedValue(new ApiError(400, "fake/plain can't take an image to change"));
-  expect(await changeOutputTake("night-signal", keyframe, 2, "More fog")).toEqual({
+  expect(await changeOutputTake("night-signal", KEYFRAME, 2, "More fog")).toEqual({
     error: "fake/plain can't take an image to change",
+    queued: [],
   });
 });
 
 it("crops a take of a shot's keyframe, saying why the API refused one", async () => {
-  const keyframe: Output = { step: "keyframe", target: { ...NO_TARGET, shot: "shot_01" } };
   const box = { x: 0.25, y: 0.1, width: 0.5 };
-  expect(await cropOutputTake("night-signal", keyframe, 2, box)).toBeUndefined();
+  expect(await cropOutputTake("night-signal", KEYFRAME, 2, box)).toBeUndefined();
   expect(cropTake).toHaveBeenCalledWith("t1", "night-signal", { scene: 2, step: "keyframe", shot: "shot_01", effect: null }, 2, box);
 
   vi.mocked(cropTake).mockRejectedValue(new ApiError(404, "keyframe for shot 1 has no take 9"));
-  expect(await cropOutputTake("night-signal", keyframe, 9, box)).toEqual({ error: "keyframe for shot 1 has no take 9" });
+  expect(await cropOutputTake("night-signal", KEYFRAME, 9, box)).toEqual({ error: "keyframe for shot 1 has no take 9" });
 });
 
 it("uploads takes, images as PNG", async () => {
-  const keyframe: Output = { step: "keyframe", target: { ...NO_TARGET, shot: "shot_01" } };
   const upload = (output: Output, media: string, file: File | string) => {
     const data = new FormData();
     data.set("file", file);
     return uploadOutputTake("night-signal", output, media, data);
   };
 
-  expect(await upload(keyframe, "image", await imageFile("frame.jpg", "jpeg"))).toBeUndefined();
+  expect(await upload(KEYFRAME, "image", await imageFile("frame.jpg", "jpeg"))).toBeUndefined();
   const [, , slot, image, name] = vi.mocked(uploadTake).mock.calls[0];
   expect([slot, name]).toEqual([{ scene: 2, step: "keyframe", shot: "shot_01", effect: null }, "frame.png"]);
   expect(isPng(new Uint8Array(await image.arrayBuffer()))).toBe(true);
@@ -214,7 +259,7 @@ it("uploads takes, images as PNG", async () => {
   const voice = { step: "voice", target: { ...NO_TARGET, shot: "shot_01" } };
   await upload(voice, "audio", new File(["ID3"], "line.mp3"));
   expect(vi.mocked(uploadTake).mock.calls[1][4]).toBe("line.mp3");
-  expect(await upload(keyframe, "image", new File(["not an image"], "frame.png"))).toEqual({
+  expect(await upload(KEYFRAME, "image", new File(["not an image"], "frame.png"))).toEqual({
     error: "frame.png can't be read as an image",
   });
   expect(await upload(voice, "audio", "")).toEqual({ error: "Choose a file to upload" });

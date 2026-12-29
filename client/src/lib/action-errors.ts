@@ -2,7 +2,7 @@ import "server-only";
 
 import { redirect } from "next/navigation";
 
-import { ApiError } from "@/lib/api";
+import { ApiError, type Job } from "@/lib/api";
 import { InvalidImageError, toPng } from "@/lib/images";
 import { getSessionToken } from "@/lib/session";
 
@@ -10,6 +10,12 @@ import { getSessionToken } from "@/lib/session";
 
 /** What a form's saving action returns: nothing when it went home, or why it couldn't save. */
 export type SaveState = { error: string } | undefined;
+
+/**
+ * What an action the page runs returns (useRun, in the project's use-run.ts): why it failed, if it did, and the jobs
+ * it queued, by ID, for the page to follow. One that queues several can have queued some before it failed.
+ */
+export type ActionState = { error?: string; queued?: number[] } | undefined;
 
 export type ExtraPng = { label: string; description: string; png: Uint8Array | null };
 
@@ -58,4 +64,20 @@ export async function act(call: (token: string) => Promise<unknown>): Promise<Sa
   } catch (error) {
     return errorState(error);
   }
+}
+
+/**
+ * Makes the calls, which each queue a job, one after another, with the session's token. An action that queues jobs
+ * goes through this rather than act, which drops them, so one that fails at once would never be told.
+ */
+export async function queueJobs(calls: ((token: string) => Promise<Job>)[]): Promise<ActionState> {
+  const token = await getSessionToken();
+  if (!token) redirect("/login");
+  const queued: number[] = [];
+  try {
+    for (const call of calls) queued.push((await call(token)).id);
+  } catch (error) {
+    return { ...errorState(error), queued };
+  }
+  return { queued };
 }

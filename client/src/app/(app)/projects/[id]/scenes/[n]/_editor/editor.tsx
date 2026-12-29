@@ -8,7 +8,7 @@ import { Icon } from "@/components/icon";
 import { useNames } from "@/components/names";
 import { useNumbering, useSceneLabels } from "@/components/numbering";
 import type { Graphic, ProjectRules, SceneEdit, Timeline } from "@/lib/api";
-import type { SaveState } from "@/lib/action-errors";
+import type { ActionState } from "@/lib/action-errors";
 import { scenePlace } from "@/lib/numbering";
 import { andList } from "@/lib/project-form";
 import { EDITS_WAIT } from "@/lib/scene-board";
@@ -34,6 +34,7 @@ import {
   type Layout,
 } from "@/lib/timeline";
 
+import { followJobs } from "../../../use-live-jobs";
 import styles from "./editor.module.css";
 import { Inspector } from "./inspector";
 import { Preview, SPEEDS, type LoadedSound, type Speed } from "./preview";
@@ -94,7 +95,7 @@ export function Editor({
   closeHref: string;
   busy: boolean;
   assemble: string[] | null;
-  save: (edit: SceneEdit, steps: string[]) => Promise<SaveState>;
+  save: (edit: SceneEdit, steps: string[]) => Promise<ActionState>;
   addGraphic: AddGraphic;
 }) {
   const names = useNames();
@@ -166,6 +167,8 @@ export function Editor({
     startPending(async () => {
       const result = await save(toRequest(timeline, draft), steps);
       setError(result?.error ?? null);
+      // Those queued before one was refused too.
+      followJobs(result?.queued ?? []);
       if (result?.error) return;
       // What was saved is what the page now has.
       dispatch({ type: "reset", draft });

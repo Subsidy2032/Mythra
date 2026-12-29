@@ -2317,7 +2317,10 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const job = startJob();
       const { error } = (await readJson(request)) as { error: string };
       const { step, ...at } = job.current[0] ?? {};
-      if (job.scene !== null && step) slotOf(sceneOf(job.project_id, job.scene), slotKey(String(step), target(at))).error = error;
+      // A failed change of a take leaves its output as it was, as Pipeline.change_take and fail_change do.
+      if (job.scene !== null && step && job.kind !== "change_take") {
+        slotOf(sceneOf(job.project_id, job.scene), slotKey(String(step), target(at))).error = error;
+      }
       Object.assign(job, { status: "failed", current: [], exclusive: false, waiting: [], error });
       return [200, job];
     },

@@ -531,6 +531,63 @@ test("a failed job says why, and stopping cancels what waits", async ({ page, re
   ]);
 });
 
+test("a job that failed before the page was loaded again still says why", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  // No check gets through, so only the page itself can say that the job is gone.
+  await page.route("**/live/**", (route) => route.abort());
+  await openScene(page);
+  await page.getByRole("navigation", { name: "Steps" }).getByRole("button", { name: "Make voice" }).click();
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1");
+  await moveJobs(request, "fail", "The speech model is down");
+
+  // Opening a take loads the page again, now without the job.
+  await shots(page).nth(1).getByRole("link", { name: /^Keyframe/ }).click();
+  await expect(drawer(page)).toBeVisible();
+  await expect(jobsBar(page)).toBeHidden();
+  await page.unroute("**/live/**");
+  const alert = jobsBar(page).getByRole("alert");
+  await expect(alert).toHaveCount(1);
+  await expect(alert).toContainText("failed: The speech model is down");
+
+  // The bar can't be used behind the panel.
+  await page.keyboard.press("Escape");
+  await expect(drawer(page)).toHaveCount(0);
+  await expect(alert).toHaveCount(1);
+  await jobsBar(page).getByRole("button", { name: "Dismiss" }).click();
+  await expect(jobsBar(page)).toBeHidden();
+  await page.reload();
+  await expect(shots(page).nth(1).getByRole("link", { name: /^Voice: Failed/ })).toBeVisible();
+  await expect(jobsBar(page)).toBeHidden();
+});
+
+test("a change refused before the page is loaded again says why", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await openScene(page);
+  await shots(page).nth(2).getByRole("link", { name: "Keyframe: Done, take 1" }).click();
+  const words = drawer(page).getByLabel(/Change take 1/);
+  await words.fill("Remove the water drops");
+
+  // The job has failed before the browser hears that it was queued.
+  const refusal = "The image model's limit for the day is used up";
+  await page.route((url) => url.pathname.endsWith("/scenes/1"), async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const response = await route.fetch();
+    await moveJobs(request, "fail", refusal);
+    await route.fulfill({ response });
+  });
+  await drawer(page).getByRole("button", { name: "Change take 1" }).click();
+
+  const alert = jobsBar(page).getByRole("alert");
+  await expect(alert).toHaveCount(1);
+  await expect(alert).toContainText(`Change of keyframe take 1 · Scene 1, Shot 2 failed: ${refusal}`);
+  // The output is as it was, so nothing else says it; the change was queued, so its words are gone.
+  await expect(drawer(page)).not.toContainText(refusal);
+  await expect(words).toHaveValue("");
+  const job = (await apiState(request)).jobs.at(-1);
+  expect([job.kind, job.status, job.change]).toEqual(["change_take", "failed", "Remove the water drops"]);
+});
+
 test("the take in use is kept when making another fails", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });

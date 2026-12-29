@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 
-import { errorState, readablePng, type SaveState } from "@/lib/action-errors";
+import { errorState, queueJobs, readablePng, type ActionState, type SaveState } from "@/lib/action-errors";
 import {
   ApiError,
   cancelJob,
@@ -62,27 +62,17 @@ export async function stopJobs(jobIds: number[]): Promise<SaveState> {
  * Queues a new take of each of the bible's outputs given: reference images (an entry, and an extra image), and
  * locations' sets.
  */
-export async function makeReferences(projectId: string, outputs: Output[]): Promise<SaveState> {
-  const token = await getSessionToken();
-  if (!token) redirect("/login");
-  try {
-    for (const { step, target } of outputs) {
-      await queueReference(token, projectId, target.asset_kind!, target.asset_id!, target.image, step);
-    }
-  } catch (error) {
-    return errorState(error);
-  }
+export async function makeReferences(projectId: string, outputs: Output[]): Promise<ActionState> {
+  return queueJobs(
+    outputs.map(({ step, target }) => (token) =>
+      queueReference(token, projectId, target.asset_kind!, target.asset_id!, target.image, step),
+    ),
+  );
 }
 
 /** Queues the job that makes the whole film from its scenes put together, as far as it needs work. */
-export async function makeFilm(projectId: string): Promise<SaveState> {
-  const token = await getSessionToken();
-  if (!token) redirect("/login");
-  try {
-    await queueFilm(token, projectId);
-  } catch (error) {
-    return errorState(error);
-  }
+export async function makeFilm(projectId: string): Promise<ActionState> {
+  return queueJobs([(token) => queueFilm(token, projectId)]);
 }
 
 // The project's graphics (logos, end cards)

@@ -21,6 +21,7 @@ import {
   modelsInUse,
   nameWords,
   randomSeed,
+  sizeError,
   stepModels,
   suggestionRequest,
   toFormData,
@@ -371,6 +372,12 @@ describe("validation", () => {
     );
     const large = file("big.png", "image/png", MAX_IMAGE_BYTES + 1);
     expect(validateProject({ ...PROJECT, characters: [entry("Mara", large)] }, RULES)).toBe("big.png is larger than 10 MB");
+  });
+
+  it("says how large a file can be when it's larger, and takes one exactly that large", () => {
+    const MB = 1024 * 1024;
+    expect(sizeError(file("clip.mov", "video/quicktime", MB + 1), MB)).toBe("clip.mov is larger than 1 MB");
+    expect(sizeError(file("clip.mov", "video/quicktime", MB), MB)).toBeNull();
   });
 
   const extras = (...labels: (string | [string, File])[]) =>

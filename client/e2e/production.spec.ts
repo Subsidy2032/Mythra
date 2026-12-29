@@ -843,6 +843,16 @@ test("an out-of-date script can be kept as it is", async ({ page, request }) => 
   await expect(drawer(page).getByText("Done", { exact: true })).toBeVisible();
 });
 
+// A PNG of 4 by 4 pixels, as a file to upload.
+const SMALL_PNG = {
+  name: "frame.png",
+  mimeType: "image/png",
+  buffer: Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEUlEQVR4nGM4sSoPjhiI4wAAEgEeATuJ/TIAAAAASUVORK5CYII=",
+    "base64",
+  ),
+};
+
 test("a take can be uploaded, and a seed pinned for models that take one", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await call("PUT", "/projects/night-signal/seeds/image", { data: { seed: 7 } });
@@ -851,14 +861,7 @@ test("a take can be uploaded, and a seed pinned for models that take one", async
 
   // The chooser offers what the API takes for the output's kind.
   await expect(drawer(page).getByLabel(/Upload a take/)).toHaveAttribute("accept", ".png,.jpg,.jpeg,.webp");
-  await drawer(page).getByLabel(/Upload a take/).setInputFiles({
-    name: "frame.png",
-    mimeType: "image/png",
-    buffer: Buffer.from(
-      "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEUlEQVR4nGM4sSoPjhiI4wAAEgEeATuJ/TIAAAAASUVORK5CYII=",
-      "base64",
-    ),
-  });
+  await drawer(page).getByLabel(/Upload a take/).setInputFiles(SMALL_PNG);
   await drawer(page).getByRole("button", { name: "Upload", exact: true }).click();
   await expect(drawer(page).getByRole("button", { name: /Take 1/ })).toContainText("Uploaded");
   await expect(drawer(page).getByRole("img", { name: "Take 1" })).toBeVisible();
@@ -871,6 +874,29 @@ test("a take can be uploaded, and a seed pinned for models that take one", async
   await expect(drawer(page).getByText("pinned: 42")).toBeVisible();
   await drawer(page).getByRole("button", { name: "Unpin" }).click();
   await expect(drawer(page).getByText("7, the project's image seed")).toBeVisible();
+});
+
+test("a file larger than the API takes is refused as soon as it's chosen, and isn't sent", async ({ page, request }) => {
+  // The API says how large an upload can be: 1 MB here, so the test's file stays small.
+  await resetApi(request, { rules: { max_upload_bytes: 1024 * 1024 } });
+  await project(request, { scripted: true });
+  await openScene(page);
+  await shots(page).nth(1).getByRole("link", { name: /^Keyframe/ }).click();
+
+  const file = drawer(page).getByLabel(/Upload a take/);
+  await file.setInputFiles({ name: "huge.png", mimeType: "image/png", buffer: Buffer.alloc(1024 * 1024 + 1) });
+  await expect(drawer(page).getByRole("alert")).toHaveText("huge.png is larger than 1 MB");
+  // It isn't kept, so there's nothing to send: the form needs a file.
+  await expect(file).toHaveValue("");
+  await drawer(page).getByRole("button", { name: "Upload", exact: true }).click();
+  await expect(drawer(page).getByText("No take yet.")).toBeVisible();
+
+  // A file the API takes clears the message, and goes up as the only take.
+  await file.setInputFiles(SMALL_PNG);
+  await expect(drawer(page).getByRole("alert")).toHaveCount(0);
+  await drawer(page).getByRole("button", { name: "Upload", exact: true }).click();
+  await expect(drawer(page).getByRole("button", { name: /Take 1/ })).toContainText("Uploaded");
+  await expect(drawer(page).getByRole("button", { name: /Take 2/ })).toHaveCount(0);
 });
 
 test("a step's model is changed for the whole project from an output's takes", async ({ page, request }) => {

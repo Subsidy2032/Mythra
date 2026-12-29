@@ -452,6 +452,7 @@ export async function OutputDrawer({
       }
       views={layoutViews(project, rules, statuses, step, target, slot, numbering, script)}
       accept={rules.upload_extensions[step.media] ?? []}
+      maxUploadBytes={rules.max_upload_bytes}
     />
   );
 }

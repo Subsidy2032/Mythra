@@ -25,7 +25,7 @@ import type {
 } from "@/lib/api";
 import { describeSpent, formatCost } from "@/lib/costs";
 import { centred, moved, resized, sameBox } from "@/lib/crop";
-import { modelKey, modelRef } from "@/lib/project-form";
+import { modelKey, modelRef, sizeError } from "@/lib/project-form";
 import { EDITS_WAIT, LEFT_OUT_WAITS, needsWork, outputKey, type CellState } from "@/lib/scene-board";
 import { pointIn } from "@/lib/speaker";
 
@@ -103,7 +103,7 @@ function sourceOf(take: Take, own: string, cropFrom?: string): string {
  * undefined for other outputs. cropping: for a shot's keyframe or end frame, what cropping a take of it into a new
  * take needs and does (see CroppingInfo); undefined for other outputs. views: for a set or a staging, the pictures of its take in use; for a staged shot's plate
  * and keyframe, the shot's view in the staging; none for other outputs. accept: the extensions of the files that can
- * be uploaded as a take of it.
+ * be uploaded as a take of it; maxUploadBytes: the largest such file, in bytes.
  */
 export function TakeDrawer({
   projectId,
@@ -136,6 +136,7 @@ export function TakeDrawer({
   crop,
   cropping,
   accept,
+  maxUploadBytes,
 }: {
   projectId: string;
   output: Output;
@@ -168,6 +169,7 @@ export function TakeDrawer({
   crop?: CropInfo;
   cropping?: CroppingInfo;
   accept: string[];
+  maxUploadBytes: number;
 }) {
   const { message, needs, ready } = status;
   const needed = needsWork(status.state);
@@ -180,6 +182,8 @@ export function TakeDrawer({
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const { pending, error, run } = useRun();
+  // Why the file chosen for upload was too large to send, until another is chosen.
+  const [tooLarge, setTooLarge] = useState<string | null>(null);
   // The take looked at: the one in use, until another is chosen; a new one in use is looked at when it comes.
   const [looked, setLooked] = useState(slot.selected ?? slot.takes.at(-1)?.number ?? null);
   const [lastSelected, setLastSelected] = useState(slot.selected);
@@ -452,12 +456,29 @@ export function TakeDrawer({
           <form className={`${styles.upload} ${controls.fields}`} onSubmit={upload}>
             <label>
               Upload a take <span className={controls.optional}>made elsewhere</span>
-              <input type="file" name="file" accept={accept.join(",")} required />
+              <input
+                type="file"
+                name="file"
+                accept={accept.join(",")}
+                required
+                onChange={(event) => {
+                  // A file the API would refuse for its size isn't kept, so it's never sent.
+                  const chosen = event.target.files?.[0];
+                  const problem = chosen ? sizeError(chosen, maxUploadBytes) : null;
+                  if (problem) event.target.value = "";
+                  setTooLarge(problem);
+                }}
+              />
             </label>
             <button type="submit" className={controls.secondary} disabled={pending || editsWait} title={busyTitle}>
               <Icon name="upload" size={16} />
               Upload
             </button>
+            {tooLarge && (
+              <p className={controls.error} role="alert">
+                {tooLarge}
+              </p>
+            )}
           </form>
         )}
 

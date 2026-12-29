@@ -181,8 +181,12 @@ export function nameWords(name: string): string {
 
 export function imageError(file: File): string | null {
   if (!IMAGE_TYPES.includes(file.type)) return `${file.name} isn't a PNG, JPEG or WebP image`;
-  if (file.size > MAX_IMAGE_BYTES) return `${file.name} is larger than ${MAX_IMAGE_BYTES / 1024 / 1024} MB`;
-  return null;
+  return sizeError(file, MAX_IMAGE_BYTES);
+}
+
+/** Why a file is too large to send, saying the limit ("clip.mov is larger than 150 MB"), or null. */
+export function sizeError(file: File, maxBytes: number): string | null {
+  return file.size > maxBytes ? `${file.name} is larger than ${maxBytes / 1024 / 1024} MB` : null;
 }
 
 /** The rule for a kind of track; a kind the API doesn't have gets the first kind's (validateProject reports it). */
@@ -204,8 +208,7 @@ function audioError(file: File, maxBytes: number, extensions: string[]): string 
   if (!extensions.some((extension) => file.name.toLowerCase().endsWith(extension))) {
     return `${file.name} isn't ${orList(extensions.map((extension) => extension.slice(1).toUpperCase()))} audio`;
   }
-  if (file.size > maxBytes) return `${file.name} is larger than ${maxBytes / 1024 / 1024} MB`;
-  return null;
+  return sizeError(file, maxBytes);
 }
 
 export function trackError(file: File, rules: ProjectRules): string | null {

@@ -884,6 +884,10 @@ export type ProjectRules = {
   audio_extensions: string[];
   // The extensions of the files that can be uploaded as a take, by the media of its step; none for what can't be.
   upload_extensions: Partial<Record<StepInfo["media"], string[]>>;
+  // The largest file that can be uploaded as a take, and the longest sound an uploaded file can hold, which the API
+  // knows once it has read the file.
+  max_upload_bytes: number;
+  max_sound_seconds: number;
   // A model is chosen for each type, for every step of that type.
   model_types: ModelType[];
   // The type of model each step that uses one takes, by step; a project's models are changed per step.

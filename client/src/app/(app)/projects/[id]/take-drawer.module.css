@@ -266,6 +266,11 @@
   font-size: 0.8rem;
 }
 
+/* Why the file chosen was refused, under the field and its button. */
+.upload > p {
+  grid-column: 1 / -1;
+}
+
 .upload,
 .seed {
   display: grid;

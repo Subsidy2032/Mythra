@@ -17,6 +17,8 @@ export const RULES: ProjectRules = {
     video: [".mp4", ".m4v", ".mov", ".3gp", ".webm", ".mkv"],
     captions: [".vtt"],
   },
+  max_upload_bytes: 150 * 1024 * 1024,
+  max_sound_seconds: 60 * 60,
   max_transition_seconds: 3,
   max_black_seconds: 5,
   min_shot_seconds: 0.5,

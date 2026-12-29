@@ -2,8 +2,9 @@
 // It keeps what the client relies on: status codes, detail messages, the 12-character minimum, ending other
 // sessions on a password change, and IDs made from names. The real routes are tested with pytest.
 //
-// Tests set it up with POST /__reset {"users": [{username, password, must_change_password}], "failUploads"?, "demo"?}
-// (demo: what a guest may use, as GET /deployment says, to be a public demo, whose guests "Try the demo" starts), make
+// Tests set it up with POST /__reset {"users": [{username, password, must_change_password}], "failUploads"?, "demo"?,
+// "rules"?} (demo: what a guest may use, as GET /deployment says, to be a public demo, whose guests "Try the demo"
+// starts; rules: values GET /project-rules answers with in place of its own, such as a smaller max_upload_bytes), make
 // uploads fail later with POST /__fail-uploads, or a step's next change of model with POST /__fail-model/<step>, say
 // what a project's scenes' scripts use with POST /__script-uses/<project> (a list as GET
 // /projects/<project>/script-uses returns it), and read what the client created (and the suggestions it asked for) with
@@ -120,6 +121,8 @@ let failUploads = false;
 let failModel: string | null = null;
 // What a guest may use when this is a public demo, as GET /deployment gives it; null otherwise.
 let demo: Record<string, number> | null = null;
+// What a test has GET /project-rules answer with in place of PROJECT_RULES' own values, such as a smaller upload.
+let rules: Record<string, number> = {};
 // When every guest expires: fixed, so the tests are the same every run.
 const GUEST_EXPIRES_AT = "2099-01-01T00:00:00Z";
 // A model of another platform than the mock's (here the fake's), in a demo, as the real API words it.
@@ -1544,6 +1547,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       failUploads = Boolean(body.failUploads);
       failModel = null;
       demo = (body.demo as Record<string, number> | undefined) ?? null;
+      rules = (body.rules as Record<string, number> | undefined) ?? {};
       return [204];
     },
     "public",
@@ -1781,7 +1785,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     },
     "active",
   ],
-  ["GET", /^\/project-rules$/, async () => [200, PROJECT_RULES], "active"],
+  ["GET", /^\/project-rules$/, async () => [200, { ...PROJECT_RULES, ...rules }], "active"],
   ["GET", /^\/workflows$/, async () => [200, WORKFLOWS], "active"],
   [
     "GET",

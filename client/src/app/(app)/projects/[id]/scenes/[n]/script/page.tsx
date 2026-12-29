@@ -3,13 +3,13 @@ import { notFound } from "next/navigation";
 
 import { NamesProvider } from "@/components/names";
 import { NumberingProvider } from "@/components/numbering";
+import { afterJobs } from "@/lib/after-jobs";
 import {
   ApiError,
   getNumbering,
   getProject,
   getProjectWorkflow,
   getScript,
-  listJobs,
   listModels,
   type BibleEntry,
   type Script,
@@ -33,24 +33,22 @@ export default async function ScriptPage({ params }: PageProps<"/projects/[id]/s
   const scene = Number(n);
   if (!Number.isInteger(scene) || scene < 1) notFound();
   const token = (await getSessionToken())!;
-  const missing = (error: unknown): never => {
+  const [jobs, [project, workflow, script, numbering, videoModels]] = await afterJobs(token, id, () =>
+    Promise.all([
+      getProject(token, id),
+      getProjectWorkflow(token, id),
+      // 409 while the scene has no script.
+      getScript(token, id, scene).catch((error): Script | null => {
+        if (error instanceof ApiError && error.status === 409) return null;
+        throw error;
+      }),
+      getNumbering(token, id),
+      listModels(token, "video"),
+    ]),
+  ).catch((error) => {
     if (error instanceof ApiError && error.status === 404) notFound();
     throw error;
-  };
-  // The jobs first: once none of them is writing a script, what's read after them has the one it wrote, and what that
-  // brought into the bible. Read beside them, it could be older, with no job left to refresh the page.
-  const jobs = await listJobs(token, id, ["queued", "running"]).catch(missing);
-  const [project, workflow, script, numbering, videoModels] = await Promise.all([
-    getProject(token, id),
-    getProjectWorkflow(token, id),
-    // 409 while the scene has no script.
-    getScript(token, id, scene).catch((error): Script | null => {
-      if (error instanceof ApiError && error.status === 409) return null;
-      throw error;
-    }),
-    getNumbering(token, id),
-    listModels(token, "video"),
-  ]).catch(missing);
+  });
   // The project's video model, or the default one when it chose none: what it takes says which stills reach it.
   const choice = project.model_choices[workflow.picture];
   const video =

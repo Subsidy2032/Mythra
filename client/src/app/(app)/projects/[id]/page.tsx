@@ -7,6 +7,7 @@ import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { NamesProvider } from "@/components/names";
 import { NumberingProvider } from "@/components/numbering";
+import { afterJobs } from "@/lib/after-jobs";
 import {
   ApiError,
   getFilm,
@@ -15,7 +16,6 @@ import {
   getProjectRules,
   getProjectWorkflow,
   getNumbering,
-  listJobs,
   listReferences,
   listScenes,
   type Names,
@@ -51,17 +51,21 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   const { id } = await params;
   const { output } = await searchParams;
   const token = (await getSessionToken())!;
-  const [project, scenes, references, film, jobs, allRules, workflow, costs, numbering] = await Promise.all([
-    getProject(token, id),
-    listScenes(token, id),
-    listReferences(token, id),
-    getFilm(token, id),
-    listJobs(token, id, ["queued", "running"]),
-    getProjectRules(token),
-    getProjectWorkflow(token, id),
-    getProjectCosts(token, id),
-    getNumbering(token, id),
-  ]).catch((error) => {
+  const [jobs, [project, scenes, references, film, allRules, workflow, costs, numbering]] = await afterJobs(
+    token,
+    id,
+    () =>
+      Promise.all([
+        getProject(token, id),
+        listScenes(token, id),
+        listReferences(token, id),
+        getFilm(token, id),
+        getProjectRules(token),
+        getProjectWorkflow(token, id),
+        getProjectCosts(token, id),
+        getNumbering(token, id),
+      ]),
+  ).catch((error) => {
     if (error instanceof ApiError && error.status === 404) notFound();
     throw error;
   });

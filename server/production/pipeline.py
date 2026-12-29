@@ -2956,11 +2956,11 @@ def _usable(model: Model, model_type: ModelType, user: str, keys: ApiKeyStore) -
 
 def _choosable(model: Model, model_type: ModelType, user: str, keys: ApiKeyStore) -> Model:
     """The model, if it can be chosen for user from now on: one that can use it (_usable), and that its client still
-    lists."""
-    _usable(model, model_type, user, keys)
-    if (reason := _no_client(model)) is not None:
-        raise ValueError(reason)
-    return model
+    lists. That it doesn't is said before what the model would need to run (its key, say), which wouldn't help."""
+    dropped = BaseClient.is_registered(model.platform, model.type) and not BaseClient.has_client(model)
+    if dropped and model.type is model_type and not model.retired:
+        raise ValueError(_no_client(model))
+    return _usable(model, model_type, user, keys)
 
 
 def _type_model(catalog: Catalog, model_type: ModelType, choice: ModelChoice) -> tuple[Model, ModelType, str]:

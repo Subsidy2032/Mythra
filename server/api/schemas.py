@@ -686,7 +686,7 @@ class ModelOut(Model):
     # Speech models: the voice speakers without one get on the model's platform; None means each needs one.
     default_voice: str | None = None
     # Whether speakers choose from its voices when it speaks their lines (GET .../voices): a speech model's, or a
-    # video model's that takes voices.
+    # video model's that takes voices, as long as there's a client to list them.
     has_voices: bool = False
     # Why it can't run now, in words for the person; None when it can. Its kind, for a client to say it in a few words
     # of its own: retired, no_client, not_run (a public demo's), not_installed (the client's libraries, or the service
@@ -696,7 +696,8 @@ class ModelOut(Model):
 
     @classmethod
     def of(cls, model: Model, default_voice: str | None = None, unavailable: Unavailable | None = None) -> "ModelOut":
-        has_voices = model.type is ModelType.SPEECH or model.max_voices > 0
+        speaks = model.type is ModelType.SPEECH or model.max_voices > 0
+        has_voices = speaks and BaseClient.is_registered(model.platform, model.type)
         return cls(
             **vars(model), default_voice=default_voice, has_voices=has_voices,
             unavailable=None if unavailable is None else unavailable.reason,

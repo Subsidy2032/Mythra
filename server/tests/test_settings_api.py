@@ -11,7 +11,7 @@ from server.clients.kling_client.kling_client import KlingClient
 from server.clients.local_client.local_client import LocalClient
 from server.clients.local_client.local_text_client import WITHOUT_OLLAMA
 from server.clients.usage import Subscription
-from server.constants.ai_platforms import Model, ModelType
+from server.constants.ai_platforms import Model, ModelType, Platform
 from server.costs.plans import Plans
 from server.production.models import ModelChoice
 
@@ -166,6 +166,24 @@ def test_what_goes_by_a_projects_own_model_still_uses_one_its_client_dropped(cli
     assert (suggested.status_code, sample.status_code) == (200, 200)
     [speech] = [model for model in client.get("/models/unavailable").json() if model["id"] == "old-speech"]
     assert (speech["default_voice"], speech["has_voices"]) == ("default", True)
+
+
+def test_a_speech_model_whose_client_is_gone_has_no_voices_to_choose_from(client, store):
+    # Nothing can list them, so the edit form mustn't ask for one.
+    store.add_platform(Platform("closed"))
+    store.add_model(Model("closed", "closed-speech", ModelType.SPEECH))
+    store.set_default_model("closed", "closed-speech")
+
+    [speech] = [model for model in client.get("/models/unavailable").json() if model["platform"] == "closed"]
+    assert (speech["has_voices"], speech["unavailable_kind"]) == (False, "no_client")
+
+
+def test_a_dropped_model_is_refused_as_dropped_before_its_key_is_asked_for(client, store):
+    store.add_model(Model("kling", "old-kling", ModelType.VIDEO))
+
+    refused = client.put("/settings/default-models/video", json={"platform": "kling", "model_id": "old-kling"})
+
+    assert (refused.status_code, refused.json()["detail"]) == (400, "No client runs kling/old-kling any more")
 
 
 def test_a_type_left_out_takes_its_default_even_one_that_cant_run(client, store, dropped_default):

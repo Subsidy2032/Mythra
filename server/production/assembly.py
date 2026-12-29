@@ -506,10 +506,12 @@ def _samples(path: Path, *, silent_without_audio: bool = False) -> np.ndarray:
             chunks = [frame.to_ndarray() for frame in resampled(sound, "fltp", SAMPLE_RATE)]
             readable = not sound.unreadable
         except InvalidAudioError as error:
-            log_event(logger, logging.WARNING, "file can't be read", file=path.name, error=str(error.__cause__))
+            said = str(error.__cause__ or error)
+            log_event(logger, logging.WARNING, "file can't be read", file=path.name, error=said)
             chunks, readable = [], False
     if sound.lost:
-        log_event(logger, logging.WARNING, "sound left out", file=path.name, lost=sound.lost, packets=sound.packets)
+        log_event(logger, logging.WARNING, "sound left out", file=path.name, lost=sound.lost, packets=sound.packets,
+                  error=sound.reason)
     if not readable and not silent_without_audio:
         raise AssemblyError(f"{path.name} has no sound that can be read")
     if not chunks:

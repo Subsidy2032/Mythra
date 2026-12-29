@@ -51,7 +51,13 @@ _WAV_SAMPLE_BYTES = 2
 _LOST_PACKETS = 3
 _LOST_SHARE = 0.1
 
+# More pieces than an hour of any format's sound comes in (Opus's shortest, 2.5 ms, make 1.44 million). A small file can
+# name the same few bytes as millions of them, and one that can't be decoded doesn't add to the length, so without this
+# reading it could take as long as whoever made it likes.
+_MOST_PACKETS = 1_500_000
+
 _UNREADABLE = "The file can't be read as audio"
+DAMAGED = "The file is damaged: much of its sound can't be read. Export it again, and upload that"
 
 
 class InvalidAudioError(ValueError):
@@ -89,38 +95,47 @@ class DecodedSound:
     """The frames of a file's sound, to go over once: each is decoded when it's reached, and not kept. What can't be
     decoded is left out, as players do, so what follows it comes sooner.
 
-    seconds is how long the frames so far last, packets how many pieces the file held them in, and lost how many of
-    those couldn't be decoded."""
+    seconds is how long the frames so far last, packets how many pieces the file held them in, lost how many of those
+    couldn't be decoded, and reason what FFmpeg said of the first, for the log. Raises InvalidAudioError for a file in
+    more pieces than any sound comes in (_MOST_PACKETS)."""
 
     def __init__(self, source: InputContainer, stream: AudioStream):
         self._packets = source.demux(stream)
         self.seconds = 0.0
         self.packets = 0
         self.lost = 0
+        self.reason: str | None = None
 
     def __iter__(self) -> Iterator[AudioFrame]:
         while True:
             try:
                 packet = next(self._packets, None)
-            except FFmpegError:
+            except FFmpegError as error:
                 # The rest of the file can't be read.
                 self.packets += 1
-                self.lost += 1
+                self._lose(1, error)
                 return
             if packet is None:
                 return
             # The last one is empty: it gets what the decoder still holds.
             held = packet.size > 0
             self.packets += held
+            if self.packets > _MOST_PACKETS:
+                raise InvalidAudioError("The file's sound is in too many pieces to read")
             try:
                 frames = packet.decode()
-            except FFmpegError:
-                # Every packet's, when there's no decoder for the sound.
-                self.lost += held
+            except (FFmpegError, ValueError) as error:
+                # Every packet's, when there's no decoder for the sound or it can't be opened: PyAV says that with an
+                # FFmpegError for the first and a ValueError after it.
+                self._lose(held, error)
                 continue
             for frame in frames:
                 self.seconds += frame.samples / frame.sample_rate
                 yield frame
+
+    def _lose(self, packets: int, error: Exception) -> None:
+        self.lost += packets
+        self.reason = self.reason or str(error)
 
     @property
     def unreadable(self) -> bool:
@@ -153,7 +168,8 @@ def resampled(frames: Iterable[AudioFrame], sample_format: str, rate: int) -> It
 
 def with_silence_before(data: bytes, seconds: float) -> bytes:
     """The audio as a WAV file that starts with seconds of silence. WAV whatever it came as, since the encoders of
-    compressed formats add a delay of their own, which would move the audio from where it's meant to start."""
+    compressed formats add a delay of their own, which would move the audio from where it's meant to start. Raises
+    InvalidAudioError for audio that's empty or damaged: it's to be sent to a model, and paid for."""
     samples = bytearray(round(seconds * _WAV_RATE) * _WAV_CHANNELS * _WAV_SAMPLE_BYTES)
     try:
         with open_media(data) as source:
@@ -166,6 +182,8 @@ def with_silence_before(data: bytes, seconds: float) -> bytes:
         raise InvalidAudioError(_UNREADABLE) from error
     if not sound.seconds:
         raise InvalidAudioError(_UNREADABLE)
+    if sound.damaged:
+        raise InvalidAudioError(DAMAGED)
     output = io.BytesIO()
     with wave.open(output, "wb") as target:
         target.setnchannels(_WAV_CHANNELS)

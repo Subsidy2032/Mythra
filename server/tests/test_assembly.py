@@ -441,6 +441,12 @@ def test_a_clip_whose_sound_cant_be_decoded_is_silent(files):
     assert not _mix(SAMPLE_RATE, [Sound(clip, 0, 0, silent_without_audio=True)], [], []).any()
 
 
+def test_what_ffmpeg_said_of_the_sound_left_out_is_logged(files, caplog):
+    _mix(SAMPLE_RATE, [Sound(files("line.mp3", encoded("mp3", "libmp3lame", 1) + bytes(500)), 0, 0)], [], [])
+    [record] = [record for record in caplog.records if record.getMessage() == "sound left out"]
+    assert (record.fields["lost"], bool(record.fields["error"])) == (1, True)
+
+
 def test_an_empty_sound_is_silent(files):
     assert not _mix(SAMPLE_RATE, [Sound(files("line.wav", tone(0)), 0, 0)], [], []).any()
 

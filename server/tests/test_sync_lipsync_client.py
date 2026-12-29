@@ -9,7 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import use_api_keys
-from test_assembly import encoded
+from test_assembly import damaged_m4a, encoded
+from test_line_start import tone_wav
 
 from server.clients.base_client import BaseClient, MissingApiKeyError
 from server.clients.mock_client.mock_client import silent_mp3
@@ -112,6 +113,15 @@ def test_a_voice_whose_header_gives_no_length_is_sent_too(api):
     assert form(api.requests[0])["audio"] == ("audio.flac", "audio/flac", stream)
 
 
+@pytest.mark.parametrize(("voice", "why"), [
+    (damaged_m4a(2, good=0.25), "The file is damaged"), (tone_wav(0), "can't be read as sound"),
+], ids=["damaged", "empty"])
+def test_a_voice_that_cant_be_used_is_refused_before_its_sent(api, voice, why):
+    with pytest.raises(ValueError, match=why):
+        SyncLipSyncClient(PRO).generate(LipSyncInput(VIDEO, voice))
+    assert api.requests == []
+
+
 @pytest.mark.parametrize(("model", "model_id"), [(SYNC_3, b"sync-3"), (DRAFT, b"lipsync-2")])
 def test_each_model_is_asked_for_by_its_id_with_the_same_options(api, model, model_id):
     SyncLipSyncClient(model).generate(LipSyncInput(VIDEO, AUDIO))
@@ -164,7 +174,8 @@ def test_a_failed_job_says_why(api):
 
 def test_a_job_that_runs_too_long_is_given_up_on(api, monkeypatch):
     clock = iter([0.0, sync_api.JOB_TIMEOUT_SECONDS + 1])
-    monkeypatch.setattr(sync_api.time, "monotonic", lambda: next(clock))
+    # The client's own clock: decoding the voice reads the process's.
+    monkeypatch.setattr(sync_api, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda seconds: None))
 
     with pytest.raises(sync_api.SyncApiError, match="didn't finish"):
         SyncLipSyncClient(PRO).generate(LipSyncInput(VIDEO, AUDIO))

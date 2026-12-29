@@ -22,7 +22,7 @@ from test_assembly import color_at, damaged_m4a, encoded, near
 from server.clients.media_files import MAX_SIDE, open_media
 from server.clients.mock_client.mock_mp4 import mp4, panning
 from server.constants.ai_platforms import ModelType
-from server.production import uploads
+from server.production import audio, uploads
 from server.production.audio import DecodedSound
 from server.production.pipeline import STEPS_BY_NAME
 from server.production.uploads import ACCEPTED, read_sound, read_upload
@@ -325,6 +325,33 @@ def test_sound_can_only_be_so_long(monkeypatch):
     # It goes by what's there, not by a header that says hours.
     hours = wav(60)[:4] + b"\xff" * 4 + wav(60)[8:40] + b"\xff" * 4 + wav(60)[44:]
     assert read_sound(hours) == (".wav", 60)
+
+
+def without_decoder_setup(m4a: bytes) -> bytes:
+    """The M4A with what sets its AAC decoder up (tag 5 of its esds) zeroed, so the decoder can't be opened."""
+    tag = m4a.index(b"\x05\x80\x80\x80", m4a.index(b"esds"))
+    start = tag + 5
+    return m4a[:start] + bytes(m4a[tag + 4]) + m4a[start + m4a[tag + 4]:]
+
+
+def test_sound_whose_decoder_cant_be_opened_is_refused_in_mythras_words():
+    # PyAV says so with another kind of error from the second packet on.
+    with pytest.raises(ValueError) as refused:
+        read_sound(without_decoder_setup(encoded("ipod", "aac", 1)))
+    assert str(refused.value) == "The file can't be read as sound"
+
+
+def test_a_file_in_too_many_pieces_isnt_read_to_its_end(monkeypatch):
+    monkeypatch.setattr(audio, "_MOST_PACKETS", 10)
+    # None of them can be decoded, so they add nothing to its length.
+    data = damaged_m4a(2, good=0)
+    with open_media(data) as source:
+        sound = DecodedSound(source, source.streams.audio[0])
+        with pytest.raises(ValueError, match="too many pieces to read"):
+            list(sound)
+    assert sound.packets == 11
+    with pytest.raises(ValueError, match="too many pieces to read"):
+        read_sound(data)
 
 
 def test_sound_is_decoded_as_its_gone_over():

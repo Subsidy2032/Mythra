@@ -7,7 +7,7 @@ import { REFERENCE_STEP, type Editing, type Project, type Shot, type StepInfo } 
 import { referenceUrl, setViewUrl, takeUrl, type TakeFileOptions } from "@/lib/files";
 import type { SceneLabels } from "@/lib/numbering";
 import {
-  referenceName,
+  referenceParts,
   shotWaitsFor,
   slotOf,
   STATE_LABELS,
@@ -18,6 +18,7 @@ import {
 } from "@/lib/scene-board";
 import { keyframeStep } from "@/lib/workflow";
 
+import { ReferenceName } from "../../reference-name";
 import styles from "./scene.module.css";
 import { CutRow } from "./transitions";
 
@@ -186,7 +187,7 @@ function ShotInfo({
                 <Fragment key={cell.key}>
                   {index > 0 && ", "}
                   <Link href={`?output=${cell.key}`} scroll={false}>
-                    <bdi>{referenceName(project, cell.status.target)}</bdi>
+                    <ReferenceName {...referenceParts(project, cell.status.target)} />
                   </Link>
                 </Fragment>
               ))}
@@ -343,9 +344,13 @@ export function SceneSound({
 export function ReferenceStrip({ project, cells, steps }: { project: Project; cells: Cell[]; steps: StepInfo[] }) {
   // A location's set is named as one, after its location.
   const named = (cell: Cell) => {
-    const name = referenceName(project, cell.status.target);
+    const name = <ReferenceName {...referenceParts(project, cell.status.target)} />;
     if (cell.status.step === REFERENCE_STEP) return name;
-    return `${name} · ${steps.find((step) => step.name === cell.status.step)?.label ?? cell.status.step}`;
+    return (
+      <>
+        {name} · {steps.find((step) => step.name === cell.status.step)?.label ?? cell.status.step}
+      </>
+    );
   };
   if (!cells.length) return null;
   return (
@@ -367,9 +372,7 @@ export function ReferenceStrip({ project, cells, steps }: { project: Project; ce
                     <Icon name="image" size={18} />
                   </span>
                 )}
-                <span className={styles.referenceName}>
-                  <bdi>{named(cell)}</bdi>
-                </span>
+                <span className={styles.referenceName}>{named(cell)}</span>
                 <StateBadge state={cell.state} compact />
                 {/* What the user has to do first: upload a must-match prop's image. */}
                 {cell.status.needs && <span className={styles.referenceNeeds}>Upload a photo</span>}

@@ -13,17 +13,26 @@ import { runScene } from "./actions";
 import styles from "./scene.module.css";
 import { WriteScriptAgain } from "./write-script-again";
 
-/** A cue of the script's music or ambience in words: what's new, or which of the project's tracks it uses. */
+/**
+ * A cue of the script's music or ambience in words: what's new, or which of the project's tracks it uses. Mostly the
+ * app's own words, so what was typed in them (a track's name, the description) is set apart in its own direction.
+ */
 function cue(
   project: Project,
   { needed, description, track, variation_of }: Script["music"] & { variation_of?: string | null },
   none: string,
 ) {
-  const name = (id: string) => project.tracks.find((each) => each.id === id)?.name ?? id;
+  const name = (id: string) => <bdi>{project.tracks.find((each) => each.id === id)?.name ?? id}</bdi>;
   if (!needed) return none;
-  if (track) return `The track “${name(track)}”`;
-  if (variation_of) return `New, based on “${name(variation_of)}”: ${description}`;
-  return description || "New, as the scene calls for";
+  if (track) return <>The track “{name(track)}”</>;
+  if (variation_of) {
+    return (
+      <>
+        New, based on “{name(variation_of)}”: <bdi>{description}</bdi>
+      </>
+    );
+  }
+  return description ? <bdi>{description}</bdi> : "New, as the scene calls for";
 }
 
 /**
@@ -72,11 +81,11 @@ export function ScriptCard({
           <dl className={styles.cues}>
             <div>
               <dt>Music</dt>
-              <dd dir="auto">{cue(project, script.music, "None")}</dd>
+              <dd>{cue(project, script.music, "None")}</dd>
             </div>
             <div>
               <dt>Ambience</dt>
-              <dd dir="auto">{cue(project, script.ambience, "None")}</dd>
+              <dd>{cue(project, script.ambience, "None")}</dd>
             </div>
             <div>
               <dt>Shots</dt>

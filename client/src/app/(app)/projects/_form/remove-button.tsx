@@ -39,8 +39,8 @@ export function RemoveButton({
   const one = scenes.length === 1;
   return (
     <ConfirmDialog trigger={button} title={`Remove ${name}?`} confirm="Remove" onConfirm={onRemove}>
-      {scriptsOf(scenes, numbering)} {one ? "uses" : "use"} {name}. Once you save, {one ? "that script" : "those scripts"} will
-      be out of date until {one ? "it's" : "they're"} written again.
+      {scriptsOf(scenes, numbering)} {one ? "uses" : "use"} <bdi>{name}</bdi>. Once you save,{" "}
+      {one ? "that script" : "those scripts"} will be out of date until {one ? "it's" : "they're"} written again.
     </ConfirmDialog>
   );
 }

@@ -41,7 +41,7 @@ import {
   needsWork,
   outputKey,
   parseOutputKey,
-  referenceName,
+  referenceParts,
   slotOf,
   turnedOff,
 } from "@/lib/scene-board";
@@ -402,7 +402,7 @@ export async function OutputDrawer({
       // The reference images it waits for, which running the scene doesn't make, each to open its takes.
       waitsFor={status.waits_for
         .filter((each) => each.target.asset_kind)
-        .map((each) => ({ key: outputKey(each), name: referenceName(project, each.target) }))}
+        .map((each) => ({ key: outputKey(each), ...referenceParts(project, each.target) }))}
       slot={slot}
       costs={costs}
       madeFrom={Object.fromEntries(slot.takes.map((take) => [take.number, madeFromOf(names, take)]))}

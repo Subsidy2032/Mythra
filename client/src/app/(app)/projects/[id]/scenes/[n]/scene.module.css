@@ -192,7 +192,9 @@
 }
 
 .scriptSummary {
-  max-width: 820px;
+  /* At most 820px of text from the side it starts at: what's left of the line is padding at its end, so a summary
+     that reads right to left starts at its card's right. */
+  padding-inline-end: max(0px, calc(100% - 820px));
   margin: 0;
 }
 

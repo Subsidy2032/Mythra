@@ -81,6 +81,9 @@ test("the home page and a project's page show a title, premise and name in their
   await page.goto(`/projects/${id}`);
   await expectDirection(page.getByRole("heading", { name: TITLE, level: 1 }), "rtl");
   await expectDirection(page.getByText(PREMISE), "rtl");
+  // The premise is narrower than the title over it, and the room left is at its end: on the left, for Hebrew.
+  await expect(page.getByText(PREMISE)).toHaveCSS("padding-right", "0px");
+  await expect(page.getByText(PREMISE)).not.toHaveCSS("padding-left", "0px");
   // A name beside the app's own marks is set apart, in its own direction, where the page's layout puts it.
   const names = page.getByRole("region", { name: "References" }).locator("bdi");
   await expect(names.filter({ hasText: DANA })).toHaveCSS("direction", "rtl");
@@ -100,7 +103,16 @@ test("a scene's page and its script editor show the script in its own direction"
   const back = page.getByRole("link", { name: `← ${TITLE}` }).locator("bdi");
   await expect(back).toHaveText(TITLE);
   await expect(back).toHaveCSS("direction", "rtl");
-  await expectDirection(page.getByRole("region", { name: "Script" }).getByText("דנה שומעת את האות."), "rtl");
+  const script = page.getByRole("region", { name: "Script" });
+  const summary = script.getByText("דנה שומעת את האות.");
+  await expectDirection(summary, "rtl");
+  // Narrower than its card, with the room left at its end: on the left, for Hebrew, so it starts at the card's right.
+  await expect(summary).toHaveCSS("padding-right", "0px");
+  await expect(summary).not.toHaveCSS("padding-left", "0px");
+  // A cue is mostly the app's own words, so only what was typed in it is set apart, and it stays under its label.
+  const music = script.locator("dd").first();
+  await expect(music).not.toHaveAttribute("dir");
+  await expect(music.locator("bdi")).toHaveText(await music.innerText());
   // The fake API's script: the lighthouse at dusk, then Dana, who looks up and speaks.
   const shots = page.getByRole("table").getByRole("rowheader");
   await expectDirection(shots.getByText("The lighthouse at dusk"), "ltr");

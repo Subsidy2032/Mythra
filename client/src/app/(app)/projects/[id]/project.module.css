@@ -46,7 +46,9 @@
 }
 
 .premise {
-  max-width: 680px;
+  /* At most 680px of text from the side it starts at, as the title over it does: what's left of the line is padding
+     at its end, so a premise that reads right to left sits at the right. */
+  padding-inline-end: max(0px, calc(100% - 680px));
   margin: 0 0 16px;
   color: rgb(244 241 234 / 0.8);
 }

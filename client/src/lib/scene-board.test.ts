@@ -21,6 +21,8 @@ import {
   problemOf,
   sceneProblem,
   progressOf,
+  referenceName,
+  referenceParts,
   refusedOutputs,
   runMayMake,
   runSummary,
@@ -750,4 +752,19 @@ it("puts a staging beside the script, and asks for the images a set it waits for
   expect(waitingImages(board).map((cell) => cell.key)).toEqual(["reference_image/location/town", "set/location/town"]);
   expect(imagesToMake(waitingImages(board)).map((cell) => cell.key)).toEqual(["reference_image/location/town"]);
   expect(parseOutputKey("set/location/town", STAGED, 1)?.target).toEqual({ ...set.target, scene: null });
+});
+
+it("names a reference image in its parts, which read as one name", () => {
+  const side = { id: "side", label: "Side view", description: "" };
+  const project = apiProject({ characters: [apiEntry({ id: "mara", name: "Mara", extra_images: [side] })] });
+  const main: Target = { ...NO_TARGET, scene: null, asset_kind: "character", asset_id: "mara" };
+
+  // The entry's name and an extra image's label are each typed text, shown in its own direction.
+  expect(referenceParts(project, main)).toEqual({ name: "Mara", label: null });
+  expect(referenceParts(project, { ...main, image: "side" })).toEqual({ name: "Mara", label: "Side view" });
+  expect(referenceName(project, main)).toBe("Mara");
+  expect(referenceName(project, { ...main, image: "side" })).toBe("Mara: Side view");
+  // An image that isn't the entry's any more is called as the entry, and an entry that's gone by its ID.
+  expect(referenceParts(project, { ...main, image: "gone" })).toEqual({ name: "Mara", label: null });
+  expect(referenceParts(project, { ...main, asset_id: "nobody" })).toEqual({ name: "nobody", label: null });
 });

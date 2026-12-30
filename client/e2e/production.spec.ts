@@ -607,6 +607,42 @@ test("a failed job says why, and stopping cancels what waits", async ({ page, re
   ]);
 });
 
+test("a job the API can't tell of doesn't hold up the others, and says why it failed once it can", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  const call = await asAlice(request);
+  const voice = await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "keyframe" } });
+  // The checks answer as they do while the API can't say how the voice job ended.
+  await page.route("**/live/**", async (route) => {
+    const response = await route.fetch();
+    const live = await response.json();
+    const finished = live.finished.filter((job: { id: number }) => job.id !== voice.id);
+    const unanswered = finished.length < live.finished.length ? [voice.id] : [];
+    await route.fulfill({ response, json: { ...live, finished, unanswered } });
+  });
+  await openScene(page);
+  await expect(jobsBar(page)).toContainText("1 more queued");
+
+  await moveJobs(request, "fail", "The speech model is down");
+  await expect(jobsBar(page)).toContainText("Keyframe · Scene 1 · waiting for a worker to start it");
+  await expect(jobsBar(page).getByRole("alert")).toHaveCount(0);
+  // While the API can't say, a check hears nothing new, so the page isn't loaded again from one check to the next (the
+  // pages its links lead to, fetched ahead, don't count).
+  const loads: string[] = [];
+  await page.waitForRequest((each) => each.url().includes("/live/"));
+  page.on("request", (each) => {
+    if (each.headers().rsc && !each.headers()["next-router-prefetch"]) loads.push(each.url());
+  });
+  await page.waitForRequest((each) => each.url().includes("/live/"));
+  expect(loads).toEqual([]);
+  await jobsBar(page).getByRole("button", { name: "Stop" }).click();
+  await expect(jobsBar(page)).toBeHidden();
+
+  // The page still asks about it, with no bar.
+  await page.unroute("**/live/**");
+  await expect(jobsBar(page).getByRole("alert")).toContainText("failed: The speech model is down");
+});
+
 test("stopping passes over a job that went with its scene, and stops the rest", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await call("POST", "/projects/night-signal/scenes", { data: { direction: "The ship answers" } });

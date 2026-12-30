@@ -4,7 +4,17 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import type { Job } from "@/lib/api";
-import { alsoFollowing, dismissed, heard, opened, reloaded, signature, toTell, type LiveJobs } from "@/lib/live-jobs";
+import {
+  alsoFollowing,
+  anyEnded,
+  dismissed,
+  heard,
+  opened,
+  reloaded,
+  signature,
+  toTell,
+  type LiveJobs,
+} from "@/lib/live-jobs";
 
 // How often the jobs are checked while some haven't finished, in milliseconds.
 const POLL_EVERY = 2000;
@@ -24,8 +34,9 @@ export function followJobs(ids: number[]) {
 /**
  * Follows the project's unfinished jobs (through /live/{project}), those an action on the page queued too, and
  * refreshes the page as each moves on, so what it shows updates. It asks about each until it knows how the job ended,
- * though the page may have been loaded again without it, and stops when none is left. loaded: those that hadn't
- * finished when the page was loaded. failed: those that failed since, until dismissed.
+ * though the page may have been loaded again without it, and again with every check while the API can't say, and stops
+ * when none is left. loaded: those that hadn't finished when the page was loaded. failed: those that failed since,
+ * until dismissed.
  */
 export function useLiveJobs(
   projectId: string,
@@ -62,8 +73,8 @@ export function useLiveJobs(
         if (response.ok) {
           const live: LiveJobs = await response.json();
           if (stopped) return;
-          const ended = following.some((id) => !live.active.some((job) => job.id === id));
-          if (ended || signature(live.active) !== signature(jobs)) {
+          // One the API couldn't tell of is nothing new: it stays followed, and is asked about again without a refresh.
+          if (anyEnded(following, live) || signature(live.active) !== signature(jobs)) {
             // What's known now starts the next check, or none.
             setKnown((known) => heard(known, following, live));
             router.refresh();

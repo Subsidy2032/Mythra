@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { allStopping, alsoFollowing, dismissed, heard, opened, reloaded, toTell } from "@/lib/live-jobs";
+import { allStopping, alsoFollowing, anyEnded, dismissed, heard, opened, reloaded, toTell } from "@/lib/live-jobs";
 import { apiJob } from "@/test/models";
 
 const running = apiJob({ id: 5, status: "running" });
@@ -11,35 +11,58 @@ it("follows a job the page was loaded again without until it's known how it ende
   const known = reloaded(opened([running]), []);
   expect([known.jobs, known.following, toTell(known)]).toEqual([[], [5], []]);
 
-  const told = heard(known, [5], { active: [], finished: [failed] });
+  const told = heard(known, [5], { active: [], finished: [failed], unanswered: [] });
   // Nothing left to ask about, which stops the polling.
   expect([told.following, toTell(told)]).toEqual([[], [failed]]);
 });
 
 it("tells a failure once, also when a page loaded while the job ran comes after it", () => {
-  const told = heard(opened([running]), [5], { active: [], finished: [failed] });
+  const told = heard(opened([running]), [5], { active: [], finished: [failed], unanswered: [] });
   const late = reloaded(told, [running]);
   expect([late.jobs, late.following]).toEqual([[running], [5]]);
-  const again = heard(late, [5], { active: [], finished: [failed] });
+  const again = heard(late, [5], { active: [], finished: [failed], unanswered: [] });
   expect([again.jobs, again.following, toTell(again)]).toEqual([[], [], [failed]]);
 
   // Nor after it was dismissed.
   const read = reloaded(dismissed(again, 5), [running]);
-  expect(toTell(heard(read, [5], { active: [], finished: [failed] }))).toEqual([]);
+  expect(toTell(heard(read, [5], { active: [], finished: [failed], unanswered: [] }))).toEqual([]);
 });
 
 it("lets go of jobs that succeeded, were cancelled or are gone, telling nothing", () => {
   const jobs = [5, 6, 7].map((id) => apiJob({ id }));
   const finished = [apiJob({ id: 5, status: "succeeded" }), apiJob({ id: 6, status: "cancelled" })];
-  const known = heard(opened(jobs), [5, 6, 7], { active: [], finished });
+  const known = heard(opened(jobs), [5, 6, 7], { active: [], finished, unanswered: [] });
   expect([known.jobs, known.following, toTell(known)]).toEqual([[], [], []]);
+});
+
+it("goes on following a job the API couldn't tell of, telling nothing of it until it can", () => {
+  const jobs = [4, 5, 6].map((id) => apiJob({ id, status: "running" }));
+  const [first] = jobs;
+  const done = apiJob({ id: 5, status: "succeeded" });
+  const known = heard(opened(jobs), [4, 5, 6], { active: [first], finished: [done], unanswered: [6] });
+  // The next check asks about it again, with the one that still runs.
+  expect([known.jobs, known.following, toTell(known)]).toEqual([[first], [6, 4], []]);
+
+  const down = apiJob({ id: 6, status: "failed", error: "The speech model is down" });
+  const told = heard(known, [6, 4], { active: [first], finished: [down], unanswered: [] });
+  expect([told.jobs, told.following, toTell(told)]).toEqual([[first], [4], [down]]);
+});
+
+it("takes a job for ended only once the API can tell of it", () => {
+  expect(anyEnded([5, 6], { active: [running, next], finished: [], unanswered: [] })).toBe(false);
+  // Nothing new while it can't, so the page isn't refreshed with every check.
+  expect(anyEnded([5, 6], { active: [running], finished: [], unanswered: [6] })).toBe(false);
+  expect(anyEnded([6], { active: [], finished: [], unanswered: [6] })).toBe(false);
+  // Finished, or gone with its scene.
+  expect(anyEnded([5, 6], { active: [next], finished: [failed], unanswered: [] })).toBe(true);
+  expect(anyEnded([5, 6], { active: [running], finished: [], unanswered: [] })).toBe(true);
 });
 
 it("goes on following a job queued while a check was under way, and those the check found", () => {
   const known = alsoFollowing(opened([running]), [6]);
   expect(known.following).toEqual([5, 6]);
   const other = apiJob({ id: 7 });
-  const told = heard(known, [5], { active: [other], finished: [failed] });
+  const told = heard(known, [5], { active: [other], finished: [failed], unanswered: [] });
   expect([told.jobs, told.following, toTell(told)]).toEqual([[other], [6, 7], [failed]]);
 });
 

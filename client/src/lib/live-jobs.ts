@@ -9,6 +9,9 @@ export type LiveJobs = {
   active: Job[];
   // Those of the jobs it asked about (?seen=) that have finished since, so it can say how they ended.
   finished: Job[];
+  // Those it asked about, by ID, that aren't unfinished any more but that the API couldn't tell of this time: how they
+  // ended isn't known yet, so they're asked about again.
+  unanswered: number[];
 };
 
 /** What's known of the project's jobs. */
@@ -58,12 +61,20 @@ export const reloaded = (known: FollowedJobs, loaded: Job[]): FollowedJobs =>
   alsoFollowing({ ...known, jobs: loaded }, idsOf(loaded));
 
 /**
- * A check answered about the jobs asked about, by ID: each is active, or finished, or gone with its scene, so only the
- * active ones are followed on, with any an action queued since it was asked.
+ * Whether a check says that one of the jobs asked about, by ID, has ended or is gone: it isn't unfinished any more,
+ * nor one the API couldn't tell of, which is nothing new until it can.
  */
-export function heard(known: FollowedJobs, asked: number[], { active, finished }: LiveJobs): FollowedJobs {
+export const anyEnded = (asked: number[], { active, unanswered }: LiveJobs) =>
+  asked.some((id) => !unanswered.includes(id) && !active.some((job) => job.id === id));
+
+/**
+ * A check answered about the jobs asked about, by ID: each is active, or finished, or gone with its scene, or one the
+ * API couldn't tell of. The active ones are followed on, with any an action queued since it was asked, and so are those
+ * it couldn't tell of: nothing is told of them until it's known how they ended.
+ */
+export function heard(known: FollowedJobs, asked: number[], { active, finished, unanswered }: LiveJobs): FollowedJobs {
   const told = idsOf(known.failed);
-  const rest = known.following.filter((id) => !asked.includes(id));
+  const rest = known.following.filter((id) => !asked.includes(id) || unanswered.includes(id));
   return alsoFollowing(
     {
       ...known,

@@ -225,6 +225,15 @@ export function editsWait(jobs: Job[]): boolean {
 export const EDITS_WAIT = "Wait until the script being written is done";
 
 /**
+ * Whether a job is writing the scene's script now: one of the scene's that is making an exclusive step's output (see
+ * editsWait). Until it ends, why the last try at the script failed isn't said: how this one ends is what there'll be
+ * to say.
+ */
+export function writingScript(jobs: Job[], scene: number): boolean {
+  return jobs.some((job) => job.status === "running" && job.exclusive && job.scene === scene);
+}
+
+/**
  * Whether a job is making one of the scene's outputs now, or the whole film (made from every scene's video), so
  * deleting the scene waits.
  */

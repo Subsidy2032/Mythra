@@ -54,6 +54,11 @@ describe("a page that follows the project's jobs", () => {
     { page: "the project's", load: () => ProjectPage(project), output: `${PROJECT}/scenes` },
     { page: "the scene's", load: () => ScenePage(scene), output: `${PROJECT}/scenes/1/status` },
     { page: "the script editor's", load: () => ScriptPage(scene), output: `${PROJECT}/scenes/1/script` },
+    {
+      page: "the script editor's, for why its script failed",
+      load: () => ScriptPage(scene),
+      output: `${PROJECT}/scenes/1/slots/script`,
+    },
   ])("reads the jobs before what it shows beside them: $page", async ({ load, output }) => {
     await expect(load()).rejects.toThrow(NOT_HERE);
     expect(asked.slice(0, 3)).toEqual(["/auth/me", JOBS, ANSWERED]);

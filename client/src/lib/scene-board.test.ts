@@ -34,6 +34,7 @@ import {
   waitingOnUser,
   toMakeTitle,
   whyRefused,
+  writingScript,
   type Cell,
 } from "@/lib/scene-board";
 import { apiJob } from "@/test/models";
@@ -427,6 +428,16 @@ it("holds up every edit only while the script is written, and deleting a scene w
   expect(editsWait([{ ...script, status: "queued", current: [] }])).toBe(false);
   expect([1, 2, 3].map((scene) => makingInScene([video, script], scene))).toEqual([true, true, false]);
   expect(makingInScene([{ ...video, status: "succeeded", current: [] }], 1)).toBe(false);
+});
+
+it("takes a scene's script for being written only while one of its own jobs writes it", () => {
+  const script = job({ kind: "redo", step: "script", status: "running", current: [{ step: "script", scene: 1 }], exclusive: true });
+  const voice = job({ id: 2, kind: "run", step: "voice", status: "running", current: [{ step: "voice", scene: 1, shot: "shot_01" }] });
+
+  expect([1, 2].map((scene) => writingScript([voice, script], scene))).toEqual([true, false]);
+  // Another output of the scene being made is no script, and a queued job writes nothing yet.
+  expect(writingScript([voice], 1)).toBe(false);
+  expect(writingScript([{ ...script, status: "queued", current: [], exclusive: false }], 1)).toBe(false);
 });
 
 it("shows what a job is making, and what it will make", () => {

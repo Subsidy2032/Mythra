@@ -5,8 +5,8 @@
 // Tests set it up with POST /__reset {"users": [{username, password, must_change_password}], "failUploads"?, "demo"?,
 // "rules"?} (demo: what a guest may use, as GET /deployment says, to be a public demo, whose guests "Try the demo"
 // starts; rules: values GET /project-rules answers with in place of its own, such as a smaller max_upload_bytes or
-// other words for the states), make
-// uploads fail later with POST /__fail-uploads, or a step's next change of model with POST /__fail-model/<step>, say
+// other words for the states), make uploads fail later with POST /__fail-uploads, or a step's next change of model
+// with POST /__fail-model/<step>, say
 // what a project's scenes' scripts use with POST /__script-uses/<project> (a list as GET
 // /projects/<project>/script-uses returns it), and read what the client created (and the suggestions it asked for, and
 // the files it sent as takes) with GET /__state. Projects can also be listed, read and edited, as the home and edit
@@ -399,9 +399,10 @@ const FILM_STEPS = [
 ];
 const WHOLE_FILM = ["film_subtitles", "film"];
 const FILM_SOUNDS = { line: "voice", effect: "sound_effect", ambience: "ambience", music: "music" };
-// The steps that make sound on their own, which a clip whose video makes all its sound leaves out.
+// The steps a clip leaves out when its video makes all its sound: those that make sound on their own, and lip sync.
 const SOUND_STEPS = ["voice", "lipsync", "sound_effect", "ambience", "music"];
-// As the real GET /workflows returns them: the film, with a choice of how its sound effects are made.
+// As the real GET /workflows returns them: the film, with a choice of how its sound effects are made, and the clip,
+// with whether its video makes all its sound.
 const WORKFLOWS = [
   {
     id: "film",

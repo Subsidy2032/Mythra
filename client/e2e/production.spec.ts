@@ -617,6 +617,36 @@ test("a step run from the strip leaves a voice another job is making to that job
   ).toEqual([["run", "voice", "shot_01", "failed", 0], ["run", "voice", "shot_02", "succeeded", 1]]);
 });
 
+test("a step run from the strip leaves a new take of a voice that's done to its own job, though it fails", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  const voiced = (action: string) =>
+    call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action, step: "voice", shot: "shot_01" } });
+  await voiced("run");
+  await moveJobs(request, "finish");
+  // Another take of the first voice is being made, which a failed try would leave needing work.
+  await voiced("redo");
+  await moveJobs(request, "start");
+  await openScene(page);
+  const voice = page.getByRole("navigation", { name: "Steps" }).getByRole("listitem").filter({ hasText: "Voice" });
+  const make = voice.getByRole("button", { name: "Make voice" });
+  await expect(shots(page).nth(1).getByRole("link", { name: /^Voice: Making…/ })).toBeVisible();
+  await expect(make).toHaveAttribute("title", "Make the one voice that can be made now");
+  await make.click();
+  await expect(jobsBar(page)).toContainText("1 more queued");
+
+  // The new take fails, and the button's job makes the other voice only: a run of the whole step would have taken in
+  // the first too.
+  await moveJobs(request, "fail", "The speech model is down");
+  await expect(jobsBar(page).getByRole("alert")).toContainText("failed: The speech model is down");
+  await moveJobs(request, "finish");
+  await expect(jobsBar(page)).not.toContainText("queued");
+  const jobs = (await apiState(request)).jobs.slice(-2);
+  expect(
+    jobs.map((job: { kind: string; step: string; shot: string | null; status: string; progress: unknown[] }) =>
+      [job.kind, job.step, job.shot, job.status, job.progress.length]),
+  ).toEqual([["redo", "voice", "shot_01", "failed", 0], ["run", "voice", "shot_02", "succeeded", 1]]);
+});
+
 test("a take of what a run leaves out can't be changed until the run is done", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await produceScene(call, request);
@@ -675,17 +705,24 @@ test("a job the API can't tell of doesn't hold up the others, and says why it fa
   await openScene(page);
   await expect(jobsBar(page)).toContainText("1 more queued");
 
-  await moveJobs(request, "fail", "The speech model is down");
-  await expect(jobsBar(page)).toContainText("Keyframe · Scene 1 · waiting for a worker to start it");
-  await expect(jobsBar(page).getByRole("alert")).toHaveCount(0);
-  // While the API can't say, a check hears nothing new, so the page isn't loaded again from one check to the next (the
-  // pages its links lead to, fetched ahead, don't count).
+  // What loads the page again: a refresh asks for it with the rsc header (the pages its links lead to, fetched ahead,
+  // don't count).
   const loads: string[] = [];
-  await page.waitForRequest((each) => each.url().includes("/live/"));
   page.on("request", (each) => {
     if (each.headers().rsc && !each.headers()["next-router-prefetch"]) loads.push(each.url());
   });
-  await page.waitForRequest((each) => each.url().includes("/live/"));
+  const check = () => page.waitForRequest((each) => each.url().includes("/live/"));
+  await moveJobs(request, "fail", "The speech model is down");
+  await expect(jobsBar(page)).toContainText("Keyframe · Scene 1 · waiting for a worker to start it");
+  await expect(jobsBar(page).getByRole("alert")).toHaveCount(0);
+  // The voice job leaving the unfinished ones is news, once: the page is loaded again for it, which also shows that
+  // a load would be seen here.
+  await expect.poll(() => loads.length).toBeGreaterThan(0);
+  // While the API can't say how it ended, a check hears nothing new, so the page isn't loaded again from one check to
+  // the next.
+  await check();
+  loads.length = 0;
+  await check();
   expect(loads).toEqual([]);
   await jobsBar(page).getByRole("button", { name: "Stop" }).click();
   await expect(jobsBar(page)).toBeHidden();
@@ -698,18 +735,30 @@ test("a job the API can't tell of doesn't hold up the others, and says why it fa
 test("stopping passes over a job that went with its scene, and stops the rest", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await call("POST", "/projects/night-signal/scenes", { data: { direction: "The ship answers" } });
-  await call("POST", "/projects/night-signal/scenes/2/jobs", { data: { step: "script" } });
+  // The one that goes with its scene is asked between the other two.
   await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await call("POST", "/projects/night-signal/scenes/2/jobs", { data: { step: "script" } });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "keyframe" } });
+  await moveJobs(request, "start");
   // No check gets through, so the bar still lists the job that's gone when it's asked to stop.
   await page.route("**/live/**", (route) => route.abort());
   await openScene(page);
-  await expect(jobsBar(page)).toContainText("Script · Scene 2 · waiting for a worker to start it · 1 more queued");
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1, Shot 1 · 2 more queued");
 
   // Deleted elsewhere, the scene takes its queued job with it.
   await call("DELETE", "/projects/night-signal/scenes/2");
   await jobsBar(page).getByRole("button", { name: "Stop" }).click();
-  await expect(jobsBar(page)).toBeHidden();
-  expect((await apiState(request)).jobs.map((job: { status: string }) => job.status)).toEqual(["succeeded", "cancelled"]);
+  // The voice being made goes on to its end, so the bar stays, and says nothing of the job that had nothing to stop.
+  await expect(jobsBar(page).getByRole("button", { name: "Stopping once these finish…" })).toBeDisabled();
+  await expect(jobsBar(page).getByRole("alert")).toHaveCount(0);
+  // The scene's job is gone, the voice was asked, and so was the keyframe, listed after the one that's gone.
+  type Asked = { scene: number; step: string; status: string; cancel_requested: boolean };
+  const jobs: Asked[] = (await apiState(request)).jobs;
+  expect(jobs.map((job) => [job.scene, job.step, job.status, job.cancel_requested])).toEqual([
+    [1, "script", "succeeded", false],
+    [1, "voice", "running", true],
+    [1, "keyframe", "cancelled", false],
+  ]);
 });
 
 test("stopping a run shows what it hasn't started as it stands, to be made again", async ({ page, request }) => {
@@ -1636,10 +1685,22 @@ test("the script editor says why writing the script again failed, as it happens 
   await expect(page).toHaveURL("/projects/night-signal/scenes/1?output=script");
   await expect(drawer(page)).toContainText("The text model is overloaded");
 
-  // While it's written again the last failure isn't said, and failing again is news.
+  // While it's written again the last failure isn't said, and failing again is news, in the same words too: it's a
+  // second failure.
   await again();
   await openScript(page);
-  await expect(scriptFailed(page)).toBeVisible();
+  await expect(scriptFailed(page)).not.toHaveRole("alert");
+  await moveJobs(request, "start");
+  await expect(saveScript(page)).toBeDisabled();
+  await expect(scriptFailed(page)).toHaveCount(0);
+  await moveJobs(request, "fail", "The text model is overloaded");
+  await expect(scriptFailed(page)).toHaveText("Writing another take of the script failed: The text model is overloaded");
+  await expect(scriptFailed(page)).toHaveRole("alert");
+
+  // And in other words.
+  await again();
+  await page.reload();
+  await expect(scriptFailed(page)).not.toHaveRole("alert");
   await moveJobs(request, "start");
   await expect(saveScript(page)).toBeDisabled();
   await expect(scriptFailed(page)).toHaveCount(0);
@@ -1656,6 +1717,31 @@ test("the script editor says why writing the script again failed, as it happens 
   await expect(scriptFailed(page)).toHaveCount(0);
   const { takes, error } = (await apiState(request)).scenes["night-signal"]["1"].slots.script;
   expect([takes.length, error]).toEqual([2, null]);
+});
+
+test("a change of the script that fails brings back why writing it failed, without announcing it again", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "script" } });
+  await moveJobs(request, "fail", "The text model is overloaded");
+  // A change of the script's take, as its takes queue one.
+  await call("POST", "/projects/night-signal/scenes/1/slots/script/changes", { data: { take: 1, change: "Set it at night" } });
+  await openScene(page);
+  await openScript(page);
+  await expect(scriptFailed(page)).toHaveText("Writing another take of the script failed: The text model is overloaded");
+  await expect(scriptFailed(page)).not.toHaveRole("alert");
+
+  // The change rewrites the script, so the last failure isn't said meanwhile.
+  await moveJobs(request, "start");
+  await expect(saveScript(page)).toBeDisabled();
+  await expect(scriptFailed(page)).toHaveCount(0);
+  // Why the change failed isn't the script's to keep: the reason it had is back, as it was, and is no news.
+  await moveJobs(request, "fail", "The text model's limit for the day is used up");
+  await expect(saveScript(page)).toBeEnabled();
+  await expect(scriptFailed(page)).toHaveText("Writing another take of the script failed: The text model is overloaded");
+  await expect(scriptFailed(page)).not.toHaveRole("alert");
+  const { jobs, scenes } = await apiState(request);
+  expect([jobs.at(-1).kind, jobs.at(-1).status]).toEqual(["change_take", "failed"]);
+  expect(scenes["night-signal"]["1"].slots.script.error).toBe("The text model is overloaded");
 });
 
 test("a script the model failed to write says why in the editor, until it's written by hand", async ({ page, request }) => {

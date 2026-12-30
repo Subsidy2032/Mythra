@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { Model } from "@/lib/api";
+import type { Model, ProjectRules } from "@/lib/api";
 import {
   changedSeeds,
   changedStepModels,
@@ -8,6 +8,7 @@ import {
   commonAspectRatios,
   defaultModelNote,
   FALLBACK_ASPECT_RATIOS,
+  formatBytes,
   formChanged,
   fromFormData,
   initialModels,
@@ -21,9 +22,11 @@ import {
   modelsInUse,
   nameWords,
   randomSeed,
+  sizeError,
   stepModels,
   suggestionRequest,
   toFormData,
+  uploadLimit,
   validateProject,
   type EntryInput,
   type OwnModels,
@@ -68,6 +71,8 @@ const PROJECT: ProjectInput = {
 };
 
 const file = (name: string, type: string, size = 10) => new File([new Uint8Array(size)], name, { type });
+// A file that says it's as large as a real one would be, without holding that much.
+const sized = (name: string, size: number) => Object.defineProperty(new File([], name), "size", { value: size });
 
 describe("form data", () => {
   it("round-trips the project, keeping the order of characters and locations and their images", () => {
@@ -373,6 +378,26 @@ describe("validation", () => {
     expect(validateProject({ ...PROJECT, characters: [entry("Mara", large)] }, RULES)).toBe("big.png is larger than 10 MB");
   });
 
+  it("says how large a file can be when it's larger, and takes one exactly that large", () => {
+    const MB = 1024 * 1024;
+    expect(sizeError(file("clip.mov", "video/quicktime", MB + 1), MB)).toBe("clip.mov is larger than 1 MB");
+    expect(sizeError(file("clip.mov", "video/quicktime", MB), MB)).toBeNull();
+    // A limit that isn't a whole number of megabytes is said rounded down, in a unit it can be read in.
+    expect(sizeError(sized("film.mov", 150 * MB + 2), 150 * MB + 1)).toBe("film.mov is larger than 150 MB");
+    expect(sizeError(file("subs.vtt", "text/vtt", 1001), 1000)).toBe("subs.vtt is larger than 0.9 KB");
+  });
+
+  it("says a size in the largest unit it has a tenth of, rounded down to one decimal", () => {
+    const said = (sizes: number[]) => sizes.map(formatBytes);
+    expect(said([157286400, 157286401, 31457280, 10485760, 2097152, 1572864, 1048576])).toEqual(
+      ["150 MB", "150 MB", "30 MB", "10 MB", "2 MB", "1.5 MB", "1 MB"],
+    );
+    expect(said([1048575, 524288, 104858, 104857, 51200, 1024, 1000, 103])).toEqual(
+      ["0.9 MB", "0.5 MB", "0.1 MB", "102.3 KB", "50 KB", "1 KB", "0.9 KB", "0.1 KB"],
+    );
+    expect(said([102, 1, 0])).toEqual(["102 bytes", "1 byte", "0 bytes"]);
+  });
+
   const extras = (...labels: (string | [string, File])[]) =>
     labels.map((label) => (typeof label === "string" ? { label, image: null } : { label: label[0], image: label[1] }));
 
@@ -457,6 +482,54 @@ describe("validation", () => {
       entry(`Character ${index}`, file(`${index}.png`, "image/png", MAX_IMAGE_BYTES)),
     );
     expect(validateProject({ ...PROJECT, characters }, RULES)).toBe("The images add up to more than 50 MB");
+  });
+});
+
+describe("what a file uploaded as a take can be", () => {
+  const MEDIA = ["script", "image", "audio", "video", "captions", "layout"] as const;
+
+  it("is the API's largest upload, or captions' own, said with how much sound a sound can hold", () => {
+    const upload = { maxBytes: 157286400, hint: "The file can be up to 150 MB." };
+    expect(uploadLimit(RULES, "image")).toEqual(upload);
+    expect(uploadLimit(RULES, "video")).toEqual(upload);
+    expect(uploadLimit(RULES, "audio")).toEqual({
+      maxBytes: 157286400,
+      hint: "The file can be up to 150 MB and hold up to 60 minutes of sound.",
+    });
+    expect(uploadLimit(RULES, "captions")).toEqual({ maxBytes: 2097152, hint: "The file can be up to 2 MB." });
+  });
+
+  it("says the longest sound in minutes, or in seconds when it's under one", () => {
+    const longest = (seconds: number) => uploadLimit({ ...RULES, max_sound_seconds: seconds }, "audio").hint;
+    expect([5400, 90, 60, 45, 1].map(longest)).toEqual([
+      "The file can be up to 150 MB and hold up to 90 minutes of sound.",
+      "The file can be up to 150 MB and hold up to 1.5 minutes of sound.",
+      "The file can be up to 150 MB and hold up to 1 minute of sound.",
+      "The file can be up to 150 MB and hold up to 45 seconds of sound.",
+      "The file can be up to 150 MB and hold up to 1 second of sound.",
+    ]);
+  });
+
+  it("checks and says nothing an API older than the client doesn't say", () => {
+    const without = (...missing: (keyof ProjectRules)[]) =>
+      ({ ...RULES, ...Object.fromEntries(missing.map((name) => [name, undefined])) }) as ProjectRules;
+    const older = without("max_upload_bytes", "max_caption_bytes", "max_sound_seconds");
+    for (const media of MEDIA) expect(uploadLimit(older, media)).toEqual({ maxBytes: null, hint: null });
+
+    // Captions without a limit of their own aren't held to the larger one, which the API wouldn't take them at.
+    const noCaptions = without("max_caption_bytes");
+    expect(uploadLimit(noCaptions, "captions")).toEqual({ maxBytes: null, hint: null });
+    expect(uploadLimit(noCaptions, "video")).toEqual({ maxBytes: 157286400, hint: "The file can be up to 150 MB." });
+
+    expect(uploadLimit(without("max_sound_seconds"), "audio")).toEqual({
+      maxBytes: 157286400,
+      hint: "The file can be up to 150 MB.",
+    });
+    // The longest sound alone is still said.
+    expect(uploadLimit(without("max_upload_bytes"), "audio")).toEqual({
+      maxBytes: null,
+      hint: "The file can hold up to 60 minutes of sound.",
+    });
   });
 });
 

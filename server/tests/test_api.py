@@ -237,6 +237,9 @@ def test_project_rules(client):
         "image": [".png", ".jpg", ".jpeg", ".webp"], "audio": rules["audio_extensions"],
         "video": [".mp4", ".m4v", ".mov", ".3gp", ".webm", ".mkv"], "captions": [".vtt"],
     }
+    assert (rules["max_upload_bytes"], rules["max_caption_bytes"], rules["max_sound_seconds"]) == (
+        150 << 20, 2 << 20, 60 * 60,
+    )
     assert rules["model_types"] == [model_type.value for model_type in ModelType]
     assert rules["model_steps"]["reference_image"] == rules["model_steps"]["keyframe"] == "image"
     assert (rules["model_steps"]["sound_effect"], rules["model_steps"]["ambience"]) == ("sound", "sound")

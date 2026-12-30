@@ -266,6 +266,15 @@
   font-size: 0.8rem;
 }
 
+/* Why the file chosen was refused, and how large one can be, under the field and its button. */
+.upload > p {
+  grid-column: 1 / -1;
+}
+
+.uploadLimits {
+  font-size: 0.8rem;
+}
+
 .upload,
 .seed {
   display: grid;

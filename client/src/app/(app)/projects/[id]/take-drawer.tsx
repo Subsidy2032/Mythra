@@ -25,7 +25,7 @@ import type {
 } from "@/lib/api";
 import { describeSpent, formatCost } from "@/lib/costs";
 import { centred, moved, resized, sameBox } from "@/lib/crop";
-import { modelKey, modelRef } from "@/lib/project-form";
+import { modelKey, modelRef, sizeError } from "@/lib/project-form";
 import { EDITS_WAIT, LEFT_OUT_WAITS, needsWork, outputKey, type CellState } from "@/lib/scene-board";
 import { pointIn } from "@/lib/speaker";
 
@@ -103,7 +103,8 @@ function sourceOf(take: Take, own: string, cropFrom?: string): string {
  * undefined for other outputs. cropping: for a shot's keyframe or end frame, what cropping a take of it into a new
  * take needs and does (see CroppingInfo); undefined for other outputs. views: for a set or a staging, the pictures of its take in use; for a staged shot's plate
  * and keyframe, the shot's view in the staging; none for other outputs. accept: the extensions of the files that can
- * be uploaded as a take of it.
+ * be uploaded as a take of it; maxUploadBytes: the largest such file for this output, in bytes, and uploadHint: the
+ * sentence under the field that says so (uploadLimit); null when the API doesn't say.
  */
 export function TakeDrawer({
   projectId,
@@ -136,6 +137,8 @@ export function TakeDrawer({
   crop,
   cropping,
   accept,
+  maxUploadBytes,
+  uploadHint,
 }: {
   projectId: string;
   output: Output;
@@ -168,6 +171,8 @@ export function TakeDrawer({
   crop?: CropInfo;
   cropping?: CroppingInfo;
   accept: string[];
+  maxUploadBytes: number | null;
+  uploadHint: string | null;
 }) {
   const { message, needs, ready } = status;
   const needed = needsWork(status.state);
@@ -180,6 +185,9 @@ export function TakeDrawer({
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const { pending, error, run } = useRun();
+  // The field of the file to upload, and why the file chosen was too large to send, until another is chosen.
+  const uploadField = useRef<HTMLInputElement>(null);
+  const [tooLarge, setTooLarge] = useState<string | null>(null);
   // The take looked at: the one in use, until another is chosen; a new one in use is looked at when it comes.
   const [looked, setLooked] = useState(slot.selected ?? slot.takes.at(-1)?.number ?? null);
   const [lastSelected, setLastSelected] = useState(slot.selected);
@@ -196,9 +204,21 @@ export function TakeDrawer({
     if (!dialog.current?.open) dialog.current?.showModal();
   }, []);
 
+  /** Whether the file in the upload field can be sent; one too large is said and taken out of the field. */
+  function fits(field: HTMLInputElement): boolean {
+    const chosen = field.files?.[0];
+    const problem = chosen && maxUploadBytes !== null ? sizeError(chosen, maxUploadBytes) : null;
+    if (problem) field.value = "";
+    setTooLarge(problem);
+    return !problem;
+  }
+
   function upload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
+    // A browser can put a file back in the field without the change the field's own check hears of, so the file is
+    // checked again as it's sent.
+    if (!fits(uploadField.current!)) return;
     const data = new FormData(form);
     run(async () => {
       const result = await uploadOutputTake(projectId, output, step.media, data);
@@ -452,12 +472,31 @@ export function TakeDrawer({
           <form className={`${styles.upload} ${controls.fields}`} onSubmit={upload}>
             <label>
               Upload a take <span className={controls.optional}>made elsewhere</span>
-              <input type="file" name="file" accept={accept.join(",")} required />
+              <input
+                ref={uploadField}
+                type="file"
+                name="file"
+                accept={accept.join(",")}
+                required
+                aria-describedby={uploadHint ? "upload-limits" : undefined}
+                // A file the API would refuse for its size isn't kept, so it's never sent.
+                onChange={(event) => fits(event.target)}
+              />
             </label>
             <button type="submit" className={controls.secondary} disabled={pending || editsWait} title={busyTitle}>
               <Icon name="upload" size={16} />
               Upload
             </button>
+            {uploadHint && (
+              <p id="upload-limits" className={`${controls.hint} ${styles.uploadLimits}`}>
+                {uploadHint}
+              </p>
+            )}
+            {tooLarge && (
+              <p className={controls.error} role="alert">
+                {tooLarge}
+              </p>
+            )}
           </form>
         )}
 

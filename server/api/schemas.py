@@ -79,7 +79,7 @@ from server.production.steps.base_step import Scope, Step
 from server.production.steps.tracks import track_kind, track_steps
 from server.production.suggestions import SuggestionField
 from server.production.target import Target
-from server.production.uploads import ACCEPTED
+from server.production.uploads import ACCEPTED, MAX_CAPTION_BYTES, MAX_SOUND_SECONDS, MAX_UPLOAD_BYTES
 from server.production.workflow import Workflow, WorkflowFile, workflow_file
 
 
@@ -1022,6 +1022,12 @@ class ProjectRulesOut(BaseModel):
     audio_extensions: list[str]
     # The extensions of the files that can be uploaded as a take, by the media of its step.
     upload_extensions: dict[StepMedia, list[str]]
+    # The largest file that can be uploaded as a take, the largest when it's captions (which have a smaller limit of
+    # their own), and the longest sound an uploaded file (a take, a track or a voice recording) can hold, which is known
+    # once the file is read.
+    max_upload_bytes: int
+    max_caption_bytes: int
+    max_sound_seconds: int
     # A model is chosen for each type, for every step of that type.
     model_types: list[ModelType]
     # The type of model each step that uses one takes, by step: a project's models are chosen per step
@@ -1061,6 +1067,9 @@ class ProjectRulesOut(BaseModel):
             mix=MixOut.current(),
             audio_extensions=list(AUDIO_EXTENSIONS.values()),
             upload_extensions={MEDIA[kind]: list(extensions) for kind, extensions in ACCEPTED.items()},
+            max_upload_bytes=MAX_UPLOAD_BYTES,
+            max_caption_bytes=MAX_CAPTION_BYTES,
+            max_sound_seconds=MAX_SOUND_SECONDS,
             model_types=list(ModelType),
             model_steps={step.NAME: step.MODEL_TYPE for step in _steps() if step.MODEL_TYPE},
             track_kinds=[TrackKindOut.of(kind) for kind in track_steps()],

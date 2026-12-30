@@ -31,6 +31,7 @@ import { aspectOf } from "@/lib/crop";
 import { capitalized, keyframeStep, plateStep } from "@/lib/workflow";
 import { referenceUrl, setViewUrl, shotViewUrl, takeUrl } from "@/lib/files";
 import { sceneLabels, scenePlace } from "@/lib/numbering";
+import { uploadLimit } from "@/lib/project-form";
 import {
   cellState,
   describeOutputs,
@@ -381,6 +382,8 @@ export async function OutputDrawer({
   const outOfDate = describeOutputs(dependents, rules.steps, numbering);
   // What the outputs put out of date ask of the user again, such as a marked speaker on the new keyframe.
   const asks = [...new Set(dependents.flatMap((each) => (each.asks ? [each.asks] : [])))];
+  // How large a file uploaded as a take of it can be, and the words that say so.
+  const upload = uploadLimit(rules, step.media);
   return (
     <TakeDrawer
       // Another output's takes start afresh.
@@ -452,6 +455,8 @@ export async function OutputDrawer({
       }
       views={layoutViews(project, rules, statuses, step, target, slot, numbering, script)}
       accept={rules.upload_extensions[step.media] ?? []}
+      maxUploadBytes={upload.maxBytes}
+      uploadHint={upload.hint}
     />
   );
 }

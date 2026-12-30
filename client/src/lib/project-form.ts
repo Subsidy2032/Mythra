@@ -1,4 +1,4 @@
-import type { ApiModelChoice, Model, ProjectRules, ResolvedWorkflow, TrackKindRule } from "@/lib/api";
+import type { ApiModelChoice, Model, ProjectRules, ResolvedWorkflow, StepInfo, TrackKindRule } from "@/lib/api";
 import { sameValue } from "@/lib/same-value";
 import { asSentence } from "@/lib/sentences";
 
@@ -181,8 +181,50 @@ export function nameWords(name: string): string {
 
 export function imageError(file: File): string | null {
   if (!IMAGE_TYPES.includes(file.type)) return `${file.name} isn't a PNG, JPEG or WebP image`;
-  if (file.size > MAX_IMAGE_BYTES) return `${file.name} is larger than ${MAX_IMAGE_BYTES / 1024 / 1024} MB`;
-  return null;
+  return sizeError(file, MAX_IMAGE_BYTES);
+}
+
+/**
+ * A size as it's said to a person ("150 MB", "1.5 MB", "102.3 KB", "1 byte"): in the largest unit it has at least a
+ * tenth of, rounded down to one decimal, so a limit is never said as more than it is.
+ */
+export function formatBytes(bytes: number): string {
+  for (const [unit, size] of [["MB", 1024 * 1024], ["KB", 1024]] as const) {
+    if (bytes * 10 >= size) return `${Math.floor((bytes * 10) / size) / 10} ${unit}`;
+  }
+  return bytes === 1 ? "1 byte" : `${bytes} bytes`;
+}
+
+/** Why a file is too large to send, saying the limit ("clip.mov is larger than 150 MB"), or null. */
+export function sizeError(file: File, maxBytes: number): string | null {
+  return file.size > maxBytes ? `${file.name} is larger than ${formatBytes(maxBytes)}` : null;
+}
+
+/** How long a sound is, as it's said to a person: "60 minutes", "1.5 minutes", "45 seconds". */
+function soundLength(seconds: number): string {
+  if (seconds < 60) return seconds === 1 ? "1 second" : `${seconds} seconds`;
+  const minutes = Math.floor(seconds / 6) / 10;
+  return minutes === 1 ? "1 minute" : `${minutes} minutes`;
+}
+
+/**
+ * How large a file uploaded as a take can be, by the media of the output's step, and the sentence that says so under
+ * the field, with how much sound a sound can hold ("The file can be up to 150 MB and hold up to 60 minutes of sound.").
+ * Captions have a smaller limit of their own. What the API doesn't say (one older than the client) is null, or left out
+ * of the sentence: nothing is checked then, and the API has the last word.
+ */
+export function uploadLimit(
+  rules: ProjectRules,
+  media: StepInfo["media"],
+): { maxBytes: number | null; hint: string | null } {
+  const bytes = media === "captions" ? rules.max_caption_bytes : rules.max_upload_bytes;
+  const maxBytes = Number.isFinite(bytes) ? bytes : null;
+  const parts: string[] = [];
+  if (maxBytes !== null) parts.push(`be up to ${formatBytes(maxBytes)}`);
+  if (media === "audio" && Number.isFinite(rules.max_sound_seconds)) {
+    parts.push(`hold up to ${soundLength(rules.max_sound_seconds)} of sound`);
+  }
+  return { maxBytes, hint: parts.length ? `The file can ${parts.join(" and ")}.` : null };
 }
 
 /** The rule for a kind of track; a kind the API doesn't have gets the first kind's (validateProject reports it). */
@@ -204,8 +246,7 @@ function audioError(file: File, maxBytes: number, extensions: string[]): string 
   if (!extensions.some((extension) => file.name.toLowerCase().endsWith(extension))) {
     return `${file.name} isn't ${orList(extensions.map((extension) => extension.slice(1).toUpperCase()))} audio`;
   }
-  if (file.size > maxBytes) return `${file.name} is larger than ${maxBytes / 1024 / 1024} MB`;
-  return null;
+  return sizeError(file, maxBytes);
 }
 
 export function trackError(file: File, rules: ProjectRules): string | null {
@@ -283,7 +324,7 @@ function voiceProblem(input: ProjectInput, rules: ProjectRules, voiceRequired: b
     }
   }
   if (sampleBytes > MAX_TOTAL_VOICE_SAMPLE_BYTES) {
-    return `The voice recordings add up to more than ${MAX_TOTAL_VOICE_SAMPLE_BYTES / 1024 / 1024} MB`;
+    return `The voice recordings add up to more than ${formatBytes(MAX_TOTAL_VOICE_SAMPLE_BYTES)}`;
   }
   return null;
 }
@@ -326,7 +367,7 @@ export function validateProject(
     }
   }
   if (totalBytes > MAX_TOTAL_IMAGE_BYTES) {
-    return `The images add up to more than ${MAX_TOTAL_IMAGE_BYTES / 1024 / 1024} MB`;
+    return `The images add up to more than ${formatBytes(MAX_TOTAL_IMAGE_BYTES)}`;
   }
 
   const trackClash = nameClash("Track", input.tracks.map((track) => track.name));
@@ -348,7 +389,7 @@ export function validateProject(
     trackBytes += track.file.size;
   }
   if (trackBytes > MAX_TOTAL_TRACK_BYTES) {
-    return `The tracks add up to more than ${MAX_TOTAL_TRACK_BYTES / 1024 / 1024} MB`;
+    return `The tracks add up to more than ${formatBytes(MAX_TOTAL_TRACK_BYTES)}`;
   }
 
   const documentClash = nameClash("Document", input.documents.map((document) => document.name));

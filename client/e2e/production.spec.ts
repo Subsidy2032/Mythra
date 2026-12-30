@@ -905,6 +905,7 @@ test("a take can be uploaded, and a seed pinned for models that take one", async
 
   // The chooser offers what the API takes for the output's kind.
   await expect(drawer(page).getByLabel(/Upload a take/)).toHaveAttribute("accept", ".png,.jpg,.jpeg,.webp");
+  await expect(drawer(page).getByText("The file can be up to 150 MB.")).toBeVisible();
   await drawer(page).getByLabel(/Upload a take/).setInputFiles(SMALL_PNG);
   await drawer(page).getByRole("button", { name: "Upload", exact: true }).click();
   await expect(drawer(page).getByRole("button", { name: /Take 1/ })).toContainText("Uploaded");
@@ -920,27 +921,71 @@ test("a take can be uploaded, and a seed pinned for models that take one", async
   await expect(drawer(page).getByText("7, the project's image seed")).toBeVisible();
 });
 
+const MB = 1024 * 1024;
+
 test("a file larger than the API takes is refused as soon as it's chosen, and isn't sent", async ({ page, request }) => {
-  // The API says how large an upload can be: 1 MB here, so the test's file stays small.
-  await resetApi(request, { rules: { max_upload_bytes: 1024 * 1024 } });
+  // The API says how large an upload can be: 1 MB here, so the test's files stay small. A shot's voice is sent as it
+  // is, so the fake API sees the very file the panel let through.
+  await resetApi(request, { rules: { max_upload_bytes: MB } });
   await project(request, { scripted: true });
   await openScene(page);
-  await shots(page).nth(1).getByRole("link", { name: /^Keyframe/ }).click();
+  await shots(page).nth(1).getByRole("link", { name: /^Voice/ }).click();
 
+  // The panel says the limits before a file is chosen.
+  await expect(drawer(page).getByText("The file can be up to 1 MB and hold up to 60 minutes of sound.")).toBeVisible();
   const file = drawer(page).getByLabel(/Upload a take/);
-  await file.setInputFiles({ name: "huge.png", mimeType: "image/png", buffer: Buffer.alloc(1024 * 1024 + 1) });
-  await expect(drawer(page).getByRole("alert")).toHaveText("huge.png is larger than 1 MB");
-  // It isn't kept, so there's nothing to send: the form needs a file.
+  const line = { name: "line.mp3", mimeType: "audio/mpeg", buffer: Buffer.from("ID3") };
+  await file.setInputFiles({ name: "huge.mp3", mimeType: "audio/mpeg", buffer: Buffer.alloc(MB + 1) });
+  await expect(drawer(page).getByRole("alert")).toHaveText("huge.mp3 is larger than 1 MB");
+  // It isn't kept.
   await expect(file).toHaveValue("");
-  await drawer(page).getByRole("button", { name: "Upload", exact: true }).click();
-  await expect(drawer(page).getByText("No take yet.")).toBeVisible();
 
-  // A file the API takes clears the message, and goes up as the only take.
-  await file.setInputFiles(SMALL_PNG);
+  // A file the API takes clears the message.
+  await file.setInputFiles(line);
+  await expect(drawer(page).getByRole("alert")).toHaveCount(0);
+
+  // A browser can put a file back in the field without the field hearing of a change: it's refused when it's sent.
+  await file.evaluate((input: HTMLInputElement, size) => {
+    const held = new DataTransfer();
+    held.items.add(new File([new Uint8Array(size)], "put-back.mp3", { type: "audio/mpeg" }));
+    input.files = held.files;
+  }, MB + 1);
+  await drawer(page).getByRole("button", { name: "Upload", exact: true }).click();
+  await expect(drawer(page).getByRole("alert")).toHaveText("put-back.mp3 is larger than 1 MB");
+  await expect(file).toHaveValue("");
+
+  // Of all these, only the file the API takes was sent.
+  await file.setInputFiles(line);
   await expect(drawer(page).getByRole("alert")).toHaveCount(0);
   await drawer(page).getByRole("button", { name: "Upload", exact: true }).click();
   await expect(drawer(page).getByRole("button", { name: /Take 1/ })).toContainText("Uploaded");
-  await expect(drawer(page).getByRole("button", { name: /Take 2/ })).toHaveCount(0);
+  expect((await apiState(request)).uploads).toEqual([{ output: "voice/shot_01", name: "line.mp3", bytes: 3 }]);
+});
+
+test("captions are held to their own limit", async ({ page, request }) => {
+  await resetApi(request, { rules: { max_upload_bytes: MB, max_caption_bytes: 1024 } });
+  await project(request, { scripted: true });
+  await openScene(page);
+  await page.getByRole("link", { name: /^Subtitles/ }).click();
+
+  await expect(drawer(page).getByText("The file can be up to 1 KB.")).toBeVisible();
+  const file = drawer(page).getByLabel(/Upload a take/);
+  const captions = (bytes: number) => ({ name: "subs.vtt", mimeType: "text/vtt", buffer: Buffer.alloc(bytes) });
+  await file.setInputFiles(captions(1025));
+  await expect(drawer(page).getByRole("alert")).toHaveText("subs.vtt is larger than 1 KB");
+  await expect(file).toHaveValue("");
+  // One exactly as large as the limit is kept.
+  await file.setInputFiles(captions(1024));
+  await expect(drawer(page).getByRole("alert")).toHaveCount(0);
+  await expect(file).not.toHaveValue("");
+
+  // Another output's panel starts without the message, and says its own limit.
+  await file.setInputFiles(captions(1025));
+  await expect(drawer(page).getByRole("alert")).toHaveText("subs.vtt is larger than 1 KB");
+  await page.keyboard.press("Escape");
+  await shots(page).nth(1).getByRole("link", { name: /^Keyframe/ }).click();
+  await expect(drawer(page).getByText("The file can be up to 1 MB.")).toBeVisible();
+  await expect(drawer(page).getByRole("alert")).toHaveCount(0);
 });
 
 test("a step's model is changed for the whole project from an output's takes", async ({ page, request }) => {

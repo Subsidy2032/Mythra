@@ -19,6 +19,7 @@ from server.constants.ai_platforms import Model
 from server.production.models import Project, SceneState, Script, Shot, Slot, Take
 from server.production.names import names
 from server.production.steps.base_step import InputFile, Plan, Step, StepError
+from server.production.steps.registry import step_label
 from server.production.store import ProjectStore
 from server.production.target import Target
 from server.production.workflow import Workflow, workflow_file
@@ -250,7 +251,7 @@ class StepContext:
         """The selected take of a media output, to send a model, raising StepError if there's none."""
         take = self.selected_take(step_name, target)
         if take is None or take.media_key is None:
-            raise StepError(f"No {step_name} selected for {self.describe(target)}")
+            raise StepError(f"No {step_label(step_name)} selected for {self.describe(target)}")
         return InputFile(step_name, target, take)
 
     def read_media(self, take: Take) -> bytes:

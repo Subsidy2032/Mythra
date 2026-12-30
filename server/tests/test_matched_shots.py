@@ -201,7 +201,7 @@ def hero_first():
 
 
 HERO_NOT_READY = (
-    "Everything else it could make is made, but keyframe can't run yet: scene 1, Shot 1 waits on reference_image for "
+    "Everything else it could make is made, but keyframe can't run yet: scene 1, Shot 1 waits on reference images for "
     "character Hero"
 )
 
@@ -228,7 +228,7 @@ def test_a_run_of_every_keyframe_leaves_out_those_drawn_from_one_not_ready(pipel
     finished = unwaiting_worker.run_job()
 
     # The fourth isn't named: it only waits for the first.
-    assert (finished.status, finished.error) == ("failed", f"{HERO_NOT_READY} (pending)")
+    assert (finished.status, finished.error) == ("failed", f"{HERO_NOT_READY} (not made yet)")
     assert [made["shot"] for made in finished.progress] == ["shot_02", "shot_03"]
     assert keyframe_takes(pipeline, project_id, without_hero) == {
         "shot_01": 0, "shot_02": 1, "shot_03": 1, "shot_04": 0,
@@ -262,7 +262,7 @@ def test_a_redo_of_every_keyframe_leaves_out_those_drawn_from_one_not_ready(pipe
 
     finished = unwaiting_worker.run_job()
 
-    assert (finished.status, finished.error) == ("failed", f"{HERO_NOT_READY} (stale)")
+    assert (finished.status, finished.error) == ("failed", f"{HERO_NOT_READY} (out of date)")
     assert keyframe_takes(pipeline, project_id, scene) == {"shot_01": 1, "shot_02": 2, "shot_03": 2, "shot_04": 1}
     assert drawn_with(pipeline, project_id, scene, "shot_03") == TakeInput(output="keyframe/shot_02", take=2)
 

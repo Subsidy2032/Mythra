@@ -284,7 +284,7 @@ def test_a_script_refers_to_a_character_named_in_any_script_by_its_id(pipeline, 
     assert "- character_a1c259: דנה, A weary keeper" in prompt
     assert states(pipeline, project_id, scene, "script") == {("script", None): "done"}
     # People are told her name, not the ID.
-    with pytest.raises(StepNotReadyError, match="reference_image for character דנה"):
+    with pytest.raises(StepNotReadyError, match="reference images for character דנה"):
         pipeline.run(project_id, scene, "keyframe")
 
 
@@ -309,7 +309,7 @@ def test_keyframes_wait_for_their_reference_images(pipeline, project_id, scene, 
     ready = {s.target.shot: s.ready for s in pipeline.status(project_id, scene) if s.step == "keyframe"}
     assert ready == {"shot_01": False, "shot_02": False, "shot_03": True}
 
-    with pytest.raises(StepNotReadyError, match="reference_image for character Hero"):
+    with pytest.raises(StepNotReadyError, match="reference images for character Hero"):
         pipeline.run(project_id, scene, "keyframe")
 
     make_references(pipeline, project_id, scene)
@@ -360,7 +360,7 @@ def test_video_waits_for_references_its_keyframe_didnt_take(pipeline, project_id
     pipeline.upload_asset(project_id, "character", "hero", kit_png("hero ref"))
     run_through(pipeline, project_id, scene, "voice", "keyframe")
 
-    with pytest.raises(StepNotReadyError, match="reference_image for character Sidekick"):
+    with pytest.raises(StepNotReadyError, match="reference images for character Sidekick"):
         pipeline.run(project_id, scene, "video", shot="shot_01")
 
 

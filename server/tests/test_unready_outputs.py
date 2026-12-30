@@ -4,7 +4,16 @@ makes the rest, then ends failed, naming them (server/production/worker.py)."""
 import json
 
 import pytest
-from conftest import DEFAULT_OUTPUTS, ClockedWorker, make_references, produce, rate_limited, script_dict, shot
+from conftest import (
+    DEFAULT_OUTPUTS,
+    ClockedWorker,
+    after_lead,
+    make_references,
+    produce,
+    rate_limited,
+    script_dict,
+    shot,
+)
 
 from server.clients.errors import ProviderError
 from server.constants.ai_platforms import ModelType
@@ -12,9 +21,9 @@ from server.constants.ai_platforms import ModelType
 LEAD = "Everything else it could make is made, but "
 
 
-def not_ready(number, state="pending"):
+def not_ready(number, state="not made yet"):
     """What a job says of a keyframe that waits for the hero's image."""
-    return f"keyframe can't run yet: scene 1, Shot {number} waits on reference_image for character Hero ({state})"
+    return f"Keyframe can't run yet: scene 1, Shot {number} waits on reference images for character Hero ({state})"
 
 
 def write_script(pipeline, project_id, kit, hero_in):
@@ -53,7 +62,7 @@ def shots_done(job):
 def test_a_run_of_every_keyframe_makes_all_but_the_one_not_ready(pipeline, queue, unwaiting_worker, project_id, scene):
     job = run_keyframes(queue, unwaiting_worker, project_id, scene)
 
-    assert (job.status, job.error, job.waiting) == ("failed", LEAD + not_ready(2), [])
+    assert (job.status, job.error, job.waiting) == ("failed", LEAD + after_lead(not_ready(2)), [])
     assert shots_done(job) == ["shot_01", "shot_03"]
     assert keyframe_takes(pipeline, project_id, scene) == [1, 0, 1]
     # Never tried, so it's as it was.
@@ -81,7 +90,7 @@ def test_a_redo_of_every_keyframe_leaves_the_one_not_ready_its_take(pipeline, qu
 
     job = run_keyframes(queue, unwaiting_worker, project_id, scene, "redo")
 
-    assert (job.status, job.error) == ("failed", LEAD + not_ready(2, "stale"))
+    assert (job.status, job.error) == ("failed", LEAD + after_lead(not_ready(2, "out of date")))
     assert keyframe_takes(pipeline, project_id, scene) == [2, 1, 2]
 
 
@@ -110,7 +119,7 @@ def test_a_run_makes_an_output_that_becomes_ready_meanwhile(pipeline, queue, unw
     # What it can't make comes first, so it can be put right while the others are made.
     assert seen == [
         {"step": "keyframe", "scene": scene, "shot": "shot_02",
-         "reason": "Waits on reference_image for character Hero (pending)"},
+         "reason": "Waits on reference images for character Hero (not made yet)"},
         {"step": "keyframe", "scene": scene, "shot": "shot_03",
          "reason": "Waits for this worker, which runs 1 at a time"},
     ]
@@ -133,7 +142,7 @@ def test_a_redo_of_every_lip_sync_leaves_out_one_whose_speaker_is_to_be_marked_a
 
     assert (job.status, job.error) == (
         "failed",
-        f"{LEAD}lipsync can't run yet: scene 1, Shot 2: The speaker's face was marked on keyframe take 1, and take 2 "
+        f"{LEAD}lip sync can't run yet: scene 1, Shot 2: The speaker's face was marked on keyframe take 1, and take 2 "
         "is in use; mark it again, or clear the mark to have lip sync find them",
     )
     takes = [len(pipeline.slot(project_id, scene, "lipsync", shot=each).takes) for each in ("shot_01", "shot_02")]
@@ -158,7 +167,7 @@ def test_a_run_with_an_output_not_ready_still_waits_out_a_rate_limit(queue, pipe
     job = run_keyframes(queue, worker, project_id, scene)
 
     assert clock.now == 10
-    assert (job.status, job.error) == ("failed", LEAD + not_ready(2))
+    assert (job.status, job.error) == ("failed", LEAD + after_lead(not_ready(2)))
     assert shots_done(job) == ["shot_01", "shot_03"]
 
 
@@ -170,7 +179,7 @@ def test_a_providers_failure_stops_the_run_and_is_all_it_tells(queue, unwaiting_
     job = run_keyframes(queue, unwaiting_worker, project_id, scene)
 
     assert (job.status, job.progress) == ("failed", [])
-    assert job.error == ("keyframe failed for scene 1, Shot 1: Kit is busy or can't be reached right now. Try again in "
+    assert job.error == ("Keyframe failed for scene 1, Shot 1: Kit is busy or can't be reached right now. Try again in "
                          "a few minutes.")
     assert len(kit.calls_of(ModelType.IMAGE)) == 1
 

@@ -40,6 +40,7 @@ from server.production.models import AssetKind, Record, TakeInput, asset_kind, r
 from server.production.names import names
 from server.production.pipeline import STEPS_BY_NAME
 from server.production.steps.reference_image_step import must_match_message
+from server.production.steps.registry import step_label
 from server.production.store import ProjectNotFoundError, SceneNotFoundError, target_matches
 from server.production.target import Action, Target
 
@@ -437,9 +438,11 @@ class JobQueue:
             alone = next((row for row in in_project if row.exclusive), None)
             project = names().project
             if alone is not None:
-                return f"Waits while the {alone.step} is made, since nothing else in the {project} runs beside it"
+                made = step_label(alone.step)
+                return f"Waits while the {made} is made, since nothing else in the {project} runs beside it"
             if exclusive and in_project:
-                return f"The {action.step} runs alone in the {project}, so it waits for what's being made there"
+                made = step_label(action.step)
+                return f"The {made} runs alone in the {project}, so it waits for what's being made there"
             if limit is not None:
                 reason = _limit_reason(session, limit)
                 if reason is not None:

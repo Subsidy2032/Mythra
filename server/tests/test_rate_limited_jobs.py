@@ -112,7 +112,7 @@ def test_a_line_always_refused_fails_after_five_waits(pipeline, queue, worker, c
     finished = worker.run_job()
 
     assert asked == [0, 10, 30, 70, 150, 310]
-    assert (finished.status, finished.error) == ("failed", f"voice failed for scene 1, Shot 1: {BUSY}")
+    assert (finished.status, finished.error) == ("failed", f"Voice failed for scene 1, Shot 1: {BUSY}")
     assert pipeline.slot(project_id, scene, "voice", shot="shot_01").error == BUSY
 
 
@@ -126,7 +126,7 @@ def test_a_wait_longer_than_5_minutes_fails_at_once_saying_when_to_try_again(pip
 
     assert (finished.status, finished.error) == (
         "failed",
-        "voice failed for scene 1, Shot 1: Kit takes no more requests from Mythra's account for now. Try again in "
+        "Voice failed for scene 1, Shot 1: Kit takes no more requests from Mythra's account for now. Try again in "
         "about 60 minutes.",
     )
     assert (len(kit.calls_of(ModelType.SPEECH)), clock.now) == (1, 0)
@@ -454,7 +454,7 @@ def test_a_change_put_off_until_the_day_is_used_up_leaves_the_output_as_it_was(p
     failed = worker.run_job()
 
     failure, reason = (failed.error or "").split(": ", 1)
-    assert (failed.status, failure) == ("failed", "Changing take 1 of keyframe for scene 1, Shot 1 failed")
+    assert (failed.status, failure) == ("failed", "Changing take 1 of the keyframe for scene 1, Shot 1 failed")
     assert reason.startswith("kit/kit-image takes 1 a day")
     assert len(kit.calls_of(ModelType.IMAGE)) == made + 1
     slot = pipeline.slot(project_id, scene, "keyframe", shot="shot_01")
@@ -468,7 +468,7 @@ def test_running_a_step_outside_a_job_fails_as_any_error_does(pipeline, project_
     scene = scripted_scene(pipeline, project_id)
     refuse_first(kit, ModelType.SPEECH, rate_limited())
 
-    with pytest.raises(Exception, match="voice failed for scene 1, Shot 1: Kit is busy"):
+    with pytest.raises(Exception, match="Voice failed for scene 1, Shot 1: Kit is busy"):
         pipeline.run(project_id, scene, "voice", "shot_01")
     assert pipeline.slot(project_id, scene, "voice", shot="shot_01").error == BUSY
 

@@ -445,7 +445,7 @@ def test_a_staged_keyframe_always_refused_fails_after_five_waits(pipeline, queue
 
     assert asked == {name: [0, 10, 30, 70, 150, 310] for name in ("Hero", "Ada")}
     busy = "Kit is busy or can't be reached right now. Try again in a few minutes."
-    assert (finished.status, finished.error) == ("failed", f"keyframe failed for scene 1, Shot 1: {busy}")
+    assert (finished.status, finished.error) == ("failed", f"Keyframe failed for scene 1, Shot 1: {busy}")
     slot = pipeline.slot(project_id, pair, "keyframe", shot="shot_01")
     assert (slot.takes, slot.selected, slot.error) == (before.takes, before.selected, busy)
 

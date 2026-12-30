@@ -578,6 +578,12 @@ def stop_after_the_look(monkeypatch, queue, jobs: Collection[Job], then: Callabl
     monkeypatch.setattr(queue, "jobs", read_then_stop)
 
 
+def after_lead(message: str) -> str:
+    """What a job that made the rest says of what it left out, as it reads after "Everything else it could make is
+    made, but ": its step's label is within a sentence there, so in lower case."""
+    return message[0].lower() + message[1:]
+
+
 def rate_limited(retry_after: float | None = None, *, nothing_made: bool = True) -> ProviderError:
     """The error of a kit model whose provider refused it for asking too often, saying to wait retry_after seconds."""
     return ProviderError("busy", "HTTP 429: slow down", provider="Kit", rate_limit=RateLimit(retry_after, nothing_made))

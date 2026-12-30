@@ -338,8 +338,8 @@ def test_messages_name_scenes_and_shots_by_their_places(pipeline, project_id, ki
 
     with pytest.raises(ValueError, match="Shot 1 is the scene's first shot"):
         pipeline.set_cut(project_id, second, "shot_03", Cut(kind="dissolve"))
-    with pytest.raises(StepNotReadyError, match=r"video can't run yet: scene 1, Shot 2 waits on voice for scene 1, "
-                                                r"Shot 2 \(pending\)"):
+    with pytest.raises(StepNotReadyError, match=r"Video can't run yet: scene 1, Shot 2 waits on voice for scene 1, "
+                                                r"Shot 2 \(not made yet\)"):
         pipeline.run(project_id, second, "video", "shot_04")
     with pytest.raises(ValueError, match="That shot isn't in scene 1's script any more"):
         pipeline.run(project_id, second, "video", "shot_01")
@@ -694,7 +694,7 @@ def test_step_waiting_on_a_stale_dependency_is_not_ready(pipeline, project_id, k
     scene = run_script(pipeline, project_id)
     pipeline.set_direction(project_id, scene, "Something else happens")
 
-    with pytest.raises(StepNotReadyError, match="script for scene 1 \\(stale\\)"):
+    with pytest.raises(StepNotReadyError, match="script for scene 1 \\(out of date\\)"):
         pipeline.redo(project_id, scene, "voice", shot="shot_01")
     assert not any(status.ready for status in pipeline.status(project_id, scene) if status.step == "voice")
 

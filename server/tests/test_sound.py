@@ -5,6 +5,7 @@ import pytest
 from conftest import (
     DEFAULT_OUTPUTS,
     ClockedWorker,
+    after_lead,
     cancel_once_nothing_more_can_run,
     make_references,
     produce,
@@ -448,7 +449,7 @@ def test_effect_is_rejected_for_steps_that_are_not_per_effect(pipeline, project_
 # subtitles, which caption it.
 
 TOO_LATE = "Effect 2 starts at 5s but Shot 1's clip is 4s; move it or lengthen the shot"
-SHUTTER_FAILED = f"sound_effect failed for scene 1, Shot 1, Effect 2: {TOO_LATE}"
+SHUTTER_FAILED = f"Sound effects failed for scene 1, Shot 1, Effect 2: {TOO_LATE}"
 
 
 @pytest.fixture
@@ -501,7 +502,7 @@ def test_a_scene_run_makes_everything_but_what_a_step_refuses(pipeline, queue, w
     job = run_scene(queue, worker, project_id, late)
 
     assert (job.status, job.waiting) == ("failed", [])
-    assert job.error == f"Everything else it could make is made, but {SHUTTER_FAILED} (and 1 more failed)"
+    assert job.error == f"Everything else it could make is made, but {after_lead(SHUTTER_FAILED)} (and 1 more failed)"
     assert unfinished(pipeline, project_id, late) == {
         ("sound_effect", "sfx_02"): "pending", ("subtitles", None): "pending", ("assembly", None): "pending",
     }
@@ -552,7 +553,7 @@ def test_a_providers_failure_still_stops_a_scene_run(pipeline, queue, worker, pr
 
     assert job.status == "failed"
     # The failure's own error: what's refused isn't among what failed.
-    assert job.error.startswith("keyframe failed for scene 1, Shot 1: ")
+    assert job.error.startswith("Keyframe failed for scene 1, Shot 1: ")
     assert "more failed" not in job.error and TOO_LATE not in job.error
     assert (job.progress, kit.calls_of(ModelType.VIDEO), kit.calls_of(ModelType.SOUND)) == ([], [], [])
 
@@ -617,7 +618,7 @@ def test_a_scene_run_leaves_out_what_an_edit_makes_refused_as_its_about_to_start
     finished = unwaiting_worker.run_job()
 
     assert finished.status == "failed"
-    assert finished.error.startswith(f"Everything else it could make is made, but {late_error(1, 1)}")
+    assert finished.error.startswith(f"Everything else it could make is made, but {after_lead(late_error(1, 1))}")
     assert {name: status.takes - takes[name] for name, status in effect_statuses(pipeline, project_id, scene).items()} \
         == {"sfx_01": 0, "sfx_02": 1, "sfx_03": 1}
 
@@ -626,7 +627,7 @@ def test_a_scene_run_leaves_out_what_an_edit_makes_refused_as_its_about_to_start
 
 
 def late_error(shot_number, effect_number):
-    return (f"sound_effect failed for scene 1, Shot {shot_number}, Effect {effect_number}: Effect {effect_number} "
+    return (f"Sound effects failed for scene 1, Shot {shot_number}, Effect {effect_number}: Effect {effect_number} "
             f"starts at 5s but Shot {shot_number}'s clip is 4s; move it or lengthen the shot")
 
 
@@ -650,7 +651,7 @@ def test_a_run_of_every_effect_makes_all_but_the_refused_one(pipeline, queue, un
     job = run_effects(queue, unwaiting_worker, project_id, scene)
 
     assert (job.status, job.waiting) == ("failed", [])
-    assert job.error == f"Everything else it could make is made, but {error}"
+    assert job.error == f"Everything else it could make is made, but {after_lead(error)}"
     others = [each for each in ("sfx_01", "sfx_02", "sfx_03") if each != late_effect]
     assert effects_done(job) == others
     assert len(kit.calls_of(ModelType.SOUND)) == 2
@@ -682,7 +683,7 @@ def test_a_run_of_every_effect_leaves_out_a_refused_one_and_one_whose_voice_isnt
     job = run_effects(queue, unwaiting_worker, project_id, scene)
 
     assert (job.status, job.error) == (
-        "failed", f"Everything else it could make is made, but {late_error(1, 1)} (and 1 more failed)"
+        "failed", f"Everything else it could make is made, but {after_lead(late_error(1, 1))} (and 1 more failed)"
     )
     assert effects_done(job) == ["sfx_02"]
     assert len(kit.calls_of(ModelType.SOUND)) == 1
@@ -694,7 +695,9 @@ def test_a_redo_of_every_effect_leaves_the_refused_one_its_take(pipeline, queue,
 
     job = run_effects(queue, unwaiting_worker, project_id, scene, "redo")
 
-    assert (job.status, job.error) == ("failed", f"Everything else it could make is made, but {SHUTTER_FAILED}")
+    assert (job.status, job.error) == (
+        "failed", f"Everything else it could make is made, but {after_lead(SHUTTER_FAILED)}"
+    )
     assert {name: (status.takes, status.selected)
             for name, status in effect_statuses(pipeline, project_id, scene).items()} == {
         "sfx_01": (2, 2), "sfx_02": (1, 1), "sfx_03": (2, 2),
@@ -735,7 +738,7 @@ def test_a_providers_failure_stops_a_run_of_every_effect_and_is_all_it_tells(pip
     job = run_effects(queue, unwaiting_worker, project_id, scene)
 
     assert (job.status, job.progress) == ("failed", [])
-    assert job.error.startswith("sound_effect failed for scene 1, Shot 1, Effect 2: ")
+    assert job.error.startswith("Sound effects failed for scene 1, Shot 1, Effect 2: ")
     assert "more failed" not in job.error and "starts at" not in job.error
     assert len(kit.calls_of(ModelType.SOUND)) == 1
 
@@ -790,7 +793,7 @@ def test_a_run_with_a_refused_effect_still_waits_out_a_rate_limit(pipeline, queu
 
     assert clock.now == 10
     assert (job.status, effects_done(job)) == ("failed", ["sfx_01", "sfx_03"])
-    assert job.error == f"Everything else it could make is made, but {SHUTTER_FAILED}"
+    assert job.error == f"Everything else it could make is made, but {after_lead(SHUTTER_FAILED)}"
 
 
 # Ambience

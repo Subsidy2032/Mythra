@@ -102,7 +102,8 @@ class StepOutput:
 
 class Step(ABC):
     NAME: ClassVar[str]
-    # What a client calls the step's output, such as "Sound effects".
+    # What a client calls the step's output, such as "Sound effects". The API's messages say the step by it too: what
+    # an output waits on, and what a job waits for or failed at (step_label).
     LABEL: ClassVar[str]
     # None for steps that build their output from what's already made, without calling a model.
     MODEL_TYPE: ClassVar[ModelType | None]

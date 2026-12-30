@@ -57,7 +57,7 @@ def test_the_film_waits_for_every_scene_to_be_put_together(pipeline, project_id,
     assert statuses[0].message == "Scene 2 isn't put together yet"
     with pytest.raises(StepNotReadyError, match="Put scene 2 together first"):
         pipeline.check_film_job(project_id)
-    with pytest.raises(StepNotReadyError, match="waits on assembly for scene 2"):
+    with pytest.raises(StepNotReadyError, match="waits on scene for scene 2"):
         pipeline.run_target(project_id, None, CAPTIONS)
 
 
@@ -236,7 +236,7 @@ def test_a_film_job_for_scenes_not_put_together_fails_saying_so(pipeline, queue,
     finished = worker.run_once()
 
     assert finished.status == "failed"
-    assert "waits on assembly for scene 2 (pending)" in finished.error
+    assert "waits on scene for scene 2 (not made yet)" in finished.error
 
 
 def test_a_film_job_that_cant_time_a_scene_fails_saying_so(pipeline, queue, unwaiting_worker, project_id, kit,
@@ -255,7 +255,7 @@ def test_a_film_job_that_cant_time_a_scene_fails_saying_so(pipeline, queue, unwa
     # The film itself is made from the captions this job was to make first, so it's left out with them.
     assert (finished.status, finished.progress) == ("failed", [])
     assert finished.error == (
-        "film_subtitles failed for the whole film: Scene 1's length isn't known; put it together again"
+        "Film subtitles failed for the whole film: Scene 1's length isn't known; put it together again"
     )
 
 

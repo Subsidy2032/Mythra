@@ -547,6 +547,20 @@ def unwaiting_worker(pipeline, queue):
     return UnwaitingWorker(pipeline, queue)
 
 
+def cancel_once_nothing_more_can_run(monkeypatch, pipeline, queue, job: Job) -> None:
+    """Ask a scene run to cancel while it makes the last output it can: as soon as one of its targets is made and
+    nothing more of its scene can run (Pipeline.next_actions), which is before the worker hears that the target is
+    done. A kit handler can't ask then, since the last outputs (the captions, the scene put together) call no model."""
+    run_target = pipeline.run_target
+
+    def run_then_cancel(project_id, scene, action, **kwargs):
+        run_target(project_id, scene, action, **kwargs)
+        if not pipeline.next_actions(project_id, scene):
+            queue.request_cancel(job.id)
+
+    monkeypatch.setattr(pipeline, "run_target", run_then_cancel)
+
+
 def rate_limited(retry_after: float | None = None, *, nothing_made: bool = True) -> ProviderError:
     """The error of a kit model whose provider refused it for asking too often, saying to wait retry_after seconds."""
     return ProviderError("busy", "HTTP 429: slow down", provider="Kit", rate_limit=RateLimit(retry_after, nothing_made))

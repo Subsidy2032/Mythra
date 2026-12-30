@@ -29,6 +29,7 @@ import {
   shotWaitsFor,
   slotOf,
   stateLabel,
+  stepRun,
   stepRunTitle,
   turnedOff,
   waitingImages,
@@ -38,6 +39,7 @@ import {
   writingScript,
   type Cell,
   type CellState,
+  type StepProgress,
 } from "@/lib/scene-board";
 import { apiJob } from "@/test/models";
 import { apiEntry, apiProject } from "@/test/projects";
@@ -218,8 +220,8 @@ it("says what each step has done, what it can make now and what waits", () => {
   expect(Object.keys(progress)).toEqual(["script", "reference_image", "voice", "video", "lipsync", "sound_effect", "music"]);
   expect([progress.voice.done, progress.voice.total, progress.voice.state]).toEqual([1, 2, "stale"]);
   expect(progress.voice.runnable.map((cell) => cell.key)).toEqual(["voice/shot_02"]);
-  // shot_02's video waits for what it's made from; shot_01's can be made.
-  expect([progress.video.state, progress.video.waiting]).toEqual(["pending", 1]);
+  // shot_02's video waits for what it's made from; shot_01's can be made. Both need work.
+  expect([progress.video.state, progress.video.needWork]).toEqual(["pending", 2]);
   expect(progress.video.runnable.map((cell) => cell.key)).toEqual(["video/shot_01"]);
   expect([progress.lipsync.done, progress.lipsync.state]).toEqual([1, "skipped"]);
   expect(progress.sound_effect.state).toBe("failed");
@@ -342,6 +344,44 @@ it("says apart what a step can make now and what it refuses to, with why", () =>
   expect([keys(queued.runnable), keys(queued.refused)]).toEqual([[], ["sound_effect/shot_01/sfx_01"]]);
   // The other is on its way, so it isn't said of both.
   expect(stepRunTitle(queued, "scene")).toBe(`Sound effects: 1 can't be made as the scene is now: ${late}`);
+});
+
+it("queues one run of a whole step only when that makes just what its button counts", () => {
+  const pending = { state: "pending", selected: null, takes: 0 } as const;
+  const ids = ["shot_01", "shot_02", "shot_03"];
+  // The step's three voices, none made yet, the first as given.
+  const voices = (jobs: Job[] = [], first: Partial<SlotStatus> = {}) => {
+    const statuses = ids.map((id, i) => status("voice", { shot: id }, { ...pending, ...(i ? {} : first) }));
+    return buildBoard(STEPS, statuses, SCRIPT, jobs).progress[0];
+  };
+  const queued = (progress: StepProgress) => [stepRun(progress).whole, stepRun(progress).makes.map(({ key }) => key)];
+  const all = ids.map((id) => `voice/${id}`);
+  const others = all.slice(1);
+
+  // Nobody has any: one run of the whole step makes the three.
+  expect(queued(voices())).toEqual([true, all]);
+  // Another job is making one: a run of the whole step would take it in too, and make it again if that try failed.
+  const own = job({ id: 2, kind: "run", step: "voice", shot: "shot_01" });
+  const making = { ...own, status: "running" as const, current: [{ step: "voice", scene: 1, shot: "shot_01" }] };
+  expect(queued(voices([making]))).toEqual([false, others]);
+  expect(stepRunTitle(voices([making]), "scene")).toBe("Make the 2 voice that can be made now");
+  // So does one that has yet to start on it, a change of its take, and a run asked to stop that's finishing it.
+  expect(queued(voices([own]))).toEqual([false, others]);
+  const change = { ...making, kind: "change_take" as const, take: 1, change: "Softer" };
+  expect(queued(voices([change], { state: "stale", takes: 1, selected: 1 }))).toEqual([false, others]);
+  const stopped = job({ status: "running", cancel_requested: true, current: making.current });
+  expect(queued(voices([stopped]))).toEqual([false, others]);
+  // A new take of one that's done isn't the step's run's to make, so the run is of what the button counts.
+  expect(queued(voices([{ ...making, kind: "redo" }], { state: "done", takes: 1, selected: 1 }))).toEqual([true, others]);
+  // One waits for what it's made from: each of the others on its own, as before.
+  expect(queued(voices([], { ready: false }))).toEqual([false, others]);
+  // What the step refuses, its run goes past and names; with one of the rest another job's, each on its own again.
+  const refused = { refusal: "Too long", message: "Too long" };
+  expect(queued(voices([], refused))).toEqual([true, others]);
+  const second = { ...making, shot: "shot_02", current: [{ step: "voice", scene: 1, shot: "shot_02" }] };
+  expect(queued(voices([second], refused))).toEqual([false, ["voice/shot_03"]]);
+  // A reference image is always a job of its own.
+  expect(stepRun(buildBoard(STEPS, [reference("mara", pending)], SCRIPT, []).progress[0]).whole).toBe(false);
 });
 
 it("leaves out of the reference images to make those their step refuses", () => {
@@ -508,7 +548,7 @@ it("shows what a job asked to stop hasn't started as it stands, and what it's ma
   // So a run of its step can be queued for it again.
   const progress = Object.fromEntries(buildBoard(STEPS, STATUS, SCRIPT, [run]).progress.map((each) => [each.step.name, each]));
   expect([progress.voice.state, progress.voice.runnable]).toEqual(["making", []]);
-  expect([progress.video.state, progress.video.waiting]).toEqual(["pending", 1]);
+  expect([progress.video.state, progress.video.needWork]).toEqual(["pending", 2]);
   expect(progress.video.runnable.map((cell) => cell.key)).toEqual(["video/shot_01"]);
   expect(progress.sound_effect.runnable.map((cell) => cell.key)).toEqual(["sound_effect/shot_01/sfx_02"]);
 });

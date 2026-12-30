@@ -1,7 +1,7 @@
 import { Icon } from "@/components/icon";
 import { StateBadge } from "@/components/state-badge";
 import type { Names } from "@/lib/api";
-import { stepRunTitle, type StepProgress } from "@/lib/scene-board";
+import { stepRun, stepRunTitle, type StepProgress } from "@/lib/scene-board";
 
 import { ActionButton } from "../../action-button";
 import { makeReferences } from "../../actions";
@@ -30,21 +30,21 @@ export function StepStrip({
     <nav className={styles.strip} aria-label="Steps">
       <ol>
         {progress.map((each) => {
-          const { step, done, total, state, runnable, refused, waiting } = each;
-          // A run of the whole step goes past what the step refuses to make, and its job then says why that's left. It
-          // would go past what waits too, but end failed for it, though the button doesn't promise it, so while some
-          // outputs wait, each that can be made is run on its own.
+          const { step, done, total, state, refused } = each;
+          // What the button queues, by the rule its title goes by (stepRun): one run of the whole step, or a run of
+          // each output it counts.
+          const { makes, whole } = stepRun(each);
           const run =
             step.scope === "asset"
-              ? makeReferences.bind(null, projectId, runnable.map(({ status }) => ({ step: status.step, target: status.target })))
-              : waiting === 0
+              ? makeReferences.bind(null, projectId, makes.map(({ status }) => ({ step: status.step, target: status.target })))
+              : whole
                 ? runScene.bind(null, projectId, scene, { action: "run", step: step.name })
                 : runTargets.bind(
                     null,
                     projectId,
                     scene,
                     step.name,
-                    runnable.map(({ status }) => ({ shot: status.target.shot, effect: status.target.effect })),
+                    makes.map(({ status }) => ({ shot: status.target.shot, effect: status.target.effect })),
                   );
           return (
             <li key={step.name} className={styles.stripStep} data-state={state ?? undefined}>
@@ -53,12 +53,12 @@ export function StepStrip({
               <span className={styles.stripCount}>
                 {done}/{total}
               </span>
-              {runnable.length + refused.length > 0 && (
+              {makes.length + refused.length > 0 && (
                 <ActionButton
                   action={run}
                   className={styles.stripRun}
                   title={stepRunTitle(each, names.scene)}
-                  disabled={!runnable.length}
+                  disabled={!makes.length}
                   pendingLabel="…"
                 >
                   <Icon name="play" size={12} />

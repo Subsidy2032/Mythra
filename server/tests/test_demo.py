@@ -278,6 +278,41 @@ def test_an_account_still_chooses_a_project_id_in_a_demo(pipeline, queue, users,
     assert pipeline.store.project_ids() == ["chosen", "my-film-abc123"]
 
 
+def test_a_guest_cant_choose_a_project_id_where_theres_no_demo_either(pipeline, queue, users, suffix):
+    # A guest left over where a demo was: what a guest may send goes by who asks, not by whether a demo runs.
+    users.create_user("admin", "admin-password")
+    guest = {"Authorization": f"Bearer {users.create_guest(datetime.now(UTC) + timedelta(hours=1)).token}"}
+    with TestClient(create_app(pipeline, queue, users)) as client:
+        admin = {"Authorization": f"Bearer {users.login('admin', 'admin-password').token}"}
+        assert create(client, admin) == "my-film"
+        refused = (400, b'{"detail":"A project\'s ID is made from its title in this demo. Leave out the \\"id\\"."}')
+        for project_id in ("my-film", "free"):
+            assert choose(client, guest, project_id) == refused, project_id
+        assert create(client, guest, "Own") == "own-abc123"
+    assert pipeline.store.project_ids() == ["my-film", "own-abc123"]
+
+
+def test_a_guests_chosen_project_id_is_refused_before_its_looked_up(pipeline, queue, users, suffix, monkeypatch):
+    users.create_user("admin", "admin-password")
+    with demo_app(pipeline, queue, users) as client:
+        assert create(client, {"Authorization": f"Bearer {users.login('admin', 'admin-password').token}"}) == "my-film"
+        guest = as_guest(client)
+        asked = []
+        # Whatever would tell whether an ID or a title is taken: the answer mustn't wait on any of them.
+        def noting(name, ask):
+            def asking(*args):
+                asked.append(name)
+                return ask(*args)
+
+            return asking
+
+        for name in ("project_exists", "project_title", "project_owner"):
+            monkeypatch.setattr(pipeline.store, name, noting(name, getattr(pipeline.store, name)))
+        assert choose(client, guest, "my-film")[0] == 400
+        assert choose(client, guest, "free")[0] == 400
+    assert asked == []
+
+
 def test_a_guests_title_can_be_in_any_script(pipeline, queue, users, suffix):
     with demo_app(pipeline, queue, users) as client:
         assert create(client, as_guest(client), "לילה") == "project-2642b4-abc123"

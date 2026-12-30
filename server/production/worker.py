@@ -112,8 +112,10 @@ class _Run:
     # Of what it still has to start, what it won't make as things are, as of its last look: what's held back, and
     # what's made from that, directly or through others. It doesn't go on for these alone.
     left_out: set[Action] = field(default_factory=set)
-    # Whether it was asked to cancel, or isn't running any more (see Worker._refresh). It starts nothing more, and how
-    # it ends goes by whether that leaves anything of it unmade (Worker._left_undone).
+    # Whether it starts nothing more: it was asked to cancel, or it isn't running any more, since another worker failed
+    # it when its heartbeat went stale (see Worker._refresh). One asked to cancel ends by whether that left anything of
+    # it unmade (Worker._left_undone); one that isn't running any more has its end recorded already, and is only let go
+    # of (Worker._finish).
     cancelled: bool = False
     # Whether it has nothing left to start: its list is empty or only has what it leaves out, or a scene run found
     # nothing to do.
@@ -309,9 +311,14 @@ class Worker:
         with log_context(job=job.id, project=job.project_id, scene=job.scene):
             if run.errors:
                 self._fail(job, run.errors)
-            elif run.cancelled and self._left_undone(run):
-                self.queue.finish(job.id, "cancelled")
-                log_event(logger, logging.INFO, "job cancelled", done=len(run.done))
+            elif run.cancelled:
+                # Asked to stop, it never fails for what it holds back: it ends by whether stopping left anything.
+                if self._left_undone(run):
+                    self.queue.finish(job.id, "cancelled")
+                    log_event(logger, logging.INFO, "job cancelled", done=len(run.done))
+                else:
+                    self.queue.finish(job.id, "succeeded")
+                    log_event(logger, logging.INFO, "job finished", done=len(run.done))
             elif run.held_back:
                 lead = "Everything else it could make is made, but " if run.done else ""
                 self._fail(job, [each.error() for each in run.held_back], lead)
@@ -325,7 +332,7 @@ class Worker:
 
         For a list, that's whatever is still in it: what it hadn't started, what it left out as things were, and what
         was put off (_collect put it back). For a scene run, it's whatever one more look at its scene finds: something
-        to make, something a step refuses, or something it would have waited to look again for, as _start does (a
+        to make, something a step refuses, or something a scene run waits for before it looks again, as in _start (a
         reference image on its way, anything else being made in the project, or a job queued before it that's
         unfinished). That look reads the project as any pass does, asks no model and starts nothing. One that fails
         counts as something left, so the job ends cancelled, as it was asked to, rather than failed for a look that

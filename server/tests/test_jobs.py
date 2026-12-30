@@ -22,6 +22,7 @@ from server.production import worker as worker_module
 from server.production.jobs import JobFinishedError, JobKind, JobNotFoundError, JobStatus, _params
 from server.production.models import TakeInput
 from server.production.store import ProjectNotFoundError, SceneNotFoundError
+from server.production.target import Action, Target
 
 LONG_AGO = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -259,7 +260,8 @@ def test_a_job_cancelled_during_a_target_is_cancelled_only_when_another_is_left(
     assert len(kit.calls_of(ModelType.SPEECH)) == len(made)
 
 
-def test_a_job_of_one_output_cancelled_while_its_being_made_succeeds(pipeline, queue, worker, project_id, kit):
+def test_a_job_of_one_output_cancelled_while_its_being_made_succeeds(pipeline, queue, worker, project_id, kit,
+                                                                     caplog):
     pipeline.add_character(project_id, "Hero", "A tired traveller")
     job = queue.enqueue_asset(project_id, "character", "hero")
 
@@ -269,10 +271,14 @@ def test_a_job_of_one_output_cancelled_while_its_being_made_succeeds(pipeline, q
 
     kit.handlers[ModelType.IMAGE] = draw_then_cancel
 
-    finished = worker.run_once()
+    with caplog.at_level("INFO", logger="server"):
+        finished = worker.run_once()
 
     assert (finished.status, finished.cancel_requested) == ("succeeded", True)
     assert pipeline.asset_status(project_id, "character", "hero").state == "done"
+    # The log says how it ended too, as for a job nobody asked to stop.
+    last = [record for record in caplog.records if record.name.endswith("worker")][-1]
+    assert (last.getMessage(), last.fields["done"]) == ("job finished", 1)
 
 
 def test_a_cancelled_job_whose_target_fails_is_failed(pipeline, queue, worker, project_id, kit):
@@ -291,21 +297,41 @@ def test_a_cancelled_job_whose_target_fails_is_failed(pipeline, queue, worker, p
     assert finished.error.startswith("reference_image failed for character Hero: ")
 
 
-@pytest.mark.parametrize(("earlier_job", "status"), [(False, "succeeded"), (True, "cancelled")],
-                         ids=["nothing else unfinished", "a job queued before it unfinished"])
+@pytest.mark.parametrize(("elsewhere", "status"), [
+    (None, "succeeded"), ("image", "cancelled"), ("earlier", "cancelled"), ("later", "cancelled"),
+], ids=["nothing else unfinished", "an image's job queued before it", "another scene's job queued before it",
+        "a later job making something"])
 def test_a_scene_run_cancelled_during_its_last_target_is_cancelled_only_when_it_would_have_waited(
-    pipeline, queue, unwaiting_worker, project_id, monkeypatch, earlier_job, status
+    pipeline, queue, unwaiting_worker, project_id, kit, monkeypatch, elsewhere, status
 ):
     pipeline.add_character(project_id, "Stranger", "Someone the script has no part for")
     scene = pipeline.new_scene(project_id)
     pipeline.run(project_id, scene, "script")
     make_references(pipeline, project_id, scene)
-    if earlier_job:
-        # Of an image that nothing in the scene is made from, held by another worker that doesn't finish it: the run
-        # makes everything beside it, but would then wait for it before it looked at its scene a last time.
+    # Each is held by another worker that doesn't finish it, and nothing in the scene is made from it: the run makes
+    # everything beside it, but would then wait for it before it looked at its scene a last time.
+    making_elsewhere = []
+    if elsewhere == "image":
         queue.enqueue_asset(project_id, "character", "stranger")
         queue.claim("elsewhere")
+    elif elsewhere == "earlier":
+        # Not an image's, and it's making nothing, so all that tells is that it's unfinished.
+        queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run", step="voice")
+        queue.claim("elsewhere")
     job = queue.enqueue_run(project_id, scene, "run_all")
+    if elsewhere == "later":
+        # Queued after the run, so all that tells is what it's making: a line of another scene, which the other worker
+        # starts while the run makes its own first line.
+        other = pipeline.new_scene(project_id)
+        queue.enqueue_run(project_id, other, "run", step="voice")
+        making_elsewhere.append(Action("voice", Target.for_shot(other, "shot_01")))
+
+        def speak_while_the_later_job_starts(request):
+            if len(kit.calls_of(ModelType.SPEECH)) == 1:
+                queue.start_generation(queue.claim("elsewhere"), making_elsewhere[0], None, exclusive=False)
+            return DEFAULT_OUTPUTS[ModelType.SPEECH](request)
+
+        kit.handlers[ModelType.SPEECH] = speak_while_the_later_job_starts
     cancel_once_nothing_more_can_run(monkeypatch, pipeline, queue, job)
 
     finished = unwaiting_worker.run_job()
@@ -314,6 +340,8 @@ def test_a_scene_run_cancelled_during_its_last_target_is_cancelled_only_when_it_
     # Either way it made all of its scene.
     assert set(states(pipeline, project_id, scene).values()) <= {"done", "skipped"}
     assert finished.progress[-1] == {"step": "assembly", "scene": scene}
+    # Nothing but the later job's line is being made in the project as the run ends.
+    assert [action for _, action in queue.generations(project_id)] == making_elsewhere
 
 
 def test_a_scene_run_cancelled_with_only_outputs_that_arent_ready_left_succeeds(pipeline, queue, unwaiting_worker,

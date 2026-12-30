@@ -4,6 +4,7 @@ A slot is one step's output for the scene, a shot (?shot=) or a sound effect in 
 """
 
 from typing import Annotated, Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Body, Form, UploadFile
 from fastapi.responses import FileResponse, Response
@@ -332,17 +333,25 @@ def take_file(
     format: CaptionFormat | None = None,
 ) -> Response:
     """A media take's file, the selected take by default. Script takes have no file; their content is in the slot.
-    download=true has the browser save it, named after the project and scene; format=srt converts captions to
-    SubRip."""
+    download=true has the browser save it, named after the project (its title where its ID can't say it) and scene;
+    format=srt converts captions to SubRip."""
     file = pipeline.take_file(project_id, scene, step, shot=shot, effect=effect, take=take, format=format)
     return take_response(file, download)
 
 
 def take_response(file: TakeFile, download: bool) -> Response:
     """A take's file as it's sent: download has the browser save it under its name."""
+    headers = {"Content-Disposition": saved_as(file)} if download else None
     if file.path is not None:
-        return FileResponse(file.path, media_type=MEDIA_TYPES.get(file.path.suffix),
-                            filename=file.filename if download else None)
-    # The name is made from IDs, so it needs no quoting beyond the quotes.
-    headers = {"Content-Disposition": f'attachment; filename="{file.filename}"'} if download else None
+        return FileResponse(file.path, media_type=MEDIA_TYPES.get(file.path.suffix), headers=headers)
     return Response(file.data, media_type=file.media_type, headers=headers)
+
+
+def saved_as(file: TakeFile) -> str:
+    """What Content-Disposition says to have a browser save a take's file under its name (RFC 6266). A name made of
+    IDs needs no quoting beyond the quotes. One that starts with the project's title goes percent-encoded as
+    filename*, since a header can't hold its letters, after the name in IDs for a client that reads only filename."""
+    plain = f'attachment; filename="{file.plain_filename}"'
+    if file.filename == file.plain_filename:
+        return plain
+    return f"{plain}; filename*=utf-8''{quote(file.filename, safe='')}"

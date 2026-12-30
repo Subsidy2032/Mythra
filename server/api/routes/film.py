@@ -66,6 +66,6 @@ def take_file(
     download: bool = False,
     format: CaptionFormat | None = None,
 ) -> Response:
-    """A take's file, the selected take by default. download=true has the browser save it, named after the project;
-    format=srt converts the captions to SubRip."""
+    """A take's file, the selected take by default. download=true has the browser save it, named after the project
+    (its title where its ID can't say it); format=srt converts the captions to SubRip."""
     return take_response(pipeline.take_file(project_id, None, step, take=take, format=format), download)

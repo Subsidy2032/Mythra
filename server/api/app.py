@@ -6,9 +6,9 @@ Served by uvicorn (see compose.yaml and docs/api.md):
 """
 
 import logging
+from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
@@ -128,15 +128,42 @@ def _provider_error(request: Request, error: Exception) -> JSONResponse:
 
 
 def _invalid_request(request: Request, error: Exception) -> JSONResponse:
-    """A request whose values the API doesn't take: 422, with each problem as detail, as FastAPI gives it, and a
-    reference to its log line. The client checks what it sends, so one is a bug in it, or a page opened before the API
-    changed (outdated: it sent a field the API doesn't know, or left out one it needs). Text the database can't hold
-    is one too (require_storable_text in server/api/deps.py), which says where the text is and leaves it out."""
+    """A request whose values the API doesn't take: 422, with each problem as detail (_problems: its kind, where it
+    is and what's wrong with it, and never the value), and a reference to its log line. The client checks what it
+    sends, so one is a bug in it, or a page opened before the API changed (outdated: it sent a field the API doesn't
+    know, or left out one it needs). Text the database can't hold is one too (require_storable_text in
+    server/api/deps.py), which says where the first such text is."""
     assert isinstance(error, RequestValidationError)
-    problems = jsonable_encoder(error.errors())
-    outdated = any(problem.get("type") in ("extra_forbidden", "missing") for problem in problems)
+    problems = _problems(error)
+    outdated = any(problem["type"] in ("extra_forbidden", "missing") for problem in problems)
     ref = failures.new_reference()
-    # What was sent can be a password: the log gets where each problem is and what it is, not the value.
-    said = "; ".join(f"{'.'.join(map(str, problem.get('loc', ())))}: {problem.get('msg')}" for problem in problems)
+    # The log line says of each problem what the answer does: where it is and what's wrong, not the value.
+    said = "; ".join(f"{'.'.join(map(str, problem['loc']))}: {problem['msg']}" for problem in problems)
     log_event(logger, logging.WARNING, "request refused", path=request.url.path, error=said, ref=ref, outdated=outdated)
     return JSONResponse({"detail": problems, "ref": ref, "outdated": outdated}, status_code=422)
+
+
+def _problems(error: RequestValidationError) -> list[dict[str, Any]]:
+    """What the answer and the log line say of each problem of a refused request: its kind (type), where it is (loc:
+    the part of the request, then the names and positions that lead to the value) and what's wrong with it, in words
+    (msg), as FastAPI has them. FastAPI's own answer also repeats the value (input) and what it was held to (ctx,
+    which msg says in words); this one repeats neither. What was sent can be a password, and it can be as long as the
+    request. It can also be something JSON can't write (a body that isn't text, a NaN, an uploaded file, lists inside
+    each other deeper than Python's calls go), and the refusal would then fail as it's answered: a 400 in Python's own
+    words, or a 500, where the request was only wrong. So nothing here depends on what was sent: a problem is text and
+    whole numbers, whatever it was made with."""
+    return [
+        {
+            "type": _writable(str(problem.get("type", ""))),
+            "loc": [part if isinstance(part, int) else _writable(str(part)) for part in problem.get("loc", ())],
+            "msg": _writable(str(problem.get("msg", ""))),
+        }
+        for problem in error.errors()
+    ]
+
+
+def _writable(text: str) -> str:
+    """Text as an answer can carry it. Half of a surrogate pair isn't a character and can't be sent, so one is written
+    out as its escape (the six characters \\ud800). pydantic's own problems have none, since it reads a name with
+    one as U+FFFD; this is for a problem made anywhere else."""
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")

@@ -392,6 +392,19 @@ def test_a_demo_refuses_text_the_database_cant_hold_from_anyone(pipeline, queue,
         assert client.get(f"/projects/{project}", headers=first).json()["title"] == "My Film"
 
 
+def test_a_guests_start_that_isnt_sent_as_json_is_refused_and_starts_none(pipeline, queue, users):
+    with demo_app(pipeline, queue, users) as client:
+        # Bytes that aren't text, which the route gets as they came and no answer could repeat.
+        for headers in ({"Content-Type": "text/plain"}, {}):
+            refused = client.post("/auth/guest", content=b"\xff", headers=headers)
+            assert refused.status_code == 422, (headers, refused.content)
+            assert [(each["type"], each["loc"], sorted(each)) for each in refused.json()["detail"]] == [
+                ("model_attributes_type", ["body"], ["loc", "msg", "type"])]
+        assert users.count_guests(datetime.now(UTC)) == 0
+        start_guest(client)
+        assert users.count_guests(datetime.now(UTC)) == 1
+
+
 def test_a_guests_check_reads_the_project_as_the_check_before_it_does(pipeline, queue, users, monkeypatch):
     # On its own, as if it stood first among the checks: it asks whose a project is only for an ID.
     guest = users.create_guest(datetime.now(UTC) + timedelta(hours=1)).user

@@ -240,7 +240,7 @@ OwnProject = Depends(require_own_project)
 
 # Text the database can't hold, wherever it would be saved or looked up: a NUL, and half of a surrogate pair, which
 # isn't a character (JSON can write one alone, as "\ud800"). PostgreSQL takes neither in text or in JSON, so text with
-# one fails there rather than be saved or find nothing, and a 422 that quoted half a pair couldn't be written.
+# one fails there rather than be saved or find nothing.
 _UNSTORABLE = re.compile(r"[\x00\ud800-\udfff]")
 UNSTORABLE_TEXT = "Text can't have a NUL or half of a surrogate pair in it"
 # Where in a request such text is: the names and positions that lead to it, as FastAPI's problems say where ("loc").

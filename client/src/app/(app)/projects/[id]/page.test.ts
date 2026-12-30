@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SESSION_COOKIE } from "@/lib/session-cookie";
-import { jar } from "@/test/next";
+import { jar, NotFound } from "@/test/next";
 
 import ProjectPage from "./page";
 import ScenePage from "./scenes/[n]/page";
@@ -63,5 +63,84 @@ describe("a page that follows the project's jobs", () => {
     await expect(load()).rejects.toThrow(NOT_HERE);
     expect(asked.slice(0, 3)).toEqual(["/auth/me", JOBS, ANSWERED]);
     expect(asked).toContain(output);
+  });
+});
+
+/** What the API answers a request it refuses with, here of a scene's number no scene can have. */
+const REFUSED = {
+  detail: [{ loc: ["path", "scene"], msg: "Input should be less than or equal to 2147483647" }],
+  ref: "r1",
+  outdated: false,
+};
+
+/**
+ * An API that answers the reads a test names with the status it gives them (status), and nothing else beside the jobs:
+ * the user is alice and no job is left, unless the test says otherwise, and every other read is never answered, so only
+ * the reads it names decide what the page does.
+ */
+const apiThat =
+  (status: (path: string) => number | undefined) =>
+  (url: string): Promise<Response> => {
+    const path = url.replace("http://api.test", "");
+    const named = status(path);
+    if (named !== undefined) return Promise.resolve(answer(named, named === 422 ? REFUSED : { detail: NOT_HERE }));
+    if (path === "/auth/me") return Promise.resolve(answer(200, USER));
+    if (path === JOBS) return Promise.resolve(answer(200, []));
+    return new Promise(() => {});
+  };
+
+const answering = (status: (path: string) => number | undefined) => vi.stubGlobal("fetch", vi.fn(apiThat(status)));
+
+// One past the largest number a scene can have, which only the API knows: it refuses the number (422) rather than
+// looks for the scene, in every read that names it.
+const PAST = `${PROJECT}/scenes/2147483648`;
+const past = { params: Promise.resolve({ id: "night-signal", n: "2147483648" }), searchParams };
+
+describe("a scene's address with a number no scene can have", () => {
+  it.each([
+    { page: "the scene's", load: () => ScenePage(past), read: PAST },
+    { page: "the scene's", load: () => ScenePage(past), read: `${PAST}/status` },
+    { page: "the scene's", load: () => ScenePage(past), read: `${PAST}/script` },
+    { page: "the scene's", load: () => ScenePage(past), read: `${PAST}/length` },
+    { page: "the scene's", load: () => ScenePage(past), read: `${PAST}/costs` },
+    { page: "the script editor's", load: () => ScriptPage(past), read: `${PAST}/script` },
+    { page: "the script editor's", load: () => ScriptPage(past), read: `${PAST}/slots/script` },
+  ])("isn't found, whichever read of the scene is refused: $page, $read", async ({ load, read }) => {
+    answering((path) => (path === read ? 422 : undefined));
+    await expect(load()).rejects.toBeInstanceOf(NotFound);
+  });
+
+  // As the API does it. A read of the scene that didn't end with the others would be thrown on as it is.
+  it.each([
+    { page: "the scene's", load: () => ScenePage(past) },
+    { page: "the script editor's", load: () => ScriptPage(past) },
+  ])("isn't found when every read of the scene is refused at once: $page", async ({ load }) => {
+    answering((path) => (path.startsWith(PAST) ? 422 : undefined));
+    await expect(load()).rejects.toBeInstanceOf(NotFound);
+  });
+});
+
+// Those reads send something of the page's own (the jobs' statuses, the models' type), so a refusal is about that.
+describe("a read the API refuses for anything but the scene's number", () => {
+  it.each([
+    { page: "the project's", load: () => ProjectPage(project), read: JOBS },
+    { page: "the scene's", load: () => ScenePage(scene), read: JOBS },
+    { page: "the script editor's", load: () => ScriptPage(scene), read: JOBS },
+    { page: "the script editor's", load: () => ScriptPage(scene), read: "/models?type=video" },
+  ])("stays an error: $page, $read", async ({ load, read }) => {
+    answering((path) => (path === read ? 422 : undefined));
+    await expect(load()).rejects.toMatchObject({ status: 422 });
+  });
+});
+
+describe("a project or a scene the API doesn't have", () => {
+  it.each([
+    { page: "the project's", load: () => ProjectPage(project), read: JOBS },
+    { page: "the project's", load: () => ProjectPage(project), read: PROJECT },
+    { page: "the scene's", load: () => ScenePage(scene), read: `${PROJECT}/scenes/1/status` },
+    { page: "the script editor's", load: () => ScriptPage(scene), read: `${PROJECT}/scenes/1/script` },
+  ])("isn't found: $page, $read", async ({ load, read }) => {
+    answering((path) => (path === read ? 404 : undefined));
+    await expect(load()).rejects.toBeInstanceOf(NotFound);
   });
 });

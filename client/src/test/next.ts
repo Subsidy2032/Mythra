@@ -10,6 +10,13 @@ export class Redirect extends Error {
   }
 }
 
+/** What the fake notFound() throws, like the real one, so code after it doesn't run. */
+export class NotFound extends Error {
+  constructor() {
+    super("Not found");
+  }
+}
+
 type Cookie = { name: string; value: string; [option: string]: unknown };
 
 /** The request's cookies, as cookies() returns them. Tests reset it in beforeEach. */
@@ -43,6 +50,9 @@ export const headersMock = { cookies: async () => jar, headers: async () => requ
 export const navigationMock = {
   redirect: (url: string): never => {
     throw new Redirect(url);
+  },
+  notFound: (): never => {
+    throw new NotFound();
   },
 };
 

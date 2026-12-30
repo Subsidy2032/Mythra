@@ -1,7 +1,6 @@
 import type { CSSProperties } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { notFound } from "next/navigation";
 
 import { NamesProvider } from "@/components/names";
 import { NumberingProvider } from "@/components/numbering";
@@ -24,6 +23,7 @@ import {
   type Script,
 } from "@/lib/api";
 import { costsByOutput, describeCosts, formatCost, habitsNote, runCost } from "@/lib/costs";
+import { sceneNumberOf, unlessMissing, unlessNoSuchScene } from "@/lib/not-found";
 import { sceneLabels } from "@/lib/numbering";
 import {
   buildBoard,
@@ -70,15 +70,14 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
   await requireUser();
   const { id, n } = await params;
   const { output, edit } = await searchParams;
-  const number = Number(n);
-  if (!Number.isInteger(number) || number < 1) notFound();
+  const number = sceneNumberOf(n);
   const token = (await getSessionToken())!;
   /** null when the API answers 409, which it does while the scene has no script. */
   const unlessConflict = <T,>(error: unknown): T | null => {
     if (error instanceof ApiError && error.status === 409) return null;
     throw error;
   };
-  const [jobs, [project, allRules, workflow, scene, statuses, script, length, costs, numbering]] = await afterJobs(
+  const [jobs, [project, allRules, workflow, [scene, statuses, script, length, costs], numbering]] = await afterJobs(
     token,
     id,
     () =>
@@ -86,18 +85,18 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
         getProject(token, id),
         getProjectRules(token),
         getProjectWorkflow(token, id),
-        getScene(token, id, number),
-        getSceneStatus(token, id, number),
-        getScript(token, id, number).catch(unlessConflict<Script>),
-        // Also 409 when a shot's clip length can't be worked out, such as a line too long for any clip.
-        getSceneLength(token, id, number).catch(unlessConflict<SceneLength>),
-        getSceneCosts(token, id, number),
+        // The scene's own reads, together: a number no scene can have is refused by whichever of them answers first.
+        Promise.all([
+          getScene(token, id, number),
+          getSceneStatus(token, id, number),
+          getScript(token, id, number).catch(unlessConflict<Script>),
+          // Also 409 when a shot's clip length can't be worked out, such as a line too long for any clip.
+          getSceneLength(token, id, number).catch(unlessConflict<SceneLength>),
+          getSceneCosts(token, id, number),
+        ]).catch(unlessNoSuchScene),
         getNumbering(token, id),
       ]),
-  ).catch((error) => {
-    if (error instanceof ApiError && error.status === 404) notFound();
-    throw error;
-  });
+  ).catch(unlessMissing);
   // The steps the project's workflow runs, in its order.
   const rules = rulesFor(allRules, workflow);
   const board = buildBoard(rules.steps, statuses, script, jobs);

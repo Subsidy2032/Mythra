@@ -617,6 +617,36 @@ test("a step run from the strip leaves a voice another job is making to that job
   ).toEqual([["run", "voice", "shot_01", "failed", 0], ["run", "voice", "shot_02", "succeeded", 1]]);
 });
 
+test("a step run from the strip leaves a new take of a voice that's done to its own job, though it fails", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  const voiced = (action: string) =>
+    call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action, step: "voice", shot: "shot_01" } });
+  await voiced("run");
+  await moveJobs(request, "finish");
+  // Another take of the first voice is being made, which a failed try would leave needing work.
+  await voiced("redo");
+  await moveJobs(request, "start");
+  await openScene(page);
+  const voice = page.getByRole("navigation", { name: "Steps" }).getByRole("listitem").filter({ hasText: "Voice" });
+  const make = voice.getByRole("button", { name: "Make voice" });
+  await expect(shots(page).nth(1).getByRole("link", { name: /^Voice: Making…/ })).toBeVisible();
+  await expect(make).toHaveAttribute("title", "Make the one voice that can be made now");
+  await make.click();
+  await expect(jobsBar(page)).toContainText("1 more queued");
+
+  // The new take fails, and the button's job makes the other voice only: a run of the whole step would have taken in
+  // the first too.
+  await moveJobs(request, "fail", "The speech model is down");
+  await expect(jobsBar(page).getByRole("alert")).toContainText("failed: The speech model is down");
+  await moveJobs(request, "finish");
+  await expect(jobsBar(page)).not.toContainText("queued");
+  const jobs = (await apiState(request)).jobs.slice(-2);
+  expect(
+    jobs.map((job: { kind: string; step: string; shot: string | null; status: string; progress: unknown[] }) =>
+      [job.kind, job.step, job.shot, job.status, job.progress.length]),
+  ).toEqual([["redo", "voice", "shot_01", "failed", 0], ["run", "voice", "shot_02", "succeeded", 1]]);
+});
+
 test("a take of what a run leaves out can't be changed until the run is done", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await produceScene(call, request);

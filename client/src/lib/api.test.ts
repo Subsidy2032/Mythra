@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError, changePassword, createGuest, getDeployment, login, me } from "@/lib/api";
+import { ApiError, changePassword, createGuest, getDeployment, getJob, listJobs, login, me } from "@/lib/api";
+import { apiJob } from "@/test/models";
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -76,6 +77,35 @@ describe("requests", () => {
       headers: { Authorization: "Bearer t1", "Content-Type": "application/json" },
       body: { current_password: "old password", new_password: "new password" },
     });
+  });
+});
+
+describe("jobs", () => {
+  it("are asked for with the caller's time limit", async () => {
+    const { signal } = new AbortController();
+    const job = apiJob({ id: 6 });
+    respond(200, job);
+    expect(await getJob("t1", 6, signal)).toEqual(job);
+    expect(lastRequest()).toMatchObject({ url: "http://api.test/jobs/6", method: "GET" });
+    expect(lastRequest().signal).toBe(signal);
+
+    respond(200, [job]);
+    expect(await listJobs("t1", "night-signal", ["queued", "running"], signal)).toEqual([job]);
+    expect(lastRequest().url).toBe("http://api.test/projects/night-signal/jobs?status=queued&status=running");
+    expect(lastRequest().signal).toBe(signal);
+  });
+
+  it("are waited for as long as the API takes when no limit is given, as a page's load does", async () => {
+    respond(200, []);
+    expect(await listJobs("t1", "night-signal")).toEqual([]);
+    expect(lastRequest().url).toBe("http://api.test/projects/night-signal/jobs");
+    expect(lastRequest().signal).toBeUndefined();
+  });
+
+  it("fail with the limit's reason when it ends the call, not with an API's error", async () => {
+    const timeout = new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    fetchMock.mockRejectedValueOnce(timeout);
+    await expect(getJob("t1", 6, AbortSignal.abort(timeout))).rejects.toBe(timeout);
   });
 });
 

@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { ApiError, getJob, listJobs, type Job } from "@/lib/api";
 import { SESSION_COOKIE } from "@/lib/session-cookie";
@@ -31,6 +31,8 @@ beforeEach(() => {
   });
 });
 
+afterEach(() => vi.restoreAllMocks());
+
 /** Asks the route about the jobs, as the browser does. */
 const ask = (seen: string) =>
   GET(new Request(`http://client.test/live/night-signal?seen=${seen}`), {
@@ -41,8 +43,8 @@ it("says which jobs haven't finished, and how the others asked about ended", asy
   const response = await ask("4,5");
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ active: [RUNNING], finished: [FAILED], unanswered: [] });
-  expect(listJobs).toHaveBeenCalledWith("t1", "night-signal", ["queued", "running"]);
-  expect(vi.mocked(getJob).mock.calls).toEqual([["t1", 5]]);
+  expect(listJobs).toHaveBeenCalledWith("t1", "night-signal", ["queued", "running"], expect.any(AbortSignal));
+  expect(vi.mocked(getJob).mock.calls).toEqual([["t1", 5, expect.any(AbortSignal)]]);
 });
 
 it("leaves out a job that's gone, and another project's", async () => {
@@ -64,6 +66,7 @@ it.each([
   ["answers 500", new ApiError(500, "Internal Server Error")],
   ["answers 502", new ApiError(502, "Bad Gateway")],
   ["can't be reached", new TypeError("fetch failed")],
+  ["doesn't answer in time", new DOMException("The operation was aborted due to timeout", "TimeoutError")],
 ])("answers with what it knows when the API %s about one job, and names that one", async (_how, error) => {
   const done = apiJob({ id: 5, status: "succeeded" });
   answers = { 5: done, 6: error };
@@ -80,7 +83,32 @@ it("says how it ended once the API can", async () => {
   const failed = apiJob({ id: 6, status: "failed", error: "The image model is down" });
   answers[6] = failed;
   expect(await (await ask("4,6")).json()).toEqual({ active: [RUNNING], finished: [failed], unanswered: [] });
-  expect(vi.mocked(getJob).mock.calls).toEqual([["t1", 5], ["t1", 6], ["t1", 6]]);
+  const limit = expect.any(AbortSignal);
+  expect(vi.mocked(getJob).mock.calls).toEqual([["t1", 5, limit], ["t1", 6, limit], ["t1", 6, limit]]);
+});
+
+it("gives the API one time limit for the whole check, and names the jobs it hasn't told of by then", async () => {
+  // The check's limit, which the test ends itself: AbortSignal.timeout runs on the real clock.
+  const limit = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+  const done = apiJob({ id: 5, status: "succeeded" });
+  // The API never answers about jobs 6 and 7: those calls end as fetch ends one, with the signal's reason.
+  let asked!: () => void;
+  const allAsked = new Promise<void>((resolve) => (asked = resolve));
+  vi.mocked(getJob).mockImplementation((_token, id, signal) => {
+    if (id === 5) return Promise.resolve(done);
+    if (id === 7) asked();
+    return new Promise<Job>((_resolve, reject) => signal!.addEventListener("abort", () => reject(signal!.reason)));
+  });
+  const response = ask("4,5,6,7");
+  await allAsked;
+  limit.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+  expect(await (await response).json()).toEqual({ active: [RUNNING], finished: [done], unanswered: [6, 7] });
+  expect(AbortSignal.timeout).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(listJobs).mock.calls[0][3]).toBe(limit.signal);
+  const limits = vi.mocked(getJob).mock.calls.map(([, , signal]) => signal);
+  expect(limits).toHaveLength(3);
+  for (const signal of limits) expect(signal).toBe(limit.signal);
 });
 
 it.each([401, 403])("is no answer when the session has ended (%i)", async (status) => {
@@ -98,6 +126,26 @@ it("is no answer when the unfinished jobs can't be listed", async () => {
   vi.mocked(listJobs).mockRejectedValue(new ApiError(500, "Internal Server Error"));
   expect((await ask("5")).status).toBe(500);
   expect(getJob).not.toHaveBeenCalled();
+});
+
+it("says so, without an answer, when the unfinished jobs aren't listed in time", async () => {
+  const limit = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+  const late = new DOMException("The operation was aborted due to timeout", "TimeoutError");
+  // The API never answers with the list: the call ends as fetch ends one, with the limit's reason.
+  vi.mocked(listJobs).mockImplementation((_token, _project, _statuses, signal) => {
+    queueMicrotask(() => limit.abort(late));
+    return new Promise<Job[]>((_resolve, reject) => signal!.addEventListener("abort", () => reject(signal!.reason)));
+  });
+  // Not an OK answer, so the browser asks again, and not thrown, which Next would log with every check.
+  expect((await ask("5")).status).toBe(504);
+  expect(getJob).not.toHaveBeenCalled();
+});
+
+it("fails as before when the unfinished jobs can't be asked for at all", async () => {
+  const unreachable = new TypeError("fetch failed");
+  vi.mocked(listJobs).mockRejectedValue(unreachable);
+  await expect(ask("5")).rejects.toBe(unreachable);
 });
 
 it("needs a session", async () => {

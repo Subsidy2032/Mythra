@@ -399,9 +399,10 @@ const FILM_STEPS = [
 ];
 const WHOLE_FILM = ["film_subtitles", "film"];
 const FILM_SOUNDS = { line: "voice", effect: "sound_effect", ambience: "ambience", music: "music" };
-// The steps that make sound on their own, which a clip whose video makes all its sound leaves out.
+// The steps a clip leaves out when its video makes all its sound: those that make sound on their own, and lip sync.
 const SOUND_STEPS = ["voice", "lipsync", "sound_effect", "ambience", "music"];
-// As the real GET /workflows returns them: the film, with a choice of how its sound effects are made.
+// As the real GET /workflows returns them: the film, with a choice of how its sound effects are made, and the clip,
+// with whether its video makes all its sound.
 const WORKFLOWS = [
   {
     id: "film",

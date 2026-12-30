@@ -18,6 +18,7 @@ export const RULES: ProjectRules = {
     captions: [".vtt"],
   },
   max_upload_bytes: 150 * 1024 * 1024,
+  max_caption_bytes: 2 * 1024 * 1024,
   max_sound_seconds: 60 * 60,
   max_transition_seconds: 3,
   max_black_seconds: 5,

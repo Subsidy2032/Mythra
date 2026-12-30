@@ -24,7 +24,7 @@ from server.clients.local_client import ollama_text
 from server.clients.openai_client import openai_api
 from server.clients.sync_client import sync_api
 from server.constants.ai_platforms import ModelType
-from server.logs import ROOT_LOGGER
+from server.logs import ROOT_LOGGER, JsonFormatter, TextFormatter
 from server.production import failures
 from server.production.failures import Failure, KeyCheckResult, failure_of, key_check
 from server.production.pipeline import StepFailedError
@@ -612,6 +612,82 @@ def test_a_script_step_that_finds_ollama_gone_says_to_start_it(pipeline, project
     assert failed.levelno == logging.WARNING and not failed.exc_info
     assert failed.fields["error"].endswith("isn't reachable: Name or service not known")
     assert "ref" not in failed.fields
+
+
+# What every user name and password in these addresses is made of.
+MARK = "zq7hunter"
+NOT_ASKED = (
+    "Ollama can't be asked: the address in MYTHRA_OLLAMA_URL {}. It has to be http:// or https://, then a host's name "
+    "or IP address (an IPv6 one in square brackets), then maybe a :port and a /path of letters, digits, '.', '_', '~' "
+    "and '-', and nothing else (see docs/local-models.md). It isn't shown here, since it may hold a password"
+)
+HAS_AT = NOT_ASKED.format("has an @ in it, as one with a user name or password does, and Mythra sends neither")
+NOT_PLAIN = NOT_ASKED.format("doesn't have just a host, a port in digits (65535 at most) and a path after the //")
+# An address with a password, in forms that read as something else: a "/" in the password, an @ before that, quotes
+# kept around it, and an @ written %40 or full-width.
+WITH_A_PASSWORD = pytest.mark.parametrize(("address", "said"), [
+    (f"http://{MARK}:{MARK}/{MARK}@gpu-box:11434", HAS_AT),
+    (f"http://{MARK}:{MARK}@{MARK}?{MARK}@gpu-box:11434", HAS_AT),
+    (f'"http://{MARK}:{MARK}@gpu-box:11434"', HAS_AT),
+    (f"http://{MARK}:{MARK}%40gpu-box:11434", NOT_PLAIN),
+    (f"http://{MARK}:{MARK}\uff20gpu-box:11434", NOT_PLAIN),
+], ids=["slash-in-password", "at-then-question-mark", "in-quotes", "percent-40", "full-width-at"])
+
+
+def use_ollama_address(monkeypatch, address: str) -> list[str]:
+    """Ollama at the address, unreachable; returns where its requests were sent."""
+    settings = ollama_text.get_settings().model_copy(update={"mythra_ollama_url": address})
+    monkeypatch.setattr(ollama_text, "get_settings", lambda: settings)
+    asked = []
+
+    def fail(request, timeout):
+        asked.append(request if isinstance(request, str) else request.full_url)
+        raise urllib.error.URLError("Name or service not known")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail)
+    return asked
+
+
+def lines(caplog) -> str:
+    """Everything logged, as the log has it in each of its formats."""
+    return "\n".join(formatter.format(record) for record in caplog.records
+                     for formatter in (TextFormatter(), JsonFormatter()))
+
+
+@WITH_A_PASSWORD
+def test_a_script_step_whose_ollama_address_has_a_password_logs_nothing_of_it(
+    pipeline, project_id, monkeypatch, logged, address, said
+):
+    # Chosen while the address was a plain one: with this one the model is listed as not installed.
+    pipeline.set_model(project_id, "script", "local", "qwen3.5-9b")
+    scene = pipeline.new_scene(project_id)
+    asked = use_ollama_address(monkeypatch, address)
+    with pytest.raises(StepFailedError):
+        pipeline.run(project_id, scene, "script")
+
+    assert asked == []
+    assert MARK not in lines(logged)
+    assert pipeline.slot(project_id, scene, "script").error == OLLAMA_GONE
+    [failed] = records(logged, "step failed")
+    assert failed.levelno == logging.WARNING and not failed.exc_info
+    assert failed.fields["error"] == said and "ref" not in failed.fields
+    [call] = records(logged, "model call failed")
+    assert call.fields["error"] == f"OllamaError: {said}"
+
+
+@WITH_A_PASSWORD
+def test_a_suggestion_whose_ollama_address_has_a_password_logs_nothing_of_it(
+    client, store, monkeypatch, logged, address, said
+):
+    store.set_default_model("local", "qwen3.5-9b")
+    asked = use_ollama_address(monkeypatch, address)
+    response = client.post("/suggestions", json={"field": "title", "draft": DRAFT})
+
+    assert asked == []
+    assert MARK not in lines(logged)
+    assert (response.status_code, response.json()) == (502, {"detail": OLLAMA_GONE, "kind": "setup", "ref": None})
+    [failed] = records(logged, "provider failed")
+    assert (failed.levelno, failed.fields["error"]) == (logging.WARNING, said)
 
 
 # The API

@@ -255,14 +255,216 @@ def test_a_refusal_cut_short_is_told_by_its_code(model, monkeypatch, problem):
     assert (error.kind, str(error)) == ("busy", "Ollama refused qwen3.5:9b: HTTP 500")
 
 
-@pytest.mark.parametrize("address", ["", "ollama", "http://ollama:port"], ids=["blank", "no-scheme", "bad-port"])
-def test_a_bad_address_is_told_as_ollama_not_answering(model, monkeypatch, address):
-    # The real urllib refuses each before reaching for the network. The exact message has no address in it.
+def not_asked(wrong: str) -> str:
+    """What the log says of an address that isn't asked, after the first thing wrong with it. It has no address."""
+    return (
+        f"Ollama can't be asked: the address in MYTHRA_OLLAMA_URL {wrong}. It has to be http:// or https://, then a "
+        "host's name or IP address (an IPv6 one in square brackets), then maybe a :port and a /path of letters, "
+        "digits, '.', '_', '~' and '-', and nothing else (see docs/local-models.md). It isn't shown here, since it may "
+        "hold a password"
+    )
+
+
+NO_ADDRESS = not_asked("has no address in it")
+HAS_AT = not_asked("has an @ in it, as one with a user name or password does, and Mythra sends neither")
+NO_SCHEME = not_asked("doesn't begin with http:// or https://")
+HAS_QUERY = not_asked("has a ? or a # in it, which can't be used: a request's path is added to the address's end")
+NOT_PLAIN = not_asked("doesn't have just a host, a port in digits (65535 at most) and a path after the //")
+
+# What every user name and password in these addresses is made of. None of the fixed words has it.
+MARK = "zq7hunter"
+
+
+@pytest.fixture
+def asked(monkeypatch):
+    """Replaces Ollama with one that can't be reached, recording where a step's request, or the one for the list of
+    models, was sent."""
+    sent = []
+
+    def fail(request, timeout):
+        sent.append(request if isinstance(request, str) else request.full_url)
+        raise urllib.error.URLError("Name or service not known")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail)
+    return sent
+
+
+@pytest.mark.parametrize(("address", "said"), [
+    ("", NO_ADDRESS), ("ollama", NO_SCHEME), ("http://ollama:port", NOT_PLAIN),
+], ids=["blank", "no-scheme", "bad-port"])
+def test_a_bad_address_is_told_as_ollama_not_answering(model, monkeypatch, asked, address, said):
+    # None is asked, and the log's words have no address in them.
     use_address(monkeypatch, address)
 
     error = refused(model)
     assert (error.kind, error.message) == ("setup", GONE)
-    assert str(error).startswith(f"Ollama at {address} gave no answer to read: ")
+    assert str(error) == said
+    assert asked == []
+
+
+@pytest.mark.parametrize(("address", "said"), [
+    # A password with a "/", a "?" or a "#" in it, which reads as the start of a path.
+    (f"http://{MARK}:{MARK}/{MARK}@gpu-box:11434", HAS_AT),
+    (f"http://{MARK}:{MARK}?{MARK}@gpu-box:11434", HAS_AT),
+    (f"http://{MARK}:{MARK}#{MARK}@gpu-box:11434", HAS_AT),
+    (f"https://{MARK}:{MARK}/{MARK}@gpu-box", HAS_AT),
+    (f"{MARK}:{MARK}/{MARK}@gpu-box:11434", HAS_AT),
+    # And an @ before it.
+    (f"http://{MARK}:{MARK}@{MARK}/{MARK}@gpu-box:11434", HAS_AT),
+    (f"http://{MARK}:{MARK}@{MARK}?{MARK}@gpu-box:11434", HAS_AT),
+    (f"http://{MARK}:{MARK}@{MARK}#{MARK}@gpu-box:11434", HAS_AT),
+    (f"http://{MARK}@example.com:{MARK}/{MARK}@gpu-box:11434", HAS_AT),
+    # Something before the scheme, or a scheme that's mistyped.
+    (f'"http://{MARK}:{MARK}@gpu-box:11434"', HAS_AT),
+    (f"'http://{MARK}:{MARK}@gpu-box:11434'", HAS_AT),
+    (f"MYTHRA_OLLAMA_URL=http://{MARK}:{MARK}@gpu-box:11434", HAS_AT),
+    (f"\ufeffhttp://{MARK}:{MARK}@gpu-box:11434", HAS_AT),
+    (f"<http://{MARK}:{MARK}@gpu-box:11434>", HAS_AT),
+    (f"URL:http://{MARK}:{MARK}@gpu-box:11434", HAS_AT),
+    (f"http//{MARK}:{MARK}@gpu-box:11434", HAS_AT),
+    (f"http: //{MARK}:{MARK}@gpu-box:11434", HAS_AT),
+    # An @ that isn't written as one: urllib decodes the first, and the others are other characters.
+    (f"http://{MARK}:{MARK}%40gpu-box:11434", NOT_PLAIN),
+    (f"http://{MARK}:{MARK}\uff20gpu-box:11434", NOT_PLAIN),
+    (f"http://{MARK}:{MARK}\ufe6bgpu-box:11434", NOT_PLAIN),
+    # A user name and password written as they are.
+    (f"http://{MARK}:{MARK}@gpu-box:11434/", HAS_AT),
+    (f"http://{MARK}:{MARK}@gpu-box", HAS_AT),
+    (f"https://{MARK}@gpu-box:11434/ollama", HAS_AT),
+    (f"http://{MARK}:p@ss:{MARK}@[::1]:11434", HAS_AT),
+    (f"{MARK}:{MARK}@gpu-box:11434", HAS_AT),
+    (f"//{MARK}:{MARK}@gpu-box", HAS_AT),
+], ids=[
+    "slash-in-password", "question-mark-in-password", "hash-in-password", "slash-in-password-no-port",
+    "slash-in-password-no-scheme", "at-then-slash", "at-then-question-mark", "at-then-hash", "email-as-user-name",
+    "in-double-quotes", "in-single-quotes", "the-settings-name-first", "a-byte-order-mark-first", "in-angle-brackets",
+    "url-colon-first", "no-colon-in-scheme", "a-space-in-scheme", "percent-40", "full-width-at", "small-at",
+    "with-a-port", "no-port", "only-a-name", "an-at-in-it", "no-scheme", "no-scheme-name",
+])
+def test_an_address_that_isnt_plain_is_never_asked_or_shown(model, monkeypatch, asked, address, said):
+    use_address(monkeypatch, address)
+
+    error = refused(model)
+    assert asked == []
+    assert MARK not in str(error)
+    assert (error.kind, error.message) == ("setup", GONE)
+    assert str(error) == said
+    # Nothing of urllib's, which quotes the address it refuses, comes with it.
+    assert error.__cause__ is None
+    # Nor is it asked which models it has.
+    assert ollama_text._ask_pulled() is None
+    assert asked == []
+
+
+@pytest.mark.parametrize(("address", "asked_at"), [
+    ("http://127.0.0.1:11434", "http://127.0.0.1:11434"),
+    ("http://ollama:11434", "http://ollama:11434"),
+    ("http://host.docker.internal:11434", "http://host.docker.internal:11434"),
+    ("http://gpu-box.tail1a2b3.ts.net:11434", "http://gpu-box.tail1a2b3.ts.net:11434"),
+    ("http://gpu_box-1.lan:11434", "http://gpu_box-1.lan:11434"),
+    ("http://GPU-BOX.Example.COM.:11434", "http://GPU-BOX.Example.COM.:11434"),
+    ("http://gpu-box", "http://gpu-box"),
+    ("https://host/ollama", "https://host/ollama"),
+    ("http://gpu-box:11434/ollama/v1_2~a-b.c/", "http://gpu-box:11434/ollama/v1_2~a-b.c"),
+    ("http://[::1]:11434", "http://[::1]:11434"),
+    ("http://[fe80::1%25eth0]:11434", "http://[fe80::1%25eth0]:11434"),
+    ("http://[::ffff:10.0.0.1]:11434", "http://[::ffff:10.0.0.1]:11434"),
+    ("HTTP://gpu-box:11434", "HTTP://gpu-box:11434"),
+    (" http://gpu-box:11434/ ", "http://gpu-box:11434"),
+    ("http://gpu-box:65535", "http://gpu-box:65535"),
+    ("http://gpu-box:0", "http://gpu-box:0"),
+    # Only what could hold a password is refused: what's wrong with these is for urllib and the network to say.
+    ("http://gpu..box:11434", "http://gpu..box:11434"),
+    ("http://xn--gp-box-3ya:11434", "http://xn--gp-box-3ya:11434"),
+], ids=[
+    "ip", "name", "dotted-name", "long-name", "underscore", "upper-case-and-last-dot", "no-port", "https-and-path",
+    "path-and-port", "ipv6", "ipv6-zone", "ipv6-with-ipv4", "upper-case-scheme", "spaces-and-slash", "highest-port",
+    "port-0", "empty-part-in-name", "international-name-encoded",
+])
+def test_a_plain_address_is_asked_as_its_written(model, monkeypatch, address, asked_at):
+    use_address(monkeypatch, address)
+    asked = []
+
+    def answer(request, timeout):
+        if isinstance(request, str):
+            asked.append(request)
+            return Listing(request, "qwen3.5:9b")
+        asked.append(request.full_url)
+        return Response(json.dumps({"message": {"role": "assistant", "content": "a reply"}}).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", answer)
+
+    assert LocalTextClient(model).generate(TextInput("Write a scene")) == "a reply"
+    assert ollama_text._ask_pulled() == {"qwen3.5:9b"}
+    assert asked == [f"{asked_at}/api/chat", f"{asked_at}/api/tags"]
+
+
+@pytest.mark.parametrize(("address", "said"), [
+    ("   ", NO_ADDRESS),
+    ("gpu-box:11434", NO_SCHEME),
+    ("http//gpu-box:11434", NO_SCHEME),
+    ("http:/gpu-box:11434", NO_SCHEME),
+    ("//gpu-box:11434", NO_SCHEME),
+    ('"http://gpu-box:11434"', NO_SCHEME),
+    ("MYTHRA_OLLAMA_URL=http://gpu-box:11434", NO_SCHEME),
+    ("\ufeffhttp://gpu-box:11434", NO_SCHEME),
+    ("http\u017f://gpu-box:11434", NO_SCHEME),
+    ("file:///srv/ollama", NO_SCHEME),
+    ("ftp://gpu-box", NO_SCHEME),
+    ("http://gpu-box:11434?key=abc", HAS_QUERY),
+    ("http://gpu-box:11434/?key=abc", HAS_QUERY),
+    ("http://gpu-box:11434/#frag", HAS_QUERY),
+    ("http://gpu-box:11434/a@b", HAS_AT),
+    ("http://", NOT_PLAIN),
+    ("http://gpu-box:", NOT_PLAIN),
+    ("http://gpu-box:+80", NOT_PLAIN),
+    ("http://gpu-box:11_434", NOT_PLAIN),
+    ("http://gpu-box:65536", NOT_PLAIN),
+    ("http://gpu-box:99999", NOT_PLAIN),
+    ("http://gpu box:11434", NOT_PLAIN),
+    ("http://gp\u00fc-box:11434", NOT_PLAIN),
+    ("http://[fe80::1%eth0]:11434", NOT_PLAIN),
+    ("http://gpu-box:11434/a%20b", NOT_PLAIN),
+    ("http://gpu-box:11434/a:b", NOT_PLAIN),
+    ("http://gpu-box:11434/a;b", NOT_PLAIN),
+    ("http://gpu-box:11434/a+b", NOT_PLAIN),
+    ("http://gpu-box:11434/a\n/b", NOT_PLAIN),
+], ids=[
+    "only-spaces", "no-scheme", "no-colon-in-scheme", "one-slash", "no-scheme-name", "in-quotes",
+    "the-settings-name-first", "a-byte-order-mark-first", "long-s-in-https", "a-file", "ftp", "query",
+    "query-after-slash", "fragment", "at-in-path", "no-host", "empty-port", "signed-port", "underscore-in-port",
+    "port-over-the-highest", "port-far-over", "space-in-name", "international-name", "zone-not-encoded",
+    "percent-in-path", "colon-in-path", "semicolon-in-path", "plus-in-path", "line-break-in-path",
+])
+def test_what_the_address_may_not_be(model, monkeypatch, asked, address, said):
+    use_address(monkeypatch, address)
+
+    error = refused(model)
+    assert (error.kind, error.message, str(error)) == ("setup", GONE, said)
+    assert error.__cause__ is None
+    assert ollama_text._ask_pulled() is None
+    assert asked == []
+
+
+def test_an_address_urllib_cant_read_is_told_in_its_words(model, monkeypatch, asked):
+    # The real urllib refuses what's in the square brackets before anything is asked. What it quotes is the host,
+    # which is in the log anyway.
+    use_address(monkeypatch, "http://[::1::]:11434")
+
+    error = refused(model)
+    assert (error.kind, error.message) == ("setup", GONE)
+    assert str(error).startswith("Ollama at http://[::1::]:11434 gave no answer to read: ValueError: ")
+    assert asked == []
+
+
+def test_a_proxys_address_isnt_quoted(model, monkeypatch):
+    # What http.client says of a proxy's address it can't read, or of one a redirect sent it on to, has a piece of it.
+    use_address(monkeypatch, "http://gpu-box:11434")
+    failing(monkeypatch, http.client.InvalidURL(f"nonnumeric port: '{MARK}'"))
+
+    error = refused(model)
+    assert (error.kind, error.message) == ("setup", GONE)
+    assert str(error) == "Ollama at http://gpu-box:11434 gave no answer to read: InvalidURL"
 
 
 @pytest.mark.parametrize("problem", [
@@ -296,6 +498,18 @@ def test_missing_when_ollama_isnt_answering(model, ollama):
     assert LocalTextClient.service_missing(model) == WITHOUT_OLLAMA
     # The setting is named, not the address in it.
     assert "MYTHRA_OLLAMA_URL" in WITHOUT_OLLAMA and "docs/local-models.md" in WITHOUT_OLLAMA
+
+
+def test_missing_when_the_address_isnt_one_to_ask(model, monkeypatch):
+    use_address(monkeypatch, f"http://{MARK}:{MARK}@gpu-box:11434")
+    monkeypatch.setattr(ollama_text, "pulled", lambda: pytest.fail("Ollama was asked which models it has"))
+
+    # Neither the address nor what's wrong with it: everyone who can choose a model sees this.
+    assert LocalTextClient.service_missing(model) == (
+        "Not installed on this server: the local text model runs on Ollama, and the address in MYTHRA_OLLAMA_URL isn't "
+        "one Mythra can ask. It has to be like http://host:11434, with no user name, password or ?query (see "
+        "docs/local-models.md)"
+    )
 
 
 def test_missing_when_the_model_isnt_pulled(model, ollama):
@@ -419,8 +633,22 @@ def test_anything_but_a_list_of_models_is_no_answer(monkeypatch, answer):
     assert ollama_text._ask_pulled() is None
 
 
+def test_an_address_with_a_password_isnt_asked_which_models_it_has(monkeypatch):
+    use_address(monkeypatch, "http://user:secret@gpu-box:11434")
+    asked = []
+
+    def answer(url, timeout):
+        asked.append(url)
+        return Listing(url, "qwen3.5:9b")
+
+    monkeypatch.setattr(urllib.request, "urlopen", answer)
+
+    assert ollama_text._ask_pulled() is None
+    assert asked == []
+
+
 def test_a_blank_address_is_no_answer(monkeypatch):
-    # The real urlopen refuses it before reaching for the network.
+    # It isn't asked: the real urlopen is never called.
     blank = get_settings().model_copy(update={"mythra_ollama_url": ""})
     monkeypatch.setattr(ollama_text, "get_settings", lambda: blank)
 

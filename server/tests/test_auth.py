@@ -1,13 +1,16 @@
 import re
 
 import pytest
+from conftest import not_storable
 from fastapi.testclient import TestClient
 from sqlalchemy import func, update
 
 from server.api.app import create_app
+from server.api.deps import UNSTORABLE_TEXT
 from server.auth import users as users_module
 from server.auth.users import ADMIN_USERNAME, AuthenticationError, hash_password, verify_password
 from server.db.tables import SessionRow
+from server.production import failures
 
 PASSWORD = "correct horse battery"
 NEW_PASSWORD = "staple and a new horse"
@@ -135,6 +138,71 @@ def test_usernames_are_unique(users, alice):
 def test_login_request_is_validated(client):
     assert client.post("/auth/login", json={"username": "alice"}).status_code == 422
     assert client.post("/auth/login", json={"username": "a", "password": "x" * 1025}).status_code == 422
+
+
+JSON = {"Content-Type": "application/json"}
+
+
+def test_a_login_with_text_the_database_cant_hold_is_refused_before_anyone_is_looked_up(
+    client, users, alice, monkeypatch, caplog
+):
+    caplog.set_level("WARNING", logger="server")
+    monkeypatch.setattr(failures, "new_reference", lambda: "abc123")
+    looked_up = []
+    login = users.login
+    monkeypatch.setattr(users, "login", lambda *given: looked_up.append(given) or login(*given))
+
+    # A NUL, which the database can't be asked for: in the username, where alice's own comes before it, and in the
+    # password, which is only hashed, since the rule is every text's.
+    for sent, field in (
+        ({"username": "alice\x00", "password": PASSWORD}, "username"),
+        ({"username": "\x00", "password": PASSWORD}, "username"),
+        ({"username": "alice", "password": PASSWORD + "\x00"}, "password"),
+    ):
+        refused = client.post("/auth/login", json=sent)
+        assert (refused.status_code, refused.json()) == (
+            422, {"detail": not_storable("body", field), "ref": "abc123", "outdated": False}), sent
+    # Half of a surrogate pair, which JSON can write alone and which isn't a character: in a value, and in a name,
+    # which the answer doesn't repeat.
+    for sent, place in (
+        (rb'{"username": "alice\ud800", "password": "p"}', ("body", "username")),
+        (rb'{"username": "alice", "password": "\udfff"}', ("body", "password")),
+        (rb'{"alice\ud800": 1}', ("body", "[key]")),
+    ):
+        refused = client.post("/auth/login", content=sent, headers=JSON)
+        assert (refused.status_code, refused.json()["detail"]) == (422, not_storable(*place)), sent
+    assert looked_up == []
+    # The log says where each was, and never the text.
+    assert [(record.getMessage(), record.fields["path"]) for record in caplog.records] == [
+        ("request refused", "/auth/login")] * 6
+    assert [record.fields["error"] for record in caplog.records] == [
+        f"body.{name}: {UNSTORABLE_TEXT}" for name in ("username", "username", "password", "username", "password",
+                                                       "[key]")
+    ]
+
+    # A username too long for an account is refused as it was, by the field's own rule.
+    long = client.post("/auth/login", json={"username": "a" * 65, "password": PASSWORD})
+    assert (long.status_code, long.json()["detail"][0]["type"]) == (422, "string_too_long")
+    # A NUL's escape typed out, in six characters, is text like any other: nobody's username.
+    typed = client.post("/auth/login", json={"username": "alice\\u0000", "password": PASSWORD})
+    assert (typed.status_code, typed.json()) == (401, {"detail": "Wrong username or password"})
+    assert looked_up == [("alice\\u0000", PASSWORD)]
+    log_in(client)
+
+
+def test_a_password_with_text_the_database_cant_hold_isnt_set(client, users, alice):
+    token = log_in(client)
+    for headers in (bearer(token), {}):
+        for sent, field in (
+            ({"current_password": PASSWORD, "new_password": NEW_PASSWORD + "\x00"}, "new_password"),
+            ({"current_password": PASSWORD + "\x00", "new_password": NEW_PASSWORD}, "current_password"),
+        ):
+            # The text is looked at before the session is, so it's the answer with no login too.
+            refused = client.post("/auth/password", headers=headers, json=sent)
+            assert (refused.status_code, refused.json()["detail"]) == (422, not_storable("body", field)), sent
+    # Nothing changed.
+    assert users.login("alice", PASSWORD).user.username == "alice"
+    assert client.get("/auth/me", headers=bearer(token)).status_code == 200
 
 
 def test_store_raises_authentication_errors(users, alice):

@@ -1,11 +1,15 @@
 """What routes get injected: the app's pipeline, job queue and users, the checks that an edit can be saved beside what
 the project's jobs are generating, the logged-in user (required on every route but logging in, see create_app), the
-project a path names, read as an ID a project can have before anything asks the database for it, and in a public demo,
-the checks that a guest reaches only their own projects and stays within what they may use."""
+project a path names, read as an ID a project can have before anything asks the database for it, the check that every
+text a request sends is text the database can hold, and in a public demo, the checks that a guest reaches only their
+own projects and stays within what they may use."""
 
+import re
+from collections.abc import Iterable, Iterator
 from typing import Annotated, Any
 
-from fastapi import Depends, Request
+from fastapi import Depends, Request, params
+from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import Field, TypeAdapter, ValidationError
 
@@ -232,6 +236,107 @@ def require_own_project(request: Request, user: ActiveUserDep, pipeline: Pipelin
 
 # Added to every router but /auth in create_app, beside LoggedIn.
 OwnProject = Depends(require_own_project)
+
+
+# Text the database can't hold, wherever it would be saved or looked up: a NUL, and half of a surrogate pair, which
+# isn't a character (JSON can write one alone, as "\ud800"). PostgreSQL takes neither in text or in JSON, so text with
+# one fails there rather than be saved or find nothing, and a 422 that quoted half a pair couldn't be written.
+_UNSTORABLE = re.compile(r"[\x00\ud800-\udfff]")
+UNSTORABLE_TEXT = "Text can't have a NUL or half of a surrogate pair in it"
+# Where in a request such text is: the names and positions that lead to it, as FastAPI's problems say where ("loc").
+Place = tuple[str | int, ...]
+# Stands for a name that has it itself (a mapping's key, a query's name), as pydantic marks a key; the name isn't
+# repeated.
+KEY = "[key]"
+
+
+def unstorable_place(value: Any) -> Place | None:
+    """Where a value read from JSON has text the database can't hold: the first such text in it, in the order it was
+    sent, down through its lists and mappings, a mapping's names before what's under them; None when it has none. It
+    keeps the lists and mappings it's inside of itself rather than call itself for each, since json reads a body
+    nested deeper than Python's calls can be. And it looks at each part as it comes to it rather than set them all
+    aside first, which took a long list several times as long."""
+    # Each list or mapping it's inside of, the outermost first: where that one is, and those of its parts not looked
+    # at yet, by name or position. The value itself stands as the one part of a list, which the answer leaves out.
+    inside: list[tuple[Any, Iterator[tuple[str | int, Any]]]] = [(None, iter(enumerate((value,))))]
+    while inside:
+        at, parts = inside[-1]
+        for name, part in parts:
+            if isinstance(part, str):
+                if _UNSTORABLE.search(part):
+                    return _written_out((at, name))[1:]
+            elif isinstance(part, dict):
+                if any(map(_UNSTORABLE.search, part)):
+                    return _written_out(((at, name), KEY))[1:]
+                inside.append(((at, name), iter(part.items())))
+                break
+            elif isinstance(part, list):
+                inside.append(((at, name), iter(enumerate(part))))
+                break
+        else:
+            inside.pop()
+    return None
+
+
+def _written_out(at: Any) -> Place:
+    """A place as unstorable_place keeps it while it looks (the last name with the place before it, back to None)."""
+    names = []
+    while at is not None:
+        at, name = at
+        names.append(name)
+    return tuple(reversed(names))
+
+
+def _unstorable_among(where: str, named: Iterable[tuple[str, Any]]) -> Place | None:
+    """The same among what a request sends by name: a path's parameters, a query's, a form's fields (a file isn't
+    text)."""
+    for name, text in named:
+        if _UNSTORABLE.search(name):
+            return (where, KEY)
+        if isinstance(text, str) and _UNSTORABLE.search(text):
+            return (where, name)
+    return None
+
+
+async def _unstorable_in_body(request: Request) -> Place | None:
+    """The same in the body of a route that takes one: a form's fields, or JSON. FastAPI has read it by now, and the
+    request keeps what was read (the form with its files where they were put, unread; the JSON), so nothing is read
+    twice; a route that takes no body reads none."""
+    field = request.scope["route"].body_field
+    if field is None:
+        return None
+    # How FastAPI itself tells a route that reads a form (get_request_handler in fastapi/routing.py).
+    if isinstance(field.field_info, params.Form):
+        return _unstorable_among("body", (await request.form()).multi_items())
+    try:
+        body = await request.json()
+    except (ValueError, RecursionError):
+        # No JSON that can be read. FastAPI reads a body as JSON only when it's sent as JSON, and gives the route
+        # anything else as it came, which the route refuses: such a body is read here for the first time, and one
+        # that isn't JSON either, or nothing at all, is left to the route.
+        return None
+    place = unstorable_place(body)
+    return None if place is None else ("body", *place)
+
+
+async def require_storable_text(request: Request) -> None:
+    """Every text a request sends is text the database can hold: its path's parameters, its query and its body, a
+    mapping's keys too. One that isn't is refused as a value the API doesn't take (422, see _invalid_request in
+    server/api/app.py), saying where the first is and not what it is, before the route or its own checks read any of
+    it. A password is held to it as well, though it's only hashed: the rule is every text's."""
+    place = (
+        _unstorable_among("path", request.path_params.items())
+        or _unstorable_among("query", request.query_params.multi_items())
+        or await _unstorable_in_body(request)
+    )
+    if place is not None:
+        raise RequestValidationError([{"type": "text_not_storable", "loc": place, "msg": UNSTORABLE_TEXT}])
+
+
+# Added to every router in create_app, /auth's too. It comes after the checks above where there are any: who asks is
+# answered first, a project's ID with a NUL is a project that isn't there (PossibleProject), and a guest is told of a
+# project or a job that isn't theirs before anything else. None of those asks the database for a request's text.
+StorableText = Depends(require_storable_text)
 
 
 def require_project_room(user: ActiveUserDep, pipeline: PipelineDep, demo: DemoDep) -> None:

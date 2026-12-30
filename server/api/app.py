@@ -12,7 +12,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from server.api.deps import LoggedIn, OwnProject, PossibleProject
+from server.api.deps import LoggedIn, OwnProject, PossibleProject, StorableText
 from server.api.routes import route_modules
 from server.auth.users import AuthenticationError, PasswordChangeRequiredError, UserStore
 from server.clients.base_client import BaseClient, ClientNotFoundError
@@ -82,9 +82,11 @@ def create_app(
             continue
         # Everything needs a user with their own password, a path whose project, if it names one, has an ID a project
         # can have, and a user who may reach that project, in that order: except the routes of a module that sets
-        # PUBLIC (logging in, and what a visitor needs to know before it).
+        # PUBLIC (logging in, and what a visitor needs to know before it). Then every route, a public one too, needs
+        # text the database can hold, before it reads anything else of the request.
         public = getattr(module, "PUBLIC", False)
-        app.include_router(module.router, dependencies=[] if public else [LoggedIn, PossibleProject, OwnProject])
+        checks = [] if public else [LoggedIn, PossibleProject, OwnProject]
+        app.include_router(module.router, dependencies=[*checks, StorableText])
     return app
 
 
@@ -128,7 +130,8 @@ def _provider_error(request: Request, error: Exception) -> JSONResponse:
 def _invalid_request(request: Request, error: Exception) -> JSONResponse:
     """A request whose values the API doesn't take: 422, with each problem as detail, as FastAPI gives it, and a
     reference to its log line. The client checks what it sends, so one is a bug in it, or a page opened before the API
-    changed (outdated: it sent a field the API doesn't know, or left out one it needs)."""
+    changed (outdated: it sent a field the API doesn't know, or left out one it needs). Text the database can't hold
+    is one too (require_storable_text in server/api/deps.py), which says where the text is and leaves it out."""
     assert isinstance(error, RequestValidationError)
     problems = jsonable_encoder(error.errors())
     outdated = any(problem.get("type") in ("extra_forbidden", "missing") for problem in problems)

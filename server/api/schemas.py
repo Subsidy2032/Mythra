@@ -103,7 +103,7 @@ class ProjectCreate(Body):
     style: str = ""
     aspect_ratio: AspectRatio = "16:9"
     loudness: LoudnessTarget = "web"
-    # Made from the title when left out.
+    # Made from the title when left out. A demo's guest can't give one.
     id: Id | None = None
     # The model every step of a type uses, by type; the others use the catalog's default model of their type.
     models: dict[ModelType, ModelChoiceIn] = {}

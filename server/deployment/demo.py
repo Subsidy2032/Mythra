@@ -54,7 +54,8 @@ class DemoConfigError(ValueError):
 
 
 class DemoLimitError(ValueError):
-    """A guest asked for more than the demo allows them (a project, a scene, room for an upload)."""
+    """A guest asked for more than the demo allows them (a project, a scene, room for an upload, a project ID of their
+    own choosing)."""
 
 
 class DemoFullError(Exception):

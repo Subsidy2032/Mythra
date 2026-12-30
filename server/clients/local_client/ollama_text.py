@@ -56,44 +56,81 @@ PROXY_WAITED = (
 
 
 class OllamaError(ProviderError):
-    """Ollama couldn't be reached, refused the request, or stopped before it answered. It runs beside Mythra, so it not
-    being there, or not having the model, is Mythra's setup, with advice on what to do about it. Once it took the
-    request, being too slow or stopping partway is busy: trying again may work. Being too slow has advice too, for when
-    it doesn't."""
+    """Ollama couldn't be reached, refused the request, or stopped before it answered, or its address isn't one that's
+    asked. It runs beside Mythra, so it not being there, or not having the model, is Mythra's setup, with advice on what
+    to do about it. Once it took the request, being too slow or stopping partway is busy: trying again may work. Being
+    too slow has advice too, for when it doesn't."""
 
     PROVIDER = "The local text model"
 
 
+# The only addresses that are asked: http or https, a host's name or IP address (an IPv6 one in square brackets, the %
+# before its zone written %25), maybe a port in digits, and maybe a path of letters, digits, ".", "_", "~" and "-"
+# between slashes. Nothing in one can be a user name, a password or a key, which people do write into an address
+# (http://user:password@host, or ?key= after it): urllib takes what's before an @ for part of the host's name, turns a
+# %40 in it into an @, and quotes what it can't read in what it raises, so the log had them. A password can't be told
+# from a path by the text, since it can have a "/", a "?" or a "#" in it, so nothing that could be either is let
+# through. It isn't a check that the address is right: urllib and the network say that of the ones asked.
+# Matched with fullmatch, since $ also matches before a last line break, and without flags, since ignoring case lets
+# a letter from outside ASCII through (U+017F, the long s, for the s of https).
+_SCHEME = re.compile(r"[Hh][Tt][Tt][Pp][Ss]?://")
+_ADDRESS = re.compile(
+    _SCHEME.pattern
+    + r"(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+(?:%25[A-Za-z0-9._~-]+)?\])"
+    r"(?::(?P<port>[0-9]{1,5}))?"
+    r"(?:/[A-Za-z0-9._~/-]*)?"
+)
+# The highest port there is. Five digits can say more.
+HIGHEST_PORT = 65535
+
+# What the log says of an address that isn't asked: the first thing wrong with it, then what it has to be. Every word
+# is fixed. The address isn't shown, in whole or in part, since any part of one that isn't plain may be a password.
+NO_ADDRESS = "has no address in it"
+HAS_AT = "has an @ in it, as one with a user name or password does, and Mythra sends neither"
+NO_SCHEME = "doesn't begin with http:// or https://"
+HAS_QUERY = "has a ? or a # in it, which can't be used: a request's path is added to the address's end"
+NOT_PLAIN = "doesn't have just a host, a port in digits (65535 at most) and a path after the //"
+ADDRESS_FORM = (
+    "It has to be http:// or https://, then a host's name or IP address (an IPv6 one in square brackets), then maybe a "
+    ":port and a /path of letters, digits, '.', '_', '~' and '-', and nothing else (see docs/local-models.md). It "
+    "isn't shown here, since it may hold a password"
+)
+
+
 def address() -> str:
     """Where Ollama is (MYTHRA_OLLAMA_URL), without what a request drops from it, so it can be compared with where an
-    answer came from."""
-    return get_settings().mythra_ollama_url.strip().rstrip("/")
+    answer came from. Only an address that's plainly one (_ADDRESS) is returned. Any other raises an OllamaError whose
+    words are fixed and have nothing of the address in them. Everything that reads the setting does it here, so an
+    address that isn't asked reaches neither urllib nor the log."""
+    written = get_settings().mythra_ollama_url.strip()
+    where = written.rstrip("/")
+    found = _ADDRESS.fullmatch(where)
+    if found is None or int(found["port"] or 0) > HIGHEST_PORT:
+        raise OllamaError(
+            "setup",
+            f"Ollama can't be asked: the address in MYTHRA_OLLAMA_URL {_whats_wrong(written)}. {ADDRESS_FORM}",
+            advice=START_OLLAMA,
+        )
+    return where
 
 
-# A user name or password before the host, up to the last @ there. It goes by the text, not by what a URL is, so an
-# address that isn't one (without a scheme, or with one slash after it) is covered too.
-_LOGIN = re.compile(r"^((?:[A-Za-z][A-Za-z0-9+.-]*:)?/+)?[^/?#]*@")
-
-
-def _without_login(url: str) -> str:
-    """The address without a user name or password before its host, as the log has it."""
-    return _LOGIN.sub(r"\1", url)
+def _whats_wrong(written: str) -> str:
+    """The first thing wrong with an address that isn't asked, as one of the fixed texts above."""
+    if not written.strip("/"):
+        return NO_ADDRESS
+    if "@" in written:
+        return HAS_AT
+    if _SCHEME.match(written) is None:
+        return NO_SCHEME
+    if "?" in written or "#" in written:
+        return HAS_QUERY
+    return NOT_PLAIN
 
 
 def chat(model: str, prompt: str, seed: int | None, *, think: bool) -> str:
     """The model's answer to the prompt, after thinking if asked to (the thinking isn't returned); the same seed and
     prompt give the same answer."""
     url = address()
-    shown = _without_login(url)
-    if shown != url:
-        # Before anything is asked: urllib takes them for part of the host's name, so the address never works, and
-        # quotes it in what it raises. The lines below that have the address count on it having neither.
-        raise OllamaError(
-            "setup",
-            f"Ollama at {shown} can't be asked: its address has a user name or password before the host, which can't "
-            "be used (left out here)",
-            advice=START_OLLAMA,
-        )
     options: dict[str, int] = {"num_ctx": CONTEXT_TOKENS}
     if seed is not None:
         options["seed"] = seed
@@ -108,7 +145,8 @@ def chat(model: str, prompt: str, seed: int | None, *, think: bool) -> str:
         "options": options,
     }
     try:
-        # Inside the try, since it refuses an address that isn't a URL.
+        # Inside the try, since it refuses an address it can't read, such as square brackets around what isn't an IP
+        # address.
         request = urllib.request.Request(
             f"{url}/api/chat", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}
         )
@@ -124,10 +162,12 @@ def chat(model: str, prompt: str, seed: int | None, *, think: bool) -> str:
         advice = TOO_SLOW if isinstance(error, TimeoutError) else None
         raise OllamaError("busy", f"Ollama at {url} {not_reached(error)}", advice=advice) from error
     except (ValueError, KeyError, TypeError, http.client.HTTPException) as error:
-        # The address isn't one, or what answers at it doesn't speak HTTP or JSON, or not as Ollama does, so isn't it.
+        # urllib can't read the address (though address() let it through) or a proxy's, or what answers there doesn't
+        # speak HTTP or JSON, or not as Ollama does, so isn't it.
         said = type(error).__name__
-        if not isinstance(error, http.client.HTTPException) or isinstance(error, http.client.InvalidURL):
-            # Another HTTPException's text can be the answer's first line, which is the other server's words.
+        if not isinstance(error, http.client.HTTPException):
+            # An HTTPException's text can be the answer's first line, which is the other server's words, or quote an
+            # address that isn't MYTHRA_OLLAMA_URL's and may hold a password: a proxy's, or one it was sent on to.
             said = f"{said}: {error}"
         raise OllamaError("setup", f"Ollama at {url} gave no answer to read: {said}", advice=START_OLLAMA) from error
 
@@ -169,16 +209,14 @@ def how_to_pull(model: str) -> str:
 def _ask_pulled() -> frozenset[str] | None:
     """The tags of the models pulled into Ollama, or None when it doesn't answer as Ollama does, or the address
     redirects: a redirect is followed here, but not by a step's POST, so the address has to be the one that answers.
-    An address with a user name or password before the host is no answer either: it isn't asked, here or by a step."""
-    where = address()
-    if _without_login(where) != where:
-        return None
-    url = f"{where}/api/tags"
+    An address that address() refuses is no answer either: it isn't asked, here or by a step."""
     try:
+        # Inside the try: this runs in PulledModels' thread, where an error that nothing catches is only printed.
+        url = f"{address()}/api/tags"
         with urllib.request.urlopen(url, timeout=LIST_SECONDS) as response:
             tags = frozenset(model["name"] for model in json.load(response)["models"])
             return tags if response.url == url else None
-    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
+    except (OllamaError, OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
         return None
 
 

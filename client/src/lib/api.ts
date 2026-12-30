@@ -648,8 +648,8 @@ export type UnavailableKind = "retired" | "no_client" | "not_run" | "not_install
 /**
  * The model one of a project's steps would call if it ran now: the one saved for it, or its type's default. unavailable
  * says why the step can't run it here, null when it can: unlike a Model's, it's null for a model that's only not
- * offered any more (retired, or dropped by its client), which still runs, so "no_client" here is a platform without a
- * client at all, and "retired" is never said.
+ * offered any more (retired, or dropped by its client), which still runs, so "no_client" here is a model that no client
+ * can run at all, and "retired" is never said.
  */
 export type StepModel = {
   step: string;
@@ -898,9 +898,10 @@ export type ProjectRules = {
   audio_extensions: string[];
   // The extensions of the files that can be uploaded as a take, by the media of its step; none for what can't be.
   upload_extensions: Partial<Record<StepInfo["media"], string[]>>;
-  // The largest file that can be uploaded as a take, and the longest sound an uploaded file can hold, which the API
-  // knows once it has read the file.
+  // The largest file that can be uploaded as a take, the largest when it's captions (which have a smaller limit of
+  // their own), and the longest sound an uploaded file can hold, which the API knows once it has read the file.
   max_upload_bytes: number;
+  max_caption_bytes: number;
   max_sound_seconds: number;
   // A model is chosen for each type, for every step of that type.
   model_types: ModelType[];

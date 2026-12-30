@@ -36,6 +36,11 @@ class LocalImageClient(LocalClient[ImageInput, bytes], model_type=ModelType.IMAG
         ),
     )
 
+    @classmethod
+    def still_runs(cls, model_id: str) -> bool:
+        # generate() looks the model's repository up by its ID.
+        return model_id in REPOS
+
     def generate(self, input_data: ImageInput, seed: int | None = None) -> bytes:
         width, height = SIZES[input_data.aspect_ratio or DEFAULT_ASPECT_RATIO]
         return qwen_image.generate(

@@ -7,7 +7,14 @@ from cryptography.fernet import Fernet
 from sqlalchemy import update
 from test_demo import as_guest, create, demo_app
 
-from server.clients.local_client import ollama_text
+from server.clients.base_client import BaseClient
+from server.clients.local_client import (
+    local_image_client,
+    local_music_client,
+    local_text_client,
+    local_video_client,
+    ollama_text,
+)
 from server.clients.local_client.local_client import LocalClient
 from server.clients.local_client.local_text_client import WITHOUT_OLLAMA
 from server.constants.ai_platforms import Model, ModelType
@@ -188,6 +195,40 @@ def test_a_model_whose_platform_has_no_client_any_more_says_so(client, store, pr
     }
 
 
+@pytest.mark.parametrize(
+    ("step", "model_type", "entries"),
+    [
+        ("keyframe", ModelType.IMAGE, local_image_client.REPOS),
+        ("video", ModelType.VIDEO, local_video_client.REPOS),
+        ("music", ModelType.MUSIC, local_music_client.REPOS),
+        ("script", ModelType.TEXT, local_text_client.TAGS),
+    ],
+)
+def test_a_local_model_its_client_cant_run_any_more_says_so(client, store, project_id, monkeypatch, step, model_type,
+                                                            entries):
+    # Retired, and its repository or Ollama tag taken out of its client with it: a step would fail looking it up.
+    store.add_model(Model("local", "old-local", model_type, retired=True))
+    save_model(store, project_id, step, "local", "old-local")
+
+    assert cant_run(client, project_id) == {
+        step: ("local/old-local", "No client runs local/old-local any more", "no_client"),
+    }
+
+    # While the client keeps what the model needs, a step still runs it, so nothing is said, as of any retired model.
+    monkeypatch.setitem(entries, "old-local", next(iter(entries.values())))
+
+    assert cant_run(client, project_id) == {}
+
+
+def test_every_model_a_client_lists_is_one_it_can_run():
+    # A listed model that its own client couldn't run would be said to run by nothing: that's a slip in the client.
+    cant = [
+        str(model) for client in BaseClient._registry.values() for model in client.MODELS
+        if not client.still_runs(model.id)
+    ]
+    assert cant == []
+
+
 def test_a_step_without_a_model_of_its_own_says_its_types_default(client, store, db_sessions, project_id):
     project = store.load_project(project_id)
     del project.model_choices["lipsync"]
@@ -208,6 +249,11 @@ def test_a_demo_says_which_of_a_projects_models_it_doesnt_run(pipeline, queue, u
     # Made before this was a demo, on the kit's models and the local text model.
     before = kit_project(pipeline, "Made Before")
     save_model(store, before, "script", "local", "qwen3.5-9b")
+    # One whose provider's key isn't set, and one that no client runs: the demo's reason comes before a key's, and
+    # that nothing can run it before the demo's.
+    save_model(store, before, "lipsync", "sync", "sync-3")
+    store.add_model(Model("no-client", "some-video", ModelType.VIDEO))
+    save_model(store, before, "video", "no-client", "some-video")
     users.create_user("admin", "admin-password")
     monkeypatch.setattr(ollama_text, "pulled", lambda: pytest.fail("The demo asked Ollama which models it has"))
     with demo_app(pipeline, queue, users) as client:
@@ -226,6 +272,7 @@ def test_a_demo_says_which_of_a_projects_models_it_doesnt_run(pipeline, queue, u
         admin = {"Authorization": f"Bearer {users.login('admin', 'admin-password').token}"}
         said = step_models(client, before, headers=admin)
     assert said["script"] == ("local/qwen3.5-9b", NOT_IN_DEMO, "not_run")
+    assert said.pop("video") == ("no-client/some-video", "No client runs no-client/some-video any more", "no_client")
     assert said == {step: (model, NOT_IN_DEMO, "not_run") for step, model in {
-        **KIT_STEPS, "script": "local/qwen3.5-9b",
-    }.items()}
+        **KIT_STEPS, "script": "local/qwen3.5-9b", "lipsync": "sync/sync-3",
+    }.items() if step != "video"}

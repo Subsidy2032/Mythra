@@ -8,9 +8,10 @@ torch, diffusers and the rest are imported inside the functions: they're the opt
 rest of the server must import without them.
 """
 
+import io
 from typing import Any
 
-from server.clients.local_client.local_audio import read_samples, to_mp3
+from server.clients.local_client.local_audio import to_mp3
 from server.clients.local_client.local_models import LOCAL_MODELS
 
 SAMPLE_RATE = 48000
@@ -35,6 +36,24 @@ def _load(repo: str, revision: str) -> Any:
     # Decodes long scores in pieces, so memory doesn't grow with their length.
     pipeline.vae.enable_tiling()
     return pipeline
+
+
+def read_samples(data: bytes, sample_rate: int) -> Any:
+    """An audio file (WAV, FLAC, Ogg, Opus or MP3) as a float32 array of shape (channels, samples) at sample_rate,
+    in stereo. M4A can't be read without ffmpeg, so it's refused."""
+    import numpy as np
+    import soundfile
+    import soxr
+
+    try:
+        samples, rate = soundfile.read(io.BytesIO(data), dtype="float32", always_2d=True)
+    except soundfile.LibsndfileError as error:
+        raise ValueError(f"The audio can't be read (WAV, FLAC, Ogg, Opus and MP3 can): {error}") from error
+    if rate != sample_rate:
+        samples = soxr.resample(samples, rate, sample_rate)
+    if samples.shape[1] == 1:
+        samples = np.repeat(samples, 2, axis=1)
+    return np.ascontiguousarray(samples[:, :2].T)
 
 
 def generate(

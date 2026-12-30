@@ -182,6 +182,28 @@ def test_a_job_is_cancelled_while_it_waits(pipeline, queue, worker, clock, proje
     assert (slot.takes, slot.error) == ([], None)
 
 
+def test_a_job_cancelled_during_a_request_thats_put_off_for_a_rate_limit_is_cancelled(pipeline, queue, worker, clock,
+                                                                                      project_id, kit):
+    scene = scripted_scene(pipeline, project_id)
+    job = queue.enqueue_run(project_id, scene, "run", step="voice", shot="shot_01")
+
+    def cancel_then_refuse(request):
+        queue.request_cancel(job.id)
+        raise rate_limited(200)
+
+    kit.handlers[ModelType.SPEECH] = cancel_then_refuse
+
+    finished = worker.run_job()
+
+    # Not succeeded, though it was the job's one target: the line was put off, not made, so the cancel left it unmade.
+    assert (finished.status, finished.cancel_requested, finished.error) == ("cancelled", True, None)
+    assert (finished.progress, finished.waiting) == ([], [])
+    # Asked once, and it ends at the next look rather than wait.
+    assert (len(kit.calls_of(ModelType.SPEECH)), clock.now) == (1, 0)
+    slot = pipeline.slot(project_id, scene, "voice", shot="shot_01")
+    assert (slot.takes, slot.error) == ([], None)
+
+
 @pytest.mark.parametrize("waited", [0, 200], ids=["in the wait", "as it ends"])
 @pytest.mark.parametrize("queued", ["step", "scene"])
 def test_a_worker_told_to_stop_submits_nothing_after_a_wait(pipeline, queue, worker, clock, project_id, kit, queued,

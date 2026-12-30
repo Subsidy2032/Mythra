@@ -128,10 +128,11 @@ class Job(Record):
         """Whether the job, unfinished, may still work on an output (needs_work: whether the output needs work now):
         what it runs, as far as the output needs it. It's covers() in client/src/lib/scene-board.ts, for the server,
         but for a job asked to cancel: the board counts that one only for what it's generating, since it starts
-        nothing more (JobQueue.start_generation), and this counts all it runs until it ends. A worker reads what's
-        being generated before it reads the jobs (Worker._claim and _candidates), so a target that such a job started
-        on another worker between the two, just before it was asked to cancel, is waited for only through this.
-        Counting the job until it ends only makes a later job wait."""
+        nothing more (JobQueue.start_generation), and this counts all it runs until it ends. A scene run's look reads
+        what's being generated before it reads the jobs, and only once (Worker._candidates), so an image that such a
+        job started on another worker between the two, just before it was asked to cancel, is seen as coming only
+        through this. (Worker._claim reads what's being generated again after the jobs, so there it's found as being
+        made, unless it also ended in between.) Counting the job until it ends only makes a later job wait."""
         if _action_fields(action) in self.progress:
             return False
         target = action.target
@@ -605,7 +606,9 @@ def _left_as_it_was(session: Session, change: Job) -> bool:
 
 
 def _jobs(session: Session, rows: Iterable[JobRow]) -> list[Job]:
-    """Jobs from their rows, with what they're generating now."""
+    """Jobs from their rows, with what they're generating now. The rows are read before the generations, and have to
+    be: a job read as asked to cancel then lists everything it will still generate, since nothing of it starts once
+    the cancel is in its row (start_generation), which is what the board goes by."""
     rows = list(rows)
     current: dict[int, list[dict]] = {row.id: [] for row in rows}
     exclusive: set[int] = set()

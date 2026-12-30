@@ -713,6 +713,8 @@ it("says a state the rules don't name by its name", () => {
   // A state only a newer API knows is said by the label it gives.
   const newer = [...RULES.states, { name: "held" as SlotState, label: "On hold" }];
   expect(stateLabel(newer, "held" as CellState)).toBe("On hold");
+  // Whatever it's named: one named like something every object has is no state of the board's own.
+  expect(stateLabel(RULES.states, "constructor" as CellState)).toBe("constructor");
 });
 
 it("names each output by a key the URL can carry, and reads it back", () => {

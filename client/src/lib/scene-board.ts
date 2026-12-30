@@ -44,8 +44,10 @@ const BOARD_STATE_LABELS: Record<Exclude<CellState, SlotState>, string> = {
  * older than the client, which gives no states, that's every one of them.
  */
 export function stateLabel(states: StateInfo[] | undefined, state: CellState): string {
-  const own: Partial<Record<CellState, string>> = BOARD_STATE_LABELS;
-  return own[state] ?? states?.find((each) => each.name === state)?.label ?? state;
+  // Its own states only: a state the API names like something every object has ("constructor") isn't one of them.
+  const labels: Partial<Record<CellState, string>> = BOARD_STATE_LABELS;
+  const own = Object.hasOwn(labels, state) ? labels[state] : undefined;
+  return own ?? states?.find((each) => each.name === state)?.label ?? state;
 }
 
 const NEEDS_WORK: SlotState[] = ["pending", "failed", "stale"];

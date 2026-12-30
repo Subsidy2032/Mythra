@@ -75,6 +75,7 @@ from server.production.pipeline import (
     Unavailable,
     UnavailableKind,
 )
+from server.production.states import STATE_LABELS
 from server.production.steps.assembly_step import AMBIENCE_DB, CLIP_DB, EFFECT_DB, MUSIC_DB, VOICE_DB
 from server.production.steps.base_step import Scope, Step
 from server.production.steps.tracks import track_kind, track_steps
@@ -1003,6 +1004,13 @@ class MixOut(BaseModel):
                    loop_crossfade_seconds=LOOP_CROSSFADE_SECONDS)
 
 
+class StateOut(BaseModel):
+    """A state an output can be in (SlotStatus.state), and the label a client shows for it, as a badge says it."""
+
+    name: SlotState
+    label: str
+
+
 class ProjectRulesOut(BaseModel):
     """What a project can hold, so a form can be checked before it's sent; the API checks everything again."""
 
@@ -1061,6 +1069,9 @@ class ProjectRulesOut(BaseModel):
     steps: list[StepOut]
     # The loudness standards a project can choose (its loudness), in the order to offer them.
     loudness_standards: list[LoudnessStandardOut]
+    # Every state an output can be in, with the label a client shows for it ("Not made yet"); a message says the same
+    # words in lower case (STATE_WORDS).
+    states: list[StateOut]
 
     @classmethod
     def current(cls) -> "ProjectRulesOut":
@@ -1102,4 +1113,5 @@ class ProjectRulesOut(BaseModel):
                                     true_peak_db=standard.loudness.true_peak_db)
                 for name, standard in STANDARDS.items()
             ],
+            states=[StateOut(name=state, label=STATE_LABELS[state]) for state in get_args(SlotState)],
         )

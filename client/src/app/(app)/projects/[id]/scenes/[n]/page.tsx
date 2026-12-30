@@ -5,6 +5,7 @@ import { notFound } from "next/navigation";
 
 import { NamesProvider } from "@/components/names";
 import { NumberingProvider } from "@/components/numbering";
+import { StatesProvider } from "@/components/state-badge";
 import { afterJobs } from "@/lib/after-jobs";
 import {
   ApiError,
@@ -143,90 +144,99 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
   return (
     <NamesProvider names={workflow.names}>
       <NumberingProvider numbering={numbering} scene={number}>
-        <main className={styles.page} style={{ "--ratio": project.aspect_ratio.replace(":", " / ") } as CSSProperties}>
-          <Link href={`/projects/${encodeURIComponent(project.id)}`} className={styles.back}>
-            ← <bdi>{project.title}</bdi>
-          </Link>
-          <SceneHeader
-            {...context}
-            direction={scene.direction}
-            targetSeconds={scene.target_seconds}
-            plannedSeconds={length?.seconds ?? null}
-            summary={run.map(({ step, count, keys }) => ({ label: step.label, count, cost: priced(keys) }))}
-            runCost={run.length ? priced(run.flatMap(({ keys }) => keys)) : null}
-            mayMake={mayRun.map(({ step, count, keys }) => ({ label: step.label, count, cost: priced(keys) }))}
-            mayCost={mayRun.length ? priced(mayRun.flatMap(({ keys }) => keys)) : null}
-            scriptAgain={script !== null && run.some(({ step }) => step.media === "script")}
-            costs={{
-              text: describeCosts(costs.total, costs.currency),
-              note: [habitsNote(costs.takes_per_output, rules.steps), ...new Set(costs.total.gaps)].join(" "),
-            }}
-            waiting={waitingOnUser(board, labels, project)}
-            refused={refusedOutputs(board, labels)}
-            images={toMakeOf(waited.filter((cell) => cell.status.step === REFERENCE_STEP))}
-            sets={toMakeOf(waited.filter((cell) => cell.status.step !== REFERENCE_STEP))}
-            shotsWaiting={shotsWaiting}
-            stalled={statuses.some((each) => !each.target.asset_kind && needsWork(each.state) && held(each))}
-            scripted={script !== null}
-            running={jobs.some((job) => job.scene === number)}
-            making={makingInScene(jobs, number)}
-          />
-          <div className={styles.cards}>
-            <ScriptCard {...context} project={project} script={script} cell={board.script} targetSeconds={scene.target_seconds} />
-            {board.staging && (
-              <StagingCard
-                {...context}
-                project={project}
-                script={script}
-                cell={board.staging}
-                staging={staging}
-                plates={plates ? board.shots.flatMap((row) => row.cells[plates] ?? []) : []}
-                labels={labels}
-              />
-            )}
-          </div>
-          <StepStrip {...context} progress={board.progress} names={workflow.names} />
-          <ScenePlayer {...context} project={project} board={board} editing={scene.editing} rules={rules} names={workflow.names} />
-          <ReferenceStrip project={project} cells={board.references} steps={rules.steps} />
-          <Storyboard
-            project={project}
-            board={board}
-            shotCosts={shotCosts}
-            steps={rules.steps}
-            scene={number}
-            busy={busy}
-            editing={scene.editing}
-            maxTransitionSeconds={rules.max_transition_seconds}
-            labels={labels}
-          />
-          <SceneSound project={project} cells={board.sceneCells} steps={rules.steps} scene={workflow.names.scene} />
-          <LiveJobs projectId={project.id} jobs={jobs} steps={rules.steps} />
-          <OutputDrawer
-            token={token}
-            project={project}
-            rules={rules}
-            statuses={statuses}
-            jobs={jobs}
-            output={typeof output === "string" ? output : undefined}
-            scene={number}
-            closeHref={here}
-            numbering={numbering}
-            sceneName={workflow.names.scene}
-            picture={workflow.picture}
-            script={script}
-          />
-          <EditorLoader
-            token={token}
-            project={project}
-            rules={rules}
-            statuses={statuses}
-            script={script}
-            scene={number}
-            edit={typeof edit === "string" ? edit : undefined}
-            busy={busy}
-            closeHref={here}
-          />
-        </main>
+        <StatesProvider states={rules.states}>
+          <main className={styles.page} style={{ "--ratio": project.aspect_ratio.replace(":", " / ") } as CSSProperties}>
+            <Link href={`/projects/${encodeURIComponent(project.id)}`} className={styles.back}>
+              ← <bdi>{project.title}</bdi>
+            </Link>
+            <SceneHeader
+              {...context}
+              direction={scene.direction}
+              targetSeconds={scene.target_seconds}
+              plannedSeconds={length?.seconds ?? null}
+              summary={run.map(({ step, count, keys }) => ({ label: step.label, count, cost: priced(keys) }))}
+              runCost={run.length ? priced(run.flatMap(({ keys }) => keys)) : null}
+              mayMake={mayRun.map(({ step, count, keys }) => ({ label: step.label, count, cost: priced(keys) }))}
+              mayCost={mayRun.length ? priced(mayRun.flatMap(({ keys }) => keys)) : null}
+              scriptAgain={script !== null && run.some(({ step }) => step.media === "script")}
+              costs={{
+                text: describeCosts(costs.total, costs.currency),
+                note: [habitsNote(costs.takes_per_output, rules.steps), ...new Set(costs.total.gaps)].join(" "),
+              }}
+              waiting={waitingOnUser(board, labels, project)}
+              refused={refusedOutputs(board, labels)}
+              images={toMakeOf(waited.filter((cell) => cell.status.step === REFERENCE_STEP))}
+              sets={toMakeOf(waited.filter((cell) => cell.status.step !== REFERENCE_STEP))}
+              shotsWaiting={shotsWaiting}
+              stalled={statuses.some((each) => !each.target.asset_kind && needsWork(each.state) && held(each))}
+              scripted={script !== null}
+              running={jobs.some((job) => job.scene === number)}
+              making={makingInScene(jobs, number)}
+            />
+            <div className={styles.cards}>
+              <ScriptCard {...context} project={project} script={script} cell={board.script} targetSeconds={scene.target_seconds} />
+              {board.staging && (
+                <StagingCard
+                  {...context}
+                  project={project}
+                  script={script}
+                  cell={board.staging}
+                  staging={staging}
+                  plates={plates ? board.shots.flatMap((row) => row.cells[plates] ?? []) : []}
+                  labels={labels}
+                />
+              )}
+            </div>
+            <StepStrip {...context} progress={board.progress} names={workflow.names} />
+            <ScenePlayer {...context} project={project} board={board} editing={scene.editing} rules={rules} names={workflow.names} />
+            <ReferenceStrip project={project} cells={board.references} steps={rules.steps} />
+            <Storyboard
+              project={project}
+              board={board}
+              shotCosts={shotCosts}
+              steps={rules.steps}
+              states={rules.states}
+              scene={number}
+              busy={busy}
+              editing={scene.editing}
+              maxTransitionSeconds={rules.max_transition_seconds}
+              labels={labels}
+            />
+            <SceneSound
+              project={project}
+              cells={board.sceneCells}
+              steps={rules.steps}
+              states={rules.states}
+              scene={workflow.names.scene}
+            />
+            <LiveJobs projectId={project.id} jobs={jobs} steps={rules.steps} />
+            <OutputDrawer
+              token={token}
+              project={project}
+              rules={rules}
+              statuses={statuses}
+              jobs={jobs}
+              output={typeof output === "string" ? output : undefined}
+              scene={number}
+              closeHref={here}
+              numbering={numbering}
+              sceneName={workflow.names.scene}
+              picture={workflow.picture}
+              script={script}
+            />
+            <EditorLoader
+              token={token}
+              project={project}
+              rules={rules}
+              statuses={statuses}
+              script={script}
+              scene={number}
+              edit={typeof edit === "string" ? edit : undefined}
+              busy={busy}
+              closeHref={here}
+            />
+          </main>
+        </StatesProvider>
       </NumberingProvider>
     </NamesProvider>
   );

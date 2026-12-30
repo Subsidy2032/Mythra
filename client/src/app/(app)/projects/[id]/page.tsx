@@ -7,6 +7,7 @@ import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { NamesProvider } from "@/components/names";
 import { NumberingProvider } from "@/components/numbering";
+import { StatesProvider } from "@/components/state-badge";
 import { afterJobs } from "@/lib/after-jobs";
 import {
   ApiError,
@@ -80,84 +81,86 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   const { names } = workflow;
   return (
     <NamesProvider names={names}>
-      <main className={styles.page}>
-        <Hero project={project} rules={rules} names={names} spent={describeCosts(costs.total, costs.currency)} />
-        <ModelNotice project={project} names={names} models={modelsThatCantRun(stepModels, rules.steps)} />
+      <StatesProvider states={rules.states}>
+        <main className={styles.page}>
+          <Hero project={project} rules={rules} names={names} spent={describeCosts(costs.total, costs.currency)} />
+          <ModelNotice project={project} names={names} models={modelsThatCantRun(stepModels, rules.steps)} />
 
-        <section className={styles.part} aria-labelledby="scenes">
-          <header className={styles.partHeader}>
-            <h2 id="scenes">{capitalized(names.scenes)}</h2>
-            <p className={controls.hint}>
-              Each {names.scene} is made step by step, as the {workflow.name.toLowerCase()} workflow has it. Open one to
-              run it and choose its takes.
-            </p>
-          </header>
-          <ol className={styles.scenes}>
-            {scenes.map((scene, index) => (
-              <li key={scene.number}>
-                <SceneCard
-                  project={project}
-                  scene={scene}
-                  place={index + 1}
-                  names={names}
-                  cost={sceneCosts[scene.number] ?? null}
-                />
-              </li>
-            ))}
-            <li>
-              <NewScene projectId={project.id} place={scenes.length + 1} />
-            </li>
-          </ol>
-        </section>
-
-        {film.length > 0 && scenes.length > 0 && (
-          <section className={styles.part} aria-labelledby="film">
+          <section className={styles.part} aria-labelledby="scenes">
             <header className={styles.partHeader}>
-              <h2 id="film">The whole {names.project}</h2>
+              <h2 id="scenes">{capitalized(names.scenes)}</h2>
+              <p className={controls.hint}>
+                Each {names.scene} is made step by step, as the {workflow.name.toLowerCase()} workflow has it. Open one
+                to run it and choose its takes.
+              </p>
             </header>
-            <FilmPlayer project={project} statuses={film} jobs={jobs} steps={rules.steps} scenes={scenes} names={names} />
+            <ol className={styles.scenes}>
+              {scenes.map((scene, index) => (
+                <li key={scene.number}>
+                  <SceneCard
+                    project={project}
+                    scene={scene}
+                    place={index + 1}
+                    names={names}
+                    cost={sceneCosts[scene.number] ?? null}
+                  />
+                </li>
+              ))}
+              <li>
+                <NewScene projectId={project.id} place={scenes.length + 1} />
+              </li>
+            </ol>
           </section>
-        )}
 
-        <section className={styles.part} aria-labelledby="references">
-          <header className={styles.partHeader}>
-            <h2 id="references">References</h2>
-            <p className={controls.hint}>
-              How each character, place and object looks. Every {names.scene}&apos;s keyframes and videos are drawn from
-              these.
-            </p>
-          </header>
-          <References project={project} references={references} jobs={jobs} />
-        </section>
+          {film.length > 0 && scenes.length > 0 && (
+            <section className={styles.part} aria-labelledby="film">
+              <header className={styles.partHeader}>
+                <h2 id="film">The whole {names.project}</h2>
+              </header>
+              <FilmPlayer project={project} statuses={film} jobs={jobs} steps={rules.steps} scenes={scenes} names={names} />
+            </section>
+          )}
 
-        <section className={styles.part} aria-labelledby="graphics">
-          <header className={styles.partHeader}>
-            <h2 id="graphics">Graphics</h2>
-            <p className={controls.hint}>
-              Logos and cards a {names.scene} can end on. They&apos;re drawn over the {names.scene} as they are, since
-              models garble lettering.
-            </p>
-          </header>
-          <Graphics projectId={project.id} graphics={project.graphics} rules={rules} busy={editsWait(jobs)} />
-        </section>
+          <section className={styles.part} aria-labelledby="references">
+            <header className={styles.partHeader}>
+              <h2 id="references">References</h2>
+              <p className={controls.hint}>
+                How each character, place and object looks. Every {names.scene}&apos;s keyframes and videos are drawn
+                from these.
+              </p>
+            </header>
+            <References project={project} references={references} jobs={jobs} />
+          </section>
 
-        <NumberingProvider numbering={numbering}>
-          <LiveJobs projectId={project.id} jobs={jobs} steps={rules.steps} />
-        </NumberingProvider>
-        <OutputDrawer
-          token={token}
-          project={project}
-          rules={rules}
-          statuses={[...references, ...film]}
-          jobs={jobs}
-          output={typeof output === "string" ? output : undefined}
-          scene={null}
-          closeHref={`/projects/${encodeURIComponent(project.id)}`}
-          numbering={numbering}
-          sceneName={names.scene}
-          projectName={names.project}
-        />
-      </main>
+          <section className={styles.part} aria-labelledby="graphics">
+            <header className={styles.partHeader}>
+              <h2 id="graphics">Graphics</h2>
+              <p className={controls.hint}>
+                Logos and cards a {names.scene} can end on. They&apos;re drawn over the {names.scene} as they are, since
+                models garble lettering.
+              </p>
+            </header>
+            <Graphics projectId={project.id} graphics={project.graphics} rules={rules} busy={editsWait(jobs)} />
+          </section>
+
+          <NumberingProvider numbering={numbering}>
+            <LiveJobs projectId={project.id} jobs={jobs} steps={rules.steps} />
+          </NumberingProvider>
+          <OutputDrawer
+            token={token}
+            project={project}
+            rules={rules}
+            statuses={[...references, ...film]}
+            jobs={jobs}
+            output={typeof output === "string" ? output : undefined}
+            scene={null}
+            closeHref={`/projects/${encodeURIComponent(project.id)}`}
+            numbering={numbering}
+            sceneName={names.scene}
+            projectName={names.project}
+          />
+        </main>
+      </StatesProvider>
     </NamesProvider>
   );
 }

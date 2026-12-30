@@ -50,6 +50,13 @@ export const RULES: ProjectRules = {
     { name: "ebu_r128", label: "TV in Europe (EBU R128)", lufs: -23, true_peak_db: -1 },
     { name: "atsc_a85", label: "TV in the US (ATSC A/85)", lufs: -24, true_peak_db: -2 },
   ],
+  states: [
+    { name: "pending", label: "Not made yet" },
+    { name: "done", label: "Done" },
+    { name: "skipped", label: "Not needed" },
+    { name: "failed", label: "Failed" },
+    { name: "stale", label: "Out of date" },
+  ],
   model_types: ["text", "image", "video", "speech", "music", "lipsync", "sound"],
   model_steps: {
     script: "text",

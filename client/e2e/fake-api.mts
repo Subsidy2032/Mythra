@@ -4,7 +4,8 @@
 //
 // Tests set it up with POST /__reset {"users": [{username, password, must_change_password}], "failUploads"?, "demo"?,
 // "rules"?} (demo: what a guest may use, as GET /deployment says, to be a public demo, whose guests "Try the demo"
-// starts; rules: values GET /project-rules answers with in place of its own, such as a smaller max_upload_bytes), make
+// starts; rules: values GET /project-rules answers with in place of its own, such as a smaller max_upload_bytes or
+// other words for the states), make
 // uploads fail later with POST /__fail-uploads, or a step's next change of model with POST /__fail-model/<step>, say
 // what a project's scenes' scripts use with POST /__script-uses/<project> (a list as GET
 // /projects/<project>/script-uses returns it), and read what the client created (and the suggestions it asked for, and
@@ -124,7 +125,7 @@ let failModel: string | null = null;
 // What a guest may use when this is a public demo, as GET /deployment gives it; null otherwise.
 let demo: Record<string, number> | null = null;
 // What a test has GET /project-rules answer with in place of PROJECT_RULES' own values, such as a smaller upload.
-let rules: Record<string, number> = {};
+let rules: Record<string, unknown> = {};
 // When every guest expires: fixed, so the tests are the same every run.
 const GUEST_EXPIRES_AT = "2099-01-01T00:00:00Z";
 // A model of another platform than the mock's (here the fake's), in a demo, as the real API words it.
@@ -1583,7 +1584,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       failUploads = Boolean(body.failUploads);
       failModel = null;
       demo = (body.demo as Record<string, number> | undefined) ?? null;
-      rules = (body.rules as Record<string, number> | undefined) ?? {};
+      rules = (body.rules as Record<string, unknown> | undefined) ?? {};
       return [204];
     },
     "public",

@@ -159,6 +159,30 @@ test("writing the script shows the job, then a row per shot", async ({ page, req
   await expect(shots(page).nth(1).getByRole("link", { name: "Video: Waiting" })).toBeVisible();
 });
 
+test("a badge says where an output stands in the API's words", async ({ page, request }) => {
+  // The API says what each state is called: other words here than its own, which the page must follow.
+  await resetApi(request, {
+    rules: {
+      states: [
+        { name: "pending", label: "To do" },
+        { name: "done", label: "Made" },
+        { name: "skipped", label: "Left out" },
+        { name: "failed", label: "Failed" },
+        { name: "stale", label: "Out of date" },
+      ],
+    },
+  });
+  await project(request, { scripted: true });
+  await openScene(page);
+
+  // A badge's word, and the name of a cell's link, which says the same.
+  await expect(page.getByRole("region", { name: "Script" }).getByRole("link", { name: /^Made/ })).toBeVisible();
+  await expect(shots(page).nth(1).getByRole("link", { name: "Voice: To do" })).toBeVisible();
+  await expect(shots(page).nth(1).getByLabel("Lip sync: Left out")).toContainText("Only dialogue shots need lip sync");
+  // What the page works out itself keeps the page's word: the video waits for what it's made from.
+  await expect(shots(page).nth(1).getByRole("link", { name: "Video: Waiting" })).toBeVisible();
+});
+
 test("running the scene says what it will make, and its shots wait for the reference images made beside it", async ({ page, request }) => {
   await project(request, { scripted: true });
   await openScene(page);

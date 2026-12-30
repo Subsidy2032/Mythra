@@ -9,6 +9,7 @@ import type {
   SlotRef,
   SlotState,
   SlotStatus,
+  StateInfo,
   StepInfo,
   Target,
 } from "@/lib/api";
@@ -20,21 +21,32 @@ import { andList, type EntryKind } from "@/lib/project-form";
 // from the API's rules (StepInfo), so a new step needs no change here.
 
 /**
- * Where a cell stands: the API's state, or, while a job covers it and doesn't leave it out (leavesOut), queued or
- * making; waiting when it needs work but what it's made from isn't done yet.
+ * Where a cell stands: the API's state, or one the board works out itself: waiting, when it needs work but what it's
+ * made from isn't done yet (the status's ready), and, while a job covers it and doesn't leave it out (leavesOut),
+ * queued or making.
  */
 export type CellState = SlotState | "waiting" | "queued" | "making";
 
-export const STATE_LABELS: Record<CellState, string> = {
-  done: "Done",
-  skipped: "Not needed",
-  pending: "Not made yet",
-  failed: "Failed",
-  stale: "Out of date",
+// What a badge calls the states the board works out itself. They say what the page is following (whether what an
+// output is made from is done, and what the jobs that haven't finished are doing with it), not a state an output is
+// in, so the API has none of them and their words are the client's. What its own states are called comes with its
+// rules (stateLabel).
+const BOARD_STATE_LABELS: Record<Exclude<CellState, SlotState>, string> = {
   waiting: "Waiting",
   queued: "Queued",
   making: "Making…",
 };
+
+/**
+ * What a badge calls a state: the board's own word for one it works out itself, and for the API's states the label
+ * the API gives each (states: ProjectRules.states, such as "Not made yet"). The words are the API's, which its
+ * messages say too, so none are kept here: a state the rules don't name is said by its name ("stale"). With an API
+ * older than the client, which gives no states, that's every one of them.
+ */
+export function stateLabel(states: StateInfo[] | undefined, state: CellState): string {
+  const own: Partial<Record<CellState, string>> = BOARD_STATE_LABELS;
+  return own[state] ?? states?.find((each) => each.name === state)?.label ?? state;
+}
 
 const NEEDS_WORK: SlotState[] = ["pending", "failed", "stale"];
 

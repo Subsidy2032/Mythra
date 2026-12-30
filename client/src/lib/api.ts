@@ -860,6 +860,9 @@ export type StepInfo = {
   frame: "first" | "last" | null;
 };
 
+/** A state an output can be in, and what a badge calls it ("Not made yet"). */
+export type StateInfo = { name: SlotState; label: string };
+
 /** What a project can hold, for the form to check before sending it; the API checks everything again. */
 export type ProjectRules = {
   max_seed: number;
@@ -912,6 +915,8 @@ export type ProjectRules = {
   steps: StepInfo[];
   // The loudness standards a project's scenes can be mixed to, in the order to offer them.
   loudness_standards: LoudnessStandard[];
+  // Every state an output can be in, with the label a badge shows for it.
+  states: StateInfo[];
 };
 
 /**

@@ -11,8 +11,9 @@ import unicodedata
 
 from server.production.ids import id_says
 
-# The longest name a download gets, in bytes of UTF-8, which is how most file systems count their 255. The rest is
-# room for what a browser adds to a name it saves: " (1)" for a second copy, ".part" while it loads.
+# The longest name a download gets, in bytes of UTF-8. File systems allow 255, of bytes or of UTF-16 units, and a name
+# is never more units than bytes, so this fits them all. The rest is room for what a browser adds to a name it saves:
+# " (1)" for a second copy, ".part" while it loads.
 MAX_NAME_BYTES = 200
 # What a file's name can't hold on one system or another. Each becomes a space, but a double quote a single one, so
 # a quoted word keeps its quotes and an abbreviation written with one, as Hebrew's are, stays one word.
@@ -44,8 +45,15 @@ def _safe(title: str, room: int) -> str:
     # Control characters and what nobody sees go, the marks of a text's direction among them: one that turns the
     # text around would turn the rest of the name with it.
     seen = "".join(char for char in text if char.isspace() or char in _JOINERS or unicodedata.category(char)[0] != "C")
-    name = " ".join(seen.split()).strip(_ENDS)
-    if _DEVICE.fullmatch(name.partition(".")[0].strip()):
-        name = f"_{name}"
+    name = _not_a_device(" ".join(seen.split()).strip(_ENDS))
     # Cut between characters: what's left of one that's cut through is dropped.
-    return name.encode()[:max(room, 0)].decode(errors="ignore").rstrip(_ENDS + _JOINERS)
+    cut = name.encode()[:max(room, 0)].decode(errors="ignore").rstrip(_ENDS + _JOINERS)
+    # Looked at again as it ends up: the cut can leave a device's name where the whole title wasn't one ("nul" and
+    # then more joiners than fit).
+    return _not_a_device(cut)
+
+
+def _not_a_device(name: str) -> str:
+    """A name with a mark before it where Windows would take it for one of its devices', by what comes before its first
+    dot."""
+    return f"_{name}" if _DEVICE.fullmatch(name.partition(".")[0].strip()) else name

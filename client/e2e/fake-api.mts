@@ -5,8 +5,8 @@
 // Tests set it up with POST /__reset {"users": [{username, password, must_change_password}], "failUploads"?, "demo"?,
 // "rules"?} (demo: what a guest may use, as GET /deployment says, to be a public demo, whose guests "Try the demo"
 // starts; rules: values GET /project-rules answers with in place of its own, such as a smaller max_upload_bytes or
-// other words for the states), make
-// uploads fail later with POST /__fail-uploads, or a step's next change of model with POST /__fail-model/<step>, say
+// other words for the states), make uploads fail later with POST /__fail-uploads, or a step's next change of model
+// with POST /__fail-model/<step>, say
 // what a project's scenes' scripts use with POST /__script-uses/<project> (a list as GET
 // /projects/<project>/script-uses returns it), and read what the client created (and the suggestions it asked for, and
 // the files it sent as takes) with GET /__state. Projects can also be listed, read and edited, as the home and edit

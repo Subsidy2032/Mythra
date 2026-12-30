@@ -44,8 +44,10 @@ const BOARD_STATE_LABELS: Record<Exclude<CellState, SlotState>, string> = {
  * older than the client, which gives no states, that's every one of them.
  */
 export function stateLabel(states: StateInfo[] | undefined, state: CellState): string {
-  const own: Partial<Record<CellState, string>> = BOARD_STATE_LABELS;
-  return own[state] ?? states?.find((each) => each.name === state)?.label ?? state;
+  // Its own states only: a state the API names like something every object has ("constructor") isn't one of them.
+  const labels: Partial<Record<CellState, string>> = BOARD_STATE_LABELS;
+  const own = Object.hasOwn(labels, state) ? labels[state] : undefined;
+  return own ?? states?.find((each) => each.name === state)?.label ?? state;
 }
 
 const NEEDS_WORK: SlotState[] = ["pending", "failed", "stale"];
@@ -95,14 +97,17 @@ export const turnedOff = (status: SlotStatus) => status.state === "skipped" && s
 /** One output: its status, what the board shows, and its key (see outputKey). */
 export type Cell = { status: SlotStatus; state: CellState; key: string };
 
+// The states the board shows of an output that waits for what it's made from, or that a job has.
+const HELD: CellState[] = ["waiting", "queued", "making"];
+
 /** A shot's row: the shot from the script (null if the script doesn't have it any more), and its cells by step. */
 export type ShotRow = { id: string; shot: Shot | null; cells: Record<string, Cell[]> };
 
 /**
  * How far a step is: its outputs that are done (or not needed) out of all, the state that matters most, the outputs
  * its button makes now (they need work, what they're made from is done, and no job has them), those the step refuses
- * to make as things are (SlotStatus.refusal), which a run of it would leave out, and how many need work in all: those
- * two, the ones that wait for what they're made from, and the ones a job has.
+ * to make as things are (SlotStatus.refusal), which a run of it would leave out, and how many the board shows as
+ * waiting for what they're made from or as a job's (queued or being made), a new take of one that's done among them.
  */
 export type StepProgress = {
   step: StepInfo;
@@ -111,7 +116,7 @@ export type StepProgress = {
   state: CellState | null;
   runnable: Cell[];
   refused: Cell[];
-  needWork: number;
+  held: number;
 };
 
 export type Board = {
@@ -237,12 +242,56 @@ export function editsWait(jobs: Job[]): boolean {
 export const EDITS_WAIT = "Wait until the script being written is done";
 
 /**
- * Whether a job is writing the scene's script now: one of the scene's that is making an exclusive step's output (see
- * editsWait). Until it ends, why the last try at the script failed isn't said: how this one ends is what there'll be
- * to say.
+ * The job that is writing the scene's script now, or null: one of the scene's that is making an exclusive step's output
+ * (see editsWait), whether it writes the script again or changes a take of it.
  */
-export function writingScript(jobs: Job[], scene: number): boolean {
-  return jobs.some((job) => job.status === "running" && job.exclusive && job.scene === scene);
+export function writingScript(jobs: Job[], scene: number): Job | null {
+  return jobs.find((job) => job.status === "running" && job.exclusive && job.scene === scene) ?? null;
+}
+
+/** What the script editor knows of why writing the scene's script failed, from one look at the page to the next. */
+export type ScriptFailure = {
+  // The reason it shows now, or null when it shows none.
+  shown: string | null;
+  // Whether that's news, to be announced: it came, or came again, while the editor was open.
+  news: boolean;
+  // The reason the script's output had when the editor last looked with nothing hiding it, or when it opened: what the
+  // one that shows next is told from.
+  last: string | null;
+  // The jobs that have hidden it since, by ID and kind: each one seen writing the script, until all of them have ended.
+  hiddenBy: { id: number; kind: Job["kind"] }[];
+};
+
+/**
+ * What the script editor says of why writing the scene's script last failed, as the page is now. before: what it knew
+ * at its last look, null at its first, when nothing is news: a reason the editor opened with is part of the page.
+ * failure: the reason the script's output keeps (its slot's error), null for none. jobs: the project's unfinished ones.
+ *
+ * The reason is hidden from when a job is seen writing the script (writingScript) until that job has ended, so is no
+ * longer among jobs: how it ends is what there'll be to say. That's between its tries too: a run put off for its
+ * model's limit stays running with nothing current, and the output still has the reason of the failure before.
+ *
+ * Showing again, a reason in other words is news. In the same words it's news only if one of the jobs that hid it keeps
+ * its failure on the script's output, as a run of the scene or of the script does: failing the same way is a second
+ * failure. A change of a take (change_take) leaves the output's reason as it was, and its own failure is the job's, so
+ * after one the old reason is back as part of the page.
+ */
+export function scriptFailure(
+  before: ScriptFailure | null,
+  failure: string | null,
+  jobs: Job[],
+  scene: number,
+): ScriptFailure {
+  const hiddenBy = [...(before?.hiddenBy ?? [])];
+  const writing = writingScript(jobs, scene);
+  if (writing && !hiddenBy.some(({ id }) => id === writing.id)) hiddenBy.push({ id: writing.id, kind: writing.kind });
+  const last = before ? before.last : failure;
+  if (hiddenBy.some(({ id }) => jobs.some((job) => job.id === id))) return { shown: null, news: false, last, hiddenBy };
+  const failedAgain = hiddenBy.some(({ kind }) => kind !== "change_take");
+  // With nothing hidden and nothing new, it's as it was: what was announced isn't taken back.
+  const told = before !== null && !hiddenBy.length && before.news;
+  const news = before !== null && failure !== null && (failure !== last || failedAgain || told);
+  return { shown: failure, news, last: failure, hiddenBy: [] };
 }
 
 /**
@@ -378,10 +427,10 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
       const free = cells.filter((each) => NEEDS_WORK.includes(each.state as SlotState));
       const runnable = free.filter((each) => each.status.refusal === null);
       const refused = free.filter((each) => each.status.refusal !== null);
-      // By the API's state, whatever the board shows: one that waits, or that a job has, needs work all the same.
-      const needWork = cells.filter((each) => needsWork(each.status.state)).length;
+      // By what the board shows, so a new take being made of an output that's done counts as a job's too.
+      const held = cells.filter((each) => HELD.includes(each.state)).length;
       const state = mostPressing(cells.map((each) => each.state));
-      return { step, done, total: cells.length, state, runnable, refused, needWork };
+      return { step, done, total: cells.length, state, runnable, refused, held };
     });
   return board;
 }
@@ -389,14 +438,15 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
 /**
  * What a step's button in the strip queues: the outputs it makes, which its title counts (stepRunTitle), and whether
  * as one run of the whole step or as a run of each. A run of the whole step takes in every output of the step that
- * needs work, so it's queued only when the button counts or names them all: it goes past those the step refuses to
- * make, and its job then says why they're left. It would go past one that waits for what it's made from too, but end
- * failed for it. And one that another job has, be it a job of that output or one asked to stop that's still making it,
- * it would wait for and then make again, and pay for, if that job's try failed. The button promises neither, so then
- * each output it counts is run on its own. So is a reference image always: a job makes one.
+ * needs work when a worker takes it, so it's queued only while none of the step's outputs waits or is a job's, as the
+ * board shows them. It goes past those the step refuses to make, and its job then says why they're left. It would go
+ * past one that waits for what it's made from too, but end failed for it. And one that another job has, it would make
+ * again, and pay for, if that job's try failed: a job of that output, one asked to stop that's still making it, or a
+ * new take of one that's done, which a failed try leaves needing work. The button promises none of that, so then each
+ * output it counts is run on its own. So is a reference image always: a job makes one.
  */
-export function stepRun({ step, runnable, refused, needWork }: StepProgress): { makes: Cell[]; whole: boolean } {
-  return { makes: runnable, whole: step.scope !== "asset" && runnable.length + refused.length === needWork };
+export function stepRun({ step, runnable, held }: StepProgress): { makes: Cell[]; whole: boolean } {
+  return { makes: runnable, whole: step.scope !== "asset" && held === 0 };
 }
 
 /**

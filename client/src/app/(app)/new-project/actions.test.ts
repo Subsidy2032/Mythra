@@ -181,6 +181,32 @@ it("sets the voices on the video model's platform when the video speaks the line
   expect(vi.mocked(setNarratorVoice).mock.calls).toEqual([["t1", "night-signal", "kling", "v-narrator"]]);
 });
 
+it("creates the project with models only for the types its workflow uses", async () => {
+  const models = {
+    ...PROJECT.models,
+    video: { platform: "kling", modelId: "kling-4.0" },
+    lipsync: { platform: "fake", modelId: "paid-mouth" },
+  };
+  const input = { ...PROJECT, models, narratorVoice: "v-narrator" };
+  // Spoken in the video: the form shows no speech or lip sync model, so neither is sent, whatever it holds for them.
+  vi.mocked(getResolvedWorkflow).mockResolvedValue(SPOKEN_FILM);
+  await redirectOf(submit({ ...input, workflowChoices: { lines: "video" } }));
+  expect(getResolvedWorkflow).toHaveBeenCalledWith("t1", "film", { lines: "video" });
+  expect(vi.mocked(createProject).mock.calls[0][1].models).toEqual({ video: { platform: "kling", model_id: "kling-4.0" } });
+  // The video model speaks the lines, and its type is one the workflow uses: the voices are still its platform's.
+  expect(vi.mocked(setNarratorVoice).mock.calls).toEqual([["t1", "night-signal", "kling", "v-narrator"]]);
+
+  // Voiced on their own: both are shown, and sent.
+  vi.mocked(getResolvedWorkflow).mockResolvedValue(FILM);
+  await redirectOf(submit(input));
+  expect(vi.mocked(createProject).mock.calls[1][1].models).toEqual({
+    speech: { platform: "mock", model_id: "mock-speech" },
+    video: { platform: "kling", model_id: "kling-4.0" },
+    lipsync: { platform: "fake", model_id: "paid-mouth" },
+  });
+  expect(vi.mocked(setNarratorVoice).mock.calls[1]).toEqual(["t1", "night-signal", "mock", "v-narrator"]);
+});
+
 it("clones voices from recordings instead of choosing them", async () => {
   const recording = new File(["RIFF audio"], "mara.wav", { type: "audio/wav" });
   const input: ProjectInput = {

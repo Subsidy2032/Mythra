@@ -109,7 +109,8 @@ export type ProjectInput = {
   narratorVoiceSample: File | null;
   narratorVoiceConsent: boolean;
   // Types left out use the default model of their type. Voice IDs belong to the platform of the model that speaks
-  // the lines (see speakingType).
+  // the lines (see speakingType). A new project's form holds every type's; only those of the types its workflow uses
+  // are saved (workflowModels).
   models: ModelChoices;
   // The types whose model was chosen in the form. Saving a project sets only theirs: the other types' steps keep the
   // models they have, whatever models says.
@@ -701,6 +702,17 @@ export function defaultModelNote(models: Model[], type: ModelType, choice: Model
   if (!standard?.unavailable || !choice) return null;
   if (modelKey(choice) === modelKey({ platform: standard.platform, modelId: standard.id })) return null;
   return `The default, ${standard.id} (${standard.platform}), can't run here, so another is chosen. ${asSentence(standard.unavailable)}`;
+}
+
+/**
+ * The models a new project is saved with: those of the types its workflow's steps use, which are the ones the form
+ * shows. The form holds a model for every type (initialModels), for a type the workflow's options bring in later, but
+ * says that a default can't run, so another is chosen, only by the types it shows. A type left out is the API's to fill:
+ * its steps take the default model, and once the workflow runs them, the edit form and the project's page say if that
+ * can't run, rather than a model nobody saw being used, which may be one that's paid for.
+ */
+export function workflowModels(models: ModelChoices, workflow: Pick<ResolvedWorkflow, "model_types">): ModelChoices {
+  return Object.fromEntries(Object.entries(models).filter(([type]) => workflow.model_types.includes(type)));
 }
 
 /** The catalog model a choice refers to, if it's offered. */

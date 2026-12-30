@@ -28,6 +28,7 @@ import {
   toFormData,
   uploadLimit,
   validateProject,
+  workflowModels,
   type EntryInput,
   type OwnModels,
   type ProjectInput,
@@ -767,6 +768,22 @@ describe("models", () => {
     // A default that can run, and a type without one.
     expect(defaultModelNote(models, "image", { platform: "fake", modelId: "small" })).toBeNull();
     expect(defaultModelNote(models, "video", clip)).toBeNull();
+  });
+
+  it("saves a new project with the models of the types its workflow uses, which are those the form shows", () => {
+    // The default lip sync model has no key, so the form holds another, and says so only where it shows it.
+    const offered = [
+      model("video", "clip", true),
+      apiModel({ type: "lipsync", id: "mouth", is_default: true, ...keyless }),
+      model("lipsync", "paid-mouth"),
+    ];
+    const held = initialModels(offered, RULES.model_types);
+    expect(held.lipsync).toEqual({ platform: "fake", modelId: "paid-mouth" });
+    // Spoken in the video: no lip sync, so no model is sent for it, and the API gives the step its default.
+    expect(workflowModels(held, SPOKEN_FILM)).toEqual({ video: { platform: "fake", modelId: "clip" } });
+    // Voiced on their own, from the start or chosen in the form afterwards: the one the form shows, with its note.
+    expect(workflowModels(held, FILM)).toEqual(held);
+    expect(defaultModelNote(offered, "lipsync", workflowModels(held, FILM).lipsync)).toContain("so another is chosen");
   });
 
   it("finds the model a choice refers to", () => {

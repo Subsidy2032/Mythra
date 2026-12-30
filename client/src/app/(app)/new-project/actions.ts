@@ -25,6 +25,7 @@ import {
   fromFormData,
   speakingType,
   validateProject,
+  workflowModels,
   type EntryInput,
   type EntryKind,
 } from "@/lib/project-form";
@@ -32,10 +33,10 @@ import { asSentence } from "@/lib/sentences";
 import { getSessionToken } from "@/lib/session";
 
 /**
- * Creates the project with its models and seeds, then its characters (with their voices, chosen or cloned from a
- * recording), locations and props with their seeds and reference images (the main one and extra ones), the narrator's
- * voice, its tracks (music, sound effects and ambience, with what they belong to) and its documents, then opens the
- * project.
+ * Creates the project with its seeds and the models of the types its workflow uses, then its characters (with their
+ * voices, chosen or cloned from a recording), locations and props with their seeds and reference images (the main one
+ * and extra ones), the narrator's voice, its tracks (music, sound effects and ambience, with what they belong to) and
+ * its documents, then opens the project.
  */
 export async function createNewProject(_state: SaveState, formData: FormData): Promise<SaveState> {
   const token = await getSessionToken();
@@ -83,7 +84,8 @@ export async function createNewProject(_state: SaveState, formData: FormData): P
       style: input.style.trim(),
       aspect_ratio: input.aspectRatio,
       loudness: input.loudness,
-      models: apiModels(input.models),
+      // Only of the types the workflow uses, which the form showed (workflowModels).
+      models: apiModels(workflowModels(input.models, workflow)),
       seeds: input.seeds,
       workflow: input.workflow,
       workflow_choices: input.workflowChoices,

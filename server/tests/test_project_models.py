@@ -221,7 +221,7 @@ def test_a_local_model_its_client_cant_run_any_more_says_so(client, store, proje
 
 
 def test_every_model_a_client_lists_is_one_it_can_run():
-    # A listed model that its own client couldn't run would be said to run by nothing: that's a slip in the client.
+    # A model that's listed is offered, so its own client has to be able to run it: a table without it is a slip.
     cant = [
         str(model) for client in BaseClient._registry.values() for model in client.MODELS
         if not client.still_runs(model.id)
@@ -272,7 +272,9 @@ def test_a_demo_says_which_of_a_projects_models_it_doesnt_run(pipeline, queue, u
         admin = {"Authorization": f"Bearer {users.login('admin', 'admin-password').token}"}
         said = step_models(client, before, headers=admin)
     assert said["script"] == ("local/qwen3.5-9b", NOT_IN_DEMO, "not_run")
-    assert said.pop("video") == ("no-client/some-video", "No client runs no-client/some-video any more", "no_client")
-    assert said == {step: (model, NOT_IN_DEMO, "not_run") for step, model in {
-        **KIT_STEPS, "script": "local/qwen3.5-9b", "lipsync": "sync/sync-3",
-    }.items() if step != "video"}
+    assert said == {
+        **{step: (model, NOT_IN_DEMO, "not_run") for step, model in KIT_STEPS.items()},
+        "script": ("local/qwen3.5-9b", NOT_IN_DEMO, "not_run"),
+        "lipsync": ("sync/sync-3", NOT_IN_DEMO, "not_run"),
+        "video": ("no-client/some-video", "No client runs no-client/some-video any more", "no_client"),
+    }

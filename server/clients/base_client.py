@@ -276,7 +276,8 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
 
     @classmethod
     def is_registered(cls, platform: str, model_type: ModelType) -> bool:
-        """Whether the platform has a client for the type at all, which can run a model it doesn't list any more."""
+        """Whether the platform has a client for the type at all, which goes on running a model it doesn't list any
+        more unless it says otherwise (still_runs)."""
         return (platform, model_type) in BaseClient._registry
 
     @classmethod

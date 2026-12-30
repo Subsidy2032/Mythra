@@ -395,8 +395,8 @@ class ClonedVoice:
 # it); its platform isn't run here (a public demo's); its client's libraries, or the service it runs the model on
 # (Ollama, or the model in it), aren't on this server; its platform's API key isn't set or can't be read. The first
 # two keep a model from being chosen (Pipeline.unavailable), but not a step of a project that has it from calling it:
-# of them, only a platform with no client registered for the type keeps a step from running (Pipeline.cant_run, which
-# never says retired).
+# of them, only a model that no client can run at all keeps a step from running (no client is registered for its
+# platform and type, or the one there is can't run it any more; Pipeline.cant_run, which never says retired).
 type UnavailableKind = Literal["retired", "no_client", "not_run", "not_installed", "api_key"]
 
 

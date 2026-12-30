@@ -16,6 +16,7 @@ from server.api.deps import (
     PipelineDep,
     QueueDep,
     SceneFree,
+    SceneNumber,
     SceneRoom,
     StagingFree,
     UploadRoom,
@@ -73,42 +74,42 @@ def new_scene(project_id: str, body: SceneCreate, pipeline: PipelineDep) -> Scen
 
 
 @router.get(SCENE)
-def get_scene(project_id: str, scene: int, pipeline: PipelineDep) -> SceneState:
+def get_scene(project_id: str, scene: SceneNumber, pipeline: PipelineDep) -> SceneState:
     return pipeline.load_scene(project_id, scene)
 
 
 @router.delete(SCENE, status_code=204, dependencies=[SceneFree])
-def delete_scene(project_id: str, scene: int, pipeline: PipelineDep) -> None:
+def delete_scene(project_id: str, scene: SceneNumber, pipeline: PipelineDep) -> None:
     """Permanently delete the scene with its takes, media files and queued jobs. Other scenes keep their numbers."""
     pipeline.delete_scene(project_id, scene)
 
 
 @router.put(SCENE + "/direction", status_code=204, dependencies=[Editable])
-def set_direction(project_id: str, scene: int, body: Direction, pipeline: PipelineDep) -> None:
+def set_direction(project_id: str, scene: SceneNumber, body: Direction, pipeline: PipelineDep) -> None:
     pipeline.set_direction(project_id, scene, body.direction)
 
 
 @router.put(SCENE + "/target-length", status_code=204, dependencies=[Editable])
-def set_target_length(project_id: str, scene: int, body: TargetLength, pipeline: PipelineDep) -> None:
+def set_target_length(project_id: str, scene: SceneNumber, body: TargetLength, pipeline: PipelineDep) -> None:
     pipeline.set_target_seconds(project_id, scene, body.target_seconds)
 
 
 @router.put(SCENE + "/edges", status_code=204, dependencies=[Editable])
-def set_edges(project_id: str, scene: int, body: Edges, pipeline: PipelineDep) -> None:
+def set_edges(project_id: str, scene: SceneNumber, body: Edges, pipeline: PipelineDep) -> None:
     """How the scene opens and ends: fading from and to black over its first and last shot, and black held before and
     after it. Only the subtitles and the assembled scene change."""
     pipeline.set_edges(project_id, scene, body.opening, body.ending)
 
 
 @router.put(SCENE + "/cuts/{shot}", status_code=204, dependencies=[Editable])
-def set_cut(project_id: str, scene: int, shot: str, body: Cut, pipeline: PipelineDep) -> None:
+def set_cut(project_id: str, scene: SceneNumber, shot: str, body: Cut, pipeline: PipelineDep) -> None:
     """How a shot begins after the one before it: a cut, a dissolve or a fade through black. Only the subtitles and the
     assembled scene change."""
     pipeline.set_cut(project_id, scene, shot, body)
 
 
 @router.put(SCENE + "/editing", status_code=204, dependencies=[Editable])
-def edit_scene(project_id: str, scene: int, body: SceneEdit, pipeline: PipelineDep) -> None:
+def edit_scene(project_id: str, scene: SceneNumber, body: SceneEdit, pipeline: PipelineDep) -> None:
     """How the scene is put together, all of it at once, as its editor saves it: its transitions, where the music and
     ambience play, and for each shot's video take its trims, when its line and sound effects start and their levels.
     Only the subtitles and the assembled scene change, and the lip sync of a lip-synced line that moves. An edit that
@@ -117,56 +118,56 @@ def edit_scene(project_id: str, scene: int, body: SceneEdit, pipeline: PipelineD
 
 
 @router.get(SCENE + "/timeline")
-def scene_timeline(project_id: str, scene: int, pipeline: PipelineDep) -> Timeline:
+def scene_timeline(project_id: str, scene: SceneNumber, pipeline: PipelineDep) -> Timeline:
     """The scene along its timeline, for its editor: each shot's place and the takes it plays, its line and effects,
     the music and ambience, and what doesn't fit as it's edited now."""
     return pipeline.timeline(project_id, scene)
 
 
 @router.get(SCENE + "/length")
-def scene_length(project_id: str, scene: int, pipeline: PipelineDep) -> SceneLengthOut:
+def scene_length(project_id: str, scene: SceneNumber, pipeline: PipelineDep) -> SceneLengthOut:
     """How long the scene's shots run as planned, against its target length."""
     return SceneLengthOut.of(pipeline.scene_length(project_id, scene))
 
 
 @router.get(SCENE + "/status")
-def status(project_id: str, scene: int, pipeline: PipelineDep) -> list[SlotStatus]:
+def status(project_id: str, scene: SceneNumber, pipeline: PipelineDep) -> list[SlotStatus]:
     return pipeline.status(project_id, scene)
 
 
 @router.get(SCENE + "/next")
-def next_actions(project_id: str, scene: int, pipeline: PipelineDep) -> list[Action]:
+def next_actions(project_id: str, scene: SceneNumber, pipeline: PipelineDep) -> list[Action]:
     """Every step and target that needs work and can run now."""
     return pipeline.next_actions(project_id, scene)
 
 
 @router.get(SCENE + "/script")
-def get_script(project_id: str, scene: int, pipeline: PipelineDep) -> Script:
+def get_script(project_id: str, scene: SceneNumber, pipeline: PipelineDep) -> Script:
     return pipeline.script(project_id, scene)
 
 
 @router.put(SCENE + "/script", status_code=204, dependencies=[Editable])
-def edit_script(project_id: str, scene: int, body: Script, pipeline: PipelineDep) -> None:
+def edit_script(project_id: str, scene: SceneNumber, body: Script, pipeline: PipelineDep) -> None:
     """Save an edited script as a new take. Shots keep their IDs; shots without one get a new ID."""
     pipeline.edit_script(project_id, scene, body)
 
 
 @router.get(SCENE + "/staging")
-def get_staging(project_id: str, scene: int, pipeline: PipelineDep) -> Staging | None:
+def get_staging(project_id: str, scene: SceneNumber, pipeline: PipelineDep) -> Staging | None:
     """The scene's staging in use, for a project staged in 3D: where its people are in its location's set, and each
     staged shot's camera; null while it has none. Its takes are the staging slot's (/slots/staging)."""
     return pipeline.staging_of(project_id, scene)
 
 
 @router.put(SCENE + "/staging", status_code=204, dependencies=[StagingFree])
-def edit_staging(project_id: str, scene: int, body: Staging, pipeline: PipelineDep) -> None:
+def edit_staging(project_id: str, scene: SceneNumber, body: Staging, pipeline: PipelineDep) -> None:
     """Save a staging changed by hand as a new take, in use. One that doesn't fit the scene (a character it doesn't
     place, someone outside the room, a staged shot without a camera) is refused with what's wrong."""
     pipeline.edit_staging(project_id, scene, body)
 
 
 @router.get(SCENE + "/shots/{shot}/view", response_class=Response)
-def shot_view(project_id: str, scene: int, shot: str, pipeline: PipelineDep) -> Response:
+def shot_view(project_id: str, scene: SceneNumber, shot: str, pipeline: PipelineDep) -> Response:
     """A staged shot's view as a PNG: its location's set from its camera, its characters as plain figures in their
     colours where the staging places them, and the extras in grey. For checking the staging before paying for
     anything drawn from it."""
@@ -175,7 +176,12 @@ def shot_view(project_id: str, scene: int, shot: str, pipeline: PipelineDep) -> 
 
 @router.get(SLOT)
 def get_slot(
-    project_id: str, scene: int, step: str, pipeline: PipelineDep, shot: str | None = None, effect: str | None = None
+    project_id: str,
+    scene: SceneNumber,
+    step: str,
+    pipeline: PipelineDep,
+    shot: str | None = None,
+    effect: str | None = None,
 ) -> Slot:
     return pipeline.slot(project_id, scene, step, shot=shot, effect=effect)
 
@@ -183,7 +189,7 @@ def get_slot(
 @router.post(SLOT + "/takes", status_code=201, dependencies=[OutputFree, UploadRoom])
 def upload_take(
     project_id: str,
-    scene: int,
+    scene: SceneNumber,
     step: str,
     file: UploadFile,
     pipeline: PipelineDep,
@@ -202,7 +208,7 @@ def upload_take(
 
 @router.post(SLOT + "/crops", status_code=201, dependencies=[OutputFree, UploadRoom])
 def crop_take(
-    project_id: str, scene: int, step: str, body: CropRequest, pipeline: PipelineDep, shot: str | None = None
+    project_id: str, scene: SceneNumber, step: str, body: CropRequest, pipeline: PipelineDep, shot: str | None = None
 ) -> Slot:
     """Cut one of a shot's keyframe or end frame takes where the crop is drawn, as a new take in use, without a
     model."""
@@ -213,7 +219,7 @@ def crop_take(
 @router.post(SLOT + "/changes", status_code=202)
 def change_take(
     project_id: str,
-    scene: int,
+    scene: SceneNumber,
     step: str,
     body: ChangeRequest,
     pipeline: PipelineDep,
@@ -237,7 +243,12 @@ def change_take(
 
 @router.get(SLOT + "/change-references")
 def change_references(
-    project_id: str, scene: int, step: str, pipeline: PipelineDep, shot: str | None = None, effect: str | None = None
+    project_id: str,
+    scene: SceneNumber,
+    step: str,
+    pipeline: PipelineDep,
+    shot: str | None = None,
+    effect: str | None = None,
 ) -> ChangeReferences:
     """The images a change of one of the output's takes can send as references: by take, those it was made from,
     suggested first; and the take in use of each of the bible's reference images and the scene's keyframes and end
@@ -247,7 +258,12 @@ def change_references(
 
 @router.get(SLOT + "/dependents")
 def dependents(
-    project_id: str, scene: int, step: str, pipeline: PipelineDep, shot: str | None = None, effect: str | None = None
+    project_id: str,
+    scene: SceneNumber,
+    step: str,
+    pipeline: PipelineDep,
+    shot: str | None = None,
+    effect: str | None = None,
 ) -> list[Dependent]:
     """The scene's outputs made from this one, directly or through others, that have a take in use: what another take
     of it puts out of date, each with what it then asks of the user again (asks), or null."""
@@ -255,14 +271,14 @@ def dependents(
 
 
 @router.get(SCENE + "/slots/lipsync/speaker")
-def found_speaker(project_id: str, scene: int, shot: str, pipeline: PipelineDep) -> FoundSpeaker:
+def found_speaker(project_id: str, scene: SceneNumber, shot: str, pipeline: PipelineDep) -> FoundSpeaker:
     """Where lip sync finds a dialogue shot's speaker on the picture they'd be marked on (its keyframe in use, or its
     video's first frame), by their reference images, as it does in each frame of the video when they aren't marked."""
     return pipeline.found_speaker(project_id, scene, shot)
 
 
 @router.get(SCENE + "/slots/keyframe/crop")
-def found_crop(project_id: str, scene: int, shot: str, pipeline: PipelineDep) -> FoundCrop:
+def found_crop(project_id: str, scene: SceneNumber, shot: str, pipeline: PipelineDep) -> FoundCrop:
     """Where a cropped shot's keyframe is placed on the keyframe it's cropped from (the matched shot's, in use) around
     the shot's characters, found by their reference images, as a run places it when the user hasn't drawn it. 400 for
     a shot that isn't cropped."""
@@ -272,7 +288,7 @@ def found_crop(project_id: str, scene: int, shot: str, pipeline: PipelineDep) ->
 @router.put(SLOT + "/selected", status_code=204, dependencies=[OutputFree])
 def select_take(
     project_id: str,
-    scene: int,
+    scene: SceneNumber,
     step: str,
     body: TakeChoice,
     pipeline: PipelineDep,
@@ -284,7 +300,12 @@ def select_take(
 
 @router.post(SLOT + "/accept", status_code=204, dependencies=[OutputFree])
 def accept(
-    project_id: str, scene: int, step: str, pipeline: PipelineDep, shot: str | None = None, effect: str | None = None
+    project_id: str,
+    scene: SceneNumber,
+    step: str,
+    pipeline: PipelineDep,
+    shot: str | None = None,
+    effect: str | None = None,
 ) -> None:
     """Keep the selected take even though its inputs changed, so it's no longer stale."""
     pipeline.accept(project_id, scene, step, shot=shot, effect=effect)
@@ -293,7 +314,7 @@ def accept(
 @router.put(SLOT + "/seed", status_code=204, dependencies=[OutputFree])
 def set_seed(
     project_id: str,
-    scene: int,
+    scene: SceneNumber,
     step: str,
     body: SeedChoice,
     pipeline: PipelineDep,
@@ -308,7 +329,7 @@ def set_seed(
 @router.put(SLOT + "/settings", status_code=204, dependencies=[OutputFree])
 def set_settings(
     project_id: str,
-    scene: int,
+    scene: SceneNumber,
     step: str,
     body: Annotated[dict[str, Any], Body()],
     pipeline: PipelineDep,
@@ -323,7 +344,7 @@ def set_settings(
 @router.get(SLOT + "/file", response_class=FileResponse)
 def take_file(
     project_id: str,
-    scene: int,
+    scene: SceneNumber,
     step: str,
     pipeline: PipelineDep,
     shot: str | None = None,

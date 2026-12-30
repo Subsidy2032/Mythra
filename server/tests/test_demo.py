@@ -225,6 +225,42 @@ def test_a_number_no_job_can_have_answers_a_guest_as_a_job_that_isnt_there(pipel
                 assert client.request(method, path.format(written), headers=admin).status_code == 422, (method, written)
 
 
+def test_a_number_no_scene_can_have_is_refused_in_a_guests_own_project_as_for_anyone(pipeline, queue, users, suffix):
+    users.create_user("admin", "admin-password")
+    routes = (
+        ("GET", "/projects/{}/scenes/{}", None),
+        ("DELETE", "/projects/{}/scenes/{}", None),
+        ("POST", "/projects/{}/scenes/{}/jobs", {"action": "run_all"}),
+        ("GET", "/projects/{}/locations/town/set/view?scene={}", None),
+    )
+    with demo_app(pipeline, queue, users) as client:
+        first, second = as_guest(client), as_guest(client)
+        admin = {"Authorization": f"Bearer {users.login('admin', 'admin-password').token}"}
+        project = create(client, first)
+
+        def answer(route: tuple, headers: dict, scene: object, project_id: str = project) -> tuple[int, bytes]:
+            method, path, body = route
+            response = client.request(method, path.format(project_id, scene), headers=headers, json=body)
+            return response.status_code, response.content
+
+        for route in routes:
+            # In their own project, the largest number a scene can have is a scene that isn't there, and one no scene
+            # can have is refused, as for other users.
+            gone = answer(route, first, 2**31 - 1)
+            assert gone == (404, b'{"detail":"Project \'my-film-abc123\' has no scene 2147483647"}'), route
+            for written in ("2147483648", "9" * 30, "0", "-1"):
+                assert answer(route, first, written)[0] == 422, (route, written)
+                assert answer(route, admin, written)[0] == 422, (route, written)
+            # In anyone else's, the project isn't there, whatever the scene: byte for byte what a project nobody has
+            # answers.
+            for written in ("1", "2147483647", "2147483648", "0", "abc"):
+                nobodys = answer(route, second, written, "no-such-film")
+                assert nobodys[0] == 404, (route, written)
+                same = (404, nobodys[1].replace(b"no-such-film", project.encode()))
+                assert answer(route, second, written) == same, (route, written)
+        assert client.get(f"/projects/{project}/jobs", headers=first).json() == []
+
+
 def test_a_guests_project_id_ends_with_a_suffix(pipeline, queue, users, suffix):
     users.create_user("admin", "admin-password")
     with demo_app(pipeline, queue, users) as client:

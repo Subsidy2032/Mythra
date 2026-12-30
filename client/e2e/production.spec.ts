@@ -607,6 +607,23 @@ test("a failed job says why, and stopping cancels what waits", async ({ page, re
   ]);
 });
 
+test("stopping passes over a job that went with its scene, and stops the rest", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes", { data: { direction: "The ship answers" } });
+  await call("POST", "/projects/night-signal/scenes/2/jobs", { data: { step: "script" } });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  // No check gets through, so the bar still lists the job that's gone when it's asked to stop.
+  await page.route("**/live/**", (route) => route.abort());
+  await openScene(page);
+  await expect(jobsBar(page)).toContainText("Script · Scene 2 · waiting for a worker to start it · 1 more queued");
+
+  // Deleted elsewhere, the scene takes its queued job with it.
+  await call("DELETE", "/projects/night-signal/scenes/2");
+  await jobsBar(page).getByRole("button", { name: "Stop" }).click();
+  await expect(jobsBar(page)).toBeHidden();
+  expect((await apiState(request)).jobs.map((job: { status: string }) => job.status)).toEqual(["succeeded", "cancelled"]);
+});
+
 test("stopping a run shows what it hasn't started as it stands, to be made again", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });

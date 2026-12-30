@@ -40,22 +40,21 @@ export async function newScene(projectId: string, _state: SaveState, formData: F
 }
 
 /**
- * Cancels the jobs: queued ones at once, and running ones once the targets they're working on finish. One that
- * finished in the meantime is left as it is.
+ * Asks every one of the jobs to stop, all at once and whatever the others answer, since one that isn't asked goes on
+ * making what it was queued for: queued ones are cancelled at once, and running ones stop once the targets they're
+ * working on finish. One that finished in the meantime is left as it is, and one that's gone, as a queued job deleted
+ * with its scene is, has nothing left to stop. Anything else that went wrong is told once all were asked: the first.
  */
 export async function stopJobs(jobIds: number[]): Promise<SaveState> {
   const token = await getSessionToken();
   if (!token) redirect("/login");
-  try {
-    for (const jobId of jobIds) {
-      await cancelJob(token, jobId).catch((error) => {
-        // 409: it already finished.
-        if (!(error instanceof ApiError && error.status === 409)) throw error;
-      });
-    }
-  } catch (error) {
-    return errorState(error);
-  }
+  const answers = await Promise.allSettled(jobIds.map((jobId) => cancelJob(token, jobId)));
+  // 409: it already finished. 404: it isn't there any more.
+  const nothingToStop = (error: unknown) => error instanceof ApiError && [404, 409].includes(error.status);
+  const failed = answers.filter(
+    (answer): answer is PromiseRejectedResult => answer.status === "rejected" && !nothingToStop(answer.reason),
+  );
+  if (failed.length) return errorState(failed[0].reason);
 }
 
 /**

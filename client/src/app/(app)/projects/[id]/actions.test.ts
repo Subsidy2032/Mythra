@@ -129,14 +129,36 @@ it("adds a scene and opens it; an empty direction lets the story go on", async (
   expect(await newScene("night-signal", undefined, formData({ direction: "Rain" }))).toEqual({ error: BUSY.message });
 });
 
-it("stops jobs, leaving those that finished meanwhile", async () => {
-  vi.mocked(cancelJob).mockResolvedValue({} as Job);
-  vi.mocked(cancelJob).mockRejectedValueOnce(new ApiError(409, "Job 1 already finished (succeeded)"));
-  expect(await stopJobs([1, 2])).toBeUndefined();
+it("stops jobs, passing over those that finished meanwhile or are gone", async () => {
+  vi.mocked(cancelJob).mockImplementation(async (_token, id) => {
+    if (id === 1) throw new ApiError(409, "Job 1 already finished (succeeded)");
+    if (id === 2) throw new ApiError(404, "No job 2");
+    return apiJob({ id });
+  });
+  expect(await stopJobs([1, 2, 3])).toBeUndefined();
   expect(vi.mocked(cancelJob).mock.calls).toEqual([
     ["t1", 1],
     ["t1", 2],
+    ["t1", 3],
   ]);
+});
+
+it("asks every job to stop whatever the others answer, then tells what went wrong", async () => {
+  const down = new ApiError(500, "Internal Server Error");
+  vi.mocked(cancelJob).mockImplementation(async (_token, id) => {
+    if (id === 2) throw down;
+    return apiJob({ id });
+  });
+  await expect(stopJobs([1, 2, 3])).rejects.toBe(down);
+  expect(vi.mocked(cancelJob).mock.calls).toEqual([
+    ["t1", 1],
+    ["t1", 2],
+    ["t1", 3],
+  ]);
+  vi.mocked(cancelJob).mockClear();
+  vi.mocked(cancelJob).mockRejectedValue(new ApiError(401, "Not logged in"));
+  expect(await redirectOf(stopJobs([1, 2, 3]))).toBe("/login");
+  expect(cancelJob).toHaveBeenCalledTimes(3);
 });
 
 it("queues the scene's runs: everything, a step, or a step for each target that can run", async () => {

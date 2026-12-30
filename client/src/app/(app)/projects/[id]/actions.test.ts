@@ -129,14 +129,129 @@ it("adds a scene and opens it; an empty direction lets the story go on", async (
   expect(await newScene("night-signal", undefined, formData({ direction: "Rain" }))).toEqual({ error: BUSY.message });
 });
 
-it("stops jobs, leaving those that finished meanwhile", async () => {
-  vi.mocked(cancelJob).mockResolvedValue({} as Job);
-  vi.mocked(cancelJob).mockRejectedValueOnce(new ApiError(409, "Job 1 already finished (succeeded)"));
-  expect(await stopJobs([1, 2])).toBeUndefined();
+it("stops jobs, passing over those that finished meanwhile or are gone", async () => {
+  vi.mocked(cancelJob).mockImplementation(async (_token, id) => {
+    if (id === 1) throw new ApiError(409, "Job 1 already finished (succeeded)");
+    if (id === 2) throw new ApiError(404, "No job 2");
+    return apiJob({ id });
+  });
+  expect(await stopJobs([1, 2, 3])).toBeUndefined();
   expect(vi.mocked(cancelJob).mock.calls).toEqual([
     ["t1", 1],
     ["t1", 2],
+    ["t1", 3],
   ]);
+});
+
+it("asks every job to stop whatever the others answer, then tells what went wrong", async () => {
+  const down = new ApiError(500, "Internal Server Error");
+  vi.mocked(cancelJob).mockImplementation(async (_token, id) => {
+    if (id === 2) throw down;
+    return apiJob({ id });
+  });
+  await expect(stopJobs([1, 2, 3])).rejects.toBe(down);
+  expect(vi.mocked(cancelJob).mock.calls).toEqual([
+    ["t1", 1],
+    ["t1", 2],
+    ["t1", 3],
+  ]);
+  vi.mocked(cancelJob).mockClear();
+  vi.mocked(cancelJob).mockRejectedValue(new ApiError(401, "Not logged in"));
+  expect(await redirectOf(stopJobs([1, 2, 3]))).toBe("/login");
+  expect(cancelJob).toHaveBeenCalledTimes(3);
+});
+
+const MANY_JOBS = Array.from({ length: 45 }, (_, at) => at + 1);
+
+it("asks at most twenty jobs at a time", async () => {
+  let beingAsked = 0;
+  let mostAtOnce = 0;
+  vi.mocked(cancelJob).mockImplementation(async (_token, id) => {
+    mostAtOnce = Math.max(mostAtOnce, ++beingAsked);
+    // It answers a few turns later, by when every job asked along with it has been asked.
+    for (let turn = 0; turn < 3; turn++) await Promise.resolve();
+    beingAsked--;
+    return apiJob({ id });
+  });
+  expect(await stopJobs(MANY_JOBS)).toBeUndefined();
+  expect(vi.mocked(cancelJob).mock.calls).toEqual(MANY_JOBS.map((id) => ["t1", id]));
+  expect(mostAtOnce).toBe(20);
+});
+
+it("goes on asking the jobs after twenty when one of the first failed otherwise, and tells it at the end", async () => {
+  const down = new ApiError(500, "Internal Server Error");
+  vi.mocked(cancelJob).mockImplementation(async (_token, id) => {
+    if (id === 3) throw down;
+    return apiJob({ id });
+  });
+  await expect(stopJobs(MANY_JOBS)).rejects.toBe(down);
+  expect(cancelJob).toHaveBeenCalledTimes(45);
+
+  // A session that ends further on ends the asking after its own twenty, and is what's acted on.
+  vi.mocked(cancelJob).mockReset();
+  vi.mocked(cancelJob).mockImplementation(async (_token, id) => {
+    if (id === 3) throw down;
+    if (id === 25) throw new ApiError(401, "Not logged in");
+    return apiJob({ id });
+  });
+  expect(await redirectOf(stopJobs(MANY_JOBS))).toBe("/login");
+  expect(cancelJob).toHaveBeenCalledTimes(40);
+});
+
+it("stops asking when the session has ended", async () => {
+  vi.mocked(cancelJob).mockRejectedValue(new ApiError(401, "Not logged in"));
+  expect(await redirectOf(stopJobs(MANY_JOBS))).toBe("/login");
+  expect(cancelJob).toHaveBeenCalledTimes(20);
+
+  // The session's end is acted on though another job, earlier in the list, failed otherwise.
+  vi.mocked(cancelJob).mockReset();
+  vi.mocked(cancelJob).mockImplementation(async (_token, id) => {
+    if (id === 3) throw new ApiError(500, "Internal Server Error");
+    if (id === 5) throw new ApiError(401, "Not logged in");
+    return apiJob({ id });
+  });
+  expect(await redirectOf(stopJobs(MANY_JOBS))).toBe("/login");
+  expect(cancelJob).toHaveBeenCalledTimes(20);
+
+  // A password that has to be changed first is refused for every job as well.
+  vi.mocked(cancelJob).mockReset();
+  vi.mocked(cancelJob).mockRejectedValue(new ApiError(403, "alice has to change their password first"));
+  expect(await redirectOf(stopJobs(MANY_JOBS))).toBe("/change-password");
+  expect(cancelJob).toHaveBeenCalledTimes(20);
+});
+
+it("tells the first thing that went wrong, in the jobs' order, once all were asked", async () => {
+  const everyJobAsked = [
+    ["t1", 1],
+    ["t1", 2],
+    ["t1", 3],
+  ];
+  const stale = new ApiError(422, "Unprocessable Content", { ref: "ab12cd" });
+  // The later a job is in the list, the sooner it answers.
+  const answerAfter = async (id: number) => {
+    for (let turn = id; turn < 3; turn++) await Promise.resolve();
+  };
+  vi.mocked(cancelJob).mockImplementation(async (_token, id) => {
+    await answerAfter(id);
+    if (id === 2) throw stale;
+    if (id === 3) throw new ApiError(400, "Job 3 can't be stopped");
+    return apiJob({ id });
+  });
+  expect(await stopJobs([1, 2, 3])).toEqual({
+    error: "Mythra couldn't take what this page sent (ref ab12cd). This is a problem in Mythra, not in what you entered.",
+  });
+  expect(vi.mocked(cancelJob).mock.calls).toEqual(everyJobAsked);
+
+  // A failure that isn't the API's answer is thrown on as it is.
+  vi.mocked(cancelJob).mockClear();
+  const unreachable = new TypeError("fetch failed");
+  vi.mocked(cancelJob).mockImplementation(async (_token, id) => {
+    await answerAfter(id);
+    if (id === 2) throw unreachable;
+    return apiJob({ id });
+  });
+  await expect(stopJobs([1, 2, 3])).rejects.toBe(unreachable);
+  expect(vi.mocked(cancelJob).mock.calls).toEqual(everyJobAsked);
 });
 
 it("queues the scene's runs: everything, a step, or a step for each target that can run", async () => {

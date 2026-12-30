@@ -184,9 +184,8 @@ def test_anothers_job_answers_as_a_job_that_isnt_there(pipeline, queue, users, s
                 for written in ("{}", "{}.0", "+{}", " {}"):
                     asked = path.format(written.format(job["id"]))
                     assert answer(method, asked, second) == same, (method, asked)
-            # So does an ID that isn't a job's number, named as it was written, though the route refuses those that
-            # aren't numbers for other users. The third is "12" in full-width digits, which int() takes and the route
-            # doesn't.
+            # So does an ID that isn't a job's number, named as it was written, though the route refuses those for
+            # other users. The third is "12" in full-width digits, which int() takes and the route doesn't.
             for job_id in ("abc", "1.5", "\uff11\uff12", "-1"):
                 refused = client.request(method, path.format(job_id), headers=second)
                 assert (refused.status_code, refused.json()) == (404, {"detail": f"No job {job_id}"}), (method, job_id)
@@ -198,10 +197,32 @@ def test_anothers_job_answers_as_a_job_that_isnt_there(pipeline, queue, users, s
         assert client.get(f"/jobs/{guests['id']}", headers=first).json()["status"] == "queued"
         assert client.get(f"/jobs/{admins['id']}", headers=admin).json()["status"] == "queued"
         assert client.get(f"/jobs/{guests['id']}", headers=admin).status_code == 200
-        # A guest's own job is theirs however its number is written, as the route reads it.
-        assert client.get(f"/jobs/{guests['id']}.0", headers=first).json()["id"] == guests["id"]
+        # A guest's own job is theirs however its number is written: the route reads each of these as the check does,
+        # and so does an account's.
+        for written in ("{}", "{}.0", "+{}", " {}"):
+            for job, headers in ((guests, first), (admins, admin)):
+                asked = f"/jobs/{written.format(job['id'])}"
+                assert client.get(asked, headers=headers).json()["id"] == job["id"], asked
         cancelled = client.post(f"/jobs/{guests['id']}/cancel", headers=first)
     assert (cancelled.status_code, cancelled.json()["status"]) == (200, "cancelled")
+
+
+def test_a_number_no_job_can_have_answers_a_guest_as_a_job_that_isnt_there(pipeline, queue, users):
+    users.create_user("admin", "admin-password")
+    with demo_app(pipeline, queue, users) as client:
+        guest = as_guest(client)
+        admin = {"Authorization": f"Bearer {users.login('admin', 'admin-password').token}"}
+        for method, path in (("GET", "/jobs/{}"), ("POST", "/jobs/{}/cancel")):
+            # The largest number the database can give a job, which no job has.
+            gone = client.request(method, path.format(2**31 - 1), headers=guest)
+            assert (gone.status_code, gone.json()) == (404, {"detail": "No job 2147483647"}), method
+            # A number past it, or below 1, is named as it was written and answered byte for byte the same, though the
+            # route refuses it for other users.
+            for written in ("2147483648", "2147483648.0", "9" * 30, "0", "-2147483649"):
+                asked = client.request(method, path.format(written), headers=guest)
+                same = (404, gone.content.replace(b"2147483647", written.encode()))
+                assert (asked.status_code, asked.content) == same, (method, written)
+                assert client.request(method, path.format(written), headers=admin).status_code == 422, (method, written)
 
 
 def test_a_guests_project_id_ends_with_a_suffix(pipeline, queue, users, suffix):

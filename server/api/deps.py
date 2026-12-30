@@ -6,7 +6,7 @@ from typing import Annotated, Any
 
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import TypeAdapter, ValidationError
+from pydantic import Field, TypeAdapter, ValidationError
 
 from server.auth.users import AuthenticationError, PasswordChangeRequiredError, User, UserStore
 from server.deployment.demo import Demo, DemoLimitError
@@ -155,16 +155,21 @@ def ensure_own_project(user: User, project_id: str, pipeline: Pipeline) -> None:
         raise ProjectNotFoundError(f"No project {project_id!r}")
 
 
-# A job_id as the routes read theirs: an int in the path, which FastAPI has pydantic read from its text.
-_job_id = TypeAdapter(int)
+# A job's number as a path gives it: a whole number from 1, as the database counts jobs, to the largest that jobs.id
+# can hold (a 32-bit integer). The jobs routes take their job_id as this type, and require_own_project reads a guest's
+# with it, so the limit is in one place and the check can't read a number otherwise than the routes do. A number past
+# the limit fails in the database rather than finding no job, so it's refused before the database is asked.
+JobId = Annotated[int, Field(ge=1, le=2**31 - 1)]
+# FastAPI has pydantic read the path's text as the route's type; this reads the same text the same way.
+_job_id = TypeAdapter(JobId)
 
 
 def require_own_project(request: Request, user: ActiveUserDep, pipeline: PipelineDep, queue: QueueDep) -> None:
     """The project a route's path names, by its project_id or the project of its job_id, is one the user may reach
     (ensure_own_project). A job of a project they may not reach is JobNotFoundError, as if the job didn't exist, so the
-    answer doesn't name its project. So is a job_id that isn't a number, which the route refuses for other users (422):
-    a guest is told the same of everything that isn't a job of theirs. A route that names a project elsewhere (in its
-    body) checks it itself."""
+    answer doesn't name its project. So is a job_id that isn't a job's number (JobId), which the route refuses for other
+    users (422): a guest is told the same of everything that isn't a job of theirs. A route that names a project
+    elsewhere (in its body) checks it itself."""
     if not user.guest:
         return
     project_id = request.path_params.get("project_id")
@@ -176,9 +181,9 @@ def require_own_project(request: Request, user: ActiveUserDep, pipeline: Pipelin
             # Read as the route reads it, so that "12.0", which is job 12 to the route, is checked as job 12.
             number = _job_id.validate_python(job_id)
         except ValidationError:
-            # Not a number ("abc"), so no job. It isn't left to the route to refuse, as it does for other users: this
-            # check then wouldn't hold for a job_id the route could read and this couldn't. The 404 tells a guest
-            # nothing.
+            # Not a job's number ("abc", or one no job can have: 0, or past what the database holds), so no job. It
+            # isn't left to the route to refuse, as it does for other users: this check then wouldn't hold for a
+            # job_id the route could read and this couldn't. The 404 tells a guest nothing.
             raise JobNotFoundError(f"No job {job_id}") from None
         job = queue.get(number)
         try:

@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query
 
-from server.api.deps import CurrentUserDep, PipelineDep, QueueDep
+from server.api.deps import CurrentUserDep, JobId, PipelineDep, QueueDep
 from server.api.schemas import RunRequest
 from server.production.jobs import Job, JobStatus
 from server.production.store import ProjectNotFoundError
@@ -32,11 +32,11 @@ def project_jobs(
 
 
 @router.get("/jobs/{job_id}")
-def get_job(job_id: int, queue: QueueDep) -> Job:
+def get_job(job_id: JobId, queue: QueueDep) -> Job:
     return queue.get(job_id)
 
 
 @router.post("/jobs/{job_id}/cancel")
-def cancel_job(job_id: int, queue: QueueDep) -> Job:
+def cancel_job(job_id: JobId, queue: QueueDep) -> Job:
     """Cancel a queued job, or stop a running one after the target it's working on (a model call can't be stopped)."""
     return queue.request_cancel(job_id)

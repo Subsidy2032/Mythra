@@ -6,6 +6,7 @@ import { useState, useTransition } from "react";
 import { useNumbering } from "@/components/numbering";
 import { StateBadge } from "@/components/state-badge";
 import type { Job, StepInfo } from "@/lib/api";
+import { allStopping } from "@/lib/live-jobs";
 import { describeJob, describeWaits } from "@/lib/scene-board";
 
 import { stopJobs } from "./actions";
@@ -29,7 +30,7 @@ export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string
   const [running, ...alsoRunning] = jobs.filter((job) => job.status === "running");
   const waiting = jobs.filter((job) => job.status === "queued");
   const waits = describeWaits(jobs, steps, numbering);
-  const cancelling = jobs.some((job) => job.cancel_requested);
+  const cancelling = allStopping(jobs);
 
   function stop() {
     startStopping(async () => {
@@ -71,9 +72,9 @@ export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string
             type="button"
             className={styles.stop}
             onClick={stop}
-            disabled={stopping || (cancelling && !waiting.length)}
+            disabled={stopping || cancelling}
           >
-            {cancelling && !waiting.length ? "Stopping once these finish…" : stopping ? "Stopping…" : "Stop"}
+            {cancelling ? "Stopping once these finish…" : stopping ? "Stopping…" : "Stop"}
           </button>
         </div>
       )}

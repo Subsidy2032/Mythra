@@ -274,6 +274,9 @@ it("leaves out of a run what it doesn't make: reference images, and what waits f
   const meanwhile = buildBoard(STEPS, statuses, SCRIPT, [queued]);
   expect(waitingImages(meanwhile).map((cell) => cell.state)).toEqual(["queued"]);
   expect(imagesToMake(waitingImages(meanwhile))).toEqual([]);
+  // One whose job was asked to stop before it started on it is to be made again.
+  const stopped = buildBoard(STEPS, statuses, SCRIPT, [{ ...queued, status: "running", cancel_requested: true }]);
+  expect(imagesToMake(waitingImages(stopped)).map((cell) => cell.key)).toEqual(["reference_image/character/mara"]);
 });
 
 it("leaves out of a run what a step refuses to make and what waits for it, and says why once for each reason", () => {
@@ -467,6 +470,34 @@ it("shows what a job is making, and what it will make", () => {
   expect(cellState(reference("mara", { target: { ...NO_TARGET, scene: null, asset_kind: "character", asset_id: "mara", image: "side" } }), [changeImage])).toBe("done");
 });
 
+it("shows what a job asked to stop hasn't started as it stands, and what it's making as making", () => {
+  const stopped = { status: "running", cancel_requested: true } as const;
+  const [done, stale, video, waiting] = [STATUS[2], STATUS[3], STATUS[4], STATUS[5]];
+  const run = job({ ...stopped, current: [{ step: "voice", scene: 1, shot: "shot_02" }] });
+
+  // It finishes what it's making, and starts nothing more.
+  expect(cellState(stale, [run])).toBe("making");
+  expect(cellState(video, [run])).toBe("pending");
+  expect(cellState(STATUS[8], [run])).toBe("failed");
+  expect(cellState(waiting, [run])).toBe("waiting");
+  // A step's run or redo, and a job of one output.
+  expect(cellState(done, [job({ ...stopped, kind: "redo", step: "voice" })])).toBe("done");
+  expect(cellState(video, [job({ ...stopped, kind: "run", step: "video" })])).toBe("pending");
+  const image = job({ ...stopped, kind: "generate_asset", scene: null, step: "reference_image", asset_kind: "character", asset_id: "mara" });
+  expect(cellState(reference("mara", { state: "stale" }), [image])).toBe("stale");
+  const change = job({ ...stopped, kind: "change_take", step: "voice", shot: "shot_01", take: 1, change: "Softer" });
+  expect(cellState(done, [change])).toBe("done");
+  // A job queued since has it all the same.
+  expect(cellState(video, [run, job({ id: 2, kind: "run", step: "video", shot: "shot_01" })])).toBe("queued");
+
+  // So a run of its step can be queued for it again.
+  const progress = Object.fromEntries(buildBoard(STEPS, STATUS, SCRIPT, [run]).progress.map((each) => [each.step.name, each]));
+  expect([progress.voice.state, progress.voice.runnable]).toEqual(["making", []]);
+  expect([progress.video.state, progress.video.waiting]).toEqual(["pending", 1]);
+  expect(progress.video.runnable.map((cell) => cell.key)).toEqual(["video/shot_01"]);
+  expect(progress.sound_effect.runnable.map((cell) => cell.key)).toEqual(["sound_effect/shot_01/sfx_02"]);
+});
+
 it("shows what a run leaves out as it stands, and as queued what it goes on to", () => {
   const pending = { state: "pending", selected: null, takes: 0 } as const;
   const waiting = { ...pending, ready: false };
@@ -492,10 +523,15 @@ it("shows what a run leaves out as it stands, and as queued what it goes on to",
   expect(cellState(keyframe, [run, image])).toBe("queued");
   expect(cellState(keyframe, [run, { ...image, kind: "change_take", take: 1, change: "A hat" }])).toBe("queued");
   expect(cellState(keyframe, [run, { ...image, asset_id: "tom" }])).toBe("waiting");
+  // Nor is one whose job was asked to stop, unless it's making it.
+  const stopped = { ...image, status: "running", cancel_requested: true } as const;
+  const making = [outputOf(mara)].map(({ step, target }) => ({ step, ...target }));
+  expect(cellState(keyframe, [run, stopped])).toBe("waiting");
+  expect(cellState(keyframe, [run, { ...stopped, current: making }])).toBe("queued");
   // It doesn't wait for one queued after it, unless that's being made already.
   const later = { ...image, id: 6 };
   expect(cellState(keyframe, [run, later])).toBe("waiting");
-  expect(cellState(keyframe, [run, { ...later, status: "running", current: [outputOf(mara)].map(({ step, target }) => ({ step, ...target })) }])).toBe("queued");
+  expect(cellState(keyframe, [run, { ...later, status: "running", current: making }])).toBe("queued");
   expect(cellState({ ...scene, waits_for: [outputOf(mara), outputOf(effect)] }, [run, image])).toBe("waiting");
   // Only images are waited for so: a change of a take the user has something to do for first isn't one on its way.
   const change = job({ id: 3, kind: "change_take", step: "lipsync", shot: "shot_01", take: 1, change: "Slower" });
@@ -646,6 +682,10 @@ it("shows what the film's job will make, and finds the film's outputs by a key o
   expect(cellState(STATUS[5], [makeFilm])).toBe("waiting");
   const making = job({ kind: "make_film", scene: null, step: null, status: "running", current: [{ step: "film" }] });
   expect(cellState(film("film", { state: "pending" }), [making])).toBe("making");
+  // Asked to stop while it makes the subtitles, it leaves the film as it stands.
+  const stopped = { ...making, cancel_requested: true, current: [{ step: "film_subtitles" }] };
+  expect(cellState(film("film_subtitles", { state: "stale" }), [stopped])).toBe("making");
+  expect(cellState(film("film", { state: "stale" }), [stopped])).toBe("stale");
 
   expect(outputKey(film("film"))).toBe("film");
   expect(parseOutputKey("film", STEPS, null)?.target).toEqual({ ...NO_TARGET, scene: null });

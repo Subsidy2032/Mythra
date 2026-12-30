@@ -144,10 +144,14 @@ function ownOutput(job: Job): JobTarget | null {
 }
 
 /**
- * Whether a job will work on the output, if it hasn't yet: what it runs, as far as the output needs it. The server
- * decides what waits for earlier jobs the same way (Job.covers in server/production/jobs.py).
+ * Whether a job will work on the output, if it hasn't yet: what it runs, as far as the output needs it. One asked to
+ * stop will work on nothing more: once the API has answered that request, the queue starts no target of the job,
+ * whatever its worker was about to do (JobQueue.start_generation in server/production/jobs.py), so a job read with
+ * cancel_requested is making all it ever will, which shows from its current (cellState). The server decides what waits
+ * for earlier jobs the same way (Job.covers there), but still counts a job asked to stop until it ends.
  */
 function covers(job: Job, status: SlotStatus): boolean {
+  if (job.cancel_requested) return false;
   if (job.progress.some((done) => isTarget(done, status))) return false;
   const { target } = status;
   const own = ownOutput(job);
@@ -171,7 +175,10 @@ function covers(job: Job, status: SlotStatus): boolean {
  * goes on, its status says so by then. A job of that one output is still its own, though it may fail at once, so it
  * isn't queued twice. jobs: the project's that haven't finished: the run waits for a reference image that one of them
  * is making now, or that one queued before the run is to make, as the worker does (_candidates and _claim in
- * server/production/worker.py), but not for one queued after it.
+ * server/production/worker.py), but not for one queued after it. Nor for one whose job was asked to stop, unless that
+ * job is making it: it starts nothing more (covers), so nobody is to make the image. The board is ahead of the worker
+ * there: the worker goes on counting such a job until it ends (Job.covers in server/production/jobs.py), and only then
+ * leaves the output out. The output isn't made meanwhile either way, so saying it sooner costs nothing.
  */
 function leavesOut(job: Job, status: SlotStatus, jobs: Job[]): boolean {
   if (job.kind !== "run_all" && job.kind !== "run" && job.kind !== "redo") return false;
@@ -181,7 +188,8 @@ function leavesOut(job: Job, status: SlotStatus, jobs: Job[]): boolean {
     jobs.some((each) => {
       const own = ownOutput(each);
       if (own === null || !isTarget(own, image)) return false;
-      return each.id < job.id || each.current.some((target) => isTarget(target, image));
+      const making = each.current.some((target) => isTarget(target, image));
+      return making || (each.id < job.id && !each.cancel_requested);
     }),
   );
 }
@@ -191,12 +199,13 @@ function leavesOut(job: Job, status: SlotStatus, jobs: Job[]): boolean {
  * or cropped meanwhile could have the run make, and pay for, what "Run scene" said it leaves out, and then make the
  * output itself again. Making it is another matter: it's what the run would do, and only one of the two does. A scene
  * run makes again what it made already, once an edit puts that out of date, so what it has done doesn't count here. One
- * asked to stop goes on from nothing.
+ * asked to stop goes on from nothing: once that's answered it starts no more (covers), so a take changed since can't
+ * set it off.
  */
 export function leftOutOfRun(status: SlotStatus, jobs: Job[]): boolean {
   return jobs.some((job) => {
     const ahead = job.kind === "run_all" ? { ...job, progress: [] } : job;
-    return !job.cancel_requested && covers(ahead, status) && leavesOut(job, status, jobs);
+    return covers(ahead, status) && leavesOut(job, status, jobs);
   });
 }
 

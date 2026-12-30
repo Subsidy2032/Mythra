@@ -11,8 +11,9 @@ A target waits, rather than starts, while one of its dependencies is being gener
 before its own: "redo the keyframe", then "make the video", makes the video from the new keyframe. If that job is a
 change of a take and fails, the target fails too, rather than be made, and paid for, from the take the change was to
 replace. A failure or a cancel stops a job from starting more targets; those it started finish, since they're paid for.
-A job asked to cancel ends cancelled only when that left something of it unmade (Worker._left_undone): when what it was
-making was the last of it, it ends succeeded.
+A cancel does so from the moment it's answered: whatever the worker last read of the job, the queue refuses to start a
+target of one asked to cancel (JobQueue.start_generation). A job asked to cancel ends cancelled only when that left
+something of it unmade (Worker._left_undone): when what it was making was the last of it, it ends succeeded.
 
 No job but a change of a take starts an output its step refuses to make as things are (Readiness.refused, and
 Pipeline.scene_work for a scene run), or one that isn't ready and has nothing to wait for (Readiness.blockers: what it's
@@ -62,7 +63,7 @@ from server.logs import configure_logging, log_context, log_event
 from server.production.backoff import Attempt, Backoff
 from server.production.context import ModelUse, OtherModelError
 from server.production.failures import Failure, failure_of
-from server.production.jobs import HEARTBEAT_SECONDS, DailyLimitError, Job, JobQueue
+from server.production.jobs import HEARTBEAT_SECONDS, CancelRequestedError, DailyLimitError, Job, JobQueue
 from server.production.limits import LimitSource
 from server.production.models import AssetKind, required
 from server.production.pipeline import NotReady, Pipeline, Refused, StepFailedError, StepNotReadyError, StepPutOffError
@@ -113,9 +114,10 @@ class _Run:
     # what's made from that, directly or through others. It doesn't go on for these alone.
     left_out: set[Action] = field(default_factory=set)
     # Whether it starts nothing more: it was asked to cancel, or it isn't running any more, since another worker failed
-    # it when its heartbeat went stale (see Worker._refresh). One asked to cancel ends by whether that left anything of
-    # it unmade (Worker._left_undone); one that isn't running any more has its end recorded already, and is only let go
-    # of (Worker._finish).
+    # it when its heartbeat went stale (see Worker._refresh). A cancel that came after the worker's look is told by the
+    # queue, which refuses to start a target of the job (Worker._claim). One asked to cancel ends by whether that left
+    # anything of it unmade (Worker._left_undone); one that isn't running any more has its end recorded already, and is
+    # only let go of (Worker._finish).
     cancelled: bool = False
     # Whether it has nothing left to start: its list is empty or only has what it leaves out, or a scene run found
     # nothing to do.
@@ -295,7 +297,8 @@ class Worker:
         raise ValueError(f"Unknown job kind {job.kind!r}")
 
     def _refresh(self) -> None:
-        """Bring the held jobs up to date, to see which were asked to cancel."""
+        """Bring the held jobs up to date, to see which were asked to cancel. One asked after this look, in the same
+        pass, is found when the queue refuses to start a target of it (_claim)."""
         for job in self.queue.jobs(list(self._runs)):
             run = self._runs[job.id]
             run.job = job
@@ -408,7 +411,9 @@ class Worker:
         since their step refuses to or they aren't ready with nothing to wait for, are noted on the run (held_back), as
         is all it leaves out for them (left_out). A target that waited for a change of a take that failed raises
         StepFailedError, and one whose model's limit for the day is used up fails, which both stop the job. The limit
-        is recorded on the output, unless the job is a change of one of its takes, which leaves it as it was."""
+        is recorded on the output, unless the job is a change of one of its takes, which leaves it as it was. A job
+        asked to cancel since the worker last read it starts nothing more here: the queue refuses its next target
+        (CancelRequestedError), which is noted on the run (cancelled), and what it claimed before that is still run."""
         job = run.job
         in_flight = {action for _, action in self.queue.generations(job.project_id)}
         unfinished = self.queue.for_project(job.project_id, ("queued", "running"))
@@ -511,6 +516,11 @@ class Worker:
                 continue
             try:
                 reason = self.queue.start_generation(job, action, limit, state.exclusive)
+            except CancelRequestedError:
+                # Asked to cancel since the worker last read it (_refresh), or as it was claimed: it starts nothing
+                # more in this pass either. The target stays in its list, or in its scene, as left unmade.
+                run.cancelled = True
+                break
             except DailyLimitError as error:
                 if job.kind == "change_take":
                     take = required(job.take, "A change has a take")

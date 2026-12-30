@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { alsoFollowing, dismissed, heard, opened, reloaded, toTell } from "@/lib/live-jobs";
+import { allStopping, alsoFollowing, dismissed, heard, opened, reloaded, toTell } from "@/lib/live-jobs";
 import { apiJob } from "@/test/models";
 
 const running = apiJob({ id: 5, status: "running" });
@@ -47,4 +47,14 @@ it("changes nothing when the jobs queued are followed already, so the next check
   const known = opened([running, next]);
   expect(alsoFollowing(known, [6])).toBe(known);
   expect(alsoFollowing(known, [])).toBe(known);
+});
+
+it("has nothing left to stop only once every unfinished job was asked to", () => {
+  const stopped = apiJob({ id: 5, status: "running", cancel_requested: true });
+  expect(allStopping([stopped])).toBe(true);
+  expect(allStopping([stopped, apiJob({ id: 7, status: "running", cancel_requested: true })])).toBe(true);
+  // One started since can still be stopped, and so can one that waits.
+  expect(allStopping([stopped, apiJob({ id: 6, status: "running" })])).toBe(false);
+  expect(allStopping([stopped, next])).toBe(false);
+  expect(allStopping([running])).toBe(false);
 });

@@ -13,8 +13,9 @@
 //
 // Scenes run a pretend pipeline: the steps of PROJECT_RULES, with a fixed script, each output made as one take. Jobs
 // wait until a test moves them on: POST /__jobs/start starts the first queued one, /__jobs/finish finishes the running
-// one (starting it first if none runs), making everything it covers, and /__jobs/fail {"error"} fails it. Nothing
-// happens by time, so the tests are the same every run.
+// one (starting it first if none runs), making everything it covers, and /__jobs/fail {"error"} fails it. A running job
+// asked to cancel makes only what it's making when finished, and ends cancelled if that left anything of it unmade,
+// succeeded otherwise, as the real worker ends one. Nothing happens by time, so the tests are the same every run.
 // Run with: PORT=4010 node e2e/fake-api.mts
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -2324,15 +2325,23 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async () => {
       const job = startJob();
       const project = projectOf(job.project_id);
-      for (let next = nextTarget(job, project); next; next = nextTarget(job, project)) {
+      const makeOne = (step: string, at: FakeTarget) => {
         const scene = job.scene === null ? null : sceneOf(project.id, job.scene);
-        if (job.kind === "change_take") change(project, scene, job, next.target);
-        else make(project, scene, next.step, next.target);
-        job.progress.push(fields(next.step, next.target));
+        if (job.kind === "change_take") change(project, scene, job, at);
+        else make(project, scene, step, at);
+        job.progress.push(fields(step, at));
+      };
+      if (job.cancel_requested) {
+        // Asked to cancel, it finishes what it's making and starts nothing more.
+        for (const { step, ...at } of job.current) makeOne(String(step), target(at));
+      } else {
+        for (let next = nextTarget(job, project); next; next = nextTarget(job, project)) makeOne(next.step, next.target);
       }
-      Object.assign(job, { status: "succeeded", current: [], exclusive: false, waiting: [] });
-      // What it left out fails it at the end, named as on the real API.
-      const [refused, ...others] = refusedBy(job, project);
+      // It ends cancelled only when that left something of it unmade: something to make, or that a step refuses.
+      const left = job.cancel_requested && (nextTarget(job, project) !== undefined || refusedBy(job, project).length > 0);
+      Object.assign(job, { status: left ? "cancelled" : "succeeded", current: [], exclusive: false, waiting: [] });
+      // What it left out fails it at the end, named as on the real API, unless it was asked to cancel.
+      const [refused, ...others] = job.cancel_requested ? [] : refusedBy(job, project);
       if (refused) {
         const { step, target: at, refusal } = refused;
         const shots = scriptOf(sceneOf(project.id, job.scene!))?.shots ?? [];

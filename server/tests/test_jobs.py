@@ -6,17 +6,19 @@ from typing import get_args
 import pytest
 from conftest import (
     DEFAULT_OUTPUTS,
+    UnwaitingWorker,
     cancel_once_nothing_more_can_run,
     images_to_make,
     kit_project,
     make_references,
     states,
+    stop_after_the_look,
 )
 from sqlalchemy import func, select, update
 
 from server.clients.errors import ProviderError
 from server.constants.ai_platforms import ModelType
-from server.db.tables import JOB_KINDS, JOB_STATUSES, JobRow
+from server.db.tables import JOB_KINDS, JOB_STATUSES, JobRow, LimitUseRow
 from server.production import failures, speaker_faces
 from server.production import worker as worker_module
 from server.production.jobs import JobFinishedError, JobKind, JobNotFoundError, JobStatus, _params
@@ -295,6 +297,71 @@ def test_a_cancelled_job_whose_target_fails_is_failed(pipeline, queue, worker, p
 
     assert (finished.status, finished.cancel_requested) == ("failed", True)
     assert finished.error.startswith("reference_image failed for character Hero: ")
+
+
+def a_steps_run(pipeline, queue, project_id):
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    return queue.enqueue_run(project_id, scene, "run", step="voice")
+
+
+def a_scene_run(pipeline, queue, project_id):
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    return queue.enqueue_run(project_id, scene, "run_all")
+
+
+def a_job_of_one_output(pipeline, queue, project_id):
+    pipeline.add_character(project_id, "Hero", "A tired traveller")
+    return queue.enqueue_asset(project_id, "character", "hero")
+
+
+# Each start of these models counts toward a limit, so one would show.
+COUNTED = {"models": {model: {"per_minute": 50} for model in ("kit/kit-speech", "kit/kit-image")}}
+
+
+@pytest.mark.parametrize("queued", [a_steps_run, a_scene_run, a_job_of_one_output],
+                         ids=["a step's run", "a scene run", "a job of one output"])
+def test_a_job_asked_to_cancel_after_the_workers_look_starts_nothing(pipeline, queue, db_sessions, project_id, kit,
+                                                                     monkeypatch, queued):
+    job = queued(pipeline, queue, project_id)
+    calls = len(kit.calls)
+    worker = UnwaitingWorker(pipeline, queue, limits=COUNTED)
+    stop_after_the_look(monkeypatch, queue, [job])
+
+    finished = worker.run_job()
+
+    assert (finished.status, finished.cancel_requested, finished.error) == ("cancelled", True, None)
+    assert (finished.progress, finished.current, finished.waiting) == ([], [], [])
+    assert len(kit.calls) == calls
+    assert queue.generations(project_id) == []
+    with db_sessions() as session:
+        assert session.scalar(select(func.count()).select_from(LimitUseRow)) == 0
+
+
+def test_a_job_asked_to_cancel_as_its_claimed_starts_nothing(pipeline, queue, project_id, kit, monkeypatch):
+    job = a_job_of_one_output(pipeline, queue, project_id)
+    worker = UnwaitingWorker(pipeline, queue, limits=COUNTED)
+    claim = queue.claim
+
+    def claim_then_stop(name):
+        """Asked to cancel just after the worker claimed it, in a pass that doesn't read its jobs again."""
+        claimed = claim(name)
+        if claimed is not None:
+            queue.request_cancel(claimed.id)
+        return claimed
+
+    monkeypatch.setattr(queue, "claim", claim_then_stop)
+    worker.schedule()
+    # Only for a worker that started the image all the same: it's let finish, so the test fails for what it asserts.
+    while worker._free_threads() < worker.threads:
+        worker.wait(None)
+        worker.schedule(claim=False)
+
+    finished = queue.get(job.id)
+    assert (finished.status, finished.cancel_requested, finished.error) == ("cancelled", True, None)
+    assert (finished.progress, finished.current) == ([], [])
+    assert kit.calls_of(ModelType.IMAGE) == []
 
 
 @pytest.mark.parametrize(("elsewhere", "status"), [

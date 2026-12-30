@@ -14,6 +14,15 @@ WITHOUT_OLLAMA = (
     "A release's ready-made images don't include it (see docs/local-models.md)"
 )
 
+# Why they can't run while the address isn't one that's asked (ollama_text.address()). The address isn't shown, nor
+# what's wrong with it, which the log says once a step or a suggestion calls the model: everyone who can choose a model
+# sees this.
+BAD_ADDRESS = (
+    "Not installed on this server: the local text model runs on Ollama, and the address in MYTHRA_OLLAMA_URL isn't "
+    "one Mythra can ask. It has to be like http://host:11434, with no user name, password or ?query (see "
+    "docs/local-models.md)"
+)
+
 
 class LocalTextClient(LocalClient[TextInput, str], model_type=ModelType.TEXT):
     MODELS = (
@@ -26,11 +35,16 @@ class LocalTextClient(LocalClient[TextInput, str], model_type=ModelType.TEXT):
 
     @classmethod
     def service_missing(cls, model: Model) -> str | None:
-        """Why Ollama can't run the model: it isn't answering, or the model isn't pulled into it."""
+        """Why Ollama can't run the model: its address isn't one that's asked, it isn't answering, or the model isn't
+        pulled into it."""
         tag = TAGS.get(model.id)
         if tag is None:
             # A default kept in the catalog that this client doesn't list any more: Ollama can't be asked about it.
             return None
+        try:
+            ollama_text.address()
+        except ollama_text.OllamaError:
+            return BAD_ADDRESS
         pulled = ollama_text.pulled()
         if pulled is None:
             return WITHOUT_OLLAMA

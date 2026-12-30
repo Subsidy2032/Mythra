@@ -8,6 +8,7 @@ from server.catalog_sync import sync_catalog
 from server.clients.base_client import BaseClient
 from server.clients.errors import ProviderError
 from server.clients.kling_client.kling_client import KlingClient
+from server.clients.local_client import ollama_text
 from server.clients.local_client.local_client import LocalClient
 from server.clients.local_client.local_text_client import WITHOUT_OLLAMA
 from server.clients.usage import Subscription
@@ -330,6 +331,20 @@ def test_the_local_text_model_without_ollama_cant_be_chosen(client, project_id, 
     assert listed() == (None, None)
     assert choose(script) == (204, None)
     assert choose(default) == (200, None)
+
+
+def test_the_local_text_model_whose_ollama_address_isnt_asked_cant_be_chosen(client, project_id, monkeypatch):
+    # An address with a password, which is neither asked nor shown.
+    settings = ollama_text.get_settings().model_copy(update={"mythra_ollama_url": "http://me:zq7hunter@gpu-box:11434"})
+    monkeypatch.setattr(ollama_text, "get_settings", lambda: settings)
+    monkeypatch.setattr(ollama_text, "pulled", lambda: pytest.fail("Ollama was asked which models it has"))
+
+    model = next(model for model in client.get("/models?type=text").json() if model["id"] == "qwen3.5-9b")
+    reason = model["unavailable"]
+    assert model["unavailable_kind"] == "not_installed" and "MYTHRA_OLLAMA_URL isn't one Mythra can ask" in reason
+    assert "zq7hunter" not in reason and "gpu-box" not in reason
+    response = client.put(f"/projects/{project_id}/models/script", json=LOCAL_TEXT)
+    assert (response.status_code, response.json()["detail"]) == (400, f"local/qwen3.5-9b can't run: {reason}")
 
 
 def test_a_project_keeps_the_local_text_model_while_ollama_is_away(client, pipeline, project_id, ollama):

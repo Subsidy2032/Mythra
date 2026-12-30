@@ -180,8 +180,8 @@ def test_anothers_job_answers_as_a_job_that_isnt_there(pipeline, queue, users, s
             assert (gone.status_code, gone.json()) == (404, {"detail": f"No job {missing}"})
             for job in (guests, admins):
                 same = (404, gone.content.replace(str(missing).encode(), str(job["id"]).encode()))
-                # However its number is written: the route reads "12.0" and "+12" as job 12 too.
-                for written in ("{}", "{}.0", "+{}"):
+                # However its number is written: the route reads "12.0", "+12" and " 12" as job 12 too.
+                for written in ("{}", "{}.0", "+{}", " {}"):
                     asked = path.format(written.format(job["id"]))
                     assert answer(method, asked, second) == same, (method, asked)
             # So does an ID that isn't a job's number, named as it was written, though the route refuses those that
@@ -198,6 +198,8 @@ def test_anothers_job_answers_as_a_job_that_isnt_there(pipeline, queue, users, s
         assert client.get(f"/jobs/{guests['id']}", headers=first).json()["status"] == "queued"
         assert client.get(f"/jobs/{admins['id']}", headers=admin).json()["status"] == "queued"
         assert client.get(f"/jobs/{guests['id']}", headers=admin).status_code == 200
+        # A guest's own job is theirs however its number is written, as the route reads it.
+        assert client.get(f"/jobs/{guests['id']}.0", headers=first).json()["id"] == guests["id"]
         cancelled = client.post(f"/jobs/{guests['id']}/cancel", headers=first)
     assert (cancelled.status_code, cancelled.json()["status"]) == (200, "cancelled")
 

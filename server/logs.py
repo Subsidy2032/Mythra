@@ -66,7 +66,7 @@ class TextFormatter(logging.Formatter):
         if fields:
             line += " " + " ".join(f"{key}={_text_value(value)}" for key, value in fields.items())
         if record.exc_info:
-            line += "\n" + self.formatException(record.exc_info)
+            line += "\n" + _text_traceback(self.formatException(record.exc_info))
         return line
 
 
@@ -104,9 +104,22 @@ class _ServerHandler(logging.StreamHandler):
 
 
 def _text_value(value: Any) -> str:
+    """A field's value as the text format writes it: as it is, or in quotes as JSON writes a string when it's empty,
+    has a space, a quote or an "=", or has a character that isn't printable (a control character, a line separator,
+    one that turns the text's direction). The value can be a request's text, a provider's or a model's, and a terminal
+    showing the log would follow an escape character written as it is."""
     if isinstance(value, float):
         value = round(value, 3)
     text = str(value)
-    if not text or any(character.isspace() or character in '"=' for character in text):
+    if not text or not text.isprintable() or any(character.isspace() or character in '"=' for character in text):
         return json.dumps(text)
     return text
+
+
+def _text_traceback(text: str) -> str:
+    """A traceback as the text format writes it: its lines and tabs as they are, and every other character that isn't
+    printable as JSON's escape for it, as in a value, since an exception's message can have the same text in it."""
+    return "".join(
+        character if character.isprintable() or character in "\n\t" else json.dumps(character)[1:-1]
+        for character in text
+    )

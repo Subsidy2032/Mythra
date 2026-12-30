@@ -40,6 +40,21 @@ export function refusedMessage(error: ApiError): string {
 }
 
 /**
+ * What to tell the person of an answer the API gave in words: what it refused, as it says it, what the page sent that
+ * it can't take (422), in the client's words, or a provider that couldn't make something (502 with a kind), as the API
+ * words it. Null for anything else: a failure of the API itself (another 5xx, an answer no action expects, no answer
+ * at all), whose text isn't for the person, and a session it refuses, which errorState acts on.
+ */
+export function messageFor(error: unknown): string | null {
+  if (!(error instanceof ApiError)) return null;
+  // Refused, gone (such as a scene deleted elsewhere), busy or out of date: the API says which.
+  if ([400, 404, 409].includes(error.status)) return error.message;
+  if (error.status === 422) return refusedMessage(error);
+  if (error.status === 502 && error.info.kind) return error.message;
+  return null;
+}
+
+/**
  * The message to show for an API error; sends the user to log in again when their session ended. A provider that
  * couldn't make something (502 with a kind) is told as the API words it; another 5xx goes to the error page.
  */
@@ -47,12 +62,10 @@ export function errorState(error: unknown): { error: string } {
   if (error instanceof ApiError) {
     if (error.status === 401) redirect("/login");
     if (error.status === 403) redirect("/change-password");
-    // Refused, gone (such as a scene deleted elsewhere), busy or out of date: the API says which.
-    if ([400, 404, 409].includes(error.status)) return { error: error.message };
-    if (error.status === 422) return { error: refusedMessage(error) };
-    if (error.status === 502 && error.info.kind) return { error: error.message };
   }
-  throw error;
+  const message = messageFor(error);
+  if (message === null) throw error;
+  return { error: message };
 }
 
 /** Runs the call with the session's token, as an action's result: nothing, or why it failed. */

@@ -16,6 +16,7 @@ import {
   project,
   resetApi,
 } from "./helpers";
+import { API_URL } from "./servers";
 
 test.beforeEach(async ({ request }) => {
   await resetApi(request);
@@ -840,6 +841,112 @@ test("stopping passes over a job that went with its scene, and stops the rest", 
     [1, "voice", "running", true],
     [1, "keyframe", "cancelled", false],
   ]);
+});
+
+/** Has the fake API fail the next cancel of each of the jobs, as when the API itself fails. */
+async function failCancels(request: APIRequestContext, jobs: { id: number }[]) {
+  for (const job of jobs) {
+    // A fake API left running from before it could do this would answer 404, and "Stop" would then just work.
+    const response = await request.post(`${API_URL}/__fail-cancel/${job.id}`);
+    expect(response.ok(), `fail the cancel of job ${job.id}`).toBe(true);
+  }
+}
+
+test('a "Stop" the API fails to answer for one job keeps the page, says how many, and can be asked again', async ({
+  page,
+  request,
+}) => {
+  const call = await project(request, { scripted: true });
+  const voice = await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "keyframe" } });
+  await openScene(page);
+  await expect(jobsBar(page)).toContainText("1 more queued");
+  const statuses = async () => (await apiState(request)).jobs.map((job: { status: string }) => job.status);
+
+  // The API fails once, at the voice job, which is asked first.
+  await failCancels(request, [voice]);
+  const stop = jobsBar(page).getByRole("button", { name: "Stop" });
+  const told = jobsBar(page).getByRole("alert");
+  await stop.click();
+  await expect(told).toHaveText("1 of 2 jobs couldn't be asked to stop. Try again in a moment.");
+  // Still the scene's page, not the error page.
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  await expect(page.getByRole("heading", { name: "Mara hears the signal", level: 1 })).toBeVisible();
+  // The keyframe job, asked after it, was stopped; the next check lists the voice job alone, which goes on.
+  expect(await statuses()).toEqual(["succeeded", "queued", "cancelled"]);
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1 · waiting for a worker to start it");
+  await expect(jobsBar(page)).not.toContainText("more queued");
+  await expect(told).toHaveCount(1);
+
+  // Asked again, the API answers.
+  await expect(stop).toBeEnabled();
+  await stop.click();
+  await expect(jobsBar(page)).toBeHidden();
+  expect(await statuses()).toEqual(["succeeded", "cancelled", "cancelled"]);
+});
+
+test('a "Stop" the API answers for no job says so, and doesn\'t load the page again for it', async ({
+  page,
+  request,
+}) => {
+  const call = await project(request, { scripted: true });
+  const voice = await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  const keyframe = await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "keyframe" } });
+  await moveJobs(request, "start");
+  await openScene(page);
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1, Shot 1 · 1 more queued");
+  // The two jobs, after the script's: how each stands, and whether it was asked to stop.
+  type Asked = { status: string; cancel_requested: boolean };
+  const asked = async (): Promise<[string, boolean][]> =>
+    (await apiState(request)).jobs.slice(1).map((job: Asked) => [job.status, job.cancel_requested]);
+  // A check is answered first, so the page is at rest.
+  await jobsChecked(page);
+  await failCancels(request, [voice, keyframe]);
+
+  // What loads the page again, as above; the action itself is a POST.
+  const loads: string[] = [];
+  page.on("request", (each) => {
+    const headers = each.headers();
+    if (each.method() === "GET" && headers.rsc && !headers["next-router-prefetch"]) loads.push(each.url());
+  });
+  const stop = jobsBar(page).getByRole("button", { name: "Stop" });
+  const told = jobsBar(page).getByRole("alert");
+  await stop.click();
+  await expect(told).toHaveText("The jobs couldn't be asked to stop. Try again in a moment.");
+  // The API may fail the page's reads too, so the page isn't loaded again: the checks go on, and tell nothing new.
+  await jobsChecked(page);
+  expect(loads).toEqual([]);
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1, Shot 1 · 1 more queued");
+  expect(await asked()).toEqual([
+    ["running", false],
+    ["queued", false],
+  ]);
+
+  // Asked again, the API answers for both: the voice being made goes on to its end, so the bar stays, and no longer
+  // says what couldn't be done.
+  await stop.click();
+  await expect(jobsBar(page).getByRole("button", { name: "Stopping once these finish…" })).toBeDisabled();
+  await expect(told).toHaveCount(0);
+  expect(await asked()).toEqual([
+    ["running", true],
+    ["cancelled", false],
+  ]);
+});
+
+test('what a "Stop" couldn\'t do isn\'t said beside the session\'s end', async ({ page, context, request }) => {
+  const call = await project(request, { scripted: true });
+  const voice = await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await openScene(page);
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1");
+  await failCancels(request, [voice]);
+  await jobsBar(page).getByRole("button", { name: "Stop" }).click();
+  const told = jobsBar(page).getByRole("alert");
+  await expect(told).toHaveText("The job couldn't be asked to stop. Try again in a moment.");
+
+  // The next check is refused: "Stop" would only lead to the login page, so the bar says that alone.
+  await endSession(context, request);
+  await expect(told).toHaveText(SESSION_ENDED);
 });
 
 test("stopping a run shows what it hasn't started as it stands, to be made again", async ({ page, request }) => {

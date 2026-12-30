@@ -6,7 +6,8 @@
 // "rules"?} (demo: what a guest may use, as GET /deployment says, to be a public demo, whose guests "Try the demo"
 // starts; rules: values GET /project-rules answers with in place of its own, such as a smaller max_upload_bytes or
 // other words for the states), make uploads fail later with POST /__fail-uploads, or a step's next change of model
-// with POST /__fail-model/<step>, say
+// with POST /__fail-model/<step>, or a job's next cancel, as when the API itself fails (a 500), with POST
+// /__fail-cancel/<job>, say
 // what a project's scenes' scripts use with POST /__script-uses/<project> (a list as GET
 // /projects/<project>/script-uses returns it), and read what the client created (and the suggestions it asked for, and
 // the files it sent as takes) with GET /__state. Projects can also be listed, read and edited, as the home and edit
@@ -122,6 +123,8 @@ let deletedProjects: string[] = [];
 let failUploads = false;
 // The step whose next change of model is refused, once.
 let failModel: string | null = null;
+// The jobs, by ID, whose next cancel fails as the API itself failing would, once each.
+let failCancels = new Set<number>();
 // What a guest may use when this is a public demo, as GET /deployment gives it; null otherwise.
 let demo: Record<string, number> | null = null;
 // What a test has GET /project-rules answer with in place of PROJECT_RULES' own values, such as a smaller upload.
@@ -1605,6 +1608,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       planChecks = {};
       failUploads = Boolean(body.failUploads);
       failModel = null;
+      failCancels = new Set();
       demo = (body.demo as Record<string, number> | undefined) ?? null;
       rules = (body.rules as Record<string, unknown> | undefined) ?? {};
       return [204];
@@ -1625,6 +1629,15 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/__fail-model\/(\w+)$/,
     async (_request, [step]) => {
       failModel = step;
+      return [204];
+    },
+    "public",
+  ],
+  [
+    "POST",
+    /^\/__fail-cancel\/(\d+)$/,
+    async (_request, [id]) => {
+      failCancels.add(Number(id));
       return [204];
     },
     "public",
@@ -3162,6 +3175,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     "POST",
     /^\/jobs\/(\d+)\/cancel$/,
     async (_request, [id]) => {
+      // The API itself fails: the job is left as it was, and what the answer says isn't for the person.
+      if (failCancels.delete(Number(id))) throw new HttpError(500, "Internal Server Error");
       const job = jobs.find((each) => each.id === Number(id));
       if (!job) throw new HttpError(404, `No job ${id}`);
       if (!["queued", "running"].includes(job.status)) throw new HttpError(409, `Job ${id} already finished (${job.status})`);

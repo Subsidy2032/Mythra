@@ -7,7 +7,7 @@ import { useState, useTransition } from "react";
 import { useNumbering } from "@/components/numbering";
 import { StateBadge } from "@/components/state-badge";
 import type { Job, StepInfo } from "@/lib/api";
-import { allStopping } from "@/lib/live-jobs";
+import { allStopping, canAskAgain } from "@/lib/live-jobs";
 import { describeJob, describeWaits } from "@/lib/scene-board";
 
 import { stopJobs } from "./actions";
@@ -16,16 +16,18 @@ import { useLiveJobs } from "./use-live-jobs";
 
 /**
  * A bar at the bottom of the window while the project's jobs run: what's being made, how many wait (and why, when a
- * running job waits to start something), and a way to stop them. It follows them (useLiveJobs), which refreshes the
- * page as each target finishes, so the page's outputs update; then it says how any that failed ended. When the session
- * has ended it says that instead, with the way to log in again, and doesn't leave by itself: the page may hold what
- * isn't saved. jobs: those that hadn't finished when the page was loaded.
+ * running job waits to start something), and a way to stop them. What "Stop" couldn't do is said under them, while a
+ * job it was for can still be asked. It follows them (useLiveJobs), which refreshes the page as each target finishes,
+ * so the page's outputs update; then it says how any that failed ended. When the session has ended it says that
+ * instead, with the way to log in again, and doesn't leave by itself: the page may hold what isn't saved. jobs: those
+ * that hadn't finished when the page was loaded.
  */
 export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string; jobs: Job[]; steps: StepInfo[] }) {
   const router = useRouter();
   const numbering = useNumbering();
   const { jobs, failed, dismiss, refusal } = useLiveJobs(projectId, loaded);
-  const [error, setError] = useState<string | null>(null);
+  // What the last "Stop" couldn't do, and the jobs it was for, by ID.
+  const [unstopped, setUnstopped] = useState<{ error: string; jobs: number[] } | null>(null);
   const [stopping, startStopping] = useTransition();
 
   if (!jobs.length && !failed.length && !refusal) return null;
@@ -33,12 +35,17 @@ export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string
   const waiting = jobs.filter((job) => job.status === "queued");
   const waits = describeWaits(jobs, steps, numbering);
   const cancelling = allStopping(jobs);
+  // Told while one of those jobs is still listed and wasn't asked to stop, which is as long as "Stop" can ask it again.
+  const stopError = unstopped && canAskAgain(jobs, unstopped.jobs) ? unstopped.error : null;
 
   function stop() {
     startStopping(async () => {
-      const result = await stopJobs(jobs.map((job) => job.id));
-      setError(result?.error ?? null);
-      router.refresh();
+      const asked = jobs.map((job) => job.id);
+      const result = await stopJobs(asked);
+      setUnstopped(result ? { error: result.error, jobs: asked } : null);
+      // Not after a "Stop" that says what went wrong: the API may fail the page's reads as well, which would take the
+      // page away, and the next check shows which jobs go on.
+      if (!result) router.refresh();
     });
   }
 
@@ -93,9 +100,10 @@ export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string
           </button>
         </div>
       )}
-      {error && (
+      {/* Nor what the last "Stop" couldn't do, which only another "Stop" would put right. */}
+      {!refusal && stopError && (
         <p className={styles.failure} role="alert">
-          {error}
+          {stopError}
         </p>
       )}
       {failed.map((job) => (

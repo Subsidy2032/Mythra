@@ -831,6 +831,24 @@ def test_cancelling_jobs(client, project_id):
     assert client.get("/projects/nope/jobs").status_code == 404
 
 
+def test_a_job_id_is_a_number_a_job_can_have(client):
+    for method, path in (("GET", "/jobs/{}"), ("POST", "/jobs/{}/cancel")):
+        # The largest number the database can give a job is asked of it, and no job has it.
+        largest = client.request(method, path.format(2**31 - 1))
+        assert (largest.status_code, largest.json()) == (404, {"detail": "No job 2147483647"}), method
+        # One past it would fail in the database, so it's refused as the path's "abc" is, and so is one below 1, where
+        # the database starts counting.
+        for problem, written in (
+            ("less_than_equal", ("2147483648", "2147483648.0", "9" * 30)),
+            ("greater_than_equal", ("0", "-1", "-2147483649")),
+        ):
+            for job_id in written:
+                refused = client.request(method, path.format(job_id))
+                assert refused.status_code == 422, (method, job_id)
+                problems = [(each["type"], each["loc"]) for each in refused.json()["detail"]]
+                assert problems == [(problem, ["path", "job_id"])], (method, job_id)
+
+
 def test_edits_wait_only_for_what_a_running_job_is_making(client, queue, project_id):
     project = f"/projects/{project_id}"
     client.post(project + "/scenes", json={})

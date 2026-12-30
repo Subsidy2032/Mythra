@@ -16,6 +16,7 @@ import {
   getProjectRules,
   getProjectWorkflow,
   getNumbering,
+  getStepModels,
   listReferences,
   listScenes,
   type Names,
@@ -28,6 +29,7 @@ import { takeUrl } from "@/lib/files";
 import { hueOf } from "@/lib/hue";
 import { editsWait, progressOf } from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
+import { modelsThatCantRun, type ModelThatCantRun } from "@/lib/step-models";
 import { capitalized, rulesFor } from "@/lib/workflow";
 
 import { FilmPlayer } from "./film-player";
@@ -43,15 +45,16 @@ export const metadata: Metadata = {
 };
 
 /**
- * The project's page: its scenes, each opening its storyboard, a way to add the next, the whole film they make (where
- * the workflow joins them), its reference images, and its graphics for end cards.
+ * The project's page: which of its steps' models can't run here, if any, its scenes, each opening its storyboard, a way
+ * to add the next, the whole film they make (where the workflow joins them), its reference images, and its graphics for
+ * end cards.
  */
 export default async function ProjectPage({ params, searchParams }: PageProps<"/projects/[id]">) {
   await requireUser();
   const { id } = await params;
   const { output } = await searchParams;
   const token = (await getSessionToken())!;
-  const [jobs, [project, scenes, references, film, allRules, workflow, costs, numbering]] = await afterJobs(
+  const [jobs, [project, scenes, references, film, allRules, workflow, costs, numbering, stepModels]] = await afterJobs(
     token,
     id,
     () =>
@@ -64,6 +67,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
         getProjectWorkflow(token, id),
         getProjectCosts(token, id),
         getNumbering(token, id),
+        getStepModels(token, id),
       ]),
   ).catch((error) => {
     if (error instanceof ApiError && error.status === 404) notFound();
@@ -78,6 +82,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
     <NamesProvider names={names}>
       <main className={styles.page}>
         <Hero project={project} rules={rules} names={names} spent={describeCosts(costs.total, costs.currency)} />
+        <ModelNotice project={project} names={names} models={modelsThatCantRun(stepModels, rules.steps)} />
 
         <section className={styles.part} aria-labelledby="scenes">
           <header className={styles.partHeader}>
@@ -192,6 +197,40 @@ function Hero({ project, rules, names, spent }: { project: Project; rules: Proje
         Edit {names.project}
       </Link>
     </header>
+  );
+}
+
+/**
+ * Which of the models the project's steps use can't run here (a key was removed, say, or Ollama stopped, since they
+ * were chosen), each once with its steps and the API's reason, where to choose another, and for one that needs its
+ * provider's key, where to set it. Nothing when every one can run.
+ */
+function ModelNotice({ project, names, models }: { project: Project; names: Names; models: ModelThatCantRun[] }) {
+  if (models.length === 0) return null;
+  const one = models.length === 1;
+  return (
+    <aside className={styles.modelNotice} aria-label="Models that can't run here">
+      <p>
+        This {names.project} uses {one ? "a model" : "models"} that can&apos;t run here, so the steps that use{" "}
+        {one ? "it" : "them"} would fail:
+      </p>
+      <ul>
+        {models.map((model) => (
+          <li key={model.key}>
+            <strong>{model.steps}</strong>: {model.model}. {model.reason}
+          </li>
+        ))}
+      </ul>
+      <p>
+        <Link href={`/projects/${encodeURIComponent(project.id)}/edit#models`}>Choose another model</Link>
+        {models.some((model) => model.kind === "api_key") && (
+          <>
+            , or set the API key in <Link href="/settings#api-keys">Settings</Link>
+          </>
+        )}
+        .
+      </p>
+    </aside>
   );
 }
 

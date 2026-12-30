@@ -31,6 +31,7 @@ from server.api.schemas import (
     SeedChoice,
     ShotReferencesOut,
     ShotReferencesRequest,
+    StepModelOut,
     VoiceChoice,
 )
 from server.constants.ai_platforms import ModelType
@@ -235,6 +236,14 @@ def set_prop_seed(project_id: str, prop_id: str, body: SeedChoice, pipeline: Pip
 def delete_prop(project_id: str, prop_id: str, pipeline: PipelineDep) -> None:
     """Delete the prop with its reference images; see delete_entry."""
     pipeline.delete_entry(project_id, "prop", prop_id)
+
+
+@router.get(PROJECT + "/models")
+def step_models(project_id: str, pipeline: PipelineDep) -> list[StepModelOut]:
+    """The model each step of the project's workflow would call if it ran now, in the workflow's order: the one saved
+    for it, or without one, its type's default. Each says why the step can't run it here, if it can't, as GET /models
+    says it (see Models in docs/api.md). Nothing is run to find out."""
+    return [StepModelOut.of(each) for each in pipeline.step_models(project_id)]
 
 
 @router.put(PROJECT + "/models/{step}", status_code=204, dependencies=[Editable])

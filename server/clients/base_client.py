@@ -276,7 +276,8 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
 
     @classmethod
     def is_registered(cls, platform: str, model_type: ModelType) -> bool:
-        """Whether the platform has a client for the type at all, which can run a model it doesn't list any more."""
+        """Whether the platform has a client for the type at all, which goes on running a model it doesn't list any
+        more unless it says otherwise (still_runs)."""
         return (platform, model_type) in BaseClient._registry
 
     @classmethod
@@ -284,6 +285,13 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
         """Whether the client lists the model in MODELS. One it doesn't list any more was dropped, and the next sync of
         the catalog retires it, unless it's its type's default."""
         return any(model.id == model_id for model in cls.MODELS)
+
+    @classmethod
+    def still_runs(cls, model_id: str) -> bool:
+        """Whether the client can run a model of its platform and type by this ID, listed or not. A provider's API is
+        given the ID, so a client goes on running one it doesn't list any more; a client that keeps what each model
+        needs itself (a local model's repository) can't once that's gone, and says so here."""
+        return True
 
     @classmethod
     def has_client(cls, model: Model) -> bool:

@@ -39,7 +39,7 @@ class LocalTextClient(LocalClient[TextInput, str], model_type=ModelType.TEXT):
         pulled into it."""
         tag = TAGS.get(model.id)
         if tag is None:
-            # A default kept in the catalog that this client doesn't list any more: Ollama can't be asked about it.
+            # One this client has no tag for any more, so Ollama can't be asked about it; still_runs says it can't run.
             return None
         try:
             ollama_text.address()
@@ -51,6 +51,11 @@ class LocalTextClient(LocalClient[TextInput, str], model_type=ModelType.TEXT):
         if tag not in pulled:
             return f"Not installed on this server: {ollama_text.not_pulled(tag)}"
         return None
+
+    @classmethod
+    def still_runs(cls, model_id: str) -> bool:
+        # generate() looks the model's tag up by its ID.
+        return model_id in TAGS
 
     def generate(self, input_data: TextInput, seed: int | None = None) -> str:
         return ollama_text.chat(TAGS[self.model.id], input_data.prompt, seed, think=input_data.reasoning)

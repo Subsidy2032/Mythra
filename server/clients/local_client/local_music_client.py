@@ -24,6 +24,11 @@ class LocalMusicClient(LocalClient[MusicInput, bytes], model_type=ModelType.MUSI
         ),
     )
 
+    @classmethod
+    def still_runs(cls, model_id: str) -> bool:
+        # generate() looks the model's repository up by its ID.
+        return model_id in REPOS
+
     def generate(self, input_data: MusicInput, seed: int | None = None) -> bytes:
         repo, revision = REPOS[self.model.id]
         return ace_step_music.generate(

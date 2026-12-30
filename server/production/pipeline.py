@@ -30,7 +30,7 @@ from typing import Any, Literal
 
 import pydantic
 
-from server.catalog import Catalog
+from server.catalog import Catalog, ModelNotFoundError
 from server.clients.base_client import BaseClient, MissingApiKeyError
 from server.clients.errors import ProviderError
 from server.clients.logged_client import Call
@@ -393,7 +393,10 @@ class ClonedVoice:
 
 # Kinds of reason a model can't run now: retired; no client lists it (its client dropped it, or none is registered for
 # it); its platform isn't run here (a public demo's); its client's libraries, or the service it runs the model on
-# (Ollama, or the model in it), aren't on this server; its platform's API key isn't set or can't be read.
+# (Ollama, or the model in it), aren't on this server; its platform's API key isn't set or can't be read. The first
+# two keep a model from being chosen (Pipeline.unavailable), but not a step of a project that has it from calling it:
+# of them, only a model that no client can run at all keeps a step from running (no client is registered for its
+# platform and type, or the one there is can't run it any more; Pipeline.cant_run, which never says retired).
 type UnavailableKind = Literal["retired", "no_client", "not_run", "not_installed", "api_key"]
 
 
@@ -403,6 +406,16 @@ class Unavailable:
 
     kind: UnavailableKind
     reason: str
+
+
+@dataclass(frozen=True)
+class StepModel:
+    """The model a step of a project would call if it ran now (see Pipeline.step_models), and why it can't run here;
+    None when it can."""
+
+    step: Step
+    model: Model
+    cant_run: Unavailable | None
 
 
 # Called before each target a run starts (on_start) or after each it finishes (on_done); raising from on_done stops
@@ -1140,12 +1153,21 @@ class Pipeline:
         ]
 
     def unavailable(self, model: Model, keys: Mapping[str, bool] | None = None) -> Unavailable | None:
-        """Why a model can't run now; None when it can. A demo's reason comes before what isn't installed (the client's
-        libraries, or the service it runs the model on), and both before the API key's. keys: the API keys' status
+        """Why a model can't be chosen and run now; None when it can. That it's retired or that no client lists it
+        comes first, then what keeps a step from running it (cant_run). keys: the API keys' status
         (ApiKeyStore.status()), read once for a list of models."""
         if model.retired:
             return Unavailable("retired", f"{model} is retired")
         if (reason := _no_client(model)) is not None:
+            return Unavailable("no_client", reason)
+        return self.cant_run(model, keys)
+
+    def cant_run(self, model: Model, keys: Mapping[str, bool] | None = None) -> Unavailable | None:
+        """Why a step that has the model can't run it now; None when it can. A retired model, or one its client doesn't
+        list any more, still runs for a project that uses it, so neither is a reason here: only that no client can run
+        it at all (_client_gone), which comes first. Then a demo's reason, then what isn't installed (the client's
+        libraries, or the service it runs the model on), then the API key's. keys: as unavailable takes them."""
+        if (reason := _client_gone(model)) is not None:
             return Unavailable("no_client", reason)
         if (reason := BaseClient.not_run(model.platform)) is not None:
             return Unavailable("not_run", reason)
@@ -1154,6 +1176,31 @@ class Pipeline:
         if (reason := _key_problem(model.platform, self.keys, keys)) is not None:
             return Unavailable("api_key", reason)
         return None
+
+    @_logged
+    def step_models(self, project_id: str) -> list[StepModel]:
+        """The model each step of the project's workflow would call if it ran now, in the workflow's order, with why
+        it can't run here, if it can't (cant_run): the model saved for the step, or without one, its type's default,
+        as a run takes it (StepContext.model). Steps that use no model aren't listed, nor one whose type has no
+        default to take. No model is called to find out, and no provider asked; only Ollama, which models it has, as
+        listing the models does (LocalTextClient.service_missing)."""
+        ctx = self._context(project_id)
+        keys = self.keys.status()
+        # Several steps use one model (the image model draws reference images and keyframes), which is asked once.
+        reasons: dict[str, Unavailable | None] = {}
+        listed = []
+        for step in ctx.workflow.steps:
+            if step.MODEL_TYPE is None:
+                continue
+            try:
+                model = ctx.model(step)
+            except ModelNotFoundError:
+                # The database keeps a model while a project has it, so this is a type without a default.
+                continue
+            if str(model) not in reasons:
+                reasons[str(model)] = self.cant_run(model, keys)
+            listed.append(StepModel(step, model, reasons[str(model)]))
+        return listed
 
     def default_models(self) -> dict[ModelType, Model]:
         """The model new projects take for each type that has a default."""
@@ -2996,7 +3043,22 @@ def _type_model(catalog: Catalog, model_type: ModelType, choice: ModelChoice) ->
 
 def _no_client(model: Model) -> str | None:
     """Why a model can't be chosen for want of a client that lists it, in words for the person; None when one does."""
-    return None if BaseClient.has_client(model) else f"No client runs {model} any more"
+    return None if BaseClient.has_client(model) else _runs_no_more(model)
+
+
+def _runs_no_more(model: Model) -> str:
+    """What's said of a model that no client lists, or that none can run, in words for the person."""
+    return f"No client runs {model} any more"
+
+
+def _client_gone(model: Model) -> str | None:
+    """Why a model can't run for want of a client that can run it, in the words of one that no client lists any more:
+    its platform has no client for the type, or has one that can't run this model any more (BaseClient.still_runs, a
+    local model whose repository the client no longer has). None while one can, whether or not it lists the model."""
+    registered = BaseClient.is_registered(model.platform, model.type)
+    if registered and BaseClient.get_client_class(model.platform, model.type).still_runs(model.id):
+        return None
+    return _runs_no_more(model)
 
 
 def _not_installed(model: Model) -> str | None:

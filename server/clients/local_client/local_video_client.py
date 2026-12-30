@@ -34,6 +34,11 @@ class LocalVideoClient(LocalClient[VideoInput, bytes], model_type=ModelType.VIDE
         ),
     )
 
+    @classmethod
+    def still_runs(cls, model_id: str) -> bool:
+        # generate() looks the model's repository up by its ID.
+        return model_id in REPOS
+
     def generate(self, input_data: VideoInput, seed: int | None = None) -> bytes:
         if input_data.first_frame is None:
             raise ValueError(f"{self.model.id} starts every clip from the shot's keyframe, and none was given")

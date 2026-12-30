@@ -26,6 +26,7 @@ import {
   refusedOutputs,
   runMayMake,
   runSummary,
+  scriptFailure,
   shotWaitsFor,
   slotOf,
   stepRunTitle,
@@ -36,6 +37,7 @@ import {
   whyRefused,
   writingScript,
   type Cell,
+  type ScriptFailure,
 } from "@/lib/scene-board";
 import { apiJob } from "@/test/models";
 import { apiEntry, apiProject } from "@/test/projects";
@@ -433,11 +435,94 @@ it("holds up every edit only while the script is written, and deleting a scene w
 it("takes a scene's script for being written only while one of its own jobs writes it", () => {
   const script = job({ kind: "redo", step: "script", status: "running", current: [{ step: "script", scene: 1 }], exclusive: true });
   const voice = job({ id: 2, kind: "run", step: "voice", status: "running", current: [{ step: "voice", scene: 1, shot: "shot_01" }] });
+  const writing = (jobs: Job[], scene: number) => writingScript(jobs, scene)?.id ?? null;
 
-  expect([1, 2].map((scene) => writingScript([voice, script], scene))).toEqual([true, false]);
+  expect([1, 2].map((scene) => writing([voice, script], scene))).toEqual([1, null]);
   // Another output of the scene being made is no script, and a queued job writes nothing yet.
-  expect(writingScript([voice], 1)).toBe(false);
-  expect(writingScript([{ ...script, status: "queued", current: [], exclusive: false }], 1)).toBe(false);
+  expect(writing([voice], 1)).toBeNull();
+  expect(writing([{ ...script, status: "queued", current: [], exclusive: false }], 1)).toBeNull();
+  // A change of a take of the script rewrites it too.
+  expect(writingScript([voice, { ...script, id: 3, kind: "change_take", take: 1 }], 1)).toMatchObject({ id: 3, kind: "change_take" });
+});
+
+// Why writing scene 1's script failed, as the script editor says it. A job writes the script again, a run put off for
+// its model's limit waits for its next try with nothing current, and a change rewrites a take of it.
+const SCRIPT_TARGET = { step: "script", scene: 1 };
+const WRITING: Partial<Job> = { step: "script", status: "running", current: [SCRIPT_TARGET], exclusive: true };
+const REDO = job({ id: 7, kind: "redo", ...WRITING });
+const PUT_OFF: Job = { ...REDO, current: [], exclusive: false };
+const QUEUED: Job = { ...PUT_OFF, status: "queued" };
+const CHANGE = job({ id: 8, kind: "change_take", take: 1, change: "Set it at night", ...WRITING });
+const BUSY = "The text model is overloaded";
+const SPENT = "The text model's limit for the day is used up";
+
+/**
+ * What the editor shows, and whether as news, at each look at the page: the reason the script's output has, and the
+ * project's unfinished jobs.
+ */
+function looks(...pages: [failure: string | null, jobs: Job[]][]): [shown: string | null, news: boolean][] {
+  let known: ScriptFailure | null = null;
+  return pages.map(([failure, jobs]) => {
+    known = scriptFailure(known, failure, jobs, 1);
+    return [known.shown, known.news];
+  });
+}
+
+it("shows why the script failed as part of the page it opened with, and stays as it is while nothing changes", () => {
+  expect(looks([BUSY, []], [BUSY, []])).toEqual([[BUSY, false], [BUSY, false]]);
+  // Another scene's script being written, or a job of this scene's that hasn't started, hides nothing.
+  const elsewhere = { ...REDO, scene: 2, current: [{ step: "script", scene: 2 }] };
+  expect(looks([BUSY, [elsewhere, QUEUED]])).toEqual([[BUSY, false]]);
+
+  // The same page looked at again is known already, so the editor, which keeps what it knows as it renders, settles.
+  const befores = [null, scriptFailure(null, BUSY, [REDO], 1), scriptFailure(null, BUSY, [CHANGE], 1)];
+  const pages: [string | null, Job[]][] = [[BUSY, []], [SPENT, []], [null, []], [BUSY, [REDO]], [BUSY, [PUT_OFF]]];
+  for (const before of befores) {
+    for (const [failure, jobs] of pages) {
+      const known = scriptFailure(before, failure, jobs, 1);
+      expect(scriptFailure(known, failure, jobs, 1)).toEqual(known);
+    }
+  }
+});
+
+it("hides why the script failed until the job writing it again has ended, between its tries too", () => {
+  // Failing the same way is a second failure: news, in the same words, and it stays so at the next look.
+  expect(looks([BUSY, []], [BUSY, [REDO]], [BUSY, [PUT_OFF]], [BUSY, [REDO]], [BUSY, []], [BUSY, []])).toEqual([
+    [BUSY, false], [null, false], [null, false], [null, false], [BUSY, true], [BUSY, true],
+  ]);
+  // In other words, and with none left once it's written.
+  expect(looks([BUSY, []], [BUSY, [REDO]], [SPENT, []]).at(-1)).toEqual([SPENT, true]);
+  expect(looks([BUSY, []], [BUSY, [REDO]], [null, []]).at(-1)).toEqual([null, false]);
+  // Opened while it's being written, the editor has said nothing yet.
+  expect(looks([BUSY, [REDO]], [BUSY, []])).toEqual([[null, false], [BUSY, true]]);
+});
+
+it("brings back why the script failed without news after a change of the script that failed", () => {
+  // A failed change leaves the output's reason as it was: the failure is the job's, not the script's.
+  expect(looks([BUSY, []], [BUSY, [CHANGE]], [BUSY, []])).toEqual([[BUSY, false], [null, false], [BUSY, false]]);
+  expect(looks([BUSY, [CHANGE]], [BUSY, []]).at(-1)).toEqual([BUSY, false]);
+  // One that was news isn't told a second time.
+  expect(looks([null, []], [BUSY, []], [BUSY, [CHANGE]], [BUSY, []])).toEqual([
+    [null, false], [BUSY, true], [null, false], [BUSY, false],
+  ]);
+  // Other words are another failure, whoever wrote them meanwhile.
+  expect(looks([BUSY, []], [BUSY, [CHANGE]], [SPENT, []]).at(-1)).toEqual([SPENT, true]);
+});
+
+it("tells of a script that failed while the editor was open, though it never saw the job writing it", () => {
+  expect(looks([null, [QUEUED]], [BUSY, []])).toEqual([[null, false], [BUSY, true]]);
+  expect(looks([null, [QUEUED]], [null, [REDO]], [BUSY, []]).at(-1)).toEqual([BUSY, true]);
+  // Saved by hand it's gone, and one that fails after is news again.
+  expect(looks([BUSY, []], [null, []], [BUSY, []])).toEqual([[BUSY, false], [null, false], [BUSY, true]]);
+});
+
+it("hides why the script failed until every job seen writing it has ended, and tells of a run among them", () => {
+  // A change starts between the tries of a run that's put off, and fails: the run hasn't ended.
+  expect(looks([BUSY, []], [BUSY, [REDO]], [BUSY, [PUT_OFF, CHANGE]], [BUSY, [PUT_OFF]], [BUSY, []])).toEqual([
+    [BUSY, false], [null, false], [null, false], [null, false], [BUSY, true],
+  ]);
+  // The run ends as a change starts: when the change has failed too, the run's failure is still to tell.
+  expect(looks([BUSY, []], [BUSY, [REDO]], [BUSY, [CHANGE]], [BUSY, []]).at(-1)).toEqual([BUSY, true]);
 });
 
 it("shows what a job is making, and what it will make", () => {

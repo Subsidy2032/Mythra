@@ -18,7 +18,7 @@ A deployment can be a public demo: a website where anyone can try Mythra without
 | Value | Default | What it limits |
 |---|---|---|
 | `source_url` | Mythra's GitHub page | Not a limit: where the login page and the app bar send visitors who want to run Mythra with real providers |
-| `guest_hours` | 24 | How long a guest, and everything they made, lasts from when they start |
+| `guest_hours` | 24 | How long a guest, and everything they made, lasts from when they start; 8760 (a year) at most |
 | `max_guests` | 300 | Guests at once; past it, "Try the demo" says the demo is full (503) |
 | `guests_per_address_per_hour` | 5 | Guests one visitor's address can start in an hour (429 past it) |
 | `max_projects` | 3 | Projects a guest keeps at once |
@@ -26,6 +26,8 @@ A deployment can be a public demo: a website where anyone can try Mythra without
 | `max_project_mb` | 200 | One project's media files, uploaded and generated; uploads past it are refused |
 
 Uploads keep their usual limits too (a graphic up to 10 MB, a track up to 30 MB, a take up to 150 MB), so a project goes past `max_project_mb` by one file at most. The limits apply to guests only.
+
+Each number is a whole number from 1. `guest_hours` also has a most, since a guest is a visitor: what should be kept is made with an account, whose projects no sweep deletes. A file with a value it can't take stops the API from starting, naming the file and the value (`demo.toml: guest_hours: ...`).
 
 **The address.** Caddy sets `X-Forwarded-For` to the visitor's address itself, ignoring one the visitor sends. The client's "Try the demo" action gives its first entry to the API, which counts it in the API process's memory (`GuestThrottle`) and never stores it. Behind a CDN or another proxy, list the proxy's addresses in `trusted_proxies` in `caddy/Caddyfile.demo`, or every visitor counts as the proxy.
 

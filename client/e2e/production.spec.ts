@@ -623,17 +623,24 @@ test("a job the API can't tell of doesn't hold up the others, and says why it fa
   await openScene(page);
   await expect(jobsBar(page)).toContainText("1 more queued");
 
-  await moveJobs(request, "fail", "The speech model is down");
-  await expect(jobsBar(page)).toContainText("Keyframe · Scene 1 · waiting for a worker to start it");
-  await expect(jobsBar(page).getByRole("alert")).toHaveCount(0);
-  // While the API can't say, a check hears nothing new, so the page isn't loaded again from one check to the next (the
-  // pages its links lead to, fetched ahead, don't count).
+  // What loads the page again: a refresh asks for it with the rsc header (the pages its links lead to, fetched ahead,
+  // don't count).
   const loads: string[] = [];
-  await page.waitForRequest((each) => each.url().includes("/live/"));
   page.on("request", (each) => {
     if (each.headers().rsc && !each.headers()["next-router-prefetch"]) loads.push(each.url());
   });
-  await page.waitForRequest((each) => each.url().includes("/live/"));
+  const check = () => page.waitForRequest((each) => each.url().includes("/live/"));
+  await moveJobs(request, "fail", "The speech model is down");
+  await expect(jobsBar(page)).toContainText("Keyframe · Scene 1 · waiting for a worker to start it");
+  await expect(jobsBar(page).getByRole("alert")).toHaveCount(0);
+  // The voice job leaving the unfinished ones is news, once: the page is loaded again for it, which also shows that
+  // a load would be seen here.
+  await expect.poll(() => loads.length).toBeGreaterThan(0);
+  // While the API can't say how it ended, a check hears nothing new, so the page isn't loaded again from one check to
+  // the next.
+  await check();
+  loads.length = 0;
+  await check();
   expect(loads).toEqual([]);
   await jobsBar(page).getByRole("button", { name: "Stop" }).click();
   await expect(jobsBar(page)).toBeHidden();
@@ -646,18 +653,30 @@ test("a job the API can't tell of doesn't hold up the others, and says why it fa
 test("stopping passes over a job that went with its scene, and stops the rest", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await call("POST", "/projects/night-signal/scenes", { data: { direction: "The ship answers" } });
-  await call("POST", "/projects/night-signal/scenes/2/jobs", { data: { step: "script" } });
+  // The one that goes with its scene is asked between the other two.
   await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await call("POST", "/projects/night-signal/scenes/2/jobs", { data: { step: "script" } });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "keyframe" } });
+  await moveJobs(request, "start");
   // No check gets through, so the bar still lists the job that's gone when it's asked to stop.
   await page.route("**/live/**", (route) => route.abort());
   await openScene(page);
-  await expect(jobsBar(page)).toContainText("Script · Scene 2 · waiting for a worker to start it · 1 more queued");
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1, Shot 1 · 2 more queued");
 
   // Deleted elsewhere, the scene takes its queued job with it.
   await call("DELETE", "/projects/night-signal/scenes/2");
   await jobsBar(page).getByRole("button", { name: "Stop" }).click();
-  await expect(jobsBar(page)).toBeHidden();
-  expect((await apiState(request)).jobs.map((job: { status: string }) => job.status)).toEqual(["succeeded", "cancelled"]);
+  // The voice being made goes on to its end, so the bar stays, and says nothing of the job that had nothing to stop.
+  await expect(jobsBar(page).getByRole("button", { name: "Stopping once these finish…" })).toBeDisabled();
+  await expect(jobsBar(page).getByRole("alert")).toHaveCount(0);
+  // The scene's job is gone, the voice was asked, and so was the keyframe, listed after the one that's gone.
+  type Asked = { scene: number; step: string; status: string; cancel_requested: boolean };
+  const jobs: Asked[] = (await apiState(request)).jobs;
+  expect(jobs.map((job) => [job.scene, job.step, job.status, job.cancel_requested])).toEqual([
+    [1, "script", "succeeded", false],
+    [1, "voice", "running", true],
+    [1, "keyframe", "cancelled", false],
+  ]);
 });
 
 test("stopping a run shows what it hasn't started as it stands, to be made again", async ({ page, request }) => {

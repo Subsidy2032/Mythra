@@ -1,14 +1,14 @@
 """What a message calls a step and a state: the step's label, as the pages show it, and the state in the words of the
 scene page's badges, never the names the code has for them (step_label in server/production/steps/registry.py,
-STATE_WORDS in server/production/states.py). Messages are what an output says it waits on, and what a job says in its
-waiting and its error."""
+STATE_WORDS in server/production/states.py, made from STATE_LABELS, which GET /project-rules gives for the badges).
+Messages are what an output says it waits on, and what a job says in its waiting and its error."""
 
 from typing import get_args
 
 import pytest
 
 from server.production.pipeline import Blockers, NotReady, Refused
-from server.production.states import NEEDS_WORK, STATE_WORDS, SlotState
+from server.production.states import NEEDS_WORK, STATE_LABELS, STATE_WORDS, SlotState
 from server.production.steps.registry import all_steps, step_label
 from server.production.target import Action, Target
 
@@ -29,10 +29,10 @@ def test_the_steps_whose_label_isnt_their_name_include_those_of_two_words():
     assert {"reference_image", "sound_effect", "lipsync"} <= set(RENAMED)
 
 
-def test_every_state_has_its_words():
-    assert set(STATE_WORDS) == set(get_args(SlotState))
-    assert {state: STATE_WORDS[state] for state in NEEDS_WORK} == {
-        "pending": "not made yet", "failed": "failed", "stale": "out of date",
+def test_every_state_has_its_label_and_its_words():
+    assert set(STATE_LABELS) == set(get_args(SlotState))
+    assert STATE_WORDS == {
+        "pending": "not made yet", "done": "done", "skipped": "not needed", "failed": "failed", "stale": "out of date",
     }
 
 
@@ -48,6 +48,14 @@ def test_a_step_is_said_as_the_project_rules_label_it(client):
 
     assert {step["name"] for step in steps} == set(all_steps())
     assert [step["label"] for step in steps] == [step_label(step["name"], start=True) for step in steps]
+
+
+def test_a_state_is_said_as_the_project_rules_label_it(client):
+    states = client.get("/project-rules").json()["states"]
+
+    assert [state["name"] for state in states] == list(get_args(SlotState))
+    assert {state["name"]: state["label"] for state in states} == STATE_LABELS
+    assert {state["name"]: state["label"].lower() for state in states} == STATE_WORDS
 
 
 @pytest.mark.parametrize("state", NEEDS_WORK)

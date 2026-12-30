@@ -47,7 +47,7 @@ PROJECT = "/projects/{project_id}"
 @router.get("/project-rules")
 def project_rules() -> ProjectRulesOut:
     """Limits, accepted audio formats, model types and track kinds, for a form to check a project against before
-    sending it."""
+    sending it, and the steps and the states an output can be in, with the labels a client shows for them."""
     return ProjectRulesOut.current()
 
 

@@ -3,14 +3,14 @@ import { Fragment } from "react";
 
 import { Icon, type IconName } from "@/components/icon";
 import { StateBadge } from "@/components/state-badge";
-import { REFERENCE_STEP, type Editing, type Project, type Shot, type StepInfo } from "@/lib/api";
+import { REFERENCE_STEP, type Editing, type Project, type Shot, type StateInfo, type StepInfo } from "@/lib/api";
 import { referenceUrl, setViewUrl, takeUrl, type TakeFileOptions } from "@/lib/files";
 import type { SceneLabels } from "@/lib/numbering";
 import {
   referenceParts,
   shotWaitsFor,
   slotOf,
-  STATE_LABELS,
+  stateLabel,
   turnedOff,
   type Board,
   type Cell,
@@ -47,21 +47,36 @@ export function selectedUrl(project: Project, cell: Cell, options?: TakeFileOpti
  * One output on the board, which opens its takes: the take in use (an image, or for a video the shot's keyframe; audio
  * and captions as an icon), or where it stands without one. poster: the keyframe a video is shown by. One that isn't
  * needed (such as lip sync for narration) is grayed out with the reason, and opens nothing: there's nothing to do;
- * one the user turned off is grayed out the same way but opens its takes, to turn it back on.
+ * one the user turned off is grayed out the same way but opens its takes, to turn it back on. states: what the API
+ * calls each state (ProjectRules.states).
  */
-function CellView({ project, cell, step, poster }: { project: Project; cell: Cell; step: StepInfo; poster?: string | null }) {
+function CellView({
+  project,
+  cell,
+  step,
+  states,
+  poster,
+}: {
+  project: Project;
+  cell: Cell;
+  step: StepInfo;
+  states: StateInfo[];
+  poster?: string | null;
+}) {
+  // Where it stands, in its badge's words, for the cell's name.
+  const standing = stateLabel(states, cell.state);
   if (cell.state === "skipped") {
     const content = (
       <>
         <span className={styles.preview}>
-          <span className={styles.reason}>{cell.status.message ?? "Not needed"}</span>
+          <span className={styles.reason}>{cell.status.message ?? standing}</span>
         </span>
         <span className={styles.cellFooter}>
           <StateBadge state="skipped" />
         </span>
       </>
     );
-    const label = `${step.label}: Not needed`;
+    const label = `${step.label}: ${standing}`;
     return turnedOff(cell.status) ? (
       <Link href={`?output=${cell.key}`} scroll={false} className={`${styles.cell} ${styles.notNeeded}`} data-media={step.media} aria-label={label}>
         {content}
@@ -82,7 +97,7 @@ function CellView({ project, cell, step, poster }: { project: Project; cell: Cel
       className={styles.cell}
       data-state={cell.state}
       data-media={step.media}
-      aria-label={`${step.label}: ${STATE_LABELS[cell.state]}${selected ? `, take ${selected}` : ""}`}
+      aria-label={`${step.label}: ${standing}${selected ? `, take ${selected}` : ""}`}
     >
       <span className={styles.preview}>
         {image ? (
@@ -204,12 +219,14 @@ function ShotInfo({
 /**
  * A row per shot, with a cell per step (its sound effects together), in the order the steps run, and between shots,
  * how each follows the one before it (editing.cuts), which can be changed unless busy. shotCosts: by shot, what it has
- * cost and is expected to. labels: what the scene's shots and sound effects are called.
+ * cost and is expected to. labels: what the scene's shots and sound effects are called. states: what the API calls
+ * each state, for the name of a cell's link.
  */
 export function Storyboard({
   project,
   board,
   shotCosts,
+  states,
   scene,
   busy,
   editing,
@@ -220,6 +237,7 @@ export function Storyboard({
   board: Board;
   shotCosts: Record<string, string>;
   steps: StepInfo[];
+  states: StateInfo[];
   scene: number;
   busy: boolean;
   editing: Editing;
@@ -283,7 +301,14 @@ export function Storyboard({
                             <EffectList cells={row.cells[step.name] ?? []} shot={row.shot} labels={labels} />
                           ) : row.cells[step.name] ? (
                             row.cells[step.name].map((cell) => (
-                              <CellView key={cell.key} project={project} cell={cell} step={step} poster={poster} />
+                              <CellView
+                                key={cell.key}
+                                project={project}
+                                cell={cell}
+                                step={step}
+                                states={states}
+                                poster={poster}
+                              />
                             ))
                           ) : (
                             // A still the shot doesn't have: an end frame it doesn't end on, or a keyframe it goes without.
@@ -308,11 +333,13 @@ export function SceneSound({
   project,
   cells,
   steps,
+  states,
   scene = "scene",
 }: {
   project: Project;
   cells: Cell[];
   steps: StepInfo[];
+  states: StateInfo[];
   // What the workflow calls a scene.
   scene?: string;
 }) {
@@ -328,7 +355,7 @@ export function SceneSound({
           return (
             <li key={cell.key}>
               <p className={styles.cellTitle}>{step.label}</p>
-              <CellView project={project} cell={cell} step={step} />
+              <CellView project={project} cell={cell} step={step} states={states} />
             </li>
           );
         })}

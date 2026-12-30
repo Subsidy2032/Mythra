@@ -1,6 +1,7 @@
 /* An output's state: a dot in its color and its word, in a pill. */
 
-/* Positioned, so its hidden word stays inside it rather than widening a page that scrolls. */
+/* Positioned, so its hidden word stays inside it rather than widening a page that scrolls. A state without a color of
+   its own below, such as one a newer API names, is muted. */
 .badge {
   --state: var(--muted);
   position: relative;

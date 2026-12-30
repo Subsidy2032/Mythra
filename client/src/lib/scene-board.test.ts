@@ -29,6 +29,7 @@ import {
   scriptFailure,
   shotWaitsFor,
   slotOf,
+  stateLabel,
   stepRunTitle,
   turnedOff,
   waitingImages,
@@ -37,6 +38,7 @@ import {
   whyRefused,
   writingScript,
   type Cell,
+  type CellState,
   type ScriptFailure,
 } from "@/lib/scene-board";
 import { apiJob } from "@/test/models";
@@ -685,6 +687,34 @@ it("keeps an output queued for a job of its own, refused or not", () => {
   const waits_for = [{ step: "assembly", target: NO_TARGET }];
   const makeFilm = job({ kind: "make_film", scene: null, step: null });
   expect(cellState(film("film", { state: "pending", ready: false, waits_for }), [makeFilm])).toBe("queued");
+});
+
+it("calls a state what the API's rules call it, and the board's own states by its own words", () => {
+  const states: SlotState[] = ["pending", "done", "skipped", "failed", "stale"];
+  expect(states.map((state) => stateLabel(RULES.states, state))).toEqual([
+    "Not made yet", "Done", "Not needed", "Failed", "Out of date",
+  ]);
+  // The words are the API's: other words for a state are followed.
+  const reworded = RULES.states.map((each) =>
+    each.name === "stale" ? { ...each, label: "Needs making again" } : each,
+  );
+  expect([stateLabel(reworded, "stale"), stateLabel(reworded, "done")]).toEqual(["Needs making again", "Done"]);
+
+  // What the board works out itself isn't the API's to name.
+  const own: CellState[] = ["waiting", "queued", "making"];
+  expect(own.map((state) => stateLabel(RULES.states, state))).toEqual(["Waiting", "Queued", "Making…"]);
+  expect(own.map((state) => stateLabel([], state))).toEqual(["Waiting", "Queued", "Making…"]);
+});
+
+it("says a state the rules don't name by its name", () => {
+  expect(stateLabel(RULES.states.filter((each) => each.name !== "stale"), "stale")).toBe("stale");
+  // An API older than the client gives no states.
+  expect(stateLabel(undefined, "pending")).toBe("pending");
+  // A state only a newer API knows is said by the label it gives.
+  const newer = [...RULES.states, { name: "held" as SlotState, label: "On hold" }];
+  expect(stateLabel(newer, "held" as CellState)).toBe("On hold");
+  // Whatever it's named: one named like something every object has is no state of the board's own.
+  expect(stateLabel(RULES.states, "constructor" as CellState)).toBe("constructor");
 });
 
 it("names each output by a key the URL can carry, and reads it back", () => {

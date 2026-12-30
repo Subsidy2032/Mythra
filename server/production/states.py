@@ -11,14 +11,18 @@ if TYPE_CHECKING:
 SlotState = Literal["pending", "done", "skipped", "failed", "stale"]
 NEEDS_WORK = ("pending", "failed", "stale")
 SATISFIED = ("done", "skipped")
-# What a message calls each state, in the words of the scene page's badges.
-STATE_WORDS: dict[SlotState, str] = {
-    "pending": "not made yet",
-    "done": "done",
-    "skipped": "not needed",
-    "failed": "failed",
-    "stale": "out of date",
+# What the pages call each state, as a badge shows it. A client gets them from GET /project-rules (StateOut), so the
+# words are written here only.
+STATE_LABELS: dict[SlotState, str] = {
+    "pending": "Not made yet",
+    "done": "Done",
+    "skipped": "Not needed",
+    "failed": "Failed",
+    "stale": "Out of date",
 }
+# What a message calls each state: its label in lower case, since a message says it after other words
+# ("… for character Hero (out of date)"), as step_label says a step's.
+STATE_WORDS: dict[SlotState, str] = {state: label.lower() for state, label in STATE_LABELS.items()}
 
 
 class Standing(NamedTuple):

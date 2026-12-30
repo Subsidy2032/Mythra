@@ -14,7 +14,7 @@ export const DEMO = { source_url: "https://example.com/mythra", guest_hours: 24,
  */
 export async function resetApi(
   request: APIRequestContext,
-  options: { failUploads?: boolean; demo?: typeof DEMO; rules?: Record<string, number> } = {},
+  options: { failUploads?: boolean; demo?: typeof DEMO; rules?: Record<string, unknown> } = {},
 ) {
   await request.post(`${API_URL}/__reset`, {
     data: {

@@ -258,6 +258,13 @@ def test_project_rules(client):
     assert [kind["kind"] for kind in rules["track_kinds"]] == ["music", "effect", "ambience"]
     assert rules["loudness_standards"][0] == {"name": "web", "label": "Web and social", "lufs": -14, "true_peak_db": -1}
     assert [standard["name"] for standard in rules["loudness_standards"]] == ["web", "ebu_r128", "atsc_a85"]
+    assert rules["states"] == [
+        {"name": "pending", "label": "Not made yet"},
+        {"name": "done", "label": "Done"},
+        {"name": "skipped", "label": "Not needed"},
+        {"name": "failed", "label": "Failed"},
+        {"name": "stale", "label": "Out of date"},
+    ]
 
 
 def test_project_rules_steps(client):

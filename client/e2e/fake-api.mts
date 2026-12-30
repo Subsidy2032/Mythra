@@ -399,6 +399,8 @@ const FILM_STEPS = [
 ];
 const WHOLE_FILM = ["film_subtitles", "film"];
 const FILM_SOUNDS = { line: "voice", effect: "sound_effect", ambience: "ambience", music: "music" };
+// The steps that make sound on their own, which a clip whose video makes all its sound leaves out.
+const SOUND_STEPS = ["voice", "lipsync", "sound_effect", "ambience", "music"];
 // As the real GET /workflows returns them: the film, with a choice of how its sound effects are made.
 const WORKFLOWS = [
   {
@@ -434,7 +436,19 @@ const WORKFLOWS = [
     name: "Single clip",
     description: "Short clips, each a single shot without cuts.",
     names: { project: "series", projects: "series", scene: "clip", scenes: "clips" },
-    choices: [],
+    // As the real clip has it: its video can make all its sound, which leaves out every step that makes sound.
+    choices: [
+      {
+        id: "sound",
+        label: "Sound",
+        description: "",
+        default: "separate",
+        options: [
+          { id: "separate", label: "Made on its own", description: "Each sound can be redone and edited on its own." },
+          { id: "video", label: "Made with the video", description: "The video model makes the whole soundtrack." },
+        ],
+      },
+    ],
   },
 ];
 
@@ -444,16 +458,23 @@ function resolvedWorkflow(id: string, choices: Record<string, string>) {
   if (!workflow) throw new HttpError(400, `No workflow '${id}'`);
   const picked = Object.fromEntries(workflow.choices.map((choice) => [choice.id, choices[choice.id] ?? choice.default]));
   const effectsInVideo = picked.effects === "video";
+  const soundInVideo = picked.sound === "video";
   const staged = picked.staging === "three_d";
   const steps = [...FILM_STEPS, ...(id === "film" ? WHOLE_FILM : [])]
     .flatMap((step) => (staged && step === "keyframe" ? [...STAGING_STEPS.map(({ name }) => name), step] : [step]))
-    .filter((step) => !(effectsInVideo && step === "sound_effect"));
+    .filter((step) => !(effectsInVideo && step === "sound_effect"))
+    .filter((step) => !(soundInVideo && SOUND_STEPS.includes(step)));
   return {
     ...{ id, name: workflow.name, description: workflow.description, names: workflow.names, choices: picked, steps },
-    sounds: { ...FILM_SOUNDS, ...(effectsInVideo && { effect: "video" }) },
+    sounds: soundInVideo
+      ? { line: "video", effect: "video", ambience: "video", music: "video" }
+      : { ...FILM_SOUNDS, ...(effectsInVideo && { effect: "video" }) },
     picture: "video",
-    speaking_step: "voice",
-    model_types: ["text", "image", "video", "speech", "music", "lipsync", "sound"],
+    speaking_step: soundInVideo ? "video" : "voice",
+    // The types its steps use, as the real API works them out.
+    model_types: PROJECT_RULES.model_types.filter((type) =>
+      steps.some((step) => PROJECT_RULES.model_steps[step as keyof typeof PROJECT_RULES.model_steps] === type),
+    ),
     optional_keyframes: false,
   };
 }

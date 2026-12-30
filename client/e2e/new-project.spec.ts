@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
 
-import { ALICE_PASSWORD, apiState, asksBeforeLeaving, formError, GENERATED, leaveAndComeBack, logIn, resetApi } from "./helpers";
+import { ALICE_PASSWORD, apiState, asAlice, asksBeforeLeaving, formError, GENERATED, leaveAndComeBack, logIn, resetApi } from "./helpers";
 
 test.beforeEach(async ({ request }) => {
   await resetApi(request);
@@ -525,6 +525,44 @@ test("chooses models, which change the aspect ratios and voices on offer", async
   expect(projects[0].voices).toEqual({ "character/mara_voss": { other: "basic" }, narrator: { other: "basic" } });
   expect(suggestions[0].models.speech).toEqual({ platform: "other", model_id: "basic-speech" });
   expect(voiceLists).toEqual(["fake/fake-speech", "other/basic-speech"]);
+});
+
+test("creates the project with models only for the types its workflow uses", async ({ page, request }) => {
+  // The default speech model is one no client runs any more, and the default video model has no key: the form chooses
+  // another for each, and says so by the selects it shows.
+  const call = await asAlice(request);
+  await call("PUT", "/settings/default-models/speech", { data: { platform: "gone", model_id: "old-voice" } });
+  await call("PUT", "/settings/default-models/video", { data: { platform: "keyed", model_id: "keyed-video" } });
+  await openForm(page);
+  await fillProject(page);
+  const models = page.getByRole("region", { name: "Models" });
+  await expect(models).toContainText("The default, old-voice (gone), can't run here, so another is chosen.");
+
+  // A clip whose video makes all its sound uses no speech, music or sound model, so the form shows none of them.
+  const workflow = page.getByRole("region", { name: "Workflow" });
+  await workflow.getByLabel("Kind of project").selectOption({ label: "Single clip" });
+  // The form shows the film, with its "Sound effects", until the API has answered how a clip runs.
+  await expect(workflow.getByLabel("Kind of project")).toHaveValue("clip");
+  await workflow.getByRole("combobox", { name: "Sound", exact: true }).selectOption({ label: "Made with the video" });
+  await expect(models.getByRole("combobox")).toHaveCount(2);
+  await expect(models).not.toContainText("old-voice");
+  // What it still shows, it still says.
+  await expect(models.getByLabel(/^Video/)).toHaveValue("fake/fake-video");
+  await expect(models).toContainText("The default, keyed-video (keyed), can't run here, so another is chosen.");
+
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(page).toHaveURL(/\/projects\/[\w-]+$/);
+  // Only what it showed was sent,
+  const [project] = (await apiState(request)).projects;
+  expect(project.models).toEqual({ image: DEFAULT_MODELS.image, video: DEFAULT_MODELS.video });
+  // so the voice step has the default, as the API gives a type left out, not the model the form held for it.
+  const saved = await call("GET", "/projects/night-signal");
+  expect(saved.model_choices.voice).toEqual({ platform: "gone", model_id: "old-voice" });
+
+  // Once the lines are voiced on their own, the edit form shows the speech model the project has, and says what's wrong.
+  await page.goto("/projects/night-signal/edit");
+  await workflow.getByRole("combobox", { name: "Sound", exact: true }).selectOption({ label: "Made on its own" });
+  await expect(models.getByLabel(/^Speech/).locator("option:checked")).toHaveText("old-voice (gone), not offered any more");
 });
 
 test("clones voices from recordings, with the speaker's permission", async ({ page, request }) => {

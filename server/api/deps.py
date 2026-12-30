@@ -1,6 +1,7 @@
 """What routes get injected: the app's pipeline, job queue and users, the checks that an edit can be saved beside what
-the project's jobs are generating, the logged-in user (required on every route but logging in, see create_app), and in
-a public demo, the checks that a guest reaches only their own projects and stays within what they may use."""
+the project's jobs are generating, the logged-in user (required on every route but logging in, see create_app), the
+project a path names, read as an ID a project can have before anything asks the database for it, and in a public demo,
+the checks that a guest reaches only their own projects and stays within what they may use."""
 
 from typing import Annotated, Any
 
@@ -11,7 +12,7 @@ from pydantic import Field, TypeAdapter, ValidationError
 from server.auth.users import AuthenticationError, PasswordChangeRequiredError, User, UserStore
 from server.deployment.demo import Demo, DemoLimitError
 from server.production.jobs import JobNotFoundError, JobQueue
-from server.production.models import AssetKind
+from server.production.models import AssetKind, Id
 from server.production.pipeline import Pipeline
 from server.production.store import ProjectNotFoundError
 from server.production.target import Action, Target
@@ -156,6 +157,33 @@ LoggedIn = Depends(require_active_user)
 ActiveUserDep = Annotated[User, Depends(require_active_user)]
 
 
+# A project's ID as a path gives it. Every project's ID is an Id (Project.id: a-z, 0-9, "_" and "-", 64 characters at
+# most), whether the API made it from the title or an account chose it, so text that isn't one is no project's, and
+# it's answered as a project that isn't there before the database is asked. Some of it the database can't be asked
+# for at all: a NUL fails there rather than find no project. It's a 404 and not the 422 a scene's number or a job's
+# gets (SceneNumber, JobId): those are text that has to read as a number, while any text is a project's ID or isn't,
+# and a 404 is what a client already takes for a project that isn't there. It's the same for a guest, who is told
+# that of every project but their own.
+_project_id = TypeAdapter(Id)
+
+
+def project_in_path(request: Request) -> str | None:
+    """The ID of the project a route's path names, by its project_id; None for a path that names none. Text that
+    isn't an ID is ProjectNotFoundError, worded as the store words a project that isn't there."""
+    written = request.path_params.get("project_id")
+    if written is None:
+        return None
+    try:
+        return _project_id.validate_python(written)
+    except ValidationError:
+        raise ProjectNotFoundError(f"No project {written!r}") from None
+
+
+# Added to every router but /auth in create_app, between LoggedIn and OwnProject: before any check or route asks the
+# database for the project, and for every user, where OwnProject is a guest's.
+PossibleProject = Depends(project_in_path)
+
+
 def ensure_own_project(user: User, project_id: str, pipeline: Pipeline) -> None:
     """A guest reaches only the projects they created: anyone else's is ProjectNotFoundError, as if it didn't exist,
     so a guest can't tell another guest's project is there. Other users reach every project."""
@@ -177,10 +205,11 @@ def require_own_project(request: Request, user: ActiveUserDep, pipeline: Pipelin
     (ensure_own_project). A job of a project they may not reach is JobNotFoundError, as if the job didn't exist, so the
     answer doesn't name its project. So is a job_id that isn't a job's number (JobId), which the route refuses for other
     users (422): a guest is told the same of everything that isn't a job of theirs. A route that names a project
-    elsewhere (in its body) checks it itself."""
+    elsewhere (in its body) checks it itself. The project_id is read as PossibleProject reads it, so this check asks
+    the database for nothing that one wouldn't, wherever it stands among the checks."""
     if not user.guest:
         return
-    project_id = request.path_params.get("project_id")
+    project_id = project_in_path(request)
     job_id = request.path_params.get("job_id")
     if project_id is not None:
         ensure_own_project(user, project_id, pipeline)

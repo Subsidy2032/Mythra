@@ -3,10 +3,13 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
+from test_routes import NOT_IDS, PROJECT_ROUTES, under
 
 from server.api.app import create_app
+from server.api.deps import require_own_project
 from server.api.routes import projects as projects_routes
 from server.clients.base_client import BaseClient, PlatformNotRunError
 from server.clients.local_client import ollama_text
@@ -23,6 +26,7 @@ from server.deployment.demo import (
     sweep_guests,
 )
 from server.paths import DEMO_FILE
+from server.production.store import ProjectNotFoundError
 
 DEMO = Demo(source_url="https://example.com/mythra", guest_hours=24, max_guests=10, guests_per_address_per_hour=10,
             max_projects=3, max_scenes=5, max_project_mb=200)
@@ -259,6 +263,68 @@ def test_a_number_no_scene_can_have_is_refused_in_a_guests_own_project_as_for_an
                 same = (404, nobodys[1].replace(b"no-such-film", project.encode()))
                 assert answer(route, second, written) == same, (route, written)
         assert client.get(f"/projects/{project}/jobs", headers=first).json() == []
+
+
+def test_text_no_projects_id_can_be_answers_a_guest_as_it_answers_anyone(pipeline, queue, users, suffix, monkeypatch):
+    users.create_user("admin", "admin-password")
+    with demo_app(pipeline, queue, users) as client:
+        first, second = as_guest(client), as_guest(client)
+        admin = {"Authorization": f"Bearer {users.login('admin', 'admin-password').token}"}
+        project = create(client, first)
+        assert project == "my-film-abc123"
+        asked = []
+
+        def asking(project_id):
+            asked.append(project_id)
+            return whose(project_id)
+
+        # What tells whether a project is a guest's own: it isn't asked for text that's no project's ID.
+        whose = pipeline.store.project_owner
+        monkeypatch.setattr(pipeline.store, "project_owner", asking)
+
+        def answer(method: str, path: str, written: str, headers: dict) -> tuple[int, dict]:
+            response = client.request(method, under(path, written), headers=headers)
+            return response.status_code, response.json()
+
+        # On every route, a guest is answered as anyone is.
+        for written in NOT_IDS:
+            for method, path in PROJECT_ROUTES:
+                assert answer(method, path, written, first) == (404, {"detail": f"No project {written!r}"}), (
+                    method, path, written)
+        # So are another guest and whoever runs the demo, and so is each of them for the ID of the guest's own
+        # project with a NUL after it or in capitals, which is no more theirs than anyone else's.
+        some = [("GET", "/projects/{project_id}"), ("GET", "/projects/{project_id}/jobs"),
+                ("POST", "/projects/{project_id}/scenes"), ("DELETE", "/projects/{project_id}")]
+        assert set(some) <= set(PROJECT_ROUTES)
+        for written in (*NOT_IDS, project + "\x00", "My-Film-abc123"):
+            for method, path in some:
+                for headers in (first, second, admin):
+                    assert answer(method, path, written, headers) == (404, {"detail": f"No project {written!r}"}), (
+                        method, path, written)
+        assert asked == []
+
+        # A project's ID is still asked for, and the project is only its guest's.
+        assert client.get(f"/projects/{project}", headers=second).json() == {"detail": f"No project {project!r}"}
+        assert client.get(f"/projects/{project}", headers=first).status_code == 200
+        assert asked == [project, project]
+        # So is the longest a guest's can be.
+        longest = create(client, first, "A" * 80)
+        assert longest == "a" * 57 + "-abc123"
+        assert client.get(f"/projects/{longest}", headers=first).json()["id"] == longest
+        # A suggestion names its project in the body, where text that isn't an ID is refused as for anyone.
+        suggest = {"field": "premise", "draft": {}, "project_id": "\x00"}
+        assert client.post("/suggestions", json=suggest, headers=first).status_code == 422
+
+
+def test_a_guests_check_reads_the_project_as_the_check_before_it_does(pipeline, queue, users, monkeypatch):
+    # On its own, as if it stood first among the checks: it asks whose a project is only for an ID.
+    guest = users.create_guest(datetime.now(UTC) + timedelta(hours=1)).user
+    monkeypatch.setattr(pipeline.store, "project_owner", lambda project_id: pytest.fail(f"Asked for {project_id!r}"))
+    for written in NOT_IDS:
+        request = Request({"type": "http", "path_params": {"project_id": written}})
+        with pytest.raises(ProjectNotFoundError) as refused:
+            require_own_project(request, guest, pipeline, queue)
+        assert str(refused.value) == f"No project {written!r}"
 
 
 def test_a_guests_project_id_ends_with_a_suffix(pipeline, queue, users, suffix):

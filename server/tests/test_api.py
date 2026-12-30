@@ -1,6 +1,8 @@
 import base64
+import logging
 import os
 import time
+from urllib.parse import quote
 
 import cv2
 import numpy as np
@@ -9,6 +11,7 @@ from conftest import kit_mp3, kit_png, script_dict, wav
 
 from server.clients.payloads import SpeechInput
 from server.constants.ai_platforms import ModelType
+from server.logs import ROOT_LOGGER
 from server.production import speaker_faces
 from server.production.pipeline import VOICE_SAMPLE_LINE
 from server.production.target import Action, Target
@@ -117,6 +120,82 @@ def test_another_title_whose_id_is_taken_gets_a_number(client):
     created = [client.post("/projects", json={"title": title, "premise": "A test."}) for title in ("Zoë", "Zoe")]
     assert [(each.status_code, each.json()["id"]) for each in created] == [(201, "zoe"), (201, "zoe-2")]
     assert {each["id"]: each["title"] for each in client.get("/projects").json()} == {"zoe": "Zoë", "zoe-2": "Zoe"}
+
+
+def test_a_project_is_reached_by_any_id_it_can_have(client, kit_catalog):
+    # Every kind of ID the API makes from a title (what a-z and 0-9 can say of it, a number after one that's taken, a
+    # hash for another script and for a title too long), and the ends of what an account can choose.
+    made = {"Night Signal": "night-signal", "Zoe": "zoe", "Zoë": "zoe-2", "לילה": "project-2642b4",
+            "A" * 80: "a" * 57 + "-0f45e8", "b" * 64: "b" * 64}
+    for title, project_id in made.items():
+        created = client.post("/projects", json={"title": title, "premise": "A test."})
+        assert (created.status_code, created.json()["id"]) == (201, project_id), title
+    chosen = ("0_a-b", "x", "z" * 64)
+    for project_id in chosen:
+        created = client.post("/projects", json={"title": "Chosen", "premise": "A test.", "id": project_id})
+        assert (created.status_code, created.json()["id"]) == (201, project_id), project_id
+
+    for project_id in (*made.values(), *chosen):
+        assert client.get(f"/projects/{project_id}").json()["id"] == project_id
+        assert client.get(f"/projects/{project_id}/jobs").json() == []
+        assert client.delete(f"/projects/{project_id}").status_code == 204, project_id
+    assert client.get("/projects").json() == []
+
+
+def test_text_that_isnt_an_id_names_no_project_and_isnt_looked_up(client, pipeline, queue, kit_catalog, monkeypatch,
+                                                                  caplog):
+    caplog.set_level(logging.DEBUG, logger=ROOT_LOGGER)
+    longest = "z" * 64
+    assert client.post("/projects", json={"title": "Longest", "premise": "A test.", "id": longest}).status_code == 201
+    asked = []
+    # Whatever a project's routes and their checks first ask the database with its ID.
+    def noting(name, ask):
+        def asking(*args, **kwargs):
+            asked.append(name)
+            return ask(*args, **kwargs)
+
+        return asking
+
+    for name in ("project_exists", "project_owner", "load_project", "delete_project"):
+        monkeypatch.setattr(pipeline.store, name, noting(name, getattr(pipeline.store, name)))
+    monkeypatch.setattr(queue, "ensure_editable", noting("ensure_editable", queue.ensure_editable))
+
+    # A capital, a space, a dot, a first character that's no letter or digit, a letter that isn't a-z, a line break
+    # at the end, a NUL (which the database can't be asked for), and one character more than the project's 64.
+    not_ids = ("Night-Signal", "night signal", "night.signal", "-night", "_night", "nıght", "night\n", "\x00",
+               "night\x00", longest + "z")
+    for text in not_ids:
+        # The rule is the one a new project's "id" is held to.
+        chosen = client.post("/projects", json={"title": "Another", "premise": "A test.", "id": text})
+        assert chosen.status_code == 422, text
+    caplog.clear()
+    for text in not_ids:
+        path = f"/projects/{quote(text, safe='')}"
+        gone = (404, {"detail": f"No project {text!r}"})
+        # Whatever else is wrong with the request: PATCH has a field the route doesn't take.
+        for method, rest, body in (("GET", "", None), ("GET", "/jobs", None), ("PATCH", "", {"titel": "Typo"}),
+                                   ("DELETE", "", None)):
+            response = client.request(method, path + rest, json=body)
+            assert (response.status_code, response.json()) == gone, (method, rest, text)
+    # The answer says a NUL as Python writes it, in four characters.
+    assert client.get("/projects/night%00").content == b'{"detail":"No project \'night\\\\x00\'"}'
+    assert asked == []
+    # Nothing was written to the log, so none of the text is there.
+    assert caplog.records == []
+    # Only a body that can't be read at all is answered before the project (FastAPI reads it before any check), and
+    # then nothing is looked up either.
+    unread = client.patch("/projects/%00", content=b"{", headers={"Content-Type": "application/json"})
+    assert (unread.status_code, unread.json()["detail"][0]["type"]) == (422, "json_invalid")
+    assert asked == []
+    # The field that isn't taken is a 422 in a project that's there. Those two are written to the log.
+    assert client.patch(f"/projects/{longest}", json={"titel": "Typo"}).status_code == 422
+    assert [record.getMessage() for record in caplog.records] == ["request refused", "request refused"]
+    asked.clear()
+
+    # An ID that a project can have, and none has, is looked up.
+    missing = client.get("/projects/night-signal")
+    assert (missing.status_code, missing.json()) == (404, {"detail": "No project 'night-signal'"})
+    assert asked == ["load_project"]
 
 
 def test_bible_editing(client, pipeline, project_id):

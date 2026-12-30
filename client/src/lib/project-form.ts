@@ -1,4 +1,12 @@
-import type { ApiModelChoice, Model, ProjectRules, ResolvedWorkflow, StepInfo, TrackKindRule } from "@/lib/api";
+import type {
+  ApiModelChoice,
+  Model,
+  ProjectRules,
+  ResolvedWorkflow,
+  StepInfo,
+  TrackKindRule,
+  UnavailableKind,
+} from "@/lib/api";
 import { sameValue } from "@/lib/same-value";
 import { asSentence } from "@/lib/sentences";
 
@@ -778,17 +786,37 @@ export function modelsInUse(
   return choice ? [choice] : (own?.[type] ?? []).map(({ model }) => model ?? undefined);
 }
 
+// What an option says after the name of a model that can't run, by the kind of reason the API gives.
+const WHY: Partial<Record<UnavailableKind, string>> = {
+  not_run: ", not in this demo",
+  not_installed: ", not installed here",
+  api_key: ", needs an API key",
+};
+
 /**
- * What the edit form offers and says by a type whose select can't show what its steps use as one of the models offered:
- * the option that keeps it, and a note. That's when they use different models, or one that isn't offered any more
- * (retired, or without a client). The note also says which of different ones can't run here. Null otherwise. chosen:
- * the model chosen for the type in the form, if any.
+ * What a listed model's option says in a model select: its name, that it's its type's default, and for one that can't
+ * run here, why in a few words (", can't run" for a kind of reason without words of its own).
+ */
+export function modelOptionText(model: Model): string {
+  const name = `${model.id} (${model.platform})${model.is_default ? ", default" : ""}`;
+  if (model.unavailable === null) return name;
+  return name + ((model.unavailable_kind && WHY[model.unavailable_kind]) ?? ", can't run");
+}
+
+/**
+ * What the edit form offers and says by a type whose steps use what can't be chosen as one of the models: the option
+ * that keeps it, and a note. That's when they use different models, or one that isn't offered any more (retired, or
+ * without a client), or one that's listed but can't run here (its key was removed, say), which the API refuses to set,
+ * for a step that has it too. The option is the way back to it once another is chosen; choosing it is no choice, so
+ * nothing is sent for the type. The note also says which of different ones can't run here. Null otherwise. chosen: the
+ * model chosen for the type in the form, if any. listed: the listed model the option stands for, which the select
+ * leaves out of the others.
  */
 export function keptModels(
   models: Model[],
   used: StepModels,
   chosen: ModelRef | undefined,
-): { option: string; note: string } | null {
+): { option: string; note: string; listed?: Model } | null {
   const named = (model: ModelRef | null) => (model ? `${model.modelId} (${model.platform})` : "the default");
   const offered = (model: ModelRef | null) => !!chosenModel(models, model ?? undefined);
   const problem = (model: ModelRef | null) => {
@@ -806,8 +834,20 @@ export function keptModels(
         : `Its steps use different models. ${list}. A model chosen here is set for all of them.`,
     };
   }
-  if (!used.length || offered(used[0].model)) return null;
+  if (!used.length) return null;
   const name = named(used[0].model);
+  const listed = chosenModel(models, used[0].model ?? undefined);
+  if (listed) {
+    // One that can run is chosen like the others, and choosing it again takes the choice back.
+    if (listed.unavailable === null) return null;
+    return {
+      option: modelOptionText(listed),
+      note: chosen
+        ? `Saving replaces ${name}, which can't run here, so it can't be chosen again until it can run.`
+        : `${name} can't run here. ${asSentence(listed.unavailable)} The project keeps it until you choose another.`,
+      listed,
+    };
+  }
   const starting = used[0].model ? name : "The default";
   return {
     option: `${starting}, not offered any more`,

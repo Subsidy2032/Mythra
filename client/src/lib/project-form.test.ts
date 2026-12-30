@@ -17,6 +17,7 @@ import {
   keptModels,
   MAX_IMAGE_BYTES,
   modelKey,
+  modelOptionText,
   modelRef,
   modelsByType,
   modelsInUse,
@@ -713,12 +714,48 @@ describe("a saved project's models", () => {
     expect(keptModels(models, used, undefined)?.note).toContain(
       "Reference images: small (fake); Keyframe: large (fake), can't run here.",
     );
+    // Each stays among the others, where it can't be chosen: one chosen there is set for all the steps.
+    expect(keptModels(models, used, undefined)?.listed).toBeUndefined();
   });
 
-  it("need no option of their own where the steps use one that's offered, even one that can't run", () => {
-    const why = { unavailable: "Not installed on this server", unavailable_kind: "not_installed" as const };
+  it("are kept by an option of their own where the one they use can't run here, in the list's words", () => {
+    const why = {
+      unavailable: "Fake's API key isn't set. Add it in Settings to use its models.",
+      unavailable_kind: "api_key" as const,
+    };
+    const large = apiModel({ type: "image", id: "large", ...why });
+    const models = [apiModel({ type: "image", id: "small", is_default: true }), large];
+    const used = [{ model: ref("large"), steps: ["Reference images", "Keyframe"] }];
+    const kept = keptModels(models, used, undefined);
+    expect(kept).toEqual({
+      option: "large (fake), needs an API key",
+      note:
+        "large (fake) can't run here. Fake's API key isn't set. Add it in Settings to use its models. " +
+        "The project keeps it until you choose another.",
+      listed: large,
+    });
+    // The very one of the models given, which the select leaves out of the others.
+    expect(kept?.listed).toBe(large);
+    expect(keptModels(models, used, ref("small"))).toEqual({
+      option: "large (fake), needs an API key",
+      note: "Saving replaces large (fake), which can't run here, so it can't be chosen again until it can run.",
+      listed: large,
+    });
+    // A default without its libraries, whose reason has no full stop of its own.
+    const missing = apiModel({
+      ...{ type: "image", id: "large", is_default: true },
+      ...{ unavailable: "Not installed on this server", unavailable_kind: "not_installed" as const },
+    });
+    expect(keptModels([missing], used, undefined)).toEqual({
+      option: "large (fake), default, not installed here",
+      note: "large (fake) can't run here. Not installed on this server. The project keeps it until you choose another.",
+      listed: missing,
+    });
+  });
+
+  it("need no option of their own where the steps use one that can be chosen", () => {
     const used = [{ model: ref("large"), steps: ["Keyframe"] }];
-    expect(keptModels([apiModel({ type: "image", id: "large", ...why })], used, undefined)).toBeNull();
+    expect(keptModels(FAKE, used, undefined)).toBeNull();
     expect(keptModels(FAKE, used, ref("small"))).toBeNull();
     // A new project has none.
     expect(keptModels(FAKE, [], ref("small"))).toBeNull();
@@ -741,6 +778,19 @@ describe("models", () => {
     unavailable: "Kling's API key isn't set. Add it in Settings to use its models.",
     unavailable_kind: "api_key" as const,
   };
+
+  it("says in a model's option that it's the default, and why it can't run in a few words", () => {
+    expect(modelOptionText(model("video", "clip"))).toBe("clip (fake)");
+    expect(modelOptionText(model("image", "large", true))).toBe("large (fake), default");
+    const kling = apiModel({ type: "video", id: "kling", is_default: true, ...keyless });
+    expect(modelOptionText(kling)).toBe("kling (fake), default, needs an API key");
+    const cant = (kind: Model["unavailable_kind"]) =>
+      modelOptionText(apiModel({ type: "video", id: "clip", unavailable: "Why", unavailable_kind: kind }));
+    expect(cant("not_installed")).toBe("clip (fake), not installed here");
+    expect(cant("not_run")).toBe("clip (fake), not in this demo");
+    // A kind without words of its own.
+    expect(cant("no_client")).toBe("clip (fake), can't run");
+  });
 
   it("doesn't start a type with a model that can't run, even its default", () => {
     const offered = [apiModel({ type: "video", id: "kling", is_default: true, ...keyless }), model("video", "clip")];

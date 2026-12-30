@@ -3,6 +3,7 @@
 Their libraries are the server's optional "local" extra (see docs/local-models.md), so modules here import
 them only when a model is first run. Each client lists the ones its models need in LIBRARIES, so a server without
 the extra (a release's ready-made images) lists those models as not installed instead of failing when a step runs.
+tests/test_client_libraries.py keeps each list in step with what the client's modules here import.
 """
 
 from server.clients.base_client import BaseClient, InputT, OutputT

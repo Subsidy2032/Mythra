@@ -639,7 +639,8 @@ test("a step run from the strip leaves a new take of a voice that's done to its 
   await moveJobs(request, "fail", "The speech model is down");
   await expect(jobsBar(page).getByRole("alert")).toContainText("failed: The speech model is down");
   await moveJobs(request, "finish");
-  await expect(jobsBar(page)).not.toContainText("queued");
+  // One of the two voices is done: the other, whose new take failed, wasn't made again.
+  await expect(voice).toContainText("1/2");
   const jobs = (await apiState(request)).jobs.slice(-2);
   expect(
     jobs.map((job: { kind: string; step: string; shot: string | null; status: string; progress: unknown[] }) =>

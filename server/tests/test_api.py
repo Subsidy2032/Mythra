@@ -921,3 +921,35 @@ def test_orphaned_media_is_listed_then_deleted(client, store, project_id, produc
     assert client.delete("/media/orphans").json() == [old]
     assert set(store.media.keys()) == recorded | {new}
     assert not store.media.path("test-movie/scenes/001/shots/shot_09").exists()
+
+
+def test_an_age_of_orphaned_media_is_one_that_can_be_counted(client, store):
+    old = "test-movie/scenes/001/shots/shot_09/video/take_01.mp4"
+    store.media.write(old, b"left behind")
+    mtime = time.time() - 2 * 3600
+    os.utime(store.media.path(old), (mtime, mtime))
+    assert client.get("/media/orphans").json() == [old]
+
+    for method in ("GET", "DELETE"):
+        # An age is counted in days, of which there can be 999999999: the hours of one more would fail to be counted
+        # rather than find no file that old, so they're refused as an age below 0 is, and so is what's no number.
+        for problem, written in (
+            ("less_than", ("24000000000", "24000000000.0", "1e30")),
+            ("finite_number", ("inf", "nan")),
+            ("greater_than_equal", ("-1",)),
+        ):
+            for age in written:
+                refused = client.request(method, "/media/orphans", params={"min_age_hours": age})
+                assert refused.status_code == 422, (method, age)
+                problems = [(each["type"], each["loc"]) for each in refused.json()["detail"]]
+                assert problems == [(problem, ["query", "min_age_hours"])], (method, age)
+        # The longest ages that can be counted, the last whole hour and the last number before the limit, are asked,
+        # and no file is that old.
+        for age in ("23999999999", "23999999999.999996"):
+            longest = client.request(method, "/media/orphans", params={"min_age_hours": age})
+            assert (longest.status_code, longest.json()) == (200, []), (method, age)
+        assert store.media.keys() == [old], method
+
+    # An age that a file has still finds it.
+    assert client.delete("/media/orphans", params={"min_age_hours": 1.5}).json() == [old]
+    assert store.media.keys() == []

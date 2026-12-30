@@ -12,8 +12,16 @@ router = APIRouter(tags=["media"])
 # Every project's files, so a public demo leaves these out (create_app); its workers delete orphans themselves.
 DEPLOYMENT_ONLY = True
 
-# Newer files are skipped: a run writes its file just before saving the take that points to it.
-MinAgeHours = Annotated[float, Query(ge=0, description="Skip files newer than this many hours")]
+# The hours of one day more than an age can be counted in: an age is a timedelta, which holds 999999999 days and
+# what's short of one more.
+AGE_HOURS_LIMIT = (timedelta.max.days + 1) * 24
+# Newer files are skipped: a run writes its file just before saving the take that points to it. The age is a number
+# of hours from 0 to under the limit. Hours from the limit on can't be made into an age, nor can infinity or "nan":
+# they'd fail as the route makes one, rather than find no file that old, so they're refused like an age below 0.
+MinAgeHours = Annotated[
+    float,
+    Query(ge=0, lt=AGE_HOURS_LIMIT, allow_inf_nan=False, description="Skip files newer than this many hours"),
+]
 DEFAULT_MIN_AGE_HOURS = ORPHAN_MIN_AGE.total_seconds() / 3600
 
 

@@ -97,8 +97,8 @@ export const turnedOff = (status: SlotStatus) => status.state === "skipped" && s
 /** One output: its status, what the board shows, and its key (see outputKey). */
 export type Cell = { status: SlotStatus; state: CellState; key: string };
 
-// The states the board shows of an output that waits for what it's made from, or that a job has.
-const HELD: CellState[] = ["waiting", "queued", "making"];
+// The states the board shows of an output that's tied up: it waits for what it's made from, or a job has it.
+const TIED_UP: CellState[] = ["waiting", "queued", "making"];
 
 /** A shot's row: the shot from the script (null if the script doesn't have it any more), and its cells by step. */
 export type ShotRow = { id: string; shot: Shot | null; cells: Record<string, Cell[]> };
@@ -106,8 +106,8 @@ export type ShotRow = { id: string; shot: Shot | null; cells: Record<string, Cel
 /**
  * How far a step is: its outputs that are done (or not needed) out of all, the state that matters most, the outputs
  * its button makes now (they need work, what they're made from is done, and no job has them), those the step refuses
- * to make as things are (SlotStatus.refusal), which a run of it would leave out, and how many the board shows as
- * waiting for what they're made from or as a job's (queued or being made), a new take of one that's done among them.
+ * to make as things are (SlotStatus.refusal), which a run of it would leave out, and how many are tied up: the board
+ * shows them waiting for what they're made from, or as a job's (queued or being made), whatever that job is of.
  */
 export type StepProgress = {
   step: StepInfo;
@@ -116,7 +116,7 @@ export type StepProgress = {
   state: CellState | null;
   runnable: Cell[];
   refused: Cell[];
-  held: number;
+  tiedUp: number;
 };
 
 export type Board = {
@@ -428,9 +428,9 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
       const runnable = free.filter((each) => each.status.refusal === null);
       const refused = free.filter((each) => each.status.refusal !== null);
       // By what the board shows, so a new take being made of an output that's done counts as a job's too.
-      const held = cells.filter((each) => HELD.includes(each.state)).length;
+      const tiedUp = cells.filter((each) => TIED_UP.includes(each.state)).length;
       const state = mostPressing(cells.map((each) => each.state));
-      return { step, done, total: cells.length, state, runnable, refused, held };
+      return { step, done, total: cells.length, state, runnable, refused, tiedUp };
     });
   return board;
 }
@@ -438,15 +438,17 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
 /**
  * What a step's button in the strip queues: the outputs it makes, which its title counts (stepRunTitle), and whether
  * as one run of the whole step or as a run of each. A run of the whole step takes in every output of the step that
- * needs work when a worker takes it, so it's queued only while none of the step's outputs waits or is a job's, as the
- * board shows them. It goes past those the step refuses to make, and its job then says why they're left. It would go
- * past one that waits for what it's made from too, but end failed for it. And one that another job has, it would make
+ * needs work when a worker takes it, so it's queued only while none of the step's outputs is tied up, as the board
+ * shows them. It goes past those the step refuses to make, and its job then says why they're left. It would go past
+ * one that waits for what it's made from too, but end failed for it. And one that another job has, it would make
  * again, and pay for, if that job's try failed: a job of that output, one asked to stop that's still making it, or a
  * new take of one that's done, which a failed try leaves needing work. The button promises none of that, so then each
- * output it counts is run on its own. So is a reference image always: a job makes one.
+ * output it counts is run on its own. (The board doesn't say what a job is of, so a change of a take of one that's
+ * done ties it up too, though a failed change leaves it done: the same outputs are made, as a job each.) So is a
+ * reference image always: a job makes one.
  */
-export function stepRun({ step, runnable, held }: StepProgress): { makes: Cell[]; whole: boolean } {
-  return { makes: runnable, whole: step.scope !== "asset" && held === 0 };
+export function stepRun({ step, runnable, tiedUp }: StepProgress): { makes: Cell[]; whole: boolean } {
+  return { makes: runnable, whole: step.scope !== "asset" && tiedUp === 0 };
 }
 
 /**

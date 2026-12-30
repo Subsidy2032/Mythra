@@ -223,7 +223,7 @@ it("says what each step has done, what it can make now and what waits", () => {
   expect([progress.voice.done, progress.voice.total, progress.voice.state]).toEqual([1, 2, "stale"]);
   expect(progress.voice.runnable.map((cell) => cell.key)).toEqual(["voice/shot_02"]);
   // shot_02's video waits for what it's made from; shot_01's can be made.
-  expect([progress.video.state, progress.video.held]).toEqual(["pending", 1]);
+  expect([progress.video.state, progress.video.tiedUp]).toEqual(["pending", 1]);
   expect(progress.video.runnable.map((cell) => cell.key)).toEqual(["video/shot_01"]);
   expect([progress.lipsync.done, progress.lipsync.state]).toEqual([1, "skipped"]);
   expect(progress.sound_effect.state).toBe("failed");
@@ -380,6 +380,15 @@ it("queues one run of a whole step only when that makes just what its button cou
   expect(queued(voices([{ ...own, kind: "redo" }], done))).toEqual([false, others]);
   // One that's done and nobody's is neither made nor in the way.
   expect(queued(voices([], done))).toEqual([true, others]);
+  // A change of a take of one that's done ties it up as well: the board doesn't say what the job is of.
+  expect(queued(voices([change], done))).toEqual([false, others]);
+  // Tied up is waiting, queued or being made: here one being made, one waiting, one to make.
+  const tied = buildBoard(STEPS, [
+    status("voice", { shot: "shot_01" }, pending),
+    status("voice", { shot: "shot_02" }, { ...pending, ready: false }),
+    status("voice", { shot: "shot_03" }, pending),
+  ], SCRIPT, [making]).progress[0];
+  expect([tied.tiedUp, tied.runnable.map(({ key }) => key)]).toEqual([2, ["voice/shot_03"]]);
   // One waits for what it's made from: each of the others on its own, as before.
   expect(queued(voices([], { ready: false }))).toEqual([false, others]);
   // What the step refuses, its run goes past and names; with one of the rest another job's, each on its own again.
@@ -638,7 +647,7 @@ it("shows what a job asked to stop hasn't started as it stands, and what it's ma
   // So a run of its step can be queued for it again.
   const progress = Object.fromEntries(buildBoard(STEPS, STATUS, SCRIPT, [run]).progress.map((each) => [each.step.name, each]));
   expect([progress.voice.state, progress.voice.runnable]).toEqual(["making", []]);
-  expect([progress.video.state, progress.video.held]).toEqual(["pending", 1]);
+  expect([progress.video.state, progress.video.tiedUp]).toEqual(["pending", 1]);
   expect(progress.video.runnable.map((cell) => cell.key)).toEqual(["video/shot_01"]);
   expect(progress.sound_effect.runnable.map((cell) => cell.key)).toEqual(["sound_effect/shot_01/sfx_02"]);
 });

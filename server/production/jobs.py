@@ -4,8 +4,9 @@ A worker claims a job by locking its row, so no two workers run the same job. Jo
 project too, and so do a job's targets: each target a job works on is a generation, recorded here while it runs.
 Generations decide what may start (start_generation): one at a time per output, as many per model as its limit
 allows (server/production/limits.py), and nothing else in a project beside an exclusive step's (the script
-step adds to the bible, which other runs' saves would conflict with). Which targets a job waits for, rather
-than starting, is the worker's to decide; jobs queued earlier come first where they touch the same outputs.
+step adds to the bible, which other runs' saves would conflict with). Nothing more of a job asked to cancel starts
+either, from the moment the cancel is answered. Which targets a job waits for, rather than starting, is the worker's
+to decide; jobs queued earlier come first where they touch the same outputs.
 
 While a job runs, a worker updates its heartbeat. A running job whose heartbeat is too old belongs to a
 worker that stopped; it's marked failed, not queued again, so paid work isn't repeated without asking.
@@ -75,6 +76,10 @@ class DailyLimitError(Exception):
     """A model's limit per day is used up, so a generation can't start until it frees up."""
 
 
+class CancelRequestedError(Exception):
+    """The job was asked to cancel, so no more of its targets start (see JobQueue.start_generation)."""
+
+
 class Job(Record):
     id: int
     project_id: str
@@ -121,8 +126,14 @@ class Job(Record):
     heartbeat_at: datetime | None
 
     def covers(self, action: Action, needs_work: bool) -> bool:
-        """Whether the job, unfinished, will still work on an output (needs_work: whether the output needs work now):
-        what it runs, as far as the output needs it. It's covers() in client/src/lib/scene-board.ts, for the server."""
+        """Whether the job, unfinished, may still work on an output (needs_work: whether the output needs work now):
+        what it runs, as far as the output needs it. It's covers() in client/src/lib/scene-board.ts, for the server,
+        but for a job asked to cancel: the board counts that one only for what it's generating, since it starts
+        nothing more (JobQueue.start_generation), and this counts all it runs until it ends. A scene run's look reads
+        what's being generated before it reads the jobs, and only once (Worker._candidates), so an image that such a
+        job started on another worker between the two, just before it was asked to cancel, is seen as coming only
+        through this. (Worker._claim reads what's being generated again after the jobs, so there it's found as being
+        made, unless it also ended in between.) Counting the job until it ends only makes a later job wait."""
         if _action_fields(action) in self.progress:
             return False
         target = action.target
@@ -353,7 +364,9 @@ class JobQueue:
 
     def request_cancel(self, job_id: int) -> Job:
         """Cancel a queued job, or ask a running one to stop once the targets it's working on finish. That one ends
-        cancelled unless what it was making was all it had left (see Worker._left_undone)."""
+        cancelled unless what it was making was all it had left (see Worker._left_undone). From the moment this
+        returns, a running job starts nothing it hadn't started (see start_generation): the job returned is generating
+        all it ever will."""
         with self.sessions.begin() as session:
             row = session.get(JobRow, job_id, with_for_update=True)
             if row is None:
@@ -403,14 +416,22 @@ class JobQueue:
         (anything, for an exclusive one), or its model's limit (None for what calls no model) has as many running
         as it takes at once, or has started as many as it takes in a minute. A limit per day isn't waited for: when
         it's used up, this raises DailyLimitError, saying when it frees up. Raises JobFinishedError if the job isn't
-        running any more (its heartbeat went stale, say).
+        running any more (its heartbeat went stale, say), and CancelRequestedError if it was asked to cancel: the job's
+        row is locked here as request_cancel locks it, so of a start and a cancel one comes first, and the cancel's
+        answer lists every target the job will still generate. Neither records anything or counts toward a limit.
         """
         with self.sessions.begin() as session:
             # Held until the transaction ends, so what's counted can't change before the row is added.
             session.execute(select(func.pg_advisory_xact_lock(GENERATIONS_LOCK)))
-            status = session.scalar(select(JobRow.status).where(JobRow.id == job.id))
-            if status != "running":
-                raise JobFinishedError(f"Job {job.id} isn't running ({status})")
+            # Read with the row locked, as request_cancel locks it, until this ends: a cancel that came first is seen
+            # here, and one that comes now waits until the generation is recorded, so its answer lists it. After the
+            # advisory lock, so the row is never held while this waits for another worker's start.
+            locked = select(JobRow.status, JobRow.cancel_requested).where(JobRow.id == job.id).with_for_update()
+            held = session.execute(locked).one_or_none()
+            if held is None or held.status != "running":
+                raise JobFinishedError(f"Job {job.id} isn't running ({None if held is None else held.status})")
+            if held.cancel_requested:
+                raise CancelRequestedError(f"Job {job.id} was asked to cancel, so it starts nothing more")
             in_project = list(session.scalars(select(GenerationRow).where(GenerationRow.project_id == job.project_id)))
             if any(_generation_action(row) == action for row in in_project):
                 return "Another job is making it"
@@ -588,7 +609,9 @@ def _left_as_it_was(session: Session, change: Job) -> bool:
 
 
 def _jobs(session: Session, rows: Iterable[JobRow]) -> list[Job]:
-    """Jobs from their rows, with what they're generating now."""
+    """Jobs from their rows, with what they're generating now. The rows are read before the generations, and have to
+    be: a job read as asked to cancel then lists everything it will still generate, since nothing of it starts once
+    the cancel is in its row (start_generation), which is what the board goes by."""
     rows = list(rows)
     current: dict[int, list[dict]] = {row.id: [] for row in rows}
     exclusive: set[int] = set()

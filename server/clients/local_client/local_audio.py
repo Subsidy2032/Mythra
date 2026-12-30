@@ -1,29 +1,12 @@
-"""Audio handling shared by the local music and sound models: reading a track as samples, and saving their output.
+"""Audio handling shared by the local music and sound models: saving their output, and making it loop.
 
-soundfile and soxr are the optional "local" extra, so they're imported inside the functions; numpy, which every
-server has, is imported beside them.
+soundfile is the optional "local" extra, so it's imported inside the function; numpy, which every server has, is
+imported beside it. What only one of the two models needs is kept with its runner (ace_step_music.read_samples), so
+neither client has to list a library for the other's sake.
 """
 
 import io
 from typing import Any
-
-
-def read_samples(data: bytes, sample_rate: int) -> Any:
-    """An audio file (WAV, FLAC, Ogg, Opus or MP3) as a float32 array of shape (channels, samples) at sample_rate,
-    in stereo. M4A can't be read without ffmpeg, so it's refused."""
-    import numpy as np
-    import soundfile
-    import soxr
-
-    try:
-        samples, rate = soundfile.read(io.BytesIO(data), dtype="float32", always_2d=True)
-    except soundfile.LibsndfileError as error:
-        raise ValueError(f"The audio can't be read (WAV, FLAC, Ogg, Opus and MP3 can): {error}") from error
-    if rate != sample_rate:
-        samples = soxr.resample(samples, rate, sample_rate)
-    if samples.shape[1] == 1:
-        samples = np.repeat(samples, 2, axis=1)
-    return np.ascontiguousarray(samples[:, :2].T)
 
 
 def to_mp3(samples: Any, sample_rate: int) -> bytes:

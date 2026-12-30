@@ -623,7 +623,7 @@ test("stopping passes over a job that went with its scene, and stops the rest", 
   // Deleted elsewhere, the scene takes its queued job with it.
   await call("DELETE", "/projects/night-signal/scenes/2");
   await jobsBar(page).getByRole("button", { name: "Stop" }).click();
-  // The voice being made is finished, so the bar stays, and says nothing of the job that had nothing to stop.
+  // The voice being made goes on to its end, so the bar stays, and says nothing of the job that had nothing to stop.
   await expect(jobsBar(page).getByRole("button", { name: "Stopping once these finish…" })).toBeDisabled();
   await expect(jobsBar(page).getByRole("alert")).toHaveCount(0);
   // The scene's job is gone, the voice was asked, and so was the keyframe, listed after the one that's gone.

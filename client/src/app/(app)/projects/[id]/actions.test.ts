@@ -178,6 +178,26 @@ it("asks at most twenty jobs at a time", async () => {
   expect(mostAtOnce).toBe(20);
 });
 
+it("goes on asking the jobs after twenty when one of the first failed otherwise, and tells it at the end", async () => {
+  const down = new ApiError(500, "Internal Server Error");
+  vi.mocked(cancelJob).mockImplementation(async (_token, id) => {
+    if (id === 3) throw down;
+    return apiJob({ id });
+  });
+  await expect(stopJobs(MANY_JOBS)).rejects.toBe(down);
+  expect(cancelJob).toHaveBeenCalledTimes(45);
+
+  // A session that ends further on ends the asking after its own twenty, and is what's acted on.
+  vi.mocked(cancelJob).mockReset();
+  vi.mocked(cancelJob).mockImplementation(async (_token, id) => {
+    if (id === 3) throw down;
+    if (id === 25) throw new ApiError(401, "Not logged in");
+    return apiJob({ id });
+  });
+  expect(await redirectOf(stopJobs(MANY_JOBS))).toBe("/login");
+  expect(cancelJob).toHaveBeenCalledTimes(40);
+});
+
 it("stops asking when the session has ended", async () => {
   vi.mocked(cancelJob).mockRejectedValue(new ApiError(401, "Not logged in"));
   expect(await redirectOf(stopJobs(MANY_JOBS))).toBe("/login");

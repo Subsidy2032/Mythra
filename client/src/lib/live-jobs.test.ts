@@ -1,6 +1,16 @@
 import { expect, it } from "vitest";
 
-import { allStopping, alsoFollowing, anyEnded, dismissed, heard, opened, reloaded, toTell } from "@/lib/live-jobs";
+import {
+  allStopping,
+  alsoFollowing,
+  anyEnded,
+  dismissed,
+  heard,
+  opened,
+  reloaded,
+  toTell,
+  type LiveJobs,
+} from "@/lib/live-jobs";
 import { apiJob } from "@/test/models";
 
 const running = apiJob({ id: 5, status: "running" });
@@ -56,6 +66,15 @@ it("takes a job for ended only once the API can tell of it", () => {
   // Finished, or gone with its scene.
   expect(anyEnded([5, 6], { active: [next], finished: [failed], unanswered: [] })).toBe(true);
   expect(anyEnded([5, 6], { active: [running], finished: [], unanswered: [] })).toBe(true);
+});
+
+it("takes an answer that names no job it couldn't tell of, as an older route's doesn't, for none", () => {
+  // While the client is being updated, a page can be newer than the route that answers it.
+  const older = { active: [running], finished: [failed] } as LiveJobs;
+  expect(anyEnded([5], older)).toBe(false);
+  expect(anyEnded([5, 6], older)).toBe(true);
+  const told = heard(opened([running, next]), [5, 6], older);
+  expect([told.jobs, told.following, toTell(told)]).toEqual([[running], [5], [failed]]);
 });
 
 it("goes on following a job queued while a check was under way, and those the check found", () => {

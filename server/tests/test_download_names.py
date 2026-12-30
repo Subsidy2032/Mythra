@@ -68,6 +68,9 @@ def test_dots_and_spaces_come_off_the_ends():
     # Only up to the first dot is the device's name.
     ("Con לילה", "Con לילה.mp4"),
     ("לילה.con", "לילה.con.mp4"),
+    # A device's name only once the title is cut: what follows it here is more joiners than fit, which come off the end.
+    ("nul" + "\u200d" * 70 + "לילה", "_nul.mp4"),
+    ("COM1" + "\u200c" * 70 + "לילה", "_COM1.mp4"),
 ])
 def test_a_windows_device_name_gets_a_mark_before_it(title, expected):
     assert download_name(title, "project-2642b4", ".mp4") == expected

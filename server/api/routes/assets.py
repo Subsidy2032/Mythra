@@ -19,6 +19,7 @@ from server.api.deps import (
     LocationFree,
     PipelineDep,
     QueueDep,
+    SceneNumber,
     UploadRoom,
 )
 from server.api.schemas import AssetOut, ChangeRequest, ExtraImageCreate, ExtraImageUpdate, SeedChoice, TakeChoice
@@ -180,7 +181,7 @@ def edit_set(project_id: str, location_id: str, body: Set, pipeline: PipelineDep
 
 
 @router.get(LOCATION_SET + "/view", response_class=Response)
-def set_view(project_id: str, location_id: str, pipeline: PipelineDep, scene: int | None = None) -> Response:
+def set_view(project_id: str, location_id: str, pipeline: PipelineDep, scene: SceneNumber | None = None) -> Response:
     """The set seen from straight above, as a PNG, the back wall at the top; with ?scene=, that scene's staging as
     it starts: its characters in their colours, the extras in grey."""
     return Response(pipeline.set_view(project_id, location_id, scene), media_type="image/png")

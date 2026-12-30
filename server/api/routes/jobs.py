@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query
 
-from server.api.deps import CurrentUserDep, JobId, PipelineDep, QueueDep
+from server.api.deps import CurrentUserDep, JobId, PipelineDep, QueueDep, SceneNumber
 from server.api.schemas import RunRequest
 from server.production.jobs import Job, JobStatus
 from server.production.store import ProjectNotFoundError
@@ -13,7 +13,7 @@ router = APIRouter(tags=["jobs"])
 
 
 @router.post("/projects/{project_id}/scenes/{scene}/jobs", status_code=202)
-def queue_run(project_id: str, scene: int, body: RunRequest, queue: QueueDep, user: CurrentUserDep) -> Job:
+def queue_run(project_id: str, scene: SceneNumber, body: RunRequest, queue: QueueDep, user: CurrentUserDep) -> Job:
     """Queue a run; poll GET /jobs/{id} until it finishes. A project's jobs run side by side, but what a job makes
     waits while an earlier one may still remake what it's made from."""
     return queue.enqueue_run(project_id, scene, body.action, step=body.step, shot=body.shot, effect=body.effect,

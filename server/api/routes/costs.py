@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from server.api.deps import CurrentUserDep, PipelineDep
+from server.api.deps import CurrentUserDep, PipelineDep, SceneNumber
 from server.api.routes.assets import ASSET, REFERENCES
 from server.api.routes.scenes import SCENE, SLOT
 from server.api.schemas import OutputCostsOut, ProjectCostsOut, SceneCostsOut
@@ -18,7 +18,7 @@ def project_costs(project_id: str, pipeline: PipelineDep, user: CurrentUserDep) 
 
 
 @router.get(SCENE + "/costs")
-def scene_costs(project_id: str, scene: int, pipeline: PipelineDep, user: CurrentUserDep) -> SceneCostsOut:
+def scene_costs(project_id: str, scene: SceneNumber, pipeline: PipelineDep, user: CurrentUserDep) -> SceneCostsOut:
     """What the scene, each shot and each output have cost, and are expected to cost."""
     return SceneCostsOut.of(pipeline.scene_costs(project_id, scene, user_id=user.id))
 
@@ -26,7 +26,7 @@ def scene_costs(project_id: str, scene: int, pipeline: PipelineDep, user: Curren
 @router.get(SLOT + "/costs")
 def output_costs(
     project_id: str,
-    scene: int,
+    scene: SceneNumber,
     step: str,
     pipeline: PipelineDep,
     user: CurrentUserDep,

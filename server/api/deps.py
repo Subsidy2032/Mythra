@@ -39,6 +39,14 @@ DemoDep = Annotated[Demo | None, Depends(get_demo)]
 QueueDep = Annotated[JobQueue, Depends(get_queue)]
 UsersDep = Annotated[UserStore, Depends(get_users)]
 
+# A scene's number as a path gives it, or ?scene= on a location's set view: a whole number from 1, where a project
+# starts counting its scenes, to the largest that scenes.number can hold (a 32-bit integer). Every route that reads a
+# scene's number takes it as this type, and so do the checks below that read it, so the limit is in one place. A number
+# past the limit fails in the database rather than finding no scene, so it's refused before the database is asked. A
+# guest's needs no reading of its own, as a job's does (JobId): require_own_project goes by the path's project_id, and
+# answers before the scene is read.
+SceneNumber = Annotated[int, Field(ge=1, le=2**31 - 1)]
+
 
 def require_editable(project_id: str, queue: QueueDep) -> None:
     """Refuse edits while the script step runs in the project (see JobQueue.ensure_editable)."""
@@ -46,7 +54,7 @@ def require_editable(project_id: str, queue: QueueDep) -> None:
 
 
 def require_output_free(
-    project_id: str, scene: int, step: str, queue: QueueDep, shot: str | None = None, effect: str | None = None
+    project_id: str, scene: SceneNumber, step: str, queue: QueueDep, shot: str | None = None, effect: str | None = None
 ) -> None:
     """Also refuse an edit of a scene's output (its takes, selection, seed or settings) while it's being generated."""
     output = Action(step, Target(scene=scene, shot=shot, effect=effect))
@@ -61,7 +69,7 @@ def require_asset_free(
     queue.ensure_editable(project_id, lambda action: action.target == target)
 
 
-def require_staging_free(project_id: str, scene: int, queue: QueueDep) -> None:
+def require_staging_free(project_id: str, scene: SceneNumber, queue: QueueDep) -> None:
     """Also refuse an edit of a scene's staging while it's being generated."""
     output = Action("staging", Target.for_scene(scene))
     queue.ensure_editable(project_id, lambda action: action == output)
@@ -73,7 +81,7 @@ def require_project_output_free(project_id: str, step: str, queue: QueueDep) -> 
     queue.ensure_editable(project_id, lambda action: action == output)
 
 
-def require_scene_free(project_id: str, scene: int, queue: QueueDep) -> None:
+def require_scene_free(project_id: str, scene: SceneNumber, queue: QueueDep) -> None:
     """Also refuse deleting a scene while one of its outputs is being generated, or the whole film, which reads its
     video."""
     queue.ensure_editable(project_id, lambda action: action.target.scene == scene or action.target.is_project)

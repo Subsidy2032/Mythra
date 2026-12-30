@@ -189,9 +189,9 @@ def require_own_project(request: Request, user: ActiveUserDep, pipeline: Pipelin
             # Read as the route reads it, so that "12.0", which is job 12 to the route, is checked as job 12.
             number = _job_id.validate_python(job_id)
         except ValidationError:
-            # Not a job's number ("abc", or one the database can't hold), so no job. It isn't left to the route to
-            # refuse, as it does for other users: this check then wouldn't hold for a job_id the route could read and
-            # this couldn't. The 404 tells a guest nothing.
+            # Not a job's number ("abc", or one no job can have: 0, or past what the database holds), so no job. It
+            # isn't left to the route to refuse, as it does for other users: this check then wouldn't hold for a
+            # job_id the route could read and this couldn't. The 404 tells a guest nothing.
             raise JobNotFoundError(f"No job {job_id}") from None
         job = queue.get(number)
         try:

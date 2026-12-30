@@ -184,6 +184,18 @@ it("leaves the models of a type nobody chose one for, whatever its steps have", 
   expect(setProjectSeed).toHaveBeenCalledWith("t1", "night-signal", "image", 7);
 });
 
+it("sends no model for a type whose own, which can't run any more, was chosen back", async () => {
+  // As the form sends it then: the type's own model and no choice. The video's was changed elsewhere meanwhile.
+  const why = { unavailable: "Keyed's API key isn't set", unavailable_kind: "api_key" as const };
+  vi.mocked(listModels).mockResolvedValue([apiModel({ type: "video", platform: "keyed", id: "keyed-video", ...why })]);
+  const choices = { ...SAVED.model_choices, video: { platform: "fake", model_id: "fake-video" } };
+  vi.mocked(getProject).mockResolvedValue({ ...SAVED, model_choices: choices });
+  const video = { platform: "keyed", modelId: "keyed-video" };
+  await redirectOf(save({ ...UNCHANGED, title: "Night Signals", models: { ...UNCHANGED.models, video } }));
+  expect(updateProject).toHaveBeenCalledWith("t1", "night-signal", { title: "Night Signals" });
+  expect(setStepModel).not.toHaveBeenCalled();
+});
+
 it("sets a type's new model on each of its steps", async () => {
   const image = { platform: "fake", modelId: "new-image" };
   await redirectOf(save({ ...UNCHANGED, models: { ...UNCHANGED.models, image }, chosenTypes: ["image"] }));

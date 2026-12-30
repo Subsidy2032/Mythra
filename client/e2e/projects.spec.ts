@@ -366,6 +366,89 @@ test("keeps a model that isn't offered any more until another is chosen", async 
   expect(await voiceModel()).toEqual({ platform: "fake", model_id: "fake-speech" });
 });
 
+const KEYLESS = "keyed-video (keyed), needs an API key";
+
+/** Night Signal with a provider's video model, chosen while its key was set; the key was removed since. */
+async function keylessVideo(request: APIRequestContext) {
+  const call = await savedProject(request);
+  await call("PUT", "/settings/keys/keyed", { data: { key: "good-key-1234" } });
+  await call("PUT", "/projects/night-signal/models/video", { data: { platform: "keyed", model_id: "keyed-video" } });
+  await call("DELETE", "/settings/keys/keyed");
+  return call;
+}
+
+test("keeps a model that can't run here, which can be chosen back", async ({ page, request }) => {
+  const call = await keylessVideo(request);
+  const videoModel = async () => (await call("GET", "/projects/night-signal")).model_choices.video;
+  await openEditor(page);
+  const video = page.getByRole("region", { name: "Models" }).getByLabel(/^Video/);
+  // Listed once, as the option that keeps it.
+  const own = video.locator("option", { hasText: "keyed-video" });
+  await expect(own).toHaveText(KEYLESS);
+  // Playwright reads an option's state from its select, so the attribute is checked.
+  await expect(own).not.toHaveAttribute("disabled");
+  await expect(video).toHaveValue("");
+  await expect(video.locator("option:checked")).toHaveText(KEYLESS);
+  const kept =
+    "keyed-video (keyed) can't run here. Keyed's API key isn't set. Add it in Settings to use its models. " +
+    "The project keeps it until you choose another.";
+  await expect(video).toHaveAccessibleDescription(kept);
+
+  await video.selectOption("fake/fake-video");
+  await expect(video).toHaveAccessibleDescription(
+    "Saving replaces keyed-video (keyed), which can't run here, so it can't be chosen again until it can.",
+  );
+  await video.selectOption({ label: KEYLESS });
+  await expect(video).toHaveValue("");
+  await expect(video).toHaveAccessibleDescription(kept);
+  // The form's other changes are kept, and saved without the model.
+  await page.getByLabel(/^Title/).fill("Night Signals");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  expect((await apiState(request)).projects[0].title).toBe("Night Signals");
+  expect(await videoModel()).toEqual({ platform: "keyed", model_id: "keyed-video" });
+});
+
+test("a model that can't run is no choice when chosen back, and no option once replaced", async ({ page, request }) => {
+  const call = await keylessVideo(request);
+  await openEditor(page);
+  const video = page.getByRole("region", { name: "Models" }).getByLabel(/^Video/);
+  await video.selectOption("fake/fake-video");
+  await video.selectOption({ label: KEYLESS });
+  await expect(video).toHaveValue("");
+  // As the take panel does, in another tab: nothing is sent for the type, so this stays.
+  const other = { platform: "fake", model_id: "fake-video" };
+  await call("PUT", "/projects/night-signal/models/video", { data: other });
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  expect((await call("GET", "/projects/night-signal")).model_choices.video).toEqual(other);
+
+  // Not the project's own any more: listed after the others, where it can't be chosen.
+  await page.getByRole("link", { name: "Edit film" }).click();
+  await expect(video).toHaveValue("fake/fake-video");
+  const keyless = video.locator("option", { hasText: "keyed-video" });
+  await expect(keyless).toHaveText(KEYLESS);
+  await expect(keyless).toHaveAttribute("disabled", "");
+});
+
+test("a model that can't run is no choice when chosen back after a save that failed", async ({ page, request }) => {
+  const call = await keylessVideo(request);
+  await openEditor(page);
+  const video = page.getByRole("region", { name: "Models" }).getByLabel(/^Video/);
+  await video.selectOption("fake/fake-video");
+  await request.post(`${API_URL}/__fail-model/video`);
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(formError(page)).toHaveText("Project 'night-signal' was changed by someone else since it was loaded");
+  // A save was sent for the type, and still the option that keeps its own is no model chosen.
+  await video.selectOption({ label: KEYLESS });
+  await expect(video).toHaveValue("");
+  const other = { platform: "fake", model_id: "fake-video" };
+  await call("PUT", "/projects/night-signal/models/video", { data: other });
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  expect((await call("GET", "/projects/night-signal")).model_choices.video).toEqual(other);
+});
+
 test("puts a type's first model back after a save that stopped halfway", async ({ page, request }) => {
   const call = await savedProject(request);
   await openEditor(page);

@@ -28,10 +28,11 @@ import { SeedField } from "./suggestions";
 
 /**
  * A model for each type that has one to offer; every step of the type uses it. A saved project's steps keep the models
- * they have until one is chosen here for their type: where those are different, or one that isn't offered any more, an
- * option of its own keeps them and a note says so. A new project is told where a type's default can't run here, since
- * another was chosen for it. Each type has a seed too, which everything its model makes uses (unless an entry or an
- * output has its own), so redoing something makes it the same way; empty for a new seed each time.
+ * they have until one is chosen here for their type: where those are different, or one that isn't offered any more or
+ * can't run here, an option of its own keeps them and a note says so. A new project is told where a type's default
+ * can't run here, since another was chosen for it. Each type has a seed too, which everything its model makes uses
+ * (unless an entry or an output has its own), so redoing something makes it the same way; empty for a new seed each
+ * time.
  */
 export function ModelChooser({
   models,
@@ -109,7 +110,8 @@ export function ModelChooser({
                   onChange={(event) => onChoose(type, event.target.value ? modelRef(event.target.value) : null)}
                 >
                   {kept && <option value="">{kept.option}</option>}
-                  <ModelOptions models={models.filter((model) => model.type === type)} />
+                  {/* Its own model that can't run is the option above, not one of those that can't be chosen. */}
+                  <ModelOptions models={models.filter((model) => model.type === type && model !== kept?.listed)} />
                 </select>
               </label>
               {note && (

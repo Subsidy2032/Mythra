@@ -15,7 +15,8 @@ WITHOUT_OLLAMA = (
 )
 
 # Why they can't run while the address isn't one that's asked (ollama_text.address()). The address isn't shown, nor
-# what's wrong with it, which the log says: everyone who can choose a model sees this.
+# what's wrong with it, which the log says once a step or a suggestion calls the model: everyone who can choose a model
+# sees this.
 BAD_ADDRESS = (
     "Not installed on this server: the local text model runs on Ollama, and the address in MYTHRA_OLLAMA_URL isn't "
     "one Mythra can ask. It has to be like http://host:11434, with no user name, password or ?query (see "

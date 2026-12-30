@@ -167,7 +167,9 @@ def chat(model: str, prompt: str, seed: int | None, *, think: bool) -> str:
         said = type(error).__name__
         if not isinstance(error, http.client.HTTPException):
             # An HTTPException's text can be the answer's first line, which is the other server's words, or quote an
-            # address that isn't MYTHRA_OLLAMA_URL's and may hold a password: a proxy's, or one it was sent on to.
+            # address that isn't MYTHRA_OLLAMA_URL's and may hold a password: a proxy's, or one it was sent on to. The
+            # others' words are kept, since they say what's wrong with an address that was asked, though a ValueError
+            # can quote a proxy's address too (see A proxy's address that urllib can't read, in docs/backlog.md).
             said = f"{said}: {error}"
         raise OllamaError("setup", f"Ollama at {url} gave no answer to read: {said}", advice=START_OLLAMA) from error
 

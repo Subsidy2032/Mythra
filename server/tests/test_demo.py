@@ -197,8 +197,12 @@ def test_anothers_job_answers_as_a_job_that_isnt_there(pipeline, queue, users, s
         assert client.get(f"/jobs/{guests['id']}", headers=first).json()["status"] == "queued"
         assert client.get(f"/jobs/{admins['id']}", headers=admin).json()["status"] == "queued"
         assert client.get(f"/jobs/{guests['id']}", headers=admin).status_code == 200
-        # A guest's own job is theirs however its number is written, as the route reads it.
-        assert client.get(f"/jobs/{guests['id']}.0", headers=first).json()["id"] == guests["id"]
+        # A guest's own job is theirs however its number is written: the route reads each of these as the check does,
+        # and so does an account's.
+        for written in ("{}", "{}.0", "+{}", " {}"):
+            for job, headers in ((guests, first), (admins, admin)):
+                asked = f"/jobs/{written.format(job['id'])}"
+                assert client.get(asked, headers=headers).json()["id"] == job["id"], asked
         cancelled = client.post(f"/jobs/{guests['id']}/cancel", headers=first)
     assert (cancelled.status_code, cancelled.json()["status"]) == (200, "cancelled")
 

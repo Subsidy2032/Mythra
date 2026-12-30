@@ -16,7 +16,7 @@ import type { SaveState } from "@/lib/action-errors";
 import type { ExtraImage, Job, Model, ReferenceLimit, Script, ShotReference, Track } from "@/lib/api";
 import { scenePlace } from "@/lib/numbering";
 import { sameValue } from "@/lib/same-value";
-import { editsWait, writingScript } from "@/lib/scene-board";
+import { editsWait, scriptFailure } from "@/lib/scene-board";
 import { capitalized } from "@/lib/workflow";
 import {
   blankShot,
@@ -74,8 +74,8 @@ export type Stills = { optionalKeyframes: boolean; video: Pick<Model, "supports_
  * unfinished ones, which it follows: saving waits while one writes a script. When that was this scene's, an untouched
  * form goes on from the new script; one with changes keeps them, says so and offers to open it. failure: why writing
  * the scene's script last failed, in the API's words (its slot's error), null when it didn't: said above the buttons
- * with a way to the script's takes, but not while it's being written again, and as an alert when it comes while the
- * form is open.
+ * with a way to the script's takes, but not until a job that writes it again has ended, and as an alert when it comes,
+ * or comes again, while the form is open (scriptFailure in src/lib/scene-board.ts).
  */
 export function ScriptForm({
   projectId,
@@ -106,13 +106,14 @@ export function ScriptForm({
   // for a script is only offered again once the form knows of it. One written whole between two looks at the jobs is
   // still met late (see the script editor in docs/backlog.md).
   const busy = editsWait(jobs);
-  // Why writing this scene's script last failed, unless it's being written again: how that ends is what there'll be to
-  // say. From the page's own jobs, like busy, so it comes with the page that has the new failure.
-  const failed = writingScript(jobs, scene) ? null : failure;
-  // It's news only when it comes, or changes, while the form is open: then it's why saving is offered again, and it's
-  // announced. What the form opened with is part of the page.
-  const [told, setTold] = useState({ failed, news: false });
-  if (failed !== told.failed) setTold({ failed, news: true });
+  // Why writing this scene's script last failed, and whether that's news, to be announced: then it's why saving is
+  // offered again. What the form knows of it is kept from one page to the next (scriptFailure says how it goes on):
+  // from the page's own jobs, like busy, so it comes with the page that has the new failure. Kept only when it differs,
+  // so a page the form knows already renders once.
+  const [known, setKnown] = useState(() => scriptFailure(null, failure, jobs, scene));
+  const told = scriptFailure(known, failure, jobs, scene);
+  if (!sameValue(told, known)) setKnown(told);
+  const failed = told.shown;
   const current = useMemo(() => toScriptInput(script), [script]);
   // The script the form started from, to tell what's changed since: as the page opened with it, or a newer one opened
   // since.

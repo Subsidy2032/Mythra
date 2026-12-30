@@ -301,7 +301,8 @@
   flex-basis: 100%;
 }
 
-/* Why writing the script last failed, with the way to its takes: a row of its own in the action bar's notice. */
+/* Why writing the script last failed, with the way to its takes, and that the session has ended, with the way to log in
+   again: each a row of its own in the action bar's notice. */
 .failure {
   display: flex;
   flex: 1 1 100%;

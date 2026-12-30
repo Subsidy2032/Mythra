@@ -88,6 +88,12 @@ it.each([401, 403])("is no answer when the session has ended (%i)", async (statu
   expect((await ask("5,6")).status).toBe(status);
 });
 
+it.each([401, 403])("passes on that the API refuses the session when it lists the jobs (%i)", async (status) => {
+  vi.mocked(listJobs).mockRejectedValue(new ApiError(status, "Not allowed"));
+  expect((await ask("5")).status).toBe(status);
+  expect(getJob).not.toHaveBeenCalled();
+});
+
 it("is no answer when the unfinished jobs can't be listed", async () => {
   vi.mocked(listJobs).mockRejectedValue(new ApiError(500, "Internal Server Error"));
   expect((await ask("5")).status).toBe(500);

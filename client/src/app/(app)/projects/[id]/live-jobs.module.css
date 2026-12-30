@@ -42,7 +42,8 @@
 }
 
 .stop,
-.dismiss {
+.dismiss,
+.go {
   flex: none;
   padding: 6px 14px;
   font: inherit;
@@ -56,8 +57,14 @@
 }
 
 .stop:hover:not(:disabled),
-.dismiss:hover {
+.dismiss:hover,
+.go:hover {
   border-color: var(--border-strong);
+}
+
+/* The way to log in again: a link that looks like the bar's buttons. */
+.go {
+  text-decoration: none;
 }
 
 .stop:disabled {

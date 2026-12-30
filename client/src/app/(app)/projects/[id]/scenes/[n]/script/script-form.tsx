@@ -75,7 +75,9 @@ export type Stills = { optionalKeyframes: boolean; video: Pick<Model, "supports_
  * form goes on from the new script; one with changes keeps them, says so and offers to open it. failure: why writing
  * the scene's script last failed, in the API's words (its slot's error), null when it didn't: said above the buttons
  * with a way to the script's takes, but not until a job that writes it again has ended, and as an alert when it comes,
- * or comes again, while the form is open (scriptFailure in src/lib/scene-board.ts).
+ * or comes again, while the form is open (scriptFailure in src/lib/scene-board.ts). When a check of the jobs finds the
+ * session refused, it says so above the buttons and holds saving back, which would go to the login page without the
+ * script, until the person has logged in again in another tab and come back.
  */
 export function ScriptForm({
   projectId,
@@ -101,7 +103,7 @@ export function ScriptForm({
   const names = useNames();
   const place = scenePlace(useNumbering(), scene);
   const [state, dispatch, pending] = useActionState(action, undefined);
-  useLiveJobs(projectId, jobs);
+  const { refusal } = useLiveJobs(projectId, jobs);
   // From the page's own jobs rather than those followed: they come with the script as it is now, so saving that waited
   // for a script is only offered again once the form knows of it. One written whole between two looks at the jobs is
   // still met late (see the script editor in docs/backlog.md).
@@ -277,8 +279,21 @@ export function ScriptForm({
 
         <ActionBar
           notice={
-            (failed !== null || (newer && !pending)) && (
+            (refusal !== null || failed !== null || (newer && !pending)) && (
               <>
+                {refusal !== null && (
+                  <div className={styles.failure}>
+                    <p role="alert" data-testid="session-refused">
+                      {refusal === "/login" ? "Your session has ended" : "Your password has to be changed first"}, so
+                      saving now would lose what&apos;s filled in here.{" "}
+                      {refusal === "/login" ? "Log in again" : "Change it"} in another tab, then come back and save.
+                    </p>
+                    {/* In another tab: leaving this one would lose the script too. */}
+                    <a href={refusal} target="_blank" rel="noreferrer" className={controls.secondary}>
+                      {refusal === "/login" ? "Log in again" : "Change the password"}
+                    </a>
+                  </div>
+                )}
                 {failed !== null && (
                   <div className={styles.failure}>
                     {/* A new reason is a new paragraph, so it's announced whole. */}
@@ -330,7 +345,7 @@ export function ScriptForm({
           <LeaveLink href={back} className={controls.secondary} unsaved={unsaved} saving={pending}>
             Cancel
           </LeaveLink>
-          <button type="submit" className={controls.primary} disabled={pending || busy}>
+          <button type="submit" className={controls.primary} disabled={pending || busy || refusal !== null}>
             <Icon name="document" size={16} />
             {pending ? "Saving…" : "Save script"}
           </button>

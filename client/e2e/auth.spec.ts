@@ -87,6 +87,12 @@ test("a stale session cookie leads to the login page, not a redirect loop", asyn
   await expect(page.getByRole("button", { name: "Log in" })).toBeVisible();
 });
 
+test("a check of a project's jobs without a session is refused, not sent to the login page", async ({ request }) => {
+  // The page that asks takes a refusal for the session having ended; the login page would be no answer to it.
+  const response = await request.get("/live/night-signal", { maxRedirects: 0 });
+  expect(response.status()).toBe(401);
+});
+
 test.describe("without JavaScript", () => {
   test.use({ javaScriptEnabled: false });
 

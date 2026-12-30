@@ -5,6 +5,7 @@ import {
   apiState,
   asAlice,
   asksBeforeLeaving,
+  endSession,
   formError,
   jobsBar,
   leaveAndComeBack,
@@ -731,6 +732,85 @@ test("a job the API can't tell of doesn't hold up the others, and says why it fa
   // The page still asks about it, with no bar.
   await page.unroute("**/live/**");
   await expect(jobsBar(page).getByRole("alert")).toContainText("failed: The speech model is down");
+});
+
+// What the jobs bar says in place of the jobs once a check of them is refused.
+const SESSION_ENDED = "Your session has ended, so the jobs aren't followed here any more.";
+const jobsChecked = (page: Page) => page.waitForResponse((each) => each.url().includes("/live/"));
+// The person comes back to the window, as from another tab.
+const comeBackTo = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event("focus")));
+
+test("the jobs bar says that the session has ended and asks no more, until it's logged in again elsewhere", async ({
+  page,
+  context,
+  request,
+}) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  // The page's clock is held still further on, so the time its checks would wait is exactly what the test lets pass.
+  const start = new Date("2026-12-06T10:00:00Z");
+  await page.clock.install({ time: start });
+  await openScene(page);
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1");
+
+  await endSession(context, request);
+  const ended = jobsBar(page).getByRole("alert");
+  await expect(ended).toHaveText(SESSION_ENDED);
+  await expect(jobsBar(page).getByRole("button", { name: "Stop" })).toHaveCount(0);
+  await expect(jobsBar(page)).not.toContainText("Voice · Scene 1");
+  // It doesn't leave by itself: the page may hold what isn't saved.
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+
+  // Nothing is asked on the clock: no check waits for its time, now or after one that's refused again, so the only
+  // ones made are those the window's focus brings.
+  const checks: string[] = [];
+  page.on("request", (each) => {
+    if (each.url().includes("/live/")) checks.push(each.url());
+  });
+  await page.clock.pauseAt(new Date(start.getTime() + 3_600_000));
+  await page.clock.runFor(10_000);
+  const refused = jobsChecked(page);
+  await comeBackTo(page);
+  expect((await refused).status()).toBe(401);
+  expect(checks).toHaveLength(1);
+  await page.clock.runFor(10_000);
+  await page.clock.resume();
+
+  // Logged in again in another tab, the next check on coming back is answered, and the jobs are followed as before.
+  const other = await context.newPage();
+  await logIn(other, "alice", ALICE_PASSWORD);
+  await expect(other).toHaveURL("/");
+  const answered = jobsChecked(page);
+  await comeBackTo(page);
+  expect((await answered).status()).toBe(200);
+  expect(checks).toHaveLength(2);
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1");
+  await expect(ended).toHaveCount(0);
+  await moveJobs(request, "finish");
+  await expect(jobsBar(page)).toBeHidden();
+});
+
+test("the jobs bar says so when the session's cookie is gone too, and leads to the login page", async ({
+  page,
+  context,
+  request,
+}) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+  await page.goto("/projects/night-signal");
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1");
+  // A check is answered first, so the page is at rest: the cookie doesn't go while its links are being fetched ahead.
+  await jobsChecked(page);
+
+  // As when the cookie expires: a guest's does with the guest.
+  await context.clearCookies();
+  await expect(jobsBar(page).getByRole("alert")).toHaveText(SESSION_ENDED);
+  await expect(page).toHaveURL("/projects/night-signal");
+  await jobsBar(page).getByRole("link", { name: "Log in again" }).click();
+  await expect(page).toHaveURL("/login");
+  await expect(page.getByRole("button", { name: "Log in" })).toBeVisible();
 });
 
 test("stopping passes over a job that went with its scene, and stops the rest", async ({ page, request }) => {
@@ -1763,6 +1843,55 @@ test("a script the model failed to write says why in the editor, until it's writ
   await expect(page).toHaveURL("/projects/night-signal/scenes/1");
   await expect(page.getByRole("region", { name: "Script" })).not.toContainText("The text model is overloaded");
   expect((await apiState(request)).scenes["night-signal"]["1"].slots.script.error).toBeNull();
+});
+
+test("the script editor keeps what was typed when the session ends, says so, and saves once it's logged in again", async ({
+  page,
+  context,
+  request,
+}) => {
+  const call = await project(request, { scripted: true });
+  // Writing the script again failed earlier, which the editor says above its buttons too.
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "script" } });
+  await moveJobs(request, "fail", "The text model is overloaded");
+  await call("POST", "/projects/night-signal/scenes", { data: { direction: "The ship answers" } });
+  await call("POST", "/projects/night-signal/scenes/2/jobs", { data: { step: "script" } });
+  await openScene(page);
+  const first = await openScript(page);
+  await first.getByLabel("What happens").fill("The lighthouse at dawn");
+  await expect(saveScript(page)).toBeEnabled();
+
+  // Saving now would go to the login page without the script, so it's held back.
+  await endSession(context, request);
+  const refused = page.getByTestId("session-refused");
+  await expect(refused).toContainText("Your session has ended");
+  await expect(refused).toHaveRole("alert");
+  await expect(saveScript(page)).toBeDisabled();
+  await expect(scriptFailed(page)).toHaveText("Writing another take of the script failed: The text model is overloaded");
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1/script");
+  await expect(first.getByLabel("What happens")).toHaveValue("The lighthouse at dawn");
+  // In another tab: this one has the script.
+  const again = page.getByRole("link", { name: "Log in again" });
+  await expect(again).toHaveAttribute("target", "_blank");
+  const [other] = await Promise.all([context.waitForEvent("page"), again.click()]);
+  await logIn(other, "alice", ALICE_PASSWORD);
+  await expect(other).toHaveURL("/");
+
+  // Back in the editor's tab, it hears that the session is taken again, and goes on following the jobs: saving waits
+  // for the other scene's script as before.
+  await comeBackTo(page);
+  await expect(refused).toHaveCount(0);
+  await expect(saveScript(page)).toBeEnabled();
+  await moveJobs(request, "start");
+  await expect(saveScript(page)).toBeDisabled();
+  await moveJobs(request, "finish");
+  await expect(saveScript(page)).toBeEnabled();
+  await expect(first.getByLabel("What happens")).toHaveValue("The lighthouse at dawn");
+  await saveScript(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  const { takes } = (await apiState(request)).scenes["night-signal"]["1"].slots.script;
+  expect(takes).toHaveLength(2);
+  expect(takes[1].content.shots[0].visual).toBe("The lighthouse at dawn");
 });
 
 test("a shot gets an end frame and matches an earlier shot in the script editor", async ({ page, request }) => {

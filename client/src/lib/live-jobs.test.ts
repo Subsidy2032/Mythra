@@ -7,8 +7,10 @@ import {
   dismissed,
   heard,
   opened,
+  refusalOf,
   reloaded,
   toTell,
+  turnedAway,
   type LiveJobs,
 } from "@/lib/live-jobs";
 import { apiJob } from "@/test/models";
@@ -99,4 +101,22 @@ it("has nothing left to stop only once every unfinished job was asked to", () =>
   expect(allStopping([stopped, apiJob({ id: 6, status: "running" })])).toBe(false);
   expect(allStopping([stopped, next])).toBe(false);
   expect(allStopping([running])).toBe(false);
+});
+
+it("takes a refused session for where a page would send the person, and any other answer for nothing about it", () => {
+  expect([refusalOf(401), refusalOf(403)]).toEqual(["/login", "/change-password"]);
+  expect([200, 404, 409, 500, 502].map(refusalOf)).toEqual([null, null, null, null, null]);
+});
+
+it("stops at a refused session, keeping what it followed, until a check is answered or the page loads again", () => {
+  const known = opened([running]);
+  expect(known.refusal).toBeNull();
+  const away = turnedAway(known, "/login");
+  expect([away.refusal, away.jobs, away.following]).toEqual(["/login", [running], [5]]);
+  // Refused again, nothing is new, so nothing is drawn again.
+  expect(turnedAway(away, "/login")).toBe(away);
+  expect(turnedAway(away, "/change-password").refusal).toBe("/change-password");
+
+  expect(heard(away, [5], { active: [running], finished: [], unanswered: [] }).refusal).toBeNull();
+  expect(reloaded(away, [running]).refusal).toBeNull();
 });

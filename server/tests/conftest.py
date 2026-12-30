@@ -8,7 +8,7 @@ import struct
 import urllib.error
 import wave
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from email.message import Message
 from types import SimpleNamespace
 from typing import Any
@@ -559,6 +559,23 @@ def cancel_once_nothing_more_can_run(monkeypatch, pipeline, queue, job: Job) -> 
             queue.request_cancel(job.id)
 
     monkeypatch.setattr(pipeline, "run_target", run_then_cancel)
+
+
+def stop_after_the_look(monkeypatch, queue, jobs: Collection[Job], then: Callable[[], object] = lambda: None) -> None:
+    """Ask jobs to cancel in the middle of a worker's next pass: just after it has read the jobs it holds
+    (Worker._refresh), so what it starts in the rest of that pass goes by a read from before the cancel. then is called
+    once the cancels have answered, for what the person does next."""
+    read = queue.jobs
+
+    def read_then_stop(job_ids):
+        monkeypatch.setattr(queue, "jobs", read)
+        held = read(job_ids)
+        for job in jobs:
+            queue.request_cancel(job.id)
+        then()
+        return held
+
+    monkeypatch.setattr(queue, "jobs", read_then_stop)
 
 
 def rate_limited(retry_after: float | None = None, *, nothing_made: bool = True) -> ProviderError:

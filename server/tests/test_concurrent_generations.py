@@ -22,6 +22,7 @@ from conftest import (
     produce,
     script_dict,
     states,
+    stop_after_the_look,
 )
 from sqlalchemy import func, select, update
 
@@ -29,8 +30,15 @@ from server.clients.errors import ProviderError
 from server.clients.payloads import AudioOutput
 from server.constants.ai_platforms import Model, ModelType
 from server.db.tables import JobRow, LimitUseRow
+from server.production import jobs as jobs_module
 from server.production.context import StepContext
-from server.production.jobs import STALE_AFTER, DailyLimitError, JobFinishedError, ProjectBusyError
+from server.production.jobs import (
+    STALE_AFTER,
+    CancelRequestedError,
+    DailyLimitError,
+    JobFinishedError,
+    ProjectBusyError,
+)
 from server.production.limits import Limit, Limits
 from server.production.models import Slot
 from server.production.pipeline import STEPS_BY_NAME
@@ -412,6 +420,49 @@ def test_a_job_that_isnt_running_starts_nothing(pipeline, queue, project_id):
 
     with pytest.raises(JobFinishedError, match=f"Job {job.id} isn't running"):
         queue.start_generation(job, VOICE_1, None, exclusive=False)
+
+
+def test_a_job_asked_to_cancel_starts_nothing_more(pipeline, queue, db_sessions, project_id):
+    (job,) = running_jobs(queue, pipeline, project_id, count=1)
+    # Its day is used up by the first start, which a second start would fail for if the limit were looked at.
+    speech = Limit("speech", at_once=5, per_day=1)
+    assert queue.start_generation(job, VOICE_1, speech, exclusive=False) is None
+
+    asked = queue.request_cancel(job.id)
+
+    assert (asked.status, asked.cancel_requested) == ("running", True)
+    assert asked.current == [{"step": "voice", "scene": 1, "shot": "shot_01"}]
+    with pytest.raises(CancelRequestedError, match=f"Job {job.id} was asked to cancel"):
+        queue.start_generation(job, VOICE_2, speech, exclusive=False)
+    with pytest.raises(CancelRequestedError):
+        queue.start_generation(job, SCRIPT, None, exclusive=True)
+    # Nothing more is recorded as being generated, and the refused starts count toward no limit.
+    assert queue.generations(project_id) == [(job.id, VOICE_1)]
+    with db_sessions() as session:
+        assert session.scalar(select(func.count()).select_from(LimitUseRow)) == 1
+    queue.finish_generation(job, VOICE_1, done=True)
+    assert queue.get(job.id).current == []
+
+
+def test_a_jobs_row_cant_be_written_while_one_of_its_targets_starts(live_pipeline, live_queue, live_sessions,
+                                                                    live_project, monkeypatch):
+    (job,) = running_jobs(live_queue, live_pipeline, live_project, count=1)
+    writable = []
+
+    def as_the_limit_is_looked_at(session, limit):
+        # From another connection, as a cancel comes: the job's row if it could be written now, without waiting (FOR
+        # NO KEY UPDATE, the lock a change of the row takes, passing over a row that's locked against it).
+        asked = select(JobRow.id).where(JobRow.id == job.id).with_for_update(key_share=True, skip_locked=True)
+        with live_sessions() as other:
+            writable.append(list(other.scalars(asked)))
+        return None
+
+    monkeypatch.setattr(jobs_module, "_limit_reason", as_the_limit_is_looked_at)
+    assert live_queue.start_generation(job, VOICE_1, Limit("speech"), exclusive=False) is None
+
+    # Not until the generation is recorded: a cancel that comes meanwhile waits, and then lists it.
+    assert writable == [[]]
+    assert live_queue.request_cancel(job.id).current == [{"step": "voice", "scene": 1, "shot": "shot_01"}]
 
 
 def test_a_finished_or_stale_job_leaves_no_generations(pipeline, queue, project_id):
@@ -1144,6 +1195,71 @@ def test_a_cancelled_job_finishes_what_it_started_and_starts_nothing_more(live_p
     assert all(voice in finished.progress for voice in voices)
     assert kit.calls_of(ModelType.VIDEO) == []
     assert kit.calls_of(ModelType.LIPSYNC) == []
+
+
+def test_what_a_job_started_before_it_was_asked_to_cancel_is_made_and_the_rest_never_starts(
+    live_pipeline, live_queue, live_project, kit, monkeypatch
+):
+    scene = scripted_scene(live_pipeline, live_project)
+    job = live_queue.enqueue_run(live_project, scene, "run", step="voice")
+    start, answers = live_queue.start_generation, []
+
+    def start_then_stop(*args):
+        """Asked to cancel between the starts of its two lines, in one look of the worker."""
+        reason = start(*args)
+        if reason is None and not answers:
+            answers.append(live_queue.request_cancel(job.id))
+        return reason
+
+    monkeypatch.setattr(live_queue, "start_generation", start_then_stop)
+    run_until_idle(make_worker(live_pipeline, live_queue, {"models": {"kit/kit-speech": 2}}), live_queue, live_project)
+
+    first = {"step": "voice", "scene": scene, "shot": "shot_01"}
+    assert answers[0].current == [first]
+    finished = live_queue.get(job.id)
+    assert (finished.status, finished.error, finished.progress) == ("cancelled", None, [first])
+    assert [request.text for request in kit.calls_of(ModelType.SPEECH)] == ["Nobody expected him back."]
+
+
+def test_an_image_whose_stopped_job_hadnt_started_it_is_made_once_when_queued_again(live_pipeline, live_queue,
+                                                                                    live_project, kit, monkeypatch):
+    for name in ("Mara", "Tom"):
+        live_pipeline.add_character(live_project, name, "A lighthouse keeper")
+    gate = Gate(ModelType.IMAGE)
+    # Only Mara's image is held.
+    kit.handlers[ModelType.IMAGE] = lambda request: (
+        gate(request) if request.prompt.startswith("Character reference of Mara")
+        else DEFAULT_OUTPUTS[ModelType.IMAGE](request)
+    )
+    mara = live_queue.enqueue_asset(live_project, "character", "mara")
+    tom = live_queue.enqueue_asset(live_project, "character", "tom")
+    worker = make_worker(live_pipeline, live_queue)
+    again = []
+
+    def make_the_reference_images():
+        # What the page reads once "Stop" has answered: Tom's image isn't being made, so it offers to make it.
+        stopped = live_queue.get(tom.id)
+        assert (stopped.status, stopped.cancel_requested, stopped.current) == ("running", True, [])
+        again.append(live_queue.enqueue_asset(live_project, "character", "tom"))
+
+    try:
+        worker.schedule()
+        assert gate.entered.wait(WAIT_SECONDS)
+        waiting = live_queue.get(tom.id).waiting
+        assert [each["reason"] for each in waiting] == ["Waits for kit/kit-image, which runs 1 at a time"]
+    finally:
+        gate.opened.set()
+    # Mara's image is made, which wakes the worker; "Stop" comes just after its next pass has read its jobs, so
+    # nothing but the queue keeps that pass from starting Tom's image, which the job queued again then makes too.
+    worker.wait(None)
+    stop_after_the_look(monkeypatch, live_queue, [mara, tom], then=make_the_reference_images)
+    run_until_idle(worker, live_queue, live_project)
+
+    # Tom's image is drawn, and paid for, once: by the job queued again.
+    drawn = [request.prompt.split(":")[0] for request in kit.calls_of(ModelType.IMAGE)]
+    assert drawn == ["Character reference of Mara", "Character reference of Tom"]
+    assert [live_queue.get(job.id).status for job in (mara, tom, *again)] == ["succeeded", "cancelled", "succeeded"]
+    assert len(live_pipeline.asset_slot(live_project, "character", "tom").takes) == 1
 
 
 def test_a_scene_run_waits_to_make_what_an_image_being_made_will_change(live_pipeline, live_queue, live_project, kit):

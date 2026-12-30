@@ -154,6 +154,56 @@ def test_a_guest_reaches_only_their_own_projects(pipeline, queue, users, suffix)
     assert [each["id"] for each in listed] == [project]
 
 
+def test_anothers_job_answers_as_a_job_that_isnt_there(pipeline, queue, users, suffix):
+    users.create_user("admin", "admin-password")
+    with demo_app(pipeline, queue, users) as client:
+        first, second = as_guest(client), as_guest(client)
+        admin = {"Authorization": f"Bearer {users.login('admin', 'admin-password').token}"}
+
+        def queued(headers: dict) -> dict:
+            """A script job in a new project of theirs. No worker runs, so it stays queued."""
+            project = create(client, headers)
+            scene = client.post(f"/projects/{project}/scenes", json={}, headers=headers).json()["number"]
+            return client.post(f"/projects/{project}/scenes/{scene}/jobs", json={"step": "script"},
+                               headers=headers).json()
+
+        def answer(method: str, path: str, headers: dict) -> tuple[int, bytes]:
+            response = client.request(method, path, headers=headers)
+            return response.status_code, response.content
+
+        guests, admins = queued(first), queued(admin)
+        assert (guests["project_id"], admins["project_id"]) == ("my-film-abc123", "my-film")
+        missing = max(guests["id"], admins["id"]) + 1000
+
+        for method, path in (("GET", "/jobs/{}"), ("POST", "/jobs/{}/cancel")):
+            gone = client.request(method, path.format(missing), headers=second)
+            assert (gone.status_code, gone.json()) == (404, {"detail": f"No job {missing}"})
+            for job in (guests, admins):
+                same = (404, gone.content.replace(str(missing).encode(), str(job["id"]).encode()))
+                # However its number is written: the route reads "12.0", "+12" and " 12" as job 12 too.
+                for written in ("{}", "{}.0", "+{}", " {}"):
+                    asked = path.format(written.format(job["id"]))
+                    assert answer(method, asked, second) == same, (method, asked)
+            # So does an ID that isn't a job's number, named as it was written, though the route refuses those that
+            # aren't numbers for other users. The third is "12" in full-width digits, which int() takes and the route
+            # doesn't.
+            for job_id in ("abc", "1.5", "\uff11\uff12", "-1"):
+                refused = client.request(method, path.format(job_id), headers=second)
+                assert (refused.status_code, refused.json()) == (404, {"detail": f"No job {job_id}"}), (method, job_id)
+            assert answer(method, path.format("abc"), admin)[0] == 422
+            # No route has the path without an ID.
+            assert answer(method, path.format(""), second) == (404, b'{"detail":"Not Found"}')
+
+        # Nothing of anyone else's was cancelled, and each still reaches what they could.
+        assert client.get(f"/jobs/{guests['id']}", headers=first).json()["status"] == "queued"
+        assert client.get(f"/jobs/{admins['id']}", headers=admin).json()["status"] == "queued"
+        assert client.get(f"/jobs/{guests['id']}", headers=admin).status_code == 200
+        # A guest's own job is theirs however its number is written, as the route reads it.
+        assert client.get(f"/jobs/{guests['id']}.0", headers=first).json()["id"] == guests["id"]
+        cancelled = client.post(f"/jobs/{guests['id']}/cancel", headers=first)
+    assert (cancelled.status_code, cancelled.json()["status"]) == (200, "cancelled")
+
+
 def test_a_guests_project_id_ends_with_a_suffix(pipeline, queue, users, suffix):
     users.create_user("admin", "admin-password")
     with demo_app(pipeline, queue, users) as client:

@@ -1164,9 +1164,9 @@ class Pipeline:
 
     def cant_run(self, model: Model, keys: Mapping[str, bool] | None = None) -> Unavailable | None:
         """Why a step that has the model can't run it now; None when it can. A retired model, or one its client doesn't
-        list any more, still runs for a project that uses it, so neither is a reason here: only a platform with no
-        client for the type at all. A demo's reason comes before what isn't installed (the client's libraries, or the
-        service it runs the model on), and both before the API key's. keys: as unavailable takes them."""
+        list any more, still runs for a project that uses it, so neither is a reason here: only that no client can run
+        it at all (_client_gone), which comes first. Then a demo's reason, then what isn't installed (the client's
+        libraries, or the service it runs the model on), then the API key's. keys: as unavailable takes them."""
         if (reason := _client_gone(model)) is not None:
             return Unavailable("no_client", reason)
         if (reason := BaseClient.not_run(model.platform)) is not None:
@@ -3043,13 +3043,22 @@ def _type_model(catalog: Catalog, model_type: ModelType, choice: ModelChoice) ->
 
 def _no_client(model: Model) -> str | None:
     """Why a model can't be chosen for want of a client that lists it, in words for the person; None when one does."""
-    return None if BaseClient.has_client(model) else f"No client runs {model} any more"
+    return None if BaseClient.has_client(model) else _runs_no_more(model)
+
+
+def _runs_no_more(model: Model) -> str:
+    """What's said of a model that no client lists, or that none can run, in words for the person."""
+    return f"No client runs {model} any more"
 
 
 def _client_gone(model: Model) -> str | None:
-    """Why a model can't run for want of any client for its platform and type, in the words of one that no client lists
-    any more (which a step still runs, while its platform has a client for the type); None when there's one."""
-    return None if BaseClient.is_registered(model.platform, model.type) else _no_client(model)
+    """Why a model can't run for want of a client that can run it, in the words of one that no client lists any more:
+    its platform has no client for the type, or has one that can't run this model any more (BaseClient.still_runs, a
+    local model whose repository the client no longer has). None while one can, whether or not it lists the model."""
+    registered = BaseClient.is_registered(model.platform, model.type)
+    if registered and BaseClient.get_client_class(model.platform, model.type).still_runs(model.id):
+        return None
+    return _runs_no_more(model)
 
 
 def _not_installed(model: Model) -> str | None:

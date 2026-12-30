@@ -648,8 +648,8 @@ export type UnavailableKind = "retired" | "no_client" | "not_run" | "not_install
 /**
  * The model one of a project's steps would call if it ran now: the one saved for it, or its type's default. unavailable
  * says why the step can't run it here, null when it can: unlike a Model's, it's null for a model that's only not
- * offered any more (retired, or dropped by its client), which still runs, so "no_client" here is a platform without a
- * client at all, and "retired" is never said.
+ * offered any more (retired, or dropped by its client), which still runs, so "no_client" here is a model that no client
+ * can run at all, and "retired" is never said.
  */
 export type StepModel = {
   step: string;

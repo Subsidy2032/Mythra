@@ -52,5 +52,10 @@ class LocalTextClient(LocalClient[TextInput, str], model_type=ModelType.TEXT):
             return f"Not installed on this server: {ollama_text.not_pulled(tag)}"
         return None
 
+    @classmethod
+    def still_runs(cls, model_id: str) -> bool:
+        # generate() looks the model's tag up by its ID.
+        return model_id in TAGS
+
     def generate(self, input_data: TextInput, seed: int | None = None) -> str:
         return ollama_text.chat(TAGS[self.model.id], input_data.prompt, seed, think=input_data.reasoning)

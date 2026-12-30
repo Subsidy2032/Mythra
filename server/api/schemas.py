@@ -714,7 +714,8 @@ class StepModelOut(BaseModel):
     model_id: str
     # Why the step can't run it now, in words for the person, and its kind, as ModelOut has them; None when it can.
     # A retired model, or one its client doesn't list any more, still runs for the project that has it, so no_client
-    # here is a platform with no client for the type at all, and retired is never said.
+    # here is a model that no client can run at all (its platform has none for the type, or the one it has can't run
+    # this model any more), and retired is never said.
     unavailable: str | None
     unavailable_kind: UnavailableKind | None
 

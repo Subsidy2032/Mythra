@@ -286,6 +286,13 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
         return any(model.id == model_id for model in cls.MODELS)
 
     @classmethod
+    def still_runs(cls, model_id: str) -> bool:
+        """Whether the client can run a model of its platform and type by this ID, listed or not. A provider's API is
+        given the ID, so a client goes on running one it doesn't list any more; a client that keeps what each model
+        needs itself (a local model's repository) can't once that's gone, and says so here."""
+        return True
+
+    @classmethod
     def has_client(cls, model: Model) -> bool:
         """Whether a client is registered for the model's platform and type, and lists the model. Asked only where
         models are listed and chosen, not when a client is made: a project keeps a model its client dropped, and its

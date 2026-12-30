@@ -30,14 +30,17 @@ def id_from_name(name: str, kind: str, separator: str = "_") -> str:
     words = _words(name)
     if not words:
         raise ValueError(f"'{name}' needs at least one letter or digit")
-    folded = unicodedata.normalize("NFKD", name).casefold().translate(_LETTERS)
-    plain = "".join(char for char in folded if not unicodedata.combining(char))
-    made = re.sub(r"[^a-z0-9]+", separator, plain).strip(separator)
-    lost = any(char.isalnum() and not char.isascii() for char in plain)
-    if made and not lost and len(made) <= MAX_ID_CHARS:
+    made = re.sub(r"[^a-z0-9]+", separator, _plain(name)).strip(separator)
+    if made and id_says(name) and len(made) <= MAX_ID_CHARS:
         return made
     digest = hashlib.sha256(words.encode()).hexdigest()[:HASH_CHARS]
     return f"{made[:MAX_ID_CHARS - 1 - HASH_CHARS].strip(separator) or kind}{separator}{digest}"
+
+
+def id_says(name: str) -> bool:
+    """Whether a-z and 0-9 can say every letter and digit of a name, as "zoe" says "Zoë", so an ID made from it reads
+    as the name does. A name in another script gets a few digits of a hash in their place (see id_from_name)."""
+    return not any(char.isalnum() and not char.isascii() for char in _plain(name))
 
 
 def new_id(name: str, kind: str, taken: Mapping[str, str]) -> str:
@@ -81,6 +84,12 @@ def new_project_id(
             raise ValueError(f"Project '{other}' already exists")
         project_id = next(numbered)
     return project_id
+
+
+def _plain(name: str) -> str:
+    """A name in one case, its letters without the accents that Unicode or _LETTERS can take off them."""
+    folded = unicodedata.normalize("NFKD", name).casefold().translate(_LETTERS)
+    return "".join(char for char in folded if not unicodedata.combining(char))
 
 
 def _numbered(made: str, separator: str) -> Iterator[str]:

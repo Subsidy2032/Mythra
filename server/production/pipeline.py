@@ -48,6 +48,7 @@ from server.production import changes, costs, crops, dependents, layers
 from server.production.captions import read_webvtt, render_srt
 from server.production.context import ModelUse, OtherModelError, SeedSource, StepContext, client_for
 from server.production.dependents import Dependent
+from server.production.download_names import download_name
 from server.production.editor import Timeline, edit_problems, timeline
 from server.production.failures import Failure, failure_of
 from server.production.graphics import read_graphic
@@ -363,7 +364,10 @@ CaptionFormat = Literal["srt"]
 class TakeFile:
     """A media take's file to send (see Pipeline.take_file): the file as it is (path), or converted (data)."""
 
+    # The name to save it under, which starts with the project's title where its ID can't say it (download_name).
     filename: str
+    # The same name starting with the project's ID, made of IDs alone, for a client that reads only plain names.
+    plain_filename: str
     path: Path | None = None
     data: bytes | None = None
     media_type: str | None = None
@@ -1913,23 +1917,25 @@ class Pipeline:
         """A media take's file with the name to save it under (the selected take by default), in a scene or with
         scene None, of the project's own outputs (the whole film). The scene's video and captions are named after the
         scene, and the film's after the project, so each pair shares a name; other outputs add their shot, effect and
-        step. format="srt" converts a captions take to SubRip."""
+        step. The project is its ID in the name, or its title where its ID can't say it (download_name).
+        format="srt" converts a captions take to SubRip."""
         ctx = self._context(project_id, scene)
         step = ctx.workflow.step(step_name)
         path = ctx.media_path(self._take(ctx, step_name, self._target(ctx, step_name, scene, shot, effect), take))
-        # The whole film's is named after the project alone.
-        parts = [project_id] if scene is None else [project_id, f"scene-{scene}"]
-        if not step.DELIVERABLE:
-            parts += [part for part in (shot, effect) if part] + [step.LABEL.lower().replace(" ", "-")]
-        name = "-".join(parts)
-        if format is None:
-            return TakeFile(name + path.suffix, path=path)
-        if path.suffix != ".vtt":
+        if format is not None and path.suffix != ".vtt":
             raise ValueError(
                 f"Only captions can be converted to {format}; the {step_name} take is a {path.suffix} file"
             )
+        # What follows the project in the name: only the file's kind for the whole film's.
+        rest = "" if scene is None else f"-scene-{scene}"
+        if not step.DELIVERABLE:
+            rest += "".join(f"-{part}" for part in (shot, effect, step.LABEL.lower().replace(" ", "-")) if part)
+        rest += path.suffix if format is None else f".{format}"
+        name, plain = download_name(ctx.project.title, project_id, rest), project_id + rest
+        if format is None:
+            return TakeFile(name, plain, path=path)
         data = render_srt(read_webvtt(path.read_bytes())).encode()
-        return TakeFile(f"{name}.srt", data=data, media_type="application/x-subrip")
+        return TakeFile(name, plain, data=data, media_type="application/x-subrip")
 
     @_logged
     def read_take(

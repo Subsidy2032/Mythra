@@ -1,6 +1,6 @@
 import pytest
 
-from server.production.ids import id_from_name, new_id, new_project_id
+from server.production.ids import id_from_name, id_says, new_id, new_project_id
 from server.production.models import MAX_ID_CHARS
 
 
@@ -45,6 +45,23 @@ def test_a_long_name_is_shortened_and_keeps_an_id_of_its_own():
     first, second = id_from_name("a" * 80 + " first", "track"), id_from_name("a" * 80 + " second", "track")
     assert (len(first), len(second)) == (MAX_ID_CHARS, MAX_ID_CHARS)
     assert first != second
+
+
+@pytest.mark.parametrize(("name", "says"), [
+    ("Night Signal", True),
+    ("Zoë", True),
+    ("Łódź", True),
+    # Too long for an ID, which gets a hash's digits for that, but nothing in it is lost.
+    ("a" * 80, True),
+    # Nothing to say.
+    ("!!!", True),
+    ("", True),
+    ("לילה", False),
+    ("Mara דנה", False),
+    ("東京", False),
+])
+def test_an_id_says_a_name_in_latin_letters(name, says):
+    assert id_says(name) is says
 
 
 @pytest.mark.parametrize("name", ["!!!", "  ", "", "\u200f", "❤", "❤\ufe0f"])

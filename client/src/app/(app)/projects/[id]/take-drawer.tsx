@@ -26,7 +26,7 @@ import type {
 import { describeSpent, formatCost } from "@/lib/costs";
 import { centred, moved, resized, sameBox } from "@/lib/crop";
 import { modelKey, modelRef, sizeError } from "@/lib/project-form";
-import { EDITS_WAIT, LEFT_OUT_WAITS, needsWork, outputKey, type CellState } from "@/lib/scene-board";
+import { EDITS_WAIT, LEFT_OUT_WAITS, needsWork, outputKey, type CellState, type ReferenceParts } from "@/lib/scene-board";
 import { pointIn } from "@/lib/speaker";
 
 import {
@@ -42,6 +42,7 @@ import {
   uploadOutputTake,
   type Output,
 } from "./take-actions";
+import { ReferenceName } from "./reference-name";
 import { ScriptChangeForm, type ScriptChangeInfo } from "./script-change";
 import styles from "./take-drawer.module.css";
 import { useRun } from "./use-run";
@@ -148,7 +149,7 @@ export function TakeDrawer({
   state: CellState;
   // A run going on leaves the output out, so its takes aren't changed or cropped meanwhile (leftOutOfRun).
   leftOut: boolean;
-  waitsFor: { key: string; name: string }[];
+  waitsFor: ({ key: string } & ReferenceParts)[];
   slot: Slot;
   costs: OutputCosts;
   madeFrom: Record<number, MadeFrom | null>;
@@ -255,11 +256,11 @@ export function TakeDrawer({
             // In place of the message about the missing take, which names the image by its ID.
             <p>
               It waits for reference images, which running the scene doesn&apos;t make:{" "}
-              {waitsFor.map(({ key, name }, index) => (
+              {waitsFor.map(({ key, name, label }, index) => (
                 <span key={key}>
                   {index > 0 && ", "}
                   <Link href={`?output=${key}`} scroll={false}>
-                    {name}
+                    <ReferenceName name={name} label={label} />
                   </Link>
                 </span>
               ))}
@@ -1086,6 +1087,7 @@ function ChangeForm({
         Change take {take} <span className={controls.optional}>describe what to change</span>
         <textarea
           name="change"
+          dir="auto"
           rows={2}
           maxLength={change.maxChars}
           required
@@ -1349,12 +1351,12 @@ function ScriptPreview({ script }: { script: Script | null }) {
   if (!script) return <p>This take has no script.</p>;
   return (
     <div className={styles.script}>
-      <p>{script.summary}</p>
+      <p dir="auto">{script.summary}</p>
       <ol>
         {script.shots.map((shot, index) => (
           <li key={shot.id ?? index}>
-            <strong>Shot {index + 1}</strong> {shot.visual}
-            {shot.line && <em> “{shot.line}”</em>}
+            <strong>Shot {index + 1}</strong> <bdi>{shot.visual}</bdi>
+            {shot.line && <em> “<bdi>{shot.line}</bdi>”</em>}
           </li>
         ))}
       </ol>

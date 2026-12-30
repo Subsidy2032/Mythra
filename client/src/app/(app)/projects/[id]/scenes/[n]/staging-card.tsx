@@ -61,8 +61,8 @@ export function StagingCard({
       {staging && location ? (
         <>
           <p className={styles.scriptSummary}>
-            Where everyone is in {location.name}&apos;s set, and each shot&apos;s camera. Check the views: each keyframe
-            is drawn one person at a time where their figure stands.
+            Where everyone is in <bdi>{location.name}</bdi>&apos;s set, and each shot&apos;s camera. Check the views: each
+            keyframe is drawn one person at a time where their figure stands.
           </p>
           <ul className={styles.views}>
             <li>

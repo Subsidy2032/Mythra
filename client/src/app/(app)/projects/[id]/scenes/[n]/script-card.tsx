@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { Fragment } from "react";
 
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
@@ -12,17 +13,26 @@ import { runScene } from "./actions";
 import styles from "./scene.module.css";
 import { WriteScriptAgain } from "./write-script-again";
 
-/** A cue of the script's music or ambience in words: what's new, or which of the project's tracks it uses. */
+/**
+ * A cue of the script's music or ambience in words: what's new, or which of the project's tracks it uses. Mostly the
+ * app's own words, so what was typed in them (a track's name, the description) is set apart in its own direction.
+ */
 function cue(
   project: Project,
   { needed, description, track, variation_of }: Script["music"] & { variation_of?: string | null },
   none: string,
 ) {
-  const name = (id: string) => project.tracks.find((each) => each.id === id)?.name ?? id;
+  const name = (id: string) => <bdi>{project.tracks.find((each) => each.id === id)?.name ?? id}</bdi>;
   if (!needed) return none;
-  if (track) return `The track “${name(track)}”`;
-  if (variation_of) return `New, based on “${name(variation_of)}”: ${description}`;
-  return description || "New, as the scene calls for";
+  if (track) return <>The track “{name(track)}”</>;
+  if (variation_of) {
+    return (
+      <>
+        New, based on “{name(variation_of)}”: <bdi>{description}</bdi>
+      </>
+    );
+  }
+  return description ? <bdi>{description}</bdi> : "New, as the scene calls for";
 }
 
 /**
@@ -67,7 +77,7 @@ export function ScriptCard({
       </header>
       {script ? (
         <>
-          <p className={styles.scriptSummary}>{script.summary}</p>
+          <p className={styles.scriptSummary} dir="auto">{script.summary}</p>
           <dl className={styles.cues}>
             <div>
               <dt>Music</dt>
@@ -93,7 +103,12 @@ export function ScriptCard({
       {script && notKept.length > 0 && (
         <p className={styles.message} data-testid="script-rules">
           {notKept.length === 1 ? "Written before a rule: " : `Written before ${notKept.length} of the project's rules: `}
-          {notKept.map((rule) => `“${rule}”`).join(", ")}.{" "}
+          {notKept.map((rule, index) => (
+            <Fragment key={rule}>
+              {index > 0 && ", "}“<bdi>{rule}</bdi>”
+            </Fragment>
+          ))}
+          .{" "}
           <Link href="?output=script" scroll={false}>
             Apply {notKept.length === 1 ? "it" : "them"}
           </Link>

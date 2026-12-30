@@ -198,7 +198,7 @@ export function SuggestText({
       <SeedInput label={label} seed={seed} />
       {text !== null && (
         <div className={styles.suggestion} role="group" aria-label={`Suggested ${label}`}>
-          <p>{text}</p>
+          <p dir="auto">{text}</p>
           <SeedUsed used={result && "text" in result ? result.seed : undefined} seed={seed} />
           <SuggestionCost result={result} />
           <div className={styles.suggestionActions}>

@@ -556,14 +556,26 @@ export function refusedOutputs(board: Board, labels: SceneLabels): { outputs: st
   return [...byReason].map(([reason, outputs]) => ({ outputs: andList(outputs), reason }));
 }
 
-/** A reference image by its character's, location's or prop's name, with an extra image's label: "Mara: Side view". */
-export function referenceName(project: Project, target: Target): string {
+/** What a reference image is called: its character's, location's or prop's name, and an extra image's label. */
+export type ReferenceParts = { name: string; label: string | null };
+
+/**
+ * A reference image's name in its parts, for where each is shown in its own direction (ReferenceName): both are typed
+ * text. An entry that isn't in the project is called by its ID.
+ */
+export function referenceParts(project: Project, target: Target): ReferenceParts {
   const { asset_kind, asset_id, image } = target;
   const entries = { character: project.characters, location: project.locations, prop: project.props };
   const entry = asset_kind && entries[asset_kind].find((each) => each.id === asset_id);
-  if (!entry) return asset_id ?? "";
+  if (!entry) return { name: asset_id ?? "", label: null };
   const extra = image && entry.extra_images.find((each) => each.id === image);
-  return extra ? `${entry.name}: ${extra.label}` : entry.name;
+  return { name: entry.name, label: extra ? extra.label : null };
+}
+
+/** A reference image by its character's, location's or prop's name, with an extra image's label: "Mara: Side view". */
+export function referenceName(project: Project, target: Target): string {
+  const { name, label } = referenceParts(project, target);
+  return label === null ? name : `${name}: ${label}`;
 }
 
 /** A scene's outputs by how far along they are, for a progress bar: finished, out of date, failed, and the rest. */

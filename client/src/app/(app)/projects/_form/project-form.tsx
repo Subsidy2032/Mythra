@@ -439,7 +439,7 @@ export default function ProjectForm({
                 {saved ? (
                   <>
                     <p className={styles.eyebrow}>Edit production</p>
-                    <h1>{saved.title}</h1>
+                    <h1 dir="auto">{saved.title}</h1>
                     <p className={styles.hint}>
                       The bible every scene is written and drawn from. Once saved, scenes made from what changed are
                       out of date.
@@ -475,6 +475,7 @@ export default function ProjectForm({
                   Title
                   <input
                     className={styles.titleInput}
+                    dir="auto"
                     value={title}
                     onChange={(event) => setTitle(event.target.value)}
                     placeholder="Night Signal"
@@ -494,6 +495,7 @@ export default function ProjectForm({
                 <label>
                   Premise
                   <textarea
+                    dir="auto"
                     value={premise}
                     onChange={(event) => setPremise(event.target.value)}
                     rows={4}
@@ -513,6 +515,7 @@ export default function ProjectForm({
                 <label>
                   Style <span className={styles.optional}>optional</span>
                   <textarea
+                    dir="auto"
                     value={style}
                     onChange={(event) => setStyle(event.target.value)}
                     rows={2}
@@ -621,7 +624,7 @@ export default function ProjectForm({
               error={error}
               summary={
                 <>
-                  {title.trim() || "Untitled"} · {aspectRatio} · {counted(characters.length, "character")},{" "}
+                  <bdi>{title.trim() || "Untitled"}</bdi> · {aspectRatio} · {counted(characters.length, "character")},{" "}
                   {counted(locations.length, "location")}, {counted(props.length, "prop")}
                 </>
               }
@@ -672,7 +675,7 @@ function Slate({ title, aspectRatio, counts }: { title: string; aspectRatio: str
       <dl className={styles.slateGrid}>
         <div className={styles.slateTitle}>
           <dt>Production</dt>
-          <dd>{title.trim() || "Untitled"}</dd>
+          <dd dir="auto">{title.trim() || "Untitled"}</dd>
         </div>
         <div>
           <dt>Ratio</dt>
@@ -723,6 +726,7 @@ function EntryList({
               <label>
                 Name
                 <input
+                  dir="auto"
                   value={entry.name}
                   onChange={(event) => update(entry.key, { name: event.target.value })}
                   placeholder={PLACEHOLDERS[kind].name}
@@ -741,6 +745,7 @@ function EntryList({
               <label>
                 Description <span className={styles.optional}>optional</span>
                 <textarea
+                  dir="auto"
                   value={entry.description}
                   onChange={(event) => update(entry.key, { description: event.target.value })}
                   rows={3}
@@ -854,6 +859,7 @@ function ExtraImageList({
           <label>
             Shows
             <input
+              dir="auto"
               value={extra.label}
               onChange={(event) => update(extra.key, { label: event.target.value })}
               placeholder="Side view"
@@ -863,6 +869,7 @@ function ExtraImageList({
           <label>
             Described as <span className={styles.optional}>optional</span>
             <textarea
+              dir="auto"
               value={extra.description ?? ""}
               onChange={(event) => update(extra.key, { description: event.target.value })}
               rows={2}

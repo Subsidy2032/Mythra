@@ -30,6 +30,7 @@ export function NewScene({ projectId, place }: { projectId: string; place: numbe
         What happens in this scene? <span className={controls.optional}>optional</span>
         <textarea
           name="direction"
+          dir="auto"
           rows={3}
           placeholder="Mara climbs the lighthouse in the storm and finds the lamp already lit"
         />

@@ -145,7 +145,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
       <NumberingProvider numbering={numbering} scene={number}>
         <main className={styles.page} style={{ "--ratio": project.aspect_ratio.replace(":", " / ") } as CSSProperties}>
           <Link href={`/projects/${encodeURIComponent(project.id)}`} className={styles.back}>
-            ← {project.title}
+            ← <bdi>{project.title}</bdi>
           </Link>
           <SceneHeader
             {...context}

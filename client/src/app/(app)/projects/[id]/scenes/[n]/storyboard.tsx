@@ -7,7 +7,7 @@ import { REFERENCE_STEP, type Editing, type Project, type Shot, type StepInfo } 
 import { referenceUrl, setViewUrl, takeUrl, type TakeFileOptions } from "@/lib/files";
 import type { SceneLabels } from "@/lib/numbering";
 import {
-  referenceName,
+  referenceParts,
   shotWaitsFor,
   slotOf,
   STATE_LABELS,
@@ -18,6 +18,7 @@ import {
 } from "@/lib/scene-board";
 import { keyframeStep } from "@/lib/workflow";
 
+import { ReferenceName } from "../../reference-name";
 import styles from "./scene.module.css";
 import { CutRow } from "./transitions";
 
@@ -124,7 +125,7 @@ function EffectList({ cells, shot, labels }: { cells: Cell[]; shot: Shot | null;
                   {labels.effect(cell.status.target.effect!)}
                   {effect && ` · ${effect.start_seconds} s`}
                 </span>
-                {effect && <span className={styles.effectWhat}>{effect.description}</span>}
+                {effect && <span className={styles.effectWhat} dir="auto">{effect.description}</span>}
               </span>
             </Link>
           </li>
@@ -166,13 +167,17 @@ function ShotInfo({
             <Icon name="edit" size={13} />
             Edit
           </Link>
-          <p className={styles.visual}>{shot.visual}</p>
+          <p className={styles.visual} dir="auto">{shot.visual}</p>
           {(shot.camera || location) && (
-            <p className={styles.camera}>{[location, shot.camera].filter(Boolean).join(" · ")}</p>
+            <p className={styles.camera}>
+              {location && <bdi>{location}</bdi>}
+              {location && shot.camera && " · "}
+              {shot.camera && <bdi>{shot.camera}</bdi>}
+            </p>
           )}
           {shot.line && (
             <p className={styles.line}>
-              <span>{speaker(shot.speaker)}</span> “{shot.line}”
+              <span dir="auto">{speaker(shot.speaker)}</span> “<bdi>{shot.line}</bdi>”
             </p>
           )}
           {waitsFor.length > 0 && (
@@ -182,7 +187,7 @@ function ShotInfo({
                 <Fragment key={cell.key}>
                   {index > 0 && ", "}
                   <Link href={`?output=${cell.key}`} scroll={false}>
-                    {referenceName(project, cell.status.target)}
+                    <ReferenceName {...referenceParts(project, cell.status.target)} />
                   </Link>
                 </Fragment>
               ))}
@@ -339,9 +344,13 @@ export function SceneSound({
 export function ReferenceStrip({ project, cells, steps }: { project: Project; cells: Cell[]; steps: StepInfo[] }) {
   // A location's set is named as one, after its location.
   const named = (cell: Cell) => {
-    const name = referenceName(project, cell.status.target);
+    const name = <ReferenceName {...referenceParts(project, cell.status.target)} />;
     if (cell.status.step === REFERENCE_STEP) return name;
-    return `${name} · ${steps.find((step) => step.name === cell.status.step)?.label ?? cell.status.step}`;
+    return (
+      <>
+        {name} · {steps.find((step) => step.name === cell.status.step)?.label ?? cell.status.step}
+      </>
+    );
   };
   if (!cells.length) return null;
   return (

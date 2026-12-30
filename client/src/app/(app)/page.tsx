@@ -63,10 +63,10 @@ function Poster({ project }: { project: ProjectSummary }) {
       style={{ "--hue": hueOf(project.id) } as CSSProperties}
     >
       <div className={styles.art}>
-        <h2>{project.title}</h2>
+        <h2 dir="auto">{project.title}</h2>
       </div>
       <div className={styles.details}>
-        <p className={styles.premise}>{project.premise}</p>
+        <p className={styles.premise} dir="auto">{project.premise}</p>
         <p className={styles.meta}>
           <span>{project.workflow_name}</span>
           <span>{project.aspect_ratio}</span>

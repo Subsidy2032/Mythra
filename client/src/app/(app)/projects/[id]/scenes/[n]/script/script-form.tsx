@@ -16,7 +16,7 @@ import type { SaveState } from "@/lib/action-errors";
 import type { ExtraImage, Job, Model, ReferenceLimit, Script, ShotReference, Track } from "@/lib/api";
 import { scenePlace } from "@/lib/numbering";
 import { sameValue } from "@/lib/same-value";
-import { editsWait } from "@/lib/scene-board";
+import { editsWait, scriptFailure } from "@/lib/scene-board";
 import { capitalized } from "@/lib/workflow";
 import {
   blankShot,
@@ -72,13 +72,17 @@ export type Stills = { optionalKeyframes: boolean; video: Pick<Model, "supports_
  * is in it, its line and its sound effects), which can be added, moved and removed. Only what's in the bible can be
  * chosen. Saving makes a new take of the script, and what changed shots made goes out of date. jobs: the project's
  * unfinished ones, which it follows: saving waits while one writes a script. When that was this scene's, an untouched
- * form goes on from the new script; one with changes keeps them, says so and offers to open it.
+ * form goes on from the new script; one with changes keeps them, says so and offers to open it. failure: why writing
+ * the scene's script last failed, in the API's words (its slot's error), null when it didn't: said above the buttons
+ * with a way to the script's takes, but not until a job that writes it again has ended, and as an alert when it comes,
+ * or comes again, while the form is open (scriptFailure in src/lib/scene-board.ts).
  */
 export function ScriptForm({
   projectId,
   projectTitle,
   scene,
   script,
+  failure,
   bible,
   stills,
   jobs,
@@ -88,6 +92,7 @@ export function ScriptForm({
   projectTitle: string;
   scene: number;
   script: Script | null;
+  failure: string | null;
   bible: Bible;
   stills: Stills;
   jobs: Job[];
@@ -101,6 +106,14 @@ export function ScriptForm({
   // for a script is only offered again once the form knows of it. One written whole between two looks at the jobs is
   // still met late (see the script editor in docs/backlog.md).
   const busy = editsWait(jobs);
+  // Why writing this scene's script last failed, and whether that's news, to be announced: then it's why saving is
+  // offered again. What the form knows of it is kept from one page to the next (scriptFailure says how it goes on):
+  // from the page's own jobs, like busy, so it comes with the page that has the new failure. Kept only when it differs,
+  // so a page the form knows already renders once.
+  const [known, setKnown] = useState(() => scriptFailure(null, failure, jobs, scene));
+  const told = scriptFailure(known, failure, jobs, scene);
+  if (!sameValue(told, known)) setKnown(told);
+  const failed = told.shown;
   const current = useMemo(() => toScriptInput(script), [script]);
   // The script the form started from, to tell what's changed since: as the page opened with it, or a newer one opened
   // since.
@@ -264,27 +277,50 @@ export function ScriptForm({
 
         <ActionBar
           notice={
-            // Not while saving: the newer script may be the one just saved.
-            newer &&
-            !pending && (
+            (failed !== null || (newer && !pending)) && (
               <>
-                <p role="status">
-                  The {names.scene}&apos;s script has changed since this was opened. Saving puts yours in use instead; the
-                  other stays among its takes.
-                </p>
-                <ConfirmDialog
-                  trigger={(ask) => (
-                    <button type="button" className={controls.secondary} onClick={() => (untouched ? open(current) : ask())}>
-                      Open the new script
-                    </button>
-                  )}
-                  title="Open the new script?"
-                  confirm="Open it"
-                  cancel="Keep editing"
-                  onConfirm={() => open(current)}
-                >
-                  Your changes aren&apos;t saved: opening it loses what&apos;s filled in here.
-                </ConfirmDialog>
+                {failed !== null && (
+                  <div className={styles.failure}>
+                    {/* A new reason is a new paragraph, so it's announced whole. */}
+                    <p key={failed} role={told.news ? "alert" : undefined} data-testid="script-failed">
+                      {script ? "Writing another take of the script failed" : "Writing the script failed"}: {failed}
+                    </p>
+                    <LeaveLink
+                      href={`${back}?output=script`}
+                      className={controls.secondary}
+                      unsaved={unsaved}
+                      saving={pending}
+                    >
+                      See its takes
+                    </LeaveLink>
+                  </div>
+                )}
+                {/* Not while saving: the newer script may be the one just saved. */}
+                {newer && !pending && (
+                  <>
+                    <p role="status">
+                      The {names.scene}&apos;s script has changed since this was opened. Saving puts yours in use
+                      instead; the other stays among its takes.
+                    </p>
+                    <ConfirmDialog
+                      trigger={(ask) => (
+                        <button
+                          type="button"
+                          className={controls.secondary}
+                          onClick={() => (untouched ? open(current) : ask())}
+                        >
+                          Open the new script
+                        </button>
+                      )}
+                      title="Open the new script?"
+                      confirm="Open it"
+                      cancel="Keep editing"
+                      onConfirm={() => open(current)}
+                    >
+                      Your changes aren&apos;t saved: opening it loses what&apos;s filled in here.
+                    </ConfirmDialog>
+                  </>
+                )}
               </>
             )
           }

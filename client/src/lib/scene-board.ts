@@ -225,6 +225,59 @@ export function editsWait(jobs: Job[]): boolean {
 export const EDITS_WAIT = "Wait until the script being written is done";
 
 /**
+ * The job that is writing the scene's script now, or null: one of the scene's that is making an exclusive step's output
+ * (see editsWait), whether it writes the script again or changes a take of it.
+ */
+export function writingScript(jobs: Job[], scene: number): Job | null {
+  return jobs.find((job) => job.status === "running" && job.exclusive && job.scene === scene) ?? null;
+}
+
+/** What the script editor knows of why writing the scene's script failed, from one look at the page to the next. */
+export type ScriptFailure = {
+  // The reason it shows now, or null when it shows none.
+  shown: string | null;
+  // Whether that's news, to be announced: it came, or came again, while the editor was open.
+  news: boolean;
+  // The reason the script's output had when the editor last looked with nothing hiding it, or when it opened: what the
+  // one that shows next is told from.
+  last: string | null;
+  // The jobs that have hidden it since, by ID and kind: each one seen writing the script, until all of them have ended.
+  hiddenBy: { id: number; kind: Job["kind"] }[];
+};
+
+/**
+ * What the script editor says of why writing the scene's script last failed, as the page is now. before: what it knew
+ * at its last look, null at its first, when nothing is news: a reason the editor opened with is part of the page.
+ * failure: the reason the script's output keeps (its slot's error), null for none. jobs: the project's unfinished ones.
+ *
+ * The reason is hidden from when a job is seen writing the script (writingScript) until that job has ended, so is no
+ * longer among jobs: how it ends is what there'll be to say. That's between its tries too: a run put off for its
+ * model's limit stays running with nothing current, and the output still has the reason of the failure before.
+ *
+ * Showing again, a reason in other words is news. In the same words it's news only if one of the jobs that hid it keeps
+ * its failure on the script's output, as a run of the scene or of the script does: failing the same way is a second
+ * failure. A change of a take (change_take) leaves the output's reason as it was, and its own failure is the job's, so
+ * after one the old reason is back as part of the page.
+ */
+export function scriptFailure(
+  before: ScriptFailure | null,
+  failure: string | null,
+  jobs: Job[],
+  scene: number,
+): ScriptFailure {
+  const hiddenBy = [...(before?.hiddenBy ?? [])];
+  const writing = writingScript(jobs, scene);
+  if (writing && !hiddenBy.some(({ id }) => id === writing.id)) hiddenBy.push({ id: writing.id, kind: writing.kind });
+  const last = before ? before.last : failure;
+  if (hiddenBy.some(({ id }) => jobs.some((job) => job.id === id))) return { shown: null, news: false, last, hiddenBy };
+  const failedAgain = hiddenBy.some(({ kind }) => kind !== "change_take");
+  // With nothing hidden and nothing new, it's as it was: what was announced isn't taken back.
+  const told = before !== null && !hiddenBy.length && before.news;
+  const news = before !== null && failure !== null && (failure !== last || failedAgain || told);
+  return { shown: failure, news, last: failure, hiddenBy: [] };
+}
+
+/**
  * Whether a job is making one of the scene's outputs now, or the whole film (made from every scene's video), so
  * deleting the scene waits.
  */

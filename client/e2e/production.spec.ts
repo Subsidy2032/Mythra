@@ -1573,6 +1573,113 @@ test("the script editor follows jobs queued before it opened, one of which fails
   await expect(first.getByLabel("What happens")).toHaveValue("The lighthouse at dawn");
 });
 
+// Why writing the script failed, above "Save script".
+const scriptFailed = (page: Page) => page.getByTestId("script-failed");
+
+test("the script editor says why writing the script again failed, as it happens and when it's opened after", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  const again = () => call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "script" } });
+  await again();
+  await openScene(page);
+  await openScript(page);
+  await expect(scriptFailed(page)).toHaveCount(0);
+
+  await moveJobs(request, "start");
+  await expect(saveScript(page)).toBeDisabled();
+  await moveJobs(request, "fail", "The text model is overloaded");
+  await expect(saveScript(page)).toBeEnabled();
+  // It came while the editor was open, where it's why saving is offered again: an alert.
+  await expect(scriptFailed(page)).toHaveText("Writing another take of the script failed: The text model is overloaded");
+  await expect(scriptFailed(page)).toHaveRole("alert");
+  await expect(openNewScript(page)).toHaveCount(0);
+
+  // Opened after it, the editor says it as part of the page, with the way to the script's takes, which say it too.
+  await page.reload();
+  await expect(scriptFailed(page)).toHaveText("Writing another take of the script failed: The text model is overloaded");
+  await expect(scriptFailed(page)).not.toHaveRole("alert");
+  await page.getByRole("link", { name: "See its takes" }).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1?output=script");
+  await expect(drawer(page)).toContainText("The text model is overloaded");
+
+  // While it's written again the last failure isn't said, and failing again is news, in the same words too: it's a
+  // second failure.
+  await again();
+  await openScript(page);
+  await expect(scriptFailed(page)).not.toHaveRole("alert");
+  await moveJobs(request, "start");
+  await expect(saveScript(page)).toBeDisabled();
+  await expect(scriptFailed(page)).toHaveCount(0);
+  await moveJobs(request, "fail", "The text model is overloaded");
+  await expect(scriptFailed(page)).toHaveText("Writing another take of the script failed: The text model is overloaded");
+  await expect(scriptFailed(page)).toHaveRole("alert");
+
+  // And in other words.
+  await again();
+  await page.reload();
+  await expect(scriptFailed(page)).not.toHaveRole("alert");
+  await moveJobs(request, "start");
+  await expect(saveScript(page)).toBeDisabled();
+  await expect(scriptFailed(page)).toHaveCount(0);
+  await moveJobs(request, "fail", "The text model's limit for the day is used up");
+  await expect(scriptFailed(page)).toHaveText("Writing another take of the script failed: The text model's limit for the day is used up");
+  await expect(scriptFailed(page)).toHaveRole("alert");
+
+  // Saved by hand, the script has a take that nothing failed at.
+  await shotCard(page, 1).getByLabel("What happens").fill("The lighthouse at dawn");
+  await saveScript(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  await openScript(page);
+  await expect(shotCard(page, 1).getByLabel("What happens")).toHaveValue("The lighthouse at dawn");
+  await expect(scriptFailed(page)).toHaveCount(0);
+  const { takes, error } = (await apiState(request)).scenes["night-signal"]["1"].slots.script;
+  expect([takes.length, error]).toEqual([2, null]);
+});
+
+test("a change of the script that fails brings back why writing it failed, without announcing it again", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "script" } });
+  await moveJobs(request, "fail", "The text model is overloaded");
+  // A change of the script's take, as its takes queue one.
+  await call("POST", "/projects/night-signal/scenes/1/slots/script/changes", { data: { take: 1, change: "Set it at night" } });
+  await openScene(page);
+  await openScript(page);
+  await expect(scriptFailed(page)).toHaveText("Writing another take of the script failed: The text model is overloaded");
+  await expect(scriptFailed(page)).not.toHaveRole("alert");
+
+  // The change rewrites the script, so the last failure isn't said meanwhile.
+  await moveJobs(request, "start");
+  await expect(saveScript(page)).toBeDisabled();
+  await expect(scriptFailed(page)).toHaveCount(0);
+  // Why the change failed isn't the script's to keep: the reason it had is back, as it was, and is no news.
+  await moveJobs(request, "fail", "The text model's limit for the day is used up");
+  await expect(saveScript(page)).toBeEnabled();
+  await expect(scriptFailed(page)).toHaveText("Writing another take of the script failed: The text model is overloaded");
+  await expect(scriptFailed(page)).not.toHaveRole("alert");
+  const { jobs, scenes } = await apiState(request);
+  expect([jobs.at(-1).kind, jobs.at(-1).status]).toEqual(["change_take", "failed"]);
+  expect(scenes["night-signal"]["1"].slots.script.error).toBe("The text model is overloaded");
+});
+
+test("a script the model failed to write says why in the editor, until it's written by hand", async ({ page, request }) => {
+  const call = await project(request);
+  await call("POST", "/projects/night-signal/scenes", { data: { direction: "Mara hears the signal" } });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "script" } });
+  await moveJobs(request, "fail", "The text model is overloaded");
+  await openScene(page);
+  await page.getByRole("link", { name: "Write it yourself" }).click();
+  await expect(page.getByRole("heading", { name: "Write the script", level: 1 })).toBeVisible();
+  // Come to from the scene's page, which says it too: part of the page, not news.
+  await expect(scriptFailed(page)).toHaveText("Writing the script failed: The text model is overloaded");
+  await expect(scriptFailed(page)).not.toHaveRole("alert");
+
+  await page.getByRole("textbox", { name: "Summary" }).fill("The lamp lights itself.");
+  await page.getByRole("group", { name: "Shot 1" }).getByLabel("What happens").fill("The lamp flickers on");
+  await saveScript(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  await expect(page.getByRole("region", { name: "Script" })).not.toContainText("The text model is overloaded");
+  expect((await apiState(request)).scenes["night-signal"]["1"].slots.script.error).toBeNull();
+});
+
 test("a shot gets an end frame and matches an earlier shot in the script editor", async ({ page, request }) => {
   await project(request, { scripted: true });
   await openScene(page);

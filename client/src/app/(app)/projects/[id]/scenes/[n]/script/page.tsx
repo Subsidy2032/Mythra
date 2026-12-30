@@ -10,6 +10,7 @@ import {
   getProject,
   getProjectWorkflow,
   getScript,
+  getSlot,
   listModels,
   listUnofferedModels,
   type BibleEntry,
@@ -34,7 +35,7 @@ export default async function ScriptPage({ params }: PageProps<"/projects/[id]/s
   const scene = Number(n);
   if (!Number.isInteger(scene) || scene < 1) notFound();
   const token = (await getSessionToken())!;
-  const [jobs, [project, workflow, script, numbering, videoModels, unoffered]] = await afterJobs(token, id, () =>
+  const [jobs, [project, workflow, script, slot, numbering, videoModels, unoffered]] = await afterJobs(token, id, () =>
     Promise.all([
       getProject(token, id),
       getProjectWorkflow(token, id),
@@ -43,6 +44,8 @@ export default async function ScriptPage({ params }: PageProps<"/projects/[id]/s
         if (error instanceof ApiError && error.status === 409) return null;
         throw error;
       }),
+      // The script's takes, for why writing it last failed (the slot's error), which a job saves before it ends.
+      getSlot(token, id, { scene, step: "script" }),
       getNumbering(token, id),
       listModels(token, "video"),
       listUnofferedModels(token),
@@ -66,6 +69,7 @@ export default async function ScriptPage({ params }: PageProps<"/projects/[id]/s
           projectTitle={project.title}
           scene={scene}
           script={script}
+          failure={slot.error}
           bible={{
             characters: choices(project.characters),
             locations: choices(project.locations),

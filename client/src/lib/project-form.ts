@@ -843,7 +843,7 @@ export function keptModels(
     return {
       option: modelOptionText(listed),
       note: chosen
-        ? `Saving replaces ${name}, which can't run here, so it can't be chosen again until it can.`
+        ? `Saving replaces ${name}, which can't run here, so it can't be chosen again until it can run.`
         : `${name} can't run here. ${asSentence(listed.unavailable)} The project keeps it until you choose another.`,
       listed,
     };

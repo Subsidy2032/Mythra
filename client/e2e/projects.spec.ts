@@ -396,7 +396,7 @@ test("keeps a model that can't run here, which can be chosen back", async ({ pag
 
   await video.selectOption("fake/fake-video");
   await expect(video).toHaveAccessibleDescription(
-    "Saving replaces keyed-video (keyed), which can't run here, so it can't be chosen again until it can.",
+    "Saving replaces keyed-video (keyed), which can't run here, so it can't be chosen again until it can run.",
   );
   await video.selectOption({ label: KEYLESS });
   await expect(video).toHaveValue("");
@@ -416,8 +416,9 @@ test("a model that can't run is no choice when chosen back, and no option once r
   await video.selectOption("fake/fake-video");
   await video.selectOption({ label: KEYLESS });
   await expect(video).toHaveValue("");
-  // As the take panel does, in another tab: nothing is sent for the type, so this stays.
-  const other = { platform: "fake", model_id: "fake-video" };
+  // As the take panel does, in another tab, with a model this form never held: nothing is sent for the type, so it
+  // stays.
+  const other = { platform: "gone", model_id: "old-video" };
   await call("PUT", "/projects/night-signal/models/video", { data: other });
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page).toHaveURL("/projects/night-signal");
@@ -425,7 +426,7 @@ test("a model that can't run is no choice when chosen back, and no option once r
 
   // Not the project's own any more: listed after the others, where it can't be chosen.
   await page.getByRole("link", { name: "Edit film" }).click();
-  await expect(video).toHaveValue("fake/fake-video");
+  await expect(video.locator("option:checked")).toHaveText("old-video (gone), not offered any more");
   const keyless = video.locator("option", { hasText: "keyed-video" });
   await expect(keyless).toHaveText(KEYLESS);
   await expect(keyless).toHaveAttribute("disabled", "");
@@ -442,7 +443,7 @@ test("a model that can't run is no choice when chosen back after a save that fai
   // A save was sent for the type, and still the option that keeps its own is no model chosen.
   await video.selectOption({ label: KEYLESS });
   await expect(video).toHaveValue("");
-  const other = { platform: "fake", model_id: "fake-video" };
+  const other = { platform: "gone", model_id: "old-video" };
   await call("PUT", "/projects/night-signal/models/video", { data: other });
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page).toHaveURL("/projects/night-signal");

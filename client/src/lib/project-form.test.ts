@@ -738,7 +738,7 @@ describe("a saved project's models", () => {
     expect(kept?.listed).toBe(large);
     expect(keptModels(models, used, ref("small"))).toEqual({
       option: "large (fake), needs an API key",
-      note: "Saving replaces large (fake), which can't run here, so it can't be chosen again until it can.",
+      note: "Saving replaces large (fake), which can't run here, so it can't be chosen again until it can run.",
       listed: large,
     });
     // A default without its libraries, whose reason has no full stop of its own.

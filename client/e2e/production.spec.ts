@@ -589,6 +589,65 @@ test("a step runs from the strip past what can't be made", async ({ page, reques
   await expect(make).toHaveAttribute("title", `Sound effects: 1 can't be made as the scene is now: ${late}`);
 });
 
+test("a step run from the strip leaves a voice another job is making to that job, though it fails", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice", shot: "shot_01" } });
+  await moveJobs(request, "start");
+  await openScene(page);
+  const voice = page.getByRole("navigation", { name: "Steps" }).getByRole("listitem").filter({ hasText: "Voice" });
+  const make = voice.getByRole("button", { name: "Make voice" });
+  await expect(shots(page).nth(1).getByRole("link", { name: "Voice: Making…" })).toBeVisible();
+  // The button counts the other voice, so that's all it queues: a run of the whole step would take in the first too.
+  await expect(make).toHaveAttribute("title", "Make the one voice that can be made now");
+  await make.click();
+  // The click returns before the page queues the job, so the jobs are only moved on once the page shows it.
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1, Shot 1 · 1 more queued");
+
+  // The first voice fails, and nothing makes it again unasked.
+  await moveJobs(request, "fail", "The speech model is down");
+  await expect(jobsBar(page).getByRole("alert")).toContainText("failed: The speech model is down");
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1, Shot 2 · waiting for a worker to start it");
+  await moveJobs(request, "finish");
+  await expect(voice).toContainText("1/2");
+  await expect(shots(page).nth(1).getByRole("link", { name: /^Voice: Failed/ })).toBeVisible();
+  const jobs = (await apiState(request)).jobs.slice(-2);
+  expect(
+    jobs.map((job: { kind: string; step: string; shot: string | null; status: string; progress: unknown[] }) =>
+      [job.kind, job.step, job.shot, job.status, job.progress.length]),
+  ).toEqual([["run", "voice", "shot_01", "failed", 0], ["run", "voice", "shot_02", "succeeded", 1]]);
+});
+
+test("a step run from the strip leaves a new take of a voice that's done to its own job, though it fails", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  const voiced = (action: string) =>
+    call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action, step: "voice", shot: "shot_01" } });
+  await voiced("run");
+  await moveJobs(request, "finish");
+  // Another take of the first voice is being made, which a failed try would leave needing work.
+  await voiced("redo");
+  await moveJobs(request, "start");
+  await openScene(page);
+  const voice = page.getByRole("navigation", { name: "Steps" }).getByRole("listitem").filter({ hasText: "Voice" });
+  const make = voice.getByRole("button", { name: "Make voice" });
+  await expect(shots(page).nth(1).getByRole("link", { name: /^Voice: Making…/ })).toBeVisible();
+  await expect(make).toHaveAttribute("title", "Make the one voice that can be made now");
+  await make.click();
+  await expect(jobsBar(page)).toContainText("1 more queued");
+
+  // The new take fails, and the button's job makes the other voice only: a run of the whole step would have taken in
+  // the first too.
+  await moveJobs(request, "fail", "The speech model is down");
+  await expect(jobsBar(page).getByRole("alert")).toContainText("failed: The speech model is down");
+  await moveJobs(request, "finish");
+  // One of the two voices is done: the other, whose new take failed, wasn't made again.
+  await expect(voice).toContainText("1/2");
+  const jobs = (await apiState(request)).jobs.slice(-2);
+  expect(
+    jobs.map((job: { kind: string; step: string; shot: string | null; status: string; progress: unknown[] }) =>
+      [job.kind, job.step, job.shot, job.status, job.progress.length]),
+  ).toEqual([["redo", "voice", "shot_01", "failed", 0], ["run", "voice", "shot_02", "succeeded", 1]]);
+});
+
 test("a take of what a run leaves out can't be changed until the run is done", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await produceScene(call, request);
@@ -726,6 +785,7 @@ test("stopping a run shows what it hasn't started as it stands, to be made again
   await expect(shots(page).nth(2).getByRole("link", { name: "Voice: Not made yet" })).toBeVisible();
   // The sound effect waits for the voice, with no job to go on to it.
   await expect(effects).toContainText("Waiting");
+  await expect(make).toHaveAttribute("title", "Make the one voice that can be made now");
   await make.click();
   // The click returns before the page queues the job, so the jobs are only moved on once the page shows it.
   await expect(jobsBar(page)).toContainText("Voice · Scene 1, Shot 1 · 1 more queued");
@@ -735,16 +795,17 @@ test("stopping a run shows what it hasn't started as it stands, to be made again
 
   // The run ends having made the one voice, and the new job makes the other.
   await moveJobs(request, "finish");
-  await expect(jobsBar(page)).toContainText("Voice · Scene 1 · waiting for a worker to start it");
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1, Shot 2 · waiting for a worker to start it");
   await expect(voice).toContainText("1/2");
   await moveJobs(request, "finish");
   await expect(jobsBar(page)).toBeHidden();
   await expect(voice).toContainText("2/2");
+  // The new job is of the one voice the button counted, not of the step, which would take in the run's voice too.
   const jobs = (await apiState(request)).jobs.slice(-2);
   expect(
-    jobs.map((job: { kind: string; step: string | null; status: string; progress: unknown[] }) =>
-      [job.kind, job.step, job.status, job.progress.length]),
-  ).toEqual([["run_all", null, "cancelled", 1], ["run", "voice", "succeeded", 1]]);
+    jobs.map((job: { kind: string; step: string | null; shot: string | null; status: string; progress: unknown[] }) =>
+      [job.kind, job.step, job.shot, job.status, job.progress.length]),
+  ).toEqual([["run_all", null, null, "cancelled", 1], ["run", "voice", "shot_02", "succeeded", 1]]);
 });
 
 test("a job that failed before the page was loaded again still says why", async ({ page, request }) => {

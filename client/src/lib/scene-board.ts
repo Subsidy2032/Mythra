@@ -97,14 +97,17 @@ export const turnedOff = (status: SlotStatus) => status.state === "skipped" && s
 /** One output: its status, what the board shows, and its key (see outputKey). */
 export type Cell = { status: SlotStatus; state: CellState; key: string };
 
+// The states the board shows of an output that's tied up: it waits for what it's made from, or a job has it.
+const TIED_UP: CellState[] = ["waiting", "queued", "making"];
+
 /** A shot's row: the shot from the script (null if the script doesn't have it any more), and its cells by step. */
 export type ShotRow = { id: string; shot: Shot | null; cells: Record<string, Cell[]> };
 
 /**
  * How far a step is: its outputs that are done (or not needed) out of all, the state that matters most, the outputs
- * a run of the step would make now (they need work, what they're made from is done, and no job has them), those it would
- * leave out since the step refuses to make them as things are (SlotStatus.refusal), and how many others need work but
- * wait for what they're made from.
+ * its button makes now (they need work, what they're made from is done, and no job has them), those the step refuses
+ * to make as things are (SlotStatus.refusal), which a run of it would leave out, and how many are tied up: the board
+ * shows them waiting for what they're made from, or as a job's (queued or being made), whatever that job is of.
  */
 export type StepProgress = {
   step: StepInfo;
@@ -113,7 +116,7 @@ export type StepProgress = {
   state: CellState | null;
   runnable: Cell[];
   refused: Cell[];
-  waiting: number;
+  tiedUp: number;
 };
 
 export type Board = {
@@ -424,11 +427,28 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
       const free = cells.filter((each) => NEEDS_WORK.includes(each.state as SlotState));
       const runnable = free.filter((each) => each.status.refusal === null);
       const refused = free.filter((each) => each.status.refusal !== null);
-      const waiting = cells.filter((each) => each.state === "waiting").length;
+      // By what the board shows, so a new take being made of an output that's done counts as a job's too.
+      const tiedUp = cells.filter((each) => TIED_UP.includes(each.state)).length;
       const state = mostPressing(cells.map((each) => each.state));
-      return { step, done, total: cells.length, state, runnable, refused, waiting };
+      return { step, done, total: cells.length, state, runnable, refused, tiedUp };
     });
   return board;
+}
+
+/**
+ * What a step's button in the strip queues: the outputs it makes, which its title counts (stepRunTitle), and whether
+ * as one run of the whole step or as a run of each. A run of the whole step takes in every output of the step that
+ * needs work when a worker takes it, so it's queued only while none of the step's outputs is tied up, as the board
+ * shows them. It goes past those the step refuses to make, and its job then says why they're left. It would go past
+ * one that waits for what it's made from too, but end failed for it. And one that another job has, it would make
+ * again, and pay for, if that job's try failed: a job of that output, one asked to stop that's still making it, or a
+ * new take of one that's done, which a failed try leaves needing work. The button promises none of that, so then each
+ * output it counts is run on its own. (The board doesn't say what a job is of, so a change of a take of one that's
+ * done ties it up too, though a failed change leaves it done: the same outputs are made, as a job each.) So is a
+ * reference image always: a job makes one.
+ */
+export function stepRun({ step, runnable, tiedUp }: StepProgress): { makes: Cell[]; whole: boolean } {
+  return { makes: runnable, whole: step.scope !== "asset" && tiedUp === 0 };
 }
 
 /**
@@ -437,12 +457,14 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
  * With none it can make, how many it can't, unless that's all of them. sceneName: what the project's workflow calls a
  * scene.
  */
-export function stepRunTitle({ step, total, runnable, refused }: StepProgress, sceneName: string): string {
-  const count = runnable.length === 1 ? "the one" : `the ${runnable.length}`;
-  const makes = `Make ${count} ${step.label.toLowerCase()} that can be made now`;
-  if (!refused.length) return makes;
+export function stepRunTitle(progress: StepProgress, sceneName: string): string {
+  const { step, total, refused } = progress;
+  const { makes } = stepRun(progress);
+  const count = makes.length === 1 ? "the one" : `the ${makes.length}`;
+  const title = `Make ${count} ${step.label.toLowerCase()} that can be made now`;
+  if (!refused.length) return title;
   const why = whyRefused(refused, sceneName);
-  if (runnable.length) return `${makes}; ${refused.length} ${why}`;
+  if (makes.length) return `${title}; ${refused.length} ${why}`;
   return refused.length < total ? `${step.label}: ${refused.length} ${why}` : `${step.label} ${why}`;
 }
 

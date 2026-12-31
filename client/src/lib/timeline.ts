@@ -209,6 +209,14 @@ export function bedPlace(layout: Layout, editing: DraftEditing, name: BedName, r
   };
 }
 
+/**
+ * When a bed stops being heard: where it goes out, or earlier for one that doesn't repeat, when its file (length
+ * seconds, null when that isn't known) ends before that.
+ */
+export function bedEnd(bed: TimelineBed, place: BedPlace, length: number | null): number {
+  return bed.loop || length === null ? place.end : Math.min(place.end, place.start + Math.max(length - place.offset, 0));
+}
+
 /** How often a looped bed comes round: its length, less what each repeat overlaps the one before; null if unknown. */
 export function loopPeriod(seconds: number | null, crossfade: number): number | null {
   if (!seconds) return null;
@@ -540,8 +548,8 @@ export function trimBed(timeline: Timeline, draft: Draft, rules: BedRules, name:
   const place = bedPlace(layout, draft.editing, name, rules);
   if (side === "end") {
     const end = ms(clamp(time, place.start + MIN_BED_SECONDS, layout.seconds));
-    // At the picture's end, it follows it again.
-    return setBed(draft, rules, name, { end_seconds: end === layout.pictureEnd ? null : end });
+    // Where the picture, or the end card held after it, ends, it follows it again.
+    return setBed(draft, rules, name, { end_seconds: end === layout.cardEnd ? null : end });
   }
   const earliest = bed.loop ? 0 : Math.max(place.start - edit.offset_seconds, 0);
   const start = ms(clamp(time, earliest, place.end - MIN_BED_SECONDS));
@@ -671,7 +679,7 @@ function edgeBed(timeline: Timeline, draft: Draft, rules: BedRules, name: BedNam
   if (bed.loop) return trimBed(timeline, draft, rules, name, side, time);
   const layout = layOut(timeline, draft.editing, rules);
   const place = bedPlace(layout, draft.editing, name, rules);
-  const heard = length === null ? place.end : Math.min(place.end, place.start + Math.max(length - place.offset, 0));
+  const heard = bedEnd(bed, place, length);
   let [from, to] = side === "start" ? [Math.min(time, heard - MIN_BED_SECONDS), heard] : [place.start, Math.max(time, place.start + MIN_BED_SECONDS)];
   [from, to] = [clamp(from, 0, layout.seconds - MIN_BED_SECONDS), Math.min(to, layout.seconds)];
   if (length !== null && to - from > length) [from, to] = side === "start" ? [from, from + length] : [to - length, to];
@@ -679,9 +687,9 @@ function edgeBed(timeline: Timeline, draft: Draft, rules: BedRules, name: BedNam
   const start = ms(from);
   const end = ms(to);
   return setBed(draft, rules, name, {
-    // At the picture's start or end, it follows it again.
+    // At the picture's start, or where it or the end card held after it ends, it follows it again.
     start_seconds: start === layout.pictureStart ? null : start,
-    end_seconds: side === "start" ? draft.editing[name].end_seconds : end === layout.pictureEnd ? null : end,
+    end_seconds: side === "start" ? draft.editing[name].end_seconds : end === layout.cardEnd ? null : end,
     offset_seconds: from - anchor,
   });
 }
@@ -719,7 +727,7 @@ export function edgeHere(
     const place = bedPlace(layout, draft.editing, item.bed, rules);
     const length = bedSeconds[item.bed] ?? bed.seconds;
     // One that doesn't repeat is only heard until its file ends; one that does has sound wherever its place is put.
-    const end = bed.loop || length === null ? place.end : Math.min(place.end, place.start + Math.max(length - place.offset, 0));
+    const end = bedEnd(bed, place, length);
     const past = side === "start" ? time >= end : time <= place.start;
     if (!past) return changed(edgeBed(timeline, draft, rules, item.bed, side, time, bed.loop ? null : length));
     if (!bed.loop) return changed(moveBed(timeline, draft, rules, item.bed, time - (side === "start" ? place.start : end)));
@@ -760,6 +768,116 @@ export function edgeHere(
   const end = start + Math.max(effect.seconds - edit.trim_start_seconds - edit.trim_end_seconds, 0);
   if (!past(start, end)) return changed(edgeEffect(timeline, draft, rules, effect.id, side, clipTime));
   return changed(moveEffect(timeline, draft, effect.id, side === "start" ? clipTime : clipTime - (end - start)));
+}
+
+// Catching: what a dragged block or edge stops at when it comes near, so it can be put exactly there.
+
+/**
+ * When something is heard or shown in the scene, from its start to its end; null when it isn't there. bedSeconds: how
+ * long the music's and ambience's files last, where that's known.
+ */
+export function itemSpan(
+  timeline: Timeline,
+  draft: Draft,
+  rules: ProjectRules,
+  item: Item,
+  bedSeconds: Partial<Record<BedName, number | null>> = {},
+): [number, number] | null {
+  const layout = layOut(timeline, draft.editing, rules);
+  if (item.kind === "end_card") return draft.editing.end_card ? [layout.cardStart, layout.cardEnd] : null;
+  if (item.kind === "bed") {
+    const bed = timeline[item.bed];
+    if (!bed) return null;
+    const place = bedPlace(layout, draft.editing, item.bed, rules);
+    return [ms(place.start), ms(bedEnd(bed, place, bedSeconds[item.bed] ?? bed.seconds))];
+  }
+  const shot = item.kind === "effect" ? shotOfEffect(timeline, item.effect) : timeline.shots.find((each) => each.id === item.shot);
+  const place = layout.shots.find((each) => each.id === shot?.id);
+  if (!shot || !place) return null;
+  if (item.kind === "shot") return [place.start, ms(place.start + place.seconds)];
+  const span = (start: number, seconds: number): [number, number] => [sceneTime(place, start), sceneTime(place, start + seconds)];
+  const heard = heardItem(timeline, item);
+  if (heard) {
+    const { start, seconds } = heardSpan(timeline, draft, heard)!;
+    return span(start, seconds);
+  }
+  if (item.kind === "line") return shot.line ? span(draft.lineStarts[shot.id] ?? shot.line.start, shot.line.seconds ?? 0) : null;
+  const effect = shot.effects.find((each) => each.id === item.effect)!;
+  const edit = effectEdit(draft.editing, effect.id);
+  const seconds = Math.max(effect.seconds - edit.trim_start_seconds - edit.trim_end_seconds, 0);
+  return span(draft.effectStarts[effect.id] ?? effect.start, seconds);
+}
+
+/**
+ * The times in the scene that something dragged can catch on: the playhead, where that's given, the cuts, the edges of
+ * everything else that's heard or shown, and the scene's own start and end. What moves along with a shot's end is left
+ * out (the shots after it, the end card, and what goes out with the picture), and so is what moves with the end card's.
+ * only: the one shot shown, in a shot's editor. bedSeconds: see itemSpan.
+ */
+export function snapTimes(
+  timeline: Timeline,
+  draft: Draft,
+  rules: ProjectRules,
+  item: Item,
+  { only = null, playhead = null, bedSeconds = {} }: {
+    only?: string | null;
+    playhead?: number | null;
+    bedSeconds?: Partial<Record<BedName, number | null>>;
+  } = {},
+): number[] {
+  const layout = layOut(timeline, draft.editing, rules);
+  const last = item.kind === "shot" ? timeline.shots.findIndex((shot) => shot.id === item.shot) : timeline.shots.length;
+  const others: Item[] = timeline.shots
+    .filter((shot, index) => index <= last && (!only || shot.id === only))
+    .flatMap((shot): Item[] => [
+      { kind: "shot", shot: shot.id },
+      { kind: "line", shot: shot.id },
+      ...shot.effects
+        .filter((effect) => !effectEdit(draft.editing, effect.id).removed)
+        .map((effect): Item => ({ kind: "effect", effect: effect.id })),
+    ]);
+  if (!only) {
+    others.push({ kind: "bed", bed: "ambience" }, { kind: "bed", bed: "music" });
+    if (item.kind !== "shot") others.push({ kind: "end_card" });
+  }
+  const times = others
+    .filter((other) => JSON.stringify(other) !== JSON.stringify(item))
+    .flatMap((other) => itemSpan(timeline, draft, rules, other, bedSeconds) ?? []);
+  if (!only) times.push(0, layout.seconds);
+  const movesTheEnd = item.kind === "shot" || item.kind === "end_card";
+  const fixed = movesTheEnd ? times.filter((time) => time !== layout.cardEnd && time !== layout.seconds) : times;
+  return playhead === null ? fixed : [ms(playhead), ...fixed];
+}
+
+/**
+ * Drags something by delta seconds, or by a little more or less so that one of its edges lands on the nearest of times
+ * within so many seconds of it, with the time it caught on, or null. change: the draft after a drag of so long; edges:
+ * when what's dragged starts and ends in a draft. An edge that the drag doesn't move (the end of music that goes out
+ * with the picture) catches on nothing, nor does one that a limit keeps from reaching the time.
+ */
+export function snap(
+  change: (delta: number) => Draft,
+  edges: (draft: Draft) => number[],
+  times: number[],
+  delta: number,
+  within: number,
+): { draft: Draft; at: number | null } {
+  const free = change(delta);
+  if (!times.length) return { draft: free, at: null };
+  const [before, after] = [edges(change(delta - TICK)), edges(change(delta + TICK))];
+  const near = edges(free)
+    .flatMap((edge, index) => {
+      const still = before[index] === edge && after[index] === edge;
+      return still ? [] : times.map((time) => ({ index, time, by: time - edge }));
+    })
+    .filter(({ by }) => Math.abs(by) <= within)
+    .sort((one, other) => Math.abs(one.by) - Math.abs(other.by));
+  for (const { index, time, by } of near) {
+    const caught = change(delta + by);
+    // Half a tick, since an effect stops a tick before its shot's end, which isn't at it.
+    if (Math.abs(edges(caught)[index] - time) < TICK / 2) return { draft: caught, at: time };
+  }
+  return { draft: free, at: null };
 }
 
 // Saving

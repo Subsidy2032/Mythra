@@ -6,7 +6,8 @@ The editor changes how a scene is put together from what's already made. Nothing
 
 ## A few things first
 
-- **Times are in seconds.** Fields keep them to the millisecond; a drag moves in hundredths of a second, and an arrow key by 0.1 s (1 s with Shift).
+- **Times are in seconds.** Fields keep them to the millisecond; a drag moves in hundredths of a second (and catches on what's near, see below), and an arrow key by 0.1 s (1 s with Shift).
+- **Dragging catches.** A block or an edge dragged to within a few pixels of a cut, another block's start or end, the scene's start or end, or the vertical line where the time stands stops exactly there, and a dashed line shows where. A block that's moved catches by its start or its end, whichever is nearer. Hold Ctrl (Cmd on a Mac) while dragging to put it close by without catching, or zoom in, since it's the distance on screen that counts. Arrow keys and typed times never catch, and nor does a shot's start edge: the shot still starts where it did and what follows moves, so use "Start here" to cut it at the time.
 - **Two clocks.** A time "in the scene" counts from the scene's first frame, including any black held before the picture. A time "into the shot" counts from the start of that shot's clip, so a line or an effect stays with its picture when the shot is trimmed or moves.
 - **Level is in dB, and it's relative.** 0 dB leaves a sound at the level the mix gives it: lines at full level, effects 3 dB under them, music 12 dB under, ambience 20 dB under. Each +6 dB doubles a sound's strength and each −6 dB halves it; about 10 dB sounds twice or half as loud. A level goes from −40 dB (close to silent) to +12 dB, kept to a tenth of a dB.
 - **Only the balance between sounds matters.** After mixing, the whole scene is brought to the project's loudness standard. Raising every sound by the same amount changes nothing; raising one against the others does.
@@ -112,7 +113,7 @@ Select the Music or the Ambience block. The music plays once; the ambience repea
 | Option | What it does | Left empty |
 | --- | --- | --- |
 | Comes in at | When it starts being heard, in seconds from the scene's start. | With the picture's first frame |
-| Goes out at | When it stops being heard, in seconds from the scene's start. This is how the music is shortened. | With the picture's last frame |
+| Goes out at | When it stops being heard, in seconds from the scene's start. This is how the music is shortened. | With the picture's last frame, or when the end card held after it ends |
 | Starts, into its file | How far into its own sound it starts playing: skips an intro, or slides the sound under the picture so a moment in it lands on a moment in the picture. For the ambience it comes round with the loop. | (never empty; 0 is from its beginning) |
 | Fade in | How long it takes to come up to its level. | The scene's fade in, when it comes in with the picture; 1 s when "Comes in at" is set |
 | Fade out | How long it takes to fade to silence. | The scene's fade out, when it goes out with the picture; 1 s when "Goes out at" is set |
@@ -122,7 +123,7 @@ Select the Music or the Ambience block. The music plays once; the ambience repea
 - **Fades go up to 10 s**, and a fade is never longer than what's heard.
 - **Music shorter than its place** stops where its file ends, with only the short fade every sound has: "Fade out" applies where "Goes out at" (or the picture) ends it, not where it runs out. Set "Goes out at" before the file's end to give it a real fade.
 - **Times you set stay put.** "Comes in at" and "Goes out at" are seconds from the scene's start, so trimming a shot afterwards doesn't move them. Left empty, they follow the picture whatever is trimmed.
-- **Dragging.** The music's block moves it; dragged back to the picture's start, it follows the picture again. Dragged before the picture's start, its beginning is left behind ("Starts, into its file" grows). Its edges change when it comes in and goes out, with its sound staying where it is. The ambience fills its place whatever is done, so dragging its block slides its sound instead.
+- **Dragging.** The music's block moves it; dragged back to the picture's start, it follows the picture again. Dragged before the picture's start, its beginning is left behind ("Starts, into its file" grows). Its edges change when it comes in and goes out, with its sound staying where it is; its end dragged to where the picture, or the end card held after it, ends follows it again. The ambience fills its place whatever is done, so dragging its block slides its sound instead.
 
 ## A transition
 

@@ -74,7 +74,7 @@ A scene's `editing` (`server/production/models.py`) holds how it's put together,
 - **Levels that change.** A level is one value for the whole sound: the music can't swell at the end, or drop for a moment, other than under lines.
 - **More than one piece of music.** A scene has one music take and one ambience; a spot that changes music halfway needs two scenes.
 - **Beds that follow the shots.** The music's and ambience's times are seconds from the scene's start, so trimming a shot afterwards doesn't move them ("the music goes out as shot 4 starts").
-- **Snapping.** A dragged block doesn't catch on the playhead, a cut or another block's edge.
+- **Catching while the time is moved.** Dragged blocks catch on the playhead, but the time dragged along the ruler doesn't catch on cuts.
 - **Speed.** A clip can't be slowed down or sped up to fit.
 - **A preview at the finished loudness.** The editor's preview isn't brought to the project's loudness standard, so it's quieter or louder than the scene that's made.
 - **Where the captions appear.** The editor shows where the end card is and how it looks, but not the captions over the picture.

@@ -42,7 +42,8 @@ const STAGE: {
   inputs: { staging: Omit<FakeStaging, "shots"> & { shots: Record<string, Partial<FakeShotStaging> & { camera: FakeCamera }> } };
   parts: {
     room: { size: number[] };
-    parts: { kind: string; image?: string | null }[];
+    look: object;
+    parts: { kind: string; name: string; image?: string | null }[];
     shots: Record<string, { character: string | null }[]>;
   };
 } = JSON.parse(readFileSync(new URL("../../server/tests/stage_scene.json", import.meta.url), "utf8"));
@@ -116,6 +117,8 @@ type Project = {
   images: Record<string, { bytes: number; png: boolean }>;
   // A location's ID -> whether its set is made, for a project staged in 3D (one take at most).
   sets?: Record<string, boolean>;
+  // The locations whose set is turned off.
+  setsOff?: string[];
 };
 
 // What the API keeps of a project besides what /__state shows: when it was created, its saves, the model of each
@@ -946,6 +949,9 @@ function madeFrom(scene: FakeScene, step: string, at: FakeTarget): Pick<FakeTake
     const take = scene.slots[slotKey("keyframe", matched)]?.selected;
     return { inputs: take ? [{ output: slotKey("keyframe", matched), take }] : [], left_out: [] };
   }
+  // A staging is made from its location's set.
+  const staged = step === "staging" && scriptOf(scene)?.shots.find((each) => each.location)?.location;
+  if (staged) return { inputs: [{ output: `set/location/${staged}`, take: 1 }], left_out: [] };
   if (step !== "video") return { inputs: [], left_out: [] };
   const keyframe = scene.slots[slotKey("keyframe", at)];
   const references = [
@@ -1269,17 +1275,14 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
   ].map((at) => ["reference_image", at]);
   // A project staged in 3D: the scene is staged at the location of its shots, in the location's set; each shot there
   // gets a plate, which its keyframe is drawn on with its characters' images (not the location's).
-  const location = project.workflowChoices.staging === "three_d" ? shots.find((shot) => shot.location)?.location : undefined;
+  // One whose set is turned off stages nothing, and the scene doesn't list the set.
+  const at3D = project.workflowChoices.staging === "three_d" ? shots.find((shot) => shot.location)?.location : undefined;
+  const location = at3D && !project.setsOff?.includes(at3D) ? at3D : undefined;
   const setAt = location ? target({ asset_kind: "location", asset_id: location }) : null;
   if (location && setAt) {
-    const image: [string, FakeTarget] = ["reference_image", target({ asset_kind: "location", asset_id: location })];
-    const made = project.sets?.[location] ?? false;
-    const ready = satisfied(...image);
-    rows.push({ step: "set", target: setAt, state: made ? "done" : "pending", ready, takes: made ? 1 : 0,
-                selected: made ? 1 : null, message: null, needs: null, refusal: null, settings: {},
-                waits_for: made || ready ? [] : [{ step: image[0], target: image[1] }], remade_after: [],
-                other_model: null, made_from: [], failed_again: false, seed: null, seed_from: null });
-    add("staging", sceneTarget, false, scripted && made, null, [["set", setAt]]);
+    const set = setRow(project, location);
+    rows.push(set);
+    add("staging", sceneTarget, false, scripted && set.state === "done", null, [["set", setAt]]);
   }
   for (const shot of shots) {
     const at = target({ scene: scene.number, shot: shot.id });
@@ -1438,6 +1441,19 @@ function stagingOf(scene: FakeScene): FakeStaging {
   return { ...staging, location: location!, shots: Object.fromEntries(staged) };
 }
 
+/** Where a location's set stands: it waits for the location's main image, and one that's turned off has no take in use. */
+function setRow(project: Project, location: string): FakeStatus {
+  const at = target({ asset_kind: "location", asset_id: location });
+  const [made, off] = [project.sets?.[location] ?? false, project.setsOff?.includes(location) ?? false];
+  const ready = `location/${location}` in project.images;
+  const name = entryOf(project, "location", location).name;
+  return { step: "set", target: at, state: off ? "skipped" : made ? "done" : "pending", ready, takes: made ? 1 : 0,
+           selected: made && !off ? 1 : null, message: off ? `${name} needs no set: its shots are drawn as without staging` : null,
+           needs: null, refusal: null, settings: off ? { needed: false } : {},
+           waits_for: off || made || ready ? [] : [{ step: "reference_image", target: at }], remade_after: [],
+           other_model: null, made_from: [], failed_again: false, seed: null, seed_from: null };
+}
+
 /** The scene's staging in use, or null while it has none. */
 function stagingInUse(scene: FakeScene): FakeStaging | null {
   const slot = scene.slots.staging;
@@ -1449,12 +1465,18 @@ function ensureStaged(project: Project): void {
   if (project.workflowChoices.staging !== "three_d") throw new HttpError(400, "Staging isn't part of this film's workflow (Film)");
 }
 
-/** What there is to draw of the scene's staging, as GET .../staging/parts gives it: a wall's picture only once its image is made. */
+/** The shared scene's set, for a location: a wall's picture only once the image it's cut out of is made. */
+function partsIn(project: Project, location: string) {
+  const made = (image: string | null | undefined) => ["location", location, image].filter(Boolean).join("/") in project.images;
+  // The fake keeps one take of each reference image.
+  return STAGE.parts.parts.filter((part) => part.kind !== "picture" || made(part.image))
+    .map((part) => (part.kind === "picture" ? { ...part, take: 1 } : part));
+}
+
+/** What there is to draw of the scene's staging, as GET .../staging/parts gives it. */
 function stagingParts(project: Project, scene: FakeScene) {
   const staging = stagingInUse(scene);
   if (!staging) throw new HttpError(409, `Scene ${scene.number} has no staging yet`);
-  const made = (image: string | null | undefined) =>
-    ["location", staging.location, image].filter(Boolean).join("/") in project.images;
   const shots = (scriptOf(scene)?.shots ?? []).filter((shot) => staging.shots[shot.id!]).map((shot) => {
     const people = STAGE.parts.shots[shot.id!] ?? STAGE.parts.shots.shot_01;
     return [shot.id, people.filter(({ character }) => character === null || shot.characters.includes(character))];
@@ -1462,9 +1484,7 @@ function stagingParts(project: Project, scene: FakeScene) {
   return {
     ...STAGE.parts,
     take: scene.slots.staging.selected,
-    // The fake keeps one take of each reference image.
-    parts: STAGE.parts.parts.filter((part) => part.kind !== "picture" || made(part.image))
-      .map((part) => (part.kind === "picture" ? { ...part, take: 1 } : part)),
+    parts: partsIn(project, staging.location),
     shots: Object.fromEntries(shots),
   };
 }
@@ -3017,18 +3037,46 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async (_request, [projectId, number]) => [200, sceneStatus(projectOf(projectId), sceneOf(projectId, Number(number)))],
     "active",
   ],
-  // A project staged in 3D: a location's set (the asset routes with ?step=set; one take at most), a scene's staging and
-  // what there is to draw of it, and the pictures of them, which are the fake's image.
+  // A project staged in 3D: a location's set (the asset routes with ?step=set; one take at most), a scene's staging,
+  // what there is to draw of either, and the pictures of them, which are the fake's image.
   [
     "GET",
     /^\/projects\/([\w-]+)\/assets\/location\/([\w-]+)\?step=set$/,
     async (_request, [projectId, id]) => {
       const project = projectOf(projectId);
       entryOf(project, "location", id);
-      const made = project.sets?.[id] ?? false;
-      const take = { number: 1, content: { room: { width: 6, depth: 8, height: 3 }, shapes: [] }, prompt: "", source: "generated",
+      const { selected, settings, takes } = setRow(project, id);
+      const camera = { position: [3, 0.3, 1.6], look_at: [2.8, 8, 1], vertical_fov: 40 };
+      const cameras = [null, ...(project.extraImages[`location/${id}`] ?? [])].map((image) => ({ image: image?.id ?? "main", ...camera }));
+      const take = { number: 1, content: { room: { width: 6, depth: 8, height: 3 }, shapes: [], cameras }, prompt: "", source: "generated",
                      duration_seconds: null, seed: null, model: "fake/pretend", inputs: null, left_out: [], created_at: null };
-      return [200, { status: {}, slot: { takes: made ? [take] : [], selected: made ? 1 : null, error: null, seed: null, settings: {} } }];
+      return [200, { status: {}, slot: { takes: takes ? [take] : [], selected, error: null, seed: null, settings } }];
+    },
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/projects\/([\w-]+)\/assets\/location\/([\w-]+)\/settings\?step=set$/,
+    async (request, [projectId, id]) => {
+      const project = projectOf(projectId);
+      entryOf(project, "location", id);
+      ensureEditable(projectId, isOutput("set", target({ asset_kind: "location", asset_id: id })));
+      const { needed = true } = (await readJson(request)) as { needed?: boolean };
+      project.setsOff = [...(project.setsOff ?? []).filter((each) => each !== id), ...(needed ? [] : [id])];
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/locations\/([\w-]+)\/set\/parts$/,
+    async (_request, [projectId, id]) => {
+      const project = projectOf(projectId);
+      const { selected } = setRow(project, id);
+      if (!selected) throw new HttpError(409, `${entryOf(project, "location", id).name} has no set yet`);
+      // The set alone, without what the staging put in it.
+      const parts = partsIn(project, id).filter((part) => part.name !== "Radio");
+      return [200, { take: selected, room: STAGE.parts.room, look: STAGE.parts.look, parts }];
     },
     "active",
   ],
@@ -3587,7 +3635,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
           }),
         ),
       );
-      return [200, rows];
+      const staged = project.workflowChoices.staging === "three_d";
+      return [200, [...rows, ...(staged ? project.locations.map(({ id }) => setRow(project, id)) : [])]];
     },
     "active",
   ],

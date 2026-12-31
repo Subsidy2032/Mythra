@@ -53,6 +53,7 @@ import {
   type StepCount,
   type StepProgress,
 } from "@/lib/scene-board";
+import { setStep } from "@/lib/workflow";
 import { apiJob } from "@/test/models";
 import { apiEntry, apiProject } from "@/test/projects";
 import { RULES } from "@/test/rules";
@@ -1187,6 +1188,11 @@ const STAGED: StepInfo[] = [
   { name: "plate", label: "Plate", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, croppable: false, settings: [], frame: null, from_picture: false },
   ...STEPS.slice(STEPS.findIndex((step) => step.name === "keyframe")),
 ];
+
+it("finds the step that makes a location's set, where scenes are staged in 3D", () => {
+  expect(setStep(STAGED)?.name).toBe("set");
+  expect(setStep(STEPS)).toBeUndefined();
+});
 
 it("puts a staging beside the script, and asks for the images a set it waits for is made from", () => {
   const town = status("reference_image", { scene: null, asset_kind: "location", asset_id: "town" }, { state: "pending", selected: null, takes: 0 });

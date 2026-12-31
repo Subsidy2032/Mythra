@@ -1435,7 +1435,10 @@ export function setReferenceSeed(
   return request(path, { method: "PUT", token, body: { seed } });
 }
 
-/** Where every reference image of the bible stands: each character's, location's and prop's, main image first. */
+/**
+ * Where every reference image of the bible stands: each character's, location's and prop's, main image first; then, for
+ * a project staged in 3D, each location's set, one that's turned off too.
+ */
 export function listReferences(token: string, projectId: string): Promise<SlotStatus[]> {
   return request(`/projects/${encodeURIComponent(projectId)}/assets`, { token });
 }
@@ -1929,6 +1932,21 @@ export type StagingParts = {
     edges: { degrees: number; colour: string; room_colour: string };
   };
 };
+
+/** What there is to draw of a location's set alone, with no one in it; take is the set's take it's of. */
+export type LocationParts = Pick<StagingParts, "take" | "room" | "parts" | "look">;
+
+/** What there is to draw of a location's set in use; 409 while it has none. */
+export function getSetParts(token: string, projectId: string, location: string): Promise<LocationParts> {
+  const path = `/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(location)}/set/parts`;
+  return request(path, { token });
+}
+
+/**
+ * A location's set, as its takes have it, of which only this is read here: the reference images (by ID, "main" for the
+ * main one) whose camera it says the place of. What there is to draw of it is in LocationParts.
+ */
+export type LocationSet = { cameras?: { image: string }[] };
 
 /** Adds a file made elsewhere as a new take, in use from then on; a sound's length is read from it. */
 export function uploadTake(token: string, projectId: string, slot: SlotRef, file: Blob, fileName: string): Promise<Slot> {

@@ -1,10 +1,12 @@
 "use client";
 
-import { useCallback, useId, useLayoutEffect, type RefObject } from "react";
+import { useCallback, useId, useLayoutEffect, useState, type RefObject } from "react";
 
-import type { StagedPerson, StagingCamera, StagingParts, WallPicture } from "@/lib/api";
+import type { StagedPerson, StagingCamera, WallPicture } from "@/lib/api";
 import { referenceUrl } from "@/lib/files";
+import { sameValue } from "@/lib/same-value";
 import type { Viewpoint } from "@/lib/stage-room";
+import type { StageParts } from "@/lib/stage-scene";
 
 import styles from "./room-view.module.css";
 import { useDrawing } from "./use-drawing";
@@ -16,12 +18,13 @@ const NOBODY: StagedPerson[] = [];
  * A location's set from outside, turned and zoomed by hand (src/lib/stage-room.ts, loaded as it's shown): the
  * room, with these people in it and this camera marked, if any (aspect: its picture's width over its height). label:
  * what a screen reader says it is. instead: what's said in its place where it can't be drawn. place: where it's seen
- * from, which the page keeps, so it's seen from there when it's opened again.
+ * from, which the page keeps, so it's seen from there when it's opened again. The parts come anew with every refresh of
+ * the page, while something is being made: it's drawn again only once they say something else.
  */
 export function RoomView({
   projectId,
   location,
-  parts,
+  parts: given,
   people = NOBODY,
   camera = null,
   aspect = 1,
@@ -31,7 +34,7 @@ export function RoomView({
 }: {
   projectId: string;
   location: string;
-  parts: StagingParts;
+  parts: StageParts;
   people?: StagedPerson[];
   camera?: StagingCamera | null;
   aspect?: number;
@@ -40,6 +43,8 @@ export function RoomView({
   place: RefObject<Viewpoint | null>;
 }) {
   const name = useId();
+  const [parts, setParts] = useState(given);
+  if (!sameValue(parts, given)) setParts(given);
   const load = useCallback(async () => {
     const { openRoom } = await import("@/lib/stage-room");
     const urlOf = (part: WallPicture) => referenceUrl(projectId, "location", location, part.take, part.image);

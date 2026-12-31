@@ -8,7 +8,7 @@ instead (its status, takes, jobs, changes and settings), which is made from all 
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, UploadFile
+from fastapi import APIRouter, Body, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 
 from server.api.deps import (
@@ -26,7 +26,8 @@ from server.api.schemas import AssetOut, ChangeRequest, ExtraImageCreate, ExtraI
 from server.production.dependents import Dependent
 from server.production.jobs import Job
 from server.production.models import AssetKind, ChangeReferences, ExtraImage, Slot
-from server.production.pipeline import SlotStatus
+from server.production.parts import LocationParts
+from server.production.pipeline import SET_VIEW_SIZE, SlotStatus
 from server.production.staging import Set
 
 router = APIRouter(tags=["assets"])
@@ -39,7 +40,7 @@ REFERENCES = "reference_image"
 @router.get(ASSETS)
 def list_assets(project_id: str, pipeline: PipelineDep) -> list[SlotStatus]:
     """The status of every reference image: each character's, then each location's and prop's, the main image before
-    the extra ones."""
+    the extra ones; then, for a project staged in 3D, of each location's set (one that's turned off is skipped)."""
     return pipeline.references(project_id)
 
 
@@ -180,11 +181,25 @@ def edit_set(project_id: str, location_id: str, body: Set, pipeline: PipelineDep
     pipeline.edit_set(project_id, location_id, body)
 
 
+@router.get(LOCATION_SET + "/parts")
+def set_parts(project_id: str, location_id: str, pipeline: PipelineDep) -> LocationParts:
+    """What there is to draw of the location's set in use, for a client that draws it itself: the room, the set's
+    shapes and the pictures on its walls, and how it's lit, as a staging's /staging/parts says them. 409 while there's
+    no set."""
+    return pipeline.set_parts(project_id, location_id)
+
+
 @router.get(LOCATION_SET + "/view", response_class=Response)
-def set_view(project_id: str, location_id: str, pipeline: PipelineDep, scene: SceneNumber | None = None) -> Response:
+def set_view(
+    project_id: str, location_id: str, pipeline: PipelineDep, scene: SceneNumber | None = None,
+    image: str | None = None, size: Annotated[int, Query(ge=64, le=SET_VIEW_SIZE)] = SET_VIEW_SIZE,
+) -> Response:
     """The set seen from straight above, as a PNG, the back wall at the top; with ?scene=, that scene's staging as
-    it starts: its characters in their colours, the extras in grey."""
-    return Response(pipeline.set_view(project_id, location_id, scene), media_type="image/png")
+    it starts: its characters in their colours, the extras in grey. With ?image= instead (one of the location's
+    reference images by its ID, main for the main one), the empty set from where the set says that image's camera
+    stood, in the image's own shape; 404 for one the set has no camera of, 409 while it has no take. size: how long
+    the picture's longer side is, in pixels."""
+    return Response(pipeline.set_view(project_id, location_id, scene, image=image, size=size), media_type="image/png")
 
 
 @router.put(ASSET + "/seed", status_code=204, dependencies=[AssetFree])

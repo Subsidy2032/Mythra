@@ -5,7 +5,7 @@ import pytest
 from pydantic_core import to_jsonable_python
 from stage_scene import PROJECT, SCENE, SET, STAGING, current, staging_parts
 
-from server.production.parts import Box, Cylinder, WallPicture, of_staging
+from server.production.parts import Box, Cylinder, WallPicture, of_location, of_staging
 from server.production.staging import Extra, Person, ShotStaging
 
 BOTH = {"shot_01": ["mara"], "shot_02": ["mara"]}
@@ -37,6 +37,16 @@ def test_every_part_of_the_shared_scene_is_seen():
 
 def test_the_shared_scenes_parts_are_what_the_api_says():
     assert to_jsonable_python(staging_parts()) == SCENE["parts"]
+
+
+def test_a_set_alone_has_the_same_parts():
+    found = to_jsonable_python(of_location(SET, SCENE["inputs"]["images"], 3))
+
+    # All but the radio, which the staging put there.
+    said = SCENE["parts"]
+    assert found == {"take": 3, "room": said["room"], "look": said["look"],
+                     "parts": [part for part in said["parts"] if part["name"] != "Radio"]}
+    assert len(found["parts"]) == len(said["parts"]) - 1
 
 
 def test_someone_a_shot_moves_is_moved_there_alone():

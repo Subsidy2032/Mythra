@@ -36,7 +36,7 @@ import { sceneOrder } from "@/lib/scene-order";
 import { scriptsBeforeRules } from "@/lib/script-change";
 import { getSessionToken, requireUser } from "@/lib/session";
 import { modelsThatCantRun, type ModelThatCantRun } from "@/lib/step-models";
-import { capitalized, rulesFor } from "@/lib/workflow";
+import { capitalized, rulesFor, setStep } from "@/lib/workflow";
 
 import { ApplyRules } from "./apply-rules";
 import { DeleteProject } from "./delete-project";
@@ -57,8 +57,9 @@ export const metadata: Metadata = {
 /**
  * The project's page: which of its steps' models can't run here, if any, its scenes, each opening its storyboard, with
  * a way to move it among them, to apply the project's rules to the scripts written before them, to add another, and to
- * restore those deleted, the whole film they make (where the workflow joins them), its reference images, and its graphics
- * for end cards; and over them all, a way to edit the project and to delete it.
+ * restore those deleted, the whole film they make (where the workflow joins them), its reference images (and its
+ * locations' sets, where it's staged in 3D), and its graphics for end cards; and over them all, a way to edit the project
+ * and to delete it.
  */
 export default async function ProjectPage({ params, searchParams }: PageProps<"/projects/[id]">) {
   await requireUser();
@@ -159,9 +160,10 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
               <p className={controls.hint}>
                 How each character, place and object looks. Every {names.scene}&apos;s keyframes and videos are drawn
                 from these.
+                {setStep(rules.steps) && " A place's set is a simple 3D model of it, which its shots are drawn in."}
               </p>
             </header>
-            <References project={project} references={references} jobs={jobs} />
+            <References project={project} references={references} jobs={jobs} steps={rules.steps} />
           </section>
 
           <section className={styles.part} aria-labelledby="graphics">

@@ -176,6 +176,93 @@ test("the edit form's jobs can be stopped, which sends nothing of the form", asy
   await expect(page.getByLabel(/^Title/)).toHaveValue("Night Signal at Dawn");
 });
 
+test("a save keeps what a script added since the edit form was opened, and the form says so", async ({
+  page,
+  request,
+}) => {
+  const call = await savedProject(request);
+  await call("POST", "/projects/night-signal/scenes", { data: { direction: "Mara meets Jonah" } });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "script" } });
+  await moveJobs(request, "start");
+  await openEditor(page);
+  await expect(jobsBar(page)).toContainText("Script · Scene 1");
+  const save = page.getByRole("button", { name: "Save changes" });
+  await expect(save).toBeDisabled();
+  await page.getByRole("group", { name: "Character 1" }).getByLabel(/^Description/).fill("A weary keeper");
+  await page.getByRole("group", { name: "Document 2" }).getByRole("button", { name: "Remove document" }).click();
+
+  // The script brings Jonah, with an image, and another view of Mara.
+  const takes = { multipart: { file: { name: "new.png", mimeType: "image/png", buffer: await png() } } };
+  await call("POST", "/projects/night-signal/characters", { data: { name: "Jonah", description: "Her brother" } });
+  await call("POST", "/projects/night-signal/assets/character/jonah/takes", takes);
+  await call("POST", "/projects/night-signal/assets/character/mara/images", { data: { label: "Behind" } });
+  await call("POST", "/projects/night-signal/assets/character/mara/takes?image=behind", takes);
+  await moveJobs(request, "finish");
+  await expect(jobsBar(page)).toBeHidden();
+  await expect(
+    page.getByText('Added since this was opened, and kept when you save: Mara\'s image "Behind" and Jonah.'),
+  ).toBeVisible();
+
+  await save.click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  const [project] = (await apiState(request)).projects;
+  expect(project.characters.map(({ name, description }: Record<string, string>) => [name, description])).toEqual([
+    ["Mara", "A weary keeper"],
+    ["Jonah", "Her brother"],
+  ]);
+  expect(Object.keys(project.images)).toEqual([
+    ...["character/mara", "character/mara/side", "character/jonah", "character/mara/behind"],
+  ]);
+  // What was removed from the form still goes.
+  expect(project.documents.map(({ id }: { id: string }) => id)).toEqual(["brief"]);
+});
+
+test("a save sent again after it stopped halfway adds nothing twice, and keeps what a script added in between", async ({
+  page,
+  request,
+}) => {
+  const call = await savedProject(request);
+  await openEditor(page);
+  await page.getByRole("button", { name: "Add location" }).click();
+  await page.getByRole("group", { name: "Location 2" }).getByLabel(/^Name/).fill("Harbour");
+  await page.getByRole("button", { name: "Add rule" }).click();
+  await page.getByRole("textbox", { name: "Rule 1" }).fill("Nobody smiles.");
+
+  // A script asked for in another tab, which this page doesn't know of. Of the save, the fake API takes the harbour
+  // and refuses the rules.
+  await call("POST", "/projects/night-signal/scenes", { data: { direction: "Mara meets Jonah" } });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "script" } });
+  await moveJobs(request, "start");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(formError(page)).toContainText("Changes before it were saved");
+  await call("POST", "/projects/night-signal/characters", { data: { name: "Jonah", description: "Her brother" } });
+  // The script shows the harbour at night too, and its picture is made.
+  const file = { name: "night.png", mimeType: "image/png", buffer: await png() };
+  await call("POST", "/projects/night-signal/assets/location/harbour/images", { data: { label: "Night" } });
+  await call("POST", "/projects/night-signal/assets/location/harbour/takes?image=night", { multipart: { file } });
+  await moveJobs(request, "finish");
+
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  const [project] = (await apiState(request)).projects;
+  expect(project.locations.map(({ id }: { id: string }) => id)).toEqual(["lighthouse", "harbour"]);
+  expect(Object.keys(project.images)).toContain("location/harbour/night");
+  expect(project.characters.map(({ id }: { id: string }) => id)).toEqual(["mara", "jonah"]);
+  expect(project.rules).toEqual(["Nobody smiles."]);
+});
+
+test("the edit form doesn't say that an image is kept of a character removed from it", async ({ page, request }) => {
+  const call = await savedProject(request);
+  await voicesQueued(call, request);
+  await moveJobs(request, "start");
+  await openEditor(page);
+  await page.getByRole("group", { name: "Character 1" }).getByRole("button", { name: "Remove character" }).click();
+  await call("POST", "/projects/night-signal/assets/character/mara/images", { data: { label: "Behind" } });
+  await call("POST", "/projects/night-signal/characters", { data: { name: "Jonah", description: "Her brother" } });
+  await moveJobs(request, "finish");
+  await expect(page.getByText(/kept when you save/)).toHaveText("Added since this was opened, and kept when you save: Jonah.");
+});
+
 /**
  * Says the scripts of scenes 1 and 3 show Mara, scene 3's her side view, and scene 1's uses the theme as music. Scene 2
  * is deleted, so they're the project's first and second scenes.

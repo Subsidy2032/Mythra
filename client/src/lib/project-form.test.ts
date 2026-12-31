@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Model, ProjectRules } from "@/lib/api";
 import {
+  addedSince,
   changedSeeds,
   changedStepModels,
   chosenModel,
@@ -23,12 +24,15 @@ import {
   modelsInUse,
   nameWords,
   randomSeed,
+  removedItems,
+  savedItems,
   sizeError,
   stepModels,
   suggestionRequest,
   toFormData,
   uploadLimit,
   validateProject,
+  withAdded,
   workflowModels,
   type EntryInput,
   type OwnModels,
@@ -62,6 +66,7 @@ const PROJECT: ProjectInput = {
   tracks: [],
   documents: [],
   rules: [],
+  openedWith: [],
   narratorVoice: "",
   narratorVoiceSample: null,
   narratorVoiceConsent: false,
@@ -226,8 +231,77 @@ describe("form data of a project being edited", () => {
       ],
       tracks: [track("Theme", null, { id: "theme" })],
       documents: [{ id: "brief", name: "Brief", text: "Quiet." }, { name: "Notes", text: "More." }],
+      openedWith: ["character/mara", "character/mara/side", "rule/Mara sits at the head.\nNobody smiles."],
     };
     expect(fromFormData(toFormData(input))).toEqual(input);
+  });
+});
+
+describe("what a project has saved", () => {
+  const lists = {
+    ...{ props: [], tracks: [], documents: [{ id: "brief", name: "Brief" }], rules: ["Nobody smiles."] },
+    characters: [
+      { id: "mara", name: "Mara", extraImages: [{ id: "side", label: "Side" }, { label: "Back" }] },
+      { name: "The Captain" },
+    ],
+    locations: [{ id: "pier", name: "Pier" }],
+  };
+
+  it("names the saved items, not the form's new ones", () => {
+    expect([...savedItems(lists)]).toEqual([
+      ["character/mara", "Mara"],
+      ["character/mara/side", 'Mara\'s image "Side"'],
+      ["location/pier", "Pier"],
+      ["document/brief", "Brief"],
+      ["rule/Nobody smiles.", "Nobody smiles."],
+    ]);
+  });
+
+  it("names what was added since, an added entry without its images", () => {
+    const known = [...savedItems(lists).keys()];
+    const none = new Set<string>();
+    expect(addedSince(lists, known, none)).toEqual([]);
+    const [mara] = lists.characters;
+    const jonah = { id: "jonah", name: "Jonah", extraImages: [{ id: "wet", label: "Wet" }] };
+    const behind = { ...mara, extraImages: [...mara.extraImages!, { id: "behind", label: "Behind" }] };
+    const now = { ...lists, characters: [behind, jonah] };
+    expect(addedSince(now, known, none)).toEqual(['Mara\'s image "Behind"', "Jonah"]);
+    // Mara was removed from the form, so saving it deletes the image with her.
+    expect(addedSince(now, known, new Set(["character/mara"]))).toEqual(["Jonah"]);
+  });
+
+  it("takes what a failed save added as the form's own, by name", () => {
+    const none = { characters: [], locations: [], props: [], tracks: [], documents: [], rules: [] };
+    const image = (label: string, id?: string) => ({ ...(id && { id }), label });
+    const project = {
+      ...none,
+      characters: [
+        { id: "mara", name: "Mara", extraImages: [image("Back", "back")] },
+        { id: "jonah", name: "Jonah", extraImages: [image("Wet", "wet"), image("Behind", "behind")] },
+        { id: "kane", name: "Kane", extraImages: [] },
+      ],
+      documents: [{ id: "notes", name: "Notes" }],
+    };
+    const form = {
+      ...none,
+      characters: [
+        { id: "mara", name: "Mara", extraImages: [image("back")] },
+        { name: "jonah ", extraImages: [image("Wet")] },
+        { name: "Kane", extraImages: [] },
+      ],
+      documents: [{ name: "Notes, again" }],
+    };
+    const added = ["character/mara/back", "character/jonah", "character/jonah/wet", "document/notes"];
+    const { characters, documents } = withAdded(form, project, added);
+    expect(characters.map(({ id, extraImages }) => [id, extraImages.map((each) => each.id)])).toEqual([
+      ["mara", ["back"]],
+      ["jonah", ["wet"]],
+      // Another tab's, not the form's.
+      [undefined, []],
+    ]);
+    // Renamed since, so it's a new one, and what the failed save added goes.
+    expect(documents).toEqual([{ name: "Notes, again" }]);
+    expect([...removedItems(withAdded(form, project, added), ["character/mara"], added)]).toEqual(["document/notes"]);
   });
 });
 

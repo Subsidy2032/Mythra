@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 
-import { errorState, readablePng, type SaveState } from "@/lib/action-errors";
+import { errorState, readablePng, type ProjectSaveState } from "@/lib/action-errors";
 import {
   addBibleEntry,
   addDocument,
@@ -40,8 +40,10 @@ import {
   changedStepModels,
   ENTRY_LABELS,
   fromFormData,
+  removedItems,
   speakingType,
   validateProject,
+  withAdded,
   type EntryInput,
   type EntryKind,
   type ProjectInput,
@@ -61,23 +63,33 @@ const isEmpty = (fields: object) => Object.keys(fields).length === 0;
  * it deletes what was removed from the form (characters, locations, props, their extra images, tracks and documents),
  * then changes the project's fields, its steps' models (only those of the types chosen in the form) and its models'
  * seeds, its characters, locations and props (adding new ones, setting their seeds, uploading the images chosen, setting
- * voices), the narrator's voice, and its tracks (with new audio, if chosen) and documents.
+ * voices), the narrator's voice, its tracks (with new audio, if chosen) and documents, and its rules. What was removed is
+ * what the form was opened with (openedWith) and no longer has: what was added to the project since stays.
  *
- * Each change is its own request, so one that fails leaves those before it saved, and the error says so. Sending the
- * form again can't add anything twice: what the failed save added isn't in the form, so it's deleted and added afresh.
- * It also sets the models of a type's steps that the failed save didn't get to.
+ * Each change is its own request, so one that fails leaves those before it saved, and the error says so. The form
+ * doesn't have what the failed save added as saved, so the state returned names it (added), and sending the form again,
+ * which gives that state back, goes on with it (withAdded) rather than add it twice. It also sets the models of a type's
+ * steps that the failed save didn't get to.
  */
-export async function saveProject(projectId: string, _state: SaveState, formData: FormData): Promise<SaveState> {
+export async function saveProject(
+  projectId: string,
+  state: ProjectSaveState,
+  formData: FormData,
+): Promise<ProjectSaveState> {
   const token = await getSessionToken();
   if (!token) redirect("/login");
   const input = fromFormData(formData);
+  // What failed saves of this form added, and this one as it goes on. Every error is returned with it, one that comes
+  // before anything is changed too, or the next save wouldn't know of it.
+  const added = new Set(state?.added);
+  const failed = (error: string): ProjectSaveState => (added.size ? { error, added: [...added] } : { error });
   const [rules, workflow] = await Promise.all([
     getProjectRules(token),
     getResolvedWorkflow(token, input.workflow, input.workflowChoices).catch(() => null),
   ]);
-  if (!workflow) return { error: "Choose a workflow" };
+  if (!workflow) return failed("Choose a workflow");
   const invalid = validateProject(input, rules);
-  if (invalid) return { error: invalid };
+  if (invalid) return failed(invalid);
 
   // Converted before anything is saved, so a bad file doesn't leave the project half-saved.
   const pngs = new Map<File, Uint8Array>();
@@ -90,7 +102,7 @@ export async function saveProject(projectId: string, _state: SaveState, formData
       ];
       for (const { file, what } of images) {
         const png = await readablePng(file);
-        if (png === undefined) return { error: `${what} can't be read` };
+        if (png === undefined) return failed(`${what} can't be read`);
         if (file && png) pngs.set(file, png);
       }
     }
@@ -100,16 +112,16 @@ export async function saveProject(projectId: string, _state: SaveState, formData
   try {
     project = await getProject(token, projectId);
   } catch (error) {
-    return errorState(error);
+    return failed(errorState(error).error);
   }
   try {
-    await saveChanges(token, project, input, rules.model_steps, speakingType(workflow, rules), pngs);
+    await saveChanges(token, project, input, rules.model_steps, speakingType(workflow, rules), pngs, added);
   } catch (error) {
-    const state = errorState(error);
+    const { error: why } = errorState(error);
     // Every change saves the project, which counts its versions.
     const now = await getProject(token, projectId).catch(() => project);
-    if (now.version === project.version) return state;
-    return { error: `${asSentence(state.error)} Changes before it were saved: reload the page to see the project as it is now.` };
+    if (now.version === project.version) return failed(why);
+    return failed(`${asSentence(why)} Changes before it were saved: reload the page to see the project as it is now.`);
   }
   redirect(`/projects/${encodeURIComponent(projectId)}`);
 }
@@ -122,16 +134,15 @@ function entryLists(input: ProjectInput): [EntryKind, EntryInput[]][] {
   ];
 }
 
-/** IDs of the saved items the form still has, which aren't to be deleted. */
-const keptIds = (items: { id?: string }[]) => new Set(items.flatMap((item) => (item.id ? [item.id] : [])));
-
+/** added: what the form's failed saves added, as savedItems names it; what this one adds goes in as it's added. */
 async function saveChanges(
   token: string,
   project: Project,
-  input: ProjectInput,
+  sent: ProjectInput,
   modelSteps: Record<string, string>,
   speaking: string | null,
   pngs: Map<File, Uint8Array>,
+  added: Set<string>,
 ) {
   const projectId = project.id;
   const savedLists: Record<EntryKind, BibleEntry[]> = {
@@ -140,27 +151,28 @@ async function saveChanges(
     prop: project.props,
   };
 
+  const listed = (entries: BibleEntry[]) => entries.map((entry) => ({ ...entry, extraImages: entry.extra_images }));
+  const { characters, locations, props } = project;
+  const now = { ...project, characters: listed(characters), locations: listed(locations), props: listed(props) };
+  const input = withAdded(sent, now, [...added]);
+  const removed = removedItems(input, input.openedWith, [...added]);
+
   // Removed ones first, so a new one can take a removed one's name. A deleted entry's tracks become the project's,
   // as the form shows them.
-  for (const [kind, entries] of entryLists(input)) {
-    const kept = keptIds(entries);
+  for (const [kind] of entryLists(input)) {
     for (const saved of savedLists[kind]) {
-      if (!kept.has(saved.id)) {
+      if (removed.has(`${kind}/${saved.id}`)) {
         await deleteBibleEntry(token, projectId, kind, saved.id);
         continue;
       }
-      const keptImages = keptIds(entries.find((entry) => entry.id === saved.id)!.extraImages ?? []);
       for (const image of saved.extra_images) {
-        if (!keptImages.has(image.id)) await deleteExtraImage(token, projectId, kind, saved.id, image.id);
+        if (!removed.has(`${kind}/${saved.id}/${image.id}`)) continue;
+        await deleteExtraImage(token, projectId, kind, saved.id, image.id);
       }
     }
   }
-  const keptTracks = keptIds(input.tracks);
-  for (const track of project.tracks) if (!keptTracks.has(track.id)) await deleteTrack(token, projectId, track.id);
-  const keptDocuments = keptIds(input.documents);
-  for (const document of project.documents) {
-    if (!keptDocuments.has(document.id)) await deleteDocument(token, projectId, document.id);
-  }
+  for (const { id } of project.tracks) if (removed.has(`track/${id}`)) await deleteTrack(token, projectId, id);
+  for (const { id } of project.documents) if (removed.has(`document/${id}`)) await deleteDocument(token, projectId, id);
 
   const fields = changed(
     {
@@ -213,6 +225,7 @@ async function saveChanges(
         current = isEmpty(fields) ? saved : await updateBibleEntry(token, projectId, kind, saved.id, fields);
       } else {
         current = await addBibleEntry(token, projectId, kind, { name, description, ...mustMatch });
+        added.add(`${kind}/${current.id}`);
       }
       ids[kind].push(current.id);
       // A must-match prop's is left out by the form, so a seed it had goes.
@@ -231,6 +244,7 @@ async function saveChanges(
         } else {
           // Added without a file too, to be generated later.
           imageId = (await addExtraImage(token, projectId, kind, current.id, label, description)).id;
+          added.add(`${kind}/${current.id}/${imageId}`);
         }
         if (extra.image) await uploadReferenceImage(token, projectId, kind, current.id, pngs.get(extra.image)!, imageId);
       }
@@ -257,7 +271,8 @@ async function saveChanges(
     const info = { name: track.name.trim(), description: track.description.trim() };
     const saved = track.id ? project.tracks.find((other) => other.id === track.id) : undefined;
     if (!saved) {
-      await uploadTrack(token, projectId, { ...info, kind: track.kind, owner }, track.file!, track.file!.name);
+      const about = { ...info, kind: track.kind, owner };
+      added.add(`track/${(await uploadTrack(token, projectId, about, track.file!, track.file!.name)).id}`);
       continue;
     }
     const fields: Parameters<typeof updateTrack>[3] = changed({ ...info, kind: track.kind }, saved);
@@ -269,12 +284,15 @@ async function saveChanges(
   for (const document of input.documents) {
     const info = { name: document.name.trim(), text: document.text };
     const saved = document.id ? project.documents.find((other) => other.id === document.id) : undefined;
-    if (!saved) await addDocument(token, projectId, info);
+    if (!saved) added.add(`document/${(await addDocument(token, projectId, info)).id}`);
     else if (!isEmpty(changed(info, saved))) await updateDocument(token, projectId, saved.id, changed(info, saved));
   }
 
-  // The API keeps each rule without the space around it.
-  const rules = input.rules.map((rule) => rule.trim());
+  // The API keeps each rule without the space around it. One added since the form was opened, such as a change of a
+  // script kept as a rule, comes after the form's.
+  const own = input.rules.map((rule) => rule.trim());
+  const since = project.rules.filter((rule) => !own.includes(rule) && !removed.has(`rule/${rule}`));
+  const rules = [...own, ...since];
   if (rules.length !== project.rules.length || rules.some((rule, index) => rule !== project.rules[index])) {
     await setRules(token, projectId, rules);
   }

@@ -12,6 +12,13 @@ import { getSessionToken } from "@/lib/session";
 export type SaveState = { error: string } | undefined;
 
 /**
+ * What saving the edit form returns when it couldn't (see SaveState): with what it added before it failed, and what the
+ * form's failed saves before it did, as savedItems (src/lib/project-form.ts) names it. The form doesn't have those as
+ * saved; it gives them back with its next save, which goes on with them.
+ */
+export type ProjectSaveState = { error: string; added?: string[] } | undefined;
+
+/**
  * What an action the page runs returns (useRun, in the project's use-run.ts): why it failed, if it did, and the jobs
  * it queued, by ID, for the page to follow. One that queues several can have queued some before it failed.
  */

@@ -15,6 +15,22 @@ export type LiveJobs = {
   unanswered: number[];
 };
 
+/** What /live/{project}/stop answers: what "Stop" couldn't do, to tell the person, or null once every job was asked. */
+export type Stopped = { error: string | null };
+
+/** The jobs' IDs as the browser sends them in an address, comma-separated, without what can't be one. */
+export const jobIds = (list: string | null): number[] =>
+  (list ?? "")
+    .split(",")
+    .map(Number)
+    .filter((id) => Number.isInteger(id) && id > 0);
+
+/** What to say of the jobs that couldn't be asked to stop: how many, of how many asked. */
+export function notAsked(unasked: number, asked: number): string {
+  const which = unasked < asked ? `${unasked} of ${asked} jobs` : asked === 1 ? "The job" : "The jobs";
+  return `${which} couldn't be asked to stop. Try again in a moment.`;
+}
+
 /**
  * Where the person has to go before the API takes their session again: to log in, or to choose their own password. It's
  * where a page sends them (requireUser in src/lib/session.ts), and an action (errorState in src/lib/action-errors.ts).
@@ -22,9 +38,9 @@ export type LiveJobs = {
 export type Refusal = "/login" | "/change-password";
 
 /**
- * What the status of /live/{project}'s answer says of the session: that it has ended (401), or that its password has
- * to be changed first (403). Null for any other status, which says nothing of it: an answer, or a check that failed
- * for another reason (asksAgain says whether it's made again).
+ * What the status of an answer from /live/{project}, or from its /stop, says of the session: that it has ended (401),
+ * or that its password has to be changed first (403). Null for any other status, which says nothing of it: an answer,
+ * or a check that failed for another reason (asksAgain says whether it's made again).
  */
 export const refusalOf = (status: number): Refusal | null =>
   status === 401 ? "/login" : status === 403 ? "/change-password" : null;
@@ -50,9 +66,9 @@ export type FollowedJobs = {
   // Those that failed, each once: the dismissed ones stay, so that none is told again.
   failed: Job[];
   dismissed: number[];
-  // Where the person has to go, once a check found the session refused; null until then, and again once a check is
-  // answered or the page is loaded again. Meanwhile nothing is asked on the clock, but after a check that got no
-  // answer (asksAgain).
+  // Where the person has to go, once a check or a "Stop" found the session refused; null until then, and again once a
+  // check is answered or the page is loaded again. Meanwhile nothing is asked on the clock, but after a check that got
+  // no answer (asksAgain).
   refusal: Refusal | null;
 };
 
@@ -131,7 +147,7 @@ export function heard(
   );
 }
 
-/** A check found the session refused; the same object when that's known already, so nothing is drawn again. */
+/** A check or a "Stop" found the session refused; the same object when that's known, so nothing is drawn again. */
 export const turnedAway = (known: FollowedJobs, refusal: Refusal): FollowedJobs =>
   known.refusal === refusal ? known : { ...known, refusal };
 

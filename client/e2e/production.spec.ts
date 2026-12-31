@@ -741,13 +741,16 @@ test("a reference image's job and the film's say what failed once", async ({ pag
   expect((await apiState(request)).jobs.at(-1).error).toBe(`Film subtitles failed for the whole film: ${why}`);
 });
 
+// Where a page's checks of its jobs go; its "Stop" goes to another address under /live/.
+const CHECKS = /\/live\/[^/]+\?seen=/;
+
 test("a job the API can't tell of doesn't hold up the others, and says why it failed once it can", async ({ page, request }) => {
   await project(request, { scripted: true });
   const call = await asAlice(request);
   const voice = await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
   await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "keyframe" } });
   // The checks answer as they do while the API can't say how the voice job ended.
-  await page.route("**/live/**", async (route) => {
+  await page.route(CHECKS, async (route) => {
     const response = await route.fetch();
     const live = await response.json();
     const finished = live.finished.filter((job: { id: number }) => job.id !== voice.id);
@@ -780,13 +783,13 @@ test("a job the API can't tell of doesn't hold up the others, and says why it fa
   await expect(jobsBar(page)).toBeHidden();
 
   // The page still asks about it, with no bar.
-  await page.unroute("**/live/**");
+  await page.unroute(CHECKS);
   await expect(jobsBar(page).getByRole("alert")).toContainText("failed at Shot 1: The speech model is down");
 });
 
 // What the jobs bar says in place of the jobs once a check of them is refused.
 const SESSION_ENDED = "Your session has ended, so the jobs aren't followed here any more.";
-const jobsChecked = (page: Page) => page.waitForResponse((each) => each.url().includes("/live/"));
+const jobsChecked = (page: Page) => page.waitForResponse(CHECKS);
 // The person comes back to the window, as from another tab.
 const comeBackTo = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event("focus")));
 // The next check of the jobs fails for another reason than the session, once, as when the API is down for a moment.
@@ -922,7 +925,7 @@ test("stopping passes over a job that went with its scene, and stops the rest", 
   await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "keyframe" } });
   await moveJobs(request, "start");
   // No check gets through, so the bar still lists the job that's gone when it's asked to stop.
-  await page.route("**/live/**", (route) => route.abort());
+  await page.route(CHECKS, (route) => route.abort());
   await openScene(page);
   await expect(jobsBar(page)).toContainText("Voice · Scene 1, Shot 1 · 2 more queued");
 
@@ -1002,11 +1005,10 @@ test('a "Stop" the API answers for no job says so, and doesn\'t load the page ag
   await jobsChecked(page);
   await failCancels(request, [voice, keyframe]);
 
-  // What loads the page again, as above; the action itself is a POST.
+  // What loads the page again, as above.
   const loads: string[] = [];
   page.on("request", (each) => {
-    const headers = each.headers();
-    if (each.method() === "GET" && headers.rsc && !headers["next-router-prefetch"]) loads.push(each.url());
+    if (each.headers().rsc && !each.headers()["next-router-prefetch"]) loads.push(each.url());
   });
   const stop = jobsBar(page).getByRole("button", { name: "Stop" });
   const told = jobsBar(page).getByRole("alert");
@@ -1031,6 +1033,25 @@ test('a "Stop" the API answers for no job says so, and doesn\'t load the page ag
     ["running", true],
     ["cancelled", false],
   ]);
+});
+
+test('a "Stop" that doesn\'t reach the client\'s server says so, and can be asked again', async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await openScene(page);
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1");
+
+  await page.route(/\/live\/[^/]+\/stop/, (route) => route.abort(), { times: 1 });
+  const stop = jobsBar(page).getByRole("button", { name: "Stop" });
+  await stop.click();
+  const told = jobsBar(page).getByRole("alert");
+  await expect(told).toHaveText("The job couldn't be asked to stop. Try again in a moment.");
+  // Still the scene's page, not the error page.
+  await expect(page.getByRole("heading", { name: "Mara hears the signal", level: 1 })).toBeVisible();
+
+  await stop.click();
+  await expect(jobsBar(page)).toBeHidden();
+  expect((await apiState(request)).jobs.at(-1).status).toBe("cancelled");
 });
 
 test('what a "Stop" couldn\'t do isn\'t said beside the session\'s end', async ({ page, context, request }) => {

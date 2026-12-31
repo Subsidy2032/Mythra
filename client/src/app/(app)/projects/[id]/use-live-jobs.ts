@@ -42,13 +42,20 @@ export function followJobs(ids: number[]) {
  * when none is left. loaded: those that hadn't finished when the page was loaded. failed: those that failed since,
  * until dismissed. A session the API refuses ends the checks too (refusal: where the person has to go, null
  * otherwise): one is made as the person comes back to the page, and after one that got no answer they go on until
- * there is one (asksAgain in src/lib/live-jobs.ts). The hook doesn't leave the page, which may hold what isn't saved:
- * what uses it says so.
+ * there is one (asksAgain in src/lib/live-jobs.ts). turnAway: tells the hook of a refusal that what uses it met itself,
+ * asking something of the jobs, as "Stop" does. The hook doesn't leave the page, which may hold what isn't saved: what
+ * uses it says so.
  */
 export function useLiveJobs(
   projectId: string,
   loaded: Job[],
-): { jobs: Job[]; failed: Job[]; dismiss: (id: number) => void; refusal: Refusal | null } {
+): {
+  jobs: Job[];
+  failed: Job[];
+  dismiss: (id: number) => void;
+  refusal: Refusal | null;
+  turnAway: (refusal: Refusal) => void;
+} {
   const router = useRouter();
   const [known, setKnown] = useState(() => opened(loaded));
   const { jobs, following, refusal } = known;
@@ -137,5 +144,11 @@ export function useLiveJobs(
     };
   }, [jobs, following, refusal, projectId, router]);
 
-  return { jobs, failed: toTell(known), dismiss: (id) => setKnown((known) => dismissed(known, id)), refusal };
+  return {
+    jobs,
+    failed: toTell(known),
+    dismiss: (id) => setKnown((known) => dismissed(known, id)),
+    refusal,
+    turnAway: (refusal) => setKnown((known) => turnedAway(known, refusal)),
+  };
 }

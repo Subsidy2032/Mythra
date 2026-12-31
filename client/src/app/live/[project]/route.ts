@@ -1,5 +1,5 @@
 import { ApiError, getJob, listJobs, type Job } from "@/lib/api";
-import type { LiveJobs } from "@/lib/live-jobs";
+import { jobIds, type LiveJobs } from "@/lib/live-jobs";
 import { getSessionToken } from "@/lib/session";
 
 // How long a check gives the API, in milliseconds, for all it asks of it: the unfinished jobs, then how each of the
@@ -40,10 +40,7 @@ export async function GET(request: Request, { params }: RouteContext<"/live/[pro
   const token = await getSessionToken();
   if (!token) return new Response("Not logged in", { status: 401 });
   const { project } = await params;
-  const seen = (new URL(request.url).searchParams.get("seen") ?? "")
-    .split(",")
-    .map(Number)
-    .filter((id) => Number.isInteger(id) && id > 0);
+  const seen = jobIds(new URL(request.url).searchParams.get("seen"));
   // One limit for the whole check, shared by its calls to the API: those still open when it passes are ended.
   const within = AbortSignal.timeout(ANSWER_WITHIN);
   try {

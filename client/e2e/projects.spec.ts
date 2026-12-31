@@ -6,6 +6,7 @@ import {
   apiState,
   asAlice,
   asksBeforeLeaving,
+  endSession,
   formError,
   jobsBar,
   logIn,
@@ -163,6 +164,51 @@ test("the edit form shows the project's jobs over its buttons, and keeps what's 
   expect([project.title, project.characters[0].description]).toEqual(["Night Signal at Dawn", "A weary keeper"]);
 });
 
+test("the edit form shows a reference image made while it's open, and is still as it was saved", async ({
+  page,
+  request,
+}) => {
+  const call = await savedProject(request);
+  await call("POST", "/projects/night-signal/assets/location/lighthouse/jobs");
+  await moveJobs(request, "start");
+  await openEditor(page);
+  const lighthouse = page.getByRole("group", { name: "Location 1" });
+  await expect(lighthouse.getByText("No image")).toBeVisible();
+
+  await moveJobs(request, "finish");
+  await expect(jobsBar(page)).toBeHidden();
+  await expect(lighthouse.getByRole("img", { name: "Saved image" })).toBeVisible();
+  await expect(lighthouse.getByText("Replace image")).toBeVisible();
+  await expect(lighthouse.getByRole("button", { name: "Add image" })).toBeVisible();
+  // It's the project's, not a change of the form's.
+  expect(await asksBeforeLeaving(page)).toBe(false);
+});
+
+test("a must-match prop's photo uploaded while the edit form is open counts, and what's typed stays", async ({
+  page,
+  request,
+}) => {
+  const call = await savedProject(request);
+  await call("POST", "/projects/night-signal/props", { data: { name: "Fizz can", description: "", must_match: true } });
+  await voicesQueued(call, request);
+  await moveJobs(request, "start");
+  await openEditor(page);
+  const mara = page.getByRole("group", { name: "Character 1" });
+  await mara.getByLabel(/^Description/).fill("A weary keeper");
+
+  // From another tab; the page is loaded again as the voices' job ends.
+  const file = { name: "can.png", mimeType: "image/png", buffer: await png() };
+  await call("POST", "/projects/night-signal/assets/prop/fizz_can/takes", { multipart: { file } });
+  await moveJobs(request, "finish");
+  await expect(jobsBar(page)).toBeHidden();
+  await expect(page.getByRole("group", { name: "Prop 1" }).getByRole("img", { name: "Saved image" })).toBeVisible();
+  await expect(mara.getByLabel(/^Description/)).toHaveValue("A weary keeper");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  const [project] = (await apiState(request)).projects;
+  expect(project.characters[0].description).toBe("A weary keeper");
+});
+
 test("the edit form's jobs can be stopped, which sends nothing of the form", async ({ page, request }) => {
   const call = await savedProject(request);
   await voicesQueued(call, request);
@@ -172,6 +218,50 @@ test("the edit form's jobs can be stopped, which sends nothing of the form", asy
   await expect(jobsBar(page)).toBeHidden();
   const state = await apiState(request);
   expect([state.jobs.at(-1).status, state.projects[0].title]).toEqual(["cancelled", "Night Signal"]);
+  await expect(page).toHaveURL("/projects/night-signal/edit");
+  await expect(page.getByLabel(/^Title/)).toHaveValue("Night Signal at Dawn");
+});
+
+test("the edit form's jobs are stopped at once while a suggestion is being made", async ({ page, request }) => {
+  const call = await savedProject(request);
+  await voicesQueued(call, request);
+  await moveJobs(request, "start");
+  await openEditor(page);
+  // The suggestion never gets an answer, so it's being made for the rest of the test. Anything else the page sends
+  // goes through.
+  let held = false;
+  await page.route("**/projects/night-signal/edit", (route) => {
+    if (held || route.request().method() !== "POST") return route.continue();
+    held = true;
+  });
+  await page.getByRole("button", { name: "Suggest title" }).click();
+  const suggesting = page.getByRole("button", { name: "Suggesting title" });
+  await expect(suggesting).toBeVisible();
+
+  // The API fails the first: that's told at once too, and "Stop" can be asked again.
+  const voice = (await apiState(request)).jobs.at(-1);
+  const failing = await request.post(`${API_URL}/__fail-cancel/${voice.id}`);
+  expect(failing.ok()).toBe(true);
+  const stop = jobsBar(page).getByRole("button", { name: "Stop" });
+  await stop.click();
+  await expect(jobsBar(page).getByRole("alert")).toHaveText("The job couldn't be asked to stop. Try again in a moment.");
+  await stop.click();
+  await expect(jobsBar(page).getByRole("button", { name: "Stopping once these finish…" })).toBeDisabled();
+  expect((await apiState(request)).jobs.at(-1).cancel_requested).toBe(true);
+  await expect(suggesting).toBeVisible();
+});
+
+test('a "Stop" after the session has ended says so, and keeps what\'s filled in', async ({ page, context, request }) => {
+  const call = await savedProject(request);
+  await voicesQueued(call, request);
+  // No check gets through, so "Stop" is the first to find that the session has ended.
+  await page.route(/\/live\/[^/]+\?seen=/, (route) => route.abort());
+  await openEditor(page);
+  await page.getByLabel(/^Title/).fill("Night Signal at Dawn");
+  await endSession(context, request);
+  await jobsBar(page).getByRole("button", { name: "Stop" }).click();
+  await expect(jobsBar(page).getByRole("alert")).toContainText("Your session has ended");
+  await expect(jobsBar(page).getByRole("link", { name: "Log in again" })).toBeVisible();
   await expect(page).toHaveURL("/projects/night-signal/edit");
   await expect(page.getByLabel(/^Title/)).toHaveValue("Night Signal at Dawn");
 });

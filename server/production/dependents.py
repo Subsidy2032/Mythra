@@ -82,10 +82,14 @@ def _out_of_date_with(ctx: StepContext, output: Action, take: int, direct: list[
 
 def _needs_work(ctx: StepContext, output: Action) -> bool:
     """Whether an output needs work as the context stands: it isn't made, or is out of date. One that isn't needed
-    doesn't (a narrated shot's lip sync), so nothing made after it does for its sake. Nor does one its step has no
-    target for there, such as a shot's under a script without the shot: it leaves the scene, and isn't made again."""
+    there doesn't (a narrated shot's lip sync, the music of a script without any), though it's out of date while it has
+    a take in use: a run only takes that out of the scene. Nor does one its step has no target for there, such as a
+    shot's under a script without the shot. So nothing made after them does for their sake."""
     step = ctx.workflow.step(output.step)
-    return output.target in step.targets(ctx) and output_state(ctx, step, output.target).state in NEEDS_WORK
+    if output.target not in step.targets(ctx):
+        return False
+    state = output_state(ctx, step, output.target)
+    return state.state in NEEDS_WORK and (state.plan is None or state.plan.skip_reason is None)
 
 
 def in_scenes(scene_ctxs: Iterable[StepContext], output: Action) -> list[Dependent]:

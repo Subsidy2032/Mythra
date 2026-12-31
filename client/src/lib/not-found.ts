@@ -22,10 +22,11 @@ export function unlessMissing(error: unknown): never {
 }
 
 /**
- * For a scene's own reads, which give the API nothing but the address's project and scene (no query, no body): the
- * not-found page as well when the API refuses the request (422). All it can refuse of such a read is the scene's
- * number, one no scene can have: past the largest the API takes, which it knows and the client doesn't. A 422 from any
- * other read is about something the page itself sent, so those don't end with this.
+ * For a scene's own reads, which give the API nothing to check but the address's project and scene (no query, no body;
+ * the read of the script's takes names its step too, a fixed word the API takes as any text): the not-found page as
+ * well when the API refuses the request (422). All it can refuse of such a read is the scene's number, one no scene
+ * can have: past the largest the API takes, which it knows and the client doesn't. A 422 from any other read is about
+ * something the page itself sent, so those don't end with this.
  */
 export function unlessNoSuchScene(error: unknown): never {
   if (error instanceof ApiError && error.status === 422) notFound();

@@ -3220,9 +3220,10 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
 ];
 
 // A scene's number in a route's path, as the real API reads it (SceneNumber in server/api/deps.py): a whole number from
-// 1 to the largest its database can give a scene, and a 422 for any other, before the route looks for the project or
-// the scene. The limit is written out here because the fake stands in for the server, which has it; the client has no
-// copy of it, and goes by the 422.
+// 1 to the largest its database can give a scene, and a 422 for 0 or one past that, before the route looks for the
+// project or the scene. (The real API answers 422 for what isn't a whole number too; here only digits are read as a
+// scene's number, and anything else finds no route.) The limit is written out here because the fake stands in for
+// the server, which has it; the client has no copy of it, and goes by the 422.
 const LARGEST_SCENE_NUMBER = 2 ** 31 - 1;
 const SCENE_IN_PATH = /^\/projects\/[\w-]+\/scenes\/(\d+)(?=[/?]|$)/;
 

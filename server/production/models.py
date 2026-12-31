@@ -511,6 +511,11 @@ class Script(Record):
     # The project's rules it was written with, or changed with for every shot (see Project.rules), so a rule added or
     # reworded since can be applied to it. Set by the server: an edit by hand keeps those of the take it was made from.
     rules: list[str] = []
+    # What it was told is where in each location's set, in words (describe_set), by location, so a set made or changed
+    # since can be told from the one it was written with: as told when it was written, or when every shot at the place
+    # was last changed. Set by the server, as rules are. None for a script from before this was recorded (2026-12-31),
+    # which can't say.
+    sets: dict[Id, list[str]] | None = None
 
 
 class Cut(Record):

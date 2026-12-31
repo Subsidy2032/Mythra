@@ -5,7 +5,7 @@ import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { StateBadge } from "@/components/state-badge";
 import type { Project, Script } from "@/lib/api";
-import { needsWork, type Cell } from "@/lib/scene-board";
+import { needsWork, outputKey, referenceParts, type Cell } from "@/lib/scene-board";
 import { rulesNotKept } from "@/lib/script-change";
 
 import { ActionButton } from "../../action-button";
@@ -39,7 +39,7 @@ function cue(
  * The scene's script: its summary, its music and ambience, and where it stands, with ways to write it (by the text
  * model or by hand), edit it, write another (to about targetSeconds, which writing it again asks first), or have the
  * text model change it (in its takes' panel); its takes open from the badge. A script written before some of the
- * project's rules says so, with a way to apply them.
+ * project's rules says so, with a way to apply them, and one written before its place's set, with a way to fit it.
  */
 export function ScriptCard({
   projectId,
@@ -61,6 +61,7 @@ export function ScriptCard({
   const run = runScene.bind(null, projectId, scene, { action: "run", step: "script" });
   const queued = cell?.state === "queued" || cell?.state === "making";
   const notKept = rulesNotKept(script, project.rules);
+  const beforeSets = cell?.status.made_before ?? [];
   return (
     <section className={styles.scriptCard} aria-labelledby="script">
       <header className={styles.cardHeader}>
@@ -114,6 +115,18 @@ export function ScriptCard({
           </Link>
         </p>
       )}
+      {beforeSets.map((set) => (
+        <p key={outputKey(set)} className={styles.message} data-testid="script-set">
+          Written before{" "}
+          <Link href={`?output=${outputKey(set)}`} scroll={false}>
+            <bdi>{referenceParts(project, set.target).name}</bdi>&apos;s set
+          </Link>{" "}
+          as it is now, which the shots there are drawn in, so what the script puts on the left can be on the right.{" "}
+          <Link href="?output=script" scroll={false}>
+            Fit it to the set
+          </Link>
+        </p>
+      ))}
       <div className={styles.cardActions}>
         {script ? (
           <>

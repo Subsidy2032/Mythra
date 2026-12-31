@@ -8,6 +8,7 @@ import {
   asksBeforeLeaving,
   jobsBar,
   makeQuestion,
+  makeReferences,
   moveJobs,
   openScene,
   project,
@@ -79,6 +80,59 @@ test("a project staged in 3D makes its sets, stages its scene, and shows each sh
     change: "Move Mara to the window",
     references: [],
   });
+});
+
+test("a script written before its place's set says so, and is fitted to the set without words", async ({ page, request }) => {
+  const call = await project(request);
+  await call("PUT", "/projects/night-signal/workflow", { data: { workflow: "film", choices: { staging: "three_d" } } });
+  for (const scene of [1, 2]) {
+    // The second scene's script is written once the lighthouse has its set.
+    await call("POST", "/projects/night-signal/scenes", { data: { direction: "Mara hears the signal" } });
+    await call("POST", `/projects/night-signal/scenes/${scene}/jobs`, { data: { step: "script" } });
+    await moveJobs(request, "finish");
+    if (scene === 2) break;
+    await makeReferences(call, request);
+    await openScene(page);
+    await expect(page.getByRole("link", { name: "Edit script" })).toBeVisible();
+    await expect(page.getByTestId("script-set")).toHaveCount(0);
+    await call("POST", "/projects/night-signal/assets/location/lighthouse/jobs?step=set");
+    await moveJobs(request, "finish");
+  }
+
+  await page.goto("/projects/night-signal/scenes/2");
+  await expect(page.getByRole("link", { name: "Edit script" })).toBeVisible();
+  await expect(page.getByTestId("script-set")).toHaveCount(0);
+
+  await page.goto("/projects/night-signal/scenes/1");
+  const note = page.getByTestId("script-set");
+  await expect(note).toContainText("Written before Lighthouse's set as it is now");
+  // The set is there to check first.
+  await note.getByRole("link", { name: "Lighthouse's set" }).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1?output=set/location/lighthouse");
+  await expect(drawer(page).getByRole("heading", { name: "Lighthouse · Set" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(drawer(page)).toHaveCount(0);
+
+  await note.getByRole("link", { name: "Fit it to the set" }).click();
+  const before = drawer(page).getByTestId("before-set");
+  await expect(before).toContainText("Take 1 was written before Lighthouse's set as it is now");
+  await expect(before).toContainText("Leave the change empty");
+  await drawer(page).getByRole("button", { name: "Fit it to the set" }).click();
+  await expect(jobsBar(page)).toContainText("Change of script take 1 · Scene 1");
+  expect((await apiState(request)).jobs.at(-1)).toMatchObject({
+    kind: "change_take",
+    step: "script",
+    take: 1,
+    change: "",
+    shots: null,
+    keep_as_rule: false,
+  });
+
+  await moveJobs(request, "finish");
+  await expect(drawer(page).getByRole("button", { name: /Take 2/ })).toContainText("Changed from take 1");
+  await expect(before).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(note).toHaveCount(0);
 });
 
 // The cameras' page, where they're moved by hand

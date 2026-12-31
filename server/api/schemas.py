@@ -356,8 +356,9 @@ class ChangeRequest(Body):
 
     A script's take is changed by the text model instead: shots are the shots it rewrites, by ID (every shot when
     left out), keep_as_rule adds the words to the project's rules, and without words it keeps the shots to the
-    rules. Only a script's change can be without words. With if_current, the script is changed only if the take is still
-    the one in use, and up to date, when its turn comes: otherwise the change is refused, or its job fails."""
+    rules, and fits them to the set the script was written before. Only a script's change can be without words. With
+    if_current, the script is changed only if the take is still the one in use, and up to date, when its turn comes:
+    otherwise the change is refused, or its job fails."""
 
     take: int
     change: str = Field(default="", max_length=MAX_CHANGE_CHARS)

@@ -398,6 +398,8 @@ export async function OutputDrawer({
     : null;
   // How large a file uploaded as a take of it can be, and the words that say so.
   const upload = uploadLimit(rules, step.media);
+  // The set the script in use was written before, by its place's name.
+  const beforeSet = status.made_before.find((each) => each.target.asset_kind === "location");
   return (
     <TakeDrawer
       // Another output's takes start afresh, and so does a change of another shot.
@@ -456,6 +458,7 @@ export async function OutputDrawer({
               maxChars: rules.max_change_chars,
               maxRuleChars: rules.max_rule_chars,
               shot: changeShot ?? null,
+              set: beforeSet ? referenceParts(project, beforeSet.target).name : null,
             }
           : null
       }

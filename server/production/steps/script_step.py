@@ -2,6 +2,7 @@
 
 import copy
 import json
+from collections.abc import Collection
 from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Literal, get_args
 
@@ -32,9 +33,9 @@ from server.production.names import names
 from server.production.staging import describe_set
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput, invalid_reply, json_reply
 from server.production.steps.reference_image_step import must_match, picture_steps
-from server.production.steps.staged import sets_in_use
+from server.production.steps.staged import SET, set_target, sets_in_use, staged_location
 from server.production.steps.tracks import track_kind, track_steps
-from server.production.target import Target
+from server.production.target import Action, Target
 
 if TYPE_CHECKING:
     from server.production.workflow import Workflow
@@ -188,7 +189,7 @@ class ScriptStep(Step):
         return Plan(
             prompt=_prompt(
                 project, ctx.previous_summaries(), direction, _reference_limit(ctx), length, rules,
-                ends=_takes_end_frames(ctx, rules), sets=_sets(ctx),
+                ends=_takes_end_frames(ctx, rules), sets=sets_in_words(ctx),
             ),
             # The bible (with its locations' sets), earlier scenes and the video model are context; only these make a
             # script outdated.
@@ -214,6 +215,7 @@ class ScriptStep(Step):
         script = parse_script(reply)
         script = prepare_script(ctx.project, ctx.current_scene, script, keep_ids=False, rules=writes(ctx.workflow))
         script.rules = list(ctx.project.rules)
+        script.sets = sets_in_words(ctx)
         return StepOutput(content=script.model_dump(mode="json"))
 
     def check_take(self, ctx, take: Take):
@@ -236,6 +238,10 @@ class ScriptStep(Step):
             if without:
                 return f"{', '.join(without)} has no keyframe, and every shot starts from one now"
         return None
+
+    def made_before(self, ctx, take: Take):
+        place = before_set(ctx, Script.model_validate(take.content))
+        return [] if place is None else [Action(SET, set_target(place))]
 
 
 @dataclass(frozen=True)
@@ -322,8 +328,9 @@ def parse_script(reply: str) -> Script:
         if isinstance(shot, dict):
             _as_parsed(shot, _provisional_id(place), _provisional_id)
     if isinstance(data, dict):
-        # Only the server records which rules a script was written with.
+        # Only the server records which rules and sets a script was written with.
         data.pop("rules", None)
+        data.pop("sets", None)
     try:
         return Script.model_validate(data)
     except pydantic.ValidationError as error:
@@ -871,9 +878,34 @@ Reply with only a JSON object in this format:
 _SET_HEADING = "Its set, seen from the entrance:"
 
 
-def _sets(ctx) -> dict[str, list[str]]:
+def sets_in_words(ctx) -> dict[str, list[str]]:
     """What's where in the sets of the bible's locations that have one in use, by location, a line each."""
     return {location: describe_set(set_) for location, set_ in sets_in_use(ctx).items()}
+
+
+def told_sets(
+    ctx, script: Script, rewritten: Collection[str], before: dict[str, list[str]] | None
+) -> dict[str, list[str]] | None:
+    """What a changed script records it was told is where in its places' sets (Script.sets): the shots in rewritten (by
+    ID) with the sets as they are now, and the others as was recorded before. A place goes by all of its shots, since
+    one left as it was can still have things where the set doesn't; one no shot is at is as told now. A script that
+    doesn't say (before is None) goes on not saying until every shot is rewritten."""
+    kept = {shot.location for shot in script.shots if shot.assigned_id not in rewritten}
+    if before is None and len(rewritten) < len(script.shots):
+        return None
+    told = {place: words for place, words in (before or {}).items() if place in kept}
+    return told | {place: words for place, words in sets_in_words(ctx).items() if place not in kept}
+
+
+def before_set(ctx, script: Script) -> str | None:
+    """The location whose set, as it is now, a script was written before: the one the scene is staged in with it, since
+    only the shots there are drawn in their set. None when it was told what that set has where in the same words, when
+    the place has no set in use, and for a script that doesn't say what it was told."""
+    place = staged_location(ctx, script.shots)
+    if place is None or script.sets is None:
+        return None
+    now = sets_in_words(ctx).get(place)
+    return None if now is None or now == script.sets.get(place) else place
 
 
 def _brief(
@@ -944,16 +976,16 @@ Direction for this {called.scene}: {direction or "Continue the story naturally."
 
 
 # Script changes: a new take of the script, some of its shots rewritten by the text model as the user described, or
-# to keep to the project's rules (Pipeline.change_take).
+# to keep to the project's rules and fit the set of its place (Pipeline.change_take).
 
 
 def check_script_change(
-    project: Project, script: Script, shots: list[str] | None, change: str, keep_as_rule: bool
+    project: Project, script: Script, shots: list[str] | None, change: str, keep_as_rule: bool, *, fits: bool = False
 ) -> tuple[list[str], str]:
     """The shots a change of the script rewrites, by ID in the script's order (every shot without shots), and the
     change in words, raising ValueError for a shot the script doesn't have, words that are too long, or none where
     nothing else asks for a change (a rule kept from words needs them; without words, the change applies the
-    project's rules)."""
+    project's rules, and fits the script to the set it was written before, where there's one: fits)."""
     change = change.strip()
     if len(change) > MAX_CHANGE_CHARS:
         raise ValueError(f"A change can be described in at most {MAX_CHANGE_CHARS} characters")
@@ -964,7 +996,7 @@ def check_script_change(
             raise ValueError(f"A rule can have at most {MAX_RULE_CHARS} characters; shorten it to keep it as one")
         if len(project.rules) >= MAX_RULES and change not in project.rules:
             raise ValueError(f"A project can have at most {MAX_RULES} rules")
-    elif not change and not project.rules:
+    elif not change and not project.rules and not fits:
         raise ValueError("Describe the change to make")
     ids = [shot.assigned_id for shot in script.shots]
     if not ids:
@@ -992,14 +1024,15 @@ _ADDED = ("new_characters", "new_locations", "new_props", "new_images")
 
 def script_change_prompt(ctx, script: Script, shots: list[str], change: str) -> str:
     """What the text model is asked to rewrite the script's shots (by ID) with: what writing the script goes by, the
-    script as the model writes one, and the change, or with none, to keep the shots to the project's rules."""
+    script as the model writes one, and the change, or with none, to keep the shots to the project's rules, and to fit
+    them to the set the script was written before."""
     rules = writes(ctx.workflow)
     ends = _takes_end_frames(ctx, rules)
     length = _length_rule(ctx.current_scene.target_seconds, ctx.model(ctx.workflow.picture).clip_seconds, rules)
     reference_limit = _reference_limit(ctx)
     brief = _brief(
         ctx.project, ctx.previous_summaries(), ctx.current_scene.direction, reference_limit, length, rules,
-        ends=ends, sets=_sets(ctx),
+        ends=ends, sets=sets_in_words(ctx),
     )
     places = [place for place, shot in enumerate(script.shots, start=1) if shot.assigned_id in shots]
     which = (
@@ -1007,7 +1040,7 @@ def script_change_prompt(ctx, script: Script, shots: list[str], change: str) -> 
         else f"only shot {places[0]}" if len(places) == 1
         else f"only shots {', '.join(str(place) for place in places[:-1])} and {places[-1]}"
     )
-    asked = f"The change to make: {change}" if change else "Make the shots keep to the project's rules."
+    asked = f"The change to make: {change}" if change else _without_words(ctx, script)
     called = names()
     task = (
         f"Rewrite {which} to make it, and keep {'them' if len(places) > 1 else 'it'} to every rule. Change only what "
@@ -1034,11 +1067,25 @@ Reply with only a JSON object in this format, with each shot you rewrote whole (
 {json.dumps(reply, indent=2)}"""
 
 
+def _without_words(ctx, script: Script) -> str:
+    """What a change of the script without words asks for: to keep to the project's rules, where it has any, and to fit
+    the set the script was written before, where there's one (check_script_change refuses it with neither)."""
+    asked = []
+    if ctx.project.rules:
+        asked.append("Make the shots keep to the project's rules.")
+    if before_set(ctx, script) is not None:
+        asked.append(
+            "Make the shots at a place with a set fit it: where a shot puts something on another side than that shot's "
+            "camera sees it in the set, say it as the set has it, everywhere the shot says it."
+        )
+    return " ".join(asked)
+
+
 def _as_written(script: Script) -> dict:
     """The script in the format the model writes one: shots without IDs, an earlier shot matched by its number, and
     without what only the server keeps."""
     places = {shot.id: place for place, shot in enumerate(script.shots, start=1)}
-    written = script.model_dump(mode="json", exclude={"rules"})
+    written = script.model_dump(mode="json", exclude={"rules", "sets"})
     for shot in written["shots"]:
         shot.pop("id")
         for sound in shot["sounds"]:

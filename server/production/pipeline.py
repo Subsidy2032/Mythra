@@ -105,12 +105,15 @@ from server.production.steps.registry import all_steps, step_label
 from server.production.steps.script_step import (
     ScriptStep,
     ScriptUse,
+    before_set,
     changed_script,
     check_script_change,
     kept_rules,
     prepare_script,
     script_change_prompt,
     script_uses,
+    sets_in_words,
+    told_sets,
     writes,
 )
 from server.production.steps.staged import (
@@ -234,6 +237,9 @@ class SlotStatus:
     # What it's made from now (Step.affected_by), each by its output key (see outputs.py), such as
     # "keyframe/shot_02": another take of one may put it out of date, and what's made from it, and so on.
     made_from: list[str] = field(default_factory=list)
+    # While it's done: the outputs its take in use was made without, as they are now, though it's to fit them
+    # (Step.made_before): the set of the place a script's scene is staged in, which the script was written before.
+    made_before: list[Action] = field(default_factory=list)
     # While it's failed: whether that was only another take of it, so the one in use is still what its step would make,
     # and keeping it as it is loses nothing.
     failed_again: bool = False
@@ -1782,10 +1788,15 @@ class Pipeline:
     def edit_script(self, project_id: str, scene: int, script: Script) -> None:
         """Save an edited script as a new take. Shots keep their IDs; shots without one get a new ID."""
         ctx = self._context(project_id, scene)
-        # Editing by hand applies no rule: the edit keeps to those the take in use was written with.
+        # Editing by hand applies no rule and fits no set: the edit keeps to those the take in use was written with. A
+        # script first written by hand has no rules, and records the sets as they are, which whoever wrote it could see.
         in_use = ctx.selected_take(ScriptStep.NAME, Target.for_scene(scene))
-        rules = [] if in_use is None or in_use.content is None else Script.model_validate(in_use.content).rules
-        take = self._add_script_take(ctx, script.model_copy(update={"rules": rules}))
+        if in_use is None or in_use.content is None:
+            kept = {"rules": [], "sets": sets_in_words(ctx)}
+        else:
+            before = Script.model_validate(in_use.content)
+            kept = {"rules": before.rules, "sets": before.sets}
+        take = self._add_script_take(ctx, script.model_copy(update=kept))
         ctx.save()
         _info("script edited", take=take.number)
 
@@ -2374,7 +2385,9 @@ class Pipeline:
                 message = f"Take {take} of the script for {ctx.describe(target)} wasn't changed: {reason}"
                 raise StepNotReadyError(message, output=Action(ScriptStep.NAME, target), reason=reason)
         script = Script.model_validate(source.content)
-        chosen, words = check_script_change(ctx.project, script, shots, change, keep_as_rule)
+        chosen, words = check_script_change(
+            ctx.project, script, shots, change, keep_as_rule, fits=before_set(ctx, script) is not None
+        )
         return source, script, chosen, words
 
     @_logged
@@ -2557,11 +2570,13 @@ class Pipeline:
         if_current: bool,
     ) -> None:
         """Make a new take of the scene's script from one of its takes, the shots chosen (every shot without shots)
-        rewritten by the text model as described, or with no words, to keep to the project's rules; the other shots
-        stay exactly as they are, and every shot keeps its ID, so only what's made from a rewritten shot goes stale.
-        With keep_as_rule, the words are added to the project's rules first, so the model keeps to them, and this and
-        every later script with them. A change of every shot records the project's rules as those the script keeps
-        to; one of some shots keeps the source's, since the others weren't checked against them.
+        rewritten by the text model as described, or with no words, to keep to the project's rules and fit the set the
+        script was written before (before_set); the other shots stay exactly as they are, and every shot keeps its ID,
+        so only what's made from a rewritten shot goes stale. With keep_as_rule, the words are added to the project's
+        rules first, so the model keeps to them, and this and every later script with them. A change of every shot
+        records the project's rules as those the script keeps to; one of some shots keeps the source's, since the
+        others weren't checked against them. What it was told of a location's set is recorded once every shot there is
+        rewritten (told_sets).
 
         Like a generated script, it's checked as it's prepared (prepare_script), and it adds the entries it brings to
         the bible. It counts as made from what the script step is made from now, so it stays done until that changes,
@@ -2594,6 +2609,7 @@ class Pipeline:
             message = f"Changing take {take} of the script for {ctx.describe(target)} failed: {error}"
             raise StepFailedError(message, output=Action(step.NAME, target), reason=str(error)) from error
         prepared.rules = list(ctx.project.rules) if len(chosen) == len(script.shots) else script.rules
+        prepared.sets = told_sets(ctx, prepared, chosen, script.sets)
         new = self.store.add_take(
             ctx.project.id,
             step.NAME,
@@ -2850,6 +2866,7 @@ class Pipeline:
         run makes, or may make again (see _survey)."""
         state, message, refusal, plan = output_state(ctx, step, target)
         slot = ctx.slot(step.NAME, target)
+        take = ctx.selected_take(step.NAME, target)
         seed, seed_from = ctx.seed(step, target)
         blockers = self._blockers(ctx, step, target)
         # A refusal that rests on a take the run is to replace, as the subtitles' does on a clip's length, says nothing
@@ -2893,6 +2910,7 @@ class Pipeline:
             made_from=list(dict.fromkeys(
                 output_key(name, each, target.scene) for name, each in step.affected_by(ctx, target)
             )),
+            made_before=step.made_before(ctx, take) if state == "done" and take is not None else [],
             failed_again=state == "failed" and output_state(ctx, step, target, but_for_error=True).state == "done",
         )
 

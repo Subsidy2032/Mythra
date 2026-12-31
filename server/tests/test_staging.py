@@ -12,14 +12,14 @@ from decimal import Decimal
 
 import numpy as np
 import pytest
-from conftest import ClockedWorker, produce, rate_limited, script_dict, shot, states
-from sqlalchemy import select
+from conftest import ClockedWorker, make_references, produce, rate_limited, script_dict, shot, states
+from sqlalchemy import select, update
 from test_replies import logged, records  # noqa: F401 (a fixture)
 
 from server.clients.errors import ProviderError
 from server.clients.mock_client.mock_text_client import _SET, SET_PROMPT_OPENING, STAGING_PROMPT_OPENING, staging_for
 from server.constants.ai_platforms import Model, ModelType
-from server.db.tables import ChargeRow
+from server.db.tables import ChargeRow, TakeRow
 from server.production import layers, render
 from server.production.context import ModelUse, OtherModelError
 from server.production.models import Project, Script
@@ -188,6 +188,245 @@ def test_a_set_turned_off_isnt_told(pipeline, project_id, kit):
     pipeline.redo(project_id, scene, "script")
     [again] = kit.calls_of(ModelType.TEXT)
     assert "Its set" not in again
+
+
+# A script written before its place's set
+
+FIT = ("Make the shots at a place with a set fit it: where a shot puts something on another side than that shot's "
+       "camera sees it in the set, say it as the set has it, everywhere the shot says it.")
+# The town's set, as a script's status names it, and as a script records being told of it.
+TOWNS_SET = [Action("set", Target.for_asset("location", "town"))]
+IN_WORDS = describe_set(Set.model_validate(_SET))
+
+
+@pytest.fixture
+def written_first(pipeline, project_id, kit):
+    """A scene staged in the town, whose script was written before the town had a set, which it has now; nothing else
+    is made of it."""
+    return with_a_set(pipeline, project_id, staged_project(pipeline, project_id, kit))
+
+
+def with_a_set(pipeline, project_id, scene):
+    """The scene, once its script is written, and then its places' images and the set of the one it's staged in."""
+    pipeline.run(project_id, scene, "script")
+    make_references(pipeline, project_id, scene)
+    return scene
+
+
+def script_status(pipeline, project_id, scene):
+    [status] = [each for each in pipeline.status(project_id, scene) if each.step == "script"]
+    return status
+
+
+def made_before(pipeline, project_id, scene):
+    return script_status(pipeline, project_id, scene).made_before
+
+
+def fit(pipeline, project_id, scene, kit, words="", *, take=None, shots=None) -> str:
+    """Change the script in use, without words unless some are given; the text model, asked with the prompt returned,
+    finds nothing to rewrite."""
+    write, kit.handlers[ModelType.TEXT] = kit.handlers[ModelType.TEXT], lambda prompt: json.dumps({"shots": []})
+    kit.calls.clear()
+    take = take or pipeline.slot(project_id, scene, "script").selected
+    action = pipeline.change_action(project_id, scene, "script", take, change=words, shots=shots)
+    pipeline.change_take(project_id, scene, action, take=take, change=words, shots=shots)
+    kit.handlers[ModelType.TEXT] = write
+    [prompt] = kit.calls_of(ModelType.TEXT)
+    return prompt
+
+
+def move_counter(pipeline, project_id, across):
+    """Change the town's set by hand: its counter stands across metres from the left wall of its 6."""
+    set_ = Set.model_validate(_SET)
+    [counter] = [shape for shape in set_.shapes if shape.name == "long counter"]
+    counter.center = (across, *counter.center[1:])
+    pipeline.edit_set(project_id, "town", set_)
+
+
+def test_a_script_says_which_set_it_was_written_before(pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    pipeline.run(project_id, scene, "script")
+    assert pipeline.script(project_id, scene).sets == {}
+    assert made_before(pipeline, project_id, scene) == []
+
+    make_references(pipeline, project_id, scene)
+    status = script_status(pipeline, project_id, scene)
+    assert (status.state, status.made_before) == ("done", TOWNS_SET)
+
+    pipeline.redo(project_id, scene, "script")
+    assert pipeline.script(project_id, scene).sets == {"town": IN_WORDS}
+    assert made_before(pipeline, project_id, scene) == []
+    # The first take is put in use again, as it was written.
+    pipeline.select_take(project_id, scene, "script", 1)
+    assert made_before(pipeline, project_id, scene) == TOWNS_SET
+
+
+def test_a_script_that_is_out_of_date_isnt_said_to_be_before_the_set(pipeline, project_id, written_first):
+    pipeline.set_direction(project_id, written_first, "At dusk")
+    status = script_status(pipeline, project_id, written_first)
+    # Written again, it's told the set.
+    assert (status.state, status.made_before) == ("stale", [])
+
+
+def test_a_change_without_words_fits_a_script_to_its_set(pipeline, project_id, kit, written_first):
+    prompt = fit(pipeline, project_id, written_first, kit)
+
+    assert f"\n{FIT}\nRewrite every shot to make it" in prompt
+    assert "  - long counter: on the left, from the entrance to the back wall\n" in prompt
+    # What the server keeps of the sets isn't the model's to read or write.
+    assert '"sets"' not in prompt
+    assert pipeline.script(project_id, written_first).sets == {"town": IN_WORDS}
+    assert made_before(pipeline, project_id, written_first) == []
+    # There's nothing left to change it for without words.
+    with pytest.raises(ValueError, match="Describe the change to make"):
+        pipeline.change_action(project_id, written_first, "script", 2)
+    # The first take still needs it, whichever is in use.
+    pipeline.change_action(project_id, written_first, "script", 1)
+
+
+def test_a_change_without_words_applies_the_rules_and_fits_the_set(pipeline, project_id, kit, written_first):
+    pipeline.set_rules(project_id, ["Ada never smiles."])
+    asked = "Make the shots keep to the project's rules."
+    assert f"\n{asked} {FIT}\nRewrite every shot to make it" in fit(pipeline, project_id, written_first, kit)
+
+    # One that fits its set already is asked to keep to the rules alone, in the words it always was.
+    assert f"\n{asked}\nRewrite every shot to make it" in fit(pipeline, project_id, written_first, kit)
+    # What's asked for in words is asked for alone.
+    told = fit(pipeline, project_id, written_first, kit, "Brighter", take=1)
+    assert "\nThe change to make: Brighter\nRewrite every shot to make it" in told and FIT not in told
+
+
+def test_a_change_of_some_of_the_shots_there_leaves_it_said(pipeline, project_id, kit):
+    pipeline.add_location(project_id, "Inn", "A low room", location_id="inn")
+    scene = with_a_set(pipeline, project_id, staged_project(
+        pipeline, project_id, kit, more=[shot("Ada comes in", characters=["ada"], location="inn")]))
+
+    fit(pipeline, project_id, scene, kit, shots=["shot_01", "shot_02", "shot_04"])
+    # The third shot can still have the counter on the other side.
+    assert pipeline.script(project_id, scene).sets == {}
+    assert made_before(pipeline, project_id, scene) == TOWNS_SET
+
+    fit(pipeline, project_id, scene, kit, shots=["shot_01", "shot_02", "shot_03"])
+    assert pipeline.script(project_id, scene).sets == {"town": IN_WORDS}
+    assert made_before(pipeline, project_id, scene) == []
+
+    # Once the set has something elsewhere, a change of some of them keeps what the script was told before.
+    move_counter(pipeline, project_id, 5.2)
+    fit(pipeline, project_id, scene, kit, shots=["shot_01"])
+    assert pipeline.script(project_id, scene).sets == {"town": IN_WORDS}
+    assert made_before(pipeline, project_id, scene) == TOWNS_SET
+
+
+def test_only_a_set_told_in_other_words_counts(pipeline, project_id, kit, written_first):
+    fit(pipeline, project_id, written_first, kit)
+    # Moved by 10 cm, the counter is still on the left, and so it is in a set made again as it was.
+    move_counter(pipeline, project_id, 0.7)
+    assert made_before(pipeline, project_id, written_first) == []
+
+    move_counter(pipeline, project_id, 5.2)
+    assert made_before(pipeline, project_id, written_first) == TOWNS_SET
+    # Moved back, it's where the script was told it is.
+    move_counter(pipeline, project_id, 0.6)
+    assert made_before(pipeline, project_id, written_first) == []
+
+
+def test_an_edit_by_hand_keeps_what_a_script_was_told(pipeline, project_id, kit, written_first):
+    def edited(**fields):
+        script = pipeline.script(project_id, written_first).model_dump(mode="json") | fields
+        pipeline.edit_script(project_id, written_first, Script.model_validate(script))
+        return pipeline.script(project_id, written_first).sets
+
+    # Whatever's sent with it: only the server knows what a script was told.
+    assert edited(summary="Edited", sets={"town": IN_WORDS}) == {}
+    assert made_before(pipeline, project_id, written_first) == TOWNS_SET
+    fit(pipeline, project_id, written_first, kit)
+    assert edited(summary="Edited again", sets=None) == {"town": IN_WORDS}
+    assert made_before(pipeline, project_id, written_first) == []
+
+
+def test_a_script_first_written_by_hand_is_written_with_the_sets_there_are(pipeline, project_id, written_first):
+    later = pipeline.new_scene(project_id)
+    pipeline.edit_script(project_id, later, Script.model_validate(
+        {"summary": "Later", "shots": [{"visual": "The counter", "location": "town"}]}))
+    assert pipeline.script(project_id, later).sets == {"town": IN_WORDS}
+    assert made_before(pipeline, project_id, later) == []
+
+
+def test_a_script_from_before_sets_were_recorded_says_nothing(
+    pipeline, project_id, kit, written_first, db_sessions
+):
+    assert made_before(pipeline, project_id, written_first) == TOWNS_SET
+    [take] = pipeline.slot(project_id, written_first, "script").takes
+    old = {key: value for key, value in take.content.items() if key != "sets"}
+    with db_sessions.begin() as session:
+        session.execute(update(TakeRow).where(TakeRow.content_hash == take.content_hash).values(content=old))
+
+    assert pipeline.script(project_id, written_first).sets is None
+    status = script_status(pipeline, project_id, written_first)
+    assert (status.state, status.made_before) == ("done", [])
+    with pytest.raises(ValueError, match="Describe the change to make"):
+        pipeline.change_action(project_id, written_first, "script", 1)
+    # It goes on saying nothing until every shot is written with what's told now.
+    fit(pipeline, project_id, written_first, kit, "Brighter", shots=["shot_01"])
+    assert pipeline.script(project_id, written_first).sets is None
+    fit(pipeline, project_id, written_first, kit, "Brighter")
+    assert pipeline.script(project_id, written_first).sets == {"town": IN_WORDS}
+
+
+def test_a_set_turned_off_isnt_named(pipeline, project_id, kit, written_first):
+    assert made_before(pipeline, project_id, written_first) == TOWNS_SET
+    pipeline.set_asset_settings(project_id, "location", "town", {"needed": False}, step="set")
+    assert made_before(pipeline, project_id, written_first) == []
+    with pytest.raises(ValueError, match="Describe the change to make"):
+        pipeline.change_action(project_id, written_first, "script", 1)
+
+    # Written without it, and turned on again, it's a set the script wasn't told of.
+    pipeline.redo(project_id, written_first, "script")
+    pipeline.set_asset_settings(project_id, "location", "town", {"needed": True}, step="set")
+    assert made_before(pipeline, project_id, written_first) == TOWNS_SET
+
+
+def test_a_script_written_before_the_project_was_staged_is_before_its_set(pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    pipeline.set_workflow(project_id, "film", {})
+    with_a_set(pipeline, project_id, scene)
+    assert made_before(pipeline, project_id, scene) == []
+
+    pipeline.set_workflow(project_id, "film", {"staging": "three_d"})
+    make_references(pipeline, project_id, scene)
+    assert made_before(pipeline, project_id, scene) == TOWNS_SET
+
+
+def test_a_reply_cant_say_which_sets_it_was_told(pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    write = kit.handlers[ModelType.TEXT]
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(json.loads(write(prompt)) | {"sets": {"town": ["Empty"]}})
+    pipeline.run(project_id, scene, "script")
+    assert pipeline.script(project_id, scene).sets == {}
+
+
+def test_the_api_says_a_script_was_written_before_its_set_and_fits_it(
+    client, worker, pipeline, project_id, kit, written_first
+):
+    path = f"/projects/{project_id}/scenes/{written_first}"
+
+    def told():
+        [status] = [each for each in client.get(path + "/status").json() if each["step"] == "script"]
+        return status["made_before"], client.get(path + "/script").json()["sets"]
+
+    [named], sets = told()
+    assert (named["step"], named["target"]["asset_kind"], named["target"]["asset_id"]) == ("set", "location", "town")
+    assert sets == {}
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps({"shots": []})
+    job = client.post(path + "/slots/script/changes", json={"take": 1})
+    assert job.status_code == 202
+    worker.run_once()
+    assert client.get(f"/jobs/{job.json()['id']}").json()["status"] == "succeeded"
+    assert told() == ([], {"town": IN_WORDS})
+
+    # Without a set to fit, or rules, it needs words.
+    pipeline.set_workflow(project_id, "film", {})
+    assert client.post(path + "/slots/script/changes", json={"take": 1}).status_code == 400
 
 
 # Laying a person in

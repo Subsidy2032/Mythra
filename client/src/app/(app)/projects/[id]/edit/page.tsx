@@ -9,11 +9,14 @@ import {
   listUnofferedModels,
   listWorkflows,
 } from "@/lib/api";
+import { afterJobs } from "@/lib/after-jobs";
 import { unlessMissing } from "@/lib/not-found";
 import { loadSavedProject } from "@/lib/saved-project";
 import { getSessionToken, requireUser } from "@/lib/session";
+import { rulesFor } from "@/lib/workflow";
 
 import ProjectForm from "../../_form/project-form";
+import { LiveJobs } from "../live-jobs";
 import { saveProject } from "./actions";
 
 export const metadata: Metadata = {
@@ -24,21 +27,22 @@ export default async function EditProjectPage({ params }: PageProps<"/projects/[
   await requireUser();
   const { id } = await params;
   const token = (await getSessionToken())!;
-  // Like the new-project page: with the models that can't run now, which say why, and those no client lists, since the
-  // project can use one that's still its type's default.
-  const [models, unoffered, rules, workflows] = await Promise.all([
-    listModels(token),
-    listUnofferedModels(token),
-    getProjectRules(token),
-    listWorkflows(token),
-  ]);
-  const [saved, workflow, numbering] = await Promise.all([
-    loadSavedProject(token, id),
-    getProjectWorkflow(token, id),
-    getNumbering(token, id),
-  ]).catch(unlessMissing);
+  // The project's unfinished jobs first, as on its other pages (afterJobs): a script being written adds to the bible,
+  // so a form opened with no job left starts from all they made. Then, like the new-project page, the models that can't
+  // run now, which say why, and those no client lists, since the project can use one that's still its type's default.
+  const [jobs, [models, unoffered, rules, workflows, saved, workflow, numbering]] = await afterJobs(token, id, () =>
+    Promise.all([
+      listModels(token),
+      listUnofferedModels(token),
+      getProjectRules(token),
+      listWorkflows(token),
+      loadSavedProject(token, id),
+      getProjectWorkflow(token, id),
+      getNumbering(token, id),
+    ]),
+  ).catch(unlessMissing);
   return (
-    // Which scenes' scripts use what's removed is told by their places.
+    // Which scenes' scripts use what's removed is told by their places, and so is what the jobs are making.
     <NumberingProvider numbering={numbering}>
       <ProjectForm
         models={models}
@@ -48,6 +52,8 @@ export default async function EditProjectPage({ params }: PageProps<"/projects/[
         saved={saved}
         workflows={workflows}
         workflow={workflow}
+        // The API refuses a save while a script is being written, and deleting an entry whose image is being made.
+        notice={<LiveJobs projectId={saved.id} jobs={jobs} steps={rulesFor(rules, workflow).steps} inForm />}
       />
     </NumberingProvider>
   );

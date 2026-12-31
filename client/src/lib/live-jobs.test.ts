@@ -8,6 +8,7 @@ import {
   canAskAgain,
   dismissed,
   heard,
+  jobIds,
   opened,
   refusalOf,
   reloaded,
@@ -115,6 +116,10 @@ it("can ask a job to stop again while it's unfinished and wasn't asked, if the l
   expect(canAskAgain([apiJob({ id: 7 })], [5, 6])).toBe(false);
   expect(canAskAgain([], [5, 6])).toBe(false);
   expect(canAskAgain([next, apiJob({ id: 7 })], [5, 6])).toBe(true);
+});
+
+it("reads the jobs' numbers from an address, leaving out what can't be one", () => {
+  expect([null, "", "4,5", "4,x,0"].map(jobIds)).toEqual([[], [], [4, 5], [4]]);
 });
 
 it("takes a refused session for where a page would send the person, and any other answer for nothing about it", () => {

@@ -50,7 +50,7 @@ export function refusedMessage(error: ApiError): string {
  * What to tell the person of an answer the API gave in words: what it refused, as it says it, what the page sent that
  * it can't take (422), in the client's words, or a provider that couldn't make something (502 with a kind), as the API
  * words it. Null for anything else: a failure of the API itself (another 5xx, an answer no action expects, no answer
- * at all), whose text isn't for the person, and a session it refuses, which errorState acts on.
+ * at all), whose text isn't for the person, and a session it refuses, which errorState acts on, or the jobs bar.
  */
 export function messageFor(error: unknown): string | null {
   if (!(error instanceof ApiError)) return null;

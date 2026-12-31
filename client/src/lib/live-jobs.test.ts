@@ -5,6 +5,7 @@ import {
   alsoFollowing,
   anyEnded,
   asksAgain,
+  canAskAgain,
   dismissed,
   heard,
   opened,
@@ -102,6 +103,18 @@ it("has nothing left to stop only once every unfinished job was asked to", () =>
   expect(allStopping([stopped, apiJob({ id: 6, status: "running" })])).toBe(false);
   expect(allStopping([stopped, next])).toBe(false);
   expect(allStopping([running])).toBe(false);
+});
+
+it("can ask a job to stop again while it's unfinished and wasn't asked, if the last \"Stop\" was for it", () => {
+  const stopped = apiJob({ id: 5, status: "running", cancel_requested: true });
+  expect(canAskAgain([running, next], [5, 6])).toBe(true);
+  // The one that was asked finishes what it's making; the other can still be asked.
+  expect(canAskAgain([stopped, next], [5, 6])).toBe(true);
+  expect(canAskAgain([stopped], [5, 6])).toBe(false);
+  // Those it was for have finished, or left with their scene: one queued since isn't what it was about.
+  expect(canAskAgain([apiJob({ id: 7 })], [5, 6])).toBe(false);
+  expect(canAskAgain([], [5, 6])).toBe(false);
+  expect(canAskAgain([next, apiJob({ id: 7 })], [5, 6])).toBe(true);
 });
 
 it("takes a refused session for where a page would send the person, and any other answer for nothing about it", () => {

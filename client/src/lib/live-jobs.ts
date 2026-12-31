@@ -70,6 +70,13 @@ export const signature = (jobs: Job[]) =>
  */
 export const allStopping = (jobs: Job[]) => jobs.every((job) => job.cancel_requested);
 
+/**
+ * Whether "Stop" can still ask one of the jobs an earlier "Stop" was for (asked, by ID): one that's still unfinished
+ * and wasn't asked to stop. What that "Stop" couldn't do is told only that long.
+ */
+export const canAskAgain = (jobs: Job[], asked: number[]) =>
+  jobs.some((job) => asked.includes(job.id) && !job.cancel_requested);
+
 /** What's known as the page opens. loaded: the jobs that hadn't finished when it was loaded. */
 export const opened = (loaded: Job[]): FollowedJobs => ({
   jobs: loaded,

@@ -143,13 +143,13 @@ it("stops jobs, passing over those that finished meanwhile or are gone", async (
   ]);
 });
 
-it("asks every job to stop whatever the others answer, then tells what went wrong", async () => {
+it("asks every job to stop whatever the others answer, then says how many the API failed to answer for", async () => {
   const down = new ApiError(500, "Internal Server Error");
   vi.mocked(cancelJob).mockImplementation(async (_token, id) => {
     if (id === 2) throw down;
     return apiJob({ id });
   });
-  await expect(stopJobs([1, 2, 3])).rejects.toBe(down);
+  expect(await stopJobs([1, 2, 3])).toEqual({ error: "1 of 3 jobs couldn't be asked to stop. Try again in a moment." });
   expect(vi.mocked(cancelJob).mock.calls).toEqual([
     ["t1", 1],
     ["t1", 2],
@@ -184,7 +184,9 @@ it("goes on asking the jobs after twenty when one of the first failed otherwise,
     if (id === 3) throw down;
     return apiJob({ id });
   });
-  await expect(stopJobs(MANY_JOBS)).rejects.toBe(down);
+  expect(await stopJobs(MANY_JOBS)).toEqual({
+    error: "1 of 45 jobs couldn't be asked to stop. Try again in a moment.",
+  });
   expect(cancelJob).toHaveBeenCalledTimes(45);
 
   // A session that ends further on ends the asking after its own twenty, and is what's acted on.
@@ -242,16 +244,61 @@ it("tells the first thing that went wrong, in the jobs' order, once all were ask
   });
   expect(vi.mocked(cancelJob).mock.calls).toEqual(everyJobAsked);
 
-  // A failure that isn't the API's answer is thrown on as it is.
+  // A failure that isn't the API's answer is counted, not thrown.
   vi.mocked(cancelJob).mockClear();
-  const unreachable = new TypeError("fetch failed");
   vi.mocked(cancelJob).mockImplementation(async (_token, id) => {
     await answerAfter(id);
-    if (id === 2) throw unreachable;
+    if (id === 2) throw new TypeError("fetch failed");
     return apiJob({ id });
   });
-  await expect(stopJobs([1, 2, 3])).rejects.toBe(unreachable);
+  expect(await stopJobs([1, 2, 3])).toEqual({ error: "1 of 3 jobs couldn't be asked to stop. Try again in a moment." });
   expect(vi.mocked(cancelJob).mock.calls).toEqual(everyJobAsked);
+});
+
+it.each([
+  ["some of them", [1, 2, 3, 4, 5], [2, 4], "2 of 5 jobs couldn't be asked to stop. Try again in a moment."],
+  ["all of them", [1, 2, 3], [1, 2, 3], "The jobs couldn't be asked to stop. Try again in a moment."],
+  ["the only one", [7], [7], "The job couldn't be asked to stop. Try again in a moment."],
+  // A gateway's 502, which names no kind of failure, and an answer no action expects are counted as well.
+  ["all, however it failed", [1, 2, 3, 4], [1, 2, 3, 4], "The jobs couldn't be asked to stop. Try again in a moment."],
+])("says how many jobs the API failed to answer for, in the client's words: %s", async (_of, jobs, failing, told) => {
+  // What each failing job is answered with, in turn: none of it is for the person.
+  const failures = [
+    new ApiError(500, "Internal Server Error"),
+    new TypeError("fetch failed"),
+    new ApiError(502, "Bad Gateway"),
+    new ApiError(405, "Method Not Allowed"),
+  ];
+  vi.mocked(cancelJob).mockImplementation(async (_token, id) => {
+    if (failing.includes(id)) throw failures[failing.indexOf(id)];
+    return apiJob({ id });
+  });
+  expect(await stopJobs(jobs)).toEqual({ error: told });
+  expect(vi.mocked(cancelJob).mock.calls).toEqual(jobs.map((id) => ["t1", id]));
+});
+
+it("tries every job though the API can't be reached", async () => {
+  // Only a session the API refuses ends the asking.
+  vi.mocked(cancelJob).mockRejectedValue(new TypeError("fetch failed"));
+  expect(await stopJobs(MANY_JOBS)).toEqual({ error: "The jobs couldn't be asked to stop. Try again in a moment." });
+  expect(cancelJob).toHaveBeenCalledTimes(45);
+});
+
+it("tells what the API refused in words before how many it failed to answer for", async () => {
+  vi.mocked(cancelJob).mockImplementation(async (_token, id) => {
+    if (id === 1) throw new ApiError(500, "Internal Server Error");
+    if (id === 2) throw new ApiError(400, "Job 2 can't be stopped");
+    return apiJob({ id });
+  });
+  expect(await stopJobs([1, 2, 3])).toEqual({ error: "Job 2 can't be stopped" });
+
+  // Those with nothing to stop count among the jobs asked, not among those it failed to answer for.
+  vi.mocked(cancelJob).mockImplementation(async (_token, id) => {
+    if (id === 1) throw new ApiError(409, "Job 1 already finished (succeeded)");
+    if (id === 2) throw new ApiError(404, "No job 2");
+    throw new ApiError(500, "Internal Server Error");
+  });
+  expect(await stopJobs([1, 2, 3])).toEqual({ error: "1 of 3 jobs couldn't be asked to stop. Try again in a moment." });
 });
 
 it("queues the scene's runs: everything, a step, or a step for each target that can run", async () => {

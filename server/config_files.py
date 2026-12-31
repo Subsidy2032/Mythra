@@ -17,7 +17,8 @@ def read_toml(path: Path, error: type[Exception]) -> dict:
     """The file's contents, raising error if its text can't be read as TOML, naming the file once and what's wrong:
     where the reading stopped, when that's known."""
     try:
-        return tomllib.loads(path.read_text(encoding="utf-8"))
+        # Without the mark some editors on Windows start a file with, which TOML has no place for.
+        return tomllib.loads(path.read_text(encoding="utf-8-sig"))
     except tomllib.TOMLDecodeError as problem:
         raise error(f"{path.name}: {problem}") from problem
     except UnicodeDecodeError as problem:

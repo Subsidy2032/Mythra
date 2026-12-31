@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { apiState, moveJobs, openScene, produceScene, project, resetApi } from "./helpers";
 
@@ -237,6 +237,109 @@ test("zoomed in, the timeline scrolls to keep the time in view", async ({ page, 
   await editor.getByRole("button", { name: "Play", exact: true }).click();
   await expect.poll(async () => (await view()).scrolled).toBeGreaterThan(0);
   await editor.getByRole("button", { name: "Pause", exact: true }).click();
+});
+
+/** Drags a block, or one of its edges, by so many pixels, and keeps hold of it. Gives where the pointer is then. */
+async function pull(page: Page, handle: Locator, pixels: number) {
+  const box = (await handle.boundingBox())!;
+  const [x, y] = [Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + pixels, y, { steps: 5 });
+  return { x: x + pixels, y };
+}
+
+/** The scene's editor, with what a drag needs: how many pixels a second is, and the line that shows where it caught. */
+async function openToDrag(page: Page, request: Parameters<typeof project>[0]) {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await openScene(page);
+  await page.goto("/projects/night-signal/scenes/1?edit=scene");
+  const editor = editorOf(page, "Scene 1");
+  const playhead = editor.getByRole("slider", { name: "Playhead" });
+  // The scene's 8 s fill the timeline.
+  const zoom = (await playhead.boundingBox())!.width / 8;
+  return { editor, playhead, zoom, caught: editor.locator("[data-caught]") };
+}
+
+// What's dragged catches from 6 pixels away: these stop 4 pixels short of a time, or past it.
+
+test("a dragged effect catches on a cut, unless Ctrl is held", async ({ page, request }) => {
+  const { editor, zoom, caught } = await openToDrag(page, request);
+  const gull = editor.getByRole("button", { name: /^Effect 1 of Shot 1/ });
+  await gull.click();
+  const effect = editor.getByRole("region", { name: "Effect 1 · Shot 1" });
+  const start = effect.getByLabel("Starts, into the shot");
+  // It plays from 0.5 s to 1.8 s, so when it ends at the cut, at 4 s, its start is near nothing else.
+  await effect.getByLabel("Cut from its end").fill("0.2");
+  const at = await pull(page, gull, Math.round(2.2 * zoom) + 4);
+  await expect(start).toHaveValue("2.7");
+  await expect(caught).toHaveCount(1);
+
+  await page.keyboard.down("Control");
+  await page.mouse.move(at.x + 1, at.y);
+  await expect(caught).toHaveCount(0);
+  const free = Number(await start.inputValue());
+  expect(free).toBeGreaterThan(2.7);
+  expect(free).toBeLessThanOrEqual(2.75);
+  await page.keyboard.up("Control");
+  await page.mouse.move(at.x, at.y);
+  await expect(start).toHaveValue("2.7");
+  await page.mouse.up();
+  await expect(caught).toHaveCount(0);
+  // The whole drag undoes as one.
+  await editor.getByRole("button", { name: "Undo" }).click();
+  await expect(start).toHaveValue("0.5");
+
+  // An arrow key's step stays a step, however near the cut it ends.
+  await start.fill("2.62");
+  await gull.focus();
+  await gull.press("ArrowRight");
+  await expect(start).toHaveValue("2.72");
+
+  // Nor does a click that shakes catch: under 3 pixels, nothing moves.
+  await pull(page, gull, 2);
+  await page.mouse.up();
+  await expect(start).toHaveValue("2.72");
+});
+
+test("a dragged effect catches on the playhead", async ({ page, request }) => {
+  const { editor, playhead, zoom, caught } = await openToDrag(page, request);
+  await playhead.focus();
+  for (let step = 0; step < 3; step += 1) await playhead.press("Shift+ArrowRight");
+  await expect(editor.getByLabel("Time", { exact: true })).toHaveText("0:03.0 / 0:08.0");
+  // The gull cries from 0.5 s.
+  await pull(page, editor.getByRole("button", { name: /^Effect 1 of Shot 1/ }), Math.round(2.5 * zoom) - 4);
+  await expect(editor.getByRole("region", { name: "Effect 1 · Shot 1" }).getByLabel("Starts, into the shot")).toHaveValue("3");
+  await expect(caught).toHaveCount(1);
+  await page.mouse.up();
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(editor).toBeHidden();
+  expect((await sceneOf(request)).editing.shots.shot_01[1].effects.sfx_01.start_seconds).toBe(3);
+});
+
+test("a dragged edge catches on a cut and on the playhead", async ({ page, request }) => {
+  const { editor, playhead, zoom, caught } = await openToDrag(page, request);
+  const gull = editor.getByRole("button", { name: /^Effect 1 of Shot 1/ });
+  await gull.click();
+  const effect = editor.getByRole("region", { name: "Effect 1 · Shot 1" });
+  // It rings on for half a second past the cut, at 4 s.
+  await effect.getByLabel("Starts, into the shot").fill("3");
+  await pull(page, gull.locator('[data-side="end"]'), -(Math.round(0.5 * zoom) - 4));
+  await expect(effect.getByLabel("Cut from its end")).toHaveValue("0.5");
+  await expect(caught).toHaveCount(1);
+  await page.mouse.up();
+
+  await playhead.focus();
+  await playhead.press("End");
+  await playhead.press("Shift+ArrowLeft");
+  await expect(editor.getByLabel("Time", { exact: true })).toHaveText("0:07.0 / 0:08.0");
+  // The scene still fills the timeline as its last shot gets shorter, which changes how many pixels a second is: the
+  // drag goes on as it began.
+  await pull(page, editor.getByRole("button", { name: /^Shot 2: plays/ }).locator('[data-side="end"]'), -(Math.round(zoom) - 4));
+  await expect(editor.getByRole("region", { name: "Shot 2" }).getByLabel("Cut from its end")).toHaveValue("1");
+  await expect(editor.getByLabel("Time", { exact: true })).toHaveText("0:07.0 / 0:07.0");
+  await page.mouse.up();
 });
 
 test("a sound effect is removed from the scene, and put back", async ({ page, request }) => {

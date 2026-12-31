@@ -162,7 +162,7 @@ def test_a_login_with_text_the_database_cant_hold_is_refused_before_anyone_is_lo
     ):
         refused = client.post("/auth/login", json=sent)
         assert (refused.status_code, refused.json()) == (
-            422, {"detail": not_storable("body", field), "ref": "abc123", "outdated": False}), sent
+            422, {"detail": not_storable("body", field), "more": 0, "ref": "abc123", "outdated": False}), sent
     # Half of a surrogate pair, which JSON can write alone and which isn't a character: in a value, and in a name,
     # which the answer doesn't repeat.
     for sent, place in (

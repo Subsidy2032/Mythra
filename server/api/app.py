@@ -127,20 +127,39 @@ def _provider_error(request: Request, error: Exception) -> JSONResponse:
     return JSONResponse({"detail": failure.message, "kind": error.kind, "ref": failure.ref}, status_code=502)
 
 
+# How much of a refused request its answer and its log line say, whatever was sent: a request can have as many
+# problems as it has fields, a name in it can be as long as the request, and text the database can't hold is placed by
+# every list it's inside of. The first problems, the first parts of where each is, the first characters of a name
+# there (or of the problem's kind) and of the words that say what's wrong. They're the answer's shape, said in
+# docs/api.md, not something a deployment sets, and each is well past what a request the client sends is refused
+# with: a handful of problems, a place 8 parts deep, an ID's 64 characters, a sentence.
+LISTED_PROBLEMS = 10
+PLACE_PARTS = 20
+NAME_CHARACTERS = 100
+WORDS_CHARACTERS = 500
+
+
 def _invalid_request(request: Request, error: Exception) -> JSONResponse:
-    """A request whose values the API doesn't take: 422, with each problem as detail (_problems: its kind, where it
-    is and what's wrong with it, without the value beside it), and a reference to its log line. The client checks
-    what it sends, so one is a bug in it, or a page opened before the API changed (outdated: it sent a field the API
-    doesn't know, or left out one it needs). Text the database can't hold is one too (require_storable_text in
-    server/api/deps.py), which says where the first such text is."""
+    """A request whose values the API doesn't take: 422, with its first problems as detail (_problems: the kind of
+    each, where it is and what's wrong with it, without the value beside it), how many more it has (more), and a
+    reference to its log line. The client checks what it sends, so one is a bug in it, or a page opened before the
+    API changed (outdated: it sent a field the API doesn't know, or left out one it needs, in any of its problems,
+    listed or not). Text the database can't hold is one too (require_storable_text in server/api/deps.py), which says
+    where the first such text is."""
     assert isinstance(error, RequestValidationError)
+    found = error.errors()
     problems = _problems(error)
-    outdated = any(problem["type"] in ("extra_forbidden", "missing") for problem in problems)
+    more = len(found) - len(problems)
+    # Of every problem, not only those listed: a field the API doesn't know is said after the fields it does.
+    outdated = any(problem.get("type") in ("extra_forbidden", "missing") for problem in found)
     ref = failures.new_reference()
-    # The log line says of each problem what the answer does: where it is and what's wrong, without the value.
+    # The log line says of each listed problem what the answer does: where it is and what's wrong, without the value;
+    # then how many more there are.
     said = "; ".join(f"{'.'.join(map(str, problem['loc']))}: {problem['msg']}" for problem in problems)
+    if more:
+        said += f"; and {more} more"
     log_event(logger, logging.WARNING, "request refused", path=request.url.path, error=said, ref=ref, outdated=outdated)
-    return JSONResponse({"detail": problems, "ref": ref, "outdated": outdated}, status_code=422)
+    return JSONResponse({"detail": problems, "more": more, "ref": ref, "outdated": outdated}, status_code=422)
 
 
 def _problems(error: RequestValidationError) -> list[dict[str, Any]]:
@@ -154,15 +173,39 @@ def _problems(error: RequestValidationError) -> list[dict[str, Any]]:
     where the request was only wrong. So nothing here is read from what was sent: a problem is the text and whole
     numbers that FastAPI, pydantic or one of the API's own checks made it with. The words are theirs, and where a
     rule of the API's own words a problem with a name that was sent (a set's sign, by its name), that name is in
-    them."""
+    them. Only the first LISTED_PROBLEMS are written, in the order they were made, and each is cut to what an answer
+    has room for (_place, _cut)."""
     return [
         {
-            "type": _writable(str(problem.get("type", ""))),
-            "loc": [part if isinstance(part, int) else _writable(str(part)) for part in problem.get("loc", ())],
-            "msg": _writable(str(problem.get("msg", ""))),
+            "type": _cut(str(problem.get("type", "")), NAME_CHARACTERS),
+            "loc": _place(tuple(problem.get("loc", ()))),
+            "msg": _cut(str(problem.get("msg", "")), WORDS_CHARACTERS),
         }
-        for problem in error.errors()
+        for problem in error.errors()[:LISTED_PROBLEMS]
     ]
+
+
+def _place(place: tuple[Any, ...]) -> list[str | int]:
+    """Where a problem is, as an answer has room for it: its first PLACE_PARTS parts, a position as the whole number
+    it is and a name cut like any text (_cut), and then, if it had more, how many more as a last part ("[4981 more]").
+    So a place of more parts than PLACE_PARTS is a cut one. Its start says which of the request's fields it's under;
+    what's left out is how deep the request went on below."""
+    parts: list[str | int] = [
+        part if isinstance(part, int) else _cut(str(part), NAME_CHARACTERS) for part in place[:PLACE_PARTS]
+    ]
+    if len(place) > PLACE_PARTS:
+        parts.append(f"[{len(place) - PLACE_PARTS} more]")
+    return parts
+
+
+def _cut(text: str, longest: int) -> str:
+    """Text as an answer has room for it and can carry it (_writable): whole when it has at most longest characters,
+    or else its first longest and then how many more it had ("[999900 more]"), counted as they were sent. So a name
+    longer than NAME_CHARACTERS is a cut one. It's cut before it's made writable, so half of a surrogate pair is cut
+    as the one character it was sent as, and never through its escape."""
+    if len(text) > longest:
+        text = f"{text[:longest]}[{len(text) - longest} more]"
+    return _writable(text)
 
 
 def _writable(text: str) -> str:

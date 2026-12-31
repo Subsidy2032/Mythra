@@ -2285,7 +2285,7 @@ test("what another model made isn't made again beside a run of the scene the pag
   expect(said!.x + said!.width).toBeLessThanOrEqual(390);
 });
 
-test("a video whose keyframe is on its way is offered once that's made", async ({ page, request }) => {
+test("a video whose keyframe is to be made again isn't offered until that's settled", async ({ page, request }) => {
   const call = await producedThenSwitched(request);
   await call("PUT", "/projects/night-signal/models/keyframe", { data: { platform: "fake", model_id: "fake-image-wide" } });
   await openScene(page);
@@ -2311,6 +2311,13 @@ test("a video whose keyframe is on its way is offered once that's made", async (
   await expect(failedLine(page)).toHaveText(
     "1 new take of keyframe · Scene 1 failed at Shot 2: The provider refused it (0 of 1 made)",
   );
+  // Failed, it's still to be made. Kept as it is, it's what the video was made from. (Made again, it would have put the
+  // video out of date, for ▶ to make.)
+  await expect(remakeOf(page, "Video")).toHaveAttribute("title", /^1 made by another model/);
+  await shots(page).nth(2).getByRole("link", { name: /^Keyframe: Failed/ }).click();
+  await drawer(page).getByRole("button", { name: /^Keep/ }).click();
+  await page.keyboard.press("Escape");
+  await expect(remakeOf(page, "Video")).toHaveAttribute("title", /^2 made by another model/);
 });
 
 test("more than a few outputs can be ticked or unticked together", async ({ page, request }) => {

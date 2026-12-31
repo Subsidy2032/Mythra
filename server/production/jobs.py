@@ -125,6 +125,9 @@ class Job(Record):
     # A redo job's: the outputs of its step it makes again, as the person who asked saw them; None for all of them, or
     # its one shot or effect.
     remake: Remake | None = None
+    # When a running job was first asked to stop (_ask_to_stop), kept with those; None for one that wasn't, one stopped
+    # before it started, which ended then, and one stopped before this was recorded.
+    stop_asked_at: datetime | None = None
     # Who queued it, whose calls its generations are (server/costs/); None for a job no one queued through the API.
     user_id: int | None = None
     status: JobStatus
@@ -390,19 +393,24 @@ class JobQueue:
             return [change for change in _jobs(session, session.scalars(query)) if _left_as_it_was(session, change)]
 
     def unmade(self, job: Job) -> list[Action]:
-        """The outputs named by the redos a job was queued behind (Job.remake) that those ended without making since,
-        failed or cancelled, as long as the take to be replaced is still in use: the job wasn't to be made from that one
-        either (see Worker._claim). Whoever stopped such a redo doesn't want what they'd asked for after it paid for
-        from the takes there were; what they ask for once it's stopped is made from those."""
+        """The outputs named by the redos a job was queued behind (Job.remake) that those have ended without making
+        since, as long as the take to be replaced is still in use: the job wasn't to be made from that one either (see
+        Worker._claim). However they ended: failed, stopped, or succeeded, which one does that left out an output with
+        another take in use at its turn, though the person has put back the one to be replaced since. Whoever stopped
+        such a redo doesn't want what they'd asked for after it paid for from the takes there were. What they ask for
+        once they've stopped it is made from those, also while it finishes what it was making (Job.stop_asked_at)."""
         query = select(JobRow).where(
             JobRow.project_id == job.project_id,
-            JobRow.status.in_(("failed", "cancelled")),
+            JobRow.status.in_(FINISHED),
             JobRow.kind == "redo",
             JobRow.id < job.id,
             JobRow.finished_at > job.created_at,
         ).order_by(JobRow.id)
         with self.sessions() as session:
-            ended = _jobs(session, session.scalars(query))
+            ended = [
+                each for each in _jobs(session, session.scalars(query))
+                if each.stop_asked_at is None or each.stop_asked_at > job.created_at
+            ]
             return [output for each in ended for output in _still_to_replace(session, each)]
 
     def leaves(self, jobs: Iterable[Job]) -> set[tuple[int, Action]]:
@@ -634,11 +642,14 @@ def stop_scene_jobs(session: Session, project_id: str, scene: int) -> None:
 
 
 def _ask_to_stop(row: JobRow) -> None:
-    """End a queued job as cancelled, or have a running one, whose row is locked, start nothing more."""
+    """End a queued job as cancelled, or have a running one, whose row is locked, start nothing more, and keep when it
+    was first asked to (Job.stop_asked_at)."""
     if row.status == "queued":
         row.status, row.finished_at = "cancelled", func.now()
-    else:
+    elif not row.cancel_requested:
         row.cancel_requested = True
+        # By the database's clock, as every other time of a job's is.
+        row.params = JobRow.params.op("||")(func.jsonb_build_object("stop_asked_at", func.now()))
 
 
 def _check_target_args(step_name: str | None, shot: str | None, effect: str | None) -> None:

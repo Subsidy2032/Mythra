@@ -457,6 +457,98 @@ def test_videos_asked_for_once_the_keyframes_were_stopped_use_those_there_are(
     assert keyframes_of_new_videos(live_pipeline, live_project) == dict.fromkeys(SHOTS, 1)
 
 
+@pytest.mark.parametrize("asks", ["videos", "lip sync", "the scene put together"])
+def test_what_is_asked_for_after_the_stop_uses_the_takes_there_are(live_pipeline, live_queue, live_project, kit, clock,
+                                                                   both_switched, asks):
+    """Asked for while the stopped job finishes what it was making, which it's then given time for."""
+    keyframes = asks == "videos"
+    step, model_type, model = ("keyframe", ModelType.IMAGE, KEYFRAMES) if keyframes else ("video", ModelType.VIDEO, NEW)
+    first = live_queue.enqueue_run(live_project, 1, "redo", step=step, remake=remake(*ALL, model=model))
+    after = []
+
+    def stop_and_ask(request):
+        if not after:
+            assert live_queue.request_cancel(first.id).status == "running"
+            asked = {
+                "videos": {"step": "video", "remake": remake(*ALL[1:])},
+                "lip sync": {"step": "lipsync", "shot": "shot_02"},
+                "the scene put together": {"step": "assembly"},
+            }[asks]
+            after.append(live_queue.enqueue_run(live_project, 1, "redo", **asked))
+        return kit_png(f"new {len(kit.calls)}") if keyframes else kit_video(request)
+
+    kit.handlers[model_type] = stop_and_ask
+
+    drain(GapWorker(live_pipeline, live_queue, clock), live_queue, live_project)
+
+    assert live_queue.get(first.id).status == "cancelled"
+    finished = live_queue.get(after[0].id)
+    assert (finished.status, finished.error) == ("succeeded", None)
+
+
+def test_when_a_job_was_stopped_is_what_counts_and_else_when_it_ended(live_queue, live_sessions, live_project,
+                                                                      both_switched):
+    first = live_queue.enqueue_run(live_project, 1, "redo", step="keyframe", remake=remake(*ALL, model=KEYFRAMES))
+    live_queue.claim("a-worker")
+    before = live_queue.enqueue_run(live_project, 1, "redo", step="video", remake=remake(*ALL))
+    stopped = live_queue.request_cancel(first.id)
+    after = live_queue.enqueue_run(live_project, 1, "redo", step="video", remake=remake(*ALL))
+    # Asked again, it was stopped the first time all the same.
+    assert live_queue.request_cancel(first.id).stop_asked_at == stopped.stop_asked_at
+    live_queue.finish(first.id, "cancelled")
+    unmade = [Action("keyframe", Target.for_shot(1, each)) for each in SHOTS]
+    assert (live_queue.unmade(before), live_queue.unmade(after)) == (unmade, [])
+
+    # What it was making can fail after the stop, which is still when the rest was given up.
+    with live_sessions.begin() as session:
+        session.execute(update(JobRow).where(JobRow.id == first.id).values(status="failed"))
+    assert live_queue.unmade(after) == []
+
+    # A job stopped before that was kept has only when it ended.
+    with live_sessions.begin() as session:
+        params = JobRow.params.op("-")("stop_asked_at")
+        session.execute(update(JobRow).where(JobRow.id == first.id).values(status="cancelled", params=params))
+    assert live_queue.unmade(after) == unmade
+
+
+def test_a_deleted_scenes_jobs_keep_when_they_were_stopped(live_pipeline, live_queue, live_project, both_switched):
+    job = live_queue.enqueue_run(live_project, 1, "redo", step="keyframe", remake=remake(*ALL, model=KEYFRAMES))
+    live_queue.claim("a-worker")
+
+    live_pipeline.delete_scene(live_project, 1)
+    live_pipeline.restore_scene(live_project, 1)
+
+    stopped = live_queue.get(job.id)
+    assert stopped.cancel_requested and stopped.stop_asked_at > job.created_at
+    # Its outputs to make again are kept beside it.
+    assert stopped.remake == job.remake
+
+
+def test_a_keyframe_put_back_to_the_take_to_be_replaced_is_still_to_be_made_again(
+    live_pipeline, live_queue, live_project, kit, clock, both_switched
+):
+    """The person looks at another take of a keyframe that's waiting its turn, and goes back to the first."""
+    live_pipeline.upload(live_project, 1, "keyframe", kit_png("mine"), shot="shot_03")
+    live_pipeline.select_take(live_project, 1, "keyframe", 1, shot="shot_03")
+
+    def look(request):
+        turn = len(kit.calls_of(ModelType.IMAGE))
+        if turn <= 2:
+            live_pipeline.select_take(live_project, 1, "keyframe", {1: 2, 2: 1}[turn], shot="shot_03")
+        return kit_png(f"new {turn}")
+
+    kit.handlers[ModelType.IMAGE] = look
+    keyframes = live_queue.enqueue_run(live_project, 1, "redo", step="keyframe", remake=remake(*ALL, model=KEYFRAMES))
+    videos = live_queue.enqueue_run(live_project, 1, "redo", step="video", remake=remake(*ALL))
+
+    drain(GapWorker(live_pipeline, live_queue, clock), live_queue, live_project)
+
+    left = live_queue.get(keyframes.id)
+    assert (left.status, len(left.progress)) == ("succeeded", 2)
+    assert set(keyframes_of_new_videos(live_pipeline, live_project).values()) <= {2}
+    assert "make the keyframe of scene 1, Shot 3 again" in (live_queue.get(videos.id).error or "")
+
+
 def test_a_keyframe_made_again_and_then_set_back_isnt_one_the_job_ended_without(
     live_queue, live_sessions, live_project, both_switched
 ):
@@ -533,6 +625,14 @@ def test_a_take_kept_as_it_is_is_still_another_models(pipeline, project_id, swit
     pipeline.accept(project_id, 1, "video", shot="shot_03")
 
     assert status_of(pipeline, project_id, "video", "shot_03").other_model == BY_ANOTHER
+
+
+def test_a_reference_images_own_status_says_another_model_made_it(pipeline, project_id, made):
+    switch(pipeline, project_id, "reference_image", ModelType.IMAGE)
+    image = OtherModel(made_by="kit/kit-image", now="kit/kit-image-2")
+
+    assert pipeline.asset_status(project_id, "character", "hero").other_model == image
+    assert {each.other_model for each in pipeline.status(project_id, 1) if each.target.is_asset} == {image}
 
 
 def test_a_model_that_gets_another_request_leaves_nothing_to_offer(pipeline, project_id, made):

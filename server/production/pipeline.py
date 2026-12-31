@@ -3126,7 +3126,10 @@ def _remakeable(ctx: StepContext, step: Step, target: Target, plan: Plan | None)
     take = ctx.selected_take(step.NAME, target)
     if take is None or take.source != "generated":
         return None
-    if target not in step.targets(ctx) or step.unneeded(ctx, target) is not None:
+    # Only a scene's outputs have a place in its script; a reference image can be asked about without a scene.
+    if target.scene is not None and target not in step.targets(ctx):
+        return None
+    if step.unneeded(ctx, target) is not None:
         return None
     return None if ctx.model_called(step, plan) is None else take
 

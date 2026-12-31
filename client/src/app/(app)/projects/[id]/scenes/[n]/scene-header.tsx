@@ -11,7 +11,7 @@ import { useNumbering } from "@/components/numbering";
 import type { Output } from "@/lib/api";
 import { scenePlace } from "@/lib/numbering";
 import { andList } from "@/lib/project-form";
-import { EDITS_WAIT, toMakeTitle } from "@/lib/scene-board";
+import { EDITS_WAIT, MAKING, toMakeTitle } from "@/lib/scene-board";
 import { lengthNote } from "@/lib/scene-length";
 import { capitalized } from "@/lib/workflow";
 
@@ -19,8 +19,6 @@ import { makeReferences } from "../../actions";
 import { useRun } from "../../use-run";
 import { removeScene, runScene, saveDirection } from "./actions";
 import styles from "./scene.module.css";
-
-const MAKING = "Wait until what's being made in it is done";
 
 const VIDEOS_COST =
   "Videos cost the most, and a line that comes out longer than its clip makes the clip longer, which costs more.";

@@ -103,7 +103,7 @@ export function ScriptForm({
   const names = useNames();
   const place = scenePlace(useNumbering(), scene);
   const [state, dispatch, pending] = useActionState(action, undefined);
-  const { refusal } = useLiveJobs(projectId, jobs);
+  const { refusal } = useLiveJobs(projectId, jobs, true);
   // From the page's own jobs rather than those followed: they come with the script as it is now, so saving that waited
   // for a script is only offered again once the form knows of it. One written whole between two looks at the jobs is
   // still met late (see the script editor in docs/backlog.md).

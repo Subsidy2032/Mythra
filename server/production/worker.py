@@ -47,9 +47,9 @@ can be edited between the look that finds so and the run, a run is given the one
 and can call no other: when it needs another by then, it calls none, and its target goes back first in its job's list
 (OtherModelError), to be looked at again and wait for that one.
 
-Every few minutes, it deletes for good the scenes whose time in the trash is up (server/production/trash.py). In a
-public demo (MYTHRA_DEMO), it runs only the mock models, and deletes expired guests with everything they made as often
-(server/deployment/demo.py).
+Every few minutes, it deletes for good the projects and scenes whose time in the trash is up
+(server/production/trash.py). In a public demo (MYTHRA_DEMO), it runs only the mock models, and deletes expired guests
+with everything they made as often (server/deployment/demo.py).
 """
 
 import logging

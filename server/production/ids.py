@@ -60,8 +60,9 @@ def new_id(name: str, kind: str, taken: Mapping[str, str]) -> str:
 def new_project_id(
     title: str, title_of: Callable[[str], str | None], new_suffix: Callable[[], str] | None = None
 ) -> str:
-    """The ID of a project to create, where title_of gives the title of the project that has an ID (None when none
-    has). An ID that a project of another title has gets a number ("zoe-2" for "Zoe" beside "Zoë").
+    """The ID of a project to create, where title_of gives the title of the project that has an ID (None when none has,
+    or had: a deleted one's is "", which no title is). An ID that a project of another title has gets a number ("zoe-2"
+    for "Zoe" beside "Zoë").
 
     With new_suffix, which makes a random one each time (a guest's), it ends with "-" and a suffix instead of a number,
     and one that's taken gets another suffix: a number or a refusal would tell a guest of someone else's project.

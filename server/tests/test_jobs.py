@@ -687,13 +687,15 @@ def test_a_projects_jobs_go_with_a_deleted_scene_and_with_it(pipeline, queue, db
     assert jobs == [(2, "run_all"), (None, "generate_asset")]
 
     pipeline.delete_project(project_id)
+    pipeline.delete_project_for_good(project_id)
     with db_sessions() as session:
         assert session.scalar(select(func.count()).select_from(JobRow)) == 0
 
 
+@pytest.mark.parametrize("deleted", ["scene", "project"])
 @pytest.mark.parametrize("look", ["targets", "readiness", "scene_work"])
-def test_a_job_whose_scene_is_deleted_as_the_worker_looks_at_it_is_cancelled(
-    pipeline, queue, unwaiting_worker, project_id, kit, monkeypatch, caplog, look
+def test_a_job_whose_scene_or_project_is_deleted_as_the_worker_looks_at_it_is_cancelled(
+    pipeline, queue, unwaiting_worker, project_id, kit, monkeypatch, caplog, look, deleted
 ):
     # As it's claimed, as what it could start is looked at, and as a scene run looks for what's left.
     scene = pipeline.new_scene(project_id)
@@ -705,7 +707,10 @@ def test_a_job_whose_scene_is_deleted_as_the_worker_looks_at_it_is_cancelled(
 
     def delete_first(*args, **kwargs):
         monkeypatch.setattr(pipeline, look, looks)
-        pipeline.delete_scene(project_id, scene)
+        if deleted == "scene":
+            pipeline.delete_scene(project_id, scene)
+        else:
+            pipeline.delete_project(project_id)
         return looks(*args, **kwargs)
 
     monkeypatch.setattr(pipeline, look, delete_first)

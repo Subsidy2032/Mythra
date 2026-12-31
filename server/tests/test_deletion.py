@@ -48,6 +48,7 @@ def test_deleting_a_project_removes_everything_it_owns(pipeline, store, db_sessi
     assert media_keys(store, project_id)
 
     pipeline.delete_project(project_id)
+    pipeline.delete_project_for_good(project_id)
 
     with pytest.raises(ProjectNotFoundError):
         pipeline.load_project(project_id)
@@ -60,11 +61,6 @@ def test_deleting_a_project_removes_everything_it_owns(pipeline, store, db_sessi
 def test_deleting_a_missing_project_fails(pipeline):
     with pytest.raises(ProjectNotFoundError):
         pipeline.delete_project("missing")
-
-
-def test_a_deleted_project_id_can_be_used_again(pipeline, project_id):
-    pipeline.delete_project(project_id)
-    assert pipeline.create_project("Test Movie", "A new premise").id == project_id
 
 
 # The bible
@@ -191,9 +187,13 @@ def test_deletions_are_logged(pipeline, project_id, caplog):
     pipeline.delete_scene(project_id, 1)
     pipeline.delete_scene_for_good(project_id, 1)
     pipeline.delete_project(project_id)
+    pipeline.restore_project(project_id)
+    pipeline.delete_project(project_id)
+    pipeline.delete_project_for_good(project_id)
 
     logged = {record.getMessage(): record.fields for record in caplog.records}
     assert logged["scene put in the trash"]["scene"] == logged["scene restored"]["scene"] == 1
+    assert logged["project put in the trash"]["project"] == logged["project restored"]["project"] == project_id
     deleted = {message: fields for message, fields in logged.items() if "deleted" in message}
     assert deleted["scene deleted"]["scene"] == 1 and deleted["scene deleted"]["files"] > 0
     assert deleted["project deleted"]["project"] == project_id and deleted["project deleted"]["files"] > 0

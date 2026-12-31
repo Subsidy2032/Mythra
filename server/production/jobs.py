@@ -28,7 +28,6 @@ from server.db.tables import (
     JobRow,
     LimitUseRow,
     LocationRow,
-    ProjectRow,
     PropRow,
     SceneRow,
     SlotRow,
@@ -40,7 +39,7 @@ from server.production.models import AssetKind, Record, TakeInput, asset_kind, r
 from server.production.names import names
 from server.production.steps.reference_image_step import must_match_message
 from server.production.steps.registry import all_steps, from_picture, step_label
-from server.production.store import IN_TRASH, ProjectNotFoundError, scene_row, target_matches
+from server.production.store import IN_TRASH, project_row, scene_row, target_matches
 from server.production.target import Action, Target
 
 logger = logging.getLogger(__name__)
@@ -421,12 +420,12 @@ class JobQueue:
             return _jobs(session, [row])[0]
 
     def heartbeat(self, job_ids: Collection[int]) -> None:
+        """Say that a worker still runs these jobs. One whose row is locked just now is passed over until the next beat:
+        waiting for it with the others' rows held could be waiting for a deletion that waits for one of those."""
+        running = select(JobRow.id).where(JobRow.id.in_(job_ids), JobRow.status == "running")
+        free = running.with_for_update(skip_locked=True)
         with self.sessions.begin() as session:
-            session.execute(
-                update(JobRow)
-                .where(JobRow.id.in_(job_ids), JobRow.status == "running")
-                .values(heartbeat_at=func.now())
-            )
+            session.execute(update(JobRow).where(JobRow.id.in_(free)).values(heartbeat_at=func.now()))
 
     def start_generation(self, job: Job, action: Action, limit: Limit | None, exclusive: bool) -> str | None:
         """Record that a running job starts generating an action's target, if it may now: None once it has, or why it
@@ -571,12 +570,13 @@ def check_editable(session: Session, project_id: str, changes: Callable[[Action]
         )
 
 
-def stop_scene_jobs(session: Session, project_id: str, scene: int) -> None:
-    """Cancel a scene's queued jobs, and ask its running ones to stop, as request_cancel does with one, in a
-    transaction of the caller's: nothing of them starts once it's committed (see JobQueue.start_generation)."""
-    query = select(JobRow).where(
-        JobRow.project_id == project_id, JobRow.scene_number == scene, JobRow.status.not_in(FINISHED)
-    )
+def stop_jobs(session: Session, project_id: str, scene: int | None = None) -> None:
+    """Cancel a project's queued jobs, or with scene, that scene's, and ask its running ones to stop, as request_cancel
+    does with one, in a transaction of the caller's: nothing of them starts once it's committed (see
+    JobQueue.start_generation)."""
+    query = select(JobRow).where(JobRow.project_id == project_id, JobRow.status.not_in(FINISHED))
+    if scene is not None:
+        query = query.where(JobRow.scene_number == scene)
     for row in session.scalars(query.order_by(JobRow.id).with_for_update()):
         _ask_to_stop(row)
 
@@ -613,8 +613,10 @@ def _action_fields(action: Action) -> dict:
 
 
 def _require_project(session: Session, project_id: str) -> None:
-    if session.get(ProjectRow, project_id) is None:
-        raise ProjectNotFoundError(f"No project {project_id!r}")
+    """Raise ProjectNotFoundError unless the project is there. Its row stays locked until the job is queued, so one
+    deleted at that moment has the job stopped with its others, or isn't there for it. It's the lock that adding the
+    job takes (FOR KEY SHARE), only sooner: before the scene's, as a deletion takes the project before its scenes."""
+    project_row(session, project_id, lock={"read": True, "key_share": True})
 
 
 def _require_scene(session: Session, project_id: str, scene: int) -> None:

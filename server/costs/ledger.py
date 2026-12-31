@@ -1,15 +1,15 @@
 """The ledger of model calls: each call's usage and cost, who it was for and what it made (the charges table).
 
 Spending is read back by take, output, scene and project, and how a user works as how many takes they usually make of
-each step's outputs. Rows outlive what they paid for: a deleted project's rows lose their project (a new project with
-its ID starts clean) and a deleted slot's keep its ID, which is never reused.
+each step's outputs. Rows outlive what they paid for: those of a project that was deleted for good lose their project
+(one in the trash still has its own), and a deleted slot's keep its ID, which is never reused.
 
     ledger = Ledger(sessions, prices)
     ledger.record(calls, user_id=1, project_id="night-signal", kind="take", step="video", target=target, take=3)
 """
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Literal
@@ -29,6 +29,13 @@ ChargeKind = Literal["take", "change", "suggestion", "voice_sample"]
 TAKE_KINDS = ("take", "change")
 # Takes a model made (or changed); the others (uploaded, edited, a project track) cost nothing.
 GENERATED_SOURCES = ("generated", "changed")
+# Whether a take was made before costs were recorded, of takes with their charges, if any.
+UNRECORDED = (
+    TakeRow.source.in_(GENERATED_SOURCES),
+    # Subtitles and assembly are made without a model, and cost nothing.
+    TakeRow.model.is_not(None),
+    ChargeRow.id.is_(None),
+)
 
 # An output in a project: its scene (None for a reference image) and its slot key, such as "video/shot_02".
 type OutputKey = tuple[int | None, str]
@@ -155,13 +162,7 @@ class Ledger:
                 select(SlotRow, func.count())
                 .join(TakeRow, TakeRow.slot_id == SlotRow.id)
                 .outerjoin(ChargeRow, and_(ChargeRow.slot_id == SlotRow.id, ChargeRow.take == TakeRow.number))
-                .where(
-                    SlotRow.project_id == project_id,
-                    TakeRow.source.in_(GENERATED_SOURCES),
-                    # Subtitles and assembly are made without a model, and cost nothing.
-                    TakeRow.model.is_not(None),
-                    ChargeRow.id.is_(None),
-                )
+                .where(SlotRow.project_id == project_id, *UNRECORDED)
                 .group_by(SlotRow.id)
             )
             for row, count in unrecorded:
@@ -169,6 +170,31 @@ class Ledger:
                 spending.by_output.setdefault(key, Spent()).unrecorded = count
                 spending.total.unrecorded += count
         return spending
+
+    def spent_on(self, project_ids: Collection[str]) -> dict[str, Spent]:
+        """What was spent on each of these projects in all, which is each one's project_spending without its outputs:
+        for a list of projects, so asked at once."""
+        spent = {project_id: Spent() for project_id in project_ids}
+        with self.sessions() as session:
+            charged = session.execute(
+                select(ChargeRow.project_id, func.coalesce(func.sum(ChargeRow.cost), 0),
+                       func.count().filter(ChargeRow.cost.is_(None)))
+                .where(ChargeRow.project_id.in_(project_ids))
+                .group_by(ChargeRow.project_id)
+            )
+            for project_id, cost, unpriced in charged:
+                if project_id is not None:
+                    spent[project_id] = Spent(cost or Decimal(0), unpriced)
+            unrecorded = session.execute(
+                select(SlotRow.project_id, func.count())
+                .join(TakeRow, TakeRow.slot_id == SlotRow.id)
+                .outerjoin(ChargeRow, and_(ChargeRow.slot_id == SlotRow.id, ChargeRow.take == TakeRow.number))
+                .where(SlotRow.project_id.in_(project_ids), *UNRECORDED)
+                .group_by(SlotRow.project_id)
+            )
+            for project_id, count in unrecorded:
+                spent[project_id].unrecorded = count
+        return spent
 
     # How a user works
 

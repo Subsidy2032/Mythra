@@ -460,6 +460,7 @@ def test_the_trash_lists_its_scenes_the_last_deleted_first(pipeline, db_sessions
 def test_the_trash_goes_with_its_project(pipeline, store, db_sessions, project_id, scenes):
     pipeline.delete_scene(project_id, scenes[0])
     pipeline.delete_project(project_id)
+    pipeline.delete_project_for_good(project_id)
 
     with db_sessions() as session:
         assert number_of(session, project_id) == []

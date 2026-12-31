@@ -4,10 +4,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query
 
-from server.api.deps import CurrentUserDep, JobId, PipelineDep, QueueDep, SceneNumber
+from server.api.deps import CurrentUserDep, JobId, QueueDep, SceneNumber
 from server.api.schemas import RunRequest
 from server.production.jobs import Job, JobStatus
-from server.production.store import ProjectNotFoundError
 
 router = APIRouter(tags=["jobs"])
 
@@ -22,12 +21,10 @@ def queue_run(project_id: str, scene: SceneNumber, body: RunRequest, queue: Queu
 
 @router.get("/projects/{project_id}/jobs")
 def project_jobs(
-    project_id: str, pipeline: PipelineDep, queue: QueueDep, status: Annotated[list[JobStatus] | None, Query()] = None
+    project_id: str, queue: QueueDep, status: Annotated[list[JobStatus] | None, Query()] = None
 ) -> list[Job]:
     """The project's jobs, oldest first; ?status= (repeated for several) keeps those in one of the statuses, such as
     ?status=queued&status=running for the ones not finished."""
-    if not pipeline.store.project_exists(project_id):
-        raise ProjectNotFoundError(f"No project {project_id!r}")
     return queue.for_project(project_id, status or ())
 
 

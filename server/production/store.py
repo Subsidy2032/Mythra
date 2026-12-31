@@ -9,6 +9,13 @@ were. All that's read and saved here is of the scenes in their projects, as if t
 for three: orphaned_media, which counts their takes' files as recorded, next_scene_number, which counts their numbers
 as taken, and a scene that's moved or added (_put_after), which leaves them their places among the others.
 
+A deleted project stays in a trash too, and is one that isn't there to whatever looks for a project: project_exists,
+project_summaries, load_project, save_project, and project_row, which queuing a job goes by. Its scenes are read by the
+project's ID alone, so whoever reads one looks for its project first (the API does on every route, see ProjectThere in
+server/api/deps.py). What still sees it: orphaned_media, for its files; project_title, for its ID; project_ids and
+project_owner, since a guest's projects go with them wherever they are; and save_slot, so that what a worker has paid
+for is kept should it save it there.
+
 Media files are written when a take is added, before the take's row exists. If the save that would
 record them fails, they're deleted again. Takes that aren't saved yet have no created_at.
 """
@@ -31,6 +38,7 @@ from server.constants.ai_platforms import Model, ModelType, Platform
 from server.db.engine import make_engine, make_session_factory
 from server.db.tables import (
     CharacterRow,
+    DeletedProjectRow,
     DocumentRow,
     GenerationRow,
     GraphicRow,
@@ -77,8 +85,10 @@ logger = logging.getLogger(__name__)
 ORPHAN_MIN_AGE = timedelta(hours=1)
 # Whether a scene's row is of one in its project, or in its project's trash.
 IN_PROJECT, IN_TRASH = SceneRow.trashed_until.is_(None), SceneRow.trashed_until.is_not(None)
-# Scenes in the order of the story, which the person can change (_put_after). A number says which scene it
-# is, not where it comes; it only settles a tie, and no two scenes of a project have one place.
+# Whether a project's row is of one that's there, or in the trash.
+PROJECT_THERE, PROJECT_IN_TRASH = ProjectRow.trashed_until.is_(None), ProjectRow.trashed_until.is_not(None)
+# Scenes in the order of the story, which the person can change (_put_after). A number says which scene it is, not where
+# it comes; it only settles a tie, and no two scenes of a project have one place.
 STORY_ORDER = (SceneRow.position, SceneRow.number)
 
 
@@ -184,16 +194,23 @@ class ProjectStore:
     # Projects
 
     def project_exists(self, project_id: str) -> bool:
+        """Whether the project is there: not one in the trash, whose ID is still taken (project_title)."""
         with self.sessions() as session:
-            return session.get(ProjectRow, project_id) is not None
+            there = select(ProjectRow.id).where(ProjectRow.id == project_id, PROJECT_THERE)
+            return session.scalar(there) is not None
 
     def project_title(self, project_id: str) -> str | None:
-        """The title of the project that has an ID; None when none has."""
+        """The title of the project that has an ID; None when the ID is free. An ID is never given again, so a deleted
+        project's isn't free, whether it's in the trash or gone for good: its title is then "", which is no other's."""
         with self.sessions() as session:
-            return session.scalar(select(ProjectRow.title).where(ProjectRow.id == project_id))
+            row = session.execute(select(ProjectRow.title, PROJECT_THERE).where(ProjectRow.id == project_id)).first()
+            if row is None:
+                return None if session.get(DeletedProjectRow, project_id) is None else ""
+            title, there = row
+            return title if there else ""
 
     def project_ids(self, owner_id: int | None = None) -> list[str]:
-        """Every project's ID, or with owner_id, those of the projects that user created."""
+        """Every project's ID, or with owner_id, those of the projects that user created; those in the trash too."""
         with self.sessions() as session:
             query = select(ProjectRow.id).order_by(ProjectRow.id)
             if owner_id is not None:
@@ -201,8 +218,8 @@ class ProjectStore:
             return list(session.scalars(query))
 
     def project_owner(self, project_id: str) -> int | None:
-        """Who created the project (None for a project made before owners were recorded); ProjectNotFoundError for a
-        project that doesn't exist."""
+        """Who created the project, in the trash too (None for a project made before owners were recorded);
+        ProjectNotFoundError for a project that doesn't exist."""
         with self.sessions() as session:
             row = session.execute(select(ProjectRow.owner_id).where(ProjectRow.id == project_id)).first()
         if row is None:
@@ -213,8 +230,10 @@ class ProjectStore:
         """Every project, or with owner_id, the projects that user created, newest first, without loading the rest of
         each project."""
         with self.sessions() as session:
-            query = select(*(getattr(ProjectRow, field) for field in ProjectSummary._fields)).order_by(
-                ProjectRow.created_at.desc(), ProjectRow.id
+            query = (
+                select(*(getattr(ProjectRow, field) for field in ProjectSummary._fields))
+                .where(PROJECT_THERE)
+                .order_by(ProjectRow.created_at.desc(), ProjectRow.id)
             )
             if owner_id is not None:
                 query = query.where(ProjectRow.owner_id == owner_id)
@@ -222,9 +241,7 @@ class ProjectStore:
 
     def load_project(self, project_id: str) -> Project:
         with self.sessions() as session:
-            row = session.get(ProjectRow, project_id)
-            if row is None:
-                raise ProjectNotFoundError(f"No project {project_id!r}")
+            row = project_row(session, project_id)
             characters = session.scalars(
                 select(CharacterRow).where(CharacterRow.project_id == project_id).order_by(CharacterRow.position)
             )
@@ -292,16 +309,20 @@ class ProjectStore:
             )
 
     def save_project(self, project: Project, *, owner_id: int | None = None) -> None:
-        """Save the project whole. owner_id: who creates it, when this creates it (an owner never changes)."""
+        """Save the project whole. owner_id: who creates it, when this creates it (an owner never changes). A deleted
+        project isn't saved, nor is a new one under its ID (ConcurrentEditError)."""
         unsaved = _unsaved_takes(project.project_slots)
         try:
             with self.sessions.begin() as session:
                 row = session.get(ProjectRow, project.id, with_for_update=True)
                 if row is None:
-                    if project.version != 0:
+                    # Its ID was free as it was made or chosen, but one deleted for good since can have had it.
+                    if project.version != 0 or session.get(DeletedProjectRow, project.id) is not None:
                         raise ConcurrentEditError(f"Project {project.id!r} was deleted")
                     row = ProjectRow(id=project.id, owner_id=owner_id)
                     session.add(row)
+                elif row.trashed_until is not None:
+                    raise ConcurrentEditError(f"Project {project.id!r} was deleted")
                 elif row.version != project.version:
                     raise ConcurrentEditError(f"Project {project.id!r} was changed by someone else since it was loaded")
                 row.title = project.title
@@ -365,17 +386,6 @@ class ProjectStore:
         project.version += 1
         _mark_saved(added)
         self._delete_files(removed)
-
-    def delete_project(self, project_id: str) -> int:
-        """Delete a project with its bible, scenes and takes, then its media files; returns how many files went.
-
-        Rows go first: if deleting files then fails, they're orphans that delete_orphaned_media removes.
-        """
-        with self.sessions.begin() as session:
-            query = delete(ProjectRow).where(ProjectRow.id == project_id)
-            if session.execute(query.returning(ProjectRow.id)).first() is None:
-                raise ProjectNotFoundError(f"No project {project_id!r}")
-        return self.media.delete_folder(project_id)
 
     # Scenes
 
@@ -616,7 +626,7 @@ class ProjectStore:
 
     def orphaned_media(self, min_age: timedelta = ORPHAN_MIN_AGE) -> list[str]:
         """Keys of media files that no take, track, graphic or voice sample points to and that are older than min_age.
-        The takes are those of scenes in the trash too, whose files are kept for as long as the scenes are.
+        All of these count in the trash too, a scene's and a project's: their files are kept for as long as they are.
 
         Newer files are left alone: a run writes its file just before saving the take that points to it.
         """
@@ -680,6 +690,15 @@ def _flush(session: Session, conflict_message: str) -> None:
         session.flush()
     except IntegrityError as error:
         raise ConcurrentEditError(conflict_message) from error
+
+
+def project_row(session: Session, project_id: str, *, lock: bool | dict[str, bool] = False) -> ProjectRow:
+    """The row of a project that's there; lock: locked until the transaction ends, as with_for_update takes it. Raises
+    ProjectNotFoundError for one that isn't there, and the same for one in the trash."""
+    row = session.get(ProjectRow, project_id, with_for_update=lock)
+    if row is None or row.trashed_until is not None:
+        raise ProjectNotFoundError(f"No project {project_id!r}")
+    return row
 
 
 def scene_row(session: Session, project_id: str, number: int, *, lock: bool = False) -> SceneRow:

@@ -5,10 +5,13 @@ import io
 import json
 import logging
 import struct
+import threading
+import time
 import urllib.error
 import wave
 import zlib
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from email.message import Message
 from types import SimpleNamespace
 from typing import Any
@@ -18,7 +21,7 @@ from alembic import command
 from alembic.config import Config
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
-from sqlalchemy import Connection, delete, event
+from sqlalchemy import Connection, delete, event, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
@@ -45,7 +48,7 @@ from server.config import get_settings
 from server.constants.ai_platforms import Model, ModelType, Platform
 from server.costs.prices import Prices
 from server.db.engine import make_engine, make_session_factory
-from server.db.tables import ChargeRow, LimitUseRow, ModelRow, PlatformRow, ProjectRow
+from server.db.tables import ChargeRow, DeletedProjectRow, LimitUseRow, ModelRow, PlatformRow, ProjectRow
 from server.deployment.keys import ApiKeyStore
 from server.logs import ROOT_LOGGER
 from server.paths import ALEMBIC_INI_FILE
@@ -703,14 +706,15 @@ def project_id(pipeline, kit, kit_catalog):
 @pytest.fixture
 def live_sessions(db_engine):
     """Sessions that commit, so a worker's threads each have their own connection. What a test made is deleted
-    when it ends: its projects (with their jobs, scenes and takes), the kit catalog, the kit models' uses and the
-    record of their calls, which outlives the projects."""
+    when it ends: its projects (with their jobs, scenes and takes) and the IDs of those deleted, the kit catalog, the
+    kit models' uses and the record of their calls, which outlives the projects."""
     sessions = make_session_factory(db_engine)
     kit_platforms = [KIT_PLATFORM, QUIET_PLATFORM]
 
     def clean():
         with sessions.begin() as session:
             session.execute(delete(ProjectRow).where(ProjectRow.id.in_(["test-movie", "other-movie"])))
+            session.execute(delete(DeletedProjectRow))
             session.execute(delete(ModelRow).where(ModelRow.platform.in_(kit_platforms)))
             session.execute(delete(PlatformRow).where(PlatformRow.name.in_(kit_platforms)))
             session.execute(delete(LimitUseRow).where(LimitUseRow.limit_key.startswith("kit/")))
@@ -739,6 +743,60 @@ def live_queue(live_sessions):
 @pytest.fixture
 def live_project(live_pipeline):
     return kit_project(live_pipeline, "Test Movie", style="Muted film look")
+
+
+# How long a thread waits for another to do its part before the test fails.
+WAIT_SECONDS = 10
+
+
+class AtOnce:
+    """Two changes of one project at the same moment: the second starts when the first is about to be committed, and
+    the first is committed once the second waits for it, or is done."""
+
+    def __init__(self, sessions) -> None:
+        self.sessions = sessions
+        self._first: threading.Thread | None = None
+        self._ready, self._go = threading.Event(), threading.Event()
+
+    def _hold(self, session) -> None:
+        if threading.current_thread() is self._first:
+            self._first = None
+            session.flush()
+            self._ready.set()
+            assert self._go.wait(WAIT_SECONDS), "The second change never came"
+
+    def _begin(self, change: Callable[[], object]) -> None:
+        self._first = threading.current_thread()
+        change()
+
+    def _waits(self) -> bool:
+        """Whether a session of this database waits for another's lock."""
+        waiting = "FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        with self.sessions() as session:
+            return bool(session.scalar(text(f"SELECT count(*) {waiting}")))
+
+    def run(self, first: Callable[[], object], second: Callable[[], object]) -> None:
+        with ThreadPoolExecutor(2) as pool:
+            begun = pool.submit(self._begin, first)
+            try:
+                assert self._ready.wait(WAIT_SECONDS), "The first change was never made"
+                other = pool.submit(second)
+                deadline = time.monotonic() + WAIT_SECONDS
+                while not other.done() and not self._waits():
+                    assert time.monotonic() < deadline, "The second change neither waits nor is done"
+                    time.sleep(0.01)
+            finally:
+                self._go.set()
+            begun.result(WAIT_SECONDS)
+            other.result(WAIT_SECONDS)
+
+
+@pytest.fixture
+def at_once(live_sessions) -> Iterator[AtOnce]:
+    changes = AtOnce(live_sessions)
+    event.listen(live_sessions, "before_commit", changes._hold)
+    yield changes
+    event.remove(live_sessions, "before_commit", changes._hold)
 
 
 def mark_speakers(pipeline, project_id, scene):

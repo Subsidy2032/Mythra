@@ -11,7 +11,6 @@ from server.api.deps import (
     Editable,
     LocationFree,
     PipelineDep,
-    ProjectFree,
     ProjectRoom,
     PropFree,
     UploadRoom,
@@ -64,10 +63,10 @@ def list_projects(pipeline: PipelineDep, user: CurrentUserDep) -> list[ProjectSu
 
 @router.post("/projects", status_code=201, dependencies=[ProjectRoom])
 def create_project(body: ProjectCreate, pipeline: PipelineDep, user: CurrentUserDep) -> Project:
-    """A project owned by the user. Its ID, made from the title, gets a number when a project of another title has it; a
-    guest's ends with a random suffix instead, so guests' titles never clash. A guest can't give an ID of their own:
-    the refusal of one that's taken would tell them of someone else's project, so any is refused, before it's looked
-    up."""
+    """A project owned by the user. Its ID, made from the title, gets a number when a project of another title or a
+    deleted one has it; a guest's ends with a random suffix instead, so guests' titles never clash. A guest can't give
+    an ID of their own: the refusal of one that's taken would tell them of someone else's project, so any is refused,
+    before it's looked up."""
     if user.guest and body.id is not None:
         raise DemoLimitError('A project\'s ID is made from its title in this demo. Leave out the "id".')
     models = {model_type: ModelChoice(**choice.model_dump()) for model_type, choice in body.models.items()}
@@ -117,9 +116,10 @@ def update_project(project_id: str, body: ProjectUpdate, pipeline: PipelineDep) 
     return pipeline.update_project(project_id, **body.model_dump())
 
 
-@router.delete(PROJECT, status_code=204, dependencies=[ProjectFree])
+@router.delete(PROJECT, status_code=204)
 def delete_project(project_id: str, pipeline: PipelineDep) -> None:
-    """Permanently delete the project: its bible, scenes, takes, media files and queued jobs."""
+    """Move the project to the trash (GET /trash/projects), where it can be restored until its time is up, and stop its
+    jobs. A demo's guest's is deleted for good at once. Refused (409) while anything in it is being made."""
     pipeline.delete_project(project_id)
 
 

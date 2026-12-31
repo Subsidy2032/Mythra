@@ -163,8 +163,11 @@ def sweep_guests(pipeline: Pipeline, users: UserStore, queue: JobQueue, now: dat
             if running:
                 continue
             for project in projects:
-                with suppress(ProjectNotFoundError):
-                    pipeline.delete_project(project)
+                # The first deletes a guest's project for good; the second is for one that was in the trash already,
+                # whose deletion was cut short.
+                for delete in (pipeline.delete_project, pipeline.delete_project_for_good):
+                    with suppress(ProjectNotFoundError):
+                        delete(project)
             users.delete_guest(guest.id)
             deleted.append(guest.username)
         pipeline.store.delete_orphaned_media(ORPHAN_MIN_AGE)

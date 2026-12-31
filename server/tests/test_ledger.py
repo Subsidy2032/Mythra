@@ -168,6 +168,10 @@ def test_a_deleted_projects_calls_lose_it_but_still_count(priced, pid, kit, user
     scene = priced.new_scene(pid)
     priced.run_target(pid, scene, priced.next_actions(pid, scene)[0], user_id=user)
     priced.delete_project(pid)
+    # In the trash, what it cost is still its own.
+    [row] = charges(db_sessions)
+    assert row.project_id == pid
+    priced.delete_project_for_good(pid)
 
     [row] = charges(db_sessions)
     assert row.project_id is None

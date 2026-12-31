@@ -4,15 +4,12 @@ twice; and anything that still goes by the order there was."""
 
 import json
 import re
-import threading
-import time
-from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from conftest import produce, script_dict
-from sqlalchemy import event, select, text
+from sqlalchemy import select
 from test_film import film_states, inputs, made_scene, make_film
 from test_routes import PROJECT_ROUTES, REST_OF_PATH
 
@@ -25,9 +22,6 @@ from server.production.pipeline import StepFailedError, StepNotReadyError
 from server.production.steps import film_step
 from server.production.store import ConcurrentEditError, SceneNotFoundError
 from server.production.target import Action, Target
-
-# How long a thread waits for another to do its part before the test fails.
-WAIT_SECONDS = 10
 
 
 def planned(pipeline, project_id, count) -> list[int]:
@@ -254,56 +248,6 @@ def test_an_edit_loaded_before_a_move_leaves_the_scene_where_it_went(pipeline, s
 
     assert pipeline.scenes(project_id) == [3, 1, 2]
     assert pipeline.load_scene(project_id, 3).direction == "Rain"
-
-
-class AtOnce:
-    """Two changes of one project at the same moment: the second starts when the first is about to be committed, and
-    the first is committed once the second waits for it, or is done."""
-
-    def __init__(self, sessions) -> None:
-        self.sessions = sessions
-        self._first: threading.Thread | None = None
-        self._ready, self._go = threading.Event(), threading.Event()
-
-    def _hold(self, session) -> None:
-        if threading.current_thread() is self._first:
-            self._first = None
-            session.flush()
-            self._ready.set()
-            assert self._go.wait(WAIT_SECONDS), "The second change never came"
-
-    def _begin(self, change: Callable[[], object]) -> None:
-        self._first = threading.current_thread()
-        change()
-
-    def _waits(self) -> bool:
-        """Whether a session of this database waits for another's lock."""
-        waiting = "FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
-        with self.sessions() as session:
-            return bool(session.scalar(text(f"SELECT count(*) {waiting}")))
-
-    def run(self, first: Callable[[], object], second: Callable[[], object]) -> None:
-        with ThreadPoolExecutor(2) as pool:
-            begun = pool.submit(self._begin, first)
-            try:
-                assert self._ready.wait(WAIT_SECONDS), "The first change was never made"
-                other = pool.submit(second)
-                deadline = time.monotonic() + WAIT_SECONDS
-                while not other.done() and not self._waits():
-                    assert time.monotonic() < deadline, "The second change neither waits nor is done"
-                    time.sleep(0.01)
-            finally:
-                self._go.set()
-            begun.result(WAIT_SECONDS)
-            other.result(WAIT_SECONDS)
-
-
-@pytest.fixture
-def at_once(live_sessions) -> Iterator[AtOnce]:
-    changes = AtOnce(live_sessions)
-    event.listen(live_sessions, "before_commit", changes._hold)
-    yield changes
-    event.remove(live_sessions, "before_commit", changes._hold)
 
 
 @pytest.mark.parametrize(("beside", "expected"), [

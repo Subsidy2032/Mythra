@@ -16,6 +16,7 @@ from server.api.routes import route_modules
 from server.api.routes.assets import ASSET, LOCATION_SET
 from server.api.routes.scenes import SCENE, SLOT
 from server.api.routes.trash import TRASHED_SCENE
+from server.api.routes.trashed_projects import TRASHED_PROJECT
 from server.api.schemas import PlanIn, SceneEdit
 from server.production.models import BedEdit, Record, Script, Take
 from server.production.pipeline import STEPS_BY_NAME
@@ -224,15 +225,65 @@ def test_text_no_projects_id_can_be_is_a_project_that_isnt_there_on_every_route(
             assert statements == login, (method, path, written)
 
 
-def test_a_project_that_isnt_there_is_a_404_on_every_route_that_reads_or_deletes(client):
-    reads = [(method, path) for method, path in PROJECT_ROUTES if method in ("GET", "DELETE")]
-    assert len(reads) == 51
-    for method, path in reads:
-        # An ID that a project can have and none has is asked of the database, by the route or a check of its own.
-        # A scene's route says it of the scene ("Project 'no-such-film' has no such scene").
-        response = client.request(method, under(path, "no-such-film"), params={"shot": "shot_01"})
-        assert response.status_code == 404, (method, path, response.json())
-        assert "'no-such-film'" in response.json()["detail"], (method, path)
+@pytest.mark.parametrize("project", ["no-such-film", "test-movie"])
+def test_a_project_that_isnt_there_or_is_in_the_trash_is_a_404_on_every_route(client, pipeline, project_id, project):
+    # All it takes for a route to find something: a scene, and a job.
+    pipeline.new_scene(project_id)
+    assert client.post(f"/projects/{project_id}/scenes/1/jobs", json={"action": "run_all"}).status_code == 202
+    assert client.delete(f"/projects/{project_id}").status_code == 204
+    for method, path in PROJECT_ROUTES:
+        # The trash's own routes are where it is.
+        if not path.startswith(TRASHED_PROJECT):
+            # Sent with nothing else a route needs: the project is answered for before that's missed.
+            response = client.request(method, under(path, project))
+            answer = (response.status_code, response.json())
+            assert answer == (404, {"detail": f"No project {project!r}"}), (method, path)
+    assert [each.id for each in pipeline.trashed_projects()] == [project_id]
+
+
+def test_a_job_of_a_project_in_the_trash_is_one_that_isnt_there_on_every_route(client, pipeline, queue, project_id):
+    pipeline.new_scene(project_id)
+    job = queue.enqueue_run(project_id, 1, "run_all").id
+    routes = [(method, path) for method, path, _ in ROUTES if "{job_id}" in path]
+    assert len(routes) == 2
+    assert client.get(f"/jobs/{job}").status_code == 200
+    pipeline.delete_project(project_id)
+    for method, path in routes:
+        for number in (job, 2**31 - 1):
+            response = client.request(method, path.format(job_id=number))
+            assert (response.status_code, response.json()) == (404, {"detail": f"No job {number}"}), (method, path)
+        # What's no job's number is refused as it was.
+        assert client.request(method, path.format(job_id="abc")).status_code == 422, (method, path)
+
+
+def test_what_reaches_a_project_without_the_check_that_its_there():
+    # The check (ProjectThere) goes by the project or the job in a route's path. What it doesn't see is listed here, so
+    # a new route that reaches a project otherwise is one to consider: it has to answer for one in the trash as for one
+    # that isn't there.
+    assert [module.__name__ for module in route_modules() if getattr(module, "REACHES_TRASH", False)] == [
+        "server.api.routes.trashed_projects"]
+    by_module: dict[str, set[str]] = {}
+    in_bodies = []
+    for module in route_modules():
+        for route in module.router.routes:
+            assert isinstance(route, APIRoute)
+            if not {"{project_id}", "{job_id}"} & set(re.findall(r"\{\w+\}", route.path)):
+                by_module.setdefault(module.__name__.rsplit(".", 1)[1], set()).add(route.path)
+            for body in route.dependant.body_params:
+                for model in held(body.field_info.annotation):
+                    fields = getattr(model, "model_fields", {})
+                    in_bodies += [(route.path, field) for field in fields if "project" in field]
+    # The settings, the models, the workflows, the logins and the media files that nothing in the database names are no
+    # project's.
+    assert {module: paths for module, paths in by_module.items()
+            if module not in ("auth", "deployment", "media", "models", "settings", "workflows")} == {
+        # The list, which leaves them out, creating one, and what any project can hold.
+        "projects": {"/projects", "/project-rules"},
+        # It names one in its body, and loads it before anything is asked of a model.
+        "suggestions": {"/suggestions"},
+        "trashed_projects": {"/trash/projects"},
+    }
+    assert in_bodies == [("/suggestions", "project_id")]
 
 
 def read_from_the_query(dependant) -> list[str]:
@@ -248,14 +299,15 @@ def test_every_route_under_a_project_names_it_as_the_checks_read_it():
     # otherwise would be read by neither.
     for module in route_modules():
         for route in module.router.routes:
-            assert "/projects/{" not in route.path or route.path.startswith("/projects/{project_id}"), route.path
+            under = ("/projects/{project_id}", "/trash/projects/{project_id}")
+            assert "/projects/{" not in route.path or route.path.startswith(under), route.path
             # A public module's routes have no checks, so none of them is under a project.
             assert not (getattr(module, "PUBLIC", False) and "{project_id}" in route.path), route.path
             # Nor is a project named beside the path: a project_id that a route or one of its checks took where the
             # path has none would be read from the query, which neither check looks at.
             assert isinstance(route, APIRoute)
             assert "project_id" not in read_from_the_query(route.dependant), route.path
-    assert len(PROJECT_ROUTES) == 109
+    assert len(PROJECT_ROUTES) == 111
 
 
 def test_a_project_isnt_looked_at_before_the_login(client, users):
@@ -323,7 +375,7 @@ def test_a_nul_in_a_query_is_refused_on_every_route(statements, client, project_
         assert answer == (422, not_storable("query", "anything")), (method, path)
         # A public route's is refused before anything is asked: no session is looked at.
         assert statements == ([] if public else login), (method, path)
-    assert (len(ROUTES), len([path for _, path, public in ROUTES if public])) == (147, 6)
+    assert (len(ROUTES), len([path for _, path, public in ROUTES if public])) == (150, 6)
 
 
 def test_a_nul_in_a_body_is_refused_on_every_route_that_reads_one(statements, client, project_id):

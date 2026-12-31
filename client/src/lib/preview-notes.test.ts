@@ -4,7 +4,7 @@ import type { Timeline, TimelineEffect, TimelineLine, TimelineShot } from "@/lib
 import type { SceneLabels } from "@/lib/numbering";
 
 import { previewNotes } from "./preview-notes";
-import { draftOf, setEffectRemoved, UNPLACED } from "./timeline";
+import { draftOf, effectKey, lineKey, setEffectRemoved, UNPLACED } from "./timeline";
 
 const labels: SceneLabels = { shot: (id) => `Shot ${Number(id.slice(5))}`, effect: (id) => `Effect ${Number(id.slice(4))}` };
 
@@ -40,14 +40,20 @@ const scene = (shots: TimelineShot[], fields: Partial<Timeline> = {}): Timeline 
 };
 
 /** What's said of the scene, every shot with a keyframe but those in without, and its video shown once it's made. */
-function notes(timeline: Timeline, { without = [], only = null, draft = draftOf(timeline) }: {
+function notes(timeline: Timeline, { without = [], only = null, draft = draftOf(timeline), outOfDate = [], clipBeds = [] }: {
   without?: string[];
+  outOfDate?: string[];
+  clipBeds?: string[];
   only?: string | null;
   draft?: ReturnType<typeof draftOf>;
 } = {}) {
   const files = (made: (shot: TimelineShot) => boolean) =>
     Object.fromEntries(timeline.shots.map((each) => [each.id, made(each) ? `/${each.id}` : null]));
-  const shown = { pictures: files((each) => each.video_take !== null), posters: files((each) => !without.includes(each.id)) };
+  const shown = {
+    pictures: files((each) => each.video_take !== null),
+    posters: files((each) => !without.includes(each.id)),
+    ...{ outOfDate, clipBeds },
+  };
   return previewNotes(timeline, draft, shown, labels, only);
 }
 
@@ -68,6 +74,31 @@ describe("previewNotes", () => {
     expect(notes(scene([shot("shot_01", UNFILMED), made]))).toEqual([
       "Shot 1 is shown by its keyframe until its video is made.",
     ]);
+  });
+
+  it("says what's out of date, which plays as it was", () => {
+    // Shot 2's line was rewritten: its old voice still plays, and the new one can last longer.
+    const two = scene([shot("shot_01", { line: line() }), shot("shot_02", { ...UNFILMED, line: line() })]);
+    expect(notes(two, { outOfDate: [lineKey("shot_02")] })).toEqual([
+      "Shot 2 is shown by its keyframe until its video is made.",
+      "Out of date, so still as it was before the change: the line of Shot 2.",
+      "Shot 2 can still get longer: its video is made long enough for its line.",
+    ]);
+    const other = scene([shot("shot_01", { effects: [effect("sfx_01")] }), shot("shot_02")]);
+    const outOfDate = ["shot_01", "shot_02", effectKey("sfx_01"), "music"];
+    expect(notes(other, { outOfDate })).toEqual([
+      "Out of date, so still as it was before the change: the pictures of Shot 1 and Shot 2, " +
+        "1 sound effect and the music.",
+    ]);
+  });
+
+  it("says that the clips bring the music and ambience they're made with", () => {
+    const none = { music: null, ambience: null };
+    expect(notes(scene([shot("shot_01", UNFILMED)], none), { clipBeds: ["ambience"] })).toEqual([
+      "Shot 1 is shown by its keyframe until its video is made.",
+      "Not made yet, so not heard: the ambience.",
+    ]);
+    expect(notes(scene([shot("shot_01")], none), { clipBeds: ["ambience"] })).toEqual([]);
   });
 
   it("says apart which shots have no picture at all", () => {

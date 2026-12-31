@@ -553,6 +553,23 @@ test("a scene is previewed before its videos are made, each shot shown by its ke
   await expect(second).toHaveCSS("opacity", "1");
 });
 
+test("a preview after the script was changed says what still plays as it was", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await makeReferences(call, request);
+  for (const step of ["voice", "keyframe", "sound_effect", "music"]) await makeStep(call, request, step);
+  const script = await call("GET", "/projects/night-signal/scenes/1/script");
+  script.shots[1].line = "Who's there, after all these years?";
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: script });
+
+  await openScene(page);
+  await page.getByRole("link", { name: "Preview the scene" }).click();
+  const editor = editorOf(page, "Scene 1");
+  await expect(editor).toContainText("Who's there, after all these years?");
+  // The old voice, under the new words.
+  await expect(editor).toContainText(/Out of date, so still as it was before the change: [^.]*the line of Shot 2/);
+  await expect(editor).toContainText("Shot 2 can still get longer: its video is made long enough for its line.");
+});
+
 test("a shot with nothing to show yet says what happens in it", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await makeReferences(call, request);

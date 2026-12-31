@@ -21,15 +21,17 @@ export type ScriptChangeInfo = { rules: string[]; maxChars: number; maxRuleChars
  * kept as one of the project's rules, so every script written after keeps to them too. The take says first which of
  * the project's rules it was written before, which the form applies as it starts (no words, every shot). Once a change
  * sent is made, the form starts afresh; what's typed or ticked meanwhile is for the next one and stays, which is only
- * kept as a rule if that's ticked again. inUse: the number of the take in use, whose other shots a change of another
- * take replaces. Asked for one shot, it starts with that one alone chosen, or with none for a take without it (an
- * earlier script's), never with every shot. field: the words' field.
+ * kept as a rule if that's ticked again. making: whether the script is being written or changed, or is to be. inUse:
+ * the number of the take in use, whose other shots a change of another take replaces. Asked for one shot, it starts
+ * with that one alone chosen, or with none for a take without it (an earlier script's), never with every shot. field:
+ * the words' field.
  */
 export function ScriptChangeForm({
   take,
   inUse,
   script,
   info,
+  making,
   disabled,
   title,
   field,
@@ -39,6 +41,7 @@ export function ScriptChangeForm({
   inUse: number | null;
   script: Script;
   info: ScriptChangeInfo;
+  making: boolean;
   disabled: boolean;
   title?: string;
   field?: Ref<HTMLTextAreaElement>;
@@ -64,14 +67,19 @@ export function ScriptChangeForm({
       askedFor();
     }
   }
+  // A change that ended with the same take in use failed: what was sent is there to be amended and sent again.
+  const [wasMaking, setWasMaking] = useState(making);
+  if (making !== wasMaking) {
+    setWasMaking(making);
+    if (!making) setSent(false);
+  }
   /** Before anything is changed in the form: after a change was sent, it's the next one's from here on. */
   function edit(typed = false) {
     if (!sent) return;
     setSent(false);
     setKeep(false);
-    // Typed while the one before is still being made, it's another change: of the shot asked for, if there's one. After
-    // one that failed, it's the same again.
-    if (typed && disabled && info.shot !== null) askedFor();
+    // Other words are another change: of the shot asked for, if there's one.
+    if (typed && info.shot !== null) askedFor();
   }
   const notKept = rulesNotKept(script, info.rules);
   const trimmed = words.trim();

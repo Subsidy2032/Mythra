@@ -214,6 +214,7 @@ test("a change names every shot chosen, and keeps its words when it failed", asy
   const form = drawer(page).getByTestId("script-change");
   await form.getByRole("checkbox", { name: /Shot 1/ }).check();
   await form.getByLabel("Change take 2: Shots 1 and 2").fill("Everyone sits");
+  await form.getByLabel(/Keep it as a rule/).check();
   await form.getByRole("button", { name: "Change the script" }).click();
   await expect(jobsBar(page)).toContainText("Change of script take 2 · Scene 1");
   await moveJobs(request, "fail", "The model's script isn't JSON");
@@ -223,9 +224,16 @@ test("a change names every shot chosen, and keeps its words when it failed", asy
   await drawer(page).getByRole("button", { name: /^Take 1/ }).click();
   await drawer(page).getByRole("button", { name: /^Take 2/ }).click();
   await expect(form.getByLabel("Change take 2: Shots 1 and 2")).toHaveValue("Everyone sits");
-  // Amended, they're for the same shots.
+  // Amended, they're for the same shots, and still to be kept as a rule.
   await form.getByLabel(/Change take 2/).fill("Everyone sits down");
   await expect(form.getByLabel("Change take 2: Shots 1 and 2")).toBeVisible();
+  await expect(form.getByLabel(/Keep it as a rule/)).toBeChecked();
+  // Typed while that's being made, the next words are for the shot the panel was opened for.
+  await form.getByRole("button", { name: "Change the script" }).click();
+  await expect(jobsBar(page)).toContainText("Change of script take 2 · Scene 1");
+  await form.getByLabel(/Change take 2/).fill("Rain");
+  await expect(form.getByLabel("Change take 2: Shot 2")).toBeVisible();
+  await expect(form.getByLabel(/Keep it as a rule/)).not.toBeChecked();
 });
 
 test("a change of an earlier take says that its other shots come back with it", async ({ page, request }) => {

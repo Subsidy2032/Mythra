@@ -222,6 +222,11 @@ test("a project deleted from its page goes to the home page's trash, and is rest
   await expect(deleted).toContainText("$0.05 spent");
   await expect(deleted).toContainText("Kept for 29 more days");
   expect((await page.request.get(NIGHT_SIGNAL)).status()).toBe(404);
+  // Back doesn't show it as if it were still there.
+  await page.goBack();
+  await expect(page).not.toHaveURL(NIGHT_SIGNAL);
+  await page.goto("/");
+  await page.getByText("Trash · 1 deleted project").click();
 
   await deleted.getByRole("button", { name: "Restore" }).click();
   await expect(posters(page)).toHaveText([/Low Tide/, /Night Signal/]);
@@ -346,6 +351,40 @@ test("a film can't be deleted while anything in it is being made", async ({ page
   await moveJobs(request, "start");
   await page.reload();
   await expect(deleteFilm(page)).toHaveAttribute("title", "Wait until the script being written is done");
+});
+
+test("a page open on a film deleted elsewhere says it isn't there, and stops asking about its jobs", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", `${NIGHT_SIGNAL}/scenes/1/jobs`, { data: { step: "voice" } });
+  await openProject(page);
+  await expect(page.getByRole("complementary", { name: "Jobs" })).toBeVisible();
+  await call("DELETE", NIGHT_SIGNAL);
+
+  await expect(deleteFilm(page)).toHaveCount(0);
+  await expect(page.getByRole("complementary", { name: "Jobs" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "This page could not be found." })).toBeVisible();
+});
+
+test("a long title stays in the question on a phone, and the keyboard's place comes back when it's refused", async ({ page, request }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await another(request, `Night${"signal".repeat(14)}`);
+  await openHome(page);
+  await posters(page).getByRole("link").click();
+  await expect(deleteFilm(page)).toBeVisible();
+  const id = page.url().split("/").at(-1);
+  await deleteFilm(page).click();
+  const asks = page.getByRole("dialog", { name: "Delete this film?" });
+  expect(await asks.evaluate((dialog) => dialog.scrollWidth - dialog.clientWidth)).toBe(0);
+
+  const call = await asAlice(request);
+  await call("POST", `/projects/${id}/characters`, { data: { name: "Mara", description: "A keeper" } });
+  await call("POST", `/projects/${id}/assets/character/mara/jobs`);
+  await moveJobs(request, "start");
+  await asks.getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "is making" })).toBeVisible();
+  await moveJobs(request, "finish");
+  await expect(deleteFilm(page)).toBeEnabled();
+  await expect(deleteFilm(page)).toBeFocused();
 });
 
 test("a guest's film is deleted for good at once, and they're told so", async ({ page, request }) => {

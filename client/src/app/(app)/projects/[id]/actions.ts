@@ -1,6 +1,6 @@
 "use server";
 
-import { redirect } from "next/navigation";
+import { redirect, RedirectType } from "next/navigation";
 
 import { act, errorState, queueJobs, readablePng, type ActionState, type SaveState } from "@/lib/action-errors";
 import { afterJobs } from "@/lib/after-jobs";
@@ -96,12 +96,12 @@ export async function applyRules(
 
 /**
  * Moves the project to the trash with everything made for it (a guest's is deleted for good), then goes home, where the
- * trash is.
+ * trash is, in place of its page: Back would show that as if it were still there.
  */
 export async function removeProject(projectId: string): Promise<ActionState> {
   const refused = await act((token) => deleteProject(token, projectId));
   if (refused) return refused;
-  redirect("/");
+  redirect("/", RedirectType.replace);
 }
 
 /** Moves a scene in the story: directly after another, by number, or with null, before the first. */

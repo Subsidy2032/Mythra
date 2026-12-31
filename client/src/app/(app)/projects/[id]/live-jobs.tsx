@@ -37,7 +37,7 @@ export function LiveJobs({
 }) {
   const router = useRouter();
   const numbering = useNumbering();
-  const { jobs, failed, dismiss, refusal, turnAway } = useLiveJobs(projectId, loaded);
+  const { jobs, failed, dismiss, refusal, turnAway } = useLiveJobs(projectId, loaded, inForm);
   // The last "Stop": the jobs it was for, by ID, and what it couldn't do, once that's known.
   const [lastStop, setLastStop] = useState<{ jobs: number[]; error: string | null } | null>(null);
 

@@ -1,5 +1,7 @@
 "use client";
 
+import { useEffect, useRef } from "react";
+
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { useDemo, useGuest } from "@/components/demo";
 import { useNames } from "@/components/names";
@@ -40,15 +42,30 @@ export function DeleteProject({
   const { pending, error, run } = useRun();
   const waits = busy ? EDITS_WAIT : making ? MAKING : null;
   const refusal = useRefusal(error, pending, !waits);
+  // The button can't have the keyboard's place while it waits, so once it can be pressed again after a refusal, it has it
+  // back, unless the person has gone on to something else.
+  const button = useRef<HTMLButtonElement>(null);
+  const asked = useRef(false);
+  useEffect(() => {
+    if (pending || waits || !error || !asked.current) return;
+    asked.current = false;
+    if (!document.activeElement || document.activeElement === document.body) {
+      button.current?.focus({ preventScroll: true });
+    }
+  }, [pending, waits, error]);
   const cost = spent && ` (${spent} spent)`;
   return (
     <>
       <ConfirmDialog
         title={`Delete this ${names.project}${guest ? " for good" : ""}?`}
         confirm={guest ? "Delete for good" : "Delete"}
-        onConfirm={() => run(() => removeProject(projectId))}
+        onConfirm={() => {
+          asked.current = true;
+          run(() => removeProject(projectId));
+        }}
         trigger={(open) => (
           <button
+            ref={button}
             type="button"
             className={styles.heroAction}
             onClick={open}

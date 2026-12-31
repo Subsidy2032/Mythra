@@ -51,6 +51,7 @@ export const navigationMock = {
   redirect: (url: string): never => {
     throw new Redirect(url);
   },
+  RedirectType: { push: "push", replace: "replace" },
   notFound: (): never => {
     throw new NotFound();
   },

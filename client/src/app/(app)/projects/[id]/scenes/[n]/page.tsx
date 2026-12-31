@@ -44,6 +44,7 @@ import {
   waitingOnUser,
   whyRefused,
   type Cell,
+  type StepCount,
 } from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
 import { plateStep, rulesFor } from "@/lib/workflow";
@@ -51,7 +52,7 @@ import { plateStep, rulesFor } from "@/lib/workflow";
 import { LiveJobs } from "../../live-jobs";
 import { OutputDrawer } from "../../output-drawer";
 import { EditorLoader } from "./_editor/editor-loader";
-import { SceneHeader } from "./scene-header";
+import { SceneHeader, type RunList } from "./scene-header";
 import styles from "./scene.module.css";
 import { ScenePlayer } from "./scene-player";
 import { ScriptCard } from "./script-card";
@@ -107,20 +108,38 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
   const labels = sceneLabels(numbering, number);
   // A run makes one take of each output it makes, at what a take costs now.
   const outputCosts = costsByOutput(costs);
-  const run = runSummary(board);
-  const mayRun = runMayMake(board);
-  // Whether the run makes, or may go on to make, some shots' first videos, as it may with a script it writes. The scene
-  // can be previewed before them, once its voices, images and sounds are made (see SceneHeader's previewFirst).
-  const runs = [...run, ...mayRun].map(({ step }) => step);
-  const writes = runs.some((step) => step.media === "script");
-  const films = writes || (unfilmed(board, workflow.picture) && runs.some((step) => step.name === workflow.picture));
-  const toPreview = writes || runs.some((step) => step.media === "audio" || step.media === "image");
-  // Nothing for outputs made without a model (subtitles, the scene put together).
-  const priced = (keys: string[]) => {
+  // Nothing for outputs made without a model (subtitles, the scene put together). upTo: not all of them need be made.
+  const priced = (keys: string[], upTo = false) => {
     const { cost, unknown } = runCost(outputCosts, keys);
     if (!cost && !unknown) return "";
-    return `${unknown ? "at least " : "about "}${formatCost(cost, costs.currency)}`;
+    return `${unknown ? "at least " : upTo ? "up to about " : "about "}${formatCost(cost, costs.currency)}`;
   };
+  // What a run makes, may go on to make and stops before, and what that costs. without: the steps it's asked to leave out.
+  const runList = (without: string[] = []): RunList => {
+    const [makes, mayMake] = [runSummary(board, without), runMayMake(board, without)];
+    const rows = (counts: StepCount[]) =>
+      counts.map(({ step, count, keys }) => ({ label: step.label, count, cost: priced(keys) }));
+    const keysOf = (counts: StepCount[]) => counts.flatMap(({ keys }) => keys);
+    return {
+      makes: rows(makes),
+      cost: priced(keysOf(makes)),
+      mayMake: rows(mayMake),
+      mayCost: priced(keysOf(mayMake)),
+      price: priced(keysOf([...makes, ...mayMake]), mayMake.length > 0),
+      waiting: waitingOnUser(board, labels, project, without),
+      refused: refusedOutputs(board, labels, without),
+    };
+  };
+  const everything = runList();
+  // Whether the run makes, or may go on to make, some shots' first videos, as it may with a script it writes. The scene
+  // can be previewed before them, so it can be run without them, and what's made from them, while there's anything else
+  // to make (see SceneHeader's butVideos and previewFirst). Which steps those are is the API's to say.
+  const runs = [...runSummary(board), ...runMayMake(board)].map(({ step }) => step);
+  const writes = runs.some((step) => step.media === "script");
+  const films = writes || (unfilmed(board, workflow.picture) && runs.some((step) => step.name === workflow.picture));
+  const later = rules.steps.filter((step) => step.from_picture).map((step) => step.name);
+  const without = films && later.length ? runList(later) : null;
+  const butVideos = without && (without.makes.length || without.mayMake.length) ? without : null;
   // The reference images and sets the scene's outputs wait for, which a run doesn't make: "Make the reference images"
   // and "Make the sets" queue those they can and say why the others can't be made, and the shots that wait say which.
   const imageName = (cell: Cell) => referenceName(project, cell.status.target);
@@ -160,18 +179,14 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
               direction={scene.direction}
               targetSeconds={scene.target_seconds}
               plannedSeconds={length?.seconds ?? null}
-              summary={run.map(({ step, count, keys }) => ({ label: step.label, count, cost: priced(keys) }))}
-              runCost={run.length ? priced(run.flatMap(({ keys }) => keys)) : null}
-              mayMake={mayRun.map(({ step, count, keys }) => ({ label: step.label, count, cost: priced(keys) }))}
-              mayCost={mayRun.length ? priced(mayRun.flatMap(({ keys }) => keys)) : null}
-              scriptAgain={script !== null && run.some(({ step }) => step.media === "script")}
+              everything={everything}
+              butVideos={butVideos}
+              previewFirst={films && butVideos === null}
+              scriptAgain={script !== null && runSummary(board).some(({ step }) => step.media === "script")}
               costs={{
                 text: describeCosts(costs.total, costs.currency),
                 note: [habitsNote(costs.takes_per_output, rules.steps), ...new Set(costs.total.gaps)].join(" "),
               }}
-              waiting={waitingOnUser(board, labels, project)}
-              previewFirst={films ? (toPreview ? "make" : "play") : null}
-              refused={refusedOutputs(board, labels)}
               images={toMakeOf(waited.filter((cell) => cell.status.step === REFERENCE_STEP))}
               sets={toMakeOf(waited.filter((cell) => cell.status.step !== REFERENCE_STEP))}
               shotsWaiting={shotsWaiting}

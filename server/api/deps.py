@@ -179,8 +179,8 @@ def project_in_path(request: Request) -> str | None:
         raise ProjectNotFoundError(f"No project {written!r}") from None
 
 
-# Added to every router but /auth in create_app, between LoggedIn and OwnProject: before any check or route asks the
-# database for the project, and for every user, where OwnProject is a guest's.
+# Added to every router that isn't public in create_app, between LoggedIn and OwnProject: before any check or route
+# asks the database for the project, and for every user, where OwnProject is a guest's.
 PossibleProject = Depends(project_in_path)
 
 

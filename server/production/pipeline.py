@@ -2071,7 +2071,10 @@ class Pipeline:
             slot.skipped_hash, slot.selected, slot.error = ctx.plan_hash(plan), None, None
         elif slot.skipped_hash is not None:
             slot.skipped_hash = None
-            made = [take for take in slot.takes if plan is not None and ctx.made_from(step, plan, take.input_hash)]
+            made = [
+                take for take in slot.takes
+                if plan is not None and ctx.made_from(step, target, plan, take.input_hash)
+            ]
             if made:
                 slot.selected = made[-1].number
         ctx.save()
@@ -2971,7 +2974,7 @@ class Pipeline:
                 # take still counts as made from the current inputs, like one made with a random seed.
                 model = None if step.MODEL_TYPE is None else ctx.model(step)
                 seedable = model is not None and model.supports_seed and plan.seeded
-                if seedable and (plan.seed is None or _made_with(ctx, step, slot, plan, str(model))):
+                if seedable and (plan.seed is None or _made_with(ctx, step, target, slot, plan, str(model))):
                     plan = replace(plan, seed=_new_seed())
                 output = step.produce(ctx, target, plan)
                 generated = output.source == "generated"
@@ -3178,12 +3181,12 @@ def _check_seed(seed: int) -> None:
         raise ValueError(f"A seed is a whole number from 0 to {MAX_SEED}")
 
 
-def _made_with(ctx: StepContext, step: Step, slot: Slot, plan: Plan, model: str) -> bool:
+def _made_with(ctx: StepContext, step: Step, target: Target, slot: Slot, plan: Plan, model: str) -> bool:
     """Whether a generated take of the slot was made from the plan's inputs with its seed, by this model (another
     model makes another take with the same seed)."""
     return any(
         take.source == "generated" and take.seed == plan.seed and take.model == model
-        and ctx.made_from(step, plan, take.input_hash)
+        and ctx.made_from(step, target, plan, take.input_hash)
         for take in slot.takes
     )
 

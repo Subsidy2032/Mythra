@@ -140,7 +140,7 @@ class ReferenceImageStep(Step):
         return Plan(prompt=request.prompt, params={"aspect_ratio": request.aspect_ratio}, files=files,
                     hash_basis=hash_basis)
 
-    def older_plans(self, plan):
+    def older_plans(self, ctx, target, plan):
         # Until 2026-12-23, a request didn't end by saying its description comes first, and a character's extra image
         # was drawn from words alone; and one uploaded before its main image had a take was made without it. Takes
         # made from those stay as they are until what they show changes.

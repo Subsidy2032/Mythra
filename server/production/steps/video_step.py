@@ -16,6 +16,7 @@ the clip's soundtrack where the workflow makes sound with the picture, and stays
 
 import math
 from collections.abc import Sequence
+from dataclasses import replace
 
 from server.clients.payloads import ImageInput, SpokenLine, TimedSound, VideoInput, VideoSound
 from server.clients.usage import Size
@@ -38,6 +39,7 @@ from server.production.steps.shot_prompt import (
     reference_file_name,
     reference_targets,
 )
+from server.production.steps.staged import pictured_from_staging, stages
 from server.production.target import Target
 from server.production.timing import clip_seconds, estimated_line_seconds, line_dependencies, line_end
 
@@ -91,7 +93,7 @@ class VideoStep(Step, LineMaker):
         references = self.references(ctx, shot)
         first, last = _sends_first(ctx, self, shot), _sends_last(ctx, self, shot)
         return Size(
-            chars=len(describe_video(ctx.project, shot, references, ends=has_end_frame(ctx, shot))),
+            chars=len(_prompt(ctx, self, shot, references)),
             seconds=clip_seconds(model, line_end(ctx, target), shot.seconds),
             images=len(references) + first + last,
         )
@@ -125,11 +127,22 @@ class VideoStep(Step, LineMaker):
         if kinds:
             params["sound"] = _sound(ctx, shot, kinds, model)
         return Plan(
-            prompt=describe_video(ctx.project, shot, references, ends=has_end_frame(ctx, shot)),
+            prompt=_prompt(ctx, self, shot, references),
             params=params,
             files=files,
             left_out=left_out + _left_out_references(ctx, self, shot),
         )
+
+    def older_plans(self, ctx, target, plan):
+        # Until 2026-12-31, a clip that starts from a keyframe that comes from the staging was told the script's opening
+        # frame too. And one made without it stays when its shot is no longer staged (its place's set is turned off,
+        # say): it starts from the same keyframe, and goes out of date once that's drawn again.
+        shot = ctx.shot(target)
+        if not stages(ctx) or not _sends_first(ctx, self, shot):
+            return []
+        references, ends = self.references(ctx, shot), has_end_frame(ctx, shot)
+        prompts = [describe_video(ctx.project, shot, references, ends=ends, opens=opens) for opens in (True, False)]
+        return [replace(plan, prompt=prompt) for prompt in prompts if prompt != plan.prompt]
 
     def produce(self, ctx, target, plan):
         first_frame, last_frame = plan.files.get("first_frame"), plan.files.get("last_frame")
@@ -193,6 +206,14 @@ def _clip_length(ctx, take: Take) -> float | None:
 
 # The plan's files that are the clip's stills, not reference images.
 _FRAMES = ("first_frame", "last_frame")
+
+
+def _prompt(ctx, step: Step, shot: Shot, references: list[Target]) -> str:
+    """The clip's prompt. One that starts from a keyframe that comes from the staging isn't told the script's opening
+    frame: the keyframe shows where everyone is, the script's words can say otherwise, and a video model follows words
+    over its first frame."""
+    staged = _sends_first(ctx, step, shot) and pictured_from_staging(ctx, shot)
+    return describe_video(ctx.project, shot, references, ends=has_end_frame(ctx, shot), opens=not staged)
 
 
 def _sends_first(ctx, step: Step, shot: Shot) -> bool:

@@ -119,8 +119,9 @@ def test_what_the_description_asks_of_the_picture_comes_before_the_style(pipelin
     # An image made before it said so is as current as one made since.
     ctx = pipeline._context(project_id)
     step = ctx.workflow.step("reference_image")
-    plan = ctx.plan(step, Target.for_asset("character", "mara"))
-    [before] = step.older_plans(plan)
+    target = Target.for_asset("character", "mara")
+    plan = ctx.plan(step, target)
+    [before] = step.older_plans(ctx, target, plan)
     assert before.hash_basis == before_one_picture(plan.prompt).removesuffix(DESCRIPTION_FIRST_STYLED)
     assert before.hash_basis.endswith("Style: Muted film look")
 

@@ -94,14 +94,15 @@ def scene(pipeline, project_id, kit):
 
 
 def plans(pipeline, project_id, scene):
-    """The context, and every output's step and plan, by its slot key: the scene's, then the reference images'."""
+    """The context, and every output's step, target and plan, by its slot key: the scene's, then the reference
+    images'."""
     ctx = pipeline._context(project_id, scene)
     found = {}
     statuses = pipeline.status(project_id, scene) + pipeline.references(project_id)
     for status in statuses:
         step = STEPS_BY_NAME[status.step]
         target = Target(**{**status.target.__dict__})
-        found[target.slot_key(step.NAME)] = (step, ctx.plan(step, target))
+        found[target.slot_key(step.NAME)] = (step, target, ctx.plan(step, target))
     return ctx, found
 
 
@@ -114,16 +115,16 @@ def test_takes_made_from_the_pinned_plans_are_made_from_todays(pipeline, project
     ctx, found = plans(pipeline, project_id, scene)
 
     assert set(found) == set(PINNED)
-    assert [key for key, (step, plan) in found.items() if not ctx.made_from(step, plan, PINNED[key])] == []
+    assert [key for key, asked in found.items() if not ctx.made_from(*asked, PINNED[key])] == []
 
 
 def test_a_plan_unlike_the_pinned_ones_would_put_their_takes_out_of_date(pipeline, project_id, scene):
     ctx, found = plans(pipeline, project_id, scene)
-    step, plan = found["lipsync/shot_02"]
+    step, target, plan = found["lipsync/shot_02"]
 
     moved = dataclasses.replace(plan, params={**plan.params, "line_start_seconds": 1.5})
 
-    assert not ctx.made_from(step, moved, PINNED["lipsync/shot_02"])
+    assert not ctx.made_from(step, target, moved, PINNED["lipsync/shot_02"])
 
 
 def test_a_staged_scenes_plans_keep_their_hashes(pipeline, project_id, kit):
@@ -131,8 +132,8 @@ def test_a_staged_scenes_plans_keep_their_hashes(pipeline, project_id, kit):
     produce(pipeline, project_id, scene)
 
     ctx, found = plans(pipeline, project_id, scene)
-    pinned = {key: (step, dataclasses.replace(plan, files={}) if step.NAME == "keyframe" else plan)
-              for key, (step, plan) in found.items() if key in STAGED_PINNED}
+    pinned = {key: (step, target, dataclasses.replace(plan, files={}) if step.NAME == "keyframe" else plan)
+              for key, (step, target, plan) in found.items() if key in STAGED_PINNED}
 
     assert set(pinned) == set(STAGED_PINNED)
-    assert [key for key, (step, plan) in pinned.items() if not ctx.made_from(step, plan, STAGED_PINNED[key])] == []
+    assert [key for key, asked in pinned.items() if not ctx.made_from(*asked, STAGED_PINNED[key])] == []

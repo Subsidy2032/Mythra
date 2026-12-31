@@ -61,6 +61,15 @@ def is_staged(ctx: "StepContext", shot: Shot) -> bool:
     return _drawn(ctx, shot) and shot.location is not None and shot.location == staged_location(ctx)
 
 
+def pictured_from_staging(ctx: "StepContext", shot: Shot) -> bool:
+    """Whether a shot's keyframe comes from the scene's staging: the shot is staged, or cropped out of one that is."""
+    shots = {each.id: each for each in ctx.shots()}
+    # A shot only matches an earlier one, so this ends.
+    while shot.crop and shot.match_shot in shots:
+        shot = shots[shot.match_shot]
+    return is_staged(ctx, shot)
+
+
 def staged_shots(ctx: "StepContext") -> list[Shot]:
     location = staged_location(ctx)
     return [shot for shot in ctx.shots() if location is not None and _drawn(ctx, shot) and shot.location == location]

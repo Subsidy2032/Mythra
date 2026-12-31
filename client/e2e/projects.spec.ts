@@ -6,6 +6,7 @@ import {
   apiState,
   asAlice,
   asksBeforeLeaving,
+  endSession,
   formError,
   jobsBar,
   logIn,
@@ -172,6 +173,50 @@ test("the edit form's jobs can be stopped, which sends nothing of the form", asy
   await expect(jobsBar(page)).toBeHidden();
   const state = await apiState(request);
   expect([state.jobs.at(-1).status, state.projects[0].title]).toEqual(["cancelled", "Night Signal"]);
+  await expect(page).toHaveURL("/projects/night-signal/edit");
+  await expect(page.getByLabel(/^Title/)).toHaveValue("Night Signal at Dawn");
+});
+
+test("the edit form's jobs are stopped at once while a suggestion is being made", async ({ page, request }) => {
+  const call = await savedProject(request);
+  await voicesQueued(call, request);
+  await moveJobs(request, "start");
+  await openEditor(page);
+  // The suggestion never gets an answer, so it's being made for the rest of the test. Anything else the page sends
+  // goes through.
+  let held = false;
+  await page.route("**/projects/night-signal/edit", (route) => {
+    if (held || route.request().method() !== "POST") return route.continue();
+    held = true;
+  });
+  await page.getByRole("button", { name: "Suggest title" }).click();
+  const suggesting = page.getByRole("button", { name: "Suggesting title" });
+  await expect(suggesting).toBeVisible();
+
+  // The API fails the first: that's told at once too, and "Stop" can be asked again.
+  const voice = (await apiState(request)).jobs.at(-1);
+  const failing = await request.post(`${API_URL}/__fail-cancel/${voice.id}`);
+  expect(failing.ok()).toBe(true);
+  const stop = jobsBar(page).getByRole("button", { name: "Stop" });
+  await stop.click();
+  await expect(jobsBar(page).getByRole("alert")).toHaveText("The job couldn't be asked to stop. Try again in a moment.");
+  await stop.click();
+  await expect(jobsBar(page).getByRole("button", { name: "Stopping once these finish…" })).toBeDisabled();
+  expect((await apiState(request)).jobs.at(-1).cancel_requested).toBe(true);
+  await expect(suggesting).toBeVisible();
+});
+
+test('a "Stop" after the session has ended says so, and keeps what\'s filled in', async ({ page, context, request }) => {
+  const call = await savedProject(request);
+  await voicesQueued(call, request);
+  // No check gets through, so "Stop" is the first to find that the session has ended.
+  await page.route(/\/live\/[^/]+\?seen=/, (route) => route.abort());
+  await openEditor(page);
+  await page.getByLabel(/^Title/).fill("Night Signal at Dawn");
+  await endSession(context, request);
+  await jobsBar(page).getByRole("button", { name: "Stop" }).click();
+  await expect(jobsBar(page).getByRole("alert")).toContainText("Your session has ended");
+  await expect(jobsBar(page).getByRole("link", { name: "Log in again" })).toBeVisible();
   await expect(page).toHaveURL("/projects/night-signal/edit");
   await expect(page.getByLabel(/^Title/)).toHaveValue("Night Signal at Dawn");
 });

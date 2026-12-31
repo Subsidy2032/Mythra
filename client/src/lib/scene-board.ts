@@ -16,7 +16,7 @@ import type {
   StepInfo,
   Target,
 } from "@/lib/api";
-import { sceneLabels, scenePlace, type SceneLabels } from "@/lib/numbering";
+import { outputPlace, sceneLabels, scenePlace, type SceneLabels } from "@/lib/numbering";
 import { andList, type EntryKind } from "@/lib/project-form";
 import { sameValue } from "@/lib/same-value";
 
@@ -108,13 +108,14 @@ const TIED_UP: CellState[] = ["waiting", "queued", "making"];
 export type ShotRow = { id: string; shot: Shot | null; cells: Record<string, Cell[]> };
 
 /**
- * How far a step is: its outputs that are done (or not needed) out of all, the state that matters most, the outputs
- * its button makes now (they need work, what they're made from is done, and no job has them), those the step refuses
- * to make as things are (SlotStatus.refusal), which a run of it would leave out, and how many are tied up: the board
- * shows them waiting for what they're made from, or as a job's (queued or being made), whatever that job is of.
+ * How far a step is: its outputs (cells), how many are done (or not needed) out of all, the state that matters most,
+ * the outputs its button makes now (they need work, what they're made from is done, and no job has them), those the
+ * step refuses to make as things are (SlotStatus.refusal), which a run of it would leave out, and how many are tied up:
+ * the board shows them waiting for what they're made from, or as a job's (queued or being made), whatever that job is of.
  */
 export type StepProgress = {
   step: StepInfo;
+  cells: Cell[];
   done: number;
   total: number;
   state: CellState | null;
@@ -448,7 +449,7 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
       // By what the board shows, so a new take being made of an output that's done counts as a job's too.
       const tiedUp = cells.filter((each) => TIED_UP.includes(each.state)).length;
       const state = mostPressing(cells.map((each) => each.state));
-      return { step, done, total: cells.length, state, runnable, refused, tiedUp };
+      return { step, cells, done, total: cells.length, state, runnable, refused, tiedUp };
     });
   return board;
 }
@@ -473,13 +474,13 @@ export function stepRun({ step, runnable, tiedUp }: StepProgress): { makes: Cell
  * What a step's button in the strip makes, in words, and what it leaves out since the step refuses to make it, with
  * why: "Make the 2 sound effects that can be made now; 1 can't be made as the scene is now: Effect 2 starts at 5s…".
  * With none it can make, how many it can't, unless that's all of them. sceneName: what the project's workflow calls a
- * scene.
+ * scene. price: what the outputs it makes cost, said after them ("…, about $0.04; 1 can't be made…"); "" for nothing.
  */
-export function stepRunTitle(progress: StepProgress, sceneName: string): string {
+export function stepRunTitle(progress: StepProgress, sceneName: string, price = ""): string {
   const { step, total, refused } = progress;
   const { makes } = stepRun(progress);
   const count = makes.length === 1 ? "the one" : `the ${makes.length}`;
-  const title = `Make ${count} ${step.label.toLowerCase()} that can be made now`;
+  const title = `Make ${count} ${step.label.toLowerCase()} that can be made now${price && `, ${price}`}`;
   if (!refused.length) return title;
   const why = whyRefused(refused, sceneName);
   if (makes.length) return `${title}; ${refused.length} ${why}`;
@@ -689,17 +690,22 @@ export function waitingOnUser(
 export function refusedOutputs(
   board: Board, labels: SceneLabels, without: string[] = [],
 ): { outputs: string; reason: string }[] {
-  const byReason = new Map<string, string[]>();
+  const refused: { output: string; reason: string }[] = [];
   const cells = boardOutputs(board, without);
   for (const { step } of board.progress) {
     for (const { status } of cells.filter((each) => each.status.step === step.name)) {
       if (status.refusal === null) continue;
-      const { shot, effect } = status.target;
-      const where = [shot && labels.shot(shot), effect && labels.effect(effect)].filter(Boolean).join(", ");
-      byReason.set(status.refusal, [...(byReason.get(status.refusal) ?? []), labelled(step.label, where)]);
+      refused.push({ output: labelled(step.label, outputPlace(labels, status.target)), reason: status.refusal });
     }
   }
-  return [...byReason].map(([reason, outputs]) => ({ outputs: andList(outputs), reason }));
+  return byReason(refused);
+}
+
+/** Outputs that aren't made, by name, together where the reason is the same: "Shot 1 and Shot 3". */
+export function byReason(rows: { output: string; reason: string }[]): { outputs: string; reason: string }[] {
+  const outputs = new Map<string, string[]>();
+  for (const { output, reason } of rows) outputs.set(reason, [...(outputs.get(reason) ?? []), output]);
+  return [...outputs].map(([reason, of]) => ({ outputs: andList(of), reason }));
 }
 
 /** What a reference image is called: its character's, location's or prop's name, and an extra image's label. */

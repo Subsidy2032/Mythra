@@ -198,6 +198,11 @@
   text-align: right;
 }
 
+/* An output and what a take of it costs: a name can be as long as it was typed. */
+.prices li {
+  grid-template-columns: 1fr auto;
+}
+
 .summaryCost {
   color: var(--muted);
 }

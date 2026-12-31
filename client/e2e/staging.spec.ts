@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { apiState, jobsBar, moveJobs, openScene, project, resetApi } from "./helpers";
+import { agreeToMake, apiState, jobsBar, makeQuestion, moveJobs, openScene, project, resetApi } from "./helpers";
 
 test.beforeEach(async ({ request }) => {
   await resetApi(request);
@@ -24,12 +24,15 @@ test("a project staged in 3D makes its sets, stages its scene, and shows each sh
   await expect(staging(page)).toContainText("It waits for its location's set");
   await expect(page.getByRole("button", { name: "Make the sets" })).toHaveCount(0);
   await page.getByRole("button", { name: "Make the reference images" }).click();
+  await agreeToMake(page, "the reference images");
   await expect(page.getByRole("button", { name: "Making the reference images…" })).toBeDisabled();
   await moveJobs(request, "finish");
   await moveJobs(request, "finish");
   await expect(jobsBar(page)).toBeHidden();
 
   await page.getByRole("button", { name: "Make the sets" }).click();
+  await expect(makeQuestion(page, "the sets").getByRole("listitem")).toHaveText(["Lighthouse about $0.30"]);
+  await agreeToMake(page, "the sets");
   await expect(page.getByRole("button", { name: "Making the sets…" })).toBeDisabled();
   const [set] = (await apiState(request)).jobs.slice(-1);
   expect([set.kind, set.step, set.asset_id]).toEqual(["generate_asset", "set", "lighthouse"]);

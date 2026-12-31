@@ -365,6 +365,10 @@ it("says apart what a step can make now and what it refuses to, with why", () =>
   expect(stepRunTitle(some, "scene")).toBe(
     `Make the 2 sound effects that can be made now; 1 can't be made as the scene is now: ${late}`,
   );
+  // With what they cost, if anything, right after them.
+  expect(stepRunTitle(some, "scene", "about $0.04")).toBe(
+    `Make the 2 sound effects that can be made now, about $0.04; 1 can't be made as the scene is now: ${late}`,
+  );
 
   const only = effects([late, "It's too long"]);
   expect([keys(only.runnable), only.refused.length]).toEqual([[], 2]);

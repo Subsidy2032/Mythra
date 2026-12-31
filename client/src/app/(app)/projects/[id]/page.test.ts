@@ -54,6 +54,7 @@ describe("a page that follows the project's jobs", () => {
   it.each([
     { page: "the project's", load: () => ProjectPage(project), output: `${PROJECT}/scenes` },
     { page: "the scene's", load: () => ScenePage(scene), output: `${PROJECT}/scenes/1/status` },
+    { page: "the scene's, for the model a step would call", load: () => ScenePage(scene), output: `${PROJECT}/models` },
     { page: "the script editor's", load: () => ScriptPage(scene), output: `${PROJECT}/scenes/1/script` },
     {
       page: "the script editor's, for why its script failed",

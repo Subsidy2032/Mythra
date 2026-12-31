@@ -39,16 +39,17 @@ export function costsByOutput(costs: SceneCosts): Map<string, OutputCost> {
 }
 
 /**
- * What a run that makes one take of each of these outputs (by key) costs, and how many of them have no known cost
- * (left out of cost).
+ * What a run that makes one take of each of these outputs (by key) costs, as far as that's known, and how many of them
+ * have a cost that isn't, or only in part (OutputCost.gap).
  */
 export function runCost(outputs: Map<string, OutputCost>, keys: string[]): { cost: number; unknown: number } {
   let cost = 0;
   let unknown = 0;
   for (const key of keys) {
-    const perTake = outputs.get(key)?.per_take;
-    if (perTake == null) unknown += 1;
-    else cost += perTake;
+    const output = outputs.get(key);
+    // A price that leaves something out, such as how long a model's reply will be, is only part of what it costs.
+    if (output?.per_take == null || output.gap !== null) unknown += 1;
+    cost += output?.per_take ?? 0;
   }
   return { cost, unknown };
 }
@@ -60,6 +61,18 @@ export function runCost(outputs: Map<string, OutputCost>, keys: string[]): { cos
 export function aboutCost({ cost, unknown }: { cost: number; unknown: number }, currency: string, upTo = false): string {
   if (!cost && !unknown) return "";
   return `${unknown ? "at least " : upTo ? "up to about " : "about "}${formatCost(cost, currency)}`;
+}
+
+/** What a run costs (see runCost), as aboutCost, or "cost not known" where there's no amount to give. */
+export function priceOf(run: { cost: number; unknown: number }, currency: string): string {
+  return run.unknown && !run.cost ? "cost not known" : aboutCost(run, currency);
+}
+
+/** What a question says that the outputs it lists come to (see runCost); "" for what costs nothing. */
+export function totalNote(run: { cost: number; unknown: number }, currency: string): string {
+  if (run.unknown && !run.cost) return "What that costs isn't known.";
+  const price = aboutCost(run, currency);
+  return price && `That's ${price}, at one take of each.`;
 }
 
 /** How the expected costs were worked out: from how many takes the user usually makes of each step's outputs. */

@@ -17,10 +17,12 @@ import {
   getSceneStatus,
   getNumbering,
   getScript,
+  getStepModels,
   getStaging,
   REFERENCE_STEP,
   type SceneLength,
   type Script,
+  type StepInfo,
 } from "@/lib/api";
 import { aboutCost, costsByOutput, describeCosts, habitsNote, runCost } from "@/lib/costs";
 import { sceneNumberOf, unlessMissing, unlessNoSuchScene } from "@/lib/not-found";
@@ -49,6 +51,7 @@ import {
   type StepCount,
 } from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
+import { offerOf, stepOffer } from "@/lib/step-offer";
 import { plateStep, rulesFor } from "@/lib/workflow";
 
 import { LiveJobs } from "../../live-jobs";
@@ -82,7 +85,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
     if (error instanceof ApiError && error.status === 409) return null;
     throw error;
   };
-  const [jobs, [project, allRules, workflow, [scene, statuses, script, length, costs], numbering]] = await afterJobs(
+  const [jobs, [project, allRules, workflow, [scene, statuses, script, length, costs], numbering, models]] = await afterJobs(
     token,
     id,
     () =>
@@ -100,6 +103,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
           getSceneCosts(token, id, number),
         ]).catch(unlessNoSuchScene),
         getNumbering(token, id),
+        getStepModels(token, id),
       ]),
   ).catch(unlessMissing);
   // The steps the project's workflow runs, in its order.
@@ -132,17 +136,27 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
   const everything = runList();
   const butVideos = runList(fromPicture(board));
   const { videos, first } = videosOfRun(board, workflow.picture);
+  // What each step's ▶ makes, and what's said of it first when it costs.
+  const offerContext = ({ name }: StepInfo) => {
+    const model = models.find(({ step }) => step === name);
+    return {
+      ...{ labels, project, costs: outputCosts, currency: costs.currency },
+      model: model ? `${model.platform}/${model.model_id}` : null,
+    };
+  };
+  const offers = Object.fromEntries(
+    board.progress.map((each) => [each.step.name, stepOffer(each, offerContext(each.step), workflow.names.scene)]),
+  );
   // The reference images and sets the scene's outputs wait for, which a run doesn't make: "Make the reference images"
   // and "Make the sets" queue those they can and say why the others can't be made, and the shots that wait say which.
   const imageName = (cell: Cell) => referenceName(project, cell.status.target);
   const waited = waitingImages(board);
   const toMakeOf = (cells: Cell[]) => {
+    const step = rules.steps.find(({ name }) => name === cells[0]?.status.step);
     const toMake = imagesToMake(cells);
     const refused = imagesRefused(cells);
     return {
-      toMake: toMake.map(({ status }) => ({ step: status.step, target: status.target })),
-      names: toMake.map(imageName),
-      cost: priced(toMake.map((cell) => cell.key)),
+      offer: step ? offerOf(step, cells, toMake, false, offerContext(step)) : null,
       making: cells.some((cell) => cell.state === "queued" || cell.state === "making"),
       refused: refused.length ? { count: refused.length, why: whyRefused(refused, workflow.names.scene) } : null,
     };
@@ -213,7 +227,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
             <StepStrip
               {...context}
               progress={board.progress}
-              names={workflow.names}
+              offers={offers}
               remakes={remakes}
               remakesWait={remakesWait}
               currency={costs.currency}

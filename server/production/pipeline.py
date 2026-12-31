@@ -133,7 +133,7 @@ from server.production.suggestions import (
 )
 from server.production.target import Action, Target, asset_target, bible_image_targets
 from server.production.timing import scene_timeline
-from server.production.trash import TrashedScene
+from server.production.trash import TrashedProject, TrashedScene
 from server.production.uploads import read_sound, read_upload
 from server.production.workflow import Workflow, WorkflowError, WorkflowFile, workflow_file, workflow_files
 
@@ -532,14 +532,16 @@ class Pipeline:
         Without project_id, its ID is made from the title, with a number when a project of another title has it; one of
         the same title refuses this one. With new_id_suffix, which makes a random suffix each time, it ends with one
         instead (a guest's projects do, so guests' titles never clash; see new_project_id). A project_id that's given
-        is used as it is, without a suffix, and refused when a project has it, which is why the API takes none from a
-        guest.
+        is used as it is, without a suffix, and refused when a project has it, or had it until it was deleted, which is
+        why the API takes none from a guest.
         """
         given = project_id
         if project_id is None:
             project_id = new_project_id(title, self.store.project_title, new_id_suffix)
-        elif self.store.project_exists(project_id):
-            raise ValueError(f"Project '{project_id}' already exists")
+        elif (title_there := self.store.project_title(project_id)) is not None:
+            if title_there:
+                raise ValueError(f"Project '{project_id}' already exists")
+            raise ValueError(f"Project '{project_id}' was deleted, and a deleted project's ID isn't given again")
         if seeds is None:
             seeds = {model_type: _new_seed() for model_type in ModelType}
         for seed in seeds.values():
@@ -631,8 +633,28 @@ class Pipeline:
 
     @_logged
     def delete_project(self, project_id: str) -> None:
-        """Permanently delete a project: its bible, scenes, takes and media files."""
-        files = self.store.delete_project(project_id)
+        """Move a project to the trash (server/production/trash.py), where it stays for TRASH_DAYS with everything made
+        for it, and stop its jobs. A demo's guest's is deleted for good at once, whoever deletes it. Raises
+        ProjectBusyError while something is made in it."""
+        kept = trash.put_project(self.store, project_id)
+        _info("project put in the trash")
+        if not kept:
+            self.delete_project_for_good(project_id)
+
+    def trashed_projects(self, owner_id: int | None = None) -> list[TrashedProject]:
+        """The projects in the trash, or with owner_id, those that user created, the last deleted first."""
+        return trash.projects(self.store, owner_id)
+
+    @_logged
+    def restore_project(self, project_id: str) -> None:
+        """Take a project out of the trash, with all that was made for it. Nothing is run."""
+        trash.restore_project(self.store, project_id)
+        _info("project restored")
+
+    @_logged
+    def delete_project_for_good(self, project_id: str) -> None:
+        """Permanently delete a project in the trash: its bible, scenes, takes and media files."""
+        files = trash.delete_project(self.store, project_id)
         _info("project deleted", files=files)
 
     @_logged
@@ -1392,8 +1414,8 @@ class Pipeline:
         _info("scene deleted", files=files)
 
     def purge_trash(self, now: datetime | None = None) -> int:
-        """Permanently delete the scenes of every project whose time in the trash is up; returns how many. now: when it
-        is, instead of the database's time."""
+        """Permanently delete the projects, and the scenes of every project, whose time in the trash is up; returns how
+        many. now: when it is, instead of the database's time."""
         return trash.purge(self.store, now)
 
     @_logged

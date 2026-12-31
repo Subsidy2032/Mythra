@@ -183,9 +183,10 @@ def test_a_job_is_cancelled_while_it_waits(pipeline, queue, worker, clock, proje
 
 
 @pytest.mark.parametrize("restored", [False, True])
+@pytest.mark.parametrize("deleted", ["scene", "project"])
 @pytest.mark.parametrize("kind", ["step", "scene"])
-def test_deleting_the_scene_of_a_job_that_waits_ends_it(pipeline, queue, worker, clock, project_id, kit, caplog, kind,
-                                                        restored):
+def test_deleting_the_scene_or_project_of_a_job_that_waits_ends_it(pipeline, queue, worker, clock, project_id, kit,
+                                                                   caplog, kind, deleted, restored):
     scene = scripted_scene(pipeline, project_id)
     make_references(pipeline, project_id, scene)
     refuse_first(kit, ModelType.SPEECH, rate_limited(200))
@@ -195,9 +196,14 @@ def test_deleting_the_scene_of_a_job_that_waits_ends_it(pipeline, queue, worker,
 
     def delete():
         calls.append(len(kit.calls))
-        pipeline.delete_scene(project_id, scene)
-        if restored:
+        if deleted == "scene":
+            pipeline.delete_scene(project_id, scene)
+        else:
+            pipeline.delete_project(project_id)
+        if restored and deleted == "scene":
             pipeline.restore_scene(project_id, scene)
+        elif restored:
+            pipeline.restore_project(project_id)
 
     worker.while_waiting = delete
 

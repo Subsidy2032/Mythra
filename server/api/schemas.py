@@ -61,6 +61,7 @@ from server.production.models import (
     TrackKind,
     required,
 )
+from server.production.names import Names
 from server.production.pipeline import (
     MAX_TRACK_BYTES,
     MAX_VOICE_SAMPLE_BYTES,
@@ -84,9 +85,9 @@ from server.production.steps.registry import from_picture
 from server.production.steps.tracks import track_kind, track_steps
 from server.production.suggestions import SuggestionField
 from server.production.target import Target
-from server.production.trash import TRASH_DAYS
+from server.production.trash import TRASH_DAYS, TrashedProject
 from server.production.uploads import ACCEPTED, MAX_CAPTION_BYTES, MAX_SOUND_SECONDS, MAX_UPLOAD_BYTES
-from server.production.workflow import Workflow, WorkflowFile, workflow_file
+from server.production.workflow import Workflow, WorkflowFile, workflow_file, workflow_files
 
 
 class Body(BaseModel):
@@ -602,6 +603,29 @@ class ProjectSummary(BaseModel):
     workflow_name: str
 
 
+class TrashedProjectOut(BaseModel):
+    """A project in the trash (GET /trash/projects)."""
+
+    id: str
+    title: str
+    # What its workflow calls a project and a scene; the defaults when its file is gone.
+    names: NamesOut
+    # How many scenes it has, without those in a trash of its own.
+    scenes: int
+    # What was spent on it in all, in this currency.
+    currency: str
+    spent: SpentOut
+    # When it's deleted for good.
+    trashed_until: datetime
+
+    @classmethod
+    def of(cls, project: TrashedProject, spent: Spent) -> "TrashedProjectOut":
+        workflow = workflow_files().get(project.workflow)
+        names = workflow.names if workflow else Names()
+        return cls(id=project.id, title=project.title, names=NamesOut(**names.model_dump()), scenes=project.scenes,
+                   currency=CURRENCY, spent=SpentOut.of(spent), trashed_until=project.trashed_until)
+
+
 class ScriptUseOut(BaseModel):
     """Something of the project the scenes' scripts use: a character, location or prop (with image, one of its extra
     images), or a track, used as_kind; and the scenes whose script uses it, those in the project's trash apart."""
@@ -1052,7 +1076,8 @@ class ProjectRulesOut(BaseModel):
     # How many rules a project can have, and the longest one (PUT /projects/{id}/rules).
     max_rules: int
     max_rule_chars: int
-    # How many days a deleted scene stays in the project's trash, to be restored (DELETE /projects/{id}/scenes/{n}).
+    # How many days what's deleted stays in the trash, to be restored: a project (DELETE /projects/{id}), and a scene in
+    # its project's (DELETE /projects/{id}/scenes/{n}).
     trash_days: int
     # The longest a transition between shots or a fade at a scene's start or end can be, and the longest black held
     # before or after a scene.

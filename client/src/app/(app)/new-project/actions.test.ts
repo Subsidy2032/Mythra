@@ -8,6 +8,7 @@ import {
   cloneVoice,
   createProject,
   deleteProject,
+  deleteTrashedProject,
   getProjectRules,
   getResolvedWorkflow,
   setCharacterVoice,
@@ -33,6 +34,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   createProject: vi.fn(),
   deleteProject: vi.fn(),
+  deleteTrashedProject: vi.fn(),
   getProjectRules: vi.fn(),
   getResolvedWorkflow: vi.fn(),
   addBibleEntry: vi.fn(),
@@ -81,6 +83,7 @@ beforeEach(() => {
     apiEntry({ id: entry.name.toLowerCase().replace(/ /g, "_"), ...entry }),
   );
   vi.mocked(deleteProject).mockResolvedValue(undefined);
+  vi.mocked(deleteTrashedProject).mockResolvedValue(undefined);
   vi.mocked(getProjectRules).mockResolvedValue(RULES);
   vi.mocked(getResolvedWorkflow).mockResolvedValue(FILM);
 });
@@ -353,6 +356,18 @@ it("removes the project when part of its bible fails, and says why", async () =>
   const input = { ...PROJECT, characters: [{ name: "Mara", description: "", image: await imageFile("m.png", "png") }] };
   expect(await submit(input)).toEqual({ error: "Can't upload reference_image yet" });
   expect(deleteProject).toHaveBeenCalledWith("t1", "night-signal");
+  // From the trash too, where it was moved first.
+  expect(deleteTrashedProject).toHaveBeenCalledWith("t1", "night-signal");
+  expect(vi.mocked(deleteProject).mock.invocationCallOrder[0]).toBeLessThan(
+    vi.mocked(deleteTrashedProject).mock.invocationCallOrder[0],
+  );
+});
+
+it("says only why the project wasn't created when it's left in the trash", async () => {
+  vi.mocked(addBibleEntry).mockRejectedValue(new ApiError(400, "Character 'Mara' already exists"));
+  vi.mocked(deleteTrashedProject).mockRejectedValue(new ApiError(404, "That project isn't in the trash"));
+  const input = { ...PROJECT, characters: [{ name: "Mara", description: "", image: null }] };
+  expect(await submit(input)).toEqual({ error: "Character 'Mara' already exists" });
 });
 
 it("says so when the half-made project couldn't be removed", async () => {
@@ -362,6 +377,7 @@ it("says so when the half-made project couldn't be removed", async () => {
   expect(await submit(input)).toEqual({
     error: `Character 'Mara' already exists. The project "night-signal" was created but couldn't be removed.`,
   });
+  expect(deleteTrashedProject).not.toHaveBeenCalled();
 });
 
 it.each([

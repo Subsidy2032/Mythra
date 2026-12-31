@@ -10,6 +10,7 @@ import {
   cloneVoice,
   createProject,
   deleteProject,
+  deleteTrashedProject,
   getProjectRules,
   getResolvedWorkflow,
   setCharacterVoice,
@@ -133,9 +134,10 @@ export async function createNewProject(_state: SaveState, formData: FormData): P
     }
     if (input.rules.length) await setRules(token, projectId, input.rules);
   } catch (error) {
-    // Nothing half-made is left behind: the form still has everything, to fix and send again.
+    // Nothing half-made is left behind, in the trash either: the form still has everything, to fix and send again. If
+    // only deleting it from the trash fails, it goes from there in its time.
     const removed = await deleteProject(token, projectId).then(
-      () => true,
+      () => deleteTrashedProject(token, projectId).then(() => true, () => true),
       () => false,
     );
     const state = errorState(error);

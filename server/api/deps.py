@@ -1,8 +1,8 @@
 """What routes get injected: the app's pipeline, job queue and users, the checks that an edit can be saved beside what
 the project's jobs are generating, the logged-in user (required on every route but logging in, see create_app), the
 project a path names, read as an ID a project can have before anything asks the database for it, the check that every
-text a request sends is text the database can hold, and in a public demo, the checks that a guest reaches only their
-own projects and stays within what they may use."""
+text a request sends is text the database can hold, the check that the project isn't in the trash, and in a public
+demo, the checks that a guest reaches only their own projects and stays within what they may use."""
 
 import re
 from collections.abc import Iterable, Iterator
@@ -86,11 +86,6 @@ def require_project_output_free(project_id: str, step: str, queue: QueueDep) -> 
     queue.ensure_editable(project_id, lambda action: action == output)
 
 
-def require_project_free(project_id: str, queue: QueueDep) -> None:
-    """Also refuse deleting a project while anything in it is being generated."""
-    queue.ensure_editable(project_id, lambda action: True)
-
-
 def require_extra_image_free(project_id: str, kind: AssetKind, asset_id: str, image_id: str, queue: QueueDep) -> None:
     """Also refuse deleting an extra reference image while it's being generated."""
     require_asset_free(project_id, kind, asset_id, queue, image_id)
@@ -108,14 +103,14 @@ def _entry_free(kind: AssetKind, param: str) -> Any:
 
 
 # One of these is in the dependencies of every route that changes a project's state: Editable, or for one that changes
-# or deletes outputs, the check for them, which includes it. Only deleting a scene has none: it checks as it moves the
-# scene to the trash, so nothing starts in between (put_scene in server/production/trash.py).
+# or deletes outputs, the check for them, which includes it. Only deleting a scene or a project has none: it checks as
+# it moves the one or the other to the trash, so nothing starts in between (put_scene and put_project in
+# server/production/trash.py).
 Editable = Depends(require_editable)
 OutputFree = Depends(require_output_free)
 ProjectOutputFree = Depends(require_project_output_free)
 AssetFree = Depends(require_asset_free)
 StagingFree = Depends(require_staging_free)
-ProjectFree = Depends(require_project_free)
 ExtraImageFree = Depends(require_extra_image_free)
 CharacterFree = _entry_free("character", "character_id")
 LocationFree = _entry_free("location", "location_id")
@@ -332,6 +327,31 @@ async def require_storable_text(request: Request) -> None:
 # answered first, a project's ID with a NUL is a project that isn't there (PossibleProject), and a guest is told of a
 # project or a job that isn't theirs before anything else. None of those asks the database for a request's text.
 StorableText = Depends(require_storable_text)
+
+
+def require_project_there(request: Request, pipeline: PipelineDep, queue: QueueDep) -> None:
+    """The project a route's path names, by its project_id or the project of its job_id, is there: one in the trash is
+    answered as one that never was, before the route or a check of its own reads anything. So is a job of it, as a job
+    that isn't there. What isn't a job's number is left to the route, which refuses it (422), and a route that names a
+    project elsewhere (in its body) sees to it itself."""
+    project_id = project_in_path(request)
+    job_id = request.path_params.get("job_id")
+    if project_id is not None:
+        if not pipeline.store.project_exists(project_id):
+            raise ProjectNotFoundError(f"No project {project_id!r}")
+    elif job_id is not None:
+        try:
+            job = queue.get(_job_id.validate_python(job_id))
+        except ValidationError:
+            return
+        if not pipeline.store.project_exists(job.project_id):
+            # Worded as JobQueue.get words a job that isn't there.
+            raise JobNotFoundError(f"No job {job.id}")
+
+
+# Added to every router that isn't public in create_app, but for the trash's own, whose routes are for the projects in
+# it (REACHES_TRASH). Last, since it asks the database for what the request names.
+ProjectThere = Depends(require_project_there)
 
 
 def require_project_room(user: ActiveUserDep, pipeline: PipelineDep, demo: DemoDep) -> None:

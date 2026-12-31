@@ -108,6 +108,8 @@ type Project = {
 // step, and the files uploaded, by "<kind>/<id>[/<image>]" for reference images, "track/<id>" and "voice/<speaker>".
 type Kept = {
   created: string;
+  // Whether a guest created it, whose projects are deleted at once.
+  guests: boolean;
   version: number;
   steps: Record<string, { platform: string; model_id: string }>;
   scriptUses: object[];
@@ -120,6 +122,9 @@ let sessions = new Map<string, string>();
 let tokensIssued = 0;
 let projects = new Map<string, Project>();
 let kept = new Map<string, Kept & { files: Files }>();
+// The projects in the trash, by ID, in the order they were deleted, with what was spent on each.
+let trashedProjects = new Map<string, { project: Project; spent: number }>();
+// The IDs of the projects that were deleted for good, which no project is given again.
 let deletedProjects: string[] = [];
 let failUploads = false;
 // The step whose next change of model is refused, once.
@@ -148,7 +153,8 @@ let uploads: { output: string; name: string; bytes: number }[] = [];
 let scenes = new Map<string, Map<number, FakeScene>>();
 // The scenes in each project's trash, by number, in the order they were deleted.
 let trash = new Map<string, Map<number, FakeScene>>();
-// How long each has left there, however long ago it was deleted: halfway through its first day.
+// How long each has left there, as a project in the trash has, however long ago it was deleted: halfway through its
+// first day.
 const TRASHED_FOR = 29.5 * 24 * 60 * 60 * 1000;
 // The highest number of a scene of each project that was deleted for good, which no scene is given again.
 let lastDeleted = new Map<string, number>();
@@ -640,6 +646,21 @@ function projectOf(id: string): Project {
   const project = projects.get(id);
   if (!project) throw new HttpError(404, `No project '${id}'`);
   return project;
+}
+
+/** A project in the trash, to be restored or deleted for good, which one that isn't there can't be. */
+function trashedProject(id: string): Project {
+  const trashed = trashedProjects.get(id);
+  if (!trashed) throw new HttpError(404, "That project isn't in the trash");
+  return trashed.project;
+}
+
+/** Deletes a project in the trash for good, with all that's kept of it but its ID. */
+function deleteForGood(id: string): void {
+  trashedProjects.delete(id);
+  for (const byProject of [kept, scenes, trash, lastDeleted, filmSlots]) byProject.delete(id);
+  jobs = jobs.filter((job) => job.project_id !== id);
+  deletedProjects.push(id);
 }
 
 // Scenes: a pretend pipeline over PROJECT_RULES.steps, enough for the scene pages.
@@ -1284,6 +1305,10 @@ function outputCost(scene: FakeScene | null, status: FakeStatus) {
   return { output, takes };
 }
 
+/** What the takes of a project's scenes cost in all. */
+const spentOn = (project: Project) =>
+  scenesInOrder(project.id).reduce((total, scene) => total + sceneCosts(project, scene).total.spent.cost, 0);
+
 /** What a scene, its own outputs and each shot have cost and are expected to, as GET .../costs says. */
 function sceneCosts(project: Project, scene: FakeScene) {
   const outputs = sceneStatus(project, scene).map((status) => outputCost(scene, status).output);
@@ -1641,7 +1666,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async () => [
       200,
       {
-        ...{ projects: [...projects.values()], deletedProjects, suggestions, voiceLists, spokenSamples, jobs },
+        ...{ projects: [...projects.values()], trashedProjects: [...trashedProjects.keys()], deletedProjects },
+        ...{ suggestions, voiceLists, spokenSamples, jobs },
         ...{ scenes: sceneState(), workflowChanges, defaults, apiKeys, ownPlatforms, ownRates, ownLimits, planChecks },
         uploads,
       },
@@ -1659,6 +1685,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       tokensIssued = 0;
       projects = new Map();
       kept = new Map();
+      trashedProjects = new Map();
       deletedProjects = [];
       suggestions = [];
       voiceLists = [];
@@ -1992,7 +2019,10 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const workflow = (body.workflow as string | undefined) ?? "film";
       const workflowChoices = (body.workflow_choices ?? {}) as Record<string, string>;
       resolvedWorkflow(workflow, workflowChoices);
-      const id = idOf(title, "project", "-");
+      // A deleted project's ID is never given again, so the next has a number.
+      const [made, taken] = [idOf(title, "project", "-"), new Set([...trashedProjects.keys(), ...deletedProjects])];
+      let id = made;
+      for (let number = 2; taken.has(id); number += 1) id = `${made}-${number}`;
       const existing = projects.get(id);
       if (existing) throw new HttpError(400, `Project '${existing.title}' already exists`);
       const project = {
@@ -2001,8 +2031,10 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       };
       projects.set(id, project);
       // Created a second apart, so the newest is first whatever the clock.
-      const created = new Date(Date.UTC(2026, 9, 1) + projects.size * 1000).toISOString();
-      kept.set(id, { created, version: 1, steps: stepModels(models), scriptUses: [], files: {} });
+      const before = projects.size + trashedProjects.size + deletedProjects.length;
+      const created = new Date(Date.UTC(2026, 9, 1) + before * 1000).toISOString();
+      const guests = Boolean(userFor(request).expires_at);
+      kept.set(id, { created, guests, version: 1, steps: stepModels(models), scriptUses: [], files: {} });
       return [201, publicProject(project)];
     },
     "active",
@@ -2011,10 +2043,48 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     "DELETE",
     /^\/projects\/([\w-]+)$/,
     async (_request, [id]) => {
-      projectOf(id);
+      const project = projectOf(id);
+      ensureEditable(id, () => true);
+      trashedProjects.set(id, { project, spent: spentOn(project) });
       projects.delete(id);
-      kept.delete(id);
-      deletedProjects.push(id);
+      for (const job of jobs.filter((each) => each.project_id === id)) {
+        if (job.status === "queued") job.status = "cancelled";
+        else if (job.status === "running") job.cancel_requested = true;
+      }
+      if (kept.get(id)!.guests) deleteForGood(id);
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/trash\/projects$/,
+    async () => {
+      const trashed = [...trashedProjects.values()].reverse().map(({ project: { id, title, workflow }, spent }) => ({
+        ...{ id, title, names: WORKFLOWS.find((each) => each.id === workflow)!.names, scenes: scenes.get(id)?.size ?? 0 },
+        ...{ currency: "USD", spent: { ...NOTHING_SPENT, cost: spent } },
+        trashed_until: new Date(Date.now() + TRASHED_FOR).toISOString(),
+      }));
+      return [200, trashed];
+    },
+    "active",
+  ],
+  [
+    "POST",
+    /^\/trash\/projects\/([\w-]+)\/restore$/,
+    async (_request, [id]) => {
+      projects.set(id, trashedProject(id));
+      trashedProjects.delete(id);
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "DELETE",
+    /^\/trash\/projects\/([\w-]+)$/,
+    async (_request, [id]) => {
+      trashedProject(id);
+      deleteForGood(id);
       return [204];
     },
     "active",
@@ -2920,7 +2990,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const project = projectOf(projectId);
       const each = scenesInOrder(projectId).map((scene) => ({ number: scene.number, ...sceneCosts(project, scene).total }));
       const references = { spent: NOTHING_SPENT, expected: 0, complete: true, gaps: [], finished: true };
-      const spent = { ...NOTHING_SPENT, cost: each.reduce((total, scene) => total + scene.spent.cost, 0) };
+      const spent = { ...NOTHING_SPENT, cost: spentOn(project) };
       const expected = each.reduce((total, scene) => total + scene.expected, 0);
       const finished = each.every((scene) => scene.finished);
       return [200, { currency: "USD", total: { spent, expected, complete: true, gaps: [], finished }, scenes: each,
@@ -3323,7 +3393,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     "GET",
     /^\/jobs\/(\d+)$/,
     async (_request, [id]) => {
-      const job = jobs.find((each) => each.id === Number(id));
+      const job = jobs.find((each) => each.id === Number(id) && projects.has(each.project_id));
       if (!job) throw new HttpError(404, `No job ${id}`);
       return [200, job];
     },
@@ -3335,7 +3405,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async (_request, [id]) => {
       // The API itself fails: the job is left as it was, and what the answer says isn't for the person.
       if (failCancels.delete(Number(id))) throw new HttpError(500, "Internal Server Error");
-      const job = jobs.find((each) => each.id === Number(id));
+      const job = jobs.find((each) => each.id === Number(id) && projects.has(each.project_id));
       if (!job) throw new HttpError(404, `No job ${id}`);
       if (!["queued", "running"].includes(job.status)) throw new HttpError(409, `Job ${id} already finished (${job.status})`);
       if (job.status === "queued") job.status = "cancelled";
@@ -3393,9 +3463,9 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
 ];
 
 // A scene's number in a route's path, as the real API reads it (SceneNumber in server/api/deps.py): a whole number from
-// 1 to the largest its database can give a scene, and a 422 for 0 or one past that, before the route looks for the
-// project or the scene. (The real API answers 422 for what isn't a whole number too; here only digits are read as a
-// scene's number, and anything else finds no route.) The limit is written out here because the fake stands in for
+// 1 to the largest its database can give a scene, and a 422 for 0 or one past that, in a project that's there, before
+// the route looks for the scene. (The real API answers 422 for what isn't a whole number too; here only digits are read
+// as a scene's number, and anything else finds no route.) The limit is written out here because the fake stands in for
 // the server, which has it; the client has no copy of it, and goes by the 422.
 const LARGEST_SCENE_NUMBER = 2 ** 31 - 1;
 const SCENE_IN_PATH = /^\/projects\/[\w-]+(?:\/trash)?\/scenes\/(\d+)(?=[/?]|$)/;
@@ -3415,7 +3485,10 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
       throw new HttpError(403, `${userFor(request).username} has to change their password first`);
     }
     if (access === "user") userFor(request);
-    // Once the user is known, as the real API checks the session before it reads the path.
+    // Once the user is known, as the real API checks the session before it reads the path; and then the project, which
+    // is a 404 whatever else is wrong with the request, one in the trash too.
+    const named = access === "active" && request.url!.match(/^\/projects\/([\w-]+)(?=[/?]|$)/)?.[1];
+    if (named) projectOf(named);
     const scene = request.url!.match(SCENE_IN_PATH)?.[1];
     const problem = scene === undefined ? null : sceneProblem(Number(scene));
     if (problem) return send(response, 422, { detail: [{ loc: ["path", "scene"], msg: problem }] });

@@ -114,6 +114,18 @@ class ProjectRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     # Who created it; NULL for projects made before owners were recorded. A guest sees only their own (docs/demo.md).
     owner_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    # When a project in the trash is deleted for good (server/production/trash.py); NULL for one that's there, which is
+    # never deleted for good.
+    trashed_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DeletedProjectRow(Base):
+    """The ID of a project that was deleted for good, which no project is given again (ProjectStore.project_title): a
+    page left open, or its files as they're being deleted, can still name it. A demo's guests' aren't kept."""
+
+    __tablename__ = "deleted_projects"
+
+    id: Mapped[str] = mapped_column(Id, primary_key=True)
 
 
 class CharacterRow(Base):
@@ -473,7 +485,7 @@ class ChargeRow(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     # Who the call was for; NULL when no one asked through the API (or the user was deleted).
     user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
-    # The project it was for; set to NULL when the project is deleted, so a new one with the same ID starts clean.
+    # The project it was for; set to NULL when the project is deleted for good.
     project_id: Mapped[str | None] = mapped_column(Id, ForeignKey("projects.id", ondelete="SET NULL"), index=True)
     # The output (slot) it was made for. Deliberately not a foreign key, so the row outlives the slot; slot IDs aren't
     # reused. NULL for suggestions and voice samples.

@@ -1,7 +1,7 @@
 """Data saved for a project: the bible, scenes, scripts, and the takes of every output.
 
 Unknown fields are rejected, so typos in edits are caught. A number has to be
-one there is: Infinity, -Infinity and NaN are refused wherever a number goes.
+one there is: Infinity, -Infinity and NaN are refused, but for a take's length (see Take).
 IDs are restricted to safe characters because they become folder names for
 media files, and some of them come from model output.
 """

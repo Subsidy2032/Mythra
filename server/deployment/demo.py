@@ -92,8 +92,9 @@ class Demo(Record):
 
 
 def load_demo(path: Path = DEMO_FILE) -> Demo:
+    data = read_toml(path, DemoConfigError)
     try:
-        return validate(Demo, read_toml(path, DemoConfigError), DemoConfigError)
+        return validate(Demo, data, DemoConfigError)
     except DemoConfigError as error:
         raise DemoConfigError(f"{path.name}: {error}") from error
 

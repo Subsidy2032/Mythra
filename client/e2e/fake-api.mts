@@ -2656,7 +2656,13 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         const state = rows.find((row) => row.step === "script")!.state;
         const inUse = script && take ? { take, state, rules: script.rules ?? [] } : null;
         const { number, direction } = scene;
-        return { number, direction, summary: script?.summary ?? null, shots: script?.shots.length ?? 0, cover_shot: cover, states, script: inUse };
+        // Everything in a scene goes into its video here, so whatever needs work leaves the video behind.
+        const needsWork = rows.filter((row) => NEEDS_WORK.includes(row.state));
+        const video_behind = scene.slots.assembly?.selected ? [...new Set(needsWork.map((row) => row.step))] : null;
+        const remade = rows.filter((row) => row.remade_after.length > 0);
+        const update_can_cost = !!video_behind?.length && [...needsWork, ...remade].some((row) => TAKE_COSTS[row.step] > 0);
+        return { number, direction, summary: script?.summary ?? null, shots: script?.shots.length ?? 0, cover_shot: cover, states,
+                 script: inUse, video_behind, update_can_cost };
       });
       return [200, summaries];
     },

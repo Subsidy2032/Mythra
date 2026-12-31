@@ -21,7 +21,7 @@ from server.production.context import StepContext
 from server.production.steps.base_step import Step
 from server.production.steps.registry import all_steps
 from server.production.steps.staged import SET, set_target, staged_location, stages
-from server.production.target import Target, bible_image_targets
+from server.production.target import Action, Target, bible_image_targets
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +80,16 @@ def of_project(
         locations = dict.fromkeys(location for scene in scenes if (location := staged_location(scene)) is not None)
         bible += [(ctx.workflow.step(SET), set_target(location)) for location in locations]
     return estimates.project_costs(ctx, scenes, ctx.workflow.steps, bible, estimator, spending, needs_work)
+
+
+def can_cost(ledger: Ledger, ctx: StepContext, outputs: Iterable[Action]) -> bool:
+    """Whether making any of these outputs of the context's scene can cost something: one whose run calls no model, or
+    a model that's free, costs nothing, and one whose cost isn't known counts as one that costs."""
+    # What a take costs now says it, whoever works and however they do.
+    estimator = Estimator(ledger.prices.current_prices(), {}, {})
+    return any(
+        estimator.per_take(ctx, ctx.workflow.step(output.step), output.target) != (0, None) for output in outputs
+    )
 
 
 def of_output(

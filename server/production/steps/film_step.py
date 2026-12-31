@@ -1,11 +1,12 @@
 """The whole film: the project's scenes put together, in story order, as one video with its captions, without calling
 a model.
 
-It's made from each scene's assembled video as it's in use, so it can be made once every scene is put together and up
-to date, and its plan lists them all, in order: a scene put together again, moved, added or deleted makes it stale with
-no rule of its own. Two outputs make it, as a scene's subtitles and assembly make a scene: its captions, each scene's
-moved by where the scene starts, and its video. Both belong to the project, not to a scene (their scope is "project"),
-so they have their targets in a context without a scene, and none in a scene's.
+It's made from each scene's assembled video as it's in use, so it can be made once every one of those is done (what a
+scene is made from can need work all the same: SceneSummary.video_behind), and its plan lists them all, in order: a
+scene put together again, moved, added or deleted makes it stale with no rule of its own. Two outputs make it, as a
+scene's subtitles and assembly make a scene: its captions, each scene's moved by where the scene starts, and its video.
+Both belong to the project, not to a scene (their scope is "project"), so they have their targets in a context without
+a scene, and none in a scene's.
 
 Scenes follow each other with nothing of the film's own between them: each already fades in from black and out to it
 and holds black before and after itself (its edges), so one fades into the next. The picture takes the largest and

@@ -670,6 +670,89 @@ test("the whole film joins the scenes in order once each is put together, and is
   await expect(video).toHaveAttribute("src", /\/slots\/film\/file\?take=2$/);
 });
 
+test("a film that's done says which scenes it shows as they were before a change, and whether they cost to bring up to date", async ({
+  page,
+  request,
+}) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await call("POST", "/projects/night-signal/scenes", { data: { direction: "The ship answers" } });
+  await produceScene(call, request, 2);
+  const rewrite = async (line: string) => {
+    const script = await call("GET", "/projects/night-signal/scenes/2/script");
+    script.shots[0].line = line;
+    await call("PUT", "/projects/night-signal/scenes/2/script", { data: script });
+  };
+  await rewrite("Nobody had seen the lamp lit.");
+  await openScene(page);
+  await page.goto("/projects/night-signal");
+  const film = page.getByRole("region", { name: "The whole film", exact: true });
+  // A film that was never made would join the scene as it was too.
+  await expect(film).toContainText(
+    "Scene 2 isn't up to date: the film would show it as it was last put together. Make what needs work on its page, " +
+      "then make the film. That can cost something",
+  );
+  await expect(film.getByRole("button", { name: "Make the film" })).toBeVisible();
+
+  await call("POST", "/projects/night-signal/scenes/2/jobs", { data: { action: "run_all" } });
+  await moveJobs(request, "finish");
+  await call("POST", "/projects/night-signal/film/jobs");
+  await moveJobs(request, "finish");
+  await page.reload();
+  const downloads = film.getByRole("group", { name: "Download" });
+  await expect(downloads).toBeVisible();
+  await expect(film).not.toContainText("up to date");
+  await expect(downloads).toHaveAccessibleDescription("");
+  const { jobs } = await apiState(request);
+
+  // A new ending is put together without a model. The film stays done, and can still be downloaded as it is.
+  const cut = { fade_seconds: 0, black_seconds: 0 };
+  await call("PUT", "/projects/night-signal/scenes/1/edges", { data: { opening: cut, ending: cut } });
+  await page.reload();
+  const one =
+    "Scene 1 isn't up to date: the film shows it as it was last put together. Make what needs work on its page, then " +
+    "make the film again. That costs nothing.";
+  await expect(film).toContainText(one);
+  await expect(downloads).toHaveAccessibleDescription(one);
+  await expect(film.getByRole("link", { name: "1", exact: true })).toHaveAttribute("href", "/projects/night-signal/scenes/1");
+  await expect(film.getByRole("link", { name: /Done/ })).toBeVisible();
+  await expect(downloads.getByRole("link")).toHaveCount(3);
+  await expect(film.getByRole("button")).toHaveCount(0);
+
+  // A rewritten line has to be spoken again, though the scene put together from the old one is still done.
+  await rewrite("Somebody had lit the lamp.");
+  await page.reload();
+  await expect(film).toContainText(
+    "Scenes 1 and 2 aren't up to date: the film shows them as they were last put together. Make what needs work on " +
+      "their pages, then make the film again. That can cost something for scene 2: its page says how much before " +
+      "anything is made.",
+  );
+  // Looking at the page makes nothing.
+  expect((await apiState(request)).jobs).toEqual(jobs);
+
+  // With scene 1 put together again the film can be made again, and would show scene 2 as it was all the same.
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await moveJobs(request, "finish");
+  await page.reload();
+  await expect(film).toContainText("Out of date");
+  await expect(film).toContainText(
+    "Scene 2 isn't up to date: the film would show it as it was last put together. Make what needs work on its page, " +
+      "then make the film again. That can cost something: its page says how much before anything is made.",
+  );
+  await expect(film.getByRole("button", { name: "Make it again" })).toBeVisible();
+
+  await call("POST", "/projects/night-signal/scenes/2/jobs", { data: { action: "run_all" } });
+  await moveJobs(request, "finish");
+  await page.reload();
+  await expect(film).not.toContainText("up to date");
+  await film.getByRole("button", { name: "Make it again" }).click();
+  await expect(jobsBar(page)).toContainText("Film");
+  await moveJobs(request, "finish");
+  await page.reload();
+  await expect(film.getByRole("link", { name: /Done/ })).toBeVisible();
+  await expect(film).not.toContainText("up to date");
+});
+
 test("a series of clips isn't put together as one", async ({ page, request }) => {
   const call = await asAlice(request);
   await call("POST", "/projects", { data: { title: "Night Signal", premise: "Short clips.", aspect_ratio: "9:16", workflow: "clip" } });

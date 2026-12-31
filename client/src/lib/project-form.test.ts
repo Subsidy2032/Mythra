@@ -281,7 +281,9 @@ describe("what a project has saved", () => {
         { id: "mara", name: "Mara", extraImages: [image("Back", "back")] },
         { id: "jonah", name: "Jonah", extraImages: [image("Wet", "wet"), image("Behind", "behind")] },
         { id: "kane", name: "Kane", extraImages: [] },
+        { id: "wren", name: "Wren", extraImages: [] },
       ],
+      props: [{ id: "lamp", name: "Lamp", extraImages: [] }],
       documents: [{ id: "notes", name: "Notes" }],
     };
     const form = {
@@ -290,17 +292,26 @@ describe("what a project has saved", () => {
         { id: "mara", name: "Mara", extraImages: [image("back")] },
         { name: "jonah ", extraImages: [image("Wet")] },
         { name: "Kane", extraImages: [] },
+        // One renamed, and a new one of its old name.
+        { id: "wren", name: "Wren the elder", extraImages: [] },
+        { name: "Wren", extraImages: [] },
       ],
+      props: [{ name: "Lamp", extraImages: [] }],
       documents: [{ name: "Notes, again" }],
     };
-    const added = ["character/mara/back", "character/jonah", "character/jonah/wet", "document/notes"];
-    const { characters, documents } = withAdded(form, project, added);
+    const jonahs = ["character/jonah", "character/jonah/wet"];
+    const added = ["character/mara/back", ...jonahs, "character/wren", "prop/lamp", "document/notes"];
+    const { characters, props, documents } = withAdded(form, project, added);
     expect(characters.map(({ id, extraImages }) => [id, extraImages.map((each) => each.id)])).toEqual([
       ["mara", ["back"]],
       ["jonah", ["wet"]],
       // Another tab's, not the form's.
       [undefined, []],
+      ["wren", []],
+      // Its ID is the renamed one's, in the form already.
+      [undefined, []],
     ]);
+    expect(props).toEqual([{ id: "lamp", name: "Lamp", extraImages: [] }]);
     // Renamed since, so it's a new one, and what the failed save added goes.
     expect(documents).toEqual([{ name: "Notes, again" }]);
     expect([...removedItems(withAdded(form, project, added), ["character/mara"], added)]).toEqual(["document/notes"]);

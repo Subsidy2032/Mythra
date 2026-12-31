@@ -15,7 +15,8 @@
 //
 // Scenes run a pretend pipeline: the steps of PROJECT_RULES, with a fixed script, each output made as one take. Jobs
 // wait until a test moves them on: POST /__jobs/start starts the first queued one, /__jobs/finish finishes the running
-// one (starting it first if none runs), making everything it covers, and /__jobs/fail {"error"} fails it. A running job
+// one (starting it first if none runs), making everything it covers, and /__jobs/fail {"reason"} fails it at what it's
+// making, for that reason, told whole in its error and in parts in its failure, as the real API tells it. A running job
 // asked to cancel makes only what it's making when finished, and ends cancelled if that left anything of it unmade,
 // succeeded otherwise, as the real worker ends one. Nothing happens by time, so the tests are the same every run.
 // Run with: PORT=4010 node e2e/fake-api.mts
@@ -790,6 +791,8 @@ type FakeJob = {
   exclusive: boolean;
   waiting: Record<string, unknown>[];
   error: string | null;
+  // A failed job's error in parts: the output it failed at, why, how many more failed, and whether the rest is made.
+  failure: Record<string, unknown> | null;
 };
 
 const SATISFIED = ["done", "skipped"];
@@ -1473,6 +1476,24 @@ const fields = (step: string, at: FakeTarget) => ({
   ...Object.fromEntries(Object.entries(at).filter(([, value]) => value !== null)),
 });
 
+/**
+ * What a message calls a target, as on the real API (StepContext.describe): "scene 1, Shot 1, Effect 1", "character
+ * Mara, image Side view", or "the whole film".
+ */
+function nameOf(project: Project, at: FakeTarget): string {
+  if (at.asset_kind !== null) {
+    const entries = { character: project.characters, location: project.locations, prop: project.props }[at.asset_kind];
+    const entry = entries?.find((each) => each.id === at.asset_id);
+    const image = project.extraImages[`${at.asset_kind}/${at.asset_id}`]?.find((each) => each.id === at.image);
+    return `${at.asset_kind} ${entry?.name ?? at.asset_id}${image ? `, image ${image.label}` : ""}`;
+  }
+  if (at.scene === null) return "the whole film";
+  const shots = scriptOf(sceneOf(project.id, at.scene))?.shots ?? [];
+  const shot = shots.findIndex((each) => each.id === at.shot);
+  const effect = shots[shot]?.sounds.findIndex((each) => each.id === at.effect) ?? -1;
+  return [`scene ${at.scene}`, shot >= 0 && `Shot ${shot + 1}`, effect >= 0 && `Effect ${effect + 1}`].filter(Boolean).join(", ");
+}
+
 /** Whether a run or a redo of one step is for an output: any of the step's, or only its shot's or its sound effect's. */
 const isOfStep = (job: FakeJob, row: FakeStatus) =>
   row.step === job.step &&
@@ -1531,7 +1552,7 @@ function enqueue(projectId: string, fieldsGiven: Partial<FakeJob>): FakeJob {
     ...{ id: jobs.length + 1, project_id: projectId, scene: null, kind: "run", step: null, shot: null, effect: null },
     ...{ asset_kind: null, asset_id: null, asset_image: null, take: null, change: null, references: [] },
     ...{ status: "queued", cancel_requested: false, progress: [] },
-    ...{ current: [], exclusive: false, waiting: [], error: null },
+    ...{ current: [], exclusive: false, waiting: [], error: null, failure: null },
     ...fieldsGiven,
   };
   jobs.push(job);
@@ -2402,16 +2423,17 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const [refused, ...others] = job.cancel_requested ? [] : refusedBy(job, project);
       if (refused) {
         const { step, target: at, refusal } = refused;
-        const shots = scriptOf(sceneOf(project.id, job.scene!))?.shots ?? [];
-        const shot = shots.findIndex((each) => each.id === at.shot);
-        const effect = shots[shot]?.sounds.findIndex((each) => each.id === at.effect) ?? -1;
-        const name = [`scene ${job.scene}`, shot >= 0 && `Shot ${shot + 1}`, effect >= 0 && `Effect ${effect + 1}`].filter(Boolean).join(", ");
         const lead = job.progress.length ? "Everything else it could make is made, but " : "";
         const more = others.length ? ` (and ${others.length} more failed)` : "";
         // Its step by its label, as the pages show it: in lower case after the lead, which it follows in the sentence.
         const label = stepOf(step)?.label ?? step;
         const said = lead ? label.toLowerCase() : label;
-        Object.assign(job, { status: "failed", error: `${lead}${said} failed for ${name}: ${refusal}${more}` });
+        Object.assign(job, {
+          status: "failed",
+          error: `${lead}${said} failed for ${nameOf(project, at)}: ${refusal}${more}`,
+          // The same in parts, with the refusal as the output's status says it.
+          failure: { ...fields(step, at), reason: refusal, more: others.length, rest_made: job.progress.length > 0 },
+        });
       }
       return [200, job];
     },
@@ -2422,13 +2444,26 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/__jobs\/fail$/,
     async (request) => {
       const job = startJob();
-      const { error } = (await readJson(request)) as { error: string };
-      const { step, ...at } = job.current[0] ?? {};
-      // A failed change of a take leaves its output as it was, as Pipeline.change_take and fail_change do.
-      if (job.scene !== null && step && job.kind !== "change_take") {
-        slotOf(sceneOf(job.project_id, job.scene), slotKey(String(step), target(at))).error = error;
+      const { reason } = (await readJson(request)) as { reason: string };
+      const [making] = job.current;
+      let ended: Pick<FakeJob, "error" | "failure"> = { error: reason, failure: null };
+      if (making) {
+        const { step: made, ...where } = making;
+        const [step, at] = [String(made), target(where)];
+        // A failed change of a take leaves its output as it was, as Pipeline.change_take and fail_change do.
+        if (job.scene !== null && job.kind !== "change_take") {
+          slotOf(sceneOf(job.project_id, job.scene), slotKey(step, at)).error = reason;
+        }
+        // The sentence names the output, as the real API's does; the parts leave that to the page's own words.
+        const label = stepOf(step)?.label ?? step;
+        const name = nameOf(projectOf(job.project_id), at);
+        const error =
+          job.kind === "change_take"
+            ? `Changing take ${job.take} of the ${label.toLowerCase()} for ${name} failed: ${reason}`
+            : `${label} failed for ${name}: ${reason}`;
+        ended = { error, failure: { ...making, reason, more: 0, rest_made: false } };
       }
-      Object.assign(job, { status: "failed", current: [], exclusive: false, waiting: [], error });
+      Object.assign(job, { status: "failed", current: [], exclusive: false, waiting: [], ...ended });
       return [200, job];
     },
     "public",

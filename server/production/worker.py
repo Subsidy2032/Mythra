@@ -63,10 +63,18 @@ from server.logs import configure_logging, log_context, log_event
 from server.production.backoff import Attempt, Backoff
 from server.production.context import ModelUse, OtherModelError
 from server.production.failures import Failure, failure_of
-from server.production.jobs import HEARTBEAT_SECONDS, CancelRequestedError, DailyLimitError, Job, JobQueue
+from server.production.jobs import HEARTBEAT_SECONDS, CancelRequestedError, DailyLimitError, FailedAt, Job, JobQueue
 from server.production.limits import LimitSource
 from server.production.models import AssetKind, required
-from server.production.pipeline import NotReady, Pipeline, Refused, StepFailedError, StepNotReadyError, StepPutOffError
+from server.production.pipeline import (
+    NotReady,
+    OutputError,
+    Pipeline,
+    Refused,
+    StepFailedError,
+    StepNotReadyError,
+    StepPutOffError,
+)
 from server.production.states import NEEDS_WORK
 from server.production.steps.registry import step_label
 from server.production.target import Action
@@ -351,13 +359,14 @@ class Worker:
             return True
 
     def _fail(self, job: Job, errors: Sequence[BaseException], lead: str = "") -> None:
-        """End a job as failed, telling the first of its errors, after lead, and how many more there are."""
+        """End a job as failed, telling the first of its errors, after lead, and how many more there are; and the same
+        in parts, where that error is one output's (_failed_at)."""
         first, more = errors[0], len(errors) - 1
         failure = _failure(first)
         message = lead + failure.message
         if more:
             message += f" (and {more} more failed)"
-        self.queue.finish(job.id, "failed", message)
+        self.queue.finish(job.id, "failed", message, _failed_at(first, more, rest_made=bool(lead)))
         traceback = not failure.expected and not isinstance(first, ProviderError)
         log_event(logger, logging.WARNING if failure.expected else logging.ERROR, "job failed",
                   exc_info=first if traceback else False, error=failure.detail, ref=failure.ref, more=more or None)
@@ -459,9 +468,16 @@ class Worker:
                 if changed is not None and state not in NEEDS_WORK:
                     # It would be made, and paid for, from the take the change was to replace. (One that needs work
                     # can't be used as it is anyway, which is said below.)
+                    # Said twice: naming the output, and for where it's named already (a job's failure in parts), as
+                    # "this", since "it" would be the change.
+                    told = (
+                        "The change of {changed} failed, so {output} wasn't made from the take before it. Run {again} "
+                        "again to use that take."
+                    )
                     raise StepFailedError(
-                        f"The change of {said(changed)} failed, so {said(action)} wasn't made from the take before "
-                        "it. Run it again to use that take."
+                        told.format(changed=said(changed), output=said(action), again="it"),
+                        output=action,
+                        reason=told.format(changed=said(changed), output="this", again="this"),
                     )
             return None
 
@@ -712,6 +728,15 @@ def _failure(error: BaseException) -> Failure:
         message = str(error) or type(error).__name__
         return Failure(message, message, None, True)
     return failure_of(error)
+
+
+def _failed_at(error: BaseException, more: int, *, rest_made: bool) -> FailedAt | None:
+    """A job's failure in parts (Job.failure), when its first error is one output's and says why apart from naming it
+    (OutputError). A job that couldn't be started, one whose worker was stopped, or something going wrong in Mythra
+    outside the making of an output has only its message."""
+    if not isinstance(error, OutputError) or error.output is None or error.reason is None:
+        return None
+    return FailedAt(error.output, error.reason, more=more, rest_made=rest_made)
 
 
 if __name__ == "__main__":

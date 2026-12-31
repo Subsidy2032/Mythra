@@ -981,9 +981,26 @@ def test_listing_every_reference_image(client, project_id, worker):
 # Jobs
 
 
+def test_a_failed_job_says_what_failed_whole_and_in_parts(client, project_id, worker, kit):
+    client.post(f"/projects/{project_id}/scenes", json={})
+    kit.handlers[ModelType.TEXT] = lambda prompt: "not a script"
+    job = client.post(SCENE_1 + "/jobs", json={"step": "script"}).json()
+    worker.run_once()
+
+    # The sentence names the output; the parts leave that to whoever names the job in their own words.
+    told = {"error": "Script failed for scene 1: The model's script isn't JSON",
+            "failure": {"step": "script", "scene": 1, "reason": "The model's script isn't JSON", "more": 0,
+                        "rest_made": False}}
+    failed = client.get(f"/jobs/{job['id']}").json()
+    assert {key: failed[key] for key in ("status", *told)} == {"status": "failed", **told}
+    [listed] = client.get(f"/projects/{project_id}/jobs", params={"status": "failed"}).json()
+    assert {key: listed[key] for key in told} == told
+
+
 def test_cancelling_jobs(client, project_id):
     client.post(f"/projects/{project_id}/scenes", json={})
     job = client.post(SCENE_1 + "/jobs", json={"action": "run_all"}).json()
+    assert (job["error"], job["failure"]) == (None, None)
 
     cancelled = client.post(f"/jobs/{job['id']}/cancel")
     assert cancelled.json()["status"] == "cancelled"

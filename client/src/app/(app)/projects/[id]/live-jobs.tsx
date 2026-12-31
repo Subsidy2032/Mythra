@@ -8,7 +8,7 @@ import { useNumbering } from "@/components/numbering";
 import { StateBadge } from "@/components/state-badge";
 import type { Job, StepInfo } from "@/lib/api";
 import { allStopping, canAskAgain } from "@/lib/live-jobs";
-import { describeJob, describeWaits } from "@/lib/scene-board";
+import { describeFailure, describeJob, describeWaits } from "@/lib/scene-board";
 
 import { stopJobs } from "./actions";
 import styles from "./live-jobs.module.css";
@@ -18,9 +18,9 @@ import { useLiveJobs } from "./use-live-jobs";
  * A bar at the bottom of the window while the project's jobs run: what's being made, how many wait (and why, when a
  * running job waits to start something), and a way to stop them. What "Stop" couldn't do is said under them, while a
  * job it was for can still be asked. It follows them (useLiveJobs), which refreshes the page as each target finishes,
- * so the page's outputs update; then it says how any that failed ended. When the session has ended it says that
- * instead, with the way to log in again, and doesn't leave by itself: the page may hold what isn't saved. jobs: those
- * that hadn't finished when the page was loaded.
+ * so the page's outputs update; then it says how any that failed ended (describeFailure). When the session has ended
+ * it says that instead, with the way to log in again, and doesn't leave by itself: the page may hold what isn't saved.
+ * jobs: those that hadn't finished when the page was loaded.
  */
 export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string; jobs: Job[]; steps: StepInfo[] }) {
   const router = useRouter();
@@ -109,7 +109,7 @@ export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string
       {failed.map((job) => (
         <div key={job.id} className={styles.failure} role="alert">
           <p>
-            <strong>{describeJob(job, steps, numbering)}</strong> failed: {job.error ?? "no reason was given"}
+            <strong>{describeJob(job, steps, numbering)}</strong> {describeFailure(job, steps, numbering)}
           </p>
           <button type="button" className={styles.dismiss} onClick={() => dismiss(job.id)}>
             Dismiss

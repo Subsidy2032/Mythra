@@ -1,10 +1,11 @@
 import { expect, it } from "vitest";
 
-import type { Job, Numbering, Script, SlotState, SlotStatus, StepInfo, Target } from "@/lib/api";
+import type { Job, JobTarget, Numbering, Script, SlotState, SlotStatus, StepInfo, Target } from "@/lib/api";
 import { sceneLabels } from "@/lib/numbering";
 import {
   buildBoard,
   cellState,
+  describeFailure,
   describeJob,
   describeOutputs,
   describeWaits,
@@ -837,6 +838,51 @@ it("says why running jobs wait to start something", () => {
   );
   // Nothing waits, or only queued jobs, which wait for a worker.
   expect(describeWaits([job({ status: "running" }), job({})], STEPS, NUMBERING)).toBeNull();
+});
+
+it("says how a failed job ended once, with where only as far as the job's words leave it out", () => {
+  const why = "The speech model is down";
+  // The API's error names the output again, which the bar's own words for the job have said.
+  const error = `Voice failed for scene 1: ${why}`;
+  const failed = (fields: Partial<Job>, at: JobTarget, more = 0, rest_made = false) =>
+    job({ scene: 2, status: "failed", error, ...fields, failure: { ...at, reason: why, more, rest_made } });
+  const told = (ended: Job) => describeFailure(ended, STEPS, NUMBERING);
+
+  // A job of one output: its words say which.
+  expect(told(failed({ kind: "redo", step: "script" }, { step: "script", scene: 2 }))).toBe(`failed: ${why}`);
+  const keyframe = { step: "keyframe", scene: 2, shot: "shot_05" };
+  expect(told(failed({ kind: "change_take", ...keyframe, take: 1 }, keyframe))).toBe(`failed: ${why}`);
+  const side = { step: "reference_image", asset_kind: "character" as const, asset_id: "mara" };
+  const image = failed({ kind: "generate_asset", scene: null, ...side, asset_image: "side" }, { ...side, image: "side" });
+  expect(told(image)).toBe(`failed: ${why}`);
+  // A step's run, of the scene or of one shot's effects: which of them.
+  const voice = { step: "voice", scene: 2, shot: "shot_05" };
+  expect(told(failed({ kind: "run", step: "voice" }, voice))).toBe(`failed at Shot 2: ${why}`);
+  const effect = { step: "sound_effect", scene: 2, shot: "shot_04", effect: "sfx_06" };
+  const ofShot = { kind: "redo" as const, step: "sound_effect", shot: "shot_04" };
+  expect(told(failed(ofShot, effect))).toBe(`failed at Effect 2: ${why}`);
+  // A scene's run: the step too.
+  expect(told(failed({ kind: "run_all" }, voice))).toBe(`failed at Voice · Shot 2: ${why}`);
+  expect(told(failed({ kind: "run_all" }, { step: "script", scene: 2 }))).toBe(`failed at Script: ${why}`);
+  // The film's: the step, unless it's the film itself.
+  const makeFilm = { kind: "make_film" as const, scene: null };
+  expect(told(failed(makeFilm, { step: "film_subtitles" }))).toBe(`failed at Film subtitles: ${why}`);
+  expect(told(failed(makeFilm, { step: "film" }))).toBe(`failed: ${why}`);
+
+  // What it left out and failed for at its end, with how many more, and that the rest is made.
+  const effects = { kind: "run" as const, step: "sound_effect" };
+  const first = { step: "sound_effect", scene: 2, shot: "shot_04", effect: "sfx_05" };
+  expect(told(failed(effects, first, 1, true))).toBe(
+    `failed at Shot 1, Effect 1: ${why} (and 1 more failed; everything else it could make is made)`,
+  );
+  expect(told(failed(effects, first, 2))).toBe(`failed at Shot 1, Effect 1: ${why} (and 2 more failed)`);
+  expect(told(failed(effects, first, 0, true))).toBe(
+    `failed at Shot 1, Effect 1: ${why} (everything else it could make is made)`,
+  );
+
+  // Without the parts (something went wrong in Mythra, or the job failed before the API told them), the API's sentence.
+  const whole = "Something went wrong in Mythra. It's been logged. (ref ab12cd)";
+  expect(told(job({ status: "failed", error: whole }))).toBe(`failed: ${whole}`);
 });
 
 it("adds up a scene's states for its progress bar", () => {

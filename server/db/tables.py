@@ -353,6 +353,9 @@ class JobRow(Base):
     # What a running job waits to start and why, the same way with a "reason"; empty while it waits for nothing.
     waiting: Mapped[list] = mapped_column(JSONB, server_default="[]")
     error: Mapped[str | None] = mapped_column(Text)
+    # A failed job's error in parts, where it's one output's: the output as Target fields, with the "reason" alone, how
+    # many "more" failed and whether the "rest_made" (Job.failure); NULL otherwise.
+    failure: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     worker: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

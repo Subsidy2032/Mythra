@@ -80,6 +80,18 @@ class CancelRequestedError(Exception):
     """The job was asked to cancel, so no more of its targets start (see JobQueue.start_generation)."""
 
 
+@dataclasses.dataclass(frozen=True)
+class FailedAt:
+    """The output a job failed at and why, apart from its error's sentence, which names both (see Job.failure)."""
+
+    action: Action
+    reason: str
+    # How many more of the job's errors there were.
+    more: int = 0
+    # Whether the job made everything else it could: it left this out, and failed for it only at its end.
+    rest_made: bool = False
+
+
 class Job(Record):
     id: int
     project_id: str
@@ -119,6 +131,14 @@ class Job(Record):
     # first: it only makes those if that changes.
     waiting: list[dict] = []
     error: str | None
+    # A failed job's error in parts, when it's one output's: the output as in progress, with the "reason" alone (error
+    # names the output before it: "Voice failed for scene 1, Shot 2: …"), how many "more" failed, and whether the
+    # "rest_made": the job left the output out, made everything else it could, and failed for it at its end. Such as
+    # {"step": "voice", "scene": 1, "shot": "shot_02", "reason": "…", "more": 0, "rest_made": false}. None for a job
+    # that didn't fail, one whose error isn't one output's (it couldn't be started, its worker stopped, something
+    # went wrong in Mythra outside the making of one), and one that failed before this was recorded: error is all
+    # those say.
+    failure: dict | None = None
     worker: str | None
     created_at: datetime
     started_at: datetime | None
@@ -485,14 +505,24 @@ class JobQueue:
                 appended = JobRow.progress.op("||")(literal([_action_fields(action)], JSONB))
                 session.execute(update(JobRow).where(JobRow.id == job.id).values(progress=appended))
 
-    def finish(self, job_id: int, status: JobStatus, error: str | None = None) -> None:
+    def finish(
+        self, job_id: int, status: JobStatus, error: str | None = None, failed: FailedAt | None = None
+    ) -> None:
+        """End a job, a failed one with its error, and with the output it failed at where the error is one output's
+        (Job.failure)."""
         if status not in FINISHED:
             raise ValueError(f"A job can't finish as {status!r}")
+        failure = None if failed is None else {
+            **_action_fields(failed.action),
+            "reason": failed.reason,
+            "more": failed.more,
+            "rest_made": failed.rest_made,
+        }
         with self.sessions.begin() as session:
             session.execute(
                 update(JobRow)
                 .where(JobRow.id == job_id)
-                .values(status=status, error=error, finished_at=func.now(), waiting=[])
+                .values(status=status, error=error, failure=failure, finished_at=func.now(), waiting=[])
             )
             session.execute(delete(GenerationRow).where(GenerationRow.job_id == job_id))
 
@@ -662,6 +692,7 @@ def _job(row: JobRow, current: list[dict], exclusive: bool) -> Job:
         exclusive=exclusive,
         waiting=row.waiting,
         error=row.error,
+        failure=row.failure,
         worker=row.worker,
         created_at=row.created_at,
         started_at=row.started_at,

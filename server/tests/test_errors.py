@@ -782,7 +782,8 @@ def test_a_refused_request_says_where_and_whats_wrong_and_not_what_was_sent(clie
     assert (long.status_code, problems(long)) == (422, [("string_too_long", ["body", "username"])])
     # The limit is said in words.
     assert "64" in long.json()["detail"][0]["msg"]
-    assert {key: value for key, value in long.json().items() if key != "detail"} == {"ref": REF, "outdated": False}
+    assert {key: value for key, value in long.json().items() if key != "detail"} == {
+        "more": 0, "ref": REF, "outdated": False}
     no_scene = client.get(f"/projects/{project_id}/scenes/0")
     assert (no_scene.status_code, problems(no_scene)) == (422, [("greater_than_equal", ["path", "scene"])])
     # A field left out: FastAPI's own answer repeats everything sent beside it.
@@ -900,3 +901,130 @@ def test_a_problem_is_written_whatever_it_was_made_with():
     ]
     # As an answer is written: nothing JSON doesn't have.
     assert json.loads(bytes(JSONResponse({"detail": written}).body)) == {"detail": written}
+
+
+# What docs/api.md says a 422 has room for: its first problems, the first parts of where each is, and the first
+# characters of a name there (or of a problem's kind) and of the words that say what's wrong.
+LISTED, PARTS, NAME, WORDS = 10, 20, 100, 500
+
+
+def test_a_refused_request_is_answered_and_logged_shortly_whatever_was_sent(client, logged):
+    def refused(body: str):
+        """The answer to a login with this body and what its log line says is wrong, once the answer and the line, in
+        each of the log's formats, are seen to be short."""
+        answer = client.post("/auth/login", content=body.encode(), headers=JSON)
+        [line] = records(logged, "request refused")
+        logged.clear()
+        written = [len(answer.content), len(TextFormatter().format(line)), len(JsonFormatter().format(line))]
+        assert answer.status_code == 422 and max(written) < 2_000, written
+        return answer, line.fields["error"]
+
+    # As many problems as a request has fields: a login of 989 KB with 100,000 fields the API doesn't know, and
+    # without the two it needs. The first are listed, the fields it needs before the ones it doesn't know, and the
+    # rest are counted.
+    many, said = refused(json.dumps({str(n): 1 for n in range(100_000)}, separators=(",", ":")))
+    assert problems(many) == [
+        ("missing", ["body", "username"]), ("missing", ["body", "password"]),
+        *[("extra_forbidden", ["body", str(n)]) for n in range(LISTED - 2)]]
+    assert {key: value for key, value in many.json().items() if key != "detail"} == {
+        "more": 99_992, "ref": REF, "outdated": True}
+    assert said.endswith("body.7: Extra inputs are not permitted; and 99992 more")
+    # A name as long as the request: one field the API doesn't know, of a megabyte. Its first characters are written,
+    # and then how many more it had.
+    cut = "a" * NAME + "[999900 more]"
+    long, said = refused(json.dumps({"a" * 1_000_000: 1}))
+    assert problems(long)[2:] == [("extra_forbidden", ["body", cut])]
+    assert (long.json()["more"], long.json()["outdated"]) == (0, True)
+    assert said.endswith(f"body.{cut}: Extra inputs are not permitted")
+    # A place as deep as the request: text the database can't hold inside 5,000 lists. Its first parts are written,
+    # and then how many more it had.
+    deep, said = refused("[" * 5_000 + '"\\u0000"' + "]" * 5_000)
+    assert problems(deep) == [("text_not_storable", ["body", *[0] * (PARTS - 1), "[4981 more]"])]
+    assert (deep.json()["more"], deep.json()["outdated"]) == (0, False)
+    assert said.startswith("body." + "0." * (PARTS - 1) + "[4981 more]: ")
+
+
+def test_a_refused_request_lists_its_first_problems_and_counts_the_rest(client, pipeline, logged):
+    def refused(plans: int, **beside):
+        """The answer to a platform's prices with this many plans whose price isn't a number, and its log line's
+        fields."""
+        prices = {f"plan_{n:02}": "free" for n in range(plans)}
+        answer = client.put("/settings/prices/platforms/kling", json={
+            "billing": "allowance", "plan_prices": prices, **beside})
+        assert answer.status_code == 422, answer.text
+        [line] = records(logged, "request refused")
+        logged.clear()
+        return answer, line.fields
+
+    def not_numbers(plans: int) -> list[tuple[str, list]]:
+        return [("float_parsing", ["body", "plan_prices", f"plan_{n:02}"]) for n in range(plans)]
+
+    # As many problems as are listed, or fewer: each is, in the order they were found, and none is left out.
+    for plans in (LISTED - 1, LISTED):
+        answer, fields = refused(plans)
+        assert problems(answer) == not_numbers(plans)
+        assert {key: value for key, value in answer.json().items() if key != "detail"} == {
+            "more": 0, "ref": REF, "outdated": False}
+        assert fields["error"].count("; ") == plans - 1 and "more" not in fields["error"]
+    # One more: the first are listed, and the answer and the log line say how many there are besides.
+    answer, fields = refused(LISTED + 1)
+    assert problems(answer) == not_numbers(LISTED)
+    assert (answer.json()["more"], answer.json()["outdated"]) == (1, False)
+    assert fields["error"].count("; ") == LISTED and fields["error"].endswith("number; and 1 more")
+    # A field the API doesn't know is said after the ones it does, so here it isn't listed: the page is out of date
+    # all the same.
+    answer, fields = refused(LISTED + 2, plan_pricez=1)
+    assert problems(answer) == not_numbers(LISTED)
+    assert (answer.json()["more"], answer.json()["outdated"], fields["outdated"]) == (3, True, True)
+    assert fields["error"].endswith("number; and 3 more") and "plan_pricez" not in fields["error"]
+    # Nothing was saved.
+    assert pipeline.settings.own() == []
+
+
+def test_a_problem_is_cut_to_what_an_answer_has_room_for():
+    def written(*made: dict) -> list[dict]:
+        return _problems(RequestValidationError(list(made)))
+
+    def place(*parts: object) -> list:
+        """Where a problem at these parts is written to be."""
+        [problem] = written({"type": "missing", "loc": parts, "msg": "Field required"})
+        assert (problem["type"], problem["msg"]) == ("missing", "Field required")
+        return problem["loc"]
+
+    # A name of as many characters as an answer has room for is whole. One of one more is cut, and says so; what
+    # comes after it in the place is kept.
+    assert place("body", "a" * NAME, "b", 3) == ["body", "a" * NAME, "b", 3]
+    assert place("body", "a" * (NAME + 1), "b", 3) == ["body", "a" * NAME + "[1 more]", "b", 3]
+    # It's cut as it was sent, and what's kept is then written as an answer can carry it: half of a surrogate pair is
+    # one character of the name, the last one kept or the first one left out, and its escape is never cut in half.
+    assert place("\ud800" + "a" * NAME) == ["\\ud800" + "a" * (NAME - 1) + "[1 more]"]
+    assert place("a" * (NAME - 1) + "\ud800" + "bb") == ["a" * (NAME - 1) + "\\ud800[2 more]"]
+    assert place("a" * NAME + "\ud800") == ["a" * NAME + "[1 more]"]
+    # What isn't text is cut as the text it's written as.
+    assert place("body", b"a" * 200) == ["body", "b'" + "a" * (NAME - 2) + "[103 more]"]
+    # A place of as many parts as an answer has room for is whole. One of one more is cut, and says so as a last
+    # part; a position is still the whole number it was.
+    assert place("body", *range(PARTS - 1)) == ["body", *range(PARTS - 1)]
+    one_more = place("body", *range(PARTS))
+    assert one_more == ["body", *range(PARTS - 1), "[1 more]"]
+    assert [type(part) for part in one_more] == [str, *[int] * (PARTS - 1), str]
+    # A long name in a long place: both are cut.
+    both = place(*["a" * (NAME + 5)] * (PARTS + 3))
+    assert both == [*["a" * NAME + "[5 more]"] * PARTS, "[3 more]"]
+    # A problem's kind is cut like a name, and its words where they are longer than any of FastAPI's.
+    kinds = written(
+        {"type": "k" * NAME, "loc": ("body",), "msg": "w" * WORDS},
+        {"type": "k" * (NAME + 1), "loc": ("body",), "msg": "w" * (WORDS + 1)},
+        {"type": ValueError("k" * (NAME + 2)), "loc": ("body",), "msg": ValueError("\udfff" + "w" * (WORDS + 2))},
+    )
+    assert kinds == [
+        {"type": "k" * NAME, "loc": ["body"], "msg": "w" * WORDS},
+        {"type": "k" * NAME + "[1 more]", "loc": ["body"], "msg": "w" * WORDS + "[1 more]"},
+        {"type": "k" * NAME + "[2 more]", "loc": ["body"], "msg": "\\udfff" + "w" * (WORDS - 1) + "[3 more]"},
+    ]
+    # The first problems are the ones written, in the order they were made.
+    first = written(*[{"type": "missing", "loc": ("body", n), "msg": "Field required"} for n in range(LISTED + 5)])
+    assert [problem["loc"] for problem in first] == [["body", n] for n in range(LISTED)]
+    # As an answer is written: nothing JSON doesn't have.
+    detail = [*kinds, *first, {"type": "missing", "loc": both, "msg": "Field required"}]
+    assert json.loads(bytes(JSONResponse({"detail": detail}).body)) == {"detail": detail}

@@ -1423,6 +1423,167 @@ test("a keyframe's takes say what another take puts out of date, but not the tak
   await expect(notices).toHaveCount(0);
 });
 
+// Comparing takes: a dialog over the panel, so drawer(page) means both while it's open.
+const comparing = (page: Page) => page.getByRole("dialog", { name: "Compare takes" });
+const compared = (page: Page, take: number) => comparing(page).getByRole("region", { name: `Take ${take}`, exact: true });
+
+/** Adds takes to an output of scene 1, uploaded, the last one in use. */
+async function uploadTakes(call: Awaited<ReturnType<typeof asAlice>>, output: string, count: number) {
+  for (let made = 0; made < count; made++) await call("POST", `/projects/night-signal/scenes/1/slots/${output}`);
+}
+
+test("a keyframe's takes are compared side by side, and one is used from there", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await openScene(page);
+  await shots(page).nth(2).getByRole("link", { name: "Keyframe: Done, take 1" }).click();
+  // One take has nothing to be compared with.
+  await expect(drawer(page).getByRole("button", { name: "Make another take" })).toBeVisible();
+  await expect(drawer(page).getByRole("button", { name: "Compare takes" })).toHaveCount(0);
+
+  // A second one, in use: the video is still the one made from take 1.
+  await uploadTakes(call, "keyframe/takes?shot=shot_02", 1);
+  await page.reload();
+  await drawer(page).getByRole("button", { name: "Compare takes" }).click();
+  const pictures = [1, 2].map((take) => compared(page, take).getByRole("img", { name: `Take ${take}` }));
+  await expect(pictures[0]).toHaveAttribute("src", /[?&]take=1$/);
+  await expect(pictures[1]).toHaveAttribute("src", /[?&]take=2$/);
+  const [first, second] = await Promise.all(pictures.map((picture) => picture.boundingBox()));
+  expect([second!.y, second!.width]).toEqual([first!.y, first!.width]);
+  expect(second!.x).toBeGreaterThan(first!.x + first!.width);
+
+  // Each says how it was made, as the panel's list does.
+  await expect(compared(page, 1)).toContainText("Made by the model · fake/pretend");
+  await expect(compared(page, 1)).toContainText("$0.04");
+  await expect(compared(page, 2)).toContainText("Uploaded");
+  await expect(compared(page, 2)).toContainText("In use");
+  await expect(compared(page, 2).getByRole("button")).toHaveCount(0);
+  // Going back to the take the video was made from puts nothing out of date.
+  await expect(comparing(page).getByTestId("take-dependents")).toHaveCount(0);
+
+  await compared(page, 1).getByRole("button", { name: "Use take 1" }).click();
+  // Back in the panel, on the take now in use, where the comparison was opened from.
+  await expect(comparing(page)).toHaveCount(0);
+  const used = drawer(page).getByRole("button", { name: /^Take 1/ });
+  await expect(used).toContainText("In use");
+  await expect(used).toHaveAttribute("aria-pressed", "true");
+  await expect(drawer(page).getByRole("button", { name: "Compare takes" })).toBeFocused();
+});
+
+test("comparing takes says what using one puts out of date, and closing it leaves the panel open", async ({
+  page,
+  request,
+}) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await uploadTakes(call, "keyframe/takes?shot=shot_02", 1);
+  await call("PUT", "/projects/night-signal/scenes/1/slots/keyframe/selected?shot=shot_02", { data: { take: 1 } });
+  await openScene(page);
+  await shots(page).nth(2).getByRole("link", { name: "Keyframe: Done, take 1" }).click();
+  const compare = drawer(page).getByRole("button", { name: "Compare takes" });
+  await compare.click();
+  await expect(compared(page, 2).getByTestId("take-dependents")).toHaveText(
+    "Using take 2 can put out of date: Video, Lip sync and Scene, in scene 1. Making them again calls their models, at a cost.",
+  );
+  await expect(compared(page, 1).getByTestId("take-dependents")).toHaveCount(0);
+
+  // However it's closed, the panel stays, with the output still in the address.
+  const closings = {
+    Escape: () => page.keyboard.press("Escape"),
+    "its button": () => comparing(page).getByRole("button", { name: "Close" }).click(),
+    "a click beside it": () => page.mouse.click(4, 4),
+  };
+  for (const [how, close] of Object.entries(closings)) {
+    await test.step(`closed by ${how}`, async () => {
+      await close();
+      await expect(comparing(page)).toHaveCount(0);
+      await expect(compare).toBeFocused();
+      await expect(page).toHaveURL("/projects/night-signal/scenes/1?output=keyframe/shot_02");
+      await compare.click();
+      await expect(compared(page, 2)).toBeVisible();
+    });
+  }
+  // Closing them one after the other ends at the page.
+  await page.keyboard.press("Escape");
+  await expect(comparing(page)).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+});
+
+test("of more takes than fit, the one in use and the newest are compared first, and others in their place", async ({
+  page,
+  request,
+}) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await uploadTakes(call, "keyframe/takes?shot=shot_02", 5);
+  await call("PUT", "/projects/night-signal/scenes/1/slots/keyframe/selected?shot=shot_02", { data: { take: 1 } });
+  await openScene(page);
+  await shots(page).nth(2).getByRole("link", { name: "Keyframe: Done, take 1" }).click();
+  await drawer(page).getByRole("button", { name: "Compare takes" }).click();
+  const names = comparing(page).getByRole("region").getByRole("heading");
+  await expect(names).toHaveText(["Take 1", "Take 4", "Take 5", "Take 6"]);
+
+  const shown = comparing(page).getByRole("group", { name: "Takes shown" });
+  const toggle = (take: number) => shown.getByRole("button", { name: `Take ${take}` });
+  await expect(toggle(2)).toBeDisabled();
+  await toggle(4).click();
+  await toggle(2).click();
+  await expect(names).toHaveText(["Take 1", "Take 2", "Take 5", "Take 6"]);
+  await expect(toggle(4)).toBeDisabled();
+
+  // The last one shown stays.
+  for (const take of [1, 5, 6]) await toggle(take).click();
+  await expect(names).toHaveText(["Take 2"]);
+  await expect(toggle(2)).toBeDisabled();
+});
+
+test("a take that can't be used from the comparison says why there", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await uploadTakes(call, "keyframe/takes?shot=shot_02", 1);
+  await openScene(page);
+  await shots(page).nth(2).getByRole("link", { name: "Keyframe: Done, take 2" }).click();
+  await drawer(page).getByRole("button", { name: "Compare takes" }).click();
+  await expect(compared(page, 1)).toBeVisible();
+
+  // The script starts being written again elsewhere, which the page, with no job to follow, doesn't know yet.
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "script" } });
+  await moveJobs(request, "start");
+  await compared(page, 1).getByRole("button", { name: "Use take 1" }).click();
+  await expect(comparing(page).getByRole("alert")).toContainText("nothing else can be changed until it's done");
+  await expect(compared(page, 2)).toContainText("In use");
+});
+
+test("of the sounds compared, one plays at a time", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await uploadTakes(call, "voice/takes?shot=shot_01", 1);
+  await openScene(page);
+  await shots(page).nth(1).getByRole("link", { name: "Voice: Done, take 2" }).click();
+
+  // They'd stop by themselves at their end: they go on until they're paused.
+  const play = (player: HTMLMediaElement) => {
+    player.loop = true;
+    return player.play();
+  };
+  const paused = (player: HTMLMediaElement) => player.paused;
+  // What the panel was playing would go on under the comparison.
+  const inPanel = page.locator("audio").first();
+  await expect(inPanel).toHaveAccessibleName("Take 2");
+  await inPanel.evaluate(play);
+  await drawer(page).getByRole("button", { name: "Compare takes" }).click();
+  await expect(compared(page, 2)).toBeVisible();
+  await expect.poll(() => inPanel.evaluate(paused)).toBe(true);
+
+  const players = [1, 2].map((take) => compared(page, take).getByLabel(`Take ${take}`, { exact: true }));
+  await players[0].evaluate(play);
+  expect(await players[0].evaluate(paused)).toBe(false);
+  await players[1].evaluate(play);
+  await expect.poll(() => players[0].evaluate(paused)).toBe(true);
+  expect(await players[1].evaluate(paused)).toBe(false);
+});
+
 test("a video take is changed with reference images: those it was made from first, others from a menu", async ({
   page,
   request,

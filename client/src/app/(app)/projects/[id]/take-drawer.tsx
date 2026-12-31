@@ -38,7 +38,9 @@ import {
   type ReferenceParts,
 } from "@/lib/scene-board";
 import { pointIn } from "@/lib/speaker";
+import { comparable, describeTake } from "@/lib/takes";
 
+import { CompareTakes } from "./compare-takes";
 import {
   changeOutputTake,
   changeScriptTake,
@@ -57,55 +59,21 @@ import { ScriptChangeForm, type ScriptChangeInfo } from "./script-change";
 import styles from "./take-drawer.module.css";
 import { useRun } from "./use-run";
 
-const DATE = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
-const SOURCES: Record<Take["source"], string> = {
-  generated: "Made by the model",
-  edited: "Edited",
-  uploaded: "Uploaded",
-  track: "The project's track",
-  changed: "Changed",
-  cropped: "Cropped",
-};
-
-/**
- * What a take cost, for the list: its recorded calls' cost, or why it isn't known; nothing for a take no model made
- * (uploaded, edited, a project's track).
- */
-function costOf(take: Take, costs: OutputCosts): string | null {
-  if (!take.model || (take.source !== "generated" && take.source !== "changed")) return null;
-  const recorded = costs.takes.find((each) => each.take === take.number);
-  if (!recorded) return "cost not recorded";
-  return recorded.cost === null ? "price unknown" : formatCost(recorded.cost, costs.currency);
-}
-
-/**
- * How a take was made, for the list: a changed take says which take it was changed from, and a cropped one which take
- * it was cut out of, its first input: one of the output's own (own, its output key), or of the keyframe of the shot it
- * matches (cropFrom: that shot, such as "Shot 20").
- */
-function sourceOf(take: Take, own: string, cropFrom?: string): string {
-  const input = take.inputs?.[0];
-  if (take.source === "changed" && input) return `Changed from take ${input.take}`;
-  if (take.source === "cropped" && input) {
-    const of = input.output !== own && cropFrom ? ` of ${cropFrom}'s keyframe` : "";
-    return `Cropped from take ${input.take}${of}`;
-  }
-  return SOURCES[take.source];
-}
-
 /**
  * The takes of one output, beside the page (which the URL's ?output= opens): the take looked at, every take with how
- * it was made, and what can be done: use another take, make one (or another), upload one, keep an out-of-date one as
- * it is, and pin the seed. Closing it goes to closeHref, the page without it. status: where the output stands, as the
- * API says (its message, whether it's ready, what it needs from the user, which stops a take being made); state: as
- * the page shows it, with the jobs. madeFrom: by take, what the model made it from, for the takes that recorded it.
+ * it was made, and what can be done: compare them beside each other (CompareTakes), use another take, make one (or
+ * another), upload one, keep an out-of-date one as it is, and pin the seed. Closing it goes to closeHref, the page
+ * without it. status: where the output stands, as the API says (its message, whether it's ready, what it needs from the
+ * user, which stops a take being made); state: as the page shows it, with the jobs. madeFrom: by take, what the model
+ * made it from, for the takes that recorded it.
  * costs: what each take cost, what the output cost in all, and what another take costs. outOfDate: what another take
  * puts out of date once it's in use; outOfDateBy: the same for each take that isn't in use, which keeps what was made
  * from it. Both are said under the takes' buttons, and outOfDate by the change form and the crop too.
- * urls: each take's file; poster: the image a video is shown by. generates: whether the model can make it (a must-match prop's image can only be
- * uploaded); mustMatch: whether it's a must-match prop's image. change: for an image or a video, what changing a take
- * by describing the change needs and does (see ChangeInfo); null for other outputs. scriptChange: for a scene's script,
- * what changing a take of it needs (see ScriptChangeForm); null for other outputs. models: those that can run of the
+ * urls: each take's file; poster: the image a video is shown by; tall: the project's pictures are upright. generates:
+ * whether the model can make it (a must-match prop's image can only be uploaded); mustMatch: whether it's a
+ * must-match prop's image. change: for an image or a video, what changing a take by describing the change needs and
+ * does (see ChangeInfo); null for other outputs. scriptChange: for a scene's script, what changing a take of it needs
+ * (see ScriptChangeForm); null for other outputs. models: those that can run of the
  * step's model type (none for a step made without one); model: the one the project's step uses. seedable: whether the step's model takes a seed; seed: the one the next run uses, if any,
  * with where it comes from (inherited, when it isn't the output's own). busy: a script is being written, so edits wait;
  * they wait while this output is being made too (state), since its run would undo them.
@@ -135,6 +103,7 @@ export function TakeDrawer({
   madeFrom,
   urls,
   poster,
+  tall,
   closeHref,
   busy,
   generates,
@@ -171,6 +140,7 @@ export function TakeDrawer({
   madeFrom: Record<number, MadeFrom | null>;
   urls: Record<number, string>;
   poster: string | null;
+  tall: boolean;
   closeHref: string;
   busy: boolean;
   generates: boolean;
@@ -214,6 +184,9 @@ export function TakeDrawer({
   }
   const take = slot.takes.find((each) => each.number === looked) ?? null;
   const made = take && madeFrom[take.number];
+  // Whether its takes are shown beside each other, over the panel.
+  const [comparing, setComparing] = useState(false);
+  const describe = (each: Take) => describeTake(each, outputKey(output), costs, crop?.source);
   const making = state === "queued" || state === "making";
   const { per_take: perTake, spent } = costs.output;
 
@@ -255,317 +228,341 @@ export function TakeDrawer({
     how && outOfDate && slot.takes.length > 0 ? { how, outOfDate } : null,
   );
   return (
-    <dialog
-      ref={dialog}
-      className={styles.drawer}
-      aria-labelledby="take-drawer-title"
-      onClose={() => router.replace(closeHref, { scroll: false })}
-      // A click on the backdrop targets the dialog itself.
-      onClick={(event) => event.target === event.currentTarget && dialog.current?.close()}
-    >
-      <div className={styles.panel}>
-        <header className={styles.header}>
-          <div>
-            <p className={controls.eyebrow}>{step.label}</p>
-            <h2 id="take-drawer-title">{title}</h2>
-          </div>
-          <button type="button" className={styles.close} onClick={() => dialog.current?.close()} aria-label="Close">
-            ×
-          </button>
-        </header>
+    <>
+      <dialog
+        ref={dialog}
+        className={styles.drawer}
+        aria-labelledby="take-drawer-title"
+        onClose={() => router.replace(closeHref, { scroll: false })}
+        // A click on the backdrop targets the dialog itself.
+        onClick={(event) => event.target === event.currentTarget && dialog.current?.close()}
+      >
+        <div className={styles.panel}>
+          <header className={styles.header}>
+            <div>
+              <p className={controls.eyebrow}>{step.label}</p>
+              <h2 id="take-drawer-title">{title}</h2>
+            </div>
+            <button type="button" className={styles.close} onClick={() => dialog.current?.close()} aria-label="Close">
+              ×
+            </button>
+          </header>
 
-        <div className={styles.state}>
-          <StateBadge state={state} />
-          {waitsFor.length > 0 && state === "waiting" ? (
-            // In place of the message about the missing take, which names the image by its ID.
-            <p>
-              It waits for reference images, which running the scene doesn&apos;t make:{" "}
-              {waitsFor.map(({ key, name, label }, index) => (
-                <span key={key}>
-                  {index > 0 && ", "}
-                  <Link href={`?output=${key}`} scroll={false}>
-                    <ReferenceName name={name} label={label} />
-                  </Link>
-                </span>
+          <div className={styles.state}>
+            <StateBadge state={state} />
+            {waitsFor.length > 0 && state === "waiting" ? (
+              // In place of the message about the missing take, which names the image by its ID.
+              <p>
+                It waits for reference images, which running the scene doesn&apos;t make:{" "}
+                {waitsFor.map(({ key, name, label }, index) => (
+                  <span key={key}>
+                    {index > 0 && ", "}
+                    <Link href={`?output=${key}`} scroll={false}>
+                      <ReferenceName name={name} label={label} />
+                    </Link>
+                  </span>
+                ))}
+                .
+              </p>
+            ) : (
+              message && <p>{message}</p>
+            )}
+            {needs && <p>{needs}.</p>}
+            {!message && !needs && !waitsFor.length && state === "waiting" && <p>It waits for what it&apos;s made from to be done.</p>}
+          </div>
+
+          {step.settings.includes("needed") && (
+            <NeededToggle
+              label={step.label}
+              needed={slot.settings.needed ?? true}
+              disabled={pending || editsWait}
+              title={busyTitle}
+              onChange={(on) => run(() => saveSettings(projectId, output, { ...slot.settings, needed: on }))}
+            />
+          )}
+
+          {speakerPicture !== undefined && !off && (
+            <SpeakerMarker
+              picture={speakerPicture}
+              mark={slot.settings.speaker ?? null}
+              found={foundSpeaker ?? null}
+              disabled={pending || editsWait}
+              title={busyTitle}
+              onMark={(mark) => run(() => saveSettings(projectId, output, { ...slot.settings, speaker: mark }))}
+            />
+          )}
+
+          {crop !== undefined && !off && (
+            <CropFrame
+              info={crop}
+              drawn={slot.settings.crop ?? null}
+              disabled={pending || editsWait}
+              title={busyTitle}
+              onCrop={(box) =>
+                run(async () => {
+                  if (box) {
+                    const saved = await saveSettings(projectId, output, { ...slot.settings, crop: box });
+                    if (saved) return saved;
+                  }
+                  return makeTake(projectId, output, true);
+                })
+              }
+              onClear={() => run(() => saveSettings(projectId, output, { ...slot.settings, crop: null }))}
+            />
+          )}
+
+          <div className={styles.preview}>
+            {!take ? (
+              <p>No take yet.</p>
+            ) : step.media === "layout" ? (
+              <LayoutPreview take={take} views={views} inUse={take.number === slot.selected} />
+            ) : (
+              <Preview take={take} step={step} url={urls[take.number]} poster={poster} />
+            )}
+          </div>
+
+          {step.media !== "layout" && views.length > 0 && (
+            <div className={styles.staged}>
+              <h3>In the staging</h3>
+              <p className={controls.hint}>
+                The shot&apos;s view of the set, each character a plain figure where the staging places them: the plate is
+                drawn from it, and the keyframe on the plate, one person at a time.
+              </p>
+              <Views views={views} label="Its view in the staging" />
+            </div>
+          )}
+
+          {!off && comparable(slot.takes, step.media) && (
+            <button
+              type="button"
+              className={`${controls.secondary} ${styles.compareButton}`}
+              onClick={() => setComparing(true)}
+            >
+              <Icon name="compare" size={16} />
+              Compare takes
+            </button>
+          )}
+
+          {slot.takes.length > 0 && (
+            <ol className={styles.takes} aria-label="Takes">
+              {slot.takes.map((each) => (
+                <li key={each.number}>
+                  <button
+                    type="button"
+                    className={styles.take}
+                    aria-pressed={each.number === looked}
+                    onClick={() => setLooked(each.number)}
+                  >
+                    <span className={styles.takeName}>
+                      Take {each.number}
+                      {each.number === slot.selected && <span className={styles.inUse}>In use</span>}
+                    </span>
+                    <span className={styles.takeMeta}>{describe(each)}</span>
+                  </button>
+                </li>
               ))}
-              .
-            </p>
-          ) : (
-            message && <p>{message}</p>
+            </ol>
           )}
-          {needs && <p>{needs}.</p>}
-          {!message && !needs && !waitsFor.length && state === "waiting" && <p>It waits for what it&apos;s made from to be done.</p>}
-        </div>
 
-        {step.settings.includes("needed") && (
-          <NeededToggle
-            label={step.label}
-            needed={slot.settings.needed ?? true}
-            disabled={pending || editsWait}
-            title={busyTitle}
-            onChange={(on) => run(() => saveSettings(projectId, output, { ...slot.settings, needed: on }))}
-          />
-        )}
-
-        {speakerPicture !== undefined && !off && (
-          <SpeakerMarker
-            picture={speakerPicture}
-            mark={slot.settings.speaker ?? null}
-            found={foundSpeaker ?? null}
-            disabled={pending || editsWait}
-            title={busyTitle}
-            onMark={(mark) => run(() => saveSettings(projectId, output, { ...slot.settings, speaker: mark }))}
-          />
-        )}
-
-        {crop !== undefined && !off && (
-          <CropFrame
-            info={crop}
-            drawn={slot.settings.crop ?? null}
-            disabled={pending || editsWait}
-            title={busyTitle}
-            onCrop={(box) =>
-              run(async () => {
-                if (box) {
-                  const saved = await saveSettings(projectId, output, { ...slot.settings, crop: box });
-                  if (saved) return saved;
-                }
-                return makeTake(projectId, output, true);
-              })
-            }
-            onClear={() => run(() => saveSettings(projectId, output, { ...slot.settings, crop: null }))}
-          />
-        )}
-
-        <div className={styles.preview}>
-          {!take ? (
-            <p>No take yet.</p>
-          ) : step.media === "layout" ? (
-            <LayoutPreview take={take} views={views} inUse={take.number === slot.selected} />
-          ) : (
-            <Preview take={take} step={step} url={urls[take.number]} poster={poster} />
+          {(spent.cost > 0 || spent.unpriced > 0 || spent.unrecorded > 0) && (
+            <p className={styles.costNote}>Spent on it in all: {describeSpent(spent, costs.currency)}</p>
           )}
-        </div>
 
-        {step.media !== "layout" && views.length > 0 && (
-          <div className={styles.staged}>
-            <h3>In the staging</h3>
-            <p className={controls.hint}>
-              The shot&apos;s view of the set, each character a plain figure where the staging places them: the plate is
-              drawn from it, and the keyframe on the plate, one person at a time.
+          {error && (
+            <p className={controls.error} role="alert">
+              {error}
             </p>
-            <Views views={views} label="Its view in the staging" />
-          </div>
-        )}
+          )}
 
-        {slot.takes.length > 0 && (
-          <ol className={styles.takes} aria-label="Takes">
-            {slot.takes.map((each) => (
-              <li key={each.number}>
+          {!off && (
+            <div className={styles.actions}>
+              {take && take.number !== slot.selected && (
                 <button
                   type="button"
-                  className={styles.take}
-                  aria-pressed={each.number === looked}
-                  onClick={() => setLooked(each.number)}
+                  className={controls.primary}
+                  disabled={pending || editsWait}
+                  title={busyTitle}
+                  onClick={() => run(() => chooseTake(projectId, output, take.number))}
                 >
-                  <span className={styles.takeName}>
-                    Take {each.number}
-                    {each.number === slot.selected && <span className={styles.inUse}>In use</span>}
-                  </span>
-                  <span className={styles.takeMeta}>
-                    {sourceOf(each, outputKey(output), crop?.source)}
-                    {each.model && ` · ${each.model}`}
-                    {each.seed !== null && ` · seed ${each.seed}`}
-                    {each.created_at && ` · ${DATE.format(new Date(each.created_at))}`}
-                    {costOf(each, costs) && ` · ${costOf(each, costs)}`}
-                  </span>
+                  <Icon name="check" size={16} />
+                  Use take {take.number}
                 </button>
-              </li>
-            ))}
-          </ol>
-        )}
+              )}
+              {(state === "stale" || redoFailed) && (
+                <button
+                  type="button"
+                  className={controls.secondary}
+                  disabled={pending || editsWait}
+                  title={
+                    busyTitle ??
+                    (redoFailed
+                      ? "Keep the take in use instead of making another, even if what it was made from changed"
+                      : "Keep the take in use although what it was made from changed")
+                  }
+                  onClick={() => run(() => keepTake(projectId, output))}
+                >
+                  Keep as it is
+                </button>
+              )}
+              {generates && (
+                <button
+                  type="button"
+                  className={slot.takes.length && !needed ? controls.secondary : controls.primary}
+                  disabled={pending || making || !!needs || (!ready && !slot.takes.length)}
+                  title={needs ?? (!ready ? "What it's made from isn't done yet" : undefined)}
+                  onClick={() => run(() => makeTake(projectId, output, !needed))}
+                >
+                  <Icon name={slot.takes.length ? "redo" : "play"} size={16} />
+                  {making ? "Queued…" : slot.takes.length ? "Make another take" : "Make it"}
+                </button>
+              )}
+              {generates && perTake !== null && perTake > 0 && (
+                <p className={styles.costNote}>
+                  {slot.takes.length ? "Another take" : "A take"} costs about {formatCost(perTake, costs.currency)}.
+                </p>
+              )}
+              {generates && perTake === null && costs.output.gap && <p className={styles.costNote}>{costs.output.gap}.</p>}
+              {notices.map((notice) => (
+                <p key={notice} className={`${styles.costNote} ${styles.outOfDate}`} data-testid="take-dependents">
+                  {notice}
+                </p>
+              ))}
+            </div>
+          )}
 
-        {(spent.cost > 0 || spent.unpriced > 0 || spent.unrecorded > 0) && (
-          <p className={styles.costNote}>Spent on it in all: {describeSpent(spent, costs.currency)}</p>
-        )}
+          {change && take && !off && (
+            <ChangeForm
+              // A take looked at starts its own description.
+              key={take.number}
+              take={take.number}
+              change={change}
+              outOfDate={outOfDate}
+              suggested={change.references.suggested[take.number] ?? []}
+              mustMatch={mustMatch}
+              disabled={pending || making || leftOut}
+              title={making ? "Wait for the take being made" : leftOut ? LEFT_OUT_WAITS : undefined}
+              onChange={(form, words, references) =>
+                run(async () => {
+                  const result = await changeOutputTake(projectId, output, take.number, words, references);
+                  if (!result?.error) form.reset();
+                  return result;
+                })
+              }
+            />
+          )}
 
-        {error && (
-          <p className={controls.error} role="alert">
-            {error}
-          </p>
-        )}
+          {cropping && take && urls[take.number] && !off && (
+            <CropTakeForm
+              // A take looked at starts its own crop; the key differs from the change form's beside it.
+              key={`crop-${take.number}`}
+              take={take.number}
+              url={urls[take.number]}
+              info={cropping}
+              outOfDate={outOfDate}
+              disabled={pending || making || leftOut || editsWait}
+              title={busyTitle ?? (making ? "Wait for the take being made" : leftOut ? LEFT_OUT_WAITS : undefined)}
+              onCrop={(box) => run(() => cropOutputTake(projectId, output, take.number, box))}
+            />
+          )}
 
-        {!off && (
-          <div className={styles.actions}>
-            {take && take.number !== slot.selected && (
-              <button
-                type="button"
-                className={controls.primary}
-                disabled={pending || editsWait}
-                title={busyTitle}
-                onClick={() => run(() => chooseTake(projectId, output, take.number))}
-              >
-                <Icon name="check" size={16} />
-                Use take {take.number}
+          {scriptChange && take?.content && output.target.scene != null && !off && (
+            <ScriptChangeForm
+              key={take.number}
+              take={take.number}
+              script={take.content as Script}
+              info={scriptChange}
+              disabled={pending || making}
+              title={making ? "Wait for the script being written" : undefined}
+              onChange={(words, shots, keepAsRule) =>
+                run(() => changeScriptTake(projectId, output.target.scene!, take.number, words, shots, keepAsRule))
+              }
+            />
+          )}
+
+          {step.uploadable && !off && (
+            <form className={`${styles.upload} ${controls.fields}`} onSubmit={upload}>
+              <label>
+                Upload a take <span className={controls.optional}>made elsewhere</span>
+                <input
+                  ref={uploadField}
+                  type="file"
+                  name="file"
+                  accept={accept.join(",")}
+                  required
+                  aria-describedby={uploadHint ? "upload-limits" : undefined}
+                  // A file the API would refuse for its size isn't kept, so it's never sent.
+                  onChange={(event) => fits(event.target)}
+                />
+              </label>
+              <button type="submit" className={controls.secondary} disabled={pending || editsWait} title={busyTitle}>
+                <Icon name="upload" size={16} />
+                Upload
               </button>
-            )}
-            {(state === "stale" || redoFailed) && (
-              <button
-                type="button"
-                className={controls.secondary}
-                disabled={pending || editsWait}
-                title={
-                  busyTitle ??
-                  (redoFailed
-                    ? "Keep the take in use instead of making another, even if what it was made from changed"
-                    : "Keep the take in use although what it was made from changed")
-                }
-                onClick={() => run(() => keepTake(projectId, output))}
-              >
-                Keep as it is
-              </button>
-            )}
-            {generates && (
-              <button
-                type="button"
-                className={slot.takes.length && !needed ? controls.secondary : controls.primary}
-                disabled={pending || making || !!needs || (!ready && !slot.takes.length)}
-                title={needs ?? (!ready ? "What it's made from isn't done yet" : undefined)}
-                onClick={() => run(() => makeTake(projectId, output, !needed))}
-              >
-                <Icon name={slot.takes.length ? "redo" : "play"} size={16} />
-                {making ? "Queued…" : slot.takes.length ? "Make another take" : "Make it"}
-              </button>
-            )}
-            {generates && perTake !== null && perTake > 0 && (
-              <p className={styles.costNote}>
-                {slot.takes.length ? "Another take" : "A take"} costs about {formatCost(perTake, costs.currency)}.
-              </p>
-            )}
-            {generates && perTake === null && costs.output.gap && <p className={styles.costNote}>{costs.output.gap}.</p>}
-            {notices.map((notice) => (
-              <p key={notice} className={`${styles.costNote} ${styles.outOfDate}`} data-testid="take-dependents">
-                {notice}
-              </p>
-            ))}
-          </div>
-        )}
+              {uploadHint && (
+                <p id="upload-limits" className={`${controls.hint} ${styles.uploadLimits}`}>
+                  {uploadHint}
+                </p>
+              )}
+              {tooLarge && (
+                <p className={controls.error} role="alert">
+                  {tooLarge}
+                </p>
+              )}
+            </form>
+          )}
 
-        {change && take && !off && (
-          <ChangeForm
-            // A take looked at starts its own description.
-            key={take.number}
-            take={take.number}
-            change={change}
-            outOfDate={outOfDate}
-            suggested={change.references.suggested[take.number] ?? []}
-            mustMatch={mustMatch}
-            disabled={pending || making || leftOut}
-            title={making ? "Wait for the take being made" : leftOut ? LEFT_OUT_WAITS : undefined}
-            onChange={(form, words, references) =>
-              run(async () => {
-                const result = await changeOutputTake(projectId, output, take.number, words, references);
-                if (!result?.error) form.reset();
-                return result;
-              })
-            }
-          />
-        )}
+          {generates && models.length > 0 && !off && (
+            <ModelChoice
+              step={step}
+              models={models}
+              chosen={model}
+              disabled={pending || editsWait}
+              title={busyTitle}
+              onChoose={(choice) => run(() => chooseModel(projectId, step.name, choice))}
+            />
+          )}
 
-        {cropping && take && urls[take.number] && !off && (
-          <CropTakeForm
-            // A take looked at starts its own crop; the key differs from the change form's beside it.
-            key={`crop-${take.number}`}
-            take={take.number}
-            url={urls[take.number]}
-            info={cropping}
-            outOfDate={outOfDate}
-            disabled={pending || making || leftOut || editsWait}
-            title={busyTitle ?? (making ? "Wait for the take being made" : leftOut ? LEFT_OUT_WAITS : undefined)}
-            onCrop={(box) => run(() => cropOutputTake(projectId, output, take.number, box))}
-          />
-        )}
+          {seedable && !off && (
+            <SeedPin
+              pinned={slot.seed}
+              inUse={seed}
+              looked={take}
+              max={maxSeed}
+              disabled={pending || editsWait}
+              onPin={(pin) => run(() => pinSeed(projectId, output, pin))}
+            />
+          )}
 
-        {scriptChange && take?.content && output.target.scene != null && !off && (
-          <ScriptChangeForm
-            key={take.number}
-            take={take.number}
-            script={take.content as Script}
-            info={scriptChange}
-            disabled={pending || making}
-            title={making ? "Wait for the script being written" : undefined}
-            onChange={(words, shots, keepAsRule) =>
-              run(() => changeScriptTake(projectId, output.target.scene!, take.number, words, shots, keepAsRule))
-            }
-          />
-        )}
+          {made && (made.used.length > 0 || made.leftOut.length > 0) && (
+            <MadeFromList madeFrom={made} onLook={(number) => setLooked(number)} />
+          )}
 
-        {step.uploadable && !off && (
-          <form className={`${styles.upload} ${controls.fields}`} onSubmit={upload}>
-            <label>
-              Upload a take <span className={controls.optional}>made elsewhere</span>
-              <input
-                ref={uploadField}
-                type="file"
-                name="file"
-                accept={accept.join(",")}
-                required
-                aria-describedby={uploadHint ? "upload-limits" : undefined}
-                // A file the API would refuse for its size isn't kept, so it's never sent.
-                onChange={(event) => fits(event.target)}
-              />
-            </label>
-            <button type="submit" className={controls.secondary} disabled={pending || editsWait} title={busyTitle}>
-              <Icon name="upload" size={16} />
-              Upload
-            </button>
-            {uploadHint && (
-              <p id="upload-limits" className={`${controls.hint} ${styles.uploadLimits}`}>
-                {uploadHint}
-              </p>
-            )}
-            {tooLarge && (
-              <p className={controls.error} role="alert">
-                {tooLarge}
-              </p>
-            )}
-          </form>
-        )}
-
-        {generates && models.length > 0 && !off && (
-          <ModelChoice
-            step={step}
-            models={models}
-            chosen={model}
-            disabled={pending || editsWait}
-            title={busyTitle}
-            onChoose={(choice) => run(() => chooseModel(projectId, step.name, choice))}
-          />
-        )}
-
-        {seedable && !off && (
-          <SeedPin
-            pinned={slot.seed}
-            inUse={seed}
-            looked={take}
-            max={maxSeed}
-            disabled={pending || editsWait}
-            onPin={(pin) => run(() => pinSeed(projectId, output, pin))}
-          />
-        )}
-
-        {made && (made.used.length > 0 || made.leftOut.length > 0) && (
-          <MadeFromList madeFrom={made} onLook={(number) => setLooked(number)} />
-        )}
-
-        {take?.prompt && (
-          <details className={styles.prompt}>
-            <summary>What the model was asked</summary>
-            <pre>{take.prompt}</pre>
-          </details>
-        )}
-      </div>
-    </dialog>
+          {take?.prompt && (
+            <details className={styles.prompt}>
+              <summary>What the model was asked</summary>
+              <pre>{take.prompt}</pre>
+            </details>
+          )}
+        </div>
+      </dialog>
+      {comparing && (
+        <CompareTakes
+          projectId={projectId}
+          output={output}
+          step={step}
+          title={title}
+          slot={slot}
+          looked={looked}
+          urls={urls}
+          describe={describe}
+          outOfDateBy={outOfDateBy}
+          tall={tall}
+          disabled={editsWait}
+          disabledTitle={busyTitle}
+          onClose={() => setComparing(false)}
+        />
+      )}
+    </>
   );
 }
 

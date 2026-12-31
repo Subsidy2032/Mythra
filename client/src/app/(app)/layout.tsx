@@ -12,13 +12,14 @@ import styles from "./layout.module.css";
  */
 export default async function AppLayout({ children }: LayoutProps<"/">) {
   const [theme, demo, user] = await Promise.all([getChosenTheme(), getDemo(), getCurrentUser()]);
+  const expiresAt = user?.expires_at ?? null;
   return (
-    <DemoProvider demo={demo}>
+    <DemoProvider demo={demo} guest={expiresAt !== null}>
       <LeaveProvider>
         <div className={styles.shell}>
           <AppBar
             theme={theme}
-            demo={demo && { note: demoNote(user?.expires_at ?? null), sourceUrl: demo.source_url }}
+            demo={demo && { note: demoNote(expiresAt), sourceUrl: demo.source_url }}
           />
           {children}
         </div>

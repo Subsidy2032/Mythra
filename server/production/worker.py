@@ -40,8 +40,9 @@ can be edited between the look that finds so and the run, a run is given the one
 and can call no other: when it needs another by then, it calls none, and its target goes back first in its job's list
 (OtherModelError), to be looked at again and wait for that one.
 
-In a public demo (MYTHRA_DEMO), it runs only the mock models, and deletes expired guests with everything they made every
-few minutes (server/deployment/demo.py).
+Every few minutes, it deletes for good the scenes whose time in the trash is up (server/production/trash.py). In a
+public demo (MYTHRA_DEMO), it runs only the mock models, and deletes expired guests with everything they made as often
+(server/deployment/demo.py).
 """
 
 import logging
@@ -53,7 +54,7 @@ import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 
 from server.auth.users import UserStore
@@ -61,7 +62,7 @@ from server.clients.base_client import BaseClient
 from server.clients.errors import ProviderError
 from server.config import get_settings
 from server.constants.ai_platforms import Model
-from server.deployment.demo import DEMO_PLATFORMS, NOT_IN_DEMO, SWEEP_EVERY, sweep_guests
+from server.deployment.demo import DEMO_PLATFORMS, NOT_IN_DEMO, sweep_guests
 from server.logs import configure_logging, log_context, log_event
 from server.production.backoff import Attempt, Backoff
 from server.production.context import ModelUse, OtherModelError
@@ -80,6 +81,7 @@ from server.production.pipeline import (
 )
 from server.production.states import NEEDS_WORK
 from server.production.steps.registry import step_label
+from server.production.store import SceneNotFoundError
 from server.production.target import Action
 from server.production.workflow import workflow_files
 
@@ -91,6 +93,8 @@ logger = logging.getLogger("server.production.worker")
 MAX_JOBS = 50
 # Times a scene run makes one output before it fails, when making it leaves it still needing work.
 MAX_RUNS_PER_ACTION = 2
+# How often a worker deletes what's past its time: scenes in the trash and, in a demo, guests.
+SWEEP_EVERY = timedelta(minutes=10)
 # What the person is told when the worker stops while a job waits out a provider's rate limit.
 STOPPED_WAITING = (
     "Mythra's worker was stopped while this, or a job before it, waited for a provider that takes no more requests for "
@@ -131,6 +135,9 @@ class _Run:
     # anything of it unmade (Worker._left_undone); one that isn't running any more has its end recorded already, and is
     # only let go of (Worker._finish).
     cancelled: bool = False
+    # Whether a look at its scene found none, since the scene was deleted meanwhile, which asked its jobs to cancel: it
+    # ends cancelled, since what was left of it isn't known (see Worker._look_failed).
+    scene_gone: bool = False
     # Whether it has nothing left to start: its list is empty or only has what it leaves out, or a scene run found
     # nothing to do.
     exhausted: bool = False
@@ -160,8 +167,8 @@ class Worker:
         demo: bool = False,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        """demo: whether this is a public demo's worker, which deletes expired guests as it goes (run_forever). clock:
-        what waits after a provider's rate limit are measured by."""
+        """demo: whether this is a public demo's worker, which deletes expired guests as it goes (sweep). clock: what
+        waits after a provider's rate limit are measured by."""
         self.pipeline = pipeline
         self.demo = demo
         self.queue = queue
@@ -207,7 +214,7 @@ class Worker:
         swept: float | None = None
         try:
             while not (self._stopping.is_set() and not self._runs):
-                if self.demo and (swept is None or time.monotonic() - swept >= SWEEP_EVERY.total_seconds()):
+                if swept is None or time.monotonic() - swept >= SWEEP_EVERY.total_seconds():
                     self.sweep()
                     swept = time.monotonic()
                 self.schedule(claim=not self._stopping.is_set())
@@ -220,13 +227,19 @@ class Worker:
         log_event(logger, logging.INFO, "worker stopped", worker=self.name)
 
     def sweep(self) -> None:
-        """Delete a demo's expired guests with what they made; a failure is logged, and the next sweep tries again."""
+        """Delete for good the scenes whose time in the trash is up (each on its own, see trash.purge), and a demo's
+        expired guests with what they made. Either failing whole is logged, and the next sweep tries again."""
+        self._try("purging the trash", self.pipeline.purge_trash)
+        if self.demo:
+            users = UserStore(self.pipeline.store.sessions)
+            self._try("sweeping guests", lambda: sweep_guests(self.pipeline, users, self.queue, datetime.now(UTC)))
+
+    def _try(self, what: str, sweep: Callable[[], object]) -> None:
         try:
-            sweep_guests(self.pipeline, UserStore(self.pipeline.store.sessions), self.queue, datetime.now(UTC))
+            sweep()
         except Exception as error:
             failure = failure_of(error)
-            log_event(logger, logging.ERROR, "sweeping guests failed", error=failure.detail, ref=failure.ref,
-                      exc_info=True)
+            log_event(logger, logging.ERROR, f"{what} failed", error=failure.detail, ref=failure.ref, exc_info=True)
 
     def stop(self) -> None:
         self._stopping.set()
@@ -265,7 +278,7 @@ class Worker:
         try:
             run.pending = self._actions(job)
         except Exception as error:
-            run.errors.append(error)
+            self._look_failed(run, error)
         self._runs[job.id] = run
         self._held = frozenset(self._runs)
         return run
@@ -308,6 +321,17 @@ class Worker:
                 if_current=job.if_current,
             )]
         raise ValueError(f"Unknown job kind {job.kind!r}")
+
+    def _look_failed(self, run: _Run, error: Exception) -> None:
+        """Note what kept a job from being looked at, which it fails for. But one that finds no scene, since its own was
+        deleted between the worker's looks, isn't a failure: the deletion asked the job to cancel at the same moment (or
+        the job has gone with the scene), so it's cancelled, as if the worker had read that first."""
+        if isinstance(error, SceneNotFoundError):
+            asked = self.queue.jobs([run.job.id])
+            if not asked or asked[0].cancel_requested:
+                run.cancelled = run.scene_gone = True
+                return
+        run.errors.append(error)
 
     def _refresh(self) -> None:
         """Bring the held jobs up to date, to see which were asked to cancel. One asked after this look, in the same
@@ -352,12 +376,17 @@ class Worker:
         reference image on its way, anything else being made in the project, or a job queued before it that's
         unfinished). That look reads the project as any pass does, asks no model and starts nothing. One that fails
         counts as something left, so the job ends cancelled, as it was asked to, rather than failed for a look that
-        only its end needed."""
+        only its end needed. So does one whose scene was deleted, which is what asked its jobs to cancel: there's no
+        scene to look at."""
+        if run.scene_gone:
+            return True
         if run.pending is not None:
             return bool(run.pending)
         try:
             candidates = self._candidates(run)
             return bool(candidates or run.held_back or run.images_coming or self._project_busy(run.job))
+        except SceneNotFoundError:
+            return True
         except Exception:
             log_event(logger, logging.WARNING, "looking at a cancelled job's scene failed", exc_info=True)
             return True
@@ -406,7 +435,7 @@ class Worker:
             # First, so the person sees what won't be made while the job can still be stopped, or the script fixed.
             waits = [(each.action, each.reason) for each in run.held_back] + waits
         except Exception as error:
-            run.errors.append(error)
+            self._look_failed(run, error)
         self._set_waiting(run, waits if run.starting else [])
         for action, use in claimed.items():
             if run.pending is not None:

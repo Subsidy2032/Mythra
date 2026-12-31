@@ -25,6 +25,7 @@ from server.production.jobs import JobFinishedError, JobKind, JobNotFoundError, 
 from server.production.models import TakeInput
 from server.production.store import ProjectNotFoundError, SceneNotFoundError
 from server.production.target import Action, Target
+from server.production.worker import Worker
 
 LONG_AGO = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -560,6 +561,47 @@ def test_a_worker_told_to_stop_ends_its_heartbeats_too(worker, monkeypatch):
     assert worker._finished.is_set()
 
 
+@pytest.mark.parametrize("demo", [False, True])
+def test_every_worker_sweeps_as_it_starts_and_every_few_minutes(pipeline, queue, monkeypatch, demo):
+    monkeypatch.setattr(worker_module.signal, "signal", lambda *args: None)
+    clock = [0.0]
+    monkeypatch.setattr(worker_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    swept = []
+    monkeypatch.setattr(pipeline, "purge_trash", lambda: swept.append((clock[0], "trash")), raising=False)
+    monkeypatch.setattr(worker_module, "sweep_guests", lambda *args: swept.append((clock[0], "guests")))
+    worker = Worker(pipeline, queue, name="w", threads=1, demo=demo)
+
+    def wait(timeout):
+        clock[0] += 200
+        if clock[0] > 700:
+            worker.stop()
+
+    monkeypatch.setattr(worker, "wait", wait)
+    worker.run_forever()
+
+    # As it starts, and at the first look ten minutes later; only a demo has guests to sweep.
+    each = ["trash", "guests"] if demo else ["trash"]
+    assert swept == [(at, what) for at in (0, 600) for what in each]
+
+
+def test_a_sweep_that_fails_is_logged_and_keeps_no_other_from_running(pipeline, queue, monkeypatch, caplog):
+    swept = []
+
+    def fail():
+        raise RuntimeError("no disk")
+
+    monkeypatch.setattr(pipeline, "purge_trash", fail, raising=False)
+    monkeypatch.setattr(worker_module, "sweep_guests", lambda *args: swept.append("guests"))
+
+    with caplog.at_level("INFO", logger="server"):
+        Worker(pipeline, queue, name="w", threads=1, demo=True).sweep()
+
+    assert swept == ["guests"]
+    [record] = [record for record in caplog.records if "failed" in record.getMessage()]
+    assert (record.getMessage(), record.levelname) == ("purging the trash failed", "ERROR")
+    assert "no disk" in str(record.fields["error"])
+
+
 def test_a_worker_is_woken_only_once_a_generation_counts_as_done(pipeline, queue, worker, project_id):
     # Woken before, it could find nothing done and wait for a generation that has already ended.
     done = []
@@ -634,7 +676,7 @@ def test_jobs_are_listed_per_project_and_status(pipeline, queue, project_id):
     assert [job.id for job in queue.for_project(project_id, ["queued", "running"])] == [first.id]
 
 
-def test_deleting_a_scene_or_project_deletes_its_jobs(pipeline, queue, db_sessions, project_id):
+def test_a_projects_jobs_go_with_a_deleted_scene_and_with_it(pipeline, queue, db_sessions, project_id):
     queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run_all")
     queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run_all")
     pipeline.add_character(project_id, "Hero", "A tired traveller")
@@ -647,6 +689,47 @@ def test_deleting_a_scene_or_project_deletes_its_jobs(pipeline, queue, db_sessio
     pipeline.delete_project(project_id)
     with db_sessions() as session:
         assert session.scalar(select(func.count()).select_from(JobRow)) == 0
+
+
+@pytest.mark.parametrize("look", ["targets", "readiness", "scene_work"])
+def test_a_job_whose_scene_is_deleted_as_the_worker_looks_at_it_is_cancelled(
+    pipeline, queue, unwaiting_worker, project_id, kit, monkeypatch, caplog, look
+):
+    # As it's claimed, as what it could start is looked at, and as a scene run looks for what's left.
+    scene = pipeline.new_scene(project_id)
+    if look == "scene_work":
+        job = queue.enqueue_run(project_id, scene, "run_all")
+    else:
+        job = queue.enqueue_run(project_id, scene, "run", step="script")
+    looks = getattr(pipeline, look)
+
+    def delete_first(*args, **kwargs):
+        monkeypatch.setattr(pipeline, look, looks)
+        pipeline.delete_scene(project_id, scene)
+        return looks(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline, look, delete_first)
+
+    with caplog.at_level("INFO", logger="server"):
+        finished = unwaiting_worker.run_once()
+
+    assert (finished.id, finished.status, finished.error, finished.failure) == (job.id, "cancelled", None, None)
+    told = [(record.levelname, record.getMessage()) for record in caplog.records if record.name.endswith("worker")]
+    assert told == [("INFO", "job started"), ("INFO", "job cancelled")]
+    assert kit.calls == []
+
+
+def test_a_job_whose_look_meets_another_deleted_scene_fails(pipeline, queue, worker, project_id, monkeypatch):
+    # Nobody asked it to stop, so it isn't cancelled.
+    queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run", step="script")
+
+    def gone(*args, **kwargs):
+        raise SceneNotFoundError("Project 'test-movie' has no scene 7")
+
+    monkeypatch.setattr(pipeline, "readiness", gone)
+
+    finished = worker.run_once()
+    assert (finished.status, finished.error) == ("failed", "Project 'test-movie' has no scene 7")
 
 
 def test_jobs_are_logged(pipeline, queue, worker, project_id, caplog):

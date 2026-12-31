@@ -60,7 +60,7 @@ import {
   type SuggestionRequest,
   type TrackKind,
 } from "@/lib/project-form";
-import type { SavedEntry, SavedProject } from "@/lib/saved-project";
+import type { SavedEntry, SavedProject, UsedBy } from "@/lib/saved-project";
 import { EDITS_WAIT } from "@/lib/scene-board";
 
 import { resolveWorkflow } from "./actions";
@@ -85,12 +85,12 @@ import { WorkflowChooser } from "./workflow";
 import { ZoomableImage } from "./zoomable-image";
 
 // Saved: savedVoices, a character's voice by speech platform; recording, the URL of the recording a character's voice
-// was cloned from; scenes, those whose scripts use it. Not its image, which a job can make meanwhile (savedImages).
+// was cloned from; usedBy, the scenes whose scripts use it. Not its image, which a job can make meanwhile (savedImages).
 type Entry = EntryInput & {
   key: number;
   savedVoices?: Record<string, string>;
   recording?: string | null;
-  scenes?: number[];
+  usedBy?: UsedBy;
 };
 // Whether the chosen text and image models take a seed, so their suggestions can be given one, and the seeds of those
 // models, which suggestions get without one of their own.
@@ -100,7 +100,7 @@ type FallbackSeeds = { text: number | null; image: number | null };
 // image: for an extra image's suggestion, what it shows.
 type RequestFor = (field: SuggestionField, entry?: EntryRef, image?: ImageShown) => SuggestionRequest;
 // seed: its suggestions' own, kept by the form only; without one, they get the entry's.
-type ExtraImage = ExtraImageInput & { key: number; seed?: number | null; scenes?: number[] };
+type ExtraImage = ExtraImageInput & { key: number; seed?: number | null; usedBy?: UsedBy };
 
 const newEntry = (kind: EntryKind): Entry => ({
   key: newKey(),
@@ -188,10 +188,10 @@ function startingLists(saved: SavedProject | undefined, speech: SpeechModel | nu
     description: from.description,
     seed: from.seed,
     image: null,
-    extraImages: from.extraImages.map(({ id, label, description, scenes }) => ({
-      ...{ key: startingKey(), id, label, description, image: null, scenes },
+    extraImages: from.extraImages.map(({ id, label, description, usedBy }) => ({
+      ...{ key: startingKey(), id, label, description, image: null, usedBy },
     })) as ExtraImage[],
-    scenes: from.scenes,
+    usedBy: from.usedBy,
     ...(kind === "prop" && { mustMatch: from.mustMatch }),
     ...(kind === "character" && {
       voice: (speech && from.voices[speech.platform]) ?? "",
@@ -203,11 +203,11 @@ function startingLists(saved: SavedProject | undefined, speech: SpeechModel | nu
   const props = (saved?.props ?? []).map(entry("prop"));
   const lists = { character: characters, location: locations, prop: props };
   const tracks = (saved?.tracks ?? []).map(
-    ({ id, name, description, kind, owner, seconds, audio, scenes }): Track => {
+    ({ id, name, description, kind, owner, seconds, audio, usedBy }): Track => {
       const ownerEntry = owner && lists[owner.kind].find((entry) => entry.id === owner.id);
       return {
         ...{ key: startingKey(), id, name, description, kind, seconds, file: null, audioUrl: audio, savedKind: kind },
-        scenes,
+        usedBy,
         owner: ownerEntry ? { kind: owner.kind, key: ownerEntry.key } : null,
       };
     },
@@ -871,7 +871,7 @@ function EntryList({
           <RemoveButton
             label={`Remove ${label.one.toLowerCase()}`}
             name={entry.name.trim() || `this ${label.one.toLowerCase()}`}
-            scenes={entry.scenes}
+            usedBy={entry.usedBy}
             onRemove={() => onChange(entries.filter((other) => other.key !== entry.key))}
           />
         </fieldset>
@@ -952,7 +952,7 @@ function ExtraImageList({
           <RemoveButton
             label={`Remove image ${index + 2}`}
             name={extra.label.trim() ? `the image "${extra.label.trim()}"` : "this image"}
-            scenes={extra.scenes}
+            usedBy={extra.usedBy}
             onRemove={() => onChange(images.filter((other) => other.key !== extra.key))}
           />
         </div>

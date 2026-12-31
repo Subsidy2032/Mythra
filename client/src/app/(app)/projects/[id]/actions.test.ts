@@ -10,12 +10,14 @@ import {
   createScene,
   cropTake,
   deleteScene,
+  deleteTrashedScene,
   getProject,
   listJobs,
   listScenes,
   queueFilm,
   queueReference,
   queueSceneJob,
+  restoreTrashedScene,
   saveScript,
   selectReferenceTake,
   selectTake,
@@ -39,7 +41,7 @@ import { imageFile, isPng } from "@/test/images";
 import { apiJob } from "@/test/models";
 import { formData, jar, redirectOf } from "@/test/next";
 
-import { applyRules, makeFilm, makeReferences, newScene } from "./actions";
+import { applyRules, deleteSceneForGood, makeFilm, makeReferences, newScene, restoreScene } from "./actions";
 import { removeScene, runScene, runTargets, saveDirection, saveSceneEdit, writeScriptAgain } from "./scenes/[n]/actions";
 import { saveSceneScript } from "./scenes/[n]/script/actions";
 import {
@@ -189,6 +191,17 @@ it("sets the direction and length and deletes the scene, saying why it can't whi
   expect(await redirectOf(removeScene("night-signal", 2))).toBe("/projects/night-signal");
   vi.mocked(deleteScene).mockRejectedValue(BUSY);
   expect(await removeScene("night-signal", 2)).toEqual({ error: BUSY.message });
+});
+
+it.each([
+  { what: "restores a scene from the trash", action: restoreScene, asks: () => restoreTrashedScene },
+  { what: "deletes a scene in the trash for good", action: deleteSceneForGood, asks: () => deleteTrashedScene },
+])("$what, saying why it can't", async ({ action, asks }) => {
+  expect(await action("night-signal", 2)).toBeUndefined();
+  expect(asks()).toHaveBeenCalledExactlyOnceWith("t1", "night-signal", 2);
+  // Restored elsewhere, or deleted for good since the page was loaded.
+  vi.mocked(asks()).mockRejectedValue(new ApiError(404, "That scene isn't in the trash"));
+  expect(await action("night-signal", 2)).toEqual({ error: "That scene isn't in the trash" });
 });
 
 it("writes a script again to the length asked, setting it only when it changed", async () => {

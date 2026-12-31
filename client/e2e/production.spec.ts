@@ -1079,31 +1079,32 @@ test("the jobs bar says so when the session's cookie is gone too, and leads to t
   await expect(page.getByRole("button", { name: "Log in" })).toBeVisible();
 });
 
-test("stopping passes over a job that went with its scene, and stops the rest", async ({ page, request }) => {
+test("stopping passes over a job that was stopped with its scene, and stops the rest", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await call("POST", "/projects/night-signal/scenes", { data: { direction: "The ship answers" } });
-  // The one that goes with its scene is asked between the other two.
+  // The one that's stopped with its scene is asked between the other two.
   await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
   await call("POST", "/projects/night-signal/scenes/2/jobs", { data: { step: "script" } });
   await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "keyframe" } });
   await moveJobs(request, "start");
-  // No check gets through, so the bar still lists the job that's gone when it's asked to stop.
+  // No check gets through, so the bar still lists the job that was stopped when it's asked to stop.
   await page.route(CHECKS, (route) => route.abort());
   await openScene(page);
   await expect(jobsBar(page)).toContainText("Voice · Scene 1, Shot 1 · 2 more queued");
 
-  // Deleted elsewhere, the scene takes its queued job with it.
+  // Deleted elsewhere, the scene has its queued job stopped.
   await call("DELETE", "/projects/night-signal/scenes/2");
   await jobsBar(page).getByRole("button", { name: "Stop" }).click();
   // The voice being made goes on to its end, so the bar stays, and says nothing of the job that had nothing to stop.
   await expect(jobsBar(page).getByRole("button", { name: "Stopping once these finish…" })).toBeDisabled();
   await expect(jobsBar(page).getByRole("alert")).toHaveCount(0);
-  // The scene's job is gone, the voice was asked, and so was the keyframe, listed after the one that's gone.
+  // The scene's job was stopped already, the voice was asked, and so was the keyframe, listed after that one.
   type Asked = { scene: number; step: string; status: string; cancel_requested: boolean };
   const jobs: Asked[] = (await apiState(request)).jobs;
   expect(jobs.map((job) => [job.scene, job.step, job.status, job.cancel_requested])).toEqual([
     [1, "script", "succeeded", false],
     [1, "voice", "running", true],
+    [2, "script", "cancelled", false],
     [1, "keyframe", "cancelled", false],
   ]);
 });

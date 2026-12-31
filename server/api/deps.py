@@ -86,12 +86,6 @@ def require_project_output_free(project_id: str, step: str, queue: QueueDep) -> 
     queue.ensure_editable(project_id, lambda action: action == output)
 
 
-def require_scene_free(project_id: str, scene: SceneNumber, queue: QueueDep) -> None:
-    """Also refuse deleting a scene while one of its outputs is being generated, or the whole film, which reads its
-    video."""
-    queue.ensure_editable(project_id, lambda action: action.target.scene == scene or action.target.is_project)
-
-
 def require_project_free(project_id: str, queue: QueueDep) -> None:
     """Also refuse deleting a project while anything in it is being generated."""
     queue.ensure_editable(project_id, lambda action: True)
@@ -114,12 +108,12 @@ def _entry_free(kind: AssetKind, param: str) -> Any:
 
 
 # One of these is in the dependencies of every route that changes a project's state: Editable, or for one that changes
-# or deletes outputs, the check for them, which includes it.
+# or deletes outputs, the check for them, which includes it. Only deleting a scene has none: it checks as it moves the
+# scene to the trash, so nothing starts in between (put_scene in server/production/trash.py).
 Editable = Depends(require_editable)
 OutputFree = Depends(require_output_free)
 ProjectOutputFree = Depends(require_project_output_free)
 AssetFree = Depends(require_asset_free)
-SceneFree = Depends(require_scene_free)
 StagingFree = Depends(require_staging_free)
 ProjectFree = Depends(require_project_free)
 ExtraImageFree = Depends(require_extra_image_free)

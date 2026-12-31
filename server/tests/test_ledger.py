@@ -148,14 +148,16 @@ def test_fake_models_dont_count_toward_takes_per_output(store, kit, kit_catalog,
     assert fake.ledger.takes_per_output(user) == {}
 
 
-def test_spending_outlives_a_deleted_scene_and_a_new_scene_with_its_number_starts_clean(priced, pid, kit, user):
+def test_spending_outlives_a_deleted_scene_and_a_new_scene_starts_clean(priced, pid, kit, user):
     scene = priced.new_scene(pid)
     priced.run_target(pid, scene, priced.next_actions(pid, scene)[0], user_id=user)
     priced.delete_scene(pid, scene)
+    priced.delete_scene_for_good(pid, scene)
     again = priced.new_scene(pid)
 
-    assert again == scene
-    assert priced.ledger.take_costs(pid, "script", SCRIPT) == {}
+    assert again == scene + 1
+    for number in (scene, again):
+        assert priced.ledger.take_costs(pid, "script", Target.for_scene(number)) == {}
     spending = priced.ledger.project_spending(pid)
     assert spending.by_output == {}
     assert spending.total.cost == script_cost(kit)

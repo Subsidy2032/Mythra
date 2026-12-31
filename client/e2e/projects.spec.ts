@@ -372,7 +372,7 @@ async function scriptsUseMara(request: APIRequestContext) {
   for (let scene = 1; scene <= 3; scene++) await call("POST", "/projects/night-signal/scenes", { data: {} });
   await call("DELETE", "/projects/night-signal/scenes/2");
   const scriptUse = (kind: string, id: string, scenes: number[], fields = {}) => ({
-    ...{ kind, id, image: null, as_kind: null, scenes },
+    ...{ kind, id, image: null, as_kind: null, scenes, trashed: [] },
     ...fields,
   });
   await request.post(`${API_URL}/__script-uses/night-signal`, {
@@ -417,6 +417,54 @@ test("asks before removing what scripts use, since their scripts go out of date"
   const [project] = (await apiState(request)).projects;
   expect(project.characters).toEqual([]);
   expect(project.locations).toEqual([]);
+});
+
+test("asks before removing what only deleted scenes in the trash use, since they can be restored", async ({ page, request }) => {
+  await savedProject(request);
+  const used = (kind: string, id: string, trashed: number[], fields = {}) => ({
+    ...{ kind, id, image: null, as_kind: null, scenes: [], trashed },
+    ...fields,
+  });
+  const says = (uses: object[]) => request.post(`${API_URL}/__script-uses/night-signal`, { data: uses });
+  await says([
+    used("character", "mara", [2, 4]),
+    used("character", "mara", [2], { image: "side" }),
+    used("location", "lighthouse", [4], { scenes: [1] }),
+    used("track", "theme", [2], { as_kind: "music" }),
+  ]);
+  await openEditor(page);
+
+  const mara = page.getByRole("group", { name: "Character 1" });
+  await mara.getByRole("button", { name: "Remove character" }).click();
+  await expect(page.getByRole("dialog", { name: "Remove Mara?" })).toContainText(
+    "2 deleted scenes that are still in the trash use Mara. Once you save, their scripts will be out of date if you " +
+      "restore them, until they're written again.",
+  );
+  await page.keyboard.press("Escape");
+  await mara.getByRole("button", { name: "Remove image 2" }).click();
+  await expect(page.getByRole("dialog", { name: 'Remove the image "Side"?' })).toContainText(
+    'A deleted scene that\'s still in the trash uses the image "Side". Once you save, its script will be out of date if ' +
+      "you restore it, until it's written again.",
+  );
+  await page.keyboard.press("Escape");
+
+  // One that a scene of the project uses too.
+  await page.getByRole("group", { name: "Location 1" }).getByRole("button", { name: "Remove location" }).click();
+  const both = page.getByRole("dialog", { name: "Remove Lighthouse?" });
+  await expect(both).toContainText("Scene 1's script uses Lighthouse. Once you save, that script will be out of date");
+  await expect(both).toContainText("A deleted scene that's still in the trash uses Lighthouse.");
+  // Two sentences' paragraphs, each on its lines, the name among its words.
+  await expect(both.getByRole("paragraph")).toHaveCount(2);
+  await page.keyboard.press("Escape");
+
+  const theme = page.getByRole("group", { name: "Track 1" });
+  await theme.getByLabel("Kind").selectOption("effect");
+  await expect(theme).toContainText(
+    "A deleted scene that's still in the trash uses it as music. Once you save, its script will be out of date if you " +
+      "restore it.",
+  );
+  await theme.getByRole("button", { name: "Remove track" }).click();
+  await expect(page.getByRole("dialog", { name: "Remove Theme?" })).toContainText("still in the trash uses Theme");
 });
 
 test("deletes what was removed, and gives a track another kind and new audio", async ({ page, request }) => {

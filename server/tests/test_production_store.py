@@ -107,11 +107,11 @@ def test_the_database_holds_the_longest_id_and_aspect_ratio():
 # Scenes
 
 
-def test_scene_round_trip_and_numbers_are_sorted(store, project):
+def test_scene_round_trip_and_scenes_come_in_the_order_they_were_added(store, project):
     for number in (2, 10, 1):
         store.save_scene(project.id, models.SceneState(number=number, direction=f"direction {number}"))
 
-    assert store.scene_numbers(project.id) == [1, 2, 10]
+    assert store.scene_numbers(project.id) == [2, 10, 1]
     loaded = store.load_scene(project.id, 10)
     assert (loaded.direction, loaded.version) == ("direction 10", 1)
 

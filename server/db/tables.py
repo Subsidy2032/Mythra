@@ -239,6 +239,10 @@ class SceneRow(Base):
     next_shot_number: Mapped[int] = mapped_column(Integer)
     next_effect_number: Mapped[int] = mapped_column(Integer, server_default="1")
     version: Mapped[int] = mapped_column(Integer)
+    # Where it comes in the story: after the rest as it's added, and then where it's moved (ProjectStore.move_scene).
+    # Saving the scene leaves it as it is, and the scene's number stays, with its outputs and files. It isn't the place
+    # people number the scene by, since the trash's scenes have theirs too, and those deleted for good leave gaps.
+    position: Mapped[int] = mapped_column(Integer)
     # When a scene in the project's trash is deleted for good (server/production/trash.py); NULL for one in its project,
     # which is never deleted for good.
     trashed_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

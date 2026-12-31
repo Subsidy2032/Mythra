@@ -271,8 +271,9 @@ class SceneSummary:
 
 @dataclass(frozen=True)
 class UsedBy:
-    """The scenes whose scripts use something of the project (Pipeline.script_uses), by number in order: those in the
-    project, and those in its trash, whose scripts it puts out of date as well, once they're restored."""
+    """The scenes whose scripts use something of the project (Pipeline.script_uses), by number, in the order of the
+    story: those in the project, and those in its trash, whose scripts it puts out of date as well, once they're
+    restored."""
 
     scenes: list[int] = field(default_factory=list)
     trashed: list[int] = field(default_factory=list)
@@ -1360,6 +1361,15 @@ class Pipeline:
         """
         trash.put_scene(self.store, project_id, scene)
         _info("scene put in the trash")
+
+    @_logged
+    def move_scene(self, project_id: str, scene: int, after: int | None) -> None:
+        """Move a scene in the story: directly after another, or with None, before the first. Nothing made in any scene
+        goes out of date, since the scenes before one are only context for its script (ScriptStep.plan): the scripts
+        written from now on go by the new order. The whole film goes out of date, and is made again without a model."""
+        self._context(project_id)
+        self.store.move_scene(project_id, scene, after)
+        _info("scene moved", after=after)
 
     @_logged
     def trashed_scenes(self, project_id: str) -> list[TrashedScene]:

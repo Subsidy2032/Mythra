@@ -716,6 +716,8 @@ const UNPLACED: FakeBedEdit = {
 const VOICE_SECONDS = 2.5;
 type FakeScene = {
   number: number;
+  // Where it comes in the story, those in the trash among the rest.
+  position: number;
   direction: string | null;
   target_seconds: number | null;
   editing: FakeEditing;
@@ -840,7 +842,7 @@ function outOfTrash(projectId: string, number: number): FakeScene {
 function sceneOf(projectId: string, number: number): FakeScene {
   projectOf(projectId);
   const scene = scenes.get(projectId)?.get(number);
-  if (!scene) throw new HttpError(404, `No scene ${number} in project '${projectId}'`);
+  if (!scene) throw new HttpError(404, `Project '${projectId}' has no such scene`);
   return scene;
 }
 
@@ -1473,8 +1475,10 @@ function filmSlotOf(projectId: string, step: string): FakeSlot {
   return (slots[step] ??= { takes: [], selected: null, error: null, seed: null, settings: {}, stale: false });
 }
 
+const byPosition = (some: FakeScene[]) => some.sort((a, b) => a.position - b.position);
+
 function scenesInOrder(projectId: string): FakeScene[] {
-  return [...(scenes.get(projectId)?.values() ?? [])].sort((a, b) => a.number - b.number);
+  return byPosition([...(scenes.get(projectId)?.values() ?? [])]);
 }
 
 /** What a film output is made from now: each scene's video in use, or its captions for the film's. */
@@ -1533,7 +1537,8 @@ function nameOf(project: Project, at: FakeTarget): string {
   const shots = scriptOf(sceneOf(project.id, at.scene))?.shots ?? [];
   const shot = shots.findIndex((each) => each.id === at.shot);
   const effect = shots[shot]?.sounds.findIndex((each) => each.id === at.effect) ?? -1;
-  return [`scene ${at.scene}`, shot >= 0 && `Shot ${shot + 1}`, effect >= 0 && `Effect ${effect + 1}`].filter(Boolean).join(", ");
+  const place = scenesInOrder(project.id).findIndex((each) => each.number === at.scene) + 1;
+  return [`scene ${place}`, shot >= 0 && `Shot ${shot + 1}`, effect >= 0 && `Effect ${effect + 1}`].filter(Boolean).join(", ");
 }
 
 /** Whether a run or a redo of one step is for an output: any of the step's, or only its shot's or its sound effect's. */
@@ -2525,7 +2530,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/scenes$/,
     async (_request, [projectId]) => {
       const project = projectOf(projectId);
-      const summaries = [...(scenes.get(projectId)?.values() ?? [])].map((scene) => {
+      const summaries = scenesInOrder(projectId).map((scene) => {
         const rows = sceneStatus(project, scene);
         const states: Record<string, number> = {};
         for (const row of rows) states[row.state] = (states[row.state] ?? 0) + 1;
@@ -2537,7 +2542,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         const { number, direction } = scene;
         return { number, direction, summary: script?.summary ?? null, shots: script?.shots.length ?? 0, cover_shot: cover, states, script: inUse };
       });
-      return [200, summaries.sort((a, b) => a.number - b.number)];
+      return [200, summaries];
     },
     "active",
   ],
@@ -2546,14 +2551,14 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/numbering$/,
     async (_request, [projectId]) => {
       projectOf(projectId);
-      const numbering = [...(scenes.get(projectId)?.values() ?? [])].map((scene) => ({
+      const numbering = scenesInOrder(projectId).map((scene) => ({
         number: scene.number,
         shots: (scriptOf(scene)?.shots ?? []).map((shot) => ({
           id: shot.id!,
           effects: (shot.sounds ?? []).map((effect) => effect.id!),
         })),
       }));
-      return [200, numbering.sort((a, b) => a.number - b.number)];
+      return [200, numbering];
     },
     "active",
   ],
@@ -2573,7 +2578,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         ...{ opening: { fade_seconds: 0, black_seconds: 0 }, ending: { fade_seconds: 1, black_seconds: 0 }, cuts: {} },
         ...{ shots: {}, music: UNPLACED, ambience: UNPLACED, end_card: null },
       };
-      byNumber.set(number, { number, direction, target_seconds, editing, slots: {}, nextShot: 1, nextEffect: 1 });
+      const position = Math.max(0, ...[...byNumber.values(), ...trashOf(projectId).values()].map((scene) => scene.position)) + 1;
+      byNumber.set(number, { number, position, direction, target_seconds, editing, slots: {}, nextShot: 1, nextEffect: 1 });
       return [201, { number }];
     },
     "active",
@@ -2633,6 +2639,25 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       outOfTrash(projectId, Number(number));
       lastDeleted.set(projectId, Math.max(lastDeleted.get(projectId) ?? 0, Number(number)));
       jobs = jobs.filter((job) => !(job.project_id === projectId && job.scene === Number(number)));
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/place$/,
+    async (request, [projectId, number]) => {
+      const scene = sceneOf(projectId, Number(number));
+      ensureEditable(projectId);
+      const { after } = (await readJson(request)) as { after: number | null };
+      if (after === scene.number) throw new HttpError(400, "A scene can't go after itself");
+      if (after !== null && !scenes.get(projectId)!.has(after)) {
+        throw new HttpError(404, "The scene it was to go after isn't there any more");
+      }
+      // The trash's keep their places among the rest.
+      const order = byPosition([...scenes.get(projectId)!.values(), ...trashOf(projectId).values()]).filter((each) => each !== scene);
+      order.splice(after === null ? 0 : order.findIndex((each) => each.number === after) + 1, 0, scene);
+      for (const [index, each] of order.entries()) each.position = index + 1;
       return [204];
     },
     "active",
@@ -2893,8 +2918,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/costs$/,
     async (_request, [projectId]) => {
       const project = projectOf(projectId);
-      const inOrder = [...(scenes.get(projectId)?.values() ?? [])].sort((a, b) => a.number - b.number);
-      const each = inOrder.map((scene) => ({ number: scene.number, ...sceneCosts(project, scene).total }));
+      const each = scenesInOrder(projectId).map((scene) => ({ number: scene.number, ...sceneCosts(project, scene).total }));
       const references = { spent: NOTHING_SPENT, expected: 0, complete: true, gaps: [], finished: true };
       const spent = { ...NOTHING_SPENT, cost: each.reduce((total, scene) => total + scene.spent.cost, 0) };
       const expected = each.reduce((total, scene) => total + scene.expected, 0);
@@ -2991,8 +3015,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async (_request, [projectId, kind, id, image]) => {
       entryOf(projectOf(projectId), kind, id);
       const at = target({ asset_kind: kind, asset_id: id, image: image ?? null });
-      const inOrder = [...(scenes.get(projectId)?.values() ?? [])].sort((a, b) => a.number - b.number);
-      return [200, inOrder.flatMap((scene) => dependentsOf(scene, "reference_image", at))];
+      return [200, scenesInOrder(projectId).flatMap((scene) => dependentsOf(scene, "reference_image", at))];
     },
     "active",
   ],

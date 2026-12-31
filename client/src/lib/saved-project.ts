@@ -16,8 +16,8 @@ import type { EntryKind, Seeds, TrackKind } from "@/lib/project-form";
 // src/lib/files.ts). What scenes' scripts use has the scenes, since removing it puts their scripts out of date.
 
 /**
- * The scenes whose scripts use something, in order: the project's, and those in its trash, which can be restored. None
- * of either for what no script uses.
+ * The scenes whose scripts use something, by number, each once: the project's, and those in its trash, which can be
+ * restored. None of either for what no script uses.
  */
 export type UsedBy = { scenes: number[]; trashed: number[] };
 
@@ -80,10 +80,10 @@ async function imageUrl(token: string, projectId: string, kind: EntryKind, entry
 /** The scenes whose scripts use one thing: an entry (anything of it, its extra images too), an image, or a track. */
 function usedBy(uses: ScriptUse[], kind: ScriptUse["kind"], id: string, image?: string): UsedBy {
   const found = uses.filter((use) => use.kind === kind && use.id === id && (image === undefined || use.image === image));
-  const inOrder = (scenes: number[]) => [...new Set(scenes)].sort((a, b) => a - b);
+  const once = (scenes: number[]) => [...new Set(scenes)];
   return {
-    scenes: inOrder(found.flatMap((use) => use.scenes)),
-    trashed: inOrder(found.flatMap((use) => use.trashed)),
+    scenes: once(found.flatMap((use) => use.scenes)),
+    trashed: once(found.flatMap((use) => use.trashed)),
   };
 }
 

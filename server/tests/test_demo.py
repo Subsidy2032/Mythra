@@ -303,7 +303,7 @@ def test_a_number_no_scene_can_have_is_refused_in_a_guests_own_project_as_for_an
             # In their own project, the largest number a scene can have is a scene that isn't there, and one no scene
             # can have is refused, as for other users.
             gone = answer(route, first, 2**31 - 1)
-            assert gone == (404, b'{"detail":"Project \'my-film-abc123\' has no scene 2147483647"}'), route
+            assert gone == (404, b'{"detail":"Project \'my-film-abc123\' has no such scene"}'), route
             for written in ("2147483648", "9" * 30, "0", "-1"):
                 assert answer(route, first, written)[0] == 422, (route, written)
                 assert answer(route, admin, written)[0] == 422, (route, written)

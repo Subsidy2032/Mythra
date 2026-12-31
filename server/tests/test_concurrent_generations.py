@@ -756,7 +756,8 @@ def why_not_made(output, changed):
 def why_it_wasnt_made(changed):
     """The same where the output is named already, as the job's failure in parts has it."""
     return (
-        f"The change of the {changed} failed, so it wasn't made from the take before it. Run it again to use that take."
+        f"The change of the {changed} failed, so this wasn't made from the take before it. Run this again to use "
+        "that take."
     )
 
 

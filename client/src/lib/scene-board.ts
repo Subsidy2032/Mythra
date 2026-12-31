@@ -737,9 +737,10 @@ export function describeOutputs(outputs: Output[], steps: StepInfo[], numbering:
 
 /**
  * What a take of an output puts out of date once it's in use, for the take panel to say before it is: the outputs,
- * summed up (describeOutputs), and what they then ask of the user again, in the API's words, each once.
+ * summed up (describeOutputs), whether making them again calls a model (costs), which putting a scene together and its
+ * subtitles don't, and what they then ask of the user again, in the API's words, each once.
  */
-export type OutOfDate = { outputs: string; asks: string[] };
+export type OutOfDate = { outputs: string; costs: boolean; asks: string[] };
 
 /**
  * What a take of an output puts out of date, of what's made from the output as the API lists it; null for nothing.
@@ -755,32 +756,41 @@ export function outOfDateWith(
   const put = take === undefined ? dependents : dependents.filter((each) => !each.kept_by.includes(take));
   const outputs = describeOutputs(put, steps, numbering);
   if (outputs === null) return null;
-  return { outputs, asks: [...new Set(put.flatMap((each) => (each.asks ? [each.asks] : [])))] };
+  const costs = put.some((each) => steps.some((step) => step.name === each.step && step.model_type !== null));
+  return { outputs, costs, asks: [...new Set(put.flatMap((each) => (each.asks ? [each.asks] : [])))] };
 }
 
 /**
- * The take panel's warning before a take is put in use, the same wherever it's said: cause says which take and when
- * ("The new take is used once it's made"), then what that puts out of date, that making it again costs, and what it
- * asks of the user again.
+ * The take panel's warning before a take is put in use, the same wherever it's said: before, the words that come to the
+ * outputs ("The new take is used at once, which puts out of date"), then the outputs, that making them again costs when
+ * it calls a model, and what it asks of the user again.
  */
-export function outOfDateNotice(cause: string, { outputs, asks }: OutOfDate): string {
-  const costs = "Making them again calls their models, at a cost.";
-  return [`${cause}, which puts out of date: ${outputs}. ${costs}`, ...asks].join(" ");
+export function outOfDateNotice(before: string, { outputs, costs, asks }: OutOfDate): string {
+  const cost = costs ? ["Making them again calls their models, at a cost."] : [];
+  return [`${before}: ${outputs}.`, ...cost, ...asks].join(" ");
 }
+
+/** How another take of an output can come to be, as the take panel's buttons do it. */
+export type AnotherTake = "Making" | "Uploading" | "Making or uploading";
 
 /**
  * What the take panel says under its takes' buttons before one is pressed. using: the take looked at, when it isn't
- * the one in use and using it puts something out of date, with what; another: what another take puts out of date
- * (one made, uploaded or edited), or null. One sentence says both when they come to the same.
+ * the one in use and using it puts something out of date, with what; another: how there can be another take, and what
+ * it puts out of date, or null. It says "can": what's made after an output that's made again may come out the same,
+ * such as the video of a line whose next reading is as long. One sentence says both when they come to the same.
  */
-export function takeNotices(using: { take: number; outOfDate: OutOfDate } | null, another: OutOfDate | null): string[] {
-  const use = using ? `Take ${using.take} is used at once` : "";
-  if (using && another && sameValue(using.outOfDate, another)) {
-    return [outOfDateNotice(`${use}, and another take as soon as there is one`, another)];
+export function takeNotices(
+  using: { take: number; outOfDate: OutOfDate } | null,
+  another: { how: AnotherTake; outOfDate: OutOfDate } | null,
+): string[] {
+  const use = using ? `Using take ${using.take}` : "";
+  if (using && another && sameValue(using.outOfDate, another.outOfDate)) {
+    const both = `${use}, or ${another.how.toLowerCase()} another, can put out of date`;
+    return [outOfDateNotice(both, another.outOfDate)];
   }
   return [
-    ...(using ? [outOfDateNotice(use, using.outOfDate)] : []),
-    ...(another ? [outOfDateNotice("Another take is used as soon as there is one", another)] : []),
+    ...(using ? [outOfDateNotice(`${use} can put out of date`, using.outOfDate)] : []),
+    ...(another ? [outOfDateNotice(`${another.how} another take can put out of date`, another.outOfDate)] : []),
   ];
 }
 

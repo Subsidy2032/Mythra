@@ -168,12 +168,12 @@ def test_one_problem_more_than_is_told_is_counted_as_one():
     (Script, script_dict(shots=[shot(images={"The Hero": ["Side View"]})]),
      "Shot 1's images.'The Hero' 1 isn't written as it has to be"),
     (Script, script_dict(shots=[shot(images={"hero": "side"})]), "Shot 1's images.hero isn't a list"),
-    # Kinds of problem without words of their own.
-    (Set, ROOM | {"shapes": [BOX | {"name": ""}]}, "shape 1's name can't be used"),
+    (Set, ROOM | {"shapes": [BOX | {"name": ""}]}, "shape 1's name is too short"),
     (Set, ROOM | {"shapes": [BOX | {"size": [1, 1]}]}, "shape 1's size 3 is missing"),
-    (Set, ROOM | {"shapes": [BOX | {"size": [1, 1, 1, 1]}]}, "shape 1's size can't be used"),
+    (Set, ROOM | {"shapes": [BOX | {"size": [1, 1, 1, 1]}]}, "shape 1's size has more than 3 entries"),
     (Set, ROOM | {"shapes": [BOX | {"size": [1, 1, 0]}]}, "shape 1's size 3 has to be more than 0"),
-    (Set, ROOM | {"signs": [NEON] * 41}, "signs can't be used"),
+    (Set, ROOM | {"signs": [NEON] * 41}, "signs has more than 40 entries"),
+    # A kind of problem without words of its own.
     (Script, script_dict(new_characters=[HERO | {"voice_sample": {
         "media_key": "k", "content_hash": "h", "duration_seconds": 1, "consent_by": "me", "consent_at": "yesterday",
     }}]), "new character 1's voice_sample.consent_at can't be used"),

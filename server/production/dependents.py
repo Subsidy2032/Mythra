@@ -22,7 +22,8 @@ from server.production.target import Action
 class Dependent(Action):
     """An output another take puts out of date, and what it then asks of the user again, said for them to read (see
     Step.asks_again), or None. kept_by: the other takes of the output asked about, by number, that don't put it out of
-    date when put in use, since it was made from them, directly or through outputs that were."""
+    date when put in use, since it was made from them, directly or through outputs that were, or isn't in the scene
+    with them (a shot another script hasn't)."""
 
     asks: str | None = None
     kept_by: tuple[int, ...] = ()
@@ -81,11 +82,10 @@ def _out_of_date_with(ctx: StepContext, output: Action, take: int, direct: list[
 
 def _needs_work(ctx: StepContext, output: Action) -> bool:
     """Whether an output needs work as the context stands: it isn't made, or is out of date. One that isn't needed
-    doesn't (a narrated shot's lip sync), so nothing made after it does for its sake. One its step has no target for
-    there, such as a shot's under a script without the shot, counts as needing it: its take isn't in the scene any
-    more."""
+    doesn't (a narrated shot's lip sync), so nothing made after it does for its sake. Nor does one its step has no
+    target for there, such as a shot's under a script without the shot: it leaves the scene, and isn't made again."""
     step = ctx.workflow.step(output.step)
-    return output.target not in step.targets(ctx) or output_state(ctx, step, output.target).state in NEEDS_WORK
+    return output.target in step.targets(ctx) and output_state(ctx, step, output.target).state in NEEDS_WORK
 
 
 def in_scenes(scene_ctxs: Iterable[StepContext], output: Action) -> list[Dependent]:

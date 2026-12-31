@@ -101,9 +101,11 @@ class LipSyncStep(Step):
         return made_from + [picture_dependency(reference) for reference in _looked_for(ctx, target)]
 
     def affected_by(self, ctx, target):
-        # A speaker marked on the keyframe take in use (the video's is a dependency already) is asked for again when
+        # The script says when its line starts and who speaks it, which can change without the video or the voice. A
+        # speaker marked on the keyframe take in use (the video's is a dependency already) is asked for again when
         # another one is chosen (needs()).
-        return [*self.dependencies(ctx, target), (KeyframeStep.NAME, target)]
+        script = ("script", Target(scene=target.scene))
+        return [*self.dependencies(ctx, target), script, (KeyframeStep.NAME, target)]
 
     def asks_again(self, ctx, target, changed):
         # A found speaker is found again on the new picture; a marked one has to be marked on it.

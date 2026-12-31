@@ -53,6 +53,7 @@ What's different from the skills' own rules:
 
 - **Where a backlog phase starts.** With open pull requests that a review can still take, it goes on from the last of their stack: the branch no other pull request is based on. (Its checks have to have passed; otherwise from the last one whose have.) With none, it starts from the branch the last review merged into, brought up to date with `git merge --ff-only origin/<branch>`. Nothing is built on a pull request that was left open.
 - **solo-backlog's clean start** and other setup is done once per phase, not per item.
+- **Which items a backlog phase takes.** Take what someone using Mythra would notice: a feature, or something they meet in everyday work. Leave the rare cases: a request only a hand-made call sends, an address nobody types, a file broken in a way no editor writes. Nobody visits scene 94752157995321256, and whoever does means to. A loop left to itself drifts towards these, round by round: each review adds a few to "Found while building", and they're small, clear and easy to test, so they look like good picks. Take one only when it loses a person's work or money, or lets someone reach what isn't theirs. If the person says partway that the items aren't what they want, finish the one being implemented, drop the plans not started on, and choose again by what they said; write what they said in the log, since it holds for the rest of the loop.
 - **A phase's end isn't the loop's**: where a skill says to stop or end with a summary, give a few lines on the phase and go on. Never leave a phase with uncommitted work.
 - **solo-review's proposals for changing the skill** wait for the loop's end.
 
@@ -64,6 +65,14 @@ What's different from the skills' own rules:
 - The checks can't run at all, or the working tree isn't clean at a phase's start.
 - The person says to stop. Finish the item or pull request under way first, unless they say at once.
 
-When the session runs into a usage limit it stops by itself. Once the person writes again, read the log, look at GitHub and `git status`, and go on where it was.
+When the session runs into a usage limit it stops by itself, and nothing but a message starts it again. So **in a cloud session, set up the way back before the first phase**: a scheduled task that fires into this session every hour (`create_trigger`, without `create_new_session_on_fire` and without another session's ID). Its prompt says:
+
+- if the loop has ended (its summary was given), delete this scheduled task and do nothing else;
+- if work is under way right now (agents or checks running), do nothing;
+- otherwise the loop stalled, most likely at a usage limit: read the logs in the scratchpad (if it's gone, GitHub's open `auto/` pull requests are the truth), look at `git status` and the open pull requests, set the machine up again if Docker stopped, resume the agents that were cut off where their work is saved (SendMessage) rather than starting new ones, and go on where it was, without asking.
+
+Say in the two or three lines of step 1 that it's there. Delete it (`delete_trigger`) when the loop ends, before the summary, whichever way it ends.
+
+On the person's machine there's no such task: once the person writes again, read the log, look at GitHub and `git status`, and go on where it was.
 
 End with one summary of the whole loop: what was merged and into which branch, in order, each with its link, its item and what the review fixed; what's still open and why; the items passed over; what couldn't be tested; the branches left on GitHub; and what you'd change in the skills.

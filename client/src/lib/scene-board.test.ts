@@ -841,10 +841,12 @@ it("finds what a take puts out of date, but for what the API says it keeps", () 
   const dependents = [at("video", [1], marked), at("lipsync", [1], marked), at("assembly", [])];
   expect(outOfDateWith(dependents, STEPS, NUMBERING)).toEqual({
     outputs: "Video, Lip sync and Scene, in scene 2",
+    costs: true,
     asks: [marked],
   });
-  // The take the video and its lip sync were made from keeps them, and what they'd ask.
-  expect(outOfDateWith(dependents, STEPS, NUMBERING, 1)).toEqual({ outputs: "Scene, in scene 2", asks: [] });
+  // The take the video and its lip sync were made from keeps them, and what they'd ask. Putting the scene together
+  // again calls no model.
+  expect(outOfDateWith(dependents, STEPS, NUMBERING, 1)).toEqual({ outputs: "Scene, in scene 2", costs: false, asks: [] });
   expect(outOfDateWith(dependents, STEPS, NUMBERING, 2)).toEqual(outOfDateWith(dependents, STEPS, NUMBERING));
   const allKept = [at("video", [1]), at("assembly", [1, 3])];
   expect(outOfDateWith(allKept, STEPS, NUMBERING, 1)).toBeNull();
@@ -852,36 +854,40 @@ it("finds what a take puts out of date, but for what the API says it keeps", () 
 });
 
 it("says what a take puts out of date in the same words wherever it's said", () => {
-  const outOfDate = { outputs: "Video, Lip sync and Scene, in scene 1", asks: [] as string[] };
-  expect(outOfDateNotice("The new take is used once it's made", outOfDate)).toBe(
+  const outOfDate = { outputs: "Video, Lip sync and Scene, in scene 1", costs: true, asks: [] as string[] };
+  expect(outOfDateNotice("The new take is used once it's made, which puts out of date", outOfDate)).toBe(
     "The new take is used once it's made, which puts out of date: Video, Lip sync and Scene, in scene 1. " +
       "Making them again calls their models, at a cost.",
   );
   const marked = "The speaker's face has to be marked again on the new keyframe.";
-  expect(outOfDateNotice("The new take is used at once", { ...outOfDate, asks: [marked] })).toBe(
+  expect(outOfDateNotice("The new take is used at once, which puts out of date", { ...outOfDate, asks: [marked] })).toBe(
     "The new take is used at once, which puts out of date: Video, Lip sync and Scene, in scene 1. " +
       `Making them again calls their models, at a cost. ${marked}`,
+  );
+  // Not a cost there isn't.
+  expect(outOfDateNotice("Making another take can put out of date", { outputs: "Scene", costs: false, asks: [] })).toBe(
+    "Making another take can put out of date: Scene.",
   );
 });
 
 it("says under a take's buttons what using it, and another take, put out of date", () => {
-  const all = { outputs: "Video, Lip sync and Scene, in scene 1", asks: [] as string[] };
+  const all = { outputs: "Video, Lip sync and Scene, in scene 1", costs: true, asks: [] as string[] };
   const costs = "Making them again calls their models, at a cost.";
   // Nothing is made from the output.
   expect(takeNotices(null, null)).toEqual([]);
   // The take in use is looked at, or one that keeps everything.
-  expect(takeNotices(null, all)).toEqual([
-    `Another take is used as soon as there is one, which puts out of date: ${all.outputs}. ${costs}`,
+  expect(takeNotices(null, { how: "Making or uploading", outOfDate: all })).toEqual([
+    `Making or uploading another take can put out of date: ${all.outputs}. ${costs}`,
   ]);
   // A take nothing was made from: one sentence for both.
-  expect(takeNotices({ take: 2, outOfDate: { ...all } }, all)).toEqual([
-    `Take 2 is used at once, and another take as soon as there is one, which puts out of date: ${all.outputs}. ${costs}`,
+  expect(takeNotices({ take: 2, outOfDate: { ...all } }, { how: "Making", outOfDate: all })).toEqual([
+    `Using take 2, or making another, can put out of date: ${all.outputs}. ${costs}`,
   ]);
   // A take that keeps part of it: the take's first.
-  const part = { outputs: "Scene, in scene 1", asks: [] as string[] };
-  expect(takeNotices({ take: 1, outOfDate: part }, all)).toEqual([
-    `Take 1 is used at once, which puts out of date: ${part.outputs}. ${costs}`,
-    `Another take is used as soon as there is one, which puts out of date: ${all.outputs}. ${costs}`,
+  const part = { outputs: "Scene, in scene 1", costs: false, asks: [] as string[] };
+  expect(takeNotices({ take: 1, outOfDate: part }, { how: "Uploading", outOfDate: all })).toEqual([
+    `Using take 1 can put out of date: ${part.outputs}.`,
+    `Uploading another take can put out of date: ${all.outputs}. ${costs}`,
   ]);
 });
 

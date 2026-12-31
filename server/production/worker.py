@@ -468,15 +468,16 @@ class Worker:
                 if changed is not None and state not in NEEDS_WORK:
                     # It would be made, and paid for, from the take the change was to replace. (One that needs work
                     # can't be used as it is anyway, which is said below.)
-                    # Said twice: naming the output, and for where it's named already (a job's failure in parts).
+                    # Said twice: naming the output, and for where it's named already (a job's failure in parts), as
+                    # "this", since "it" would be the change.
                     told = (
-                        "The change of {changed} failed, so {output} wasn't made from the take before it. Run it "
+                        "The change of {changed} failed, so {output} wasn't made from the take before it. Run {again} "
                         "again to use that take."
                     )
                     raise StepFailedError(
-                        told.format(changed=said(changed), output=said(action)),
+                        told.format(changed=said(changed), output=said(action), again="it"),
                         output=action,
-                        reason=told.format(changed=said(changed), output="it"),
+                        reason=told.format(changed=said(changed), output="this", again="this"),
                     )
             return None
 
@@ -732,7 +733,7 @@ def _failure(error: BaseException) -> Failure:
 def _failed_at(error: BaseException, more: int, *, rest_made: bool) -> FailedAt | None:
     """A job's failure in parts (Job.failure), when its first error is one output's and says why apart from naming it
     (OutputError). A job that couldn't be started, one whose worker was stopped, or something going wrong in Mythra
-    has only its message."""
+    outside the making of an output has only its message."""
     if not isinstance(error, OutputError) or error.output is None or error.reason is None:
         return None
     return FailedAt(error.output, error.reason, more=more, rest_made=rest_made)

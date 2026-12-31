@@ -999,6 +999,47 @@ test('what a "Stop" couldn\'t do isn\'t said beside the session\'s end', async (
   await expect(told).toHaveText(SESSION_ENDED);
 });
 
+test('what a "Stop" couldn\'t do is no longer said once its job is stopped elsewhere', async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  const voice = await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await moveJobs(request, "start");
+  await openScene(page);
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1, Shot 1");
+  await failCancels(request, [voice]);
+  await jobsBar(page).getByRole("button", { name: "Stop" }).click();
+  const told = jobsBar(page).getByRole("alert");
+  await expect(told).toHaveText("The job couldn't be asked to stop. Try again in a moment.");
+
+  // Asked to stop elsewhere, as from another tab. The voice being made goes on to its end, so the next check still
+  // lists the job and the bar stays: there's nothing left for "Stop" to ask, so nothing is said of the one that failed.
+  await call("POST", `/jobs/${voice.id}/cancel`);
+  await expect(jobsBar(page).getByRole("button", { name: "Stopping once these finish…" })).toBeDisabled();
+  await expect(told).toHaveCount(0);
+  const [job] = (await apiState(request)).jobs.slice(-1);
+  expect([job.status, job.cancel_requested]).toEqual(["running", true]);
+});
+
+test('what a "Stop" couldn\'t do isn\'t said again of the next job', async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  const voice = await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await openScene(page);
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1");
+  await failCancels(request, [voice]);
+  await jobsBar(page).getByRole("button", { name: "Stop" }).click();
+  const told = jobsBar(page).getByRole("alert");
+  await expect(told).toHaveText("The job couldn't be asked to stop. Try again in a moment.");
+
+  // The job goes on to its end, and the bar goes with it.
+  await moveJobs(request, "finish");
+  await expect(jobsBar(page)).toBeHidden();
+  // Another is queued from the page, which isn't opened afresh for it: the bar that comes back is the one that said so,
+  // now with the new job alone, which that "Stop" wasn't for.
+  await page.getByRole("navigation", { name: "Steps" }).getByRole("button", { name: "Make sound effects" }).click();
+  await expect(jobsBar(page)).toContainText("Sound effects · Scene 1 · waiting for a worker to start it");
+  await expect(told).toHaveCount(0);
+  await expect(jobsBar(page).getByRole("button", { name: "Stop" })).toBeEnabled();
+});
+
 test("stopping a run shows what it hasn't started as it stands, to be made again", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });

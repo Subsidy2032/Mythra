@@ -65,12 +65,13 @@ export const metadata: Metadata = {
 
 /**
  * The scene's storyboard: its script, the steps' progress, the whole scene put together, a row per shot with each step's
- * output, and its sound. ?output= opens an output's takes beside it, and ?edit= the editor of the scene or of a shot.
+ * output, and its sound. ?output= opens an output's takes beside it, with ?shot= at the script's the change form for
+ * that shot alone, and ?edit= the editor of the scene or of a shot.
  */
 export default async function ScenePage({ params, searchParams }: PageProps<"/projects/[id]/scenes/[n]">) {
   await requireUser();
   const { id, n } = await params;
-  const { output, edit } = await searchParams;
+  const { output, shot, edit } = await searchParams;
   const number = sceneNumberOf(n);
   const token = (await getSessionToken())!;
   /** null when the API answers 409, which it does while the scene has no script. */
@@ -232,6 +233,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
               statuses={statuses}
               jobs={jobs}
               output={typeof output === "string" ? output : undefined}
+              changeShot={typeof shot === "string" ? shot : undefined}
               scene={number}
               closeHref={here}
               numbering={numbering}

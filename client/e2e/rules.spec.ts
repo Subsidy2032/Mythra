@@ -138,3 +138,55 @@ test("rules are applied to every script written before them, and again to one th
   await expect(note).toContainText("The script of scene 2 was written before a rule");
   await expect(note.getByRole("button", { name: "Apply to scene 2" })).toBeEnabled();
 });
+
+test("a shot's row asks for a change of that shot alone", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  await openScene(page);
+  await page.getByRole("link", { name: "Ask for a change of Shot 2" }).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1?output=script&shot=shot_02");
+  const form = drawer(page).getByTestId("script-change");
+  await expect(form.getByLabel(/Change take 1/)).toBeFocused();
+  await expect(form.getByLabel(/Change take 1/)).toBeInViewport();
+  await expect(form.getByLabel("Only the shots chosen")).toBeChecked();
+  await expect(form.getByRole("checkbox", { name: /Shot 2/ })).toBeChecked();
+  await expect(form.getByRole("checkbox", { name: /Shot 1/ })).not.toBeChecked();
+  await page.keyboard.type("She sits down");
+  await form.getByRole("button", { name: "Change the script" }).click();
+  await expect(jobsBar(page)).toContainText("Change of script take 1 · Scene 1");
+  const queued = (await apiState(request)).jobs.at(-1);
+  expect([queued.kind, queued.step, queued.take, queued.change, queued.shots]).toEqual([
+    "change_take", "script", 1, "She sits down", ["shot_02"],
+  ]);
+
+  // The new take's form has the same shot, for another go.
+  await moveJobs(request, "finish");
+  await expect(form.getByLabel(/Change take 2/)).toHaveValue("");
+  await expect(form.getByLabel("Only the shots chosen")).toBeChecked();
+  await expect(form.getByRole("checkbox", { name: /Shot 2/ })).toBeChecked();
+  // The script's own link asks about every shot, as before.
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  await scriptCard(page).getByRole("link", { name: "Ask for a change" }).click();
+  await expect(form.getByLabel("Every shot")).toBeChecked();
+});
+
+test("a change asked for a shot the script doesn't have leaves the shots to be chosen", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  await openScene(page);
+  await page.goto("/projects/night-signal/scenes/1?output=script&shot=shot_09");
+  const form = drawer(page).getByTestId("script-change");
+  await form.getByLabel(/Change take 1/).fill("She sits down");
+  await expect(form.getByLabel("Only the shots chosen")).toBeChecked();
+  await expect(form.getByRole("button", { name: "Change the script" })).toBeDisabled();
+});
+
+test("a change of one shot says how to apply a rule to every shot", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("PUT", "/projects/night-signal/rules", { data: { rules: [SEATING] } });
+  await openScene(page);
+  await page.getByRole("link", { name: "Ask for a change of Shot 1" }).click();
+  const notKept = drawer(page).getByTestId("rules-not-kept");
+  await expect(notKept).toContainText("Choose every shot and leave the change empty");
+  await drawer(page).getByLabel("Every shot").check();
+  await expect(notKept).toContainText("Leave the change empty");
+});

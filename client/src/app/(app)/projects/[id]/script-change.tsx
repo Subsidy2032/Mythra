@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type Ref } from "react";
 
 import controls from "@/components/controls.module.css";
 import type { Script } from "@/lib/api";
@@ -9,17 +9,18 @@ import { rulesNotKept, rulesWord } from "@/lib/script-change";
 import styles from "./take-drawer.module.css";
 
 /**
- * What changing a script take needs: the project's rules, which every shot the text model rewrites keeps to, and the
- * longest change and rule.
+ * What changing a script take needs: the project's rules, which every shot the text model rewrites keeps to, the
+ * longest change and rule, and the shot, by ID, that the change is asked for from its row (shot, null for every shot).
  */
-export type ScriptChangeInfo = { rules: string[]; maxChars: number; maxRuleChars: number };
+export type ScriptChangeInfo = { rules: string[]; maxChars: number; maxRuleChars: number; shot: string | null };
 
 /**
  * Changing the script take looked at: the text model rewrites the shots chosen (every shot, or some) as described, or
  * without words, to keep them to the project's rules, and the other shots stay exactly as they are. The words can be
  * kept as one of the project's rules, so every script written after keeps to them too. The take says first which of
  * the project's rules it was written before, which the form applies as it starts (no words, every shot). A new take
- * in use is looked at once it's made, which starts the form afresh.
+ * in use is looked at once it's made, which starts the form afresh. Asked for one shot, it starts with that one alone
+ * chosen, or with none for a take without it (an earlier script's), never with every shot. field: the words' field.
  */
 export function ScriptChangeForm({
   take,
@@ -27,6 +28,7 @@ export function ScriptChangeForm({
   info,
   disabled,
   title,
+  field,
   onChange,
 }: {
   take: number;
@@ -34,11 +36,12 @@ export function ScriptChangeForm({
   info: ScriptChangeInfo;
   disabled: boolean;
   title?: string;
+  field?: Ref<HTMLTextAreaElement>;
   onChange: (words: string, shots: string[] | null, keepAsRule: boolean) => void;
 }) {
   const [words, setWords] = useState("");
-  const [every, setEvery] = useState(true);
-  const [chosen, setChosen] = useState<string[]>([]);
+  const [every, setEvery] = useState(info.shot === null);
+  const [chosen, setChosen] = useState<string[]>(info.shot === null ? [] : [info.shot]);
   const [keep, setKeep] = useState(false);
   const notKept = rulesNotKept(script, info.rules);
   const trimmed = words.trim();
@@ -75,7 +78,10 @@ export function ScriptChangeForm({
               <li key={rule}><bdi>{rule}</bdi></li>
             ))}
           </ul>
-          <p className={controls.hint}>Leave the change empty to have the text model apply them to every shot.</p>
+          <p className={controls.hint}>
+            {every ? "Leave" : "Choose every shot and leave"} the change empty to have the text model apply them to every
+            shot.
+          </p>
         </div>
       )}
       <label>
@@ -84,6 +90,7 @@ export function ScriptChangeForm({
           {info.rules.length ? "or leave it empty to apply the rules" : "describe what to change"}
         </span>
         <textarea
+          ref={field}
           name="change"
           dir="auto"
           rows={3}

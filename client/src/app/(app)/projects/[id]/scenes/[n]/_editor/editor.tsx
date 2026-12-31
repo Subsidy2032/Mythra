@@ -48,7 +48,9 @@ export type EditorGraphic = Graphic & { url: string };
  * The files the editor shows and plays, as URLs (null for what isn't made yet): each shot's picture and the image it's
  * shown by, by shot ID, and the sounds by their key in the mix (lineKey, effectKey, "music", "ambience"). lines: what
  * each shot's line says. visuals: what the script says happens in each shot, which it's shown by while it has no
- * picture. graphics: the project's, which an end card shows one of.
+ * picture. outOfDate: what's shown and played as it was before what it's made from changed: shots, for their pictures,
+ * and sounds by their key. clipBeds: of the music and ambience, what the scene has and its clips are made with. graphics:
+ * the project's, which an end card shows one of.
  */
 export type EditorMedia = {
   pictures: Record<string, string | null>;
@@ -56,6 +58,8 @@ export type EditorMedia = {
   sounds: Record<string, string | null>;
   lines: Record<string, string>;
   visuals: Record<string, string>;
+  outOfDate: string[];
+  clipBeds: string[];
   graphics: EditorGraphic[];
 };
 

@@ -75,6 +75,7 @@ A scene's `editing` (`server/production/models.py`) holds how it's put together,
 - **More than one piece of music.** A scene has one music take and one ambience; a spot that changes music halfway needs two scenes.
 - **Beds that follow the shots.** The music's and ambience's times are seconds from the scene's start, so trimming a shot afterwards doesn't move them ("the music goes out as shot 4 starts").
 - **Catching while the time is moved.** Dragged blocks catch on the playhead, but the time dragged along the ruler doesn't catch on cuts.
+- **A shot's end that stays under the pointer.** Trimming a shot shortens the scene, which a timeline with the whole scene in view then draws larger, and one scrolled to its end scrolls back. So the edge lags behind the pointer (100 pixels after a drag of 1.5 s on a laptop), though what it's trimmed to is right. Keeping the scale and the scroll still until the drag ends would fix it. A shot trimmed to before the playhead also moves that along, and can then still catch where it stood. Both measured in review.
 - **Speed.** A clip can't be slowed down or sped up to fit.
 - **A preview at the finished loudness.** The editor's preview isn't brought to the project's loudness standard, so it's quieter or louder than the scene that's made.
 - **Where the captions appear.** The editor shows where the end card is and how it looks, but not the captions over the picture.

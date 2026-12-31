@@ -30,6 +30,7 @@ import { takeUrl } from "@/lib/files";
 import { hueOf } from "@/lib/hue";
 import { unlessMissing } from "@/lib/not-found";
 import { editsWait, progressOf } from "@/lib/scene-board";
+import { placesFor } from "@/lib/scene-order";
 import { scriptsBeforeRules } from "@/lib/script-change";
 import { getSessionToken, requireUser } from "@/lib/session";
 import { modelsThatCantRun, type ModelThatCantRun } from "@/lib/step-models";
@@ -40,6 +41,7 @@ import { ApplyRules } from "./apply-rules";
 import { FilmPlayer } from "./film-player";
 import { Graphics } from "./graphics";
 import { LiveJobs } from "./live-jobs";
+import { MoveScene } from "./move-scene";
 import { NewScene } from "./new-scene";
 import { OutputDrawer } from "./output-drawer";
 import styles from "./project.module.css";
@@ -52,9 +54,9 @@ export const metadata: Metadata = {
 
 /**
  * The project's page: which of its steps' models can't run here, if any, its scenes, each opening its storyboard, with
- * a way to apply the project's rules to the scripts written before them, a way to add the next, and those deleted, to be
- * restored, the whole film they make (where the workflow joins them), its reference images, and its graphics for end
- * cards.
+ * a way to move it among them, to apply the project's rules to the scripts written before them, to add the next, and to
+ * restore those deleted, the whole film they make (where the workflow joins them), its reference images, and its graphics
+ * for end cards.
  */
 export default async function ProjectPage({ params, searchParams }: PageProps<"/projects/[id]">) {
   await requireUser();
@@ -125,6 +127,16 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
                     names={names}
                     cost={sceneCosts[scene.number] ?? null}
                   />
+                  {scenes.length > 1 && (
+                    <MoveScene
+                      projectId={project.id}
+                      scene={scene.number}
+                      place={index + 1}
+                      places={placesFor(scenes, scene.number)}
+                      film={film.some((each) => each.takes > 0)}
+                      busy={editsWait(jobs)}
+                    />
+                  )}
                 </li>
               ))}
               <li>

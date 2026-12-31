@@ -50,7 +50,7 @@ def test_downgrading_props_takes_them_out_of_saved_scripts(db_engine):
             "VALUES ('p', 'P', 'P', '', '16:9', '{}', 1)"
         ))
         connection.execute(text(
-            "INSERT INTO scenes (project_id, number, next_shot_number, version) VALUES ('p', 1, 3, 1)"
+            "INSERT INTO scenes (project_id, number, position, next_shot_number, version) VALUES ('p', 1, 1, 3, 1)"
         ))
         slot = connection.scalar(text(
             "INSERT INTO slots (project_id, scene_number, step) VALUES ('p', 1, 'script') RETURNING id"
@@ -95,7 +95,7 @@ def test_downgrading_project_sounds_takes_tracks_out_of_scripts_and_drops_effect
             "('p', 'whisper', 1, 'Whisper', '', 'effect', 'k2', 'h', 1)"
         ))
         connection.execute(text(
-            "INSERT INTO scenes (project_id, number, next_shot_number, version) VALUES ('p', 1, 3, 1)"
+            "INSERT INTO scenes (project_id, number, position, next_shot_number, version) VALUES ('p', 1, 1, 3, 1)"
         ))
         slot = connection.scalar(text(
             "INSERT INTO slots (project_id, scene_number, step) VALUES ('p', 1, 'script') RETURNING id"
@@ -314,4 +314,30 @@ def test_a_change_jobs_columns_become_its_params(db_engine):
         assert params == [
             {"take": 1, "change": "Slower", "references": [{"output": "keyframe/shot_01", "take": 2}]}, {},
         ]
+        transaction.rollback()
+
+
+def test_scenes_keep_the_order_of_their_numbers_when_they_get_places(db_engine):
+    with db_engine.connect() as connection, connection.begin() as transaction:
+        config = alembic_config(connection)
+        command.downgrade(config, "9c4e7a1f2d58")
+        connection.execute(text(
+            "INSERT INTO projects (id, title, premise, style, aspect_ratio, narrator_voices, version) "
+            "VALUES ('p', 'P', 'P', '', '16:9', '{}', 1)"
+        ))
+        # Not in the order they're in, one of them in the trash.
+        for number, trashed_until in ((1, None), (4, None), (3, "2027-01-30"), (2, None)):
+            connection.execute(
+                text("INSERT INTO scenes (project_id, number, next_shot_number, version, trashed_until) "
+                     "VALUES ('p', :number, 1, 1, :trashed_until)"),
+                {"number": number, "trashed_until": trashed_until},
+            )
+
+        command.upgrade(config, "5d8b3c1e7a42")
+        by_position = "SELECT number FROM scenes WHERE project_id = 'p' ORDER BY position"
+        assert connection.scalars(text(by_position)).all() == [1, 2, 3, 4]
+
+        command.downgrade(config, "9c4e7a1f2d58")
+        columns = "SELECT column_name FROM information_schema.columns WHERE table_name = 'scenes'"
+        assert "position" not in connection.scalars(text(columns)).all()
         transaction.rollback()

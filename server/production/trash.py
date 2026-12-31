@@ -47,7 +47,7 @@ class TrashedScene:
 
 
 def scripts(store: ProjectStore, project_id: str) -> dict[int, Script]:
-    """The scripts in use of the scenes in a project's trash, by scene number in order; none for a scene without a
+    """The scripts in use of the scenes in a project's trash, by scene number; none for a scene without a
     usable one."""
     found = {}
     for number, content in store.selected_contents(project_id, ScriptStep.NAME, of=IN_TRASH).items():
@@ -93,8 +93,8 @@ def put_scene(store: ProjectStore, project_id: str, number: int) -> None:
 
 
 def restore_scene(store: ProjectStore, project_id: str, number: int) -> None:
-    """Put a scene in the trash back in its project, as it was and where it was among the others. Its jobs stay
-    stopped."""
+    """Put a scene in the trash back in its project, as it was and where it was among the others, wherever they were
+    moved meanwhile. Its jobs stay stopped."""
     trashed = update(SceneRow).where(SceneRow.project_id == project_id, SceneRow.number == number, IN_TRASH)
     with store.sessions.begin() as session:
         if session.execute(trashed.values(trashed_until=None).returning(SceneRow.number)).first() is None:

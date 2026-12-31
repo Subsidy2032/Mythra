@@ -292,11 +292,12 @@ class StepContext:
         raise StepError(f"That shot isn't in {self.scene_name(target.scene_number)}'s script any more")
 
     def previous_summaries(self) -> list[tuple[int, str]]:
-        """Summaries of earlier scenes that have a usable script, each with its place among the project's scenes (from
-        1), which is how people number them; a scene's number keeps gaps where scenes were deleted."""
+        """Summaries of the scenes before this one that have a usable script, each with its place among the project's
+        scenes (from 1), which is how people number them; a scene's number says neither its place nor what's before
+        it, since scenes are deleted and moved."""
         summaries = []
         for position, number in enumerate(self.store.scene_numbers(self.project.id), start=1):
-            if number >= self.current_scene.number:
+            if number == self.current_scene.number:
                 break
             scene = self.store.load_scene(self.project.id, number)
             try:

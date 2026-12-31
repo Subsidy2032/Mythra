@@ -24,6 +24,7 @@ import {
   setSceneDirection,
   setSceneEditing,
   setAssetSettings,
+  setScenePlace,
   setSceneTargetLength,
   setSlotSeed,
   setSlotSettings,
@@ -41,7 +42,7 @@ import { imageFile, isPng } from "@/test/images";
 import { apiJob } from "@/test/models";
 import { formData, jar, redirectOf } from "@/test/next";
 
-import { applyRules, deleteSceneForGood, makeFilm, makeReferences, newScene, restoreScene } from "./actions";
+import { applyRules, deleteSceneForGood, makeFilm, makeReferences, moveScene, newScene, restoreScene } from "./actions";
 import { removeScene, runScene, runTargets, saveDirection, saveSceneEdit, writeScriptAgain } from "./scenes/[n]/actions";
 import { saveSceneScript } from "./scenes/[n]/script/actions";
 import {
@@ -191,6 +192,15 @@ it("sets the direction and length and deletes the scene, saying why it can't whi
   expect(await redirectOf(removeScene("night-signal", 2))).toBe("/projects/night-signal");
   vi.mocked(deleteScene).mockRejectedValue(BUSY);
   expect(await removeScene("night-signal", 2)).toEqual({ error: BUSY.message });
+});
+
+it("moves a scene, saying why it can't", async () => {
+  expect(await moveScene("night-signal", 3, 1)).toBeUndefined();
+  expect(setScenePlace).toHaveBeenLastCalledWith("t1", "night-signal", 3, 1);
+  await moveScene("night-signal", 3, null);
+  expect(setScenePlace).toHaveBeenLastCalledWith("t1", "night-signal", 3, null);
+  vi.mocked(setScenePlace).mockRejectedValue(BUSY);
+  expect(await moveScene("night-signal", 3, 1)).toEqual({ error: BUSY.message });
 });
 
 it.each([

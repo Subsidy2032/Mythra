@@ -1584,6 +1584,14 @@ export function getScene(token: string, projectId: string, scene: number): Promi
   return request(`${scenesPath(projectId)}/${scene}`, { token });
 }
 
+/**
+ * Moves a scene in the story: directly before another, by number, or with null, after the last. Only the whole film
+ * goes out of date.
+ */
+export function setScenePlace(token: string, projectId: string, scene: number, before: number | null): Promise<void> {
+  return request(`${scenesPath(projectId)}/${scene}/place`, { method: "PUT", token, body: { before } });
+}
+
 /** Moves a scene to the project's trash, with its takes, and stops its jobs; the other scenes keep their numbers. */
 export function deleteScene(token: string, projectId: string, scene: number): Promise<void> {
   return request(`${scenesPath(projectId)}/${scene}`, { method: "DELETE", token });

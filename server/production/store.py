@@ -6,8 +6,8 @@ the output it made (save_slot), so runs on different outputs of one scene don't 
 
 A deleted scene stays in its project's trash for a while (server/production/trash.py), its rows and files where they
 were. All that's read and saved here is of the scenes in their projects, as if those in the trash weren't there, but
-for two: orphaned_media, which counts their takes' files as recorded, and next_scene_number, which counts their numbers
-as taken.
+for three: orphaned_media, which counts their takes' files as recorded, next_scene_number, which counts their numbers
+as taken, and move_scene, which keeps their places among the others.
 
 Media files are written when a take is added, before the take's row exists. If the save that would
 record them fails, they're deleted again. Takes that aren't saved yet have no created_at.
@@ -68,6 +68,7 @@ from server.production.models import (
     asset_kind,
     loudness_target,
 )
+from server.production.names import names
 from server.production.target import Target
 
 logger = logging.getLogger(__name__)
@@ -76,6 +77,9 @@ logger = logging.getLogger(__name__)
 ORPHAN_MIN_AGE = timedelta(hours=1)
 # Whether a scene's row is of one in its project, or in its project's trash.
 IN_PROJECT, IN_TRASH = SceneRow.trashed_until.is_(None), SceneRow.trashed_until.is_not(None)
+# Scenes in the order of the story, which the person can change (ProjectStore.move_scene). A number says which scene it
+# is, not where it comes; it only settles a tie, and no two scenes of a project have one place.
+STORY_ORDER = (SceneRow.position, SceneRow.number)
 
 
 class ProjectSummary(NamedTuple):
@@ -376,9 +380,10 @@ class ProjectStore:
     # Scenes
 
     def scene_numbers(self, project_id: str) -> list[int]:
+        """The project's scenes, by number, in the order of the story."""
         with self.sessions() as session:
             query = select(SceneRow.number).where(SceneRow.project_id == project_id, IN_PROJECT)
-            return list(session.scalars(query.order_by(SceneRow.number)))
+            return list(session.scalars(query.order_by(*STORY_ORDER)))
 
     def next_scene_number(self, project_id: str) -> int:
         """The number of the project's next scene: the one after the highest there ever was, since a number is never
@@ -393,8 +398,8 @@ class ProjectStore:
         self, project_id: str, step_name: str, *, of: ColumnElement[bool] = IN_PROJECT
     ) -> dict[int, dict | None]:
         """The content of the selected take of a step's scene output (such as the script) in every scene, by scene
-        number in order; None for a scene without one. Reads only those takes, not the scenes' other outputs. of: which
-        scenes, those in the project or in its trash."""
+        number, in the order of the story; None for a scene without one. Reads only those takes, not the scenes' other
+        outputs. of: which scenes, those in the project or in its trash."""
         slot = and_(
             SlotRow.project_id == SceneRow.project_id,
             SlotRow.scene_number == SceneRow.number,
@@ -407,7 +412,7 @@ class ProjectStore:
             .outerjoin(SlotRow, slot)
             .outerjoin(TakeRow, take)
             .where(SceneRow.project_id == project_id, of)
-            .order_by(SceneRow.number)
+            .order_by(*STORY_ORDER)
         )
         with self.sessions() as session:
             return {number: content for number, content in session.execute(query)}
@@ -432,7 +437,10 @@ class ProjectStore:
             with self.sessions.begin() as session:
                 row = session.get(SceneRow, (project_id, scene.number), with_for_update=True)
                 if row is None and scene.version == 0:
-                    row = SceneRow(project_id=project_id, number=scene.number)
+                    # After every scene there is, those in the trash too, which keep their places.
+                    last = select(func.max(SceneRow.position)).where(SceneRow.project_id == project_id)
+                    position = (session.scalar(last) or 0) + 1
+                    row = SceneRow(project_id=project_id, number=scene.number, position=position)
                     session.add(row)
                 elif row is None or row.trashed_until is not None:
                     raise ConcurrentEditError(f"Scene {scene.number} was deleted")
@@ -455,6 +463,32 @@ class ProjectStore:
         scene.version += 1
         _mark_saved(added)
         self._delete_files(removed)
+
+    def move_scene(self, project_id: str, number: int, before: int | None) -> None:
+        """Put a scene directly before another in the story, or with None, after all of them. Its version stays as it
+        is, so an edit or a run of any scene is saved beside the move. The trash's scenes have places among the rest,
+        so one that's restored comes where it did among them."""
+        if number == before:
+            raise ValueError(f"A {names().scene} can't go before itself")
+        with self.sessions.begin() as session:
+            # Held until this ends, so another move waits, and so does deleting a scene for good (delete_scene in
+            # server/production/trash.py). The places are read only then: they're those the one before it left.
+            project = select(ProjectRow.id).where(ProjectRow.id == project_id)
+            session.execute(project.with_for_update(key_share=True))
+            order = list(session.scalars(
+                select(SceneRow).where(SceneRow.project_id == project_id).order_by(*STORY_ORDER)
+            ))
+            moved = scene_row(session, project_id, number)
+            order.remove(moved)
+            at = len(order)
+            if before is not None:
+                try:
+                    at = order.index(scene_row(session, project_id, before))
+                except SceneNotFoundError:
+                    raise SceneNotFoundError(f"The {names().scene} it was to go before isn't there any more") from None
+            order.insert(at, moved)
+            for position, row in enumerate(order, start=1):
+                row.position = position
 
     # Slots and takes
 

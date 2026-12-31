@@ -16,6 +16,7 @@ import {
   renameGraphic,
   replaceGraphicFile,
   restoreTrashedScene,
+  setScenePlace,
   uploadGraphic,
   type Graphic,
   type Output,
@@ -87,6 +88,11 @@ export async function applyRules(
   return queueJobs(
     toChange.map(({ scene, take }) => (token) => changeScript(token, projectId, scene, take, "", null, false, true)),
   );
+}
+
+/** Moves a scene in the story: directly before another, by number, or with null, after the last. */
+export async function moveScene(projectId: string, scene: number, before: number | null): Promise<ActionState> {
+  return act((token) => setScenePlace(token, projectId, scene, before));
 }
 
 /** Puts a scene in the project's trash back where it was among its scenes, with all that was made for it. */

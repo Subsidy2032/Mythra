@@ -148,6 +148,18 @@ test("a shot's camera is dragged on the plan, says what that puts out of date, a
   expect(after).toEqual({ ...before, shots: { ...before.shots, shot_01: moved } });
 });
 
+test("a handle near the entrance is clear of the bar as the page opens, in a small window with wider letters", async ({ page, request }) => {
+  await stagedScene(request);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await openCameras(page);
+  // As fonts are on some computers: the buttons over the plan mustn't take a second row, which moves it down.
+  await page.addStyleTag({ content: "* { letter-spacing: 0.4px }" });
+  await expect(camera(page)).toHaveAccessibleName("The camera, 1.80 m from the left wall and 0.30 m from the entrance");
+  const { x, y, width, height } = (await camera(page).boundingBox())!;
+  const pressed = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("button")?.ariaLabel, [x + width / 2, y + height / 2]);
+  expect(pressed).toMatch(/^The camera,/);
+});
+
 test("the keyboard and the sliders move a camera too, and Undo takes each back", async ({ page, request }) => {
   await stagedScene(request);
   await openCameras(page);
@@ -519,6 +531,7 @@ test.describe("on a phone, in the room", () => {
     await openCameras(page);
     await lookRound(page);
     await room(page).evaluate((each) => each.scrollIntoView({ block: "center" }));
+    expect((await room(page).boundingBox())!.width).toBeGreaterThan(340);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
     const { data } = await seen(page);
     const touch = await page.context().newCDPSession(page);

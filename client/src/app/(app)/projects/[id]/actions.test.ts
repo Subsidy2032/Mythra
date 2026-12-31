@@ -153,13 +153,15 @@ it("adds a scene and opens it; an empty direction lets the story go on", async (
   expect(await redirectOf(newScene("night-signal", undefined, formData({ direction: "  " })))).toBe(
     "/projects/night-signal/scenes/3",
   );
-  expect(createScene).toHaveBeenCalledWith("t1", "night-signal", null, null);
+  expect(createScene).toHaveBeenCalledWith("t1", "night-signal", null, null, null);
   await redirectOf(newScene("night-signal", undefined, formData({ direction: "Rain", target_seconds: " 20 " })));
-  expect(createScene).toHaveBeenLastCalledWith("t1", "night-signal", "Rain", 20);
+  expect(createScene).toHaveBeenLastCalledWith("t1", "night-signal", "Rain", 20, null);
+  await redirectOf(newScene("night-signal", undefined, formData({ direction: "Rain", before: "3" })));
+  expect(createScene).toHaveBeenLastCalledWith("t1", "night-signal", "Rain", null, 3);
   expect(await newScene("night-signal", undefined, formData({ target_seconds: "soon" }))).toEqual({
     error: "Give the length as a whole number of seconds, or leave it empty",
   });
-  expect(createScene).toHaveBeenCalledTimes(2);
+  expect(createScene).toHaveBeenCalledTimes(3);
   vi.mocked(createScene).mockRejectedValue(BUSY);
   expect(await newScene("night-signal", undefined, formData({ direction: "Rain" }))).toEqual({ error: BUSY.message });
 });

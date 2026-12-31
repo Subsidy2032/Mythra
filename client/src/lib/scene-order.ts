@@ -16,8 +16,11 @@ function cut(what: string | null): string | null {
   return `${characters.slice(0, MAX_WHAT_CHARS - 1).join("").trimEnd()}…`;
 }
 
-/** Every place a scene can be moved to among the project's (scenes: all of them, in order), but the one it has. */
-export function placesFor(scenes: Pick<SceneSummary, "number" | "summary" | "direction">[], moved: number): ScenePlace[] {
+/**
+ * Every place a new scene can have among the project's (scenes: all of them, in order), or that one of them can be
+ * moved to (moved: its number), which is each but its own.
+ */
+export function placesFor(scenes: Pick<SceneSummary, "number" | "summary" | "direction">[], moved?: number): ScenePlace[] {
   const now = scenes.findIndex(({ number }) => number === moved);
   const others = scenes.map((scene, index) => ({ ...scene, place: index + 1 })).filter(({ number }) => number !== moved);
   return [null, ...others]
@@ -26,4 +29,10 @@ export function placesFor(scenes: Pick<SceneSummary, "number" | "summary" | "dir
       after: after && { place: after.place, what: cut(after.summary ?? after.direction) },
     }))
     .filter((_, index) => index !== now);
+}
+
+/** A place in a list of them, with what the workflow calls a scene: "First", or "After scene 2: The ship answers". */
+export function placeLabel({ after }: ScenePlace, scene: string): string {
+  if (!after) return "First";
+  return `After ${scene} ${after.place}${after.what ? `: ${after.what}` : ""}`;
 }

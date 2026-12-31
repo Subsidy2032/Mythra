@@ -6,7 +6,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import controls from "@/components/controls.module.css";
 import { useNames } from "@/components/names";
 import { EDITS_WAIT } from "@/lib/scene-board";
-import type { ScenePlace } from "@/lib/scene-order";
+import { placeLabel, type ScenePlace } from "@/lib/scene-order";
 
 import { moveScene } from "./actions";
 import styles from "./project.module.css";
@@ -89,9 +89,7 @@ export function MoveScene({
             >
               {places.map((each) => (
                 <option key={each.before ?? ""} value={each.before ?? ""}>
-                  {each.after
-                    ? `After ${names.scene} ${each.after.place}${each.after.what ? `: ${each.after.what}` : ""}`
-                    : "First"}
+                  {placeLabel(each, names.scene)}
                 </option>
               ))}
             </select>

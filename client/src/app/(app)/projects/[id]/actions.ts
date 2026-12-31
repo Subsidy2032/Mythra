@@ -27,8 +27,9 @@ import { scriptsBeforeRules, type SceneScript } from "@/lib/script-change";
 import { getSessionToken } from "@/lib/session";
 
 /**
- * Adds a scene after the last one, then opens it. direction: what happens in it; empty lets the story go on.
- * target_seconds: about how long it should run; empty leaves it to the story.
+ * Adds a scene to the story, then opens it. direction: what happens in it; empty lets the story go on. target_seconds:
+ * about how long it should run; empty leaves it to the story. before: the scene it comes directly before, by number;
+ * empty, or not there, for after the last.
  */
 export async function newScene(projectId: string, _state: SaveState, formData: FormData): Promise<SaveState> {
   const token = await getSessionToken();
@@ -36,9 +37,10 @@ export async function newScene(projectId: string, _state: SaveState, formData: F
   const direction = String(formData.get("direction") ?? "").trim();
   const target = parseTargetSeconds(String(formData.get("target_seconds") ?? ""));
   if (target === undefined) return { error: TARGET_SECONDS_ERROR };
+  const before = Number(formData.get("before")) || null;
   let scene: number;
   try {
-    scene = await createScene(token, projectId, direction || null, target);
+    scene = await createScene(token, projectId, direction || null, target, before);
   } catch (error) {
     return errorState(error);
   }

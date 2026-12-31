@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
-import { ALICE_PASSWORD, apiState, logIn, moveJobs, produceScene, project, resetApi } from "./helpers";
+import { ALICE_PASSWORD, apiState, leaveAndComeBack, logIn, moveJobs, produceScene, project, resetApi } from "./helpers";
 
 test.beforeEach(async ({ request }) => {
   await resetApi(request);
@@ -8,6 +8,7 @@ test.beforeEach(async ({ request }) => {
 
 const cards = (page: Page) => page.getByRole("link", { name: /Scene \d\d/ });
 const film = (page: Page) => page.getByRole("region", { name: "The whole film" });
+const newScene = (page: Page) => page.locator("form").filter({ has: page.getByRole("button", { name: "New scene" }) });
 const move = (page: Page, place: number) => page.getByRole("button", { name: `Move scene ${place}…` });
 
 async function openProject(page: Page) {
@@ -148,9 +149,77 @@ test("a phone shows the places without a page wider than it", async ({ page, req
   await call("PUT", "/projects/night-signal/scenes/2/direction", { data: { direction: "The ship answers and answers ".repeat(12) } });
   await page.setViewportSize({ width: 390, height: 844 });
   await openProject(page);
-  await move(page, 3).click();
-  const asks = page.getByRole("dialog", { name: "Move scene 3" });
+  expect(await newScene(page).evaluate((form) => form.scrollWidth <= form.clientWidth)).toBe(true);
+  // Of the first scene's places, one is after the scene with the long direction.
+  await move(page, 1).click();
+  const asks = page.getByRole("dialog", { name: "Move scene 1" });
   await expect(asks).toBeInViewport({ ratio: 1 });
   expect(await asks.evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test("a new scene goes between two others, numbered by where it will be", async ({ page, request }) => {
+  await threeScenes(request);
+  await openProject(page);
+  const form = newScene(page);
+  const place = form.getByLabel("Where it goes");
+  await expect(place.getByRole("option")).toHaveText([
+    "At the end",
+    "First",
+    "After scene 1: Mara hears the signal.",
+    "After scene 2: The ship answers",
+  ]);
+  await expect(form).toContainText("Scene 04");
+  await expect(form).not.toContainText("move down");
+  await place.selectOption({ label: "First" });
+  await expect(form).toContainText("Scene 01");
+  await place.selectOption({ label: "After scene 1: Mara hears the signal." });
+  await expect(form).toContainText("Scene 02");
+  await expect(form).toContainText("The scenes after it move down one. What's made for them stays as it is.");
+  await form.getByLabel(/What happens in this scene/).fill("Fog rolls in");
+  await form.getByRole("button", { name: "New scene" }).click();
+
+  await expect(page).toHaveURL("/projects/night-signal/scenes/4");
+  await expect(page.getByText("Scene 02").first()).toBeVisible();
+  await page.goto("/projects/night-signal");
+  await expect(cards(page)).toHaveText([/Scene 01Mara/, /Scene 02Fog rolls in/, /Scene 03The ship/, /Scene 04The lamp/]);
+});
+
+test("a new scene isn't added before one that's gone, and keeps what was typed", async ({ page, request }) => {
+  const call = await threeScenes(request);
+  await openProject(page);
+  const form = newScene(page);
+  await form.getByLabel("Where it goes").selectOption({ label: "After scene 1: Mara hears the signal." });
+  await form.getByLabel(/What happens in this scene/).fill("Fog rolls in");
+  await call("DELETE", "/projects/night-signal/scenes/2");
+  await form.getByRole("button", { name: "New scene" }).click();
+
+  await expect(form.getByRole("alert")).toHaveText("The scene it was to go before isn't there any more");
+  await expect(form.getByLabel(/What happens in this scene/)).toHaveValue("Fog rolls in");
+  // The page shows the places there are now, and which one it stands at.
+  await expect(form.getByLabel("Where it goes").getByRole("option")).toHaveText([
+    "At the end",
+    "First",
+    "After scene 1: Mara hears the signal.",
+  ]);
+  await expect(form.getByLabel("Where it goes")).toHaveValue("");
+  await expect(form).toContainText("Scene 03");
+  expect(Object.keys((await apiState(request)).scenes["night-signal"])).toEqual(["1", "3"]);
+});
+
+test("a new scene's place starts at the end again on Back", async ({ page, request }) => {
+  await threeScenes(request);
+  await openProject(page);
+  const place = newScene(page).getByLabel("Where it goes");
+  await place.selectOption({ label: "First" });
+  await leaveAndComeBack(page, place);
+  await expect(place).toHaveValue("");
+  await expect(newScene(page)).toContainText("Scene 04");
+});
+
+test("a project's first scene has no place to choose", async ({ page, request }) => {
+  await project(request);
+  await openProject(page);
+  await expect(newScene(page)).toContainText("Scene 01");
+  await expect(newScene(page).getByLabel("Where it goes")).toHaveCount(0);
 });

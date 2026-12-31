@@ -301,6 +301,8 @@ class VoiceChoice(Body):
 class SceneCreate(Body):
     direction: str | None = None
     target_seconds: int | None = Field(default=None, gt=0)
+    # The scene it comes directly before in the story; null for after the last.
+    before: SceneNumber | None = None
 
 
 class ScenePlace(Body):

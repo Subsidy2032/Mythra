@@ -248,8 +248,9 @@
   font-size: 0.8rem;
 }
 
-/* No wider than its dialog, however long the summaries in it are. */
-.move select {
+/* No wider than its dialog, or the new scene's card, however long the summaries in it are. */
+.move select,
+.newScene select {
   width: 100%;
   min-width: 0;
   text-overflow: ellipsis;
@@ -377,7 +378,7 @@
   color: var(--muted);
 }
 
-/* The next scene: what should happen in it, then the button that adds it. */
+/* A new scene: what should happen in it and where it goes, then the button that adds it. */
 .newScene {
   gap: 12px;
   align-content: start;

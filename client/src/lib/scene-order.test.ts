@@ -17,6 +17,16 @@ it("lists the places a scene can be moved to, each but its own", () => {
   expect(placesFor(SCENES, 2)).toEqual([first, afterDawn]);
 });
 
+it("lists every place for a new scene", () => {
+  expect(placesFor(SCENES).map(({ before, after }) => [before, after?.place ?? null])).toEqual([
+    [3, null],
+    [1, 1],
+    [2, 2],
+    [null, 3],
+  ]);
+  expect(placesFor([])).toEqual([{ before: null, after: null }]);
+});
+
 it("has nowhere to move the only scene", () => {
   expect(placesFor([scene(1)], 1)).toEqual([]);
 });

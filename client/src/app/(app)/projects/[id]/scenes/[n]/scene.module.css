@@ -141,6 +141,23 @@
   gap: 0 12px;
 }
 
+/* An output to make again: its name and what it costs, over the model that made the take there is, where they differ. */
+.remakeWhat {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 1fr auto;
+  gap: 0 12px;
+  align-items: baseline;
+}
+
+.remakeMaker {
+  grid-row: 2;
+  grid-column: 1 / -1;
+  font-size: 0.85rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 /* A phone has room beside the shorter one only, so both are under. */
 @media (max-width: 480px) {
   .runWhat {
@@ -344,6 +361,32 @@
 }
 
 .stripRun:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* Makes a step's outputs again that another model made: beside ▶, and quieter, since they're done as they are. */
+.stripRemake {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  font: inherit;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.stripRemake:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.stripRemake:disabled {
   opacity: 0.6;
   cursor: default;
 }

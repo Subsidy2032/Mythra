@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 
 import type { Costs, OutputCost, SceneCosts, Target } from "@/lib/api";
 import {
+  aboutCost,
   costsByOutput,
   describeCosts,
   describeExpected,
@@ -80,4 +81,11 @@ it("explains the estimate by the takes the user usually makes", () => {
   expect(habitsNote({ video: 2.5, keyframe: 1.25 }, RULES.steps)).toBe(
     "Expected from how many takes you usually make of each: keyframe 1.3, video 2.5; one for the rest.",
   );
+});
+
+it("says about what a run costs, at least when some of it isn't known, and nothing for what costs nothing", () => {
+  expect(aboutCost({ cost: 2.4, unknown: 0 }, "USD")).toBe("about $2.40");
+  expect(aboutCost({ cost: 2.4, unknown: 0 }, "USD", true)).toBe("up to about $2.40");
+  expect(aboutCost({ cost: 2.4, unknown: 1 }, "USD", true)).toBe("at least $2.40");
+  expect(aboutCost({ cost: 0, unknown: 0 }, "USD")).toBe("");
 });

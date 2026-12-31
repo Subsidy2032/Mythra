@@ -6,6 +6,7 @@ import type {
   Numbering,
   Output,
   Project,
+  Remake,
   Script,
   Shot,
   SlotRef,
@@ -180,15 +181,20 @@ function covers(job: Job, status: SlotStatus): boolean {
   if (job.kind === "make_film") return isProject(target) && needsWork(status.state);
   if (job.scene !== target.scene) return false;
   // A scene run makes everything that needs work, but for the steps it was asked to leave out; a redo makes new takes
-  // even of what's done.
+  // even of what's done, though only of the outputs it names, when it names some.
   if (job.kind === "run_all") return needsWork(status.state) && !job.without?.includes(status.step);
   return (
     job.step === status.step &&
     (job.shot === null || job.shot === target.shot) &&
     (job.effect === null || job.effect === target.effect) &&
+    (!job.remake || remakes(job.remake, status)) &&
     (job.kind === "redo" || needsWork(status.state))
   );
 }
+
+/** Whether a redo that names its outputs makes this one: it's named, and the take it's to replace is still in use. */
+const remakes = ({ outputs }: Remake, { target, selected }: SlotStatus) =>
+  outputs.some((each) => each.shot === target.shot && (each.effect ?? null) === target.effect && each.take === selected);
 
 /**
  * Whether a run of several outputs leaves out one it covers, as things are (held): it then shows as it stands, and its
@@ -498,7 +504,7 @@ export function whyRefused(refused: Cell[], sceneName: string): string {
 }
 
 /** Every one of a scene's outputs on the board but its reference images and set, and those of the steps in without. */
-function sceneOutputs(board: Board, without: string[] = []): Cell[] {
+export function boardOutputs(board: Board, without: string[] = []): Cell[] {
   return [
     ...[board.script, board.staging, board.sceneVideo].filter((each): each is Cell => each !== null),
     ...board.shots.flatMap((row) => Object.values(row.cells).flat()),
@@ -513,7 +519,7 @@ function sceneOutputs(board: Board, without: string[] = []): Cell[] {
  * own outputs. without: the steps the run is asked to leave out, by name.
  */
 export function runSummary(board: Board, without: string[] = []): StepCount[] {
-  return byStep(board, runMakes(sceneOutputs(board, without)));
+  return byStep(board, runMakes(boardOutputs(board, without)));
 }
 
 /** How many of a step's outputs, and their keys (see outputKey). */
@@ -534,7 +540,7 @@ export function runMayMake(board: Board, without: string[] = []): StepCount[] {
   const coming = new Set(
     board.references.filter(({ state }) => state === "queued" || state === "making").map(({ key }) => key),
   );
-  const outputs = sceneOutputs(board, without);
+  const outputs = boardOutputs(board, without);
   const next = outputs.filter(
     ({ status }) =>
       needsWork(status.state) && held(status) && !held(status, (each) => coming.has(outputKey(each))),
@@ -603,7 +609,7 @@ function waitedFor(cells: Cell[]): Set<string> {
  * the reference images a set they wait for is made from (a location's, which a staged shot doesn't send).
  */
 export function waitingImages(board: Board): Cell[] {
-  const keys = waitedFor(sceneOutputs(board));
+  const keys = waitedFor(boardOutputs(board));
   const sets = board.references.filter((cell) => keys.has(cell.key));
   for (const key of waitedFor(sets)) keys.add(key);
   return board.references.filter((cell) => keys.has(cell.key));
@@ -676,7 +682,7 @@ export function refusedOutputs(
   board: Board, labels: SceneLabels, without: string[] = [],
 ): { outputs: string; reason: string }[] {
   const byReason = new Map<string, string[]>();
-  const cells = sceneOutputs(board, without);
+  const cells = boardOutputs(board, without);
   for (const { step } of board.progress) {
     for (const { status } of cells.filter((each) => each.status.step === step.name)) {
       if (status.refusal === null) continue;
@@ -752,7 +758,11 @@ export function describeJob(job: Job, steps: StepInfo[], numbering: Numbering): 
     numbering,
   );
   if (job.kind === "run_all") return `Everything${job.without?.length ? " but the videos" : ""} in ${where}`;
-  if (job.kind === "redo") return `New take of ${label(job.step).toLowerCase()} · ${where}`;
+  if (job.kind === "redo") {
+    const count = job.remake?.outputs.length;
+    const takes = count ? `${count} new ${count === 1 ? "take" : "takes"}` : "New take";
+    return `${takes} of ${label(job.step).toLowerCase()} · ${where}`;
+  }
   if (job.kind === "change_take") return `Change of ${label(job.step).toLowerCase()} take ${job.take} · ${where}`;
   return `${label(job.step)} · ${where}`;
 }

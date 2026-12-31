@@ -740,6 +740,8 @@ type FakeStatus = {
   remade_after: { step: string; target: FakeTarget }[];
   settings: FakeSlot["settings"];
   waits_for: { step: string; target: FakeTarget }[];
+  other_model: { made_by: string; now: string } | null;
+  made_from_other_model: { step: string; target: FakeTarget }[];
 };
 type FakeShot = {
   id?: string;
@@ -788,6 +790,8 @@ type FakeJob = {
   if_current?: boolean;
   // The steps a scene run was asked to leave out (without_picture).
   without: string[];
+  // The outputs a redo was asked to make again, each with the take it's to replace, and the model that's to make them.
+  remake: { model: string; outputs: { shot: string; effect?: string | null; take: number }[] } | null;
   status: string;
   cancel_requested: boolean;
   progress: Record<string, unknown>[];
@@ -845,12 +849,13 @@ function addTake(
   source: string,
   content: Record<string, unknown> | null = null,
   { inputs, left_out }: Pick<FakeTake, "inputs" | "left_out"> = { inputs: null, left_out: [] },
+  madeBy = "fake/pretend",
 ): void {
   const number = slot.takes.length + 1;
   const created_at = new Date(Date.UTC(2026, 9, 2) + number * 1000).toISOString();
   const prompt = content ? "" : "What the model was asked";
   // Takes a model made say which; the fake's model has a price per take (TAKE_COSTS).
-  const model = source === "generated" || source === "changed" ? "fake/pretend" : null;
+  const model = source === "generated" || source === "changed" ? madeBy : null;
   slot.takes.push({ number, content, prompt, source, duration_seconds: null, seed: null, model, inputs, left_out, created_at });
   Object.assign(slot, { selected: number, error: null, stale: false });
 }
@@ -1031,6 +1036,14 @@ function writtenScript(project: Project, scene: FakeScene): FakeScript {
   } as FakeScript);
 }
 
+/** The model a step's next take is made with ("platform/id"); a pretend one for a type of model the fake has none of. */
+function modelOf(project: Project, step: string): string {
+  const type = PROJECT_RULES.model_steps[step as keyof typeof PROJECT_RULES.model_steps];
+  const fallback = type && defaultModel(type);
+  const choice = kept.get(project.id)!.steps[step] ?? (fallback && { platform: fallback.platform, model_id: fallback.id });
+  return choice ? `${choice.platform}/${choice.model_id}` : "fake/pretend";
+}
+
 /**
  * The seed a step's output uses and where it comes from, as StepContext.seed says: its own pinned one, its entry's (for
  * a reference image), or the project's for the model's type; none when the step's model takes no seed.
@@ -1133,7 +1146,19 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
     const sources = deps.flatMap(([from, where]) => rowOf(from, where) ?? []);
     const remade_after = state !== "done" ? [] : sources.flatMap((each) =>
       NEEDS_WORK.includes(each.state) ? [{ step: each.step, target: each.target }] : each.remade_after);
-    rows.push({ ...row, message, needs, refusal, settings: slot?.settings ?? {}, waits_for, remade_after, ...seed });
+    // While it's done: which model made its take in use, when that's another than the step's now, and what it's made
+    // from that another model made.
+    const take = state === "done" ? slot!.takes[slot!.selected! - 1] : null;
+    const now = modelOf(project, step);
+    const other_model = take?.source === "generated" && take.model && take.model !== now ? { made_by: take.model, now } : null;
+    const others = new Map(sources
+      .flatMap((each) => [...(each.other_model ? [{ step: each.step, target: each.target }] : []), ...each.made_from_other_model])
+      .map((each) => [keyOf(each.step, each.target), each]));
+    const made_from_other_model = [...others.values()];
+    rows.push({
+      ...{ ...row, message, needs, refusal, settings: slot?.settings ?? {}, waits_for, remade_after, ...seed },
+      ...{ other_model, made_from_other_model },
+    });
   };
   const sceneTarget = target({ scene: scene.number });
   add("script", sceneTarget, false, true);
@@ -1156,7 +1181,7 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
       : null;
     rows.push({ step: "reference_image", target: at, state: made ? "done" : "pending", ready: !needs, takes: made ? 1 : 0,
                 selected: made ? 1 : null, message: null, needs, refusal: null, settings: {}, waits_for: [], remade_after: [],
-                ...seedOf(project, "reference_image", at, null) });
+                other_model: null, made_from_other_model: [], ...seedOf(project, "reference_image", at, null) });
   }
   // A shot's reference images, which its keyframe and video are drawn with and wait for.
   const imagesOf = (shot: FakeShot): [string, FakeTarget][] => [
@@ -1174,7 +1199,8 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
     const ready = satisfied(...image);
     rows.push({ step: "set", target: setAt, state: made ? "done" : "pending", ready, takes: made ? 1 : 0,
                 selected: made ? 1 : null, message: null, needs: null, refusal: null, settings: {},
-                waits_for: made || ready ? [] : [{ step: image[0], target: image[1] }], remade_after: [], seed: null, seed_from: null });
+                waits_for: made || ready ? [] : [{ step: image[0], target: image[1] }], remade_after: [],
+                other_model: null, made_from_other_model: [], seed: null, seed_from: null });
     add("staging", sceneTarget, false, scripted && made, null, [["set", setAt]]);
   }
   for (const shot of shots) {
@@ -1309,7 +1335,8 @@ function make(project: Project, scene: FakeScene | null, step: string, at: FakeT
         : null;
   // A cropped shot's keyframe is cut out of the matched one's, without the model.
   const cropped = step === "keyframe" && croppedShot(scene!, at);
-  addTake(slotOf(scene!, slotKey(step, at)), cropped ? "cropped" : "generated", content, madeFrom(scene!, step, at));
+  const source = cropped ? "cropped" : "generated";
+  addTake(slotOf(scene!, slotKey(step, at)), source, content, madeFrom(scene!, step, at), modelOf(project, step));
   // Anything new in the scene puts the scene put together from it out of date.
   const assembled = scene!.slots.assembly;
   if (step !== "assembly" && assembled?.selected) assembled.stale = true;
@@ -1335,7 +1362,7 @@ function change(project: Project, scene: FakeScene | null, job: FakeJob, at: Fak
   if (step === "script") return changeScript(project, scene, job);
   const slot = slotOf(scene, slotKey(step, at));
   const inputs = [{ output: slotKey(step, at), take: job.take! }, ...job.references];
-  addTake(slot, "changed", step === "staging" ? stagingOf(scene) : null, { inputs, left_out: [] });
+  addTake(slot, "changed", step === "staging" ? stagingOf(scene) : null, { inputs, left_out: [] }, modelOf(project, step));
   slot.takes.at(-1)!.prompt = `${job.change}\n\nKeep everything else in the ${step === "video" ? "video" : "image"} as it is.`;
   for (const each of dependentsOf(scene, step, at)) scene.slots[slotKey(each.step, each.target)].stale = true;
 }
@@ -1486,7 +1513,7 @@ function filmStatus(project: Project): FakeStatus[] {
     rows.push({
       step, target: target({}), state, ready: !waiting.length && captionsDone, takes: slot?.takes.length ?? 0,
       selected: slot?.selected ?? null, message, seed: null, seed_from: null, needs: null, refusal: null, settings: {},
-      waits_for: NEEDS_WORK.includes(state) ? waiting : [], remade_after: [],
+      waits_for: NEEDS_WORK.includes(state) ? waiting : [], remade_after: [], other_model: null, made_from_other_model: [],
     });
   }
   return rows;
@@ -1515,9 +1542,14 @@ function nameOf(project: Project, at: FakeTarget): string {
   return [`scene ${at.scene}`, shot >= 0 && `Shot ${shot + 1}`, effect >= 0 && `Effect ${effect + 1}`].filter(Boolean).join(", ");
 }
 
-/** Whether a run or a redo of one step is for an output: any of the step's, or only its shot's or its sound effect's. */
+/**
+ * Whether a run or a redo of one step is for an output: any of the step's, or only its shot's or its sound effect's; for
+ * a redo that names its outputs, one of those while the take it's to replace is in use.
+ */
 const isOfStep = (job: FakeJob, row: FakeStatus) =>
   row.step === job.step &&
+  (!job.remake || job.remake.outputs.some((each) =>
+    each.shot === row.target.shot && (each.effect ?? null) === row.target.effect && each.take === row.selected)) &&
   (job.shot === null || row.target.shot === job.shot) &&
   (job.effect === null || row.target.effect === job.effect);
 
@@ -1571,7 +1603,7 @@ function startJob(): FakeJob {
 function enqueue(projectId: string, fieldsGiven: Partial<FakeJob>): FakeJob {
   const job: FakeJob = {
     ...{ id: jobs.length + 1, project_id: projectId, scene: null, kind: "run", step: null, shot: null, effect: null },
-    ...{ asset_kind: null, asset_id: null, asset_image: null, take: null, change: null, references: [], without: [] },
+    ...{ asset_kind: null, asset_id: null, asset_image: null, take: null, change: null, references: [], without: [], remake: null },
     ...{ status: "queued", cancel_requested: false, progress: [] },
     ...{ current: [], exclusive: false, waiting: [], error: null, failure: null },
     ...fieldsGiven,
@@ -2433,6 +2465,13 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         Object.assign(job, { status: "failed", current: [], exclusive: false, waiting: [], error, failure });
         return [200, job];
       }
+      // Another model was chosen for the step since, which nobody was shown: it makes nothing.
+      if (job.remake && modelOf(project, job.step!) !== job.remake.model) {
+        const now = `${stepOf(job.step!)!.label} is made with ${modelOf(project, job.step!)} now`;
+        const error = `${now}, so nothing more was made again with ${job.remake.model}`;
+        Object.assign(job, { status: "failed", current: [], exclusive: false, waiting: [], error });
+        return [200, job];
+      }
       const makeOne = (step: string, at: FakeTarget) => {
         const scene = job.scene === null ? null : sceneOf(project.id, job.scene);
         if (job.kind === "change_take") change(project, scene, job, at);
@@ -3098,7 +3137,9 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       }
       if (action !== "run_all" && !stepOf(step ?? "")) throw new HttpError(400, `Unknown step '${step}'`);
       const without = body.without_picture ? PROJECT_RULES.steps.filter((each) => each.from_picture).map((each) => each.name) : [];
-      return [202, enqueue(projectId, { scene: Number(number), kind: action, step, shot, effect, without })];
+      const remake = (body.remake ?? null) as FakeJob["remake"];
+      if (remake && (action !== "redo" || shot)) throw new HttpError(400, "Only a redo can name the outputs it makes again");
+      return [202, enqueue(projectId, { scene: Number(number), kind: action, step, shot, effect, without, remake })];
     },
     "active",
   ],
@@ -3215,7 +3256,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
               : null;
             return { step: "reference_image", target: at, state: made ? "done" : "pending", ready: !needs,
                      takes: made ? 1 : 0, selected: made ? 1 : null, message: null, needs, refusal: null, settings: {}, waits_for: [], remade_after: [],
-                     ...seedOf(project, "reference_image", at, null) };
+                     other_model: null, made_from_other_model: [], ...seedOf(project, "reference_image", at, null) };
           }),
         ),
       );

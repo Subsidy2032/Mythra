@@ -83,6 +83,8 @@ function status(step: string, target: Partial<Target> = {}, fields: Partial<Slot
     seed_from: null,
     waits_for: [],
     remade_after: [],
+    other_model: null,
+    made_from_other_model: [],
     ...fields,
   };
 }
@@ -903,10 +905,31 @@ it("describes jobs and targets in words, numbered by their places", () => {
   expect(describeJob(image, STEPS, NUMBERING)).toBe("Reference images · mara, side");
   const change = job({ scene: 2, kind: "change_take", step: "keyframe", shot: "shot_05", take: 3, change: "No water" });
   expect(describeJob(change, STEPS, NUMBERING)).toBe("Change of keyframe take 3 · Scene 1, Shot 2");
+  // One that names the outputs it makes again says how many.
+  const remake = { model: "fake/b", outputs: [{ shot: "shot_04", take: 1 }, { shot: "shot_05", take: 1 }] };
+  const again = job({ scene: 2, kind: "redo", step: "video", remake });
+  expect(describeJob(again, STEPS, NUMBERING)).toBe("2 new takes of video · Scene 1");
+  expect(describeJob({ ...again, remake: { ...remake, outputs: remake.outputs.slice(1) } }, STEPS, NUMBERING)).toBe(
+    "1 new take of video · Scene 1",
+  );
   // A shot of a script written before, whose outputs are left over.
   expect(describeJob(job({ scene: 2, kind: "redo", step: "video", shot: "shot_01" }), STEPS, NUMBERING)).toBe(
     "New take of video · Scene 1, Removed shot",
   );
+});
+
+it("queues of a redo that names its outputs only those, each while the take it's to replace is in use", () => {
+  const made = (shotId: string, selected = 1) => status("video", { shot: shotId }, { selected, takes: selected });
+  const outputs = [{ shot: "shot_01", take: 1 }, { shot: "shot_03", take: 1 }];
+  const again = job({ kind: "redo", step: "video", remake: { model: "fake/b", outputs } });
+  const shown = ["shot_01", "shot_02", "shot_03"].map((each) => cellState(made(each), [again]));
+  expect(shown).toEqual(["queued", "done", "queued"]);
+  // Another take in use by now, it's left as it is.
+  expect(cellState(made("shot_03", 2), [again])).toBe("done");
+  const effect = status("sound_effect", { shot: "shot_01", effect: "sfx_02" });
+  const named = (id: string) =>
+    job({ ...again, step: "sound_effect", remake: { model: "fake/b", outputs: [{ shot: "shot_01", effect: id, take: 1 }] } });
+  expect([cellState(effect, [named("sfx_01")]), cellState(effect, [named("sfx_02")])]).toEqual(["done", "queued"]);
 });
 
 it("sums up outputs by step, with their scenes", () => {

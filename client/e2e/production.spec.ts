@@ -1658,7 +1658,7 @@ test("a keyframe's takes are compared side by side, and one is used from there",
   expect(second!.x).toBeGreaterThan(first!.x + first!.width);
 
   // Each says how it was made, as the panel's list does.
-  await expect(compared(page, 1)).toContainText("Made by the model · fake/pretend");
+  await expect(compared(page, 1)).toContainText("Made by the model · fake/fake-image");
   await expect(compared(page, 1)).toContainText("$0.04");
   await expect(compared(page, 2)).toContainText("Uploaded");
   await expect(compared(page, 2)).toContainText("In use");
@@ -2098,6 +2098,170 @@ test("a step's model is changed for the whole project from an output's takes", a
   const saved = await call("GET", "/projects/night-signal");
   expect(saved.model_choices.keyframe).toEqual({ platform: "fake", model_id: "fake-image-wide" });
   expect(saved.model_choices.reference_image).toEqual({ platform: "fake", model_id: "fake-image" });
+});
+
+// The ↻ beside a step, which makes again what another model made, and the question it asks.
+const stripStep = (page: Page, label: string) =>
+  page.getByRole("navigation", { name: "Steps" }).getByRole("listitem").filter({ hasText: label });
+const remakeOf = (page: Page, label: string) => page.getByRole("button", { name: `${label} made by another model`, exact: true });
+const remaking = (page: Page) => page.getByRole("dialog", { name: "Make these again with keyed/keyed-video?" });
+const KEYED = { platform: "keyed", model_id: "keyed-video" };
+
+/** Scene 1 made whole, with another video model that can run, and chosen since unless said otherwise. */
+async function producedThenSwitched(request: APIRequestContext, { switched = true } = {}) {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await call("PUT", "/settings/keys/keyed", { data: { key: "good-key-1234" } });
+  if (switched) await call("PUT", "/projects/night-signal/models/video", { data: KEYED });
+  return call;
+}
+
+/** Each of scene 1's videos: its take in use, and how many it has. */
+async function videoTakes(request: APIRequestContext) {
+  const { slots } = (await apiState(request)).scenes["night-signal"][1];
+  return ["shot_01", "shot_02"].map((shot) => [slots[`video/${shot}`].selected, slots[`video/${shot}`].takes.length]);
+}
+
+const remakeJobs = async (request: APIRequestContext) =>
+  (await apiState(request)).jobs.filter((job: { kind: string }) => job.kind === "redo");
+
+test("the videos another model made are listed with their price, and only those ticked are made again", async ({ page, request }) => {
+  await producedThenSwitched(request, { switched: false });
+  await openScene(page);
+  await expect(stripStep(page, "Video")).toContainText("2/2");
+  await expect(remakeOf(page, "Video")).toHaveCount(0);
+
+  // The model is chosen where a video's takes are, which says where the others are made again.
+  await shots(page).nth(2).getByRole("link", { name: "Video: Done, take 1" }).click();
+  await drawer(page).getByLabel(/^Video model/).selectOption("keyed/keyed-video");
+  await expect(drawer(page)).toContainText("To make a scene's again with the new model, use ↻ by the step");
+  await expect(remakeOf(page, "Video")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+
+  await expect(remakeOf(page, "Video")).toHaveAttribute(
+    "title", "2 made by another model: choose which to make again with keyed/keyed-video",
+  );
+  await expect(remakeOf(page, "Keyframe")).toHaveCount(0);
+  await remakeOf(page, "Video").click();
+  const question = remaking(page);
+  await expect(question.getByRole("checkbox")).toHaveCount(2);
+  await expect(question.getByRole("group", { name: "Video made by fake/fake-video" })).toBeVisible();
+  await expect(question.getByRole("checkbox", { name: "Shot 1 about $0.80" })).toBeChecked();
+  await expect(question).toContainText("That's about $1.60, at one take of each.");
+  await expect(question).toContainText(
+    "The new takes can put out of date: Lip sync and Scene, in scene 1. Making them again calls their models, at a cost.",
+  );
+
+  await question.getByRole("checkbox", { name: /^Shot 1/ }).uncheck();
+  await expect(question).toContainText("That's about $0.80, at one take of each.");
+  await question.getByRole("button", { name: "Make 1 again" }).click();
+  await expect(jobsBar(page)).toContainText("1 new take of video · Scene 1");
+  // Only the one ticked is on its way.
+  await expect(shots(page).nth(1).getByRole("link", { name: "Video: Done, take 1" })).toBeVisible();
+  await expect(shots(page).nth(2).getByRole("link", { name: /^Video: Queued/ })).toBeVisible();
+  const [job] = await remakeJobs(request);
+  expect([job.step, job.shot, job.remake]).toEqual([
+    "video", null, { model: "keyed/keyed-video", outputs: [{ shot: "shot_02", effect: null, take: 1 }] },
+  ]);
+
+  await moveJobs(request, "finish");
+  await expect(shots(page).nth(2).getByRole("link", { name: "Video: Done, take 2" })).toBeVisible();
+  expect(await videoTakes(request)).toEqual([[1, 1], [2, 2]]);
+  // The other one still is another model's.
+  await expect(remakeOf(page, "Video")).toHaveAttribute("title", /^1 made by another model/);
+});
+
+test("nothing is made again without a tick, or by \"Not now\"", async ({ page, request }) => {
+  await producedThenSwitched(request);
+  await openScene(page);
+  await remakeOf(page, "Video").click();
+  const ticks = remaking(page).getByRole("checkbox");
+  await ticks.first().uncheck();
+  await ticks.last().uncheck();
+  await expect(remaking(page).getByRole("button", { name: "Make again" })).toBeDisabled();
+  await expect(remaking(page)).not.toContainText("at one take of each");
+  await remaking(page).getByRole("button", { name: "Not now" }).click();
+  await expect(remaking(page)).toHaveCount(0);
+
+  // Asked again, it starts with everything ticked.
+  await remakeOf(page, "Video").click();
+  await expect(remaking(page).getByRole("button", { name: "Make 2 again" })).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await expect(remaking(page)).toHaveCount(0);
+  expect(await remakeJobs(request)).toEqual([]);
+});
+
+test("a video uploaded while it's asked what to make again is left in use", async ({ page, request }) => {
+  const call = await producedThenSwitched(request);
+  await openScene(page);
+  await remakeOf(page, "Video").click();
+  await expect(remaking(page).getByRole("checkbox")).toHaveCount(2);
+  // From another tab.
+  await uploadTakes(call, "video/takes?shot=shot_01", 1);
+
+  await remaking(page).getByRole("button", { name: "Make 2 again" }).click();
+  await expect(jobsBar(page)).toContainText("2 new takes of video · Scene 1");
+  await moveJobs(request, "finish");
+
+  await expect(shots(page).nth(2).getByRole("link", { name: "Video: Done, take 2" })).toBeVisible();
+  // Two takes each: the upload, still in use, and the one made for the other shot.
+  expect(await videoTakes(request)).toEqual([[2, 2], [2, 2]]);
+  const { slots } = (await apiState(request)).scenes["night-signal"][1];
+  expect(slots["video/shot_01"].takes.map((take: { source: string }) => take.source)).toEqual(["generated", "uploaded"]);
+});
+
+test("a question that's open keeps what it asked while the page loads again, and another model since makes nothing", async ({
+  page,
+  request,
+}) => {
+  const call = await producedThenSwitched(request);
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "music" } });
+  await openScene(page);
+  await expect(jobsBar(page)).toContainText("music");
+  await remakeOf(page, "Video").click();
+  await remaking(page).getByRole("checkbox", { name: /^Shot 2/ }).uncheck();
+
+  // The model that made them is chosen again elsewhere, so nothing is offered once the page has loaded again.
+  await call("PUT", "/projects/night-signal/models/video", { data: { platform: "fake", model_id: "fake-video" } });
+  await moveJobs(request, "finish");
+  await expect(jobsBar(page)).toHaveCount(0);
+  await expect(remaking(page).getByRole("checkbox", { name: /^Shot 2/ })).not.toBeChecked();
+  await remaking(page).getByRole("button", { name: "Make 1 again" }).click();
+
+  await expect(jobsBar(page)).toContainText("1 new take of video · Scene 1");
+  await moveJobs(request, "finish");
+  await expect(failedLine(page)).toHaveText(
+    "1 new take of video · Scene 1 failed: Video is made with fake/fake-video now, so nothing more was made again with keyed/keyed-video",
+  );
+  expect(await videoTakes(request)).toEqual([[1, 1], [1, 1]]);
+  await expect(remakeOf(page, "Video")).toHaveCount(0);
+});
+
+test("what another model made waits for a run of the scene, which would go on from the new takes", async ({ page, request }) => {
+  const call = await producedThenSwitched(request);
+  await openScene(page);
+  await expect(remakeOf(page, "Video")).toBeEnabled();
+  await remakeOf(page, "Video").click();
+  await expect(remaking(page).getByRole("button", { name: "Make 2 again" })).toBeEnabled();
+  await page.keyboard.press("Escape");
+
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await page.reload();
+  await expect(remakeOf(page, "Video")).toBeDisabled();
+  await expect(remakeOf(page, "Video")).toHaveAttribute("title", /^Wait until the run of the scene is done/);
+  await moveJobs(request, "finish");
+  await expect(remakeOf(page, "Video")).toBeEnabled();
+
+  // One that starts elsewhere while the question is open holds it up too, once the page has heard of it.
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "music" } });
+  await page.reload();
+  await remakeOf(page, "Video").click();
+  await expect(remaking(page).getByRole("button", { name: "Make 2 again" })).toBeEnabled();
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await moveJobs(request, "finish");
+  await expect(remaking(page).getByRole("button", { name: "Make 2 again" })).toBeDisabled();
+  await expect(remaking(page)).toContainText("Wait until the run of the scene is done");
+  expect((await remakeJobs(request)).filter((job: { remake: unknown }) => job.remake)).toEqual([]);
 });
 
 test("a video is still changed by a default model its client dropped, which can't be chosen again", async ({ page, request }) => {

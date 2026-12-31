@@ -1446,6 +1446,8 @@ function ModelChoice({
       <p className={controls.hint}>
         The next take is the new model&apos;s. Takes made stay in use, unless the new model is asked something else (such
         as fewer reference images or other clip lengths), which makes them out of date.
+        {(step.scope === "shot" || step.scope === "effect") &&
+          " To make a scene's again with the new model, use ↻ by the step, over the scene's shots."}
       </p>
     </div>
   );

@@ -1035,6 +1035,27 @@ test('a "Stop" the API answers for no job says so, and doesn\'t load the page ag
   ]);
 });
 
+test('"Stop" can\'t be asked twice while the page hasn\'t heard that the jobs were asked', async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await moveJobs(request, "start");
+  await openScene(page);
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1, Shot 1");
+  // No check tells the page, and the answer to "Stop" waits.
+  await page.route(CHECKS, (route) => route.abort());
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  await page.route(/\/live\/[^/]+\/stop/, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await jobsBar(page).getByRole("button", { name: "Stop" }).click();
+  await expect(jobsBar(page).getByRole("button", { name: "Stopping…" })).toBeDisabled();
+  answer();
+  await page.unroute(CHECKS);
+  await expect(jobsBar(page).getByRole("button", { name: "Stopping once these finish…" })).toBeDisabled();
+});
+
 test('a "Stop" that doesn\'t reach the client\'s server says so, and can be asked again', async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
@@ -1064,7 +1085,7 @@ test('what a "Stop" couldn\'t do isn\'t said beside the session\'s end', async (
   const told = jobsBar(page).getByRole("alert");
   await expect(told).toHaveText("The job couldn't be asked to stop. Try again in a moment.");
 
-  // The next check is refused: "Stop" would only lead to the login page, so the bar says that alone.
+  // The next check is refused: another "Stop" would be too, so the bar says that alone.
   await endSession(context, request);
   await expect(told).toHaveText(SESSION_ENDED);
 });

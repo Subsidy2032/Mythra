@@ -127,7 +127,7 @@ export function ScriptForm({
   // What the last save said when a newer script was opened: it was about the script that's gone.
   const [past, setPast] = useState(state);
   const unsaved = scriptChanged(started, input);
-  useLeaveWarning(unsaved);
+  useLeaveWarning(unsaved, { saving: pending });
   // Compared field by field, unlike unsaved: opening another script also loses what wouldn't be sent, such as the words
   // of a last frame that's off.
   const untouched = sameValue(started, input);
@@ -199,7 +199,7 @@ export function ScriptForm({
         autoComplete="off"
       >
         <header>
-          <LeaveLink href={back} className={styles.back} unsaved={unsaved} saving={pending}>
+          <LeaveLink href={back} className={styles.back}>
             ← <bdi>{projectTitle}</bdi>, {names.scene} {place}
           </LeaveLink>
           <p className={controls.eyebrow}>
@@ -300,12 +300,7 @@ export function ScriptForm({
                     <p key={failed} role={told.news ? "alert" : undefined} data-testid="script-failed">
                       {script ? "Writing another take of the script failed" : "Writing the script failed"}: {failed}
                     </p>
-                    <LeaveLink
-                      href={`${back}?output=script`}
-                      className={controls.secondary}
-                      unsaved={unsaved}
-                      saving={pending}
-                    >
+                    <LeaveLink href={`${back}?output=script`} className={controls.secondary}>
                       See its takes
                     </LeaveLink>
                   </div>
@@ -342,7 +337,7 @@ export function ScriptForm({
           error={invalid ?? (state === past ? undefined : state?.error)}
           summary={`${input.shots.length} shot${input.shots.length === 1 ? "" : "s"}${busy ? " · wait until the script being written is done to save" : ""}`}
         >
-          <LeaveLink href={back} className={controls.secondary} unsaved={unsaved} saving={pending}>
+          <LeaveLink href={back} className={controls.secondary}>
             Cancel
           </LeaveLink>
           <button type="submit" className={controls.primary} disabled={pending || busy || refusal !== null}>

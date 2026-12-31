@@ -1768,6 +1768,28 @@ test("the script editor's cancel and its link back ask first, and leaving saves 
   expect((await apiState(request)).scenes["night-signal"]["1"].slots.script.takes).toHaveLength(1);
 });
 
+test("the app bar's links ask before leaving the script editor with a change, and not without", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  await openScene(page);
+  const first = await openScript(page);
+  const bar = page.getByRole("banner");
+  await first.getByLabel("What happens").fill("The lighthouse at dawn");
+  for (const name of ["Mythra", "Settings"]) {
+    await bar.getByRole("link", { name }).click();
+    await expect(leaving(page)).toContainText("Your changes aren't saved: leaving loses what's filled in here.");
+    await leaving(page).getByRole("button", { name: "Keep editing" }).click();
+    await expect(first.getByLabel("What happens")).toHaveValue("The lighthouse at dawn");
+  }
+  await bar.getByRole("link", { name: "Settings" }).click();
+  await leaving(page).getByRole("button", { name: "Leave" }).click();
+  await expect(page).toHaveURL("/settings");
+  expect((await apiState(request)).scenes["night-signal"]["1"].slots.script.takes).toHaveLength(1);
+
+  await openScript(page);
+  await bar.getByRole("link", { name: "Mythra" }).click();
+  await expect(page).toHaveURL("/");
+});
+
 test("the script editor's cancel goes at once when what was typed is taken back", async ({ page, request }) => {
   await project(request, { scripted: true });
   await openScene(page);

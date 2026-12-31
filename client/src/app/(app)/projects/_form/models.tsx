@@ -1,9 +1,8 @@
 "use client";
 
-import Link from "next/link";
-
 import { useDemo } from "@/components/demo";
 import { Icon } from "@/components/icon";
+import { LeaveLink } from "@/components/leave-link";
 import { ModelOptions } from "@/components/model-options";
 import { Section } from "@/components/section";
 import type { Model } from "@/lib/api";
@@ -77,8 +76,9 @@ export function ModelChooser({
         ) : (
           <>
             Which model makes each part of the movie, and the seed it makes everything with. A model that can&apos;t run
-            here says why: a provider&apos;s need its API key, set in <Link href="/settings#api-keys">Settings</Link>, and
-            most local ones need libraries this server may not have.
+            here says why: a provider&apos;s need its API key, set in{" "}
+            <LeaveLink href="/settings#api-keys">Settings</LeaveLink>, and most local ones need libraries this server may
+            not have.
           </>
         )
       }

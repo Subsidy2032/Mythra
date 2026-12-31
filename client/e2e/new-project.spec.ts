@@ -242,6 +242,84 @@ test("cancel on an untouched form goes home at once", async ({ page }) => {
   await expect(page).toHaveURL("/");
 });
 
+/** The links out of the form's page besides Cancel: the app bar's, and the Settings link in the Models hint. */
+const waysOut = (page: Page) => [
+  { link: page.getByRole("banner").getByRole("link", { name: "Mythra" }), leadsTo: "/" },
+  { link: page.getByRole("banner").getByRole("link", { name: "Settings" }), leadsTo: "/settings" },
+  {
+    link: page.getByRole("region", { name: "Models" }).getByRole("link", { name: "Settings" }),
+    leadsTo: "/settings#api-keys",
+  },
+];
+
+test("the app bar's links and the Models hint's ask first, as cancel does", async ({ page }) => {
+  await openForm(page);
+  await fillProject(page);
+  const asked = page.getByRole("dialog", { name: "Leave without saving?" });
+  for (const { link } of waysOut(page)) {
+    await link.click();
+    await expect(asked).toContainText("The project isn't created yet: leaving loses what's filled in here.");
+    await asked.getByRole("button", { name: "Keep editing" }).click();
+    await expect(asked).toBeHidden();
+    await expect(page).toHaveURL("/new-project");
+    await expect(page.getByLabel(/^Title/)).toHaveValue("Night Signal");
+  }
+});
+
+test("leaving by them goes where each leads, and creates nothing", async ({ page, request }) => {
+  await openForm(page);
+  for (const { link, leadsTo } of waysOut(page)) {
+    await page.goto("/new-project");
+    await fillProject(page);
+    await link.click();
+    await page.getByRole("dialog", { name: "Leave without saving?" }).getByRole("button", { name: "Leave" }).click();
+    await expect(page).toHaveURL(leadsTo);
+  }
+  expect((await apiState(request)).projects).toEqual([]);
+});
+
+test("they leave an untouched form at once", async ({ page }) => {
+  await openForm(page);
+  for (const { link, leadsTo } of waysOut(page)) {
+    await page.goto("/new-project");
+    await link.click();
+    await expect(page).toHaveURL(leadsTo);
+  }
+});
+
+test("the app bar says that a suggestion not used yet would cost again to make", async ({ page }) => {
+  await openForm(page);
+  await page.getByLabel(/^Premise/).fill("A keeper.");
+  await page.getByRole("button", { name: "Suggest style" }).click();
+  await expect(page.getByRole("group", { name: "Suggested style" })).toContainText("Suggested style");
+  await page.getByRole("banner").getByRole("link", { name: "Mythra" }).click();
+  await expect(page.getByRole("dialog", { name: "Leave without saving?" })).toContainText(
+    "leaving loses what's filled in here, and suggestions not used yet would cost again to make.",
+  );
+});
+
+test("a question asked while the project is being created goes with the form", async ({ page }) => {
+  await openForm(page);
+  await fillProject(page);
+  // The save is held until the question has been asked.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/new-project", async (route) => {
+    if (route.request().method() === "POST") await held;
+    await route.continue();
+  });
+  await page.getByRole("button", { name: "Create project" }).click();
+  await page.getByRole("banner").getByRole("link", { name: "Mythra" }).click();
+  const asked = page.getByRole("dialog", { name: "Leave without saving?" });
+  await expect(asked).toContainText("still being created");
+  release();
+  await expect(page).toHaveURL("/projects/night-signal");
+  await expect(asked).toHaveCount(0);
+  // Nothing is unsaved any more, so the app bar just goes.
+  await page.getByRole("banner").getByRole("link", { name: "Mythra" }).click();
+  await expect(page).toHaveURL("/");
+});
+
 test("doesn't ask before leaving an untouched form", async ({ page }) => {
   await openForm(page);
   expect(await asksBeforeLeaving(page)).toBe(false);

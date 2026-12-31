@@ -6,8 +6,9 @@ import controls from "./controls.module.css";
 
 /**
  * Asks before doing something that can't be taken back, such as deleting a scene (danger), or that costs, such as
- * running one. trigger renders what opens it, given the function that does. The cancel button is focused first, so
- * Enter (or Escape) keeps things as they are.
+ * running one. trigger renders what opens it, given the function that does. Without one it asks as soon as it's
+ * rendered, and onClose says when it's answered, either way, for what rendered it to take it away. The cancel button is
+ * focused first, so Enter (or Escape) keeps things as they are.
  */
 export function ConfirmDialog({
   trigger,
@@ -17,8 +18,9 @@ export function ConfirmDialog({
   cancel = "Keep",
   danger = true,
   onConfirm,
+  onClose,
 }: {
-  trigger: (open: () => void) => ReactNode;
+  trigger?: (open: () => void) => ReactNode;
   title: string;
   children: ReactNode;
   // The confirming button's label, such as "Remove".
@@ -26,17 +28,26 @@ export function ConfirmDialog({
   cancel?: string;
   danger?: boolean;
   onConfirm: () => void;
+  onClose?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(!trigger);
   useEffect(() => {
     if (open && !dialog.current?.open) dialog.current?.showModal();
   }, [open]);
   return (
     <>
-      {trigger(() => setOpen(true))}
-      <dialog ref={dialog} className={controls.dialog} aria-labelledby={heading} onClose={() => setOpen(false)}>
+      {trigger?.(() => setOpen(true))}
+      <dialog
+        ref={dialog}
+        className={controls.dialog}
+        aria-labelledby={heading}
+        onClose={() => {
+          setOpen(false);
+          onClose?.();
+        }}
+      >
         <h3 id={heading}>{title}</h3>
         <div className={controls.dialogBody}>{children}</div>
         {/* Buttons rather than a form with method="dialog": the dialog may be inside another form. */}

@@ -57,7 +57,8 @@ def log_event(
 
 
 class TextFormatter(logging.Formatter):
-    """`2026-10-16 11:05:01 INFO server.production.pipeline: step finished scene=1 take=2`"""
+    """`2026-10-16 11:05:01 INFO server.production.pipeline: step finished scene=1 take=2`, and under it the traceback
+    of a record that has one, each of its lines after four spaces."""
 
     def format(self, record: logging.LogRecord) -> str:
         time = datetime.fromtimestamp(record.created).strftime("%Y-%m-%d %H:%M:%S")
@@ -116,10 +117,17 @@ def _text_value(value: Any) -> str:
     return text
 
 
+# What each line of a traceback starts with in the text format; a line of the log's own starts with its time.
+_TRACEBACK_INDENT = "    "
+
+
 def _text_traceback(text: str) -> str:
-    """A traceback as the text format writes it: its lines and tabs as they are, and every other character that isn't
-    printable as JSON's escape for it, as in a value, since an exception's message can have the same text in it."""
-    return "".join(
+    """A traceback as the text format writes it: each of its lines after four spaces, its tabs as they are, and every
+    other character that isn't printable as JSON's escape for it, as in a value, since an exception's message can have
+    the same text in it. A line of the log's own starts with its time, so what follows a line break in a message, or
+    in a note added to it, is still a line of the traceback, whatever it says."""
+    escaped = "".join(
         character if character.isprintable() or character in "\n\t" else json.dumps(character)[1:-1]
         for character in text
     )
+    return _TRACEBACK_INDENT + escaped.replace("\n", "\n" + _TRACEBACK_INDENT)

@@ -36,19 +36,21 @@ class Standing(NamedTuple):
     plan: Plan | None = None
 
 
-def output_state(ctx: "StepContext", step: Step, target: Target) -> Standing:
-    """Where an output stands."""
+def output_state(ctx: "StepContext", step: Step, target: Target, *, but_for_error: bool = False) -> Standing:
+    """Where an output stands. but_for_error: where it would if its last run hadn't failed, such as done while the take
+    in use is still what its step would make, though another one was refused."""
     try:
         plan, refusal = ctx.plan(step, target), None
     except StepError as error:
         plan, refusal = None, str(error)
-    return _standing(ctx, step, target, plan, refusal)._replace(plan=plan)
+    error = None if but_for_error else ctx.slot(step.NAME, target).error
+    return _standing(ctx, step, target, plan, refusal, error)._replace(plan=plan)
 
 
 def _standing(
-    ctx: "StepContext", step: Step, target: Target, plan: Plan | None, refusal: str | None
+    ctx: "StepContext", step: Step, target: Target, plan: Plan | None, refusal: str | None, error: str | None
 ) -> Standing:
-    """Where an output stands, by its step's plan, or what the plan refuses."""
+    """Where an output stands, by its step's plan, or what the plan refuses, and why its last run failed, if it did."""
     slot = ctx.slot(step.NAME, target)
 
     def made_from_plan(recorded: str) -> bool:
@@ -57,16 +59,16 @@ def _standing(
     # What the scene does without isn't made; one that's done stays so, for when it's put back.
     unneeded = step.unneeded(ctx, target)
     if unneeded is not None:
-        made = slot.selected_take() if slot.error is None else None
+        made = slot.selected_take() if error is None else None
         kept = made is not None and made_from_plan(made.input_hash)
         return Standing("done", None) if kept else Standing("skipped", unneeded)
     # What the plan says isn't needed is skipped from the start, saying why, without a run having to find out;
     # a take still in use from before is stale, so a run clears it.
     if plan is not None and plan.skip_reason is not None:
         return Standing("stale" if slot.selected is not None else "skipped", plan.skip_reason)
-    if slot.error is not None:
+    if error is not None:
         # What keeps it from being made now, before why its last run failed, which is said again once it can be.
-        return Standing("failed", refusal or slot.error, refusal)
+        return Standing("failed", refusal or error, refusal)
     if slot.skipped_hash is not None:
         return Standing("skipped" if made_from_plan(slot.skipped_hash) else "stale", refusal, refusal)
     take = slot.selected_take()

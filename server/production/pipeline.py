@@ -286,12 +286,14 @@ class SceneSummary:
     script: ScriptInUse | None
     # What keeps its assembled video in use from being up to date: the steps, in order, with outputs that need work and
     # that it's made from, directly or through others that don't, and its own step while it has to be put together
-    # again. Empty while it's up to date; None while none is in use. The whole film joins the video in use either way,
-    # so this is how a page tells that the film shows the scene as it was.
+    # again. An output that only failed at another take isn't among them, since the one in use is what its step would
+    # make. Empty while it's up to date; None while none is in use. The whole film joins the video in use either way, so
+    # this is how a page tells that the film shows the scene as it was.
     video_behind: list[str] | None
     # Whether bringing that video up to date can cost something: whether anything in the scene that needs work, or that
-    # may have to be made again because of it, is made by a model that isn't free, or at a price that isn't known.
-    # False while it's behind nothing.
+    # may have to be made again because of it, is made by a model that isn't free, or at a price that isn't known, or
+    # with the script to be written again, whether any step's model isn't free (costs.can_cost). False while it's behind
+    # nothing.
     update_can_cost: bool
 
 
@@ -1361,7 +1363,7 @@ class Pipeline:
                 in_use = ScriptInUse(written.selected, written.state, script.rules)
             keyframes = ctx.workflow.step("keyframe").targets(ctx) if ctx.workflow.uses("keyframe") else []
             cover = next((target.shot for target in keyframes if ctx.selected_take("keyframe", target)), None)
-            video_behind = _video_behind(statuses)
+            video_behind = _video_behind(ctx, statuses)
             summaries.append(
                 SceneSummary(
                     number=number,
@@ -3348,17 +3350,34 @@ def _project_steps(ctx: StepContext) -> list[Step]:
     return [step for step in ctx.workflow.steps if step.SCOPE == "project"]
 
 
-def _video_behind(statuses: list[SlotStatus]) -> list[str] | None:
+def _video_behind(ctx: StepContext, statuses: list[SlotStatus]) -> list[str] | None:
     """The steps that a scene's assembled video in use is behind (SceneSummary.video_behind), from the statuses of all
     the scene's outputs, in step order."""
     video = next((status for status in statuses if status.step == AssemblyStep.NAME), None)
     if video is None or video.selected is None:
         return None
-    behind = {video.step} if video.state in NEEDS_WORK else set()
-    # Read from what it's made from rather than its own remade_after, which is only said while it's done.
-    for status in statuses:
-        if output_key(status.step, status.target, video.target.scene) in video.made_from:
-            behind |= {status.step} if status.state in NEEDS_WORK else {each.step for each in status.remade_after}
+
+    def needs_work(status: SlotStatus) -> bool:
+        if status.state != "failed":
+            return status.state in NEEDS_WORK
+        step = ctx.workflow.step(status.step)
+        return output_state(ctx, step, status.target, but_for_error=True).state in NEEDS_WORK
+
+    by_key = {output_key(status.step, status.target, video.target.scene): status for status in statuses}
+    behind = {video.step} if needs_work(video) else set()
+    # What it's made from, and what that is made from, as far as what needs work: what's behind that comes with it.
+    looked_at: set[str] = set()
+    to_look_at = [*video.made_from]
+    while to_look_at:
+        key = to_look_at.pop()
+        status = by_key.get(key)
+        if status is None or key in looked_at:
+            continue
+        looked_at.add(key)
+        if needs_work(status):
+            behind.add(status.step)
+        else:
+            to_look_at += status.made_from
     return [step for step in dict.fromkeys(status.step for status in statuses) if step in behind]
 
 

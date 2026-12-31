@@ -159,6 +159,10 @@ class Prices:
         entry = self._platforms.get(platform)
         return None if entry is None else entry.billing
 
+    def costs_nothing(self, platform: str) -> bool:
+        """Whether the platform's models cost nothing, whatever they're asked."""
+        return self.billing(platform) in ("free", "fake")
+
     def platform(self, platform: str) -> PlatformPrices | None:
         """The platform's entry in use: its own, else the file's."""
         return self._platforms.get(platform)

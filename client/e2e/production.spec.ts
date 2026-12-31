@@ -724,8 +724,8 @@ test("a film that's done says which scenes it shows as they were before a change
   await page.reload();
   await expect(film).toContainText(
     "Scenes 1 and 2 aren't up to date: the film shows them as they were last put together. Make what needs work on " +
-      "their pages, then make the film again. That can cost something for scene 2: its page says how much before " +
-      "anything is made.",
+      "their pages, then make the film again. That can cost something for scene 2: its page says how much, as far " +
+      "as that's known, before anything is made.",
   );
   // Looking at the page makes nothing.
   expect((await apiState(request)).jobs).toEqual(jobs);
@@ -737,7 +737,8 @@ test("a film that's done says which scenes it shows as they were before a change
   await expect(film).toContainText("Out of date");
   await expect(film).toContainText(
     "Scene 2 isn't up to date: the film would show it as it was last put together. Make what needs work on its page, " +
-      "then make the film again. That can cost something: its page says how much before anything is made.",
+      "then make the film again. That can cost something: its page says how much, as far as that's known, " +
+      "before anything is made.",
   );
   await expect(film.getByRole("button", { name: "Make it again" })).toBeVisible();
 
@@ -751,6 +752,48 @@ test("a film that's done says which scenes it shows as they were before a change
   await page.reload();
   await expect(film.getByRole("link", { name: /Done/ })).toBeVisible();
   await expect(film).not.toContainText("up to date");
+});
+
+test("a new take that fails says nothing of a scene that the film shows as it is", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await call("POST", "/projects/night-signal/film/jobs");
+  await moveJobs(request, "finish");
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "video", shot: "shot_01" } });
+  await moveJobs(request, "fail", "The provider refused it.");
+  await openScene(page);
+  await page.goto("/projects/night-signal");
+  await expect(page.getByRole("link", { name: /Scene 01/ })).toContainText("1 failed");
+  const film = page.getByRole("region", { name: "The whole film", exact: true });
+  await expect(film.getByRole("link", { name: /Done/ })).toBeVisible();
+  await expect(film).not.toContainText("up to date");
+});
+
+test("a film that waits for its scenes says it was made before they changed, for whoever downloads it", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await call("POST", "/projects/night-signal/scenes", { data: { direction: "The ship answers" } });
+  await openScene(page);
+  await page.goto("/projects/night-signal");
+  const film = page.getByRole("region", { name: "The whole film", exact: true });
+  // There's no film yet for it to be said of.
+  await expect(film).toContainText("Scene 2 needs putting together first.");
+  await expect(film).not.toContainText("made before");
+
+  await produceScene(call, request, 2);
+  await call("POST", "/projects/night-signal/film/jobs");
+  await moveJobs(request, "finish");
+  const cut = { fade_seconds: 0, black_seconds: 0 };
+  await call("PUT", "/projects/night-signal/scenes/1/edges", { data: { opening: cut, ending: cut } });
+  await call("POST", "/projects/night-signal/scenes", { data: { direction: "The lamp goes out" } });
+  await page.reload();
+
+  // Scene 1 as it was, and no scene 3: each is named once.
+  const said =
+    "This film was made before the latest changes. Scenes 1 and 3 need putting together first, to make the film again.";
+  await expect(film).toContainText(said);
+  await expect(film.getByRole("link", { name: "1", exact: true })).toHaveCount(1);
+  await expect(film.getByRole("group", { name: "Download" })).toHaveAccessibleDescription(said);
 });
 
 test("a series of clips isn't put together as one", async ({ page, request }) => {

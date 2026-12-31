@@ -226,6 +226,14 @@ def test_a_project_that_isnt_there_is_a_404_on_every_route_that_reads_or_deletes
         assert "'no-such-film'" in response.json()["detail"], (method, path)
 
 
+def read_from_the_query(dependant) -> list[str]:
+    """The names a route, or any check under it, reads from the query."""
+    names = [field.name for field in dependant.query_params]
+    for under_it in dependant.dependencies:
+        names += read_from_the_query(under_it)
+    return names
+
+
 def test_every_route_under_a_project_names_it_as_the_checks_read_it():
     # project_in_path and a guest's require_own_project go by the path's project_id: a route that named its project
     # otherwise would be read by neither.
@@ -234,6 +242,10 @@ def test_every_route_under_a_project_names_it_as_the_checks_read_it():
             assert "/projects/{" not in route.path or route.path.startswith("/projects/{project_id}"), route.path
             # A public module's routes have no checks, so none of them is under a project.
             assert not (getattr(module, "PUBLIC", False) and "{project_id}" in route.path), route.path
+            # Nor is a project named beside the path: a project_id that a route or one of its checks took where the
+            # path has none would be read from the query, which neither check looks at.
+            assert isinstance(route, APIRoute)
+            assert "project_id" not in read_from_the_query(route.dependant), route.path
     assert len(PROJECT_ROUTES) == 105
 
 

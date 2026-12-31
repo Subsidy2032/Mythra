@@ -361,7 +361,10 @@ def test_text_no_projects_id_can_be_answers_a_guest_as_it_answers_anyone(pipelin
         assert client.get(f"/projects/{longest}", headers=first).json()["id"] == longest
         # A suggestion names its project in the body, where text that isn't an ID is refused as for anyone.
         suggest = {"field": "premise", "draft": {}, "project_id": "\x00"}
-        assert client.post("/suggestions", json=suggest, headers=first).status_code == 422
+        refused = client.post("/suggestions", json=suggest, headers=first)
+        assert refused.status_code == 422
+        # And for that, not for something else in what was sent.
+        assert [each["loc"] for each in refused.json()["detail"]] == [["body", "project_id"]]
 
 
 def test_a_demo_refuses_text_the_database_cant_hold_from_anyone(pipeline, queue, users, suffix):

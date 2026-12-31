@@ -4,6 +4,7 @@ import {
   allStopping,
   alsoFollowing,
   anyEnded,
+  asksAgain,
   canAskAgain,
   dismissed,
   heard,
@@ -119,6 +120,17 @@ it("can ask a job to stop again while it's unfinished and wasn't asked, if the l
 it("takes a refused session for where a page would send the person, and any other answer for nothing about it", () => {
   expect([refusalOf(401), refusalOf(403)]).toEqual(["/login", "/change-password"]);
   expect([200, 404, 409, 500, 502].map(refusalOf)).toEqual([null, null, null, null, null]);
+});
+
+it("asks again by itself with a session, and while refused only after a check that got no answer", () => {
+  // With a session: whatever the check came to, but a refusal.
+  expect([null, 200, 404, 500].map((status) => asksAgain(null, status))).toEqual([true, true, true, true]);
+  expect([asksAgain(null, 401), asksAgain(null, 403)]).toEqual([false, false]);
+  // Refused: a request that failed, an answer that can't be read, or a server's failure says nothing of the session.
+  expect([null, 200, 500, 502, 503, 504].map((status) => asksAgain("/login", status))).toEqual(Array(6).fill(true));
+  expect(asksAgain("/change-password", 500)).toBe(true);
+  // Refused again, or an answer that would come again: a project that isn't the person's any more.
+  expect([401, 403, 404, 422].map((status) => asksAgain("/login", status))).toEqual([false, false, false, false]);
 });
 
 it("stops at a refused session, keeping what it followed, until a check is answered or the page loads again", () => {

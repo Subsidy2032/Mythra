@@ -90,9 +90,9 @@ export async function applyRules(
   );
 }
 
-/** Moves a scene in the story: directly before another, by number, or with null, after the last. */
-export async function moveScene(projectId: string, scene: number, before: number | null): Promise<ActionState> {
-  return act((token) => setScenePlace(token, projectId, scene, before));
+/** Moves a scene in the story: directly after another, by number, or with null, before the first. */
+export async function moveScene(projectId: string, scene: number, after: number | null): Promise<ActionState> {
+  return act((token) => setScenePlace(token, projectId, scene, after));
 }
 
 /** Puts a scene in the project's trash back where it was among its scenes, with all that was made for it. */

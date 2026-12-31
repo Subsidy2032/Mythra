@@ -1585,11 +1585,11 @@ export function getScene(token: string, projectId: string, scene: number): Promi
 }
 
 /**
- * Moves a scene in the story: directly before another, by number, or with null, after the last. Only the whole film
+ * Moves a scene in the story: directly after another, by number, or with null, before the first. Only the whole film
  * goes out of date.
  */
-export function setScenePlace(token: string, projectId: string, scene: number, before: number | null): Promise<void> {
-  return request(`${scenesPath(projectId)}/${scene}/place`, { method: "PUT", token, body: { before } });
+export function setScenePlace(token: string, projectId: string, scene: number, after: number | null): Promise<void> {
+  return request(`${scenesPath(projectId)}/${scene}/place`, { method: "PUT", token, body: { after } });
 }
 
 /** Moves a scene to the project's trash, with its takes, and stops its jobs; the other scenes keep their numbers. */

@@ -29,8 +29,8 @@ import { describeCosts, formatCost } from "@/lib/costs";
 import { takeUrl } from "@/lib/files";
 import { hueOf } from "@/lib/hue";
 import { unlessMissing } from "@/lib/not-found";
-import { editsWait, progressOf } from "@/lib/scene-board";
-import { placesFor } from "@/lib/scene-order";
+import { cellState, editsWait, progressOf } from "@/lib/scene-board";
+import { sceneOrder } from "@/lib/scene-order";
 import { scriptsBeforeRules } from "@/lib/script-change";
 import { getSessionToken, requireUser } from "@/lib/session";
 import { modelsThatCantRun, type ModelThatCantRun } from "@/lib/step-models";
@@ -40,7 +40,7 @@ import { ApplyRules } from "./apply-rules";
 import { FilmPlayer } from "./film-player";
 import { Graphics } from "./graphics";
 import { LiveJobs } from "./live-jobs";
-import { MoveScene } from "./move-scene";
+import { MoveScene, SceneMoves } from "./move-scene";
 import { NewScene } from "./new-scene";
 import { OutputDrawer } from "./output-drawer";
 import styles from "./project.module.css";
@@ -116,32 +116,28 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
                 unknown={perScript === null}
               />
             )}
-            <ol className={styles.scenes}>
-              {scenes.map((scene, index) => (
-                <li key={scene.number}>
-                  <SceneCard
-                    project={project}
-                    scene={scene}
-                    place={index + 1}
-                    names={names}
-                    cost={sceneCosts[scene.number] ?? null}
-                  />
-                  {scenes.length > 1 && (
-                    <MoveScene
-                      projectId={project.id}
-                      scene={scene.number}
+            <SceneMoves
+              order={sceneOrder(scenes)}
+              film={film.some((each) => each.takes > 0 || cellState(each, jobs) === "making")}
+            >
+              <ol className={styles.scenes}>
+                {scenes.map((scene, index) => (
+                  <li key={scene.number}>
+                    <SceneCard
+                      project={project}
+                      scene={scene}
                       place={index + 1}
-                      places={placesFor(scenes, scene.number)}
-                      film={film.some((each) => each.takes > 0)}
-                      busy={editsWait(jobs)}
+                      names={names}
+                      cost={sceneCosts[scene.number] ?? null}
                     />
-                  )}
+                    <MoveScene projectId={project.id} scene={scene.number} busy={editsWait(jobs)} />
+                  </li>
+                ))}
+                <li>
+                  <NewScene projectId={project.id} place={scenes.length + 1} />
                 </li>
-              ))}
-              <li>
-                <NewScene projectId={project.id} place={scenes.length + 1} />
-              </li>
-            </ol>
+              </ol>
+            </SceneMoves>
             <SceneTrash projectId={project.id} scenes={trashed} busy={editsWait(jobs)} />
           </section>
 

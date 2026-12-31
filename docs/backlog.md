@@ -202,7 +202,7 @@ A deleted scene stays in its project's trash for 30 days, with everything made f
 - **What a trashed scene looks like and cost.** The list has its summary, not its cover or what was spent on it, which says best whether it's worth restoring. Its files answer 404 like the rest of it, so a cover needs a route of its own.
 - **A deployment's own number of days.** It's `TRASH_DAYS` in `trash.py`. As a setting (`server/deployment/settings.py`), a change should leave the scenes already in the trash the date they were given.
 - **Its files take room.** Deleting a scene no longer frees any disk at once, nor any of a guest's `max_project_mb`: they have to delete it for good for that, and the refusal of an upload only tells them to delete uploads.
-- **A script being written as an earlier scene is deleted.** It reads the scenes before it, and fails if one goes at that very moment ("Project … has no scene 1"). Run again, it's written. So does the film's job.
+- **A script being written as an earlier scene is deleted.** It reads the scenes before it, and fails if one goes at that very moment ("Project … has no such scene"). Run again, it's written. So does the film's job.
 - **Changing a track's kind back.** The edit form says what a track's new kind puts out of date by who uses the track at all (`usedBy` in `client/src/lib/saved-project.ts`), not as which kind (`as_kind`), so choosing the kind the scripts use it as warns of them too.
 - **A job queued as its project is deleted can deadlock**, since queuing it locks the scene before the project (`_require_scene` in `server/production/jobs.py`). One of the two requests then fails and changes nothing. No page deletes a project yet.
 

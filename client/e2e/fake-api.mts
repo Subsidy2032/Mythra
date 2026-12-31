@@ -842,7 +842,7 @@ function outOfTrash(projectId: string, number: number): FakeScene {
 function sceneOf(projectId: string, number: number): FakeScene {
   projectOf(projectId);
   const scene = scenes.get(projectId)?.get(number);
-  if (!scene) throw new HttpError(404, `No scene ${number} in project '${projectId}'`);
+  if (!scene) throw new HttpError(404, `Project '${projectId}' has no such scene`);
   return scene;
 }
 
@@ -2649,14 +2649,14 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async (request, [projectId, number]) => {
       const scene = sceneOf(projectId, Number(number));
       ensureEditable(projectId);
-      const { before } = (await readJson(request)) as { before: number | null };
-      if (before === scene.number) throw new HttpError(400, "A scene can't go before itself");
-      if (before !== null && !scenes.get(projectId)!.has(before)) {
-        throw new HttpError(404, "The scene it was to go before isn't there any more");
+      const { after } = (await readJson(request)) as { after: number | null };
+      if (after === scene.number) throw new HttpError(400, "A scene can't go after itself");
+      if (after !== null && !scenes.get(projectId)!.has(after)) {
+        throw new HttpError(404, "The scene it was to go after isn't there any more");
       }
       // The trash's keep their places among the rest.
       const order = byPosition([...scenes.get(projectId)!.values(), ...trashOf(projectId).values()]).filter((each) => each !== scene);
-      order.splice(before === null ? order.length : order.findIndex((each) => each.number === before), 0, scene);
+      order.splice(after === null ? 0 : order.findIndex((each) => each.number === after) + 1, 0, scene);
       for (const [index, each] of order.entries()) each.position = index + 1;
       return [204];
     },

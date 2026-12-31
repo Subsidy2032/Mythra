@@ -249,7 +249,7 @@
 }
 
 /* No wider than its dialog, however long the summaries in it are. */
-.move select {
+.places select {
   width: 100%;
   min-width: 0;
   text-overflow: ellipsis;

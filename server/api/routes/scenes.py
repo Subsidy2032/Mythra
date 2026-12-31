@@ -92,10 +92,10 @@ def delete_scene(project_id: str, scene: SceneNumber, pipeline: PipelineDep) -> 
 
 @router.put(SCENE + "/place", status_code=204, dependencies=[Editable])
 def move_scene(project_id: str, scene: SceneNumber, body: ScenePlace, pipeline: PipelineDep) -> None:
-    """Move the scene in the story: directly before another of the project's, or after the last. It keeps its number,
+    """Move the scene in the story: directly after another of the project's, or first. It keeps its number,
     and people number the scenes by their places from then on. Only the whole film goes out of date, which is made again
     without a model."""
-    pipeline.move_scene(project_id, scene, body.before)
+    pipeline.move_scene(project_id, scene, body.after)
 
 
 @router.put(SCENE + "/direction", status_code=204, dependencies=[Editable])

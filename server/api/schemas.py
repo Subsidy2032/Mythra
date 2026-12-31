@@ -304,10 +304,10 @@ class SceneCreate(Body):
 
 
 class ScenePlace(Body):
-    """Where a scene goes in the story: directly before this scene, or with null, after the last. It has no default, so
-    a request that doesn't say isn't a move to the end."""
+    """Where a scene goes in the story: directly after this scene, or with null, first. It has no default, so a request
+    that doesn't say isn't a move to the start."""
 
-    before: SceneNumber | None
+    after: SceneNumber | None
 
 
 class Direction(Body):

@@ -20,10 +20,10 @@ import server
 from server.constants.ai_platforms import ModelType
 from server.db.tables import SceneRow
 from server.production.captions import read_webvtt
-from server.production.models import Edge
+from server.production.models import Edge, Slot
 from server.production.pipeline import StepFailedError, StepNotReadyError
 from server.production.steps import film_step
-from server.production.store import SceneNotFoundError
+from server.production.store import ConcurrentEditError, SceneNotFoundError
 from server.production.target import Action, Target
 
 # How long a thread waits for another to do its part before the test fails.
@@ -86,8 +86,8 @@ def test_a_move_puts_nothing_out_of_date_but_the_film(client, pipeline, project_
     assert set(film_states(pipeline, project_id).values()) == {"done"}
     pipeline.restore_scene(project_id, scenes[3])
 
-    pipeline.move_scene(project_id, scenes[3], scenes[0])
-    pipeline.move_scene(project_id, scenes[2], scenes[1])
+    pipeline.move_scene(project_id, scenes[3], None)
+    pipeline.move_scene(project_id, scenes[2], scenes[0])
 
     assert pipeline.scenes(project_id) == [4, 1, 3, 2]
     after = answered()
@@ -102,25 +102,25 @@ def test_a_move_puts_nothing_out_of_date_but_the_film(client, pipeline, project_
     pipeline.delete_scene(project_id, scenes[3])
     assert set(film_states(pipeline, project_id).values()) == {"stale"}
     # Moved back, the film is the one that was made.
-    pipeline.move_scene(project_id, scenes[2], None)
+    pipeline.move_scene(project_id, scenes[2], scenes[1])
     assert set(film_states(pipeline, project_id).values()) == {"done"}
 
 
 # Every scene is in the order, once
 
 
-@pytest.mark.parametrize(("moved", "before", "expected"), [
-    (4, 1, [4, 1, 2, 3]),
-    (1, None, [2, 3, 4, 1]),
-    (2, 4, [1, 3, 2, 4]),
-    (1, 3, [2, 1, 3, 4]),
-    (3, 4, [1, 2, 3, 4]),
-    (4, None, [1, 2, 3, 4]),
+@pytest.mark.parametrize(("moved", "after", "expected"), [
+    (4, None, [4, 1, 2, 3]),
+    (1, 4, [2, 3, 4, 1]),
+    (2, 3, [1, 3, 2, 4]),
+    (1, 2, [2, 1, 3, 4]),
+    (3, 2, [1, 2, 3, 4]),
+    (1, None, [1, 2, 3, 4]),
 ])
-def test_a_move_puts_a_scene_where_its_told(pipeline, project_id, moved, before, expected):
+def test_a_move_puts_a_scene_where_its_told(pipeline, project_id, moved, after, expected):
     planned(pipeline, project_id, 4)
 
-    pipeline.move_scene(project_id, moved, before)
+    pipeline.move_scene(project_id, moved, after)
 
     assert pipeline.scenes(project_id) == expected
     # A new scene comes after them all, whatever their numbers.
@@ -128,20 +128,30 @@ def test_a_move_puts_a_scene_where_its_told(pipeline, project_id, moved, before,
     assert pipeline.scenes(project_id) == [*expected, 5]
 
 
+def test_a_move_means_the_same_whatever_moved_meanwhile(pipeline, project_id):
+    planned(pipeline, project_id, 4)
+
+    # Asked for on a page that still shows 1, 2, 3, 4.
+    pipeline.move_scene(project_id, 4, None)
+    pipeline.move_scene(project_id, 3, None)
+    assert pipeline.scenes(project_id) == [3, 4, 1, 2]
+    pipeline.move_scene(project_id, 1, 3)
+    assert pipeline.scenes(project_id) == [3, 1, 4, 2]
+
+
 def test_a_restored_scene_has_the_place_it_had_among_the_others(pipeline, db_sessions, project_id):
     planned(pipeline, project_id, 4)
     pipeline.delete_scene(project_id, 2)
     pipeline.delete_scene(project_id, 4)
 
-    pipeline.move_scene(project_id, 3, 1)
-    # The end is after the trash's too, which is where the person sees it.
-    pipeline.move_scene(project_id, 1, None)
+    # Directly after the one it's told, and so before what's in the trash after that.
+    pipeline.move_scene(project_id, 1, 3)
     assert pipeline.scenes(project_id) == [3, 1]
     assert pipeline.new_scene(project_id) == 5
 
     pipeline.restore_scene(project_id, 2)
     pipeline.restore_scene(project_id, 4)
-    assert pipeline.scenes(project_id) == [3, 2, 4, 1, 5]
+    assert pipeline.scenes(project_id) == [2, 3, 1, 4, 5]
     assert positions(db_sessions, project_id) == [1, 2, 3, 4, 5]
 
 
@@ -158,15 +168,15 @@ def test_a_new_scene_comes_after_the_trashs_too(pipeline, db_sessions, project_i
 def test_a_move_that_cant_be_made_changes_nothing(pipeline, project_id):
     planned(pipeline, project_id, 4)
     pipeline.delete_scene(project_id, 2)
-    gone = "^The scene it was to go before isn't there any more$"
+    gone = "^The scene it was to go after isn't there any more$"
 
-    for before in (2, 9):
+    for after in (2, 9):
         with pytest.raises(SceneNotFoundError, match=gone):
-            pipeline.move_scene(project_id, 4, before)
+            pipeline.move_scene(project_id, 4, after)
     for moved in (2, 9):
-        with pytest.raises(SceneNotFoundError, match=f"^Project '{project_id}' has no scene {moved}$"):
+        with pytest.raises(SceneNotFoundError, match=f"^Project '{project_id}' has no such scene$"):
             pipeline.move_scene(project_id, moved, 1)
-    with pytest.raises(ValueError, match=r"^A scene can't go before itself$"):
+    with pytest.raises(ValueError, match=r"^A scene can't go after itself$"):
         pipeline.move_scene(project_id, 4, 4)
 
     pipeline.restore_scene(project_id, 2)
@@ -176,7 +186,7 @@ def test_a_move_that_cant_be_made_changes_nothing(pipeline, project_id):
 def test_an_edit_loaded_before_a_move_leaves_the_scene_where_it_went(pipeline, store, project_id):
     planned(pipeline, project_id, 3)
     loaded = store.load_scene(project_id, 3)
-    pipeline.move_scene(project_id, 3, 1)
+    pipeline.move_scene(project_id, 3, None)
 
     # A run of the scene saves it like this too, from the copy it began with.
     loaded.direction = "Rain"
@@ -251,13 +261,13 @@ def test_no_scene_is_lost_or_doubled_by_another_change_at_once(
     # Between scenes 2 and 4.
     live_pipeline.delete_scene(live_project, 3)
     others = {
-        "move": lambda: live_pipeline.move_scene(live_project, 4, 2),
+        "move": lambda: live_pipeline.move_scene(live_project, 4, 1),
         "add": lambda: live_pipeline.new_scene(live_project),
         "delete": lambda: live_pipeline.delete_scene(live_project, 4),
         "restore": lambda: live_pipeline.restore_scene(live_project, 3),
         "delete for good": lambda: live_pipeline.delete_scene_for_good(live_project, 3),
     }
-    changes = [lambda: live_pipeline.move_scene(live_project, 5, 1), others[beside]]
+    changes = [lambda: live_pipeline.move_scene(live_project, 5, None), others[beside]]
 
     at_once.run(*(changes if move_first else reversed(changes)))
 
@@ -265,6 +275,16 @@ def test_no_scene_is_lost_or_doubled_by_another_change_at_once(
     # No two have one place, which would leave their order to their numbers.
     places = positions(live_sessions, live_project)
     assert len(set(places)) == len(places)
+
+
+def test_of_two_scenes_added_at_once_one_is(live_pipeline, live_project, at_once):
+    def add():
+        live_pipeline.new_scene(live_project)
+
+    with pytest.raises(ConcurrentEditError, match=r"^Another scene was added at the same time$"):
+        at_once.run(add, add)
+
+    assert live_pipeline.scenes(live_project) == [1]
 
 
 # Everything goes by the order there is
@@ -312,7 +332,7 @@ def test_every_answer_follows_the_order(client, pipeline, queue, project_id, kit
         return answers(client, project_id, paths, step="film") | assets
 
     before = asked()
-    pipeline.move_scene(project_id, 3, 1)
+    pipeline.move_scene(project_id, 3, None)
     after = asked()
 
     for path in paths:
@@ -350,7 +370,7 @@ def test_a_script_goes_on_from_the_scenes_now_before_it(pipeline, project_id, ki
         return story.splitlines()
 
     kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(summary="Dusk."))
-    pipeline.move_scene(project_id, dusk, noon)
+    pipeline.move_scene(project_id, dusk, dawn)
     assert told(dusk) == ["Scene 1: Dawn."]
     kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(summary="Noon."))
     assert told(noon) == ["Scene 1: Dawn.", "Scene 2: Dusk."]
@@ -366,15 +386,15 @@ def test_a_script_goes_on_from_the_scenes_now_before_it(pipeline, project_id, ki
 
     assert told(noon, change) == ["Scene 1: Dawn.", "Scene 2: Dusk."]
 
-    pipeline.move_scene(project_id, noon, dawn)
+    pipeline.move_scene(project_id, noon, None)
     assert told(noon) == ["This is the first scene."]
 
 
 def test_the_film_follows_the_order(pipeline, project_id, kit):
-    first = made_scene(pipeline, project_id, kit)
+    made_scene(pipeline, project_id, kit)
     second = made_scene(pipeline, project_id, kit, line="He was home.")
     make_film(pipeline, project_id)
-    pipeline.move_scene(project_id, second, first)
+    pipeline.move_scene(project_id, second, None)
     assert film_states(pipeline, project_id) == {"film_subtitles": "stale", "film": "stale"}
     calls = len(kit.calls)
 
@@ -390,11 +410,12 @@ def test_the_film_follows_the_order(pipeline, project_id, kit):
 
 
 def test_a_film_being_made_as_a_scene_moves_is_out_of_date(pipeline, queue, worker, project_id, kit, monkeypatch):
-    first, second = made_scene(pipeline, project_id, kit), made_scene(pipeline, project_id, kit, line="He was home.")
+    made_scene(pipeline, project_id, kit)
+    second = made_scene(pipeline, project_id, kit, line="He was home.")
     join = film_step.join
 
     def move_then_join(*args):
-        pipeline.move_scene(project_id, second, first)
+        pipeline.move_scene(project_id, second, None)
         return join(*args)
 
     monkeypatch.setattr(film_step, "join", move_then_join)
@@ -415,7 +436,7 @@ def test_a_scene_that_moves_between_the_films_captions_and_its_video(
 
     def move_then_render(cues):
         if pipeline.scenes(project_id) == [first, second]:
-            pipeline.move_scene(project_id, second, first)
+            pipeline.move_scene(project_id, second, None)
         return render(cues)
 
     monkeypatch.setattr(film_step, "render_webvtt", move_then_render)
@@ -434,7 +455,7 @@ def test_a_scene_that_moves_between_the_films_captions_and_its_video(
 def test_messages_name_scenes_by_their_new_places(pipeline, project_id, kit):
     made_scene(pipeline, project_id, kit)
     waiting = pipeline.new_scene(project_id)
-    pipeline.move_scene(project_id, waiting, 1)
+    pipeline.move_scene(project_id, waiting, None)
 
     assert pipeline.film(project_id)[0].message == "Scene 1 isn't put together yet"
     with pytest.raises(StepNotReadyError, match=r"^Put scene 1 together first$"):
@@ -450,25 +471,43 @@ def test_moving_over_the_api(client, pipeline, queue, project_id):
     planned(pipeline, project_id, 3)
     place = f"/projects/{project_id}/scenes/{{}}/place"
 
-    assert client.put(place.format(3), json={"before": 1}).status_code == 204
-    assert client.put(place.format(1), json={"before": None}).status_code == 204
+    assert client.put(place.format(3), json={"after": None}).status_code == 204
+    assert client.put(place.format(1), json={"after": 2}).status_code == 204
     assert [scene["number"] for scene in client.get(f"/projects/{project_id}/scenes").json()] == [3, 2, 1]
     pipeline.delete_scene(project_id, 2)
 
-    gone = {"detail": "The scene it was to go before isn't there any more"}
-    for before in (2, 9):
-        refused = client.put(place.format(1), json={"before": before})
+    gone = {"detail": "The scene it was to go after isn't there any more"}
+    for after in (2, 9):
+        refused = client.put(place.format(1), json={"after": after})
         assert (refused.status_code, refused.json()) == (404, gone)
-    assert client.put(place.format(2), json={"before": 1}).status_code == 404
-    itself = client.put(place.format(1), json={"before": 1})
-    assert (itself.status_code, itself.json()) == (400, {"detail": "A scene can't go before itself"})
-    # One sent without saying where isn't one to the end.
-    for body in ({}, {"before": 0}, {"before": 2**31}, {"before": 3, "after": 1}):
+    assert client.put(place.format(2), json={"after": 1}).status_code == 404
+    itself = client.put(place.format(1), json={"after": 1})
+    assert (itself.status_code, itself.json()) == (400, {"detail": "A scene can't go after itself"})
+    # One sent without saying where isn't one to the start.
+    for body in ({}, {"after": 0}, {"after": 2**31}, {"after": 3, "before": 1}):
         assert client.put(place.format(1), json=body).status_code == 422, body
     # A script being written was told the scenes before it, so the order waits for it as every edit does.
     job = queue.enqueue_run(project_id, 1, "run", step="script")
     queue.claim("w")
     queue.start_generation(job, Action("script", Target.for_scene(1)), None, exclusive=True)
-    assert client.put(place.format(1), json={"before": 3}).status_code == 409
+    assert client.put(place.format(1), json={"after": None}).status_code == 409
 
     assert pipeline.scenes(project_id) == [3, 1]
+
+
+def test_no_message_names_a_scene_by_the_number_its_kept_by(client, pipeline, store, project_id):
+    planned(pipeline, project_id, 3)
+    loaded, stale = store.load_scene(project_id, 3), store.load_scene(project_id, 3)
+    # Its number is 3, and the third scene is another one now.
+    pipeline.move_scene(project_id, 3, None)
+
+    store.save_scene(project_id, loaded)
+    with pytest.raises(ConcurrentEditError, match=r"^The scene was changed by someone else since it was loaded$"):
+        store.save_scene(project_id, stale)
+    pipeline.delete_scene(project_id, 3)
+    with pytest.raises(ConcurrentEditError, match=r"^The scene was deleted$"):
+        store.save_scene(project_id, loaded)
+    gone = client.get(f"/projects/{project_id}/scenes/3")
+    assert (gone.status_code, gone.json()) == (404, {"detail": f"Project {project_id!r} has no such scene"})
+    with pytest.raises(SceneNotFoundError, match=f"^Project '{project_id}' has no such scene$"):
+        store.save_slot(project_id, "music", Target.for_scene(3), Slot())

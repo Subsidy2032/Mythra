@@ -73,7 +73,7 @@ SHOT = {"params": {"shot": "shot_01"}}
 SCENE_REQUESTS: dict[tuple[str, str], dict] = {
     ("GET", SCENE): {},
     ("DELETE", SCENE): {},
-    ("PUT", SCENE + "/place"): {"json": {"before": None}},
+    ("PUT", SCENE + "/place"): {"json": {"after": None}},
     ("PUT", SCENE + "/direction"): {"json": {"direction": "Rain"}},
     ("PUT", SCENE + "/target-length"): {"json": {"target_seconds": 30}},
     ("PUT", SCENE + "/edges"): {"json": {"opening": {}, "ending": {}}},
@@ -127,7 +127,7 @@ def test_a_scene_number_is_a_number_a_scene_can_have(client, project_id, method,
     # The largest number the database can give a scene is asked of it, and no scene has it.
     largest = ask(client, project_id, method, path, 2**31 - 1)
     # (The trash is asked for one of its own scenes.)
-    missing = f"Project {project_id!r} has no scene 2147483647"
+    missing = f"Project {project_id!r} has no such scene"
     if path.startswith(TRASHED_SCENE):
         missing = "That scene isn't in the trash"
     assert (largest.status_code, largest.json()) == (404, {"detail": missing})
@@ -150,7 +150,7 @@ def test_a_scene_in_the_trash_is_one_that_isnt_there_on_every_route(client, pipe
         if not path.startswith(TRASHED_SCENE):
             response = ask(client, project_id, method, path, scene)
             assert (response.status_code, response.json()) == (
-                404, {"detail": f"Project {project_id!r} has no scene {scene}"}), (method, path)
+                404, {"detail": f"Project {project_id!r} has no such scene"}), (method, path)
     assert [each.number for each in pipeline.trashed_scenes(project_id)] == [scene]
 
 
@@ -229,7 +229,7 @@ def test_a_project_that_isnt_there_is_a_404_on_every_route_that_reads_or_deletes
     assert len(reads) == 51
     for method, path in reads:
         # An ID that a project can have and none has is asked of the database, by the route or a check of its own.
-        # A scene's route says it of the scene ("Project 'no-such-film' has no scene 1").
+        # A scene's route says it of the scene ("Project 'no-such-film' has no such scene").
         response = client.request(method, under(path, "no-such-film"), params={"shot": "shot_01"})
         assert response.status_code == 404, (method, path, response.json())
         assert "'no-such-film'" in response.json()["detail"], (method, path)

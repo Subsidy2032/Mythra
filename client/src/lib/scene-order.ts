@@ -1,10 +1,13 @@
 import type { SceneSummary } from "@/lib/api";
 
+/** A scene as a list of places names it: its number, and what happens in it, cut short (null when nothing says). */
+export type OrderedScene = { number: number; what: string | null };
+
 /**
- * A place in the story: the scene it's directly before, by number, as the API takes it (null for the end), and the one
- * it's after, as people know it: its place now, and what happens in it (null for the start).
+ * A place in the story as the API takes it, directly after a scene, by number, or null for the first: with the scene as
+ * people know it, its place now and what happens in it. A scene that isn't there any more has no place (gone).
  */
-export type ScenePlace = { before: number | null; after: { place: number; what: string | null } | null };
+export type ScenePlace = { after: number | null; place: number; what: string | null; gone?: boolean };
 
 // So a list of places isn't as wide as the longest summary.
 const MAX_WHAT_CHARS = 60;
@@ -16,14 +19,30 @@ function cut(what: string | null): string | null {
   return `${characters.slice(0, MAX_WHAT_CHARS - 1).join("").trimEnd()}…`;
 }
 
-/** Every place a scene can be moved to among the project's (scenes: all of them, in order), but the one it has. */
-export function placesFor(scenes: Pick<SceneSummary, "number" | "summary" | "direction">[], moved: number): ScenePlace[] {
-  const now = scenes.findIndex(({ number }) => number === moved);
-  const others = scenes.map((scene, index) => ({ ...scene, place: index + 1 })).filter(({ number }) => number !== moved);
-  return [null, ...others]
-    .map((after, index) => ({
-      before: others[index]?.number ?? null,
-      after: after && { place: after.place, what: cut(after.summary ?? after.direction) },
-    }))
-    .filter((_, index) => index !== now);
+/** The project's scenes (all of them, in order), as lists of places name them. */
+export function sceneOrder(scenes: Pick<SceneSummary, "number" | "summary" | "direction">[]): OrderedScene[] {
+  return scenes.map(({ number, summary, direction }) => ({ number, what: cut(summary ?? direction) }));
+}
+
+/**
+ * Every place a scene of the project can be moved to, but the one it has (moved: its number). chosen: the place chosen
+ * among them earlier, which stays in the list if the order has changed since: it can be the scene's own by now, or
+ * after one that's gone.
+ */
+export function placesFor(order: OrderedScene[], moved: number, chosen?: number | null): ScenePlace[] {
+  const now = order.findIndex(({ number }) => number === moved);
+  const own = order[now - 1]?.number ?? null;
+  const places: ScenePlace[] = [
+    { after: null, place: 0, what: null },
+    ...order.map(({ number, what }, index) => ({ after: number, place: index + 1, what })),
+  ].filter(({ after }) => after !== moved && (after !== own || after === chosen));
+  if (chosen === undefined || places.some(({ after }) => after === chosen)) return places;
+  return [{ after: chosen, place: 0, what: null, gone: true }, ...places];
+}
+
+/** A place in a list of them, with what the workflow calls a scene: "First", or "After scene 2: The ship answers". */
+export function placeLabel({ after, place, what, gone }: ScenePlace, scene: string): string {
+  if (gone) return `After a ${scene} that isn't there any more`;
+  if (after === null) return "First";
+  return `After ${scene} ${place}${what ? `: ${what}` : ""}`;
 }

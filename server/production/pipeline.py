@@ -1363,13 +1363,13 @@ class Pipeline:
         _info("scene put in the trash")
 
     @_logged
-    def move_scene(self, project_id: str, scene: int, before: int | None) -> None:
-        """Move a scene in the story: directly before another, or with None, after the last. Nothing made in any scene
+    def move_scene(self, project_id: str, scene: int, after: int | None) -> None:
+        """Move a scene in the story: directly after another, or with None, before the first. Nothing made in any scene
         goes out of date, since the scenes before one are only context for its script (ScriptStep.plan): the scripts
         written from now on go by the new order. The whole film goes out of date, and is made again without a model."""
         self._context(project_id)
-        self.store.move_scene(project_id, scene, before)
-        _info("scene moved", before=before)
+        self.store.move_scene(project_id, scene, after)
+        _info("scene moved", after=after)
 
     @_logged
     def trashed_scenes(self, project_id: str) -> list[TrashedScene]:

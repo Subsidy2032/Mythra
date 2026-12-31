@@ -443,16 +443,16 @@ class ProjectStore:
                     row = SceneRow(project_id=project_id, number=scene.number, position=position)
                     session.add(row)
                 elif row is None or row.trashed_until is not None:
-                    raise ConcurrentEditError(f"Scene {scene.number} was deleted")
+                    raise ConcurrentEditError(f"The {names().scene} was deleted")
                 elif row.version != scene.version:
-                    raise ConcurrentEditError(f"Scene {scene.number} was changed by someone else since it was loaded")
+                    raise ConcurrentEditError(f"The {names().scene} was changed by someone else since it was loaded")
                 row.direction = scene.direction
                 row.target_seconds = scene.target_seconds
                 row.editing = scene.editing.model_dump(mode="json")
                 row.next_shot_number = scene.next_shot_number
                 row.next_effect_number = scene.next_effect_number
                 row.version = scene.version + 1
-                _flush(session, f"Scene {scene.number} was created by someone else at the same time")
+                _flush(session, f"Another {names().scene} was added at the same time")
                 added, removed = _save_slots(session, project_id, scene.number, scene.slots)
         except Exception as error:
             if isinstance(error, ConcurrentEditError):
@@ -464,12 +464,12 @@ class ProjectStore:
         _mark_saved(added)
         self._delete_files(removed)
 
-    def move_scene(self, project_id: str, number: int, before: int | None) -> None:
-        """Put a scene directly before another in the story, or with None, after all of them. Its version stays as it
+    def move_scene(self, project_id: str, number: int, after: int | None) -> None:
+        """Put a scene directly after another in the story, or with None, before all of them. Its version stays as it
         is, so an edit or a run of any scene is saved beside the move. The trash's scenes have places among the rest,
         so one that's restored comes where it did among them."""
-        if number == before:
-            raise ValueError(f"A {names().scene} can't go before itself")
+        if number == after:
+            raise ValueError(f"A {names().scene} can't go after itself")
         with self.sessions.begin() as session:
             # Held until this ends, so another move waits, and so does deleting a scene for good (delete_scene in
             # server/production/trash.py). The places are read only then: they're those the one before it left.
@@ -480,12 +480,12 @@ class ProjectStore:
             ))
             moved = scene_row(session, project_id, number)
             order.remove(moved)
-            at = len(order)
-            if before is not None:
+            at = 0
+            if after is not None:
                 try:
-                    at = order.index(scene_row(session, project_id, before))
+                    at = order.index(scene_row(session, project_id, after)) + 1
                 except SceneNotFoundError:
-                    raise SceneNotFoundError(f"The {names().scene} it was to go before isn't there any more") from None
+                    raise SceneNotFoundError(f"The {names().scene} it was to go after isn't there any more") from None
             order.insert(at, moved)
             for position, row in enumerate(order, start=1):
                 row.position = position
@@ -516,7 +516,7 @@ class ProjectStore:
                     )
                     bumped = owner.values(version=SceneRow.version + 1).returning(SceneRow.number)
                     if session.execute(bumped).first() is None:
-                        raise SceneNotFoundError(f"Project {project_id!r} has no scene {target.scene}")
+                        raise _no_such_scene(project_id)
                 matches = target_matches(SlotRow, project_id, step_name, target)
                 row = session.scalars(select(SlotRow).where(matches)).first()
                 saved_takes = {}
@@ -700,8 +700,14 @@ def scene_row(session: Session, project_id: str, number: int, *, lock: bool = Fa
     one the project doesn't have, and the same for one in its trash."""
     row = session.get(SceneRow, (project_id, number), with_for_update=lock)
     if row is None or row.trashed_until is not None:
-        raise SceneNotFoundError(f"Project {project_id!r} has no scene {number}")
+        raise _no_such_scene(project_id)
     return row
+
+
+def _no_such_scene(project_id: str) -> SceneNotFoundError:
+    """A scene that isn't in the project, for people: without its number, by which they don't know it (its place, which
+    they do, went with it). The log has it from the call or the job (log_context)."""
+    return SceneNotFoundError(f"Project {project_id!r} has no such {names().scene}")
 
 
 def scene_folder(number: int) -> str:

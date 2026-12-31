@@ -104,7 +104,8 @@ it("gives the API one time limit for the whole check, and names the jobs it hasn
   await allAsked;
   limit.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
   expect(await (await response).json()).toEqual({ active: [RUNNING], finished: [done], unanswered: [6, 7] });
-  expect(AbortSignal.timeout).toHaveBeenCalledTimes(1);
+  // Five seconds, for all of them.
+  expect(vi.mocked(AbortSignal.timeout).mock.calls).toEqual([[5000]]);
   expect(vi.mocked(listJobs).mock.calls[0][3]).toBe(limit.signal);
   const limits = vi.mocked(getJob).mock.calls.map(([, , signal]) => signal);
   expect(limits).toHaveLength(3);

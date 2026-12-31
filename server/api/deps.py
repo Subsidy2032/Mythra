@@ -183,8 +183,8 @@ def project_in_path(request: Request) -> str | None:
         raise ProjectNotFoundError(f"No project {written!r}") from None
 
 
-# Added to every router but /auth in create_app, between LoggedIn and OwnProject: before any check or route asks the
-# database for the project, and for every user, where OwnProject is a guest's.
+# Added to every router that isn't public in create_app, between LoggedIn and OwnProject: before any check or route
+# asks the database for the project, and for every user, where OwnProject is a guest's.
 PossibleProject = Depends(project_in_path)
 
 
@@ -305,7 +305,8 @@ async def _unstorable_in_body(request: Request) -> Place | None:
     field = request.scope["route"].body_field
     if field is None:
         return None
-    # How FastAPI itself tells a route that reads a form (get_request_handler in fastapi/routing.py).
+    # How FastAPI itself tells a route that reads a form (get_request_handler in fastapi/routing.py). The route is the
+    # module's own, as its router declared it: the checks create_app adds read no body, so its body is the request's.
     if isinstance(field.field_info, params.Form):
         return _unstorable_among("body", (await request.form()).multi_items())
     try:

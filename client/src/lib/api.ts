@@ -1066,7 +1066,8 @@ export class ApiError extends Error {
 /**
  * One call to the API. It waits as long as the API takes: an upload, or a suggestion that runs a model, isn't given
  * up on halfway. signal: ends the call when it aborts, such as a caller's time limit (AbortSignal.timeout); the call
- * then fails with the signal's reason (a TimeoutError), not an ApiError.
+ * then fails with the signal's reason (a TimeoutError), not an ApiError, unless the API had already answered with an
+ * error whose words were still being read: that's the ApiError of its status, without the words.
  */
 async function request<T>(
   path: string,

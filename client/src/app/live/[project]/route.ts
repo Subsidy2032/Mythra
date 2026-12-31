@@ -31,8 +31,8 @@ async function howEnded(token: string, id: number, within: AbortSignal): Promise
  * it. One the API couldn't tell of this time is named (unanswered) rather than failing the answer, so the browser
  * hears of the others and asks about that one again. So is one it hasn't told of once the check's time is up
  * (ANSWER_WITHIN): the call is ended rather than waited for. The unfinished jobs not being listed, at all or in that
- * time (504), is still the whole answer, and so is a session the API refuses (401, 403), at which the browser stops asking
- * (refusalOf in src/lib/live-jobs.ts). Without a cookie that's this route's own 401: the proxy leaves it alone
+ * time (504), is still the whole answer, and so is a session the API refuses (401, 403), at which the browser stops
+ * asking (refusalOf in src/lib/live-jobs.ts). Without a cookie that's this route's own 401: the proxy leaves it alone
  * (src/proxy.ts). A Route Handler rather than a Server Action: Next runs a page's Server Actions one at a time, so
  * polling through one would hold up the user's own.
  */

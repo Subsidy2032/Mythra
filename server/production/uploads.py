@@ -21,8 +21,9 @@ MAX_CAPTION_BYTES = 2 * 1024 * 1024
 # Longer than any scene's sound. A small file can hold hundreds of hours of silence, so its size doesn't limit how long
 # reading it takes, or how much memory it needs once a scene is put together.
 MAX_SOUND_SECONDS = 60 * 60
-# The shortest length a sound is kept with: lengths are kept to the millisecond, as captions are timed, so a line
-# shorter than one would be captioned for no time.
+# The shortest length a request can give a sound (an upload's duration_seconds): captions are timed to the
+# millisecond, so a line given a shorter one would be captioned for no time. A file's own length isn't held to it:
+# one with less sound than that is kept, with a length of 0.
 MIN_SOUND_SECONDS = 0.001
 
 # What can be uploaded for each kind of file the steps make, by the extension the steps' own files have.

@@ -40,9 +40,10 @@ import {
   changedStepModels,
   ENTRY_LABELS,
   fromFormData,
-  savedItems,
+  removedItems,
   speakingType,
   validateProject,
+  withAdded,
   type EntryInput,
   type EntryKind,
   type ProjectInput,
@@ -67,7 +68,7 @@ const isEmpty = (fields: object) => Object.keys(fields).length === 0;
  *
  * Each change is its own request, so one that fails leaves those before it saved, and the error says so. The form
  * doesn't have what the failed save added as saved, so the state returned names it (added), and sending the form again,
- * which gives that state back, deletes it and adds it afresh rather than twice. It also sets the models of a type's
+ * which gives that state back, goes on with it (withAdded) rather than add it twice. It also sets the models of a type's
  * steps that the failed save didn't get to.
  */
 export async function saveProject(
@@ -137,7 +138,7 @@ function entryLists(input: ProjectInput): [EntryKind, EntryInput[]][] {
 async function saveChanges(
   token: string,
   project: Project,
-  input: ProjectInput,
+  sent: ProjectInput,
   modelSteps: Record<string, string>,
   speaking: string | null,
   pngs: Map<File, Uint8Array>,
@@ -150,10 +151,11 @@ async function saveChanges(
     prop: project.props,
   };
 
-  // What the form was opened with, or its failed saves added, and it doesn't have. What else it doesn't have was added
-  // since, by a script or in another tab, and stays.
-  const inForm = savedItems(input);
-  const removed = new Set([...input.openedWith, ...added].filter((item) => !inForm.has(item)));
+  const listed = (entries: BibleEntry[]) => entries.map((entry) => ({ ...entry, extraImages: entry.extra_images }));
+  const { characters, locations, props } = project;
+  const now = { ...project, characters: listed(characters), locations: listed(locations), props: listed(props) };
+  const input = withAdded(sent, now, [...added]);
+  const removed = removedItems(input, input.openedWith, [...added]);
 
   // Removed ones first, so a new one can take a removed one's name. A deleted entry's tracks become the project's,
   // as the form shows them.

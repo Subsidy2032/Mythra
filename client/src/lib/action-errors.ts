@@ -14,7 +14,7 @@ export type SaveState = { error: string } | undefined;
 /**
  * What saving the edit form returns when it couldn't (see SaveState): with what it added before it failed, and what the
  * form's failed saves before it did, as savedItems (src/lib/project-form.ts) names it. The form doesn't have those as
- * saved; it gives them back with its next save, which deletes them and adds them afresh.
+ * saved; it gives them back with its next save, which goes on with them.
  */
 export type ProjectSaveState = { error: string; added?: string[] } | undefined;
 

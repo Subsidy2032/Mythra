@@ -916,10 +916,56 @@ export function savedItems({ characters, locations, props, tracks, documents, ru
   return items;
 }
 
-/** The names of what the lists have besides what's known (by savedItems' keys); an added entry's images go unsaid. */
-export function addedSince(lists: Lists, known: string[]): string[] {
+/**
+ * The form's lists with what its failed saves added (added, by savedItems' keys) as saved: a new item gets the ID of the
+ * one the project now has by its name, so saving the form again goes on with that one, and keeps what was made for it
+ * since. One that was renamed in the form in between isn't found, and is a new item still. project: the project's lists
+ * as they are now.
+ */
+export function withAdded<T extends Lists>(form: T, project: Lists, added: string[]): T {
+  const mine = savedItems(form);
+  const idOf = (path: string, name: string, saved: { id?: string; name: string }[]) =>
+    saved.find(
+      ({ id, name: other }) =>
+        added.includes(`${path}/${id}`) && !mine.has(`${path}/${id}`) && nameWords(other) === nameWords(name),
+    )?.id;
+  const listed = <L extends Listed>(kind: string, items: L[], saved: Listed[]): L[] =>
+    items.map((item) => {
+      const id = item.id ?? idOf(kind, item.name, saved);
+      const images = saved.find((other) => other.id === id)?.extraImages ?? [];
+      const extraImages = item.extraImages?.map((image) => ({
+        ...image,
+        id: image.id ?? idOf(`${kind}/${id}`, image.label, images.map((other) => ({ id: other.id, name: other.label }))),
+      }));
+      return { ...item, id, ...(extraImages && { extraImages }) };
+    });
+  return {
+    ...form,
+    characters: listed("character", form.characters, project.characters),
+    locations: listed("location", form.locations, project.locations),
+    props: listed("prop", form.props, project.props),
+    tracks: listed("track", form.tracks, project.tracks),
+    documents: listed("document", form.documents, project.documents),
+  };
+}
+
+/**
+ * What a save deletes, by savedItems' keys: what the form was opened with (openedWith), or its failed saves added, and
+ * it no longer has. What else the project has was added since, by a script or in another tab, and stays.
+ */
+export function removedItems(form: Lists, openedWith: string[], added: string[]): Set<string> {
+  const mine = savedItems(form);
+  return new Set([...openedWith, ...added].filter((item) => !mine.has(item)));
+}
+
+/**
+ * The names of what the project has besides what's known (by savedItems' keys) that saving the form keeps: not an image
+ * of an entry it deletes (removed). An added entry's own images go unsaid.
+ */
+export function addedSince(lists: Lists, known: string[], removed: ReadonlySet<string>): string[] {
   const added = new Map([...savedItems(lists)].filter(([item]) => !known.includes(item)));
-  return [...added].filter(([item]) => !added.has(item.slice(0, item.lastIndexOf("/")))).map(([, name]) => name);
+  const entryOf = (item: string) => item.slice(0, item.lastIndexOf("/"));
+  return [...added].filter(([item]) => !added.has(entryOf(item)) && !removed.has(entryOf(item))).map(([, name]) => name);
 }
 
 /**

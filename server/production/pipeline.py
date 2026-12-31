@@ -1450,7 +1450,8 @@ class Pipeline:
 
     @_logged
     def scene_work(
-        self, project_id: str, scene: int, coming: Callable[[Action], bool] = lambda image: False
+        self, project_id: str, scene: int, coming: Callable[[Action], bool] = lambda image: False,
+        without: Collection[str] = (),
     ) -> SceneWork:
         """The outputs that a scene run makes, that need work and whose dependencies are done: those it can make now,
         and those their step refuses as things are, which it never tries. What's made from a refused one waits for it
@@ -1458,11 +1459,14 @@ class Pipeline:
         checked before the shots that use them, so what's made from one that isn't done waits for it too. What the run
         would have to make again, since something behind it is still to be made, is left for later, so it's paid for
         once (see _survey). coming: whether a reference image is being made by a job the run waits for; what's behind
-        one is left for later too."""
+        one is left for later too. without: the steps the run was asked to leave out (Job.without). Their outputs are
+        in neither, so it doesn't make them, isn't failed for one that's refused, and ends without them."""
         ctx = self._context(project_id, scene)
         actions, refused = [], []
         statuses, early = self._survey(ctx, coming)
         for status in statuses:
+            if status.step in without:
+                continue
             if status.state not in NEEDS_WORK or not status.ready or status.target.is_asset:
                 continue
             action = Action(status.step, status.target)

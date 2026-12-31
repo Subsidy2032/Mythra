@@ -40,7 +40,7 @@ from server.production.models import AssetKind, Record, TakeInput, asset_kind, r
 from server.production.names import names
 from server.production.pipeline import STEPS_BY_NAME
 from server.production.steps.reference_image_step import must_match_message
-from server.production.steps.registry import step_label
+from server.production.steps.registry import from_picture, step_label
 from server.production.store import ProjectNotFoundError, SceneNotFoundError, target_matches
 from server.production.target import Action, Target
 
@@ -114,6 +114,9 @@ class Job(Record):
     references: list[TakeInput] = []
     shots: list[str] | None = None
     keep_as_rule: bool = False
+    # A run_all job's: the steps it was asked to leave out (from_picture), so the scene can be watched before its videos
+    # are paid for; none for a run that makes everything.
+    without: list[str] = []
     # Who queued it, whose calls its generations are (server/costs/); None for a job no one queued through the API.
     user_id: int | None = None
     status: JobStatus
@@ -173,9 +176,9 @@ class Job(Record):
         if self.scene != target.scene:
             return False
         # A scene run makes everything of its scene that needs work (reference images are the project's, made by their
-        # own jobs); a redo makes new takes even of what's done.
+        # own jobs), but for the steps it was asked to leave out; a redo makes new takes even of what's done.
         if self.kind == "run_all":
-            return needs_work
+            return needs_work and action.step not in self.without
         return (
             self.step == action.step
             and self.shot in (None, target.shot)
@@ -212,9 +215,13 @@ class JobQueue:
         step: str | None = None,
         shot: str | None = None,
         effect: str | None = None,
+        without_picture: bool = False,
         user_id: int | None = None,
     ) -> Job:
         """Queue a run of one step (all its targets, one shot or one effect), or of everything that can run.
+
+        without_picture: whether a run of everything leaves out the shots' videos and what's made from them. Which
+        steps those are is kept on the job as it's queued, so nothing that changes meanwhile has it make one.
 
         Only the arguments' shape is checked; whether the shot exists is up to the scene's script when the job runs.
         The API takes a shot and an effect only as IDs (RunRequest), so neither is longer than a job's row holds.
@@ -223,13 +230,15 @@ class JobQueue:
             if step is not None or shot is not None or effect is not None:
                 raise ValueError("run_all runs every step, so it takes no step, shot or effect")
         else:
+            if without_picture:
+                raise ValueError("Only a run of everything (run_all) can leave out the shots' picture")
             _check_target_args(step, shot, effect)
         with self.sessions.begin() as session:
             _require_project(session, project_id)
             if session.get(SceneRow, (project_id, scene)) is None:
                 raise SceneNotFoundError(f"Project {project_id!r} has no scene {scene}")
             row = JobRow(project_id=project_id, scene_number=scene, kind=kind, step=step, shot=shot, effect=effect,
-                         user_id=user_id)
+                         params=_params(without=list(from_picture())) if without_picture else {}, user_id=user_id)
             return self._add(session, row)
 
     def enqueue_asset(

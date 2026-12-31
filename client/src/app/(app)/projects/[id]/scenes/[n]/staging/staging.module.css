@@ -1,5 +1,5 @@
-/* A staged scene's cameras: the shot's picture and its sliders beside the plan; on a phone, one after another, with the
-   picture staying at the top while the plan under it is dragged on. */
+/* A staged scene's cameras: the shot's picture and its sliders beside the plan or the room; on a phone, one after
+   another, with the picture staying at the top while the plan under it is dragged on. */
 
 .page {
   max-width: 1320px;
@@ -76,16 +76,16 @@
 .columns {
   display: grid;
   grid-template:
-    "shots above" auto
-    "visual above" auto
-    "view above" auto
-    "fields above" 1fr / minmax(0, 1.5fr) minmax(0, 1fr);
+    "shots set" auto
+    "visual set" auto
+    "view set" auto
+    "fields set" 1fr / minmax(0, 1.5fr) minmax(0, 1fr);
   gap: 14px 32px;
   margin-bottom: 24px;
 }
 
 /* What the keyboard goes to is scrolled clear of the bars over the page. */
-.columns :is(button, input, textarea) {
+.columns :is(button, canvas, input, textarea) {
   scroll-margin: calc(var(--app-bar-height) + 16px) 0 130px;
 }
 
@@ -132,36 +132,73 @@
   visibility: hidden;
 }
 
-/* The plan */
+/* The plan, or the room */
 
-.above {
-  grid-area: above;
+.set {
+  grid-area: set;
   position: sticky;
   top: calc(var(--app-bar-height) + 16px);
   align-self: start;
 }
 
-.above header {
+.set header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   margin-bottom: 8px;
 }
 
-.above h2 {
+.set h2 {
   margin: 0;
   font-size: 1rem;
 }
 
-.above > p {
+.set > p {
   margin-top: 10px;
   font-size: 0.85rem;
+}
+
+/* The two ways to see it, one of them chosen. */
+.ways {
+  display: flex;
+}
+
+.ways button {
+  min-height: 36px;
+  padding: 4px 12px;
+  font: inherit;
+  font-size: 0.85rem;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.ways button:first-child {
+  border-radius: 8px 0 0 8px;
+}
+
+.ways button:last-child {
+  margin-left: -1px;
+  border-radius: 0 8px 8px 0;
+}
+
+.ways button:hover {
+  color: var(--text);
+}
+
+.ways button[aria-pressed="true"] {
+  position: relative;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent);
 }
 
 .steps {
   display: flex;
   gap: 8px;
+  margin-left: auto;
 }
 
 .steps button {
@@ -413,7 +450,7 @@
     flex-direction: column;
   }
 
-  .above {
+  .set {
     position: static;
   }
 
@@ -429,7 +466,7 @@
     background: var(--background);
   }
 
-  .columns :is(button, input, textarea) {
+  .columns :is(button, canvas, input, textarea) {
     scroll-margin: calc(var(--app-bar-height) + 30vh + 24px) 0 190px;
   }
 
@@ -439,13 +476,32 @@
   }
 }
 
+/* On a phone the two ways and the two steps are beside each other, without the heading over them. */
+@media (max-width: 480px) {
+  .set h2 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .set header {
+    gap: 8px;
+  }
+
+  .set header button {
+    padding-inline: 9px;
+  }
+}
+
 /* A phone on its side has no room to keep it there. */
 @media (max-width: 860px) and (max-height: 520px) {
   .view {
     position: static;
   }
 
-  .columns :is(button, input, textarea) {
+  .columns :is(button, canvas, input, textarea) {
     scroll-margin-top: calc(var(--app-bar-height) + 16px);
   }
 

@@ -4,11 +4,10 @@ from typing import get_args
 from urllib.parse import quote
 
 import pytest
-from conftest import not_storable
+from conftest import asked_for_a_login, not_storable
 from fastapi import UploadFile
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
-from sqlalchemy import event
 
 from server.api.deps import SceneNumber, UploadRoom
 from server.api.routes import route_modules
@@ -182,21 +181,6 @@ def under(path: str, project: str) -> str:
     return path.format(project_id=quote(project, safe=""), **REST_OF_PATH)
 
 
-@pytest.fixture
-def statements(db_engine):
-    """Every statement the database is sent, in order, but the savepoints that begin and end a session (their names
-    count up)."""
-    sent = []
-
-    def note(connection, cursor, statement, parameters, context, executemany):
-        if "SAVEPOINT" not in statement:
-            sent.append(statement)
-
-    event.listen(db_engine, "before_cursor_execute", note)
-    yield sent
-    event.remove(db_engine, "before_cursor_execute", note)
-
-
 def test_text_no_projects_id_can_be_is_a_project_that_isnt_there_on_every_route(statements, client, project_id):
     assert project_id == "test-movie"
     # All that the database is asked for such a request is who's logged in, as it is for /auth/me.
@@ -283,16 +267,6 @@ def at(path: str, **written: str) -> str:
     """A route's path in the test project, with what stands for the rest of it, but for the parameters given, which
     are written as given."""
     return path.format(**{"project_id": "test-movie", **REST_OF_PATH, **OTHER_PATHS, **written})
-
-
-def asked_for_a_login(statements, client) -> list[str]:
-    """All that the database is asked for a request that's refused once its user is known: who's logged in, as it is
-    for /auth/me."""
-    statements.clear()
-    assert client.get("/auth/me").status_code == 200
-    login = list(statements)
-    assert len(login) == 1
-    return login
 
 
 def test_a_nul_in_a_path_is_refused_on_every_route(statements, client, project_id):

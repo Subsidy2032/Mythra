@@ -369,8 +369,10 @@ class RunRequest(Body):
 
     action: Literal["run", "redo", "run_all"] = "run"
     step: str | None = None
-    shot: str | None = None
-    effect: str | None = None
+    # A shot and a sound effect of the scene's script, by ID. Whether the script has them is found when the job runs;
+    # text that no shot's or effect's ID can be is refused here, before it's saved with the job.
+    shot: Id | None = None
+    effect: Id | None = None
 
 
 # Long enough for any passphrase; the limit only stops huge bodies from being hashed.

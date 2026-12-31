@@ -92,6 +92,7 @@ class ProjectRow(Base):
     title: Mapped[str] = mapped_column(Text)
     premise: Mapped[str] = mapped_column(Text)
     style: Mapped[str] = mapped_column(Text)
+    # An AspectRatio (server/production/models.py), which is no longer than this.
     aspect_ratio: Mapped[str] = mapped_column(String(16))
     # A LoudnessTarget (server/production/models.py).
     loudness: Mapped[str] = mapped_column(String(16), server_default="web")

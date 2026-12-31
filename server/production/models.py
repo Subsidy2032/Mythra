@@ -14,7 +14,10 @@ from server.constants.ai_platforms import ModelType
 
 MAX_ID_CHARS = 64
 Id = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]*$", max_length=MAX_ID_CHARS)]
-AspectRatio = Annotated[str, Field(pattern=r"^[1-9][0-9]*:[1-9][0-9]*$")]
+# As long as projects.aspect_ratio holds: a longer one would fail where the project is saved. A saved project is read
+# as this type too, so it takes every ratio one could have been saved with; no ratio a model makes comes near it.
+MAX_ASPECT_RATIO_CHARS = 16
+AspectRatio = Annotated[str, Field(pattern=r"^[1-9][0-9]*:[1-9][0-9]*$", max_length=MAX_ASPECT_RATIO_CHARS)]
 AssetKind = Literal["character", "location", "prop"]
 _ASSET_KIND = TypeAdapter(AssetKind)
 # "track": one of the project's tracks used as it is, as a scene's music or ambience or as a sound effect.

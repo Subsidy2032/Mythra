@@ -18,7 +18,7 @@ from alembic import command
 from alembic.config import Config
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
-from sqlalchemy import Connection, delete
+from sqlalchemy import Connection, delete, event
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
@@ -184,6 +184,21 @@ def db_sessions(db_engine):
         transaction = connection.begin()
         yield sessionmaker(bind=connection, join_transaction_mode="create_savepoint", expire_on_commit=False)
         transaction.rollback()
+
+
+@pytest.fixture
+def statements(db_engine):
+    """Every statement the database is sent, in order, but the savepoints that begin and end a session (their names
+    count up)."""
+    sent = []
+
+    def note(connection, cursor, statement, parameters, context, executemany):
+        if "SAVEPOINT" not in statement:
+            sent.append(statement)
+
+    event.listen(db_engine, "before_cursor_execute", note)
+    yield sent
+    event.remove(db_engine, "before_cursor_execute", note)
 
 
 @pytest.fixture
@@ -577,6 +592,16 @@ def stop_after_the_look(monkeypatch, queue, jobs: Collection[Job], then: Callabl
         return held
 
     monkeypatch.setattr(queue, "jobs", read_then_stop)
+
+
+def asked_for_a_login(statements, client) -> list[str]:
+    """All that the database is asked for a request that's refused once its user is known: who's logged in, as it is
+    for /auth/me."""
+    statements.clear()
+    assert client.get("/auth/me").status_code == 200
+    login = list(statements)
+    assert len(login) == 1
+    return login
 
 
 def not_storable(*place: str | int) -> list[dict]:

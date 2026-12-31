@@ -25,6 +25,9 @@ leaves out what isn't ready without a word.) It waits for an earlier job that ma
 from, as for any target, but for nothing else once only such outputs are left (a scene run still waits for whatever is
 being made in the project, or queued before it, since that can give it more).
 
+A scene run can be asked to leave steps out (Job.without): the videos, and what's made from them. It never starts
+those, whatever else changes while it goes on, and ends without a word of them once the rest is made.
+
 A target whose request a provider refused for a rate limit, making nothing, is put off rather than failed: the model is
 left alone for a while (server/production/backoff.py), and the target starts again from the beginning after it. Nothing
 that may have been paid for is started again (see Pipeline.run_target): a target that had made part of its output (some
@@ -614,7 +617,8 @@ class Worker:
         def coming(image: Action) -> bool:
             return image in in_flight or any(other.covers(image, True) for other in image_jobs)
 
-        work = self.pipeline.scene_work(job.project_id, required(job.scene, "A scene run has a scene"), coming)
+        scene = required(job.scene, "A scene run has a scene")
+        work = self.pipeline.scene_work(job.project_id, scene, coming, without=job.without)
         # One it's making still needs work until it's saved, and an edit meanwhile can have its step refuse it.
         run.held_back = [each for each in work.refused if each.action not in run.running]
         candidates = []

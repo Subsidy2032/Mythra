@@ -99,6 +99,60 @@
   gap: 10px;
 }
 
+/* What a run is to make: a row for each choice, with its price at the end, or under it where there's no room. */
+.runChoice {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 14px 12px;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.runChoice legend {
+  padding: 0 4px;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.runChoice label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+
+.runChoice input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+}
+
+.runWhat {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 12px;
+}
+
+/* A phone has room beside the shorter one only, so both are under. */
+@media (max-width: 480px) {
+  .runWhat {
+    flex-direction: column;
+  }
+}
+
+.runPrice {
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
 .summary {
   display: grid;
   gap: 4px;

@@ -762,11 +762,15 @@ button.input {
   font-size: 0.8rem;
 }
 
-/* One play button and time slider for all the clips. */
+/* One play button and time slider for all the clips, which stay in sight as the takes are scrolled. */
 .clipsPlayer {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 14px;
+  background: var(--surface);
 }
 
 .clipsPlayer > input {
@@ -802,6 +806,17 @@ button.input {
   font-size: 0.85rem;
   color: var(--muted);
   white-space: nowrap;
+}
+
+/* Only said once it lasts: they wait for a moment each time they start. */
+.clipsLoading {
+  animation: said 0.2s 0.6s both;
+}
+
+@keyframes said {
+  from {
+    opacity: 0;
+  }
 }
 
 /* As many as are compared at once fit in a laptop's row; on a phone they're one under another. */
@@ -885,9 +900,8 @@ button.input {
 
   /* And so does the clips' player, within reach of a thumb. */
   .compareWindow > .clipsPlayer {
-    position: sticky;
+    top: auto;
     bottom: 0;
-    z-index: 1;
     order: 1;
     margin: 0 -16px -18px;
     padding: 12px 16px;

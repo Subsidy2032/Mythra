@@ -38,6 +38,21 @@ def all_steps() -> dict[str, Step]:
     return found
 
 
+@cache
+def from_picture() -> tuple[str, ...]:
+    """The steps that a scene run leaves out when it's asked to do without the shots' picture (their videos): the one
+    that makes it (PICTURE), and those whose output is made from it, directly or through others, as their REQUIRES say
+    (lip sync, the subtitles, the scene put together). They're of every step there is, not of one workflow's, so
+    options a project picks while a run is queued don't change what it leaves out."""
+    steps = all_steps()
+    found = {name for name, step in steps.items() if step.PICTURE}
+    while more := {
+        name for name, step in steps.items() if name not in found and not found.isdisjoint(step.REQUIRES)
+    }:
+        found |= more
+    return tuple(sorted(found))
+
+
 def step_label(name: str, *, start: bool = False) -> str:
     """What a message calls a step's output, by the step's name: its label, as the pages show it (StepOut.label), in
     lower case within a sentence ("the lip sync of scene 1, Shot 2"), and as it is at the start of one (start). A name

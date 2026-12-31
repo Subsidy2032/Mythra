@@ -520,6 +520,9 @@ export type Job = {
   references: TakeInput[];
   shots?: string[] | null;
   keep_as_rule?: boolean;
+  // The steps a run_all was asked to leave out (RunRequest's without_picture), by name; none for one that makes
+  // everything.
+  without?: string[];
   status: JobStatus;
   // A running job starts no more targets once cancelled, and stops when those it's working on finish.
   cancel_requested: boolean;
@@ -539,8 +542,13 @@ export type Job = {
   failure: JobFailure | null;
 };
 
-/** What a scene job does: everything that can run, or one step (for one shot or effect), again with redo. */
-export type RunRequest = { action: "run_all" } | { action: "run" | "redo"; step: string; shot?: string; effect?: string };
+/**
+ * What a scene job does: everything that can run, or one step (for one shot or effect), again with redo.
+ * without_picture: everything but the shots' videos and what's made from them (StepInfo.from_picture).
+ */
+export type RunRequest =
+  | { action: "run_all"; without_picture?: true }
+  | { action: "run" | "redo"; step: string; shot?: string; effect?: string };
 
 /** A shot's sound effect: when it starts in the shot and how long it lasts, or an effect track of the project's. */
 export type SoundEffect = {
@@ -876,6 +884,9 @@ export type StepInfo = {
   settings: (keyof SlotSettings)[];
   // For a step that makes a still of a shot's frame, which: its keyframe ("first") or its end frame ("last").
   frame: "first" | "last" | null;
+  // Whether it makes the shots' videos, or something made from them (lip sync, the subtitles, the scene put together),
+  // which a run of the scene can leave out.
+  from_picture: boolean;
 };
 
 /** A state an output can be in, and what a badge calls it ("Not made yet"). */

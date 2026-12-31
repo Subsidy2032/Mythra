@@ -23,9 +23,11 @@ async function howEnded(token: string, id: number): Promise<Job | null | "unansw
  * ended; it polls this while it follows them (useLiveJobs, in the project's use-live-jobs.ts). An OK answer covers
  * every one asked about: one in none of its lists is gone, or isn't the project's, and the browser stops asking about
  * it. One the API couldn't tell of this time is named (unanswered) rather than failing the answer, so the browser
- * hears of the others and asks about that one again. The unfinished jobs not being listed, or the session having
- * ended, is still the whole answer. A Route Handler rather than a Server Action: Next runs a page's Server Actions one
- * at a time, so polling through one would hold up the user's own.
+ * hears of the others and asks about that one again. The unfinished jobs not being listed is still the whole answer,
+ * and so is a session the API refuses (401, 403), at which the browser stops asking (refusalOf in
+ * src/lib/live-jobs.ts). Without a cookie that's this route's own 401: the proxy leaves it alone (src/proxy.ts). A
+ * Route Handler rather than a Server Action: Next runs a page's Server Actions one at a time, so polling through one
+ * would hold up the user's own.
  */
 export async function GET(request: Request, { params }: RouteContext<"/live/[project]">) {
   const token = await getSessionToken();

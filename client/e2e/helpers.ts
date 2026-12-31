@@ -1,4 +1,4 @@
-import { expect, type APIRequestContext, type Locator, type Page } from "@playwright/test";
+import { expect, type APIRequestContext, type BrowserContext, type Locator, type Page } from "@playwright/test";
 
 import { API_URL } from "./servers";
 
@@ -40,6 +40,13 @@ export async function logIn(page: Page, username: string, password: string) {
   await page.getByLabel("Username").fill(username);
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Log in" }).click();
+}
+
+/** Ends the browser's session at the API, as when it expires or the password is changed elsewhere: its cookie stays. */
+export async function endSession(context: BrowserContext, request: APIRequestContext) {
+  const token = (await context.cookies()).find((cookie) => cookie.name === "mythra_session")!.value;
+  const response = await request.post(`${API_URL}/auth/logout`, { headers: { Authorization: `Bearer ${token}` } });
+  expect(response.ok(), "end the session").toBe(true);
 }
 
 type Body = Pick<NonNullable<Parameters<APIRequestContext["fetch"]>[1]>, "data" | "multipart">;

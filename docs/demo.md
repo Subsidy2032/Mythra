@@ -31,7 +31,7 @@ Uploads keep their usual limits too (a graphic up to 10 MB, a track up to 30 MB,
 
 ## Expired guests
 
-Each worker deletes expired guests every 10 minutes, and when it starts (`sweep_guests`), holding a Postgres advisory lock so two workers don't sweep at once. For each guest whose time is up, it cancels their unfinished jobs. A guest with a job still running is left for the next sweep, since a model call can't be stopped. Then it deletes their projects (rows and media files), the record of their model calls, and the guest with their sessions. It also deletes orphaned media files, since the demo has no route for them. A guest's session ends when they expire, before the sweep, and their cookie with it, so they're sent back to the login page.
+Each worker deletes expired guests every 10 minutes, and when it starts (`sweep_guests`), holding a Postgres advisory lock so two workers don't sweep at once. For each guest whose time is up, it cancels their unfinished jobs. A guest with a job still running is left for the next sweep, since a model call can't be stopped. Then it deletes their projects (rows and media files), the record of their model calls, and the guest with their sessions. It also deletes orphaned media files, since the demo has no route for them. A guest's session ends when they expire, before the sweep, and their cookie with it, so they're sent back to the login page (a page that's following jobs says first that the session has ended, see Jobs in `docs/client.md`).
 
 ## Running it publicly
 

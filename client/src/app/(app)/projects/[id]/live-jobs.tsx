@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 
@@ -16,17 +17,18 @@ import { useLiveJobs } from "./use-live-jobs";
 /**
  * A bar at the bottom of the window while the project's jobs run: what's being made, how many wait (and why, when a
  * running job waits to start something), and a way to stop them. It follows them (useLiveJobs), which refreshes the
- * page as each target finishes, so the page's outputs update; then it says how any that failed ended. jobs: those that
- * hadn't finished when the page was loaded.
+ * page as each target finishes, so the page's outputs update; then it says how any that failed ended. When the session
+ * has ended it says that instead, with the way to log in again, and doesn't leave by itself: the page may hold what
+ * isn't saved. jobs: those that hadn't finished when the page was loaded.
  */
 export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string; jobs: Job[]; steps: StepInfo[] }) {
   const router = useRouter();
   const numbering = useNumbering();
-  const { jobs, failed, dismiss } = useLiveJobs(projectId, loaded);
+  const { jobs, failed, dismiss, refusal } = useLiveJobs(projectId, loaded);
   const [error, setError] = useState<string | null>(null);
   const [stopping, startStopping] = useTransition();
 
-  if (!jobs.length && !failed.length) return null;
+  if (!jobs.length && !failed.length && !refusal) return null;
   const [running, ...alsoRunning] = jobs.filter((job) => job.status === "running");
   const waiting = jobs.filter((job) => job.status === "queued");
   const waits = describeWaits(jobs, steps, numbering);
@@ -42,7 +44,20 @@ export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string
 
   return (
     <aside className={styles.bar} aria-label="Jobs">
-      {jobs.length > 0 && (
+      {refusal && (
+        <div className={styles.row}>
+          <p className={styles.what} role="alert">
+            {refusal === "/login"
+              ? "Your session has ended, so the jobs aren't followed here any more."
+              : "Your password has to be changed before the jobs are followed here again."}
+          </p>
+          <Link href={refusal} className={styles.go}>
+            {refusal === "/login" ? "Log in again" : "Change it"}
+          </Link>
+        </div>
+      )}
+      {/* Not the jobs as they were last known, nor "Stop", which would only lead to the login page. */}
+      {!refusal && jobs.length > 0 && (
         <div className={styles.row} aria-live="polite">
           <StateBadge state={running ? "making" : "queued"} compact />
           <p className={styles.what}>

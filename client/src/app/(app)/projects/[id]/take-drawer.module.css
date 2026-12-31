@@ -14,7 +14,8 @@
   box-shadow: -24px 0 64px -24px rgb(0 0 0 / 0.5);
 }
 
-.drawer::backdrop {
+.drawer::backdrop,
+.compare::backdrop {
   background: rgb(0 0 0 / 0.45);
   backdrop-filter: blur(2px);
 }
@@ -222,6 +223,10 @@
 .take[aria-pressed="true"] {
   background: var(--accent-soft);
   border-color: var(--accent);
+}
+
+.compareButton {
+  justify-self: start;
 }
 
 .takeName {
@@ -723,4 +728,102 @@ button.input {
 .projectRules ol {
   margin-top: 6px;
   font-size: 0.85rem;
+}
+
+/* An output's takes beside each other, over the panel and nearly as wide as the window. */
+.compare {
+  width: min(1800px, 100vw - 32px);
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  /* At the top rather than in the middle, so the takes' buttons above the pictures stay under the pointer as pictures
+     come, go and change size. */
+  margin-top: 16px;
+  /* None, so a click on the dialog itself is one on the backdrop. */
+  padding: 0;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 24px 64px -24px rgb(0 0 0 / 0.6);
+}
+
+.compareWindow {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+  /* On a phone the dialog is as high as the screen, and a tap under the takes isn't one on the backdrop. */
+  min-height: 100%;
+  padding: 20px 24px 24px;
+}
+
+/* How many can be shown, after the takes' buttons. */
+.compareWindow .inputs > p {
+  align-self: center;
+  font-size: 0.8rem;
+}
+
+/* As many as are compared at once fit in a laptop's row; on a phone they're one under another. */
+.compared {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 24px 16px;
+}
+
+/* Upright pictures are narrow enough for two beside each other on a phone. */
+.compared[data-tall] {
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+}
+
+.comparedTake {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  justify-items: start;
+}
+
+.comparedTake :is(h3, p) {
+  margin: 0;
+}
+
+.comparedTake h3 {
+  font-size: 0.95rem;
+}
+
+.comparedTake > :is(img, video) {
+  display: block;
+  width: 100%;
+  /* Leaves room for what's above it and for "Use take N" under it, however upright the picture is. */
+  max-height: max(240px, 100dvh - 380px);
+  object-fit: contain;
+  background: #000;
+  border-radius: 10px;
+}
+
+.comparedTake > audio {
+  width: 100%;
+}
+
+@media (max-width: 560px) {
+  .compare {
+    width: 100vw;
+    height: 100dvh;
+    max-height: none;
+    margin-top: 0;
+    border: none;
+    border-radius: 0;
+  }
+
+  .compareWindow {
+    padding: 0 16px 18px;
+  }
+
+  /* The way out stays in sight as the takes, one under another, are scrolled. */
+  .compareWindow > .header {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    margin: 0 -16px;
+    padding: 18px 16px 12px;
+    background: var(--surface);
+  }
 }

@@ -418,6 +418,7 @@ export async function OutputDrawer({
       madeFrom={Object.fromEntries(slot.takes.map((take) => [take.number, madeFromOf(names, take)]))}
       urls={urls}
       poster={poster ? takeUrl(project.id, slotOf(poster.step, poster.target), poster.selected) : null}
+      tall={aspectOf(project.aspect_ratio) < 1}
       closeHref={closeHref}
       busy={editsWait(jobs)}
       // The whole film is made from its scenes without a model, so another take of an up-to-date one would be the same.

@@ -253,6 +253,62 @@ test("a moved scene doesn't take the keyboard from what's being typed", async ({
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
+test("the question closes when its own scene is deleted elsewhere, saying so, and doesn't come back with the scene", async ({ page, request }) => {
+  const call = await threeScenes(request);
+  await call("POST", "/projects/night-signal/assets/character/mara/jobs");
+  await openProject(page);
+  await move(page, 3).click();
+  await expect(page.getByRole("dialog", { name: "Move scene 3" })).toBeVisible();
+
+  await call("DELETE", "/projects/night-signal/scenes/3");
+  await moveJobs(request, "finish");
+
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const told = page.getByRole("alert").filter({ hasText: "The scene you were moving isn't there any more." });
+  await expect(told).toBeVisible();
+  await page.getByText("Trash · 1 deleted scene").click();
+  await page.getByRole("button", { name: "Restore" }).click();
+  await expect(cards(page)).toHaveCount(3);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("why a scene deleted elsewhere wasn't moved stays on the page without its card", async ({ page, request }) => {
+  const call = await threeScenes(request);
+  await openProject(page);
+  await call("DELETE", "/projects/night-signal/scenes/3");
+  await moveTo(page, 3, "First");
+  await expect(cards(page)).toHaveCount(2);
+  await expect(page.getByRole("alert").filter({ hasText: "The scene you were moving isn't there any more." })).toBeVisible();
+});
+
+test("someone who scrolls on after moving a scene isn't taken back to it", async ({ page, request }) => {
+  await page.setViewportSize({ width: 390, height: 600 });
+  await threeScenes(request);
+  await openProject(page);
+  const show = await holdThePage(page);
+  await moveTo(page, 3, "First");
+  await page.getByRole("heading", { name: "References" }).scrollIntoViewIfNeeded();
+  const stood = await page.evaluate(() => scrollY);
+  show();
+  await expectOrder(page, [3, 1, 2]);
+  await expect(move(page, 1)).toBeFocused();
+  expect(Math.abs((await page.evaluate(() => scrollY)) - stood)).toBeLessThan(50);
+});
+
+test("the keyboard goes to a scene moved back to where it was as its question was opened", async ({ page, request }) => {
+  await threeScenes(request);
+  await openProject(page);
+  const show = await holdThePage(page);
+  await moveTo(page, 3, "First");
+  await move(page, 1).click();
+  show();
+  const asks = page.getByRole("dialog", { name: "Move scene 2" });
+  await asks.getByLabel("Where it goes").selectOption("First");
+  await asks.getByRole("button", { name: "Move" }).click();
+  await expectOrder(page, [1, 3, 2]);
+  await expect(move(page, 1)).toBeFocused();
+});
+
 test("the question says that a film being made for the first time goes out of date", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await produceScene(call, request);

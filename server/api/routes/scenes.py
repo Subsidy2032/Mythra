@@ -74,10 +74,9 @@ def numbering(project_id: str, pipeline: PipelineDep) -> list[SceneNumberingOut]
 
 @router.post(SCENES, status_code=201, dependencies=[Editable, SceneRoom])
 def new_scene(project_id: str, body: SceneCreate, pipeline: PipelineDep) -> SceneCreated:
-    """Add a scene after the last, or directly before another of the project's."""
-    return SceneCreated(
-        number=pipeline.new_scene(project_id, body.direction, body.target_seconds, before=body.before)
-    )
+    """Add a scene at the end of the story, or directly after another of the project's, or first."""
+    after = body.after if "after" in body.model_fields_set else "end"
+    return SceneCreated(number=pipeline.new_scene(project_id, body.direction, body.target_seconds, after=after))
 
 
 @router.get(SCENE)
@@ -95,10 +94,10 @@ def delete_scene(project_id: str, scene: SceneNumber, pipeline: PipelineDep) -> 
 
 @router.put(SCENE + "/place", status_code=204, dependencies=[Editable])
 def move_scene(project_id: str, scene: SceneNumber, body: ScenePlace, pipeline: PipelineDep) -> None:
-    """Move the scene in the story: directly before another of the project's, or after the last. It keeps its number,
+    """Move the scene in the story: directly after another of the project's, or first. It keeps its number,
     and people number the scenes by their places from then on. Only the whole film goes out of date, which is made again
     without a model."""
-    pipeline.move_scene(project_id, scene, body.before)
+    pipeline.move_scene(project_id, scene, body.after)
 
 
 @router.put(SCENE + "/direction", status_code=204, dependencies=[Editable])

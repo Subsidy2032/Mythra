@@ -248,12 +248,16 @@
   font-size: 0.8rem;
 }
 
-/* No wider than its dialog, or the new scene's card, however long the summaries in it are. */
-.move select,
-.newScene select {
+/* A list of places, no wider than its dialog or the new scene's card however long the summaries in it are. */
+.places {
   width: 100%;
   min-width: 0;
   text-overflow: ellipsis;
+}
+
+.placeQuestion {
+  display: grid;
+  gap: 10px;
 }
 
 .scene,

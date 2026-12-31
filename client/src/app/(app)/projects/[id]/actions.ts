@@ -28,8 +28,8 @@ import { getSessionToken } from "@/lib/session";
 
 /**
  * Adds a scene to the story, then opens it. direction: what happens in it; empty lets the story go on. target_seconds:
- * about how long it should run; empty leaves it to the story. before: the scene it comes directly before, by number;
- * empty, or not there, for after the last.
+ * about how long it should run; empty leaves it to the story. after: the scene it goes directly after, by number;
+ * empty for the first, and "end", or not there, for the end.
  */
 export async function newScene(projectId: string, _state: SaveState, formData: FormData): Promise<SaveState> {
   const token = await getSessionToken();
@@ -37,10 +37,11 @@ export async function newScene(projectId: string, _state: SaveState, formData: F
   const direction = String(formData.get("direction") ?? "").trim();
   const target = parseTargetSeconds(String(formData.get("target_seconds") ?? ""));
   if (target === undefined) return { error: TARGET_SECONDS_ERROR };
-  const before = Number(formData.get("before")) || null;
+  const where = String(formData.get("after") ?? "end");
+  const after = where === "end" ? undefined : where === "" ? null : Number(where);
   let scene: number;
   try {
-    scene = await createScene(token, projectId, direction || null, target, before);
+    scene = await createScene(token, projectId, direction || null, target, after);
   } catch (error) {
     return errorState(error);
   }
@@ -92,9 +93,9 @@ export async function applyRules(
   );
 }
 
-/** Moves a scene in the story: directly before another, by number, or with null, after the last. */
-export async function moveScene(projectId: string, scene: number, before: number | null): Promise<ActionState> {
-  return act((token) => setScenePlace(token, projectId, scene, before));
+/** Moves a scene in the story: directly after another, by number, or with null, before the first. */
+export async function moveScene(projectId: string, scene: number, after: number | null): Promise<ActionState> {
+  return act((token) => setScenePlace(token, projectId, scene, after));
 }
 
 /** Puts a scene in the project's trash back where it was among its scenes, with all that was made for it. */

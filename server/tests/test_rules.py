@@ -356,7 +356,7 @@ def directed_anew(pipeline, project_id, scene):
 
 @pytest.mark.parametrize(("meanwhile", "reason"), [
     (edited_by_hand, "take 2 is in use now"),
-    (directed_anew, "it's out of date now, so it has to be written again"),
+    (directed_anew, "it's out of date now"),
 ])
 def test_a_change_only_while_current_leaves_a_script_that_moved_on_as_it_is(
     client, pipeline, project_id, kit, worker, produced, meanwhile, reason

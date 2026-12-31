@@ -8,31 +8,36 @@ import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { useNames } from "@/components/names";
 import type { SaveState } from "@/lib/action-errors";
-import { placeLabel, type ScenePlace } from "@/lib/scene-order";
+import { placesFor } from "@/lib/scene-order";
 
 import { newScene } from "./actions";
+import { useSceneOrder } from "./move-scene";
+import { PlaceField, type Where } from "./place-field";
 import styles from "./project.module.css";
 
 /**
  * A card that adds a scene, from what should happen in it; without a direction, the script goes on from the scenes
- * before it. It goes after the last, unless another place is chosen. Sent by hand rather than through <form action>,
- * which would clear the direction on an error. places: where it can go among the scenes (placesFor), the end the last
- * of them; people number it by its place.
+ * before it. It goes at the end, unless another place is chosen, and shows the number it has there. Sent by hand rather
+ * than through <form action>, which would clear the direction on an error.
  */
-export function NewScene({ projectId, places }: { projectId: string; places: ScenePlace[] }) {
+export function NewScene({ projectId }: { projectId: string }) {
   const names = useNames();
   const router = useRouter();
   const [state, dispatch, pending] = useActionState(async (last: SaveState, data: FormData) => {
     const result = await newScene(projectId, last, data);
-    // The scene it was to go before may be gone, so the page shows the places there are now.
+    // The scene it was to go after may be gone, so the page shows the places there are now.
     if (result?.error) router.refresh();
     return result;
   }, undefined);
-  // The scene it's to go before, or null for the end.
-  const [before, setBefore] = useState<number | null>(null);
-  const end = places.length - 1;
-  const chosen = places.findIndex((each) => each.before === before);
-  const index = chosen < 0 ? end : chosen;
+  const order = useSceneOrder();
+  const [where, setWhere] = useState<Where>("end");
+  const places = placesFor(order, null, where === "end" ? undefined : where);
+  const chosen = places.find(({ after }) => after === where);
+  // Its number there; none after a scene that's gone.
+  const place = chosen ? (chosen.gone ? null : chosen.place + 1) : order.length + 1;
+  // What was refused before another place was chosen no longer holds.
+  const [answered, setAnswered] = useState<SaveState>(undefined);
+  const refused = state !== answered && !chosen?.gone ? state?.error : null;
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -40,7 +45,7 @@ export function NewScene({ projectId, places }: { projectId: string; places: Sce
   }
   return (
     <form className={`${styles.newScene} ${controls.fields}`} onSubmit={submit}>
-      <p className={styles.sceneNumber}>{capitalized(names.scene)} {String(index + 1).padStart(2, "0")}</p>
+      <p className={styles.sceneNumber}>{capitalized(names.scene)} {place !== null && String(place).padStart(2, "0")}</p>
       <label>
         What happens in this scene? <span className={controls.optional}>optional</span>
         <textarea
@@ -56,33 +61,26 @@ export function NewScene({ projectId, places }: { projectId: string; places: Sce
         <input name="target_seconds" inputMode="numeric" placeholder="20" />
       </label>
       <p className={controls.hint}>The script plans its shots to add up to it. Leave it empty and the story decides.</p>
-      {places.length > 1 && (
-        <label>
-          Where it goes
-          <select
-            name="before"
-            // A refresh or Back mustn't put back what the state doesn't have (Fields start afresh in docs/client.md).
-            autoComplete="off"
-            value={places[index].before ?? ""}
-            onChange={(event) => setBefore(event.target.value === "" ? null : Number(event.target.value))}
-          >
-            <option value="">At the end</option>
-            {places.slice(0, end).map((each) => (
-              <option key={each.before} value={each.before ?? ""}>
-                {placeLabel(each, names.scene)}
-              </option>
-            ))}
-          </select>
-        </label>
+      {places.length > 0 && (
+        <PlaceField
+          name="after"
+          places={places}
+          end
+          value={where}
+          onChange={(chosen) => {
+            setWhere(chosen);
+            setAnswered(state);
+          }}
+        />
       )}
-      {index < end && (
+      {place !== null && place <= order.length && (
         <p className={controls.hint}>
           The {names.scenes} after it move down one. What&apos;s made for them stays as it is.
         </p>
       )}
-      {state?.error && (
+      {refused && (
         <p className={controls.error} role="alert">
-          {state.error}
+          {refused}
         </p>
       )}
       <button type="submit" className={controls.primary} disabled={pending}>

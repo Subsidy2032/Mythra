@@ -481,6 +481,7 @@ export function TakeDrawer({
               inUse={slot.selected}
               script={take.content as Script}
               info={scriptChange}
+              making={making}
               disabled={pending || making}
               title={making ? "Wait for the script being written" : undefined}
               field={changeWords}

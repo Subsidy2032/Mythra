@@ -69,8 +69,8 @@ export type RunList = {
  * button that runs everything that can run, and deleting the scene. everything: what a run makes. butVideos: what one
  * that leaves out the shots' videos, and what's made from them, makes. videos: whether a run makes the videos: "asked"
  * when it comes to some shot's first one and has anything else to make, since they cost the most and the scene can be
- * previewed without them; "left" out when some shot has none and the run would list none, so none is made that nobody
- * was told of; "made" otherwise. previewFirst: the videos are what's left to make, so the dialog says to preview the
+ * previewed without them; "left" out when some shot has none and the run would list none; "made" otherwise (see
+ * videosOfRun). previewFirst: the videos are what's left to make, so the dialog says to preview the
  * scene before paying for them. scriptAgain: the run writes the scene's script again. costs: what the scene has cost and is expected
  * to, and how that was worked out.
  * scripted: the scene has a script, so a run's list counts its shots' outputs. images: the reference images the
@@ -147,7 +147,9 @@ export function SceneHeader({
   if (videos !== "made" && !left) setLeft(true);
   if (videos === "asked" && !offered) setOffered(true);
   const leavingVideos = left && !choseAll;
-  const { makes, cost, mayMake, mayCost, waiting, refused } = leavingVideos ? butVideos : everything;
+  const { makes, cost, mayMake, mayCost, waiting } = leavingVideos ? butVideos : everything;
+  // Left out without a choice, the videos that can't be made are named all the same.
+  const { refused } = leavingVideos && offered ? butVideos : everything;
   // Whether there's anything for a run to make now, as it would be asked for.
   const runnable = (videos === "left" ? butVideos : everything).makes.length > 0;
   const count = images.toMake.length;
@@ -172,6 +174,8 @@ export function SceneHeader({
   const stalledTitle = refusedNow
     ? `${refusedNow.outputs} can't be made as the ${names.scene} is now: ${refusedNow.reason}`
     : "What's left waits for reference images, or for you";
+  // What a run would leave for the videos, such as the subtitles, can still be made by itself.
+  const alone = everything.makes.map(({ label }) => label);
 
   return (
     <header className={styles.header}>
@@ -305,7 +309,11 @@ export function SceneHeader({
                 open();
               }}
               disabled={running || !runnable || pending}
-              title={!running && !runnable && stalled ? stalledTitle : undefined}
+              title={
+                !running && !runnable && stalled
+                  ? `${stalledTitle}${alone.length ? `. ${andList(alone)}: made with the videos, or with ▶` : ""}`
+                  : undefined
+              }
             >
               <Icon name="play" size={16} />
               {running ? "Running…" : runnable || stalled ? `Run ${names.scene}` : "All done"}
@@ -386,8 +394,9 @@ export function SceneHeader({
           {shotsWaiting.length > 0 && (
             <>
               <p>
-                It leaves out these shots, and what&apos;s made from them, until the reference images they wait for are
-                made and you&apos;ve checked them; running the {names.scene} doesn&apos;t make them:
+                It leaves out these shots, and what&apos;s made from them, since running the {names.scene} doesn&apos;t
+                make the reference images they wait for. If you make those while it runs, it goes on to these shots
+                without waiting for you to check them{leavingVideos ? ", but not to their videos" : ", videos included"}:
               </p>
               <ul className={styles.waitingOnYou}>
                 {shotsWaiting.map(({ shot, images }) => (

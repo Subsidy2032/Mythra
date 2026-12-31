@@ -112,7 +112,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
                 projectId={project.id}
                 {...beforeRules}
                 cost={rulesCost}
-                gap={perScript === null ? (scriptCost?.output.gap ?? null) : null}
+                unknown={perScript === null}
               />
             )}
             <ol className={styles.scenes}>

@@ -36,10 +36,11 @@ import {
   needsWork,
   referenceName,
   refusedOutputs,
+  fromPicture,
   runMayMake,
   runSummary,
   shotWaitsFor,
-  unfilmed,
+  videosOfRun,
   waitingImages,
   waitingOnUser,
   whyRefused,
@@ -132,19 +133,8 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
     };
   };
   const everything = runList();
-  // Whether the run makes, or may go on to make, some shots' first videos, as it may with a script it writes. The scene
-  // can be previewed before them, so it can be run without them, and what's made from them. Which steps those are is the
-  // API's to say.
-  const runs = [...runSummary(board), ...runMayMake(board)].map(({ step }) => step);
-  const writes = runs.some((step) => step.media === "script");
-  const films = writes || (unfilmed(board, workflow.picture) && runs.some((step) => step.name === workflow.picture));
-  const later = rules.steps.filter((step) => step.from_picture).map((step) => step.name);
-  const butVideos = runList(later);
-  // Offered while there's anything else to make. A run that lists no video at all, as while the shots' images aren't
-  // made, leaves them out without asking: it would go on to them if the images were made while it runs.
-  const listsVideo = runs.some((step) => step.from_picture && step.media === "video");
-  const unasked = !writes && !listsVideo && unfilmed(board, workflow.picture);
-  const videos = unasked ? "left" : films && (butVideos.makes.length || butVideos.mayMake.length) ? "asked" : "made";
+  const butVideos = runList(fromPicture(board));
+  const { videos, first } = videosOfRun(board, workflow.picture);
   // The reference images and sets the scene's outputs wait for, which a run doesn't make: "Make the reference images"
   // and "Make the sets" queue those they can and say why the others can't be made, and the shots that wait say which.
   const imageName = (cell: Cell) => referenceName(project, cell.status.target);
@@ -187,7 +177,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
               everything={everything}
               butVideos={butVideos}
               videos={videos}
-              previewFirst={films && videos === "made"}
+              previewFirst={first && videos === "made"}
               scriptAgain={script !== null && runSummary(board).some(({ step }) => step.media === "script")}
               costs={{
                 text: describeCosts(costs.total, costs.currency),

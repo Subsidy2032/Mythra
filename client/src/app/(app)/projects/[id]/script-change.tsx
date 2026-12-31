@@ -4,6 +4,7 @@ import { useState, type Ref } from "react";
 
 import controls from "@/components/controls.module.css";
 import type { Script } from "@/lib/api";
+import { andList } from "@/lib/project-form";
 import { rulesNotKept, rulesWord } from "@/lib/script-change";
 
 import styles from "./take-drawer.module.css";
@@ -18,17 +19,19 @@ export type ScriptChangeInfo = { rules: string[]; maxChars: number; maxRuleChars
  * Changing the script take looked at: the text model rewrites the shots chosen (every shot, or some) as described, or
  * without words, to keep them to the project's rules, and the other shots stay exactly as they are. The words can be
  * kept as one of the project's rules, so every script written after keeps to them too. The take says first which of
- * the project's rules it was written before, which the form applies as it starts (no words, every shot). Another take
- * looked at, such as a new one in use, starts the form afresh once its words have been sent; those typed since, for the
- * next change, stay. inUse: the number of the take in use, whose other shots a change of another take replaces. Asked
- * for one shot, it starts with that one alone chosen, or with none for a take without it (an earlier script's), never
- * with every shot. field: the words' field.
+ * the project's rules it was written before, which the form applies as it starts (no words, every shot). Once a change
+ * sent is made, the form starts afresh; what's typed or ticked meanwhile is for the next one and stays, which is only
+ * kept as a rule if that's ticked again. making: whether the script is being written or changed, or is to be. inUse:
+ * the number of the take in use, whose other shots a change of another take replaces. Asked for one shot, it starts
+ * with that one alone chosen, or with none for a take without it (an earlier script's), never with every shot. field:
+ * the words' field.
  */
 export function ScriptChangeForm({
   take,
   inUse,
   script,
   info,
+  making,
   disabled,
   title,
   field,
@@ -38,6 +41,7 @@ export function ScriptChangeForm({
   inUse: number | null;
   script: Script;
   info: ScriptChangeInfo;
+  making: boolean;
   disabled: boolean;
   title?: string;
   field?: Ref<HTMLTextAreaElement>;
@@ -47,23 +51,40 @@ export function ScriptChangeForm({
   const [every, setEvery] = useState(info.shot === null);
   const [chosen, setChosen] = useState<string[]>(info.shot === null ? [] : [info.shot]);
   const [keep, setKeep] = useState(false);
-  // The words last sent, and the take they were for.
-  const [sent, setSent] = useState<string | null>(null);
-  const [lookedAt, setLookedAt] = useState(take);
-  if (take !== lookedAt) {
-    setLookedAt(take);
-    setSent(null);
-    if (words === sent) {
+  // Whether what's in the form was sent, and nothing was changed in it since.
+  const [sent, setSent] = useState(false);
+  const askedFor = () => {
+    setEvery(info.shot === null);
+    setChosen(info.shot === null ? [] : [info.shot]);
+  };
+  const [lastInUse, setLastInUse] = useState(inUse);
+  if (inUse !== lastInUse) {
+    setLastInUse(inUse);
+    if (sent) {
+      setSent(false);
       setWords("");
-      setEvery(info.shot === null);
-      setChosen(info.shot === null ? [] : [info.shot]);
       setKeep(false);
+      askedFor();
     }
+  }
+  // A change that ended with the same take in use failed: what was sent is there to be amended and sent again.
+  const [wasMaking, setWasMaking] = useState(making);
+  if (making !== wasMaking) {
+    setWasMaking(making);
+    if (!making) setSent(false);
+  }
+  /** Before anything is changed in the form: after a change was sent, it's the next one's from here on. */
+  function edit(typed = false) {
+    if (!sent) return;
+    setSent(false);
+    setKeep(false);
+    // Other words are another change: of the shot asked for, if there's one.
+    if (typed && info.shot !== null) askedFor();
   }
   const notKept = rulesNotKept(script, info.rules);
   const trimmed = words.trim();
   const shots = every ? null : script.shots.flatMap((shot) => (shot.id && chosen.includes(shot.id) ? [shot.id] : []));
-  const only = shots?.length === 1 ? script.shots.findIndex((shot) => shot.id === shots[0]) + 1 : null;
+  const places = script.shots.flatMap((shot, index) => (shot.id && shots?.includes(shot.id) ? [String(index + 1)] : []));
   const why = !trimmed && !info.rules.length
     ? "Describe the change to make"
     : keep && !trimmed
@@ -73,8 +94,14 @@ export function ScriptChangeForm({
         : shots && !shots.length
           ? "Choose the shots to change"
           : undefined;
-  const toggle = (id: string) =>
+  const choose = (all: boolean) => {
+    edit();
+    setEvery(all);
+  };
+  const toggle = (id: string) => {
+    edit();
     setChosen((current) => (current.includes(id) ? current.filter((each) => each !== id) : [...current, id]));
+  };
   return (
     <form
       className={`${styles.change} ${controls.fields}`}
@@ -82,7 +109,7 @@ export function ScriptChangeForm({
       onSubmit={(event) => {
         event.preventDefault();
         if (why) return;
-        setSent(words);
+        setSent(true);
         onChange(trimmed, shots, keep);
       }}
       // A refresh or Back mustn't put back what the state doesn't have (Fields start afresh in docs/client.md).
@@ -105,7 +132,7 @@ export function ScriptChangeForm({
         </div>
       )}
       <label>
-        Change take {take}{only && `: Shot ${only}`}{" "}
+        Change take {take}{places.length > 0 && `: ${places.length === 1 ? "Shot" : "Shots"} ${andList(places)}`}{" "}
         <span className={controls.optional}>
           {info.rules.length ? "or leave it empty to apply the rules" : "describe what to change"}
         </span>
@@ -116,24 +143,26 @@ export function ScriptChangeForm({
           rows={3}
           maxLength={info.maxChars}
           value={words}
-          onChange={(event) => setWords(event.target.value)}
+          onChange={(event) => {
+            edit(true);
+            setWords(event.target.value);
+          }}
           placeholder="Victor sits at the head of the table; Thomas, Margaret and Daniel down his left, in that order"
         />
       </label>
       {take !== inUse && (
         <p className={`${styles.costNote} ${styles.outOfDate}`}>
-          Take {take} isn&apos;t the one in use. The new script has its other shots too, so what&apos;s made from any that
-          differ{inUse !== null && ` from take ${inUse}'s`} goes out of date.
+          Take {take} isn&apos;t the one in use. The new script has its other shots too, as if you had used take {take}.
         </p>
       )}
       <fieldset className={styles.scriptShots}>
         <legend>Shots to rewrite</legend>
         <label className={styles.inline}>
-          <input type="radio" name="scope" checked={every} onChange={() => setEvery(true)} />
+          <input type="radio" name="scope" checked={every} onChange={() => choose(true)} />
           Every shot
         </label>
         <label className={styles.inline}>
-          <input type="radio" name="scope" checked={!every} onChange={() => setEvery(false)} />
+          <input type="radio" name="scope" checked={!every} onChange={() => choose(false)} />
           Only the shots chosen
         </label>
         {!every && (
@@ -154,7 +183,14 @@ export function ScriptChangeForm({
         )}
       </fieldset>
       <label className={styles.inline}>
-        <input type="checkbox" checked={keep} onChange={(event) => setKeep(event.target.checked)} />
+        <input
+          type="checkbox"
+          checked={keep}
+          onChange={(event) => {
+            edit();
+            setKeep(event.target.checked);
+          }}
+        />
         Keep it as a rule: every script written from now on keeps to it
       </label>
       {info.rules.length > 0 && (

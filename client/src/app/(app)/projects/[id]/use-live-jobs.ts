@@ -7,6 +7,7 @@ import type { Job } from "@/lib/api";
 import {
   alsoFollowing,
   anyEnded,
+  asksAgain,
   dismissed,
   heard,
   opened,
@@ -40,7 +41,8 @@ export function followJobs(ids: number[]) {
  * though the page may have been loaded again without it, and again with every check while the API can't say, and stops
  * when none is left. loaded: those that hadn't finished when the page was loaded. failed: those that failed since,
  * until dismissed. A session the API refuses ends the checks too (refusal: where the person has to go, null
- * otherwise), until the window gets the focus back. The hook doesn't leave the page, which may hold what isn't saved:
+ * otherwise): one is made as the person comes back to the page, and after one that got no answer they go on until
+ * there is one (asksAgain in src/lib/live-jobs.ts). The hook doesn't leave the page, which may hold what isn't saved:
  * what uses it says so.
  */
 export function useLiveJobs(
@@ -68,20 +70,29 @@ export function useLiveJobs(
   useEffect(() => {
     if (!following.length) return;
     let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // One check at a time, whatever brings it. When the person comes back during one, another follows it: its answer
+    // may be older than the session they've just taken again.
+    let asking = false;
+    let cameBack = false;
     async function check() {
+      if (asking) return;
+      asking = true;
+      cameBack = false;
+      clearTimeout(timer);
+      // The answer's status; null while there's none, as when the request fails.
+      let status: number | null = null;
       try {
         const response = await fetch(`/live/${encodeURIComponent(projectId)}?seen=${following.join(",")}`, {
           cache: "no-store",
         });
         if (stopped) return;
-        const refused = refusalOf(response.status);
+        status = response.status;
+        const refused = refusalOf(status);
         if (refused) {
           // Asking again on the clock would get the same answer: what's known now ends the checks.
           setKnown((known) => turnedAway(known, refused));
-          return;
-        }
-        if (response.ok) {
+        } else if (response.ok) {
           const live: LiveJobs = await response.json();
           if (stopped) return;
           // One the API couldn't tell of is nothing new: it stays followed, and is asked about again without a refresh.
@@ -95,23 +106,34 @@ export function useLiveJobs(
         }
       } catch {
         // Offline for a moment, or the server restarting: try again next time.
+      } finally {
+        asking = false;
       }
-      if (!stopped && !refusal) timer = setTimeout(check, POLL_EVERY);
+      if (stopped) return;
+      if (cameBack) void check();
+      else if (asksAgain(refusal, status)) timer = setTimeout(check, POLL_EVERY);
     }
+    // While the session is refused, the person coming back to the page brings a check, who may have logged in again in
+    // another tab: the window gets the focus, or the page is shown again, which is all that some browsers tell of it (a
+    // phone's, or a tab chosen from the keyboard). The clock only brings one after a check that got no answer.
+    const back = () => {
+      cameBack = true;
+      void check();
+    };
+    const shown = () => {
+      if (document.visibilityState === "visible") back();
+    };
     if (refusal) {
-      // Nothing is asked on the clock while the session is refused: only as the person comes back to the window, who
-      // may have logged in again in another tab.
-      const again = () => void check();
-      window.addEventListener("focus", again);
-      return () => {
-        stopped = true;
-        window.removeEventListener("focus", again);
-      };
+      window.addEventListener("focus", back);
+      document.addEventListener("visibilitychange", shown);
+    } else {
+      timer = setTimeout(check, POLL_EVERY);
     }
-    timer = setTimeout(check, POLL_EVERY);
     return () => {
       stopped = true;
       clearTimeout(timer);
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", shown);
     };
   }, [jobs, following, refusal, projectId, router]);
 

@@ -3,6 +3,7 @@ with its loader's own error, naming the file once and what's wrong with it."""
 
 import pytest
 
+from server.config_files import read_toml
 from server.costs.prices import PricesConfigError, load_prices
 from server.deployment.demo import DemoConfigError, load_demo
 from server.deployment.settings import DeploymentSettings
@@ -41,3 +42,9 @@ def test_a_file_that_cant_be_read_is_refused_naming_it_once(tmp_path, db_session
     path.write_bytes(written)
     with pytest.raises(error, match=rf"^tuned\.toml: {said}$"):
         read(path, db_sessions)
+
+
+def test_a_file_an_editor_started_with_a_byte_order_mark_is_read_as_any_other(tmp_path):
+    path = tmp_path / "tuned.toml"
+    path.write_bytes(b'\xef\xbb\xbfhours = 24\nname = "caf\xc3\xa9"\n')
+    assert read_toml(path, DemoConfigError) == {"hours": 24, "name": "café"}

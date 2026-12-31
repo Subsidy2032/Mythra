@@ -1402,7 +1402,8 @@ function changeReferencesOf(project: Project, scene: FakeScene | null, step: str
 /**
  * The scene's outputs made from one, with a take in use, in step order, with what each asks of the user again, as
  * Pipeline.dependents finds them, as far as the fake pipeline goes: a keyframe's video and lip sync, a reference
- * image's keyframes, videos and lip sync of the shots that show its entry, and the scene put together from them; and
+ * image's keyframes, videos and lip sync of the shots that show its entry, and the scene put together from them (which
+ * is all that's made from a lip sync); and
  * which of the output's other takes keep them (kept_by), for a keyframe only.
  */
 function dependentsOf(
@@ -1413,7 +1414,7 @@ function dependentsOf(
   const entries = (shot: FakeShot): (string | null)[] =>
     ({ character: shot.characters, location: [shot.location], prop: shot.props })[at.asset_kind as "character" | "location" | "prop"];
   const shows = (shot: FakeShot) =>
-    step === "reference_image" ? entries(shot).includes(at.asset_id) : ["keyframe", "video"].includes(step) && shot.id === at.shot;
+    step === "reference_image" ? entries(shot).includes(at.asset_id) : ["keyframe", "video", "lipsync"].includes(step) && shot.id === at.shot;
   const shots = (scriptOf(scene)?.shots ?? []).filter(shows);
   const steps = { reference_image: ["keyframe", "video", "lipsync"], keyframe: ["video", "lipsync"], video: ["lipsync"] }[step] ?? [];
   const found = [

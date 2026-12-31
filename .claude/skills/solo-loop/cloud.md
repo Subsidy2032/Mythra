@@ -25,4 +25,4 @@ A Claude Code cloud session goes on with your computer off. You follow it, and c
 - **It merges by itself**, once its review and GitHub's checks have passed.
 - **Merged `auto/` branches stay on GitHub**: a cloud session can't delete branches. "Automatically delete head branches" in the repository's settings does that.
 - **It's slower** than your machine: 4 cores and 16 GB of memory.
-- **If it stops** at a usage limit, or its machine was replaced, write "go on" in the session. Everything pushed is safe; work that wasn't is done again.
+- **If it stops** at a usage limit, it goes on by itself within the hour after the limit resets: it sets up an hourly scheduled task for that at its start, and deletes it when the loop ends. If it doesn't, or its machine was replaced, write "go on" in the session. Everything pushed is safe; work that wasn't is done again.

@@ -489,7 +489,8 @@ export type JobWait = JobTarget & { reason: string };
 
 /**
  * A failed job's error in parts, when it's one output's: that output, why (without naming it, as the output's own
- * message says it), how many more failed, and whether the job made everything else it could before it failed for it.
+ * message says it where the output failed), how many more failed, and whether the job made everything else it could
+ * before it failed for it.
  */
 export type JobFailure = JobTarget & { reason: string; more: number; rest_made: boolean };
 
@@ -531,7 +532,8 @@ export type Job = {
   // Why a failed job failed, in a sentence that names what failed ("Voice failed for scene 1, Shot 2: …").
   error: string | null;
   // The error in parts (JobFailure); null for a job that didn't fail, one whose error isn't one output's (it couldn't
-  // be started, its worker stopped, something went wrong in Mythra), and one that failed before the API told them.
+  // be started, its worker stopped, something went wrong in Mythra outside the making of one), and one that failed
+  // before the API told them.
   failure: JobFailure | null;
 };
 

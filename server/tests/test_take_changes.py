@@ -577,6 +577,42 @@ def test_a_scripts_dependents_are_kept_by_the_take_they_were_made_from(pipeline,
     assert kept_as_said(said, really_kept(pipeline, project_id, produced))
 
 
+def test_another_script_that_moves_a_line_puts_its_lip_sync_out_of_date(pipeline, project_id, produced):
+    # The line starts later in its shot: the reading and the clip stay, but the mouth is matched to it again.
+    script = pipeline.script(project_id, produced)
+    script.shots[1].line_start_seconds = 0.5
+    pipeline.edit_script(project_id, produced, script)
+    produce(pipeline, project_id, produced)
+    assert set(states(pipeline, project_id, produced).values()) <= {"done", "skipped"}
+
+    dependents = pipeline.dependents(project_id, produced, "script")
+
+    kept = {(each.step, each.target.shot): each.kept_by for each in dependents}
+    assert (kept["lipsync", "shot_02"], kept["voice", "shot_02"], kept["video", "shot_02"]) == ((), (1,), (1,))
+    said = said_kept(dependents, 1)
+    pipeline.select_take(project_id, produced, "script", 1)
+    assert kept_as_said(said, really_kept(pipeline, project_id, produced))
+
+
+def test_a_shot_another_script_hasnt_isnt_made_again_for_it(pipeline, project_id, kit, produced):
+    # A silent shot more, made: going back to the script without it leaves its outputs behind, and only the scene is
+    # put together again.
+    script = pipeline.script(project_id, produced)
+    script.shots.append(script.shots[0].model_copy(update={"id": None, "line": ""}))
+    pipeline.edit_script(project_id, produced, script)
+    produce(pipeline, project_id, produced)
+    kit.calls.clear()
+
+    dependents = pipeline.dependents(project_id, produced, "script")
+
+    assert ("video", "shot_03") in {(each.step, each.target.shot) for each in dependents}
+    assert [(each.step, each.target.shot) for each in dependents if each.kept_by == ()] == [("assembly", None)]
+    pipeline.select_take(project_id, produced, "script", 1)
+    pipeline.run_all(project_id, produced)
+    assert kit.calls == []
+    assert set(states(pipeline, project_id, produced).values()) <= {"done", "skipped"}
+
+
 # Jobs
 
 

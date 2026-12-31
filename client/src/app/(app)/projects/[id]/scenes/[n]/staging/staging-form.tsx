@@ -16,11 +16,13 @@ import { costsByOutput, runCost, totalNote } from "@/lib/costs";
 import { scenePlace } from "@/lib/numbering";
 import { sameValue } from "@/lib/same-value";
 import { outOfDateNotice, outOfDateWith, outputKey, stagingWaits } from "@/lib/scene-board";
+import type { Viewpoint } from "@/lib/stage-room";
 import { heightSet, OFF_WALL, settled } from "@/lib/staging";
 import { history, historyOf } from "@/lib/timeline";
 import { capitalized } from "@/lib/workflow";
 
 import { RefusedSession } from "../../../refused-session";
+import { RoomView } from "../../../room-view";
 import { useLiveJobs } from "../../../use-live-jobs";
 import { checkSceneStaging } from "./actions";
 import { Plan } from "./plan";
@@ -35,13 +37,13 @@ type Saved = { staging: Staging; parts: StagingParts };
 
 /**
  * A staged scene's cameras, a shot at a time: what the shot's camera sees, as it's moved; a plan of the set, where the
- * camera and the point it looks at are dragged; sliders for their heights and for how much the camera sees; and what
- * each of the shot's characters is doing, in the words the image model is told. Saving makes a new take of the staging,
- * and says first what that puts out of date. shots: those with a camera, in the script's order, with what the script
- * says each shows; first: the one shown first. saved: the staging in use, which a job, or another tab, can put another
- * in place of while this is open: an untouched form goes on from that one, and one with changes says so and offers it
- * (as ScriptForm does with a script). limits: how much a camera can see. jobs: the project's unfinished ones: saving
- * waits while one makes this staging or a script.
+ * camera and the point it looks at are dragged, or in its place the room itself, which is only looked round; sliders
+ * for their heights and for how much the camera sees; and what each of the shot's characters is doing, in the words
+ * the image model is told. Saving makes a new take of the staging, and says first what that puts out of date. shots:
+ * those with a camera, in the script's order, with what the script says each shows; first: the one shown first. saved:
+ * the staging in use, which a job, or another tab, can put another in place of while this is open: an untouched form
+ * goes on from that one, and one with changes says so and offers it (as ScriptForm does with a script). limits: how
+ * much a camera can see. jobs: the project's unfinished ones: saving waits while one makes this staging or a script.
  */
 export function StagingForm({
   projectId,
@@ -107,6 +109,10 @@ export function StagingForm({
     // In the address, so the page opened again shows it, without loading it again now.
     window.history.replaceState(null, "", `?${new URLSearchParams({ shot: id })}`);
   }
+
+  // The plan or the room, and where the room was last seen from: the same for every shot, and in a newer staging.
+  const [round, setRound] = useState(false);
+  const seenFrom = useRef<Viewpoint | null>(null);
 
   // What saving would do, asked once the changes have stopped for a moment, and one question at a time: the actions of a
   // page run one after another, so "Save" would wait for every one asked. Only the answer about what's here now is told.
@@ -219,9 +225,17 @@ export function StagingForm({
               camera={camera}
               aspect={aspect}
             />
-            <section className={styles.above} aria-labelledby="above">
+            <section className={styles.set} aria-labelledby="room">
               <header>
-                <h2 id="above">From above</h2>
+                <h2 id="room">The room</h2>
+                <div className={styles.ways} role="group" aria-label="How the room is shown">
+                  <button type="button" aria-pressed={!round} onClick={() => setRound(false)}>
+                    From above
+                  </button>
+                  <button type="button" aria-pressed={round} onClick={() => setRound(true)}>
+                    Look round
+                  </button>
+                </div>
                 <div className={styles.steps}>
                   <button type="button" disabled={!edits.past.length} onClick={() => step("undo")}>
                     <Icon name="undo" size={16} />
@@ -233,18 +247,41 @@ export function StagingForm({
                   </button>
                 </div>
               </header>
-              <Plan
-                // Another shot's handles start afresh.
-                key={shot.id}
-                parts={started.parts}
-                people={people}
-                camera={camera}
-                aspect={aspect}
-                onChange={aim}
-              />
+              {round ? (
+                <RoomView
+                  projectId={projectId}
+                  location={started.staging.location}
+                  parts={started.parts}
+                  people={people}
+                  camera={camera}
+                  aspect={aspect}
+                  label={`The room from outside, with ${label}'s camera`}
+                  instead="The room can't be drawn in 3D in this browser. From above has everything there is to move."
+                  place={seenFrom}
+                />
+              ) : (
+                <Plan
+                  // Another shot's handles start afresh.
+                  key={shot.id}
+                  parts={started.parts}
+                  people={people}
+                  camera={camera}
+                  aspect={aspect}
+                  onChange={aim}
+                />
+              )}
               <p className={controls.hint}>
-                Drag the camera, or the ring, which is the point it looks at. The arrow keys move the one chosen, farther
-                with Shift.
+                {round ? (
+                  <>
+                    Drag it, or use the arrow keys, to turn it. Two fingers zoom, and so does the wheel once you&apos;ve
+                    pressed the room. To move the camera over the floor, go back to From above.
+                  </>
+                ) : (
+                  <>
+                    Drag the camera, or the ring, which is the point it looks at. The arrow keys move the one chosen,
+                    farther with Shift.
+                  </>
+                )}
               </p>
             </section>
             <div className={styles.fields}>

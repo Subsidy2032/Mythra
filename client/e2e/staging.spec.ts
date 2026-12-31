@@ -201,6 +201,18 @@ test("a shot's camera is dragged on the plan, says what that puts out of date, a
   expect(after).toEqual({ ...before, shots: { ...before.shots, shot_01: moved } });
 });
 
+test("a handle near the entrance is clear of the bar as the page opens, in a small window with wider letters", async ({ page, request }) => {
+  await stagedScene(request);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await openCameras(page);
+  // As fonts are on some computers: the buttons over the plan mustn't take a second row, which moves it down.
+  await page.addStyleTag({ content: "* { letter-spacing: 0.4px }" });
+  await expect(camera(page)).toHaveAccessibleName("The camera, 1.80 m from the left wall and 0.30 m from the entrance");
+  const { x, y, width, height } = (await camera(page).boundingBox())!;
+  const pressed = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("button")?.ariaLabel, [x + width / 2, y + height / 2]);
+  expect(pressed).toMatch(/^The camera,/);
+});
+
 test("the keyboard and the sliders move a camera too, and Undo takes each back", async ({ page, request }) => {
   await stagedScene(request);
   await openCameras(page);
@@ -355,15 +367,18 @@ test.describe("on a phone", () => {
   });
 });
 
-test("without WebGL the picture is the saved one, and a camera is moved all the same", async ({ page, request }) => {
-  const call = await stagedScene(request);
-  await page.addInitScript(() => {
+/** Has the browser answer as one without WebGL. */
+const withoutWebGL = (page: Page) =>
+  page.addInitScript(() => {
     const real = HTMLCanvasElement.prototype.getContext;
-    // As a browser without it answers.
     HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind: string, ...rest: unknown[]) {
       return kind.startsWith("webgl") ? null : Reflect.apply(real, this, [kind, ...rest]);
     } as typeof real;
   });
+
+test("without WebGL the picture is the saved one, and a camera is moved all the same", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await withoutWebGL(page);
   await openScene(page);
   await page.goto(CAMERAS);
   await expect(page.getByRole("status").filter({ hasText: "so this is Shot 1 as it's saved" })).toBeVisible();
@@ -439,6 +454,178 @@ test("the live view shows what the server draws, and is drawn again after the br
     const { off, at } = await farthestFrom(page, last);
     expect(off, at).toBeLessThanOrEqual(8);
   }).toPass({ timeout: 15_000 });
+});
+
+// The room, looked round
+
+const room = (page: Page) => page.getByTestId("room-view");
+
+async function lookRound(page: Page) {
+  await page.getByRole("button", { name: "Look round" }).click();
+  await expect(room(page)).toHaveAttribute("data-live", "true");
+  // Once the image that the pictures on its walls are cut out of is there.
+  await page.evaluate(async () => {
+    const image = new Image();
+    image.src = "/files/night-signal/assets/location/lighthouse/file?take=1";
+    await image.decode();
+  });
+}
+
+/** The room's picture, without what's over it: its pixels, and how many of them are close to a colour. */
+async function seen(page: Page) {
+  const style =
+    "* { visibility: hidden !important; outline: none !important } " +
+    "[data-testid=room-view], [data-testid=room-view] canvas { visibility: visible !important }";
+  // By whole pixels, as the browser puts it on the screen wherever the page has it.
+  const { x, y, width, height } = (await room(page).boundingBox())!;
+  const clip = { x: Math.round(x), y: Math.round(y), width: Math.floor(width), height: Math.floor(height) };
+  const { data } = await sharp(await page.screenshot({ style, clip })).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const like = ([red, green, blue]: number[]) => {
+    let count = 0;
+    for (let at = 0; at < data.length; at += 3) {
+      if (Math.max(Math.abs(data[at] - red), Math.abs(data[at + 1] - green), Math.abs(data[at + 2] - blue)) <= 12) count++;
+    }
+    return count;
+  };
+  return { data, like };
+}
+
+/** Waits until the room's picture is this one, or is another. */
+const seesAgain = (page: Page, data: Buffer) => expect.poll(async () => (await seen(page)).data.equals(data)).toBe(true);
+const seesAnother = (page: Page, data: Buffer) => expect.poll(async () => (await seen(page)).data.equals(data)).toBe(false);
+
+test("the room is turned, with the shot's camera in it, and is seen from there when it's opened again", async ({ page, request }) => {
+  await stagedScene(request);
+  // Light, where the marks in the room are still the dark theme's: what's around it is black.
+  await page.emulateMedia({ colorScheme: "light" });
+  await openCameras(page, "shot_02");
+  await lookRound(page);
+  await expect(page.getByRole("group", { name: "The plan, from above" })).toHaveCount(0);
+  const picture = page.getByRole("img", { name: "The room from outside, with Shot 2's camera" });
+  await expect(picture).toBeVisible();
+  // The camera's marks, and Mara.
+  await expect.poll(async () => (await seen(page)).like([245, 181, 68])).toBeGreaterThan(100);
+  const first = await seen(page);
+  let blue = 0;
+  for (let at = 0; at < first.data.length; at += 3) if (first.data[at + 2] > 100 && first.data[at + 2] > 2 * first.data[at + 1]) blue++;
+  expect(blue).toBeGreaterThan(100);
+
+  await picture.focus();
+  for (const key of ["ArrowLeft", "ArrowLeft", "ArrowDown", "+"]) await page.keyboard.press(key);
+  await seesAnother(page, first.data);
+  const left = await seen(page);
+  await page.getByRole("button", { name: "From above" }).click();
+  await expect(room(page)).toHaveCount(0);
+  await expect(camera(page)).toBeVisible();
+  await lookRound(page);
+  await seesAgain(page, left.data);
+  await page.getByRole("button", { name: "Start view" }).click();
+  await seesAgain(page, first.data);
+
+  // Only looked at: there's nothing to take back, or to save.
+  await expect(page.getByRole("button", { name: "Undo" })).toBeDisabled();
+  await expect(save(page)).toBeDisabled();
+  expect(await asksBeforeLeaving(page)).toBe(false);
+});
+
+test("the camera in the room follows its sliders, and Undo", async ({ page, request }) => {
+  await stagedScene(request);
+  await openCameras(page);
+  await lookRound(page);
+  await expect.poll(async () => (await seen(page)).like([245, 181, 68])).toBeGreaterThan(100);
+  const { data } = await seen(page);
+  await page.getByRole("slider", { name: "Camera height" }).fill("2.6");
+  await seesAnother(page, data);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await seesAgain(page, data);
+});
+
+test("the wheel over the room scrolls the page until the room is pressed", async ({ page, request }) => {
+  await stagedScene(request);
+  await page.setViewportSize({ width: 1280, height: 500 });
+  await openCameras(page);
+  await lookRound(page);
+  const scrolled = () => page.evaluate(() => window.scrollY);
+  // Far enough down for the whole room to be in the window, where it stays.
+  await page.evaluate(() => window.scrollTo(0, 250));
+  const { data } = await seen(page);
+  const before = await scrolled();
+  await room(page).hover();
+  await page.mouse.wheel(0, 120);
+  await expect.poll(scrolled).toBeGreaterThan(before);
+  await seesAgain(page, data);
+
+  await room(page).locator("canvas").click();
+  const pressed = await scrolled();
+  await page.mouse.wheel(0, 240);
+  await seesAnother(page, data);
+  expect(await scrolled()).toBe(pressed);
+});
+
+test("the room's drawing is let go of each time it's left", async ({ page, request }) => {
+  await stagedScene(request);
+  await openCameras(page);
+  // A browser keeps only so many (Chromium 16), and takes the oldest away for another: what the camera sees.
+  for (let time = 0; time < 20; time++) {
+    await lookRound(page);
+    await page.getByRole("button", { name: "From above" }).click();
+  }
+  await expect(view(page)).toHaveAttribute("data-live", "true");
+  await lookRound(page);
+});
+
+test.describe("on a phone, in the room", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("a finger sideways turns the room, and one up or down scrolls the page", async ({ page, request }) => {
+    const problems: string[] = [];
+    page.on("pageerror", (problem) => problems.push(problem.message));
+    await stagedScene(request);
+    await openCameras(page);
+    await lookRound(page);
+    await room(page).evaluate((each) => each.scrollIntoView({ block: "center" }));
+    expect((await room(page).boundingBox())!.width).toBeGreaterThan(340);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    const { data } = await seen(page);
+    const touch = await page.context().newCDPSession(page);
+    const finger = async (x: number, y: number, [across, down]: [number, number]) => {
+      const tell = (type: "touchStart" | "touchMove" | "touchEnd", touchPoints: { x: number; y: number }[]) =>
+        touch.send("Input.dispatchTouchEvent", { type, touchPoints });
+      await tell("touchStart", [{ x, y }]);
+      for (let step = 1; step <= 8; step++) await tell("touchMove", [{ x: x + step * across, y: y + step * down }]);
+      await tell("touchEnd", []);
+    };
+    const box = (await room(page).boundingBox())!;
+    const [x, y] = [box.x + box.width / 2, box.y + box.height * 0.7];
+    const scrolled = () => page.evaluate(() => window.scrollY);
+
+    // Far enough to reach the page's end, where it stops.
+    const end = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
+    expect(end).toBeGreaterThan((await scrolled()) + 30);
+    await finger(x, y, [0, -30]);
+    await expect.poll(scrolled).toBeGreaterThanOrEqual(end - 1);
+    await seesAgain(page, data);
+
+    const after = await scrolled();
+    await finger(x, (await room(page).boundingBox())!.y + box.height * 0.7, [10, 0]);
+    await seesAnother(page, data);
+    expect(await scrolled()).toBe(after);
+    expect(problems).toEqual([]);
+  });
+});
+
+test("without WebGL the room says so, and the plan is still there", async ({ page, request }) => {
+  await stagedScene(request);
+  await withoutWebGL(page);
+  await openScene(page);
+  await page.goto(CAMERAS);
+  await page.getByRole("button", { name: "Look round" }).click();
+  await expect(room(page).getByRole("status")).toHaveText(
+    "The room can't be drawn in 3D in this browser. From above has everything there is to move.",
+  );
+  await expect(page.getByRole("button", { name: "Start view" })).toHaveCount(0);
+  await page.getByRole("button", { name: "From above" }).click();
+  await expect(camera(page)).toBeVisible();
 });
 
 test("a staging that no longer fits the scene says why above Save, before and after it's pressed", async ({ page, request }) => {

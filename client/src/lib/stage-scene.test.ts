@@ -170,6 +170,26 @@ describe("stageScene", () => {
     expect(visible()).toEqual(["poster", "neon", "clock", "way out"]);
   });
 
+  it("leaves out the pictures seen from behind, before and after their images are there", () => {
+    const arrive: (() => void)[] = [];
+    const { scene, seenFrom } = stageScene(parts, (_, loaded) => {
+      arrive.push(loaded);
+      return new Texture();
+    });
+    const visible = () => ["poster", "neon", "clock", "way out"].filter((name) => scene.getObjectByName(name)!.visible);
+
+    // From past the right wall and the entrance, whose backs are towards it.
+    seenFrom(new Vector3(9, -6, 8));
+    expect(visible()).toEqual([]);
+    for (const loaded of arrive) loaded();
+    expect(visible()).toEqual(["poster", "clock"]);
+    seenFrom(new Vector3(-5, 12, 8));
+    expect(visible()).toEqual(["neon", "way out"]);
+    // In the room there's nothing to look through.
+    seenFrom(new Vector3(2, 3, 1.6));
+    expect(visible()).toEqual(["poster", "neon", "clock", "way out"]);
+  });
+
   it("lets go of every shape, material and image", () => {
     const stage = shown("shot_01");
     const held = new Set<{ addEventListener: (type: "dispose", listener: () => void) => void }>();

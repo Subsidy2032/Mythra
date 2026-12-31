@@ -52,6 +52,12 @@ export type StageScene = {
   scene: Scene;
   /** Puts these people in the scene, in place of whoever was there. */
   show: (people: StagedPerson[]) => void;
+  /**
+   * Leaves out the wall pictures whose backs are towards someone who looks from here. From outside, the walls between
+   * them and the room aren't drawn, and what hangs on those would be left in the air. In the room there are none, so a
+   * shot's own view needs no telling.
+   */
+  seenFrom: (eye: Vector3) => void;
   /** Lets go of everything that was made for it. */
   dispose: () => void;
 };
@@ -98,7 +104,8 @@ export function stageScene(parts: StagingParts, load: (part: WallPicture, loaded
   room.position.set(size[0] / 2, size[1] / 2, size[2] / 2);
   add("room", room, roomLine);
 
-  const cutOut = new Map<string | null, { part: WallPicture; pictures: Mesh<PlaneGeometry, MeshBasicMaterial>[] }>();
+  type Picture = { mesh: Mesh<PlaneGeometry, MeshBasicMaterial>; faces: (eye: Vector3) => boolean };
+  const cutOut = new Map<string | null, { part: WallPicture; pictures: Picture[]; there: boolean }>();
   const meshOf = (part: SetPart): Mesh => {
     if (part.kind === "picture") {
       const picture = new Mesh(keep(new PlaneGeometry(...part.size)), keep(new MeshBasicMaterial()));
@@ -107,8 +114,10 @@ export function stageScene(parts: StagingParts, load: (part: WallPicture, loaded
       const basis = new Matrix4().makeBasis(new Vector3(...part.across), UP, new Vector3(...part.inward));
       picture.setRotationFromMatrix(basis);
       picture.visible = false;
-      const image = cutOut.get(part.image) ?? { part, pictures: [] };
-      image.pictures.push(picture);
+      const [center, inward] = [new Vector3(...part.center), new Vector3(...part.inward)];
+      const faces = (from: Vector3) => from.clone().sub(center).dot(inward) > 0;
+      const image = cutOut.get(part.image) ?? { part, pictures: [], there: false };
+      image.pictures.push({ mesh: picture, faces });
       cutOut.set(part.image, image);
       return picture;
     }
@@ -128,12 +137,19 @@ export function stageScene(parts: StagingParts, load: (part: WallPicture, loaded
     mesh.position.set(...part.center);
     add(part.name, mesh, line);
   }
-  for (const { part, pictures } of cutOut.values()) {
-    const texture = load(part, () => {
-      for (const picture of pictures) picture.visible = true;
+  let eye: Vector3 | null = null;
+  const showPictures = () => {
+    for (const { pictures, there } of cutOut.values()) {
+      for (const { mesh, faces } of pictures) mesh.visible = there && (!eye || faces(eye));
+    }
+  };
+  for (const image of cutOut.values()) {
+    const texture = load(image.part, () => {
+      image.there = true;
+      showPictures();
     });
     keep(texture);
-    for (const picture of pictures) picture.material.map = texture;
+    for (const { mesh } of image.pictures) mesh.material.map = texture;
   }
 
   // Everyone in a pose is drawn from the same limbs, and everyone of a colour in the same material.
@@ -157,6 +173,10 @@ export function stageScene(parts: StagingParts, load: (part: WallPicture, loaded
     show(staged) {
       people.clear();
       for (const person of staged) people.add(figureOf(person));
+    },
+    seenFrom(from) {
+      eye = from.clone();
+      showPictures();
     },
     dispose() {
       for (const one of made) one.dispose();
@@ -183,9 +203,12 @@ export type StageRenderer = Pick<
   "setPixelRatio" | "setSize" | "render" | "forceContextLoss" | "dispose"
 >;
 
-export type Stage = {
-  show: (people: StagedPerson[]) => void;
-  aim: (camera: StagingCamera) => void;
+/** A scene that's drawn on a canvas, as this camera sees it. */
+export type Drawing = {
+  stage: StageScene;
+  camera: PerspectiveCamera;
+  /** Draws with the browser's next frame, once however much changes before it. */
+  drawSoon: () => void;
   /** Draws at this size, in CSS pixels. */
   resize: (width: number, height: number) => void;
   /** Lets go of everything. The canvas can't be drawn on again. */
@@ -193,25 +216,22 @@ export type Stage = {
 };
 
 /**
- * The parts drawn on a canvas, again whenever something about them changes; null where the browser can't.
+ * The parts as a scene on a canvas; null where the browser can't.
  * urlOf: where the reference image a wall picture is cut out of is loaded from; one that can't be is left out.
  * lost: told when the browser takes the drawing away (true), as it can when the graphics card is needed elsewhere, and
  * when it's back (false). renderer: what draws, for tests, which have no WebGL.
  */
-export function openStage(
+export function drawOn(
   canvas: HTMLCanvasElement,
   parts: StagingParts,
   urlOf: (part: WallPicture) => string,
   lost: (lost: boolean) => void,
   renderer: (canvas: HTMLCanvasElement) => StageRenderer | null = webgl,
-): Stage | null {
+): Drawing | null {
   const drawing = renderer(canvas);
   if (!drawing) return null;
 
   const camera = new PerspectiveCamera();
-  camera.near = 0.01;
-  // As far as anything in the room is from a camera in it, or just outside it.
-  camera.far = Math.hypot(...parts.room.size) + 1;
   let frame: number | null = null;
   let over = false;
   const draw = () => {
@@ -219,7 +239,6 @@ export function openStage(
     frame = null;
     drawing.render(stage.scene, camera);
   };
-  /** Draws with the browser's next frame, once however much changes before it. */
   const drawSoon = () => {
     if (!over) frame ??= requestAnimationFrame(draw);
   };
@@ -241,14 +260,9 @@ export function openStage(
   canvas.addEventListener("webglcontextrestored", onRestored);
 
   return {
-    show(people) {
-      stage.show(people);
-      drawSoon();
-    },
-    aim(to) {
-      aim(camera, to);
-      drawSoon();
-    },
+    stage,
+    camera,
+    drawSoon,
     resize(width, height) {
       if (width <= 0 || height <= 0) return;
       camera.aspect = width / height;
@@ -271,6 +285,41 @@ export function openStage(
   };
 }
 
+export type Stage = {
+  show: (people: StagedPerson[]) => void;
+  aim: (camera: StagingCamera) => void;
+  resize: Drawing["resize"];
+  dispose: Drawing["dispose"];
+};
+
+/** The parts on a canvas as a shot's camera sees them; null where the browser can't. What it's given is as in drawOn. */
+export function openStage(
+  canvas: HTMLCanvasElement,
+  parts: StagingParts,
+  urlOf: (part: WallPicture) => string,
+  lost: (lost: boolean) => void,
+  renderer?: (canvas: HTMLCanvasElement) => StageRenderer | null,
+): Stage | null {
+  const drawing = drawOn(canvas, parts, urlOf, lost, renderer);
+  if (!drawing) return null;
+  const { stage, camera, drawSoon, resize, dispose } = drawing;
+  camera.near = 0.01;
+  // As far as anything in the room is from a camera in it, or just outside it.
+  camera.far = Math.hypot(...parts.room.size) + 1;
+  return {
+    show(people) {
+      stage.show(people);
+      drawSoon();
+    },
+    aim(to) {
+      aim(camera, to);
+      drawSoon();
+    },
+    resize,
+    dispose,
+  };
+}
+
 /** three's renderer, or null for a browser without WebGL, or that won't give another drawing. */
 function webgl(canvas: HTMLCanvasElement): StageRenderer | null {
   try {
@@ -285,8 +334,8 @@ function webgl(canvas: HTMLCanvasElement): StageRenderer | null {
   }
 }
 
-/** A #rrggbb colour as its own numbers. */
-function plain(colour: string): Color {
+/** A colour as CSS writes it, as its own numbers. */
+export function plain(colour: string): Color {
   return new Color().setStyle(colour, LinearSRGBColorSpace);
 }
 

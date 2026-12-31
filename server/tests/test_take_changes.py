@@ -12,7 +12,7 @@ from server.clients.payloads import AudioOutput
 from server.clients.video_files import video_length
 from server.constants.ai_platforms import Model, ModelType
 from server.production import pipeline as pipeline_module
-from server.production.models import TakeInput
+from server.production.models import MusicCue, TakeInput
 from server.production.pipeline import StepFailedError
 from server.production.target import Action, Target
 
@@ -592,6 +592,25 @@ def test_another_script_that_moves_a_line_puts_its_lip_sync_out_of_date(pipeline
     said = said_kept(dependents, 1)
     pipeline.select_take(project_id, produced, "script", 1)
     assert kept_as_said(said, really_kept(pipeline, project_id, produced))
+
+
+def test_music_another_script_is_without_isnt_made_again_for_it(pipeline, project_id, kit, produced):
+    # Music added by hand, and made: with the script without it in use, it leaves the scene, which calls no model.
+    script = pipeline.script(project_id, produced)
+    script.music = MusicCue(needed=True, description="A slow waltz")
+    pipeline.edit_script(project_id, produced, script)
+    produce(pipeline, project_id, produced)
+    assert states(pipeline, project_id, produced, "music") == {("music", None): "done"}
+    kit.calls.clear()
+
+    dependents = pipeline.dependents(project_id, produced, "script")
+
+    kept = {each.step: each.kept_by for each in dependents if each.target.shot is None}
+    assert (kept["music"], kept["assembly"]) == ((1,), ())
+    pipeline.select_take(project_id, produced, "script", 1)
+    pipeline.run_all(project_id, produced)
+    assert kit.calls == []
+    assert states(pipeline, project_id, produced, "music") == {("music", None): "skipped"}
 
 
 def test_a_shot_another_script_hasnt_isnt_made_again_for_it(pipeline, project_id, kit, produced):

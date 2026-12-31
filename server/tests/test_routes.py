@@ -1,9 +1,12 @@
 import inspect
 from typing import get_args
+from urllib.parse import quote
 
 import pytest
 from fastapi import UploadFile
 from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from server.api.deps import SceneNumber, UploadRoom
 from server.api.routes import route_modules
@@ -146,3 +149,113 @@ def test_a_scene_number_is_read_as_one_type():
                     assert scene.annotation is SceneNumber or SceneNumber in get_args(scene.annotation), readers[-1]
     # 33 routes, and the 8 checks on them that read the scene (6 OutputFree, StagingFree, SceneFree).
     assert len(readers) == 41
+
+
+def project_routes() -> list[tuple[str, str]]:
+    """Every route under a project, as (method, path): those with {project_id} in their path."""
+    found = []
+    for module in route_modules():
+        for route in module.router.routes:
+            assert isinstance(route, APIRoute)
+            if "{project_id}" in route.path:
+                found += [(method, route.path) for method in sorted(route.methods or ())]
+    return found
+
+
+PROJECT_ROUTES = project_routes()
+# What stands for the rest of such a path. The project is looked at before anything else, so none of it has to be
+# there. A path parameter that isn't here is a KeyError, so a new one can't be left out of the walks unseen.
+REST_OF_PATH = {
+    "scene": 1, "step": "voice", "shot": "shot_01", "kind": "character", "asset_id": "hero", "image_id": "side",
+    "character_id": "hero", "location_id": "town", "prop_id": "cup", "document_id": "brief", "track_id": "theme",
+    "graphic_id": "logo", "platform": "kit", "model_type": "image",
+}
+# Text that no project's ID can be: a NUL, which the database can't be asked for, alone and after the ID of the
+# project that's there, and one character more than an ID has.
+NOT_IDS = ("\x00", "test-movie\x00", "a" * 65)
+
+
+def under(path: str, project: str) -> str:
+    """A route's path under the project this text names, every character of it encoded as a client sends it."""
+    return path.format(project_id=quote(project, safe=""), **REST_OF_PATH)
+
+
+@pytest.fixture
+def statements(db_engine):
+    """Every statement the database is sent, in order, but the savepoints that begin and end a session (their names
+    count up)."""
+    sent = []
+
+    def note(connection, cursor, statement, parameters, context, executemany):
+        if "SAVEPOINT" not in statement:
+            sent.append(statement)
+
+    event.listen(db_engine, "before_cursor_execute", note)
+    yield sent
+    event.remove(db_engine, "before_cursor_execute", note)
+
+
+def test_text_no_projects_id_can_be_is_a_project_that_isnt_there_on_every_route(statements, client, project_id):
+    assert project_id == "test-movie"
+    # All that the database is asked for such a request is who's logged in, as it is for /auth/me.
+    statements.clear()
+    assert client.get("/auth/me").status_code == 200
+    login = list(statements)
+    assert len(login) == 1
+    for method, path in PROJECT_ROUTES:
+        for written in NOT_IDS:
+            statements.clear()
+            # Sent with nothing else a route needs (a body, ?shot=): the project is answered for first. A text that
+            # reached the database would fail there (the NUL: the tests' client raises it), or be looked up.
+            response = client.request(method, under(path, written))
+            answer = (response.status_code, response.json())
+            assert answer == (404, {"detail": f"No project {written!r}"}), (method, path, written)
+            assert statements == login, (method, path, written)
+
+
+def test_a_project_that_isnt_there_is_a_404_on_every_route_that_reads_or_deletes(client):
+    reads = [(method, path) for method, path in PROJECT_ROUTES if method in ("GET", "DELETE")]
+    assert len(reads) == 49
+    for method, path in reads:
+        # An ID that a project can have and none has is asked of the database, by the route or a check of its own.
+        # A scene's route says it of the scene ("Project 'no-such-film' has no scene 1").
+        response = client.request(method, under(path, "no-such-film"), params={"shot": "shot_01"})
+        assert response.status_code == 404, (method, path, response.json())
+        assert "'no-such-film'" in response.json()["detail"], (method, path)
+
+
+def read_from_the_query(dependant) -> list[str]:
+    """The names a route, or any check under it, reads from the query."""
+    names = [field.name for field in dependant.query_params]
+    for under_it in dependant.dependencies:
+        names += read_from_the_query(under_it)
+    return names
+
+
+def test_every_route_under_a_project_names_it_as_the_checks_read_it():
+    # project_in_path and a guest's require_own_project go by the path's project_id: a route that named its project
+    # otherwise would be read by neither.
+    for module in route_modules():
+        for route in module.router.routes:
+            assert "/projects/{" not in route.path or route.path.startswith("/projects/{project_id}"), route.path
+            # A public module's routes have no checks, so none of them is under a project.
+            assert not (getattr(module, "PUBLIC", False) and "{project_id}" in route.path), route.path
+            # Nor is a project named beside the path: a project_id that a route or one of its checks took where the
+            # path has none would be read from the query, which neither check looks at.
+            assert isinstance(route, APIRoute)
+            assert "project_id" not in read_from_the_query(route.dependant), route.path
+    assert len(PROJECT_ROUTES) == 105
+
+
+def test_a_project_isnt_looked_at_before_the_login(client, users):
+    users.create_user("newcomer", "generated-password", must_change_password=True)
+    newcomer = {"Authorization": f"Bearer {users.login('newcomer', 'generated-password').token}"}
+    with TestClient(client.app) as visitor:
+        for method, path in PROJECT_ROUTES:
+            # Who asks comes first, whatever the project's text is: a visitor isn't told that it names no project,
+            # and neither is a user who has yet to choose their password.
+            unknown = visitor.request(method, under(path, "\x00"))
+            assert (unknown.status_code, unknown.json()) == (401, {"detail": "Not logged in"}), (method, path)
+            refused = visitor.request(method, under(path, "\x00"), headers=newcomer)
+            assert (refused.status_code, refused.json()) == (
+                403, {"detail": "newcomer has to change their password first"}), (method, path)

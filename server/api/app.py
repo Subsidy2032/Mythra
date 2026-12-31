@@ -12,7 +12,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from server.api.deps import LoggedIn, OwnProject
+from server.api.deps import LoggedIn, OwnProject, PossibleProject
 from server.api.routes import route_modules
 from server.auth.users import AuthenticationError, PasswordChangeRequiredError, UserStore
 from server.clients.base_client import BaseClient, ClientNotFoundError
@@ -80,10 +80,11 @@ def create_app(
         # A demo leaves out what's whoever runs Mythra's: the settings, and the media files of every project.
         if demo is not None and getattr(module, "DEPLOYMENT_ONLY", False):
             continue
-        # Everything needs a user with their own password who may reach the project the path names, except the routes
-        # of a module that sets PUBLIC (logging in, and what a visitor needs to know before it).
+        # Everything needs a user with their own password, a path whose project, if it names one, has an ID a project
+        # can have, and a user who may reach that project, in that order: except the routes of a module that sets
+        # PUBLIC (logging in, and what a visitor needs to know before it).
         public = getattr(module, "PUBLIC", False)
-        app.include_router(module.router, dependencies=[] if public else [LoggedIn, OwnProject])
+        app.include_router(module.router, dependencies=[] if public else [LoggedIn, PossibleProject, OwnProject])
     return app
 
 

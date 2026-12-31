@@ -68,6 +68,7 @@ from server.production.pipeline import (
     SceneLength,
     SceneNumbering,
     SceneSummary,
+    ScriptInUse,
     ShotReferences,
     SlotState,
     SlotStatus,
@@ -663,6 +664,7 @@ class SceneSummaryOut(BaseModel):
     shots: int
     cover_shot: str | None
     states: dict[SlotState, int]
+    script: ScriptInUse | None
 
     @classmethod
     def of(cls, summary: SceneSummary) -> "SceneSummaryOut":

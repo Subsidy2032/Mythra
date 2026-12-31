@@ -266,6 +266,8 @@ export type SceneSummary = {
   // The first shot with a keyframe, to show the scene by.
   cover_shot: string | null;
   states: Partial<Record<SlotState, number>>;
+  // Its script take in use: where it stands, and the project's rules it was written with; null without a script.
+  script: { take: number; state: SlotState; rules: string[] } | null;
 };
 
 /** A scene's number, and the IDs of its shots and their sound effects in its script's order (none without one). */

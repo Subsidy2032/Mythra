@@ -98,3 +98,43 @@ test("a change of the script starts afresh on Back, showing only what it would s
   await expect(form.getByLabel("Every shot")).toBeChecked();
   await expect(form.getByLabel(/Keep it as a rule/)).not.toBeChecked();
 });
+
+test("rules are applied to every script written before them, and again to one that failed", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  for (const scene of [2, 3]) {
+    await call("POST", "/projects/night-signal/scenes", { data: { direction: "The signal again" } });
+    await call("POST", `/projects/night-signal/scenes/${scene}/jobs`, { data: { step: "script" } });
+    await moveJobs(request, "finish");
+  }
+  await call("PUT", "/projects/night-signal/rules", { data: { rules: [SEATING] } });
+  // Scene 3's script is out of date, so it's to be written again rather than changed.
+  await call("PUT", "/projects/night-signal/scenes/3/direction", { data: { direction: "The signal stops" } });
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+  await page.goto("/projects/night-signal");
+
+  const note = page.getByRole("complementary", { name: "Scripts written before a rule" });
+  await expect(note).toContainText("The scripts of scenes 1 and 2 were written before a rule:");
+  await expect(note.getByRole("listitem")).toHaveText([SEATING]);
+  await expect(note).toContainText("The script of scene 3 has to be written again");
+  await note.getByRole("button", { name: "Apply to these 2 scenes" }).click();
+  const asks = page.getByRole("dialog", { name: "Apply the rules to 2 scenes?" });
+  await expect(asks).toContainText("about $0.10 in all");
+  await asks.getByRole("button", { name: "Apply the rules" }).click();
+  await expect(jobsBar(page)).toContainText("Change of script take 1 · Scene 1");
+  await expect(note).toHaveCount(0);
+  const queued = (await apiState(request)).jobs.slice(-2);
+  expect(
+    queued.map((job: Record<string, unknown>) => [job.kind, job.step, job.scene, job.take, job.change, job.shots]),
+  ).toEqual([
+    ["change_take", "script", 1, 1, "", null],
+    ["change_take", "script", 2, 1, "", null],
+  ]);
+
+  await moveJobs(request, "finish");
+  await moveJobs(request, "fail", "The model's script isn't JSON");
+  await expect(jobsBar(page)).toContainText("Change of script take 1 · Scene 2 failed: The model's script isn't JSON");
+  // Only the one that failed is left to apply them to.
+  await expect(note).toContainText("The script of scene 2 was written before a rule");
+  await expect(note.getByRole("button", { name: "Apply to scene 2" })).toBeEnabled();
+});

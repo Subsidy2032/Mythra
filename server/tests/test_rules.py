@@ -306,3 +306,39 @@ def test_api_script_change(client, pipeline, project_id, kit, worker, produced):
     assert client.post(url, json={"take": 2, "shots": ["shot_02"]}).status_code == 202
     keyframe = f"/projects/{project_id}/scenes/{produced}/slots/keyframe/changes"
     assert client.post(keyframe, params={"shot": "shot_02"}, json={"take": 1}).status_code == 400
+
+
+def test_api_scenes_say_which_rules_their_scripts_were_written_with(client, pipeline, project_id, produced):
+    pipeline.set_rules(project_id, [SEATING])
+    later = pipeline.new_scene(project_id)
+    pipeline.run(project_id, later, "script")
+    pipeline.new_scene(project_id)
+
+    def scripts():
+        return [scene["script"] for scene in client.get(f"/projects/{project_id}/scenes").json()]
+
+    assert scripts() == [
+        {"take": 1, "state": "done", "rules": []}, {"take": 1, "state": "done", "rules": [SEATING]}, None,
+    ]
+    pipeline.set_direction(project_id, produced, "At dusk")
+    assert scripts()[0] == {"take": 1, "state": "stale", "rules": []}
+
+
+def test_a_change_that_fails_leaves_the_other_scenes_to_be_changed(
+    client, pipeline, project_id, kit, worker, produced
+):
+    later = pipeline.new_scene(project_id)
+    pipeline.run(project_id, later, "script")
+    pipeline.set_rules(project_id, [SEATING])
+    jobs = [
+        client.post(f"/projects/{project_id}/scenes/{scene}/slots/script/changes", json={"take": 1}).json()["id"]
+        for scene in (produced, later)
+    ]
+
+    replies(kit, {"scenes": []})
+    worker.run_once()
+    replies(kit, {"shots": [{"number": 2, **HERO_AT_THE_TABLE}]})
+    worker.run_once()
+
+    assert [client.get(f"/jobs/{job}").json()["status"] for job in jobs] == ["failed", "succeeded"]
+    assert [script(pipeline, project_id, scene)["rules"] for scene in (produced, later)] == [[], [SEATING]]

@@ -244,6 +244,16 @@ class SceneWork:
 
 
 @dataclass(frozen=True)
+class ScriptInUse:
+    """A scene's script take in use: where it stands, and the project's rules it was written with (Script.rules), so a
+    page can say which it was written before and change that take to keep to them."""
+
+    take: int
+    state: SlotState
+    rules: list[str]
+
+
+@dataclass(frozen=True)
 class SceneSummary:
     number: int
     direction: str | None
@@ -254,6 +264,8 @@ class SceneSummary:
     cover_shot: str | None
     # How many of the scene's outputs are in each state (only the states some are in).
     states: dict[SlotState, int]
+    # Its script in use, or None while the scene has no usable script.
+    script: ScriptInUse | None
 
 
 @dataclass(frozen=True)
@@ -1279,7 +1291,12 @@ class Pipeline:
             except StepError:
                 script = None
             shots = script.shots if script else []
-            states = Counter[SlotState](status.state for status in self._statuses(ctx))
+            statuses = self._statuses(ctx)
+            states = Counter[SlotState](status.state for status in statuses)
+            written = next((status for status in statuses if status.step == ScriptStep.NAME), None)
+            in_use = None
+            if script is not None and written is not None and written.selected is not None:
+                in_use = ScriptInUse(written.selected, written.state, script.rules)
             keyframes = ctx.workflow.step("keyframe").targets(ctx) if ctx.workflow.uses("keyframe") else []
             cover = next((target.shot for target in keyframes if ctx.selected_take("keyframe", target)), None)
             summaries.append(
@@ -1290,6 +1307,7 @@ class Pipeline:
                     shots=len(shots),
                     cover_shot=cover,
                     states=dict(states),
+                    script=in_use,
                 )
             )
         return summaries

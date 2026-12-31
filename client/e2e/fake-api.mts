@@ -2496,8 +2496,11 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         for (const row of rows) states[row.state] = (states[row.state] ?? 0) + 1;
         const script = scriptOf(scene);
         const cover = script?.shots.find((shot) => scene.slots[`keyframe/${shot.id}`]?.selected)?.id ?? null;
+        const take = scene.slots.script?.selected;
+        const state = rows.find((row) => row.step === "script")!.state;
+        const inUse = script && take ? { take, state, rules: script.rules ?? [] } : null;
         const { number, direction } = scene;
-        return { number, direction, summary: script?.summary ?? null, shots: script?.shots.length ?? 0, cover_shot: cover, states };
+        return { number, direction, summary: script?.summary ?? null, shots: script?.shots.length ?? 0, cover_shot: cover, states, script: inUse };
       });
       return [200, summaries.sort((a, b) => a.number - b.number)];
     },

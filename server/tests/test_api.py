@@ -478,7 +478,7 @@ def test_producing_a_scene_through_a_job(client, pipeline, project_id, produced)
         states[row["state"]] = states.get(row["state"], 0) + 1
     assert client.get(f"/projects/{project_id}/scenes").json() == [
         {"number": 1, "direction": None, "summary": "The hero arrives in town.", "shots": 2, "cover_shot": "shot_01",
-         "states": states},
+         "states": states, "script": {"take": 1, "state": "done", "rules": []}},
     ]
     assert set(states) == {"done", "skipped"}
 
@@ -499,6 +499,7 @@ def test_scene_summaries_before_a_script(client, project_id):
     client.post(f"/projects/{project_id}/scenes", json={"direction": "At dawn"})
     [scene] = client.get(f"/projects/{project_id}/scenes").json()
     assert (scene["direction"], scene["summary"], scene["shots"], scene["cover_shot"]) == ("At dawn", None, 0, None)
+    assert scene["script"] is None
     assert scene["states"]["pending"] >= 1
     assert client.get("/projects/nope/scenes").status_code == 404
 

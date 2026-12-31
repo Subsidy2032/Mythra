@@ -180,6 +180,32 @@
   padding-left: 20px;
 }
 
+/* Over the scenes: the scripts written before some of the project's rules, and the button that applies them. The dialog
+   that asks first is inside it, so the note's look is only its own parts'. */
+.rulesNote {
+  composes: filmMessage;
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  margin-bottom: 18px;
+  font-size: inherit;
+}
+
+.rulesNote > :is(p, ul, button) {
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.rulesNote > ul {
+  padding-left: 20px;
+}
+
+/* The button stands out from the note's own color. */
+.rulesNote > button {
+  background: var(--surface);
+  border-color: var(--border-strong);
+}
+
 .emptyPart {
   margin: 0;
   padding: 24px;

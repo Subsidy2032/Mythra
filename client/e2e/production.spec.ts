@@ -26,6 +26,9 @@ test.beforeEach(async ({ request }) => {
 const shots = (page: Page) =>
   page.getByRole("table").getByRole("row").filter({ hasNot: page.getByLabel(/^Transition into/) });
 
+// What the jobs bar says of a job that failed: the job in the bar's own words, then how it ended.
+const failedLine = (page: Page) => jobsBar(page).getByRole("alert").getByRole("paragraph");
+
 test("a project's page adds a scene from its direction and opens it", async ({ page, request }) => {
   await project(request);
   await logIn(page, "alice", ALICE_PASSWORD);
@@ -295,8 +298,13 @@ test("running the scene says what can't be made as it is, makes the rest and end
   await expect(shots(page).nth(1).getByRole("link", { name: "Keyframe: Waiting" })).toBeVisible();
   await moveJobs(request, "finish");
 
-  await expect(jobsBar(page).getByRole("alert")).toContainText(
-    `failed: Everything else it could make is made, but sound effects failed for scene 1, Shot 1, Effect 1: ${late}`,
+  // The bar says the scene and that it failed once, and the API's sentence has both again.
+  const left = `Shot 1, Effect 1: ${late}`;
+  await expect(failedLine(page)).toHaveText(
+    `Everything in Scene 1 failed at Sound effects · ${left} (and 1 more failed; everything else it could make is made)`,
+  );
+  expect((await apiState(request)).jobs.at(-1).error).toBe(
+    `Everything else it could make is made, but sound effects failed for scene 1, ${left} (and 1 more failed)`,
   );
   await expect(page.getByRole("link", { name: "Music: Done, take 1" })).toBeVisible();
   // With nothing else a run could make, the button says why.
@@ -581,8 +589,8 @@ test("a step runs from the strip past what can't be made", async ({ page, reques
   await expect(make).toHaveAttribute("title", `Sound effects: 1 can't be made as the scene is now: ${late}`);
   await moveJobs(request, "finish");
 
-  await expect(jobsBar(page).getByRole("alert")).toContainText(
-    `failed: Everything else it could make is made, but sound effects failed for scene 1, Shot 1, Effect 1: ${late}`,
+  await expect(failedLine(page)).toHaveText(
+    `Sound effects · Scene 1 failed at Shot 1, Effect 1: ${late} (everything else it could make is made)`,
   );
   const jobs = (await apiState(request)).jobs.filter((job: { step: string }) => job.step === "sound_effect");
   expect(jobs.map((job: { kind: string; shot: string | null }) => [job.kind, job.shot])).toEqual([["run", null]]);
@@ -605,14 +613,16 @@ test("a step run from the strip leaves a voice another job is making to that job
   // The click returns before the page queues the job, so the jobs are only moved on once the page shows it.
   await expect(jobsBar(page)).toContainText("Voice · Scene 1, Shot 1 · 1 more queued");
 
-  // The first voice fails, and nothing makes it again unasked.
+  // The first voice fails, and nothing makes it again unasked. The bar says which voice once, though the API's
+  // sentence names it again.
   await moveJobs(request, "fail", "The speech model is down");
-  await expect(jobsBar(page).getByRole("alert")).toContainText("failed: The speech model is down");
+  await expect(failedLine(page)).toHaveText("Voice · Scene 1, Shot 1 failed: The speech model is down");
   await expect(jobsBar(page)).toContainText("Voice · Scene 1, Shot 2 · waiting for a worker to start it");
   await moveJobs(request, "finish");
   await expect(voice).toContainText("1/2");
   await expect(shots(page).nth(1).getByRole("link", { name: /^Voice: Failed/ })).toBeVisible();
   const jobs = (await apiState(request)).jobs.slice(-2);
+  expect(jobs[0].error).toBe("Voice failed for scene 1, Shot 1: The speech model is down");
   expect(
     jobs.map((job: { kind: string; step: string; shot: string | null; status: string; progress: unknown[] }) =>
       [job.kind, job.step, job.shot, job.status, job.progress.length]),
@@ -639,11 +649,12 @@ test("a step run from the strip leaves a new take of a voice that's done to its 
   // The new take fails, and the button's job makes the other voice only: a run of the whole step would have taken in
   // the first too.
   await moveJobs(request, "fail", "The speech model is down");
-  await expect(jobsBar(page).getByRole("alert")).toContainText("failed: The speech model is down");
+  await expect(failedLine(page)).toHaveText("New take of voice · Scene 1, Shot 1 failed: The speech model is down");
   await moveJobs(request, "finish");
   // One of the two voices is done: the other, whose new take failed, wasn't made again.
   await expect(voice).toContainText("1/2");
   const jobs = (await apiState(request)).jobs.slice(-2);
+  expect(jobs[0].error).toBe("Voice failed for scene 1, Shot 1: The speech model is down");
   expect(
     jobs.map((job: { kind: string; step: string; shot: string | null; status: string; progress: unknown[] }) =>
       [job.kind, job.step, job.shot, job.status, job.progress.length]),
@@ -679,8 +690,9 @@ test("a failed job says why, and stopping cancels what waits", async ({ page, re
   await openScene(page);
   await expect(jobsBar(page)).toContainText("1 more queued");
 
+  // The job is of every voice, so the bar says which it failed at.
   await moveJobs(request, "fail", "The speech model is down");
-  await expect(jobsBar(page).getByRole("alert")).toContainText("failed: The speech model is down");
+  await expect(failedLine(page)).toHaveText("Voice · Scene 1 failed at Shot 1: The speech model is down");
   await jobsBar(page).getByRole("button", { name: "Stop" }).click();
   await expect(jobsBar(page).getByRole("button", { name: "Stop" })).toBeHidden();
   await jobsBar(page).getByRole("button", { name: "Dismiss" }).click();
@@ -690,6 +702,43 @@ test("a failed job says why, and stopping cancels what waits", async ({ page, re
     "failed",
     "cancelled",
   ]);
+});
+
+test("a scene's run that fails says at which of its outputs", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await moveJobs(request, "start");
+  await openScene(page);
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1, Shot 1");
+
+  // The bar's words for the job name the scene alone, so the step and the shot follow.
+  await moveJobs(request, "fail", "The speech model is down");
+  await expect(failedLine(page)).toHaveText("Everything in Scene 1 failed at Voice · Shot 1: The speech model is down");
+});
+
+test("a reference image's job and the film's say what failed once", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await call("POST", "/projects/night-signal/assets/character/mara/jobs");
+  await moveJobs(request, "start");
+  await openScene(page);
+  await expect(jobsBar(page)).toContainText("Reference images · mara");
+
+  await moveJobs(request, "fail", "The image model is down");
+  await expect(failedLine(page)).toHaveText("Reference images · mara failed: The image model is down");
+  const image = (await apiState(request)).jobs.at(-1);
+  expect(image.error).toBe("Reference images failed for character Mara: The image model is down");
+  await jobsBar(page).getByRole("button", { name: "Dismiss" }).click();
+
+  // The film's job makes its captions first, which the bar's word for the job doesn't say.
+  await page.goto("/projects/night-signal");
+  const film = page.getByRole("region", { name: "The whole film", exact: true });
+  await film.getByRole("button", { name: "Make the film" }).click();
+  await expect(jobsBar(page)).toContainText("Film");
+  const why = "Scene 1's length isn't known; put it together again";
+  await moveJobs(request, "fail", why);
+  await expect(failedLine(page)).toHaveText(`Film failed at Film subtitles: ${why}`);
+  expect((await apiState(request)).jobs.at(-1).error).toBe(`Film subtitles failed for the whole film: ${why}`);
 });
 
 test("a job the API can't tell of doesn't hold up the others, and says why it failed once it can", async ({ page, request }) => {
@@ -732,7 +781,7 @@ test("a job the API can't tell of doesn't hold up the others, and says why it fa
 
   // The page still asks about it, with no bar.
   await page.unroute("**/live/**");
-  await expect(jobsBar(page).getByRole("alert")).toContainText("failed: The speech model is down");
+  await expect(jobsBar(page).getByRole("alert")).toContainText("failed at Shot 1: The speech model is down");
 });
 
 // What the jobs bar says in place of the jobs once a check of them is refused.
@@ -1102,7 +1151,7 @@ test("a job that failed before the page was loaded again still says why", async 
   await page.unroute("**/live/**");
   const alert = jobsBar(page).getByRole("alert");
   await expect(alert).toHaveCount(1);
-  await expect(alert).toContainText("failed: The speech model is down");
+  await expect(alert).toContainText("failed at Shot 1: The speech model is down");
 
   // The bar can't be used behind the panel.
   await page.keyboard.press("Escape");
@@ -1135,12 +1184,14 @@ test("a change refused before the page is loaded again says why", async ({ page,
 
   const alert = jobsBar(page).getByRole("alert");
   await expect(alert).toHaveCount(1);
-  await expect(alert).toContainText(`Change of keyframe take 1 · Scene 1, Shot 2 failed: ${refusal}`);
+  await expect(failedLine(page)).toHaveText(`Change of keyframe take 1 · Scene 1, Shot 2 failed: ${refusal}`);
   // The output is as it was, so nothing else says it; the change was queued, so its words are gone.
   await expect(drawer(page)).not.toContainText(refusal);
   await expect(words).toHaveValue("");
   const job = (await apiState(request)).jobs.at(-1);
   expect([job.kind, job.status, job.change]).toEqual(["change_take", "failed", "Remove the water drops"]);
+  // The API's sentence names the take and the keyframe again, which the bar leaves to its own words.
+  expect(job.error).toBe(`Changing take 1 of the keyframe for scene 1, Shot 2 failed: ${refusal}`);
 });
 
 test("the take in use is kept when making another fails", async ({ page, request }) => {

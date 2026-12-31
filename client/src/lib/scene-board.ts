@@ -1,5 +1,6 @@
 import type {
   Job,
+  JobFailure,
   JobTarget,
   Numbering,
   Output,
@@ -743,6 +744,40 @@ export function describeWaits(jobs: Job[], steps: StepInfo[], numbering: Numberi
   const label = steps.find((step) => step.name === first.step)?.label ?? first.step;
   const more = others.length ? ` (and ${others.length} more waiting)` : "";
   return `${labelled(label, describeTarget(first, numbering))}: ${first.reason}${more}`;
+}
+
+/**
+ * How a failed job ended, for after its own words (describeJob): "failed: …" and why. Where the API tells the output it
+ * failed at apart from why (Job.failure), the output is said only as far as the job's words don't say it: not at all
+ * for a job of that one output ("New take of script · Scene 1" "failed: The model's script isn't JSON"), by its shot
+ * or effect for a step's run ("failed at Shot 2: …"), and with its step for a scene's run or the film's ("failed at
+ * Voice · Shot 2: …", "failed at Film subtitles: …"). Then how many more failed, and that the rest is made when the
+ * job went on past it. Without the parts, the API's whole sentence, which names what failed itself.
+ */
+export function describeFailure(job: Job, steps: StepInfo[], numbering: Numbering): string {
+  const failure = job.failure;
+  if (!failure) return `failed: ${job.error ?? "no reason was given"}`;
+  const at = failedAt(job, failure, steps, numbering);
+  const notes = [
+    failure.more > 0 && `and ${failure.more} more failed`,
+    failure.rest_made && "everything else it could make is made",
+  ].filter(Boolean);
+  return `failed${at ? ` at ${at}` : ""}: ${failure.reason}${notes.length ? ` (${notes.join("; ")})` : ""}`;
+}
+
+/** The output a job failed at, as far as the job's own words (describeJob) don't say it; "" when they say it all. */
+function failedAt(job: Job, failure: JobFailure, steps: StepInfo[], numbering: Numbering): string {
+  const labels = failure.scene == null ? null : sceneLabels(numbering, failure.scene);
+  const where = [
+    labels && failure.shot && !job.shot && labels.shot(failure.shot),
+    labels && failure.effect && !job.effect && labels.effect(failure.effect),
+  ]
+    .filter(Boolean)
+    .join(", ");
+  // The job's words say its step, or for the film's job, the film's.
+  const ownStep = job.kind === "make_film" ? filmStep(steps)?.name : job.step;
+  if (failure.step === ownStep) return where;
+  return labelled(steps.find((step) => step.name === failure.step)?.label ?? failure.step, where);
 }
 
 /** A step's label and where its output is ("Video · Scene 2, Shot 3"), or the label alone for the whole film's. */

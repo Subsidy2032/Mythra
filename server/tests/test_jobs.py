@@ -67,7 +67,7 @@ def test_worker_runs_a_scene_and_records_each_target(pipeline, queue, worker, pr
 
     finished = worker.run_once()
 
-    assert (finished.id, finished.status, finished.error) == (job.id, "succeeded", None)
+    assert (finished.id, finished.status, finished.error, finished.failure) == (job.id, "succeeded", None, None)
     assert finished.finished_at is not None
     # Every slot of the scene that's needed ran once (the reference images were made before it, by their own runs).
     unfinished = {key for key, state in states(pipeline, project_id, scene).items() if state not in ("done", "skipped")}
@@ -186,6 +186,50 @@ def test_failed_step_fails_the_job(pipeline, queue, worker, project_id, kit):
     assert finished.status == "failed"
     assert finished.error.startswith("Script failed for scene 1")
     assert finished.progress == []
+    # The scene's run says which of its outputs it failed at, apart from why.
+    reason = "The model's script isn't JSON"
+    assert finished.failure == {"step": "script", "scene": 1, "reason": reason, "more": 0, "rest_made": False}
+
+
+def test_a_failed_job_of_one_output_tells_the_output_and_why_apart(pipeline, queue, worker, project_id, kit):
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    kit.handlers[ModelType.TEXT] = lambda prompt: "not a script"
+    queue.enqueue_run(project_id, scene, "redo", step="script")
+
+    finished = worker.run_once()
+
+    # The error is the whole sentence; its parts are for whoever names the job in their own words. The reason is what
+    # the output itself says.
+    reason = pipeline.slot(project_id, scene, "script").error
+    assert (finished.status, finished.error) == ("failed", "Script failed for scene 1: The model's script isn't JSON")
+    assert finished.failure == {"step": "script", "scene": scene, "reason": reason, "more": 0, "rest_made": False}
+    assert reason == "The model's script isn't JSON"
+
+
+def test_a_failed_job_of_a_whole_step_tells_which_output_it_failed_at(pipeline, queue, worker, project_id, kit):
+    scene = pipeline.new_scene(project_id)
+    pipeline.run(project_id, scene, "script")
+    voiced = []
+
+    def fail_the_second(request):
+        voiced.append(request.text)
+        if len(voiced) == 2:
+            raise ProviderError("busy", "HTTP 503")
+        return DEFAULT_OUTPUTS[ModelType.SPEECH](request)
+
+    kit.handlers[ModelType.SPEECH] = fail_the_second
+    queue.enqueue_run(project_id, scene, "run", step="voice")
+
+    finished = worker.run_once()
+
+    [second] = [status for status in pipeline.status(project_id, scene)
+                if status.step == "voice" and status.target.shot == "shot_02"]
+    assert (finished.status, finished.error) == ("failed", f"Voice failed for scene 1, Shot 2: {second.message}")
+    assert finished.progress == [{"step": "voice", "scene": scene, "shot": "shot_01"}]
+    assert finished.failure == {
+        "step": "voice", "scene": scene, "shot": "shot_02", "reason": second.message, "more": 0, "rest_made": False,
+    }
 
 
 def test_job_that_cant_run_yet_fails(pipeline, queue, worker, project_id):
@@ -194,6 +238,8 @@ def test_job_that_cant_run_yet_fails(pipeline, queue, worker, project_id):
     finished = worker.run_once()
 
     assert (finished.status, finished.error) == ("failed", "That shot isn't in scene 1's script any more")
+    # It couldn't be started, so its error is about no output of it: there are no parts to tell.
+    assert finished.failure is None
 
 
 def test_unexpected_errors_fail_the_job(pipeline, queue, worker, project_id, monkeypatch):
@@ -207,6 +253,7 @@ def test_unexpected_errors_fail_the_job(pipeline, queue, worker, project_id, mon
 
     failed = worker.run_once()
     assert (failed.status, failed.error) == ("failed", "Something went wrong in Mythra. It's been logged. (ref ab12cd)")
+    assert failed.failure is None
 
 
 # Cancelling
@@ -233,7 +280,7 @@ def test_cancelling_a_running_job_stops_it_after_the_current_target(pipeline, qu
 
     finished = worker.run_once()
 
-    assert (finished.status, finished.cancel_requested) == ("cancelled", True)
+    assert (finished.status, finished.cancel_requested, finished.failure) == ("cancelled", True, None)
     assert finished.progress == [{"step": "script", "scene": scene}]
     assert states(pipeline, project_id, scene)[("script", None)] == "done"
     assert kit.calls_of(ModelType.IMAGE) == []
@@ -296,7 +343,12 @@ def test_a_cancelled_job_whose_target_fails_is_failed(pipeline, queue, worker, p
     finished = worker.run_once()
 
     assert (finished.status, finished.cancel_requested) == ("failed", True)
-    assert finished.error.startswith("Reference images failed for character Hero: ")
+    reason = pipeline.asset_status(project_id, "character", "hero").message
+    assert finished.error == f"Reference images failed for character Hero: {reason}"
+    assert finished.failure == {
+        "step": "reference_image", "asset_kind": "character", "asset_id": "hero", "reason": reason, "more": 0,
+        "rest_made": False,
+    }
 
 
 def a_steps_run(pipeline, queue, project_id):

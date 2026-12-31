@@ -617,6 +617,9 @@ def test_a_set_made_or_a_staging_changed_into_one_that_isnt_valid_fails_with_tho
         "Changing take 1 of the staging for scene 1 failed: The model's staging isn't valid: cast 1's pose has to be "
         "'standing' or 'sitting'"
     )
+    assert (failed.value.output, failed.value.reason) == (
+        action, "The model's staging isn't valid: cast 1's pose has to be 'standing' or 'sitting'",
+    )
     [change] = records(logged, "take change failed")
     assert (change.levelno, change.fields["error"]) == (
         logging.WARNING, "The model's staging isn't valid: cast.0.pose: Input should be 'standing' or 'sitting'",

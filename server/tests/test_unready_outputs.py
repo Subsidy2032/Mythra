@@ -26,6 +26,13 @@ def not_ready(number, state="not made yet"):
     return f"Keyframe can't run yet: scene 1, Shot {number} waits on reference images for character Hero ({state})"
 
 
+def waits_on_the_hero(scene, number, **how):
+    """A job's failure in parts for a keyframe that waits for the hero's image: the reason is the output's own, which
+    doesn't name it."""
+    return {"step": "keyframe", "scene": scene, "shot": f"shot_0{number}",
+            "reason": "Waits on reference images for character Hero (not made yet)", **how}
+
+
 def write_script(pipeline, project_id, kit, hero_in):
     """A scene of three shots in the town, of which those numbered in hero_in show the hero."""
     shots = [shot(visual, characters=["hero"] if number in hero_in else [], location="town")
@@ -63,6 +70,7 @@ def test_a_run_of_every_keyframe_makes_all_but_the_one_not_ready(pipeline, queue
     job = run_keyframes(queue, unwaiting_worker, project_id, scene)
 
     assert (job.status, job.error, job.waiting) == ("failed", LEAD + after_lead(not_ready(2)), [])
+    assert job.failure == waits_on_the_hero(scene, 2, more=0, rest_made=True)
     assert shots_done(job) == ["shot_01", "shot_03"]
     assert keyframe_takes(pipeline, project_id, scene) == [1, 0, 1]
     # Never tried, so it's as it was.
@@ -80,6 +88,7 @@ def test_a_run_with_nothing_ready_makes_nothing_and_says_why(pipeline, queue, un
     job = run_keyframes(queue, unwaiting_worker, project_id, scene)
 
     assert (job.status, job.error, job.progress) == ("failed", f"{not_ready(1)} (and 2 more failed)", [])
+    assert job.failure == waits_on_the_hero(scene, 1, more=2, rest_made=False)
     assert kit.calls == []
 
 
@@ -99,6 +108,7 @@ def test_a_job_of_one_output_not_ready_fails_saying_only_why(queue, unwaiting_wo
     job = run_keyframes(queue, unwaiting_worker, project_id, scene, action, shot="shot_02")
 
     assert (job.status, job.error, job.progress) == ("failed", not_ready(2), [])
+    assert job.failure == waits_on_the_hero(scene, 2, more=0, rest_made=False)
     assert kit.calls == []
 
 

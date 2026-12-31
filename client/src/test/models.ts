@@ -50,6 +50,7 @@ export function apiJob(fields: Partial<Job> = {}): Job {
     exclusive: false,
     waiting: [],
     error: null,
+    failure: null,
     ...fields,
   };
 }

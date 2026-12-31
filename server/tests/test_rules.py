@@ -11,6 +11,7 @@ from test_replies import logged, records  # noqa: F401 (a fixture)
 from server.constants.ai_platforms import ModelType
 from server.production.models import MAX_RULE_CHARS, MAX_RULES, Script, TakeInput
 from server.production.pipeline import StepFailedError
+from server.production.target import Action, Target
 
 SEATING = "At the table, Mara sits at the head and the hero on her left."
 
@@ -255,6 +256,7 @@ def test_a_changed_shot_that_isnt_valid_says_where_and_the_log_has_the_rest(
 
     invalid = "The model's change isn't valid: "
     assert str(failed.value) == f"Changing take 1 of the script for scene 1 failed: {invalid}{told}"
+    assert (failed.value.output, failed.value.reason) == (Action("script", Target.for_scene(produced)), invalid + told)
     [change] = records(logged, "take change failed")
     assert (change.levelno, change.fields["error"]) == (logging.WARNING, invalid + logged_words)
     assert not change.exc_info and "ref" not in change.fields

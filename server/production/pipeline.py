@@ -157,7 +157,18 @@ class Keep(Enum):
     KEEP = "keep"
 
 
-class StepNotReadyError(Exception):
+class OutputError(Exception):
+    """An error that can be told in parts where it's about one output: the output and why, apart from the message,
+    which names both ("Voice failed for scene 1, Shot 2: …"). They're for whoever names the output in their own words,
+    as a job's failure does (Job.failure). Both are None for an error whose message is all there is to it."""
+
+    def __init__(self, message: str, *, output: Action | None = None, reason: str | None = None) -> None:
+        super().__init__(message)
+        self.output = output
+        self.reason = reason
+
+
+class StepNotReadyError(OutputError):
     """A step's dependencies aren't done yet, or its inputs aren't available."""
 
 
@@ -166,7 +177,7 @@ class StepPutOffError(Exception):
     again: nothing was saved, so its output is as it was."""
 
 
-class StepFailedError(Exception):
+class StepFailedError(OutputError):
     """A step ran and failed. What went wrong making the output is also saved on its slot; what its plan refused before
     that isn't, since the output's status says it for as long as it holds."""
 
@@ -218,7 +229,8 @@ class Refused:
     def error(self, mid_sentence: bool = False) -> StepFailedError:
         """What a run that leaves it out ends with, in the words of one that tried it. mid_sentence: whether the words
         follow others in their sentence, as _step_failed has it."""
-        return StepFailedError(_step_failed(self.action.step, self.name, self.reason, mid_sentence=mid_sentence))
+        message = _step_failed(self.action.step, self.name, self.reason, mid_sentence=mid_sentence)
+        return StepFailedError(message, output=self.action, reason=self.reason)
 
 
 @dataclass(frozen=True)
@@ -328,7 +340,8 @@ class NotReady:
     def error(self, mid_sentence: bool = False) -> StepNotReadyError:
         """What a job that leaves it out ends with, in the words of a run that tried it. mid_sentence: whether the
         words follow others in their sentence, as _cant_run has it."""
-        return StepNotReadyError(_cant_run(self.action.step, self.described, mid_sentence=mid_sentence))
+        message = _cant_run(self.action.step, self.described, mid_sentence=mid_sentence)
+        return StepNotReadyError(message, output=self.action, reason=self.reason)
 
 
 @dataclass(frozen=True)
@@ -1594,7 +1607,9 @@ class Pipeline:
         self.store.save_slot(project_id, action.step, action.target, slot)
         with log_context(step=action.step, target=action.target.describe()):
             log_event(logger, logging.WARNING, "step failed", error=message)
-        return StepFailedError(_step_failed(action.step, ctx.describe(action.target), message))
+        return StepFailedError(
+            _step_failed(action.step, ctx.describe(action.target), message), output=action, reason=message
+        )
 
     # Editing
 
@@ -2264,7 +2279,9 @@ class Pipeline:
             try:
                 plan = ctx.plan(step, target)
             except StepError as error:
-                raise StepNotReadyError(_cant_change(ctx, step, target, error)) from error
+                raise StepNotReadyError(
+                    _cant_change(ctx, step, target, error), output=Action(step.NAME, target), reason=str(error)
+                ) from error
             model = ctx.model(step)
             seed = _new_seed() if model.supports_seed else None
             request = step.change_request(ctx, plan, source, [(each.name, each.take) for each in chosen], change)
@@ -2300,7 +2317,9 @@ class Pipeline:
         ctx = self._context(project_id, scene)
         with log_context(step=action.step, target=action.target.describe()):
             log_event(logger, logging.WARNING, "take change failed", error=message)
-        return StepFailedError(_change_failed(ctx, action.step, action.target, take, message))
+        return StepFailedError(
+            _change_failed(ctx, action.step, action.target, take, message), output=action, reason=message
+        )
 
     def _call_for_change(self, ctx: StepContext, step: Step, target: Target, take: int, client, request) -> Any:
         """The model's reply to a change of a take, raising StepFailedError, with what the person is told, when the
@@ -2319,7 +2338,11 @@ class Pipeline:
             log_event(logger, logging.WARNING if failure.expected else logging.ERROR, "take change failed",
                       exc_info=_traceback(error, failure), seconds=_since(started), error=failure.detail,
                       ref=failure.ref)
-            raise StepFailedError(_change_failed(ctx, step.NAME, target, take, failure.message)) from error
+            raise StepFailedError(
+                _change_failed(ctx, step.NAME, target, take, failure.message),
+                output=Action(step.NAME, target),
+                reason=failure.message,
+            ) from error
 
     def _change_script(
         self,
@@ -2346,7 +2369,9 @@ class Pipeline:
         try:
             plan = ctx.plan(step, target)
         except StepError as error:
-            raise StepNotReadyError(_cant_change(ctx, step, target, error)) from error
+            raise StepNotReadyError(
+                _cant_change(ctx, step, target, error), output=Action(step.NAME, target), reason=str(error)
+            ) from error
         model = ctx.model(step)
         seed = _new_seed() if model.supports_seed else None
         prompt = script_change_prompt(ctx, script, chosen, words)
@@ -2363,7 +2388,7 @@ class Pipeline:
             log_event(logger, logging.WARNING, "take change failed", seconds=_since(started),
                       error=failure_of(error).detail)
             message = f"Changing take {take} of the script for {ctx.describe(target)} failed: {error}"
-            raise StepFailedError(message) from error
+            raise StepFailedError(message, output=Action(step.NAME, target), reason=str(error)) from error
         prepared.rules = list(ctx.project.rules) if len(chosen) == len(script.shots) else script.rules
         new = self.store.add_take(
             ctx.project.id,
@@ -2392,7 +2417,9 @@ class Pipeline:
         try:
             plan = ctx.plan(step, target)
         except StepError as error:
-            raise StepNotReadyError(_cant_change(ctx, step, target, error)) from error
+            raise StepNotReadyError(
+                _cant_change(ctx, step, target, error), output=Action(step.NAME, target), reason=str(error)
+            ) from error
         model = ctx.model(step)
         seed = _new_seed() if model.supports_seed else None
         prompt = step.change_prompt(ctx, target, source.content or {}, words)
@@ -2406,7 +2433,9 @@ class Pipeline:
             log_event(logger, logging.WARNING, "take change failed", seconds=_since(started),
                       error=failure_of(error).detail)
             raise StepFailedError(
-                f"Changing take {take} of the {step.LABEL.lower()} for {ctx.describe(target)} failed: {error}"
+                f"Changing take {take} of the {step.LABEL.lower()} for {ctx.describe(target)} failed: {error}",
+                output=Action(step.NAME, target),
+                reason=str(error),
             ) from error
         new = self.store.add_take(
             ctx.project.id, step.NAME, target, ctx.slot(step.NAME, target), content=content,
@@ -2772,7 +2801,11 @@ class Pipeline:
                 # time, and says this itself for as long as it holds (see output_state). Only the plan's refusals are:
                 # what a run finds wrong after it, status can't see, so it's recorded below.
                 log_event(logger, logging.WARNING, "step failed", seconds=_since(started), error=str(error))
-                raise StepFailedError(_step_failed(step.NAME, ctx.describe(target), str(error))) from error
+                raise StepFailedError(
+                    _step_failed(step.NAME, ctx.describe(target), str(error)),
+                    output=Action(step.NAME, target),
+                    reason=str(error),
+                ) from error
             if _put_off(ctx, error):
                 self._record_put_off(ctx, step, target, error, started)
                 raise StepPutOffError(f"{step.NAME} was put off for {ctx.describe(target)}") from error
@@ -2787,7 +2820,11 @@ class Pipeline:
             log_event(logger, logging.WARNING if failure.expected else logging.ERROR, "step failed",
                       exc_info=_traceback(error, failure), seconds=_since(started), error=failure.detail,
                       ref=failure.ref)
-            raise StepFailedError(_step_failed(step.NAME, ctx.describe(target), slot.error)) from error
+            raise StepFailedError(
+                _step_failed(step.NAME, ctx.describe(target), slot.error),
+                output=Action(step.NAME, target),
+                reason=slot.error,
+            ) from error
         self._save_recording(ctx, step, target, take)
         if take is None:
             _info("step skipped", reason=plan.skip_reason)

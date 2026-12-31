@@ -331,6 +331,8 @@ def test_a_used_up_day_fails_the_target_saying_when_it_frees_up(pipeline, queue,
     failure, reason = (finished.error or "").split(": ", 1)
     assert (finished.status, failure) == ("failed", "Voice failed for scene 1, Shot 2")
     assert reason.startswith("kit/kit-speech takes 1 a day, all used in the last 24 hours; more from ")
+    assert finished.failure == {"step": "voice", "scene": scene, "shot": "shot_02", "reason": reason, "more": 0,
+                                "rest_made": False}
     assert (finished.progress, finished.waiting) == ([{"step": "voice", "scene": scene, "shot": "shot_01"}], [])
     # It shows up as a failed output, which can be run again once the limit frees up.
     voice = {status.target.shot: status for status in pipeline.status(project_id, scene) if status.step == "voice"}
@@ -345,14 +347,16 @@ def used_up_worker(pipeline, queue, db_sessions, model) -> UnwaitingWorker:
     return UnwaitingWorker(pipeline, queue, limits={"models": {model: {"per_day": 1}}})
 
 
-@pytest.mark.parametrize(("action", "model", "changed"), [
-    (Action("keyframe", SHOT_1), "kit/kit-image", "the keyframe for scene 1, Shot 1"),
-    (SCRIPT, "kit/kit-text", "the script for scene 1"),
+@pytest.mark.parametrize(("action", "model", "changed", "output"), [
+    (Action("keyframe", SHOT_1), "kit/kit-image", "the keyframe for scene 1, Shot 1",
+     {"step": "keyframe", "scene": 1, "shot": "shot_01"}),
+    (SCRIPT, "kit/kit-text", "the script for scene 1", {"step": "script", "scene": 1}),
     (Action("reference_image", Target.for_asset("character", "hero")), "kit/kit-image",
-     "the reference images for character Hero"),
+     "the reference images for character Hero",
+     {"step": "reference_image", "asset_kind": "character", "asset_id": "hero"}),
 ], ids=["keyframe", "script", "reference image"])
 def test_a_change_refused_for_the_day_leaves_the_output_as_it_was(pipeline, queue, db_sessions, project_id, kit,
-                                                                  action, model, changed):
+                                                                  action, model, changed, output):
     scene = pipeline.new_scene(project_id)
     produce(pipeline, project_id, scene)
 
@@ -372,6 +376,8 @@ def test_a_change_refused_for_the_day_leaves_the_output_as_it_was(pipeline, queu
     failure, reason = (finished.error or "").split(": ", 1)
     assert (finished.status, failure) == ("failed", f"Changing take 1 of {changed} failed")
     assert reason.startswith(f"{model} takes 1 a day, all used in the last 24 hours; more from ")
+    # The output the change was of, with why alone.
+    assert finished.failure == {**output, "reason": reason, "more": 0, "rest_made": False}
     assert len(kit.calls) == calls
     assert (slot(), states(pipeline, project_id, scene)) == before
 
@@ -747,6 +753,13 @@ def why_not_made(output, changed):
     )
 
 
+def why_it_wasnt_made(changed):
+    """The same where the output is named already, as the job's failure in parts has it."""
+    return (
+        f"The change of the {changed} failed, so it wasn't made from the take before it. Run it again to use that take."
+    )
+
+
 def keyframes_used(pipeline, project_id):
     """The takes of Shot 1's keyframe that its video in use was made from."""
     take = pipeline.slot(project_id, 1, "video", shot="shot_01").selected_take()
@@ -769,6 +782,8 @@ def test_a_target_isnt_made_from_the_take_a_failed_change_was_to_replace(live_pi
     assert (finished.status, finished.error) == (
         "failed", why_not_made("video of scene 1, Shot 1", "keyframe of scene 1, Shot 1")
     )
+    assert finished.failure == {"step": "video", "scene": scene, "shot": "shot_01", "more": 0, "rest_made": False,
+                                "reason": why_it_wasnt_made("keyframe of scene 1, Shot 1")}
     assert kit.calls_of(ModelType.VIDEO) == []
 
     # Queued since the change failed, it's made from the take there is.
@@ -803,6 +818,9 @@ def test_a_scene_run_stops_at_what_a_failed_change_of_an_image_is_behind(live_pi
     assert (finished.status, finished.error) == (
         "failed", why_not_made(f"{first} of scene 1, Shot 2", "reference images of character Hero")
     )
+    # The scene's run says which of its outputs it stopped at.
+    assert finished.failure == {"step": first, "scene": scene, "shot": "shot_02", "more": 0, "rest_made": False,
+                                "reason": why_it_wasnt_made("reference images of character Hero")}
     assert len(kit.calls) == calls
 
 

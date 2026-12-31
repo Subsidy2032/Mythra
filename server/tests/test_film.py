@@ -257,6 +257,11 @@ def test_a_film_job_that_cant_time_a_scene_fails_saying_so(pipeline, queue, unwa
     assert finished.error == (
         "Film subtitles failed for the whole film: Scene 1's length isn't known; put it together again"
     )
+    # The film's outputs are of no scene and no asset, so the one it failed at is told by its step alone.
+    assert finished.failure == {
+        "step": "film_subtitles", "reason": "Scene 1's length isn't known; put it together again", "more": 0,
+        "rest_made": False,
+    }
 
 
 def test_a_film_job_covers_the_films_outputs_only(queue, project_id):

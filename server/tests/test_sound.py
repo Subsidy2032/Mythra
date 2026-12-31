@@ -503,6 +503,10 @@ def test_a_scene_run_makes_everything_but_what_a_step_refuses(pipeline, queue, w
 
     assert (job.status, job.waiting) == ("failed", [])
     assert job.error == f"Everything else it could make is made, but {after_lead(SHUTTER_FAILED)} (and 1 more failed)"
+    # The same in parts: the effect it left out, why in the effect's own words, the captions left out with it, and that
+    # the rest is made.
+    assert job.failure == {"step": "sound_effect", "scene": late, "shot": "shot_01", "effect": "sfx_02",
+                           "reason": TOO_LATE, "more": 1, "rest_made": True}
     assert unfinished(pipeline, project_id, late) == {
         ("sound_effect", "sfx_02"): "pending", ("subtitles", None): "pending", ("assembly", None): "pending",
     }

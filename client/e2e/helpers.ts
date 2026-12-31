@@ -62,9 +62,12 @@ export async function asAlice(request: APIRequestContext) {
   };
 }
 
-/** Moves the fake API's jobs on: starts the first queued one, finishes the running one, or fails it. */
-export async function moveJobs(request: APIRequestContext, how: "start" | "finish" | "fail", error?: string) {
-  const response = await request.post(`${API_URL}/__jobs/${how}`, error ? { data: { error } } : {});
+/**
+ * Moves the fake API's jobs on: starts the first queued one, finishes the running one, or fails it at the output it's
+ * making, for a reason (what that output then says; the job's error names the output before it).
+ */
+export async function moveJobs(request: APIRequestContext, how: "start" | "finish" | "fail", reason?: string) {
+  const response = await request.post(`${API_URL}/__jobs/${how}`, reason ? { data: { reason } } : {});
   expect(response.ok(), `${how} a job`).toBe(true);
 }
 

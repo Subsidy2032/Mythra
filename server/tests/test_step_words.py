@@ -7,7 +7,7 @@ from typing import get_args
 
 import pytest
 
-from server.production.pipeline import Blockers, NotReady, Refused
+from server.production.pipeline import Blockers, NotReady, Refused, StepFailedError
 from server.production.states import NEEDS_WORK, STATE_LABELS, STATE_WORDS, SlotState
 from server.production.steps.registry import all_steps, step_label
 from server.production.target import Action, Target
@@ -114,6 +114,23 @@ def test_the_words_a_person_reads_of_an_output_its_step_refuses():
     assert str(refused.error(mid_sentence=True)) == (
         "sound effects failed for scene 1, Shot 1, Effect 2: It starts after its clip ends"
     )
+
+
+def test_what_a_job_left_out_is_told_in_parts_too():
+    """The output and why, apart from the sentence that names both, for whoever names the output in their own words (a
+    job's failure). The why is the output's own, however the sentence starts."""
+    action = Action("keyframe", SHOT_2)
+    blockers = waiting_on("reference_image", "pending")
+    refused = Refused(action, "scene 1, Shot 2", "It can't be drawn")
+    not_ready = NotReady.found(action, blockers)
+
+    for error in (refused.error(), refused.error(mid_sentence=True)):
+        assert (error.output, error.reason) == (action, "It can't be drawn")
+    for error in (not_ready.error(), not_ready.error(mid_sentence=True)):
+        assert (error.output, error.reason) == (action, "Waits on reference images for character Hero (not made yet)")
+    # An error that's about no one output has only its sentence.
+    bare = StepFailedError("The worker was stopped")
+    assert (bare.output, bare.reason) == (None, None)
 
 
 def test_an_output_says_what_it_lacks_by_that_steps_label(pipeline, project_id):

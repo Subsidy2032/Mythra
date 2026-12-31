@@ -12,6 +12,7 @@ from server.constants.ai_platforms import Model, ModelType
 from server.production import pipeline as pipeline_module
 from server.production.models import TakeInput
 from server.production.pipeline import StepFailedError
+from server.production.target import Action, Target
 
 SEED = 4242
 
@@ -173,9 +174,15 @@ def test_a_failed_change_leaves_the_output_as_it_was(pipeline, project_id, kit, 
 
     kit.handlers[ModelType.IMAGE] = refuse
 
-    with pytest.raises(StepFailedError, match="Shot 2 failed: The model's provider is busy or can't be reached"):
+    with pytest.raises(StepFailedError) as failed:
         change(pipeline, project_id, produced, "keyframe", 1, "Remove the water", shot="shot_02")
 
+    # The error says the output and why apart too, for a job's failure in parts.
+    reason = "The model's provider is busy or can't be reached right now. Try again in a few minutes."
+    assert str(failed.value) == f"Changing take 1 of the keyframe for scene 1, Shot 2 failed: {reason}"
+    assert (failed.value.output, failed.value.reason) == (
+        Action("keyframe", Target.for_shot(produced, "shot_02")), reason,
+    )
     slot = pipeline.slot(project_id, produced, "keyframe", shot="shot_02")
     assert (len(slot.takes), slot.selected, slot.error) == (1, 1, None)
     assert states(pipeline, project_id, produced)[("keyframe", "shot_02")] == "done"

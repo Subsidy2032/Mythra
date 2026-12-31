@@ -484,6 +484,12 @@ export type JobTarget = { step: string } & Partial<Target>;
 export type JobWait = JobTarget & { reason: string };
 
 /**
+ * A failed job's error in parts, when it's one output's: that output, why (without naming it, as the output's own
+ * message says it), how many more failed, and whether the job made everything else it could before it failed for it.
+ */
+export type JobFailure = JobTarget & { reason: string; more: number; rest_made: boolean };
+
+/**
  * A run queued for a worker: a scene's (run_all, or one step's run or redo, for one shot or effect or every one), a
  * reference image's (generate_asset), a change of one image or video take (change_take, of a scene's output or a
  * reference image), or the whole film's (make_film). Jobs run side by side, in one project too, and so do a job's targets, as many at once as their models allow;
@@ -518,7 +524,11 @@ export type Job = {
   // only edits of what it's making (or deleting what holds that) wait.
   exclusive: boolean;
   waiting: JobWait[];
+  // Why a failed job failed, in a sentence that names what failed ("Voice failed for scene 1, Shot 2: …").
   error: string | null;
+  // The error in parts (JobFailure); null for a job that didn't fail, one whose error isn't one output's (it couldn't
+  // be started, its worker stopped, something went wrong in Mythra), and one that failed before the API told them.
+  failure: JobFailure | null;
 };
 
 /** What a scene job does: everything that can run, or one step (for one shot or effect), again with redo. */

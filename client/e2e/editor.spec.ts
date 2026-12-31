@@ -1,6 +1,6 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 
-import { apiState, moveJobs, openScene, produceScene, project, resetApi } from "./helpers";
+import { apiState, makeReferences, moveJobs, openScene, produceScene, project, resetApi } from "./helpers";
 
 test.beforeEach(async ({ request }) => {
   await resetApi(request);
@@ -9,12 +9,17 @@ test.beforeEach(async ({ request }) => {
 // Night Signal's scene: a narrated shot with a gull's cry half a second in, then Mara's line, lip-synced, each on a
 // clip of 4 s, with music under both.
 const editorOf = (page: Page, name: string) => page.getByRole("dialog", { name, exact: true });
-const sceneOf = async (request: Parameters<typeof apiState>[0]) => (await apiState(request)).scenes["night-signal"]["1"];
+const sceneOf = async (request: APIRequestContext) => (await apiState(request)).scenes["night-signal"]["1"];
 const stale = (slots: Record<string, { stale: boolean }>) =>
   Object.entries(slots)
     .filter(([, slot]) => slot.stale)
     .map(([key]) => key)
     .sort();
+/** Makes one of the scene's steps, for every shot or for one, as its ▶ on the page does. */
+async function makeStep(call: Awaited<ReturnType<typeof project>>, request: APIRequestContext, step: string, shot?: string) {
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step, shot } });
+  await moveJobs(request, "finish");
+}
 
 test("the scene's editor trims a shot, moves and shortens an effect, shortens the music, and puts the scene together again", async ({
   page,
@@ -502,7 +507,7 @@ test("a scene still being made can be edited and saved while its outputs are mad
   await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
   await moveJobs(request, "start");
   await openScene(page);
-  await page.getByRole("link", { name: "Edit the scene" }).click();
+  await page.getByRole("link", { name: "Preview the scene" }).click();
   const editor = editorOf(page, "Scene 1");
   // Nothing is made yet, so there's nothing to hear, and the scene can't be put together straight away.
   await expect(editor.getByRole("button", { name: "Music: from 0 s to 8 s" })).toBeVisible();
@@ -514,4 +519,99 @@ test("a scene still being made can be edited and saved while its outputs are mad
   await save.click();
   await expect(editor).toBeHidden();
   expect((await sceneOf(request)).editing.opening).toEqual({ fade_seconds: 0, black_seconds: 1 });
+});
+
+test("a scene is previewed before its videos are made, each shot shown by its keyframe", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await makeReferences(call, request);
+  for (const step of ["voice", "keyframe", "music"]) await makeStep(call, request, step);
+  // The page's clock is held still, so how far the time goes is exactly what the test lets pass.
+  const start = new Date("2026-12-31T10:00:00Z");
+  await page.clock.install({ time: start });
+  await openScene(page);
+  const whole = page.getByRole("region", { name: "The whole scene", exact: true });
+  await expect(whole.getByRole("link", { name: "Edit the scene" })).toHaveCount(0);
+  await expect(whole).toContainText("so you can check the timing before the videos, which cost the most");
+  await whole.getByRole("link", { name: "Preview the scene" }).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1?edit=scene");
+
+  const editor = editorOf(page, "Scene 1");
+  await expect(editor.getByText("Preview", { exact: true })).toBeVisible();
+  await expect(editor).toContainText("Every shot is shown by its keyframe until its video is made.");
+  await expect(editor).toContainText("Not made yet, so not heard: 1 sound effect.");
+  await expect(editor.getByLabel("Time", { exact: true })).toHaveText("0:00.0 / 0:08.0");
+  const picture = editor.getByLabel("Picture", { exact: true });
+  await expect(picture.locator("video")).toHaveCount(0);
+  const [first, second] = ["shot_01", "shot_02"].map((id) => picture.locator(`img[data-shot="${id}"]`));
+  await expect(first).toHaveAttribute("src", /\/slots\/keyframe\/file\?.*shot=shot_01/);
+  await expect(second).toHaveAttribute("src", /\/slots\/keyframe\/file\?.*shot=shot_02/);
+
+  // Played, it cuts from one keyframe to the next at 4 s. (The sounds start a moment after Play.)
+  await page.clock.pauseAt(new Date(start.getTime() + 3_600_000));
+  await editor.getByRole("button", { name: "Play", exact: true }).click();
+  await expect(editor.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  await page.clock.runFor(3500);
+  await expect(first).toHaveCSS("opacity", "1");
+  await expect(second).toHaveCSS("opacity", "0");
+  await page.clock.runFor(1000);
+  await expect(first).toHaveCSS("opacity", "0");
+  await expect(second).toHaveCSS("opacity", "1");
+});
+
+test("a preview after the script was changed says what still plays as it was", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await makeReferences(call, request);
+  for (const step of ["voice", "keyframe", "sound_effect", "music"]) await makeStep(call, request, step);
+  const script = await call("GET", "/projects/night-signal/scenes/1/script");
+  script.shots[1].line = "Who's there, after all these years?";
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: script });
+
+  await openScene(page);
+  await page.getByRole("link", { name: "Preview the scene" }).click();
+  const editor = editorOf(page, "Scene 1");
+  await expect(editor).toContainText("Who's there, after all these years?");
+  // The old voice, under the new words.
+  await expect(editor).toContainText(/Out of date, so still as it was before the change: [^.]*the line of Shot 2/);
+  await expect(editor).toContainText("Shot 2 can still get longer: its video is made long enough for its line.");
+});
+
+test("a shot with nothing to show yet says what happens in it", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await makeReferences(call, request);
+  for (const step of ["voice", "keyframe"]) await makeStep(call, request, step, "shot_01");
+  await openScene(page);
+  await page.goto("/projects/night-signal/scenes/1?edit=scene");
+  const editor = editorOf(page, "Scene 1");
+  await expect(editor).toContainText("Shot 1 is shown by its keyframe until its video is made.");
+  await expect(editor).toContainText("Shot 2 has no picture yet, so the preview says what happens in it.");
+  await expect(editor).toContainText("Not made yet, so not heard: the line of Shot 2, 1 sound effect and the music.");
+  await expect(editor).toContainText("Shot 2 can still get longer: its video is made long enough for its line.");
+
+  const unseen = editor.getByLabel("Picture", { exact: true }).locator('[data-shot="shot_02"]');
+  await expect(unseen).toHaveCSS("opacity", "0");
+  const playhead = editor.getByRole("slider", { name: "Playhead" });
+  for (let second = 0; second < 4; second += 1) await playhead.press("Shift+ArrowRight");
+  await expect(unseen).toHaveCSS("opacity", "1");
+  await expect(unseen).toContainText("Shot 2");
+  await expect(unseen).toContainText("Mara looks up");
+});
+
+test("clips that are made play among the stills, also before their lip sync", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await makeReferences(call, request);
+  for (const step of ["voice", "keyframe"]) await makeStep(call, request, step);
+  await makeStep(call, request, "video", "shot_02");
+  await openScene(page);
+  await page.getByRole("link", { name: "Preview the scene" }).click();
+  const editor = editorOf(page, "Scene 1");
+  const picture = editor.getByLabel("Picture", { exact: true });
+  await expect(picture.locator('video[data-shot="shot_02"]')).toHaveAttribute("src", /\/slots\/video\/file\?.*shot=shot_02/);
+  await expect(picture.locator('img[data-shot="shot_01"]')).toHaveCount(1);
+  await expect(editor).toContainText("Shot 1 is shown by its keyframe until its video is made. Shot 2 still waits for its lip sync.");
+
+  // With every shot's video made there's no more to preview: it's there to be edited.
+  await makeStep(call, request, "video", "shot_01");
+  await page.goto("/projects/night-signal/scenes/1");
+  await expect(page.getByRole("link", { name: "Edit the scene" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Preview the scene" })).toHaveCount(0);
 });

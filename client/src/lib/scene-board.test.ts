@@ -37,6 +37,7 @@ import {
   stepRunTitle,
   takeNotices,
   turnedOff,
+  unfilmed,
   waitingImages,
   waitingOnUser,
   toMakeTitle,
@@ -290,6 +291,20 @@ it("leaves out of a run what it doesn't make: reference images, and what waits f
   // One whose job was asked to stop before it started on it is to be made again.
   const stopped = buildBoard(STEPS, statuses, SCRIPT, [{ ...queued, status: "running", cancel_requested: true }]);
   expect(imagesToMake(waitingImages(stopped)).map((cell) => cell.key)).toEqual(["reference_image/character/mara"]);
+});
+
+it("has a shot to film until each of the script's has a video in use, up to date or not", () => {
+  const made = (first: Partial<SlotStatus>, second: Partial<SlotStatus>) =>
+    buildBoard(STEPS, [status("video", { shot: "shot_01" }, first), status("video", { shot: "shot_02" }, second)], SCRIPT, []);
+  const pending = { state: "pending", selected: null, takes: 0 } as const;
+  expect(unfilmed(made(pending, pending), "video")).toBe(true);
+  expect(unfilmed(made({}, pending), "video")).toBe(true);
+  expect(unfilmed(made({}, { state: "stale" }), "video")).toBe(false);
+  // Not by one left over from a shot the script no longer has, nor before there's a script.
+  const left = status("video", { shot: "shot_09" }, pending);
+  const videos = [status("video", { shot: "shot_01" }), status("video", { shot: "shot_02" }), left];
+  expect(unfilmed(buildBoard(STEPS, videos, SCRIPT, []), "video")).toBe(false);
+  expect(unfilmed(buildBoard(STEPS, [status("script", {}, pending)], null, []), "video")).toBe(false);
 });
 
 it("leaves out of a run what a step refuses to make and what waits for it, and says why once for each reason", () => {

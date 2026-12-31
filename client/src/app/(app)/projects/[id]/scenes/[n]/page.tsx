@@ -39,6 +39,7 @@ import {
   runMayMake,
   runSummary,
   shotWaitsFor,
+  unfilmed,
   waitingImages,
   waitingOnUser,
   whyRefused,
@@ -108,6 +109,12 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
   const outputCosts = costsByOutput(costs);
   const run = runSummary(board);
   const mayRun = runMayMake(board);
+  // Whether the run makes, or may go on to make, some shots' first videos, as it may with a script it writes. The scene
+  // can be previewed before them, once its voices, images and sounds are made (see SceneHeader's previewFirst).
+  const runs = [...run, ...mayRun].map(({ step }) => step);
+  const writes = runs.some((step) => step.media === "script");
+  const films = writes || (unfilmed(board, workflow.picture) && runs.some((step) => step.name === workflow.picture));
+  const toPreview = writes || runs.some((step) => step.media === "audio" || step.media === "image");
   // Nothing for outputs made without a model (subtitles, the scene put together).
   const priced = (keys: string[]) => {
     const { cost, unknown } = runCost(outputCosts, keys);
@@ -163,6 +170,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
                 note: [habitsNote(costs.takes_per_output, rules.steps), ...new Set(costs.total.gaps)].join(" "),
               }}
               waiting={waitingOnUser(board, labels, project)}
+              previewFirst={films ? (toPreview ? "make" : "play") : null}
               refused={refusedOutputs(board, labels)}
               images={toMakeOf(waited.filter((cell) => cell.status.step === REFERENCE_STEP))}
               sets={toMakeOf(waited.filter((cell) => cell.status.step !== REFERENCE_STEP))}
@@ -187,7 +195,15 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
               )}
             </div>
             <StepStrip {...context} progress={board.progress} names={workflow.names} />
-            <ScenePlayer {...context} project={project} board={board} editing={scene.editing} rules={rules} names={workflow.names} />
+            <ScenePlayer
+              {...context}
+              project={project}
+              board={board}
+              editing={scene.editing}
+              rules={rules}
+              names={workflow.names}
+              picture={workflow.picture}
+            />
             <ReferenceStrip project={project} cells={board.references} steps={rules.steps} />
             <Storyboard
               project={project}

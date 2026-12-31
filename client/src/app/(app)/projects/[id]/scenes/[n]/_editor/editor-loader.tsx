@@ -55,20 +55,47 @@ export async function EditorLoader({
   // clip was made with.
   const videoStep = step("shot", "video");
   const graphics = project.graphics.map((graphic) => ({ ...graphic, url: graphicUrl(project.id, graphic) }));
-  const media: EditorMedia = { pictures: {}, posters: {}, sounds: {}, lines: {}, graphics };
+  const media: EditorMedia = {
+    ...{ pictures: {}, posters: {}, sounds: {}, lines: {}, visuals: {}, graphics },
+    // The script says whether the scene has them, and a shot's sound whether its clip is made with them.
+    clipBeds: (["ambience", "music"] as const).filter(
+      (kind) => script?.[kind]?.needed && timeline.shots.some((shot) => shot.sound?.kinds.includes(kind)),
+    ),
+    outOfDate: [],
+  };
+  // Something made stays in use, and is played, after what it's made from changed: a voice, after its line did.
+  const stale = (name: string | undefined, shot: string | null = null, effect: string | null = null) =>
+    statuses.some(
+      ({ step, target, state }) =>
+        state === "stale" && step === name && target.scene !== null && target.shot === shot && target.effect === effect,
+    );
+  const outOfDate = (key: string, is: boolean) => is && media.outOfDate.push(key);
   for (const shot of timeline.shots) {
-    media.pictures[shot.id] = url(shot.picture_step, shot.picture_take, shot.id);
+    // A shot whose lip sync isn't made yet is shown by the video it's made from.
+    const clip = videoStep ? url(videoStep.name, shot.video_take, shot.id) : null;
+    media.pictures[shot.id] = url(shot.picture_step, shot.picture_take, shot.id) ?? clip;
     const poster = statuses.find((each) => each.step === posterStep?.name && each.target.shot === shot.id);
     media.posters[shot.id] = posterStep && poster ? url(posterStep.name, poster.selected, shot.id) : null;
-    if (shot.line && voiceStep) media.sounds[lineKey(shot.id)] = url(voiceStep.name, shot.line.take, shot.id);
+    const filmed = stale(videoStep?.name, shot.id) || stale(shot.picture_step, shot.id);
+    outOfDate(shot.id, media.pictures[shot.id] ? filmed : stale(posterStep?.name, shot.id));
+    if (shot.line && voiceStep) {
+      media.sounds[lineKey(shot.id)] = url(voiceStep.name, shot.line.take, shot.id);
+      outOfDate(lineKey(shot.id), !shot.line.in_picture && stale(voiceStep.name, shot.id));
+    }
     if (shot.sound && videoStep) media.sounds[clipSoundKey(shot.id)] = url(videoStep.name, shot.video_take, shot.id);
     for (const effect of shot.effects) {
-      if (effectStep) media.sounds[effectKey(effect.id)] = url(effectStep.name, effect.take, shot.id, effect.id);
+      if (!effectStep) continue;
+      media.sounds[effectKey(effect.id)] = url(effectStep.name, effect.take, shot.id, effect.id);
+      outOfDate(effectKey(effect.id), !effect.in_picture && stale(effectStep.name, shot.id, effect.id));
     }
-    media.lines[shot.id] = script?.shots.find((each) => each.id === shot.id)?.line ?? "";
+    const scripted = script?.shots.find((each) => each.id === shot.id);
+    media.lines[shot.id] = scripted?.line ?? "";
+    media.visuals[shot.id] = scripted?.visual ?? "";
   }
   for (const bed of [timeline.music, timeline.ambience]) {
-    if (bed) media.sounds[bed.step] = url(bed.step, bed.take);
+    if (!bed) continue;
+    media.sounds[bed.step] = url(bed.step, bed.take);
+    outOfDate(bed.step, stale(bed.step));
   }
 
   // Editing puts out of date what the scene makes without a model, its captions and the scene itself: those can be

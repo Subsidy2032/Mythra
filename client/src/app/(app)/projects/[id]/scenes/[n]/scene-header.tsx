@@ -38,11 +38,13 @@ type ToMake = {
  * to make after those (runMayMake). scriptAgain: the run writes the scene's script again. costs: what the scene has cost and is expected to,
  * and how that was worked out.
  * scripted: the scene has a script, so the summary counts its shots' outputs. waiting: the outputs a run stops before,
- * since they need the user first. refused: the outputs their steps refuse to make as the scene is now, which a run
- * leaves out, and why. images: the reference images the scene's outputs wait for, which a run doesn't make:
- * those "Make the reference images" queues (toMake, with their names and what one take of each costs), whether
- * others are queued or being made already, and how many their step refuses to make as the scene is now, with why
- * (refused). sets: the same for the sets of a project staged in 3D ("Make the sets"), which are made from their
+ * since they need the user first. previewFirst: the run makes, or may go on to make, the first videos of some shots, so
+ * the dialog says how to check the timing before paying for them: with what the scene is previewed by made already
+ * ("play"), or to be made first ("make"); null when it makes none. refused: the outputs their steps refuse to make as
+ * the scene is now, which a run leaves out, and why. images: the reference images the scene's outputs wait for, which
+ * a run doesn't make: those "Make the reference images" queues (toMake, with their names and what one take of each
+ * costs), whether others are queued or being made already, and how many their step refuses to make as the scene is now,
+ * with why (refused). sets: the same for the sets of a project staged in 3D ("Make the sets"), which are made from their
  * locations' images. shotsWaiting: the shots whose outputs wait for them, with their names.
  * stalled: some of what's left waits, so with nothing a run can make, it isn't all done. running: one of the scene's
  * jobs hasn't finished. busy: a script is being written, so edits wait. making: one of the scene's outputs is being
@@ -62,6 +64,7 @@ export function SceneHeader({
   scriptAgain,
   costs,
   waiting,
+  previewFirst,
   refused,
   images,
   sets,
@@ -84,6 +87,7 @@ export function SceneHeader({
   scriptAgain: boolean;
   costs: { text: string; note: string };
   waiting: { output: string; needs: string }[];
+  previewFirst: "make" | "play" | null;
   refused: { outputs: string; reason: string }[];
   images: ToMake;
   sets: ToMake;
@@ -317,6 +321,15 @@ export function SceneHeader({
                 ))}
               </ul>
             </>
+          )}
+          {previewFirst && (
+            <p>
+              To check the timing before paying for the videos,{" "}
+              {previewFirst === "make"
+                ? `make the other steps one at a time instead, with the ▶ beside each, then preview the ${names.scene}: ` +
+                  "it plays without its videos."
+                : `preview the ${names.scene} first: it plays without them.`}
+            </p>
           )}
           <p>
             {scripted

@@ -40,6 +40,8 @@ def test_a_longer_voice_line_wins_over_the_planned_seconds(pipeline, project_id,
     pipeline.run(project_id, scene, "voice")
 
     assert pipeline.scene_length(project_id, scene).shots["shot_04"] == 8
+    # The editor plays the scene at that length before the video is made.
+    assert pipeline.timeline(project_id, scene).shots[3].clip_seconds == 8
 
 
 def test_videos_are_made_as_long_as_planned(pipeline, project_id, scene, kit):

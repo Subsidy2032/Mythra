@@ -23,8 +23,9 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    op.add_column('scenes', sa.Column('trashed_until', sa.DateTime(timezone=True), nullable=True))
+    # The projects first, as whatever queues a job in a scene takes them.
     op.add_column('projects', sa.Column('last_deleted_scene', sa.Integer(), server_default='0', nullable=False))
+    op.add_column('scenes', sa.Column('trashed_until', sa.DateTime(timezone=True), nullable=True))
 
 
 def downgrade() -> None:

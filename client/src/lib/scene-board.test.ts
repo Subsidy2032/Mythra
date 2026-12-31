@@ -29,6 +29,7 @@ import {
   refusedOutputs,
   runMayMake,
   runSummary,
+  videosOfRun,
   scriptFailure,
   shotWaitsFor,
   slotOf,
@@ -524,6 +525,35 @@ it("counts apart what a run without the videos makes, and what it may go on to",
   expect([counted(runSummary(keyframes, LATER)), counted(runMayMake(keyframes, LATER))]).toEqual([
     [["keyframe", 1]], [["keyframe", 1]],
   ]);
+});
+
+it("makes a scene's videos only once they've been asked about, or are all that's left", () => {
+  const MARA: Partial<Target> = { scene: null, asset_kind: "character", asset_id: "mara" };
+  const unmade = { state: "pending", selected: null, takes: 0 } as const;
+  const waiting = { ...unmade, ready: false, waits_for: [{ step: "reference_image", target: { ...NO_TARGET, ...MARA } }] };
+  const [first, second] = [{ shot: "shot_01" }, { shot: "shot_02" }];
+  const of = (rows: SlotStatus[], jobs: ReturnType<typeof job>[] = [], script: Script | null = SCRIPT) =>
+    videosOfRun(buildBoard(STEPS, rows, script, jobs), "video");
+  const image = reference("mara", unmade);
+  const none = [status("script"), image, status("video", first, waiting), status("video", second, waiting)];
+  const music = status("music", {}, unmade);
+
+  // A script to write, whose shots go on to their videos.
+  expect(of([status("script", {}, unmade), music], [], null)).toEqual({ videos: "asked", first: true });
+  // The shots' images aren't made: it lists none, so it makes none. Once they're being made, it may go on to them.
+  expect(of([...none, music]).videos).toBe("left");
+  const making = job({ kind: "generate_asset", scene: null, step: "reference_image", asset_kind: "character", asset_id: "mara" });
+  expect(of([...none, music], [making]).videos).toBe("asked");
+  // One shot's image is missing, and the other's video is all there is to make: it's listed, so it's made.
+  const one = [status("script"), image, status("video", first, unmade), status("video", second, waiting)];
+  expect(of(one)).toEqual({ videos: "made", first: true });
+  expect(of([...one, music]).videos).toBe("asked");
+  // A lip sync it lists isn't left out for want of the other shot's video.
+  const synced = [status("script"), image, status("video", first), status("lipsync", first, { state: "stale" }), status("video", second, waiting)];
+  expect(of([...synced, music])).toEqual({ videos: "made", first: false });
+  // Every shot has its video.
+  const filmed = [status("script"), status("video", first), status("video", second), music];
+  expect(of(filmed)).toEqual({ videos: "made", first: false });
 });
 
 it("holds up every edit only while the script is written, and deleting a scene while it's being made", () => {

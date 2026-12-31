@@ -31,7 +31,7 @@ function Scenes({ projectId, scripts }: { projectId: string; scripts: SceneScrip
 /**
  * Which scripts were written without some of the project's rules (scriptsBeforeRules), over the scenes, with a way to
  * apply the rules to all of those that are up to date, which asks first. cost: what that costs in words, or null when
- * it costs nothing or isn't known; gap: why it isn't known.
+ * it costs nothing or isn't known (unknown).
  */
 export function ApplyRules({
   projectId,
@@ -39,14 +39,14 @@ export function ApplyRules({
   apply,
   again,
   cost,
-  gap,
+  unknown,
 }: {
   projectId: string;
   rules: string[];
   apply: SceneScript[];
   again: SceneScript[];
   cost: string | null;
-  gap: string | null;
+  unknown: boolean;
 }) {
   const names = useNames();
   const { pending, error, run } = useRun();
@@ -90,7 +90,7 @@ export function ApplyRules({
         <p>
           The text model rewrites the shots that don&apos;t keep to the project&apos;s rules, with one call for{" "}
           {one ? "the script" : "each script"}
-          {cost && `, ${cost}${one ? "" : " in all"}`}.{gap && ` ${gap}.`}
+          {cost && `, ${cost}${one ? "" : " in all"}`}.{unknown && " What that costs isn't known."}
         </p>
         <ul>
           {!one && <li>The scripts are changed one after another.</li>}

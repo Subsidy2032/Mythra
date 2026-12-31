@@ -87,6 +87,7 @@ from server.production.models import (
 )
 from server.production.names import Names, in_words, names, with_names
 from server.production.outputs import output_key
+from server.production.parts import StagingParts, of_staging
 from server.production.staging import Set, Staging
 from server.production.states import NEEDS_WORK, SATISFIED, STATE_WORDS, SlotState, output_state
 from server.production.steps.assembly_step import AssemblyStep
@@ -1847,16 +1848,24 @@ class Pipeline:
         ctx = self._context(project_id, scene)
         ctx.workflow.step(STAGING)
         found = self._shot(ctx, scene, shot)
-        try:
-            staging = read_staging(staging_take(ctx))
-            set_ = read_set(set_take(ctx, staging.location))
-        except StepError as error:
-            raise StepNotReadyError(str(error)) from error
+        _, staging, set_ = _staged(ctx)
         if shot not in staging.shots:
             raise ValueError(f"The staging has no camera for {ctx.shot_name(shot)}")
         width, height = view_size(ctx.project.aspect_ratio)
         signs = sign_pictures(ctx, set_, sign_files(ctx, staging.location, set_))
         return layers.encode(layers.staged_layers(set_, staging, shot, found.characters, width, height, signs).everyone)
+
+    @_logged
+    def staging_parts(self, project_id: str, scene: int) -> StagingParts:
+        """What there is to draw of a scene's staging in use (see parts.of_staging), for a client that draws it
+        itself; StepNotReadyError while the scene has no staging or its location no set."""
+        ctx = self._context(project_id, scene)
+        ctx.workflow.step(STAGING)
+        take, staging, set_ = _staged(ctx)
+        characters = {shot.assigned_id: shot.characters for shot in ctx.shots()}
+        images = {file.target.image or MAIN_IMAGE: file.take.number
+                  for file in sign_files(ctx, staging.location, set_).values()}
+        return of_staging(ctx.project, set_, staging, characters, images, take.number)
 
     @_logged
     def set_view(self, project_id: str, location: str, scene: int | None = None) -> bytes:
@@ -3198,6 +3207,17 @@ def _other_model(ctx: StepContext, step: Step, target: Target, plan: Plan | None
     if take is None or take.model is None or now is None or take.model == str(now):
         return None
     return OtherModel(made_by=take.model, now=str(now))
+
+
+def _staged(ctx: StepContext) -> tuple[Take, Staging, Set]:
+    """The context's scene's staging in use (its take, and read) and its location's set, raising StepNotReadyError
+    while it has no staging or the location no set."""
+    try:
+        take = staging_take(ctx)
+        staging = read_staging(take)
+        return take, staging, read_set(set_take(ctx, staging.location))
+    except StepError as error:
+        raise StepNotReadyError(str(error)) from error
 
 
 def _since(started: float) -> float:

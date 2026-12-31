@@ -1,0 +1,302 @@
+import {
+  type Color,
+  DirectionalLight,
+  HemisphereLight,
+  LinearSRGBColorSpace,
+  LineSegments,
+  type Material,
+  Mesh,
+  MeshBasicMaterial,
+  MeshLambertMaterial,
+  type Object3D,
+  PerspectiveCamera,
+  Raycaster,
+  type Scene,
+  Texture,
+  TextureLoader,
+  Vector2,
+  Vector3,
+} from "three";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { STAGE, type StageView } from "@/test/stage";
+
+import type { WallPicture } from "./api";
+import { aim, openStage, stageScene, type StageRenderer } from "./stage-scene";
+
+const { parts, views } = STAGE;
+
+/** The shared scene with everyone in a shot, its pictures there at once. */
+function shown(shot: string) {
+  const stage = stageScene(parts, (_, loaded) => {
+    loaded();
+    return new Texture();
+  });
+  stage.show(parts.shots[shot]);
+  stage.scene.updateMatrixWorld(true);
+  return stage;
+}
+
+function cameraOf(view: StageView): PerspectiveCamera {
+  const camera = new PerspectiveCamera();
+  camera.aspect = view.width / view.height;
+  aim(camera, view.camera);
+  camera.updateMatrixWorld();
+  return camera;
+}
+
+function meshes(scene: Object3D): Mesh[] {
+  const found: Mesh[] = [];
+  scene.traverse((each) => {
+    if (each instanceof Mesh) found.push(each);
+  });
+  return found;
+}
+
+/** A colour as #rrggbb, of its own numbers. */
+function written(colour: Color): string {
+  return `#${colour.getHexString(LinearSRGBColorSpace)}`;
+}
+
+/** The light on a surface facing this way, as a share of its colour: the sum three's shader makes of the scene's. */
+function lightOn(scene: Scene, normal: Vector3): number {
+  let light = 0;
+  scene.traverse((each) => {
+    if (each instanceof HemisphereLight) {
+      const up = 0.5 * normal.dot(each.position.clone().normalize()) + 0.5;
+      light += (each.groundColor.r + (each.color.r - each.groundColor.r) * up) * each.intensity;
+    } else if (each instanceof DirectionalLight) {
+      light += Math.max(normal.dot(each.position.clone().normalize()), 0) * each.color.r * each.intensity;
+    }
+  });
+  return light / Math.PI;
+}
+
+/** What a view's ray meets first in the scene. */
+function met(view: StageView, camera: PerspectiveCamera, scene: Scene, [x, y]: [number, number]) {
+  const raycaster = new Raycaster();
+  const across = ((x + 0.5) / view.width) * 2 - 1;
+  raycaster.setFromCamera(new Vector2(across, 1 - ((y + 0.5) / view.height) * 2), camera);
+  const [hit] = raycaster.intersectObjects(meshes(scene), false);
+  const mesh = hit.object as Mesh;
+  const normal = hit.normal!.clone().applyNormalMatrix(mesh.normalMatrix.getNormalMatrix(mesh.matrixWorld));
+  const material = Array.isArray(mesh.material) ? mesh.material[hit.face!.materialIndex] : mesh.material;
+  // The limbs of a figure have no name of their own.
+  return { sees: mesh.name || mesh.parent!.name, distance: hit.distance, normal, material, uv: hit.uv! };
+}
+
+describe.each(views)("the shared scene, seen $name", (view) => {
+  const { scene } = shown(view.shot);
+  const camera = cameraOf(view);
+
+  it("has every place where the server's picture has it", () => {
+    expect(view.points.length).toBeGreaterThan(0);
+    for (const { at, falls } of view.points) {
+      const place = new Vector3(...at).project(camera);
+      const [x, y] = [((place.x + 1) / 2) * view.width, ((1 - place.y) / 2) * view.height];
+      expect(Math.hypot(x - falls[0], y - falls[1]), `${at}`).toBeLessThan(0.01);
+    }
+  });
+
+  it("shows the same thing at every pixel, in the same place and the same colour", () => {
+    expect(view.rays.length).toBeGreaterThan(100);
+    for (const ray of view.rays) {
+      const at = `${view.name}, pixel ${ray.pixel}`;
+      const { sees, distance, normal, material, uv } = met(view, camera, scene, ray.pixel);
+      expect(sees, at).toBe(ray.sees);
+      expect(Math.abs(distance - ray.distance), at).toBeLessThan(0.005);
+      const turned = (Math.acos(Math.min(normal.dot(new Vector3(...ray.normal)), 1)) * 180) / Math.PI;
+      expect(turned, at).toBeLessThan(1.5);
+
+      let colour: number[];
+      if (material instanceof MeshLambertMaterial) {
+        colour = material.color.toArray().map((each) => Math.min(each * lightOn(scene, normal), 1));
+      } else {
+        colour = (material as MeshBasicMaterial).color.toArray();
+      }
+      if (ray.spot) {
+        // Where on the image it is, from its top left. The image is a gradient: its colour there is the spot, and blue.
+        const spot = [uv.x, 1 - uv.y];
+        spot.forEach((each, side) => expect(Math.abs(each - ray.spot![side]), at).toBeLessThan(0.005));
+        colour = [colour[0] * spot[0], colour[1] * spot[1], colour[2]];
+      }
+      colour.forEach((each, channel) => {
+        expect(Math.abs(each * 255 - ray.drawn[channel]), at).toBeLessThan(0.01 * 255);
+      });
+    }
+  });
+});
+
+describe("stageScene", () => {
+  it("lines the set's edges and its pictures', in the colours it's given, and nobody", () => {
+    const { scene } = shown("shot_01");
+    const lines = new Map<string, [number, string]>();
+    scene.traverse((each) => {
+      if (each instanceof LineSegments) {
+        lines.set(each.parent!.name, [each.geometry.getAttribute("position").count / 2, written(each.material.color)]);
+      }
+    });
+    // A box has 12 edges, a picture 4, and a cylinder those of its two ends, 48 sides each: none along its side.
+    const { colour, room_colour } = parts.look.edges;
+    expect(Object.fromEntries(lines)).toEqual({
+      room: [12, room_colour], cabinet: [12, colour], bench: [12, colour], Radio: [12, colour], post: [96, colour],
+      lamp: [96, colour], poster: [4, colour], neon: [4, colour], clock: [4, colour], "way out": [4, colour],
+    });
+    expect(written(scene.background as Color)).toBe(parts.look.background);
+  });
+
+  it("shows only the last people it's told to", () => {
+    const stage = shown("shot_01");
+    const there = () => new Set(meshes(stage.scene).map((mesh) => mesh.name || mesh.parent!.name));
+    expect(there()).toContain("Mara");
+    stage.show(parts.shots.shot_02.filter((person) => person.character === null));
+    expect(there()).toContain("visitor");
+    expect(there()).not.toContain("Mara");
+  });
+
+  it("asks for each image once, and hides the pictures cut out of one until it's there", () => {
+    const asked: [WallPicture, () => void][] = [];
+    const { scene } = stageScene(parts, (part, loaded) => {
+      asked.push([part, loaded]);
+      return new Texture();
+    });
+    const visible = () => ["poster", "neon", "clock", "way out"].filter((name) => scene.getObjectByName(name)!.visible);
+
+    expect(asked.map(([part]) => [part.image, part.take])).toEqual([[null, 2], ["from_the_stairs", 1]]);
+    expect(visible()).toEqual([]);
+    asked[0][1]();
+    expect(visible()).toEqual(["poster", "clock", "way out"]);
+    asked[1][1]();
+    expect(visible()).toEqual(["poster", "neon", "clock", "way out"]);
+  });
+
+  it("lets go of every shape, material and image", () => {
+    const stage = shown("shot_01");
+    const held = new Set<{ addEventListener: (type: "dispose", listener: () => void) => void }>();
+    const hold = () =>
+      stage.scene.traverse((each) => {
+        const { geometry, material } = each as Partial<Mesh>;
+        if (geometry) held.add(geometry);
+        for (const one of [material ?? []].flat()) {
+          held.add(one as Material);
+          if (one instanceof MeshBasicMaterial && one.map) held.add(one.map);
+        }
+      });
+    hold();
+    // Someone who's no longer shown is let go of too.
+    stage.show(parts.shots.shot_02.slice(1));
+    hold();
+    const gone = new Set<unknown>();
+    for (const one of held) one.addEventListener("dispose", () => gone.add(one));
+
+    stage.dispose();
+
+    expect(held.size).toBeGreaterThan(40);
+    expect(gone).toEqual(held);
+  });
+});
+
+describe("openStage", () => {
+  let frames: Map<number, () => void>;
+  let loaded: (() => void)[];
+  const nextFrame = () => {
+    const due = [...frames.values()];
+    frames.clear();
+    for (const draw of due) draw();
+  };
+  const canvasOf = (getContext: () => unknown = () => null) =>
+    Object.assign(new EventTarget(), { getContext }) as unknown as HTMLCanvasElement;
+  const rendererOf = () => ({
+    setPixelRatio: vi.fn(),
+    setSize: vi.fn(),
+    render: vi.fn<StageRenderer["render"]>(),
+    forceContextLoss: vi.fn(),
+    dispose: vi.fn(),
+  });
+
+  beforeEach(() => {
+    frames = new Map();
+    loaded = [];
+    let asked = 0;
+    vi.stubGlobal("requestAnimationFrame", (draw: () => void) => {
+      frames.set(++asked, draw);
+      return asked;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (frame: number) => frames.delete(frame));
+    vi.stubGlobal("window", { devicePixelRatio: 3 });
+    vi.spyOn(TextureLoader.prototype, "load").mockImplementation((_, whenLoaded) => {
+      const texture = new Texture<HTMLImageElement>();
+      loaded.push(() => whenLoaded?.(texture));
+      return texture;
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("draws once for all that changes before the next frame, and at once in a new size", () => {
+    const renderer = rendererOf();
+    const stage = openStage(canvasOf(), parts, (part) => `/${part.image}/${part.take}`, vi.fn(), () => renderer)!;
+    expect(vi.mocked(TextureLoader.prototype.load).mock.calls.map(([url]) => url)).toEqual([
+      "/null/2", "/from_the_stairs/1",
+    ]);
+
+    stage.show(parts.shots.shot_01);
+    stage.aim(views[0].camera);
+    loaded[0]();
+    expect(renderer.render).not.toHaveBeenCalled();
+    nextFrame();
+    expect(renderer.render).toHaveBeenCalledTimes(1);
+
+    stage.aim(views[1].camera);
+    stage.resize(320, 180);
+    expect(renderer.render).toHaveBeenCalledTimes(2);
+    expect(renderer.setPixelRatio).toHaveBeenLastCalledWith(2);
+    expect(renderer.setSize).toHaveBeenLastCalledWith(320, 180, false);
+    expect((renderer.render.mock.lastCall![1] as PerspectiveCamera).aspect).toBe(320 / 180);
+    // The new size's drawing had the new camera in it already.
+    nextFrame();
+    expect(renderer.render).toHaveBeenCalledTimes(2);
+  });
+
+  it("says when the browser takes the drawing away, and draws again once it's back", () => {
+    const renderer = rendererOf();
+    const canvas = canvasOf();
+    const lost = vi.fn();
+    openStage(canvas, parts, () => "", lost, () => renderer);
+
+    canvas.dispatchEvent(new Event("webglcontextlost"));
+    expect(lost.mock.calls).toEqual([[true]]);
+    canvas.dispatchEvent(new Event("webglcontextrestored"));
+    expect(lost.mock.calls).toEqual([[true], [false]]);
+    nextFrame();
+    expect(renderer.render).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])("draws nothing once it's let go of (with a frame asked for: %s)", (asked) => {
+    const renderer = rendererOf();
+    const canvas = canvasOf();
+    const lost = vi.fn();
+    const stage = openStage(canvas, parts, () => "", lost, () => renderer)!;
+    if (asked) stage.aim(views[0].camera);
+
+    stage.dispose();
+    // An image that arrives late, and the drawing that's taken away because it was let go of.
+    loaded[0]();
+    nextFrame();
+    canvas.dispatchEvent(new Event("webglcontextlost"));
+
+    expect(renderer.render).not.toHaveBeenCalled();
+    expect(lost).not.toHaveBeenCalled();
+    expect([renderer.forceContextLoss, renderer.dispose].map((each) => each.mock.calls.length)).toEqual([1, 1]);
+  });
+
+  it("is null for a browser without WebGL", () => {
+    const refuses = () => {
+      throw new Error("No WebGL");
+    };
+    expect(openStage(canvasOf(), parts, () => "", vi.fn())).toBeNull();
+    expect(openStage(canvasOf(refuses), parts, () => "", vi.fn())).toBeNull();
+  });
+});

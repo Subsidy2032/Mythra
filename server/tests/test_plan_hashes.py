@@ -12,6 +12,7 @@ import json
 import pytest
 from conftest import produce, script_dict, shot, wav
 from test_end_cards import half_logo
+from test_staging import staged_project
 
 from server.constants.ai_platforms import ModelType
 from server.production.models import Cut, Editing, EffectEdit, EndCard, ShotEdit
@@ -58,6 +59,18 @@ PINNED = {
     "music": "275abb28a9d03ccfc0142708a16864acfc41b968bbe2d2adc78870345685ac4c",
     "subtitles": "c8799ab1154765312c3075bcfabff12e4870eb5075a193139add99790c779092",
     "assembly": "fe623e29204a3cfe1b70ed1868324e14fbc1405f1ddd7e71567e3550e209ba96",
+}
+
+# The same for a scene staged in 3D (test_staging.staged_project). Its keyframes' plans are pinned without their files:
+# the plate is one, a PNG whose bytes depend on the image library.
+STAGED_PINNED = {
+    "staging": "17daad82a537975bf9922e1fe4be462638f6d98de33c064795d206e19dfe8691",
+    "plate/shot_01": "e936bd6317d63a11eedbbd942c943d3173161fb51e62a3b7b7af438b0995f5a7",
+    "plate/shot_02": "fec45c25b4f73b73e8d898f3cef704b8af66f4b686dc26a2209b76c038d3b4e4",
+    "plate/shot_03": "5e2f77cf834641bc384c907d1bae94e344850ffd182e51ec3a163e34efbaf5fa",
+    "keyframe/shot_01": "59da3c522b4890a9c313d6b7f62786dd1990839a09a0f320ba347a0338edfe18",
+    "keyframe/shot_02": "d3426ccf5d37cd63aa450f046945283f99c082aeaa92dbf53dd419503c90bbad",
+    "keyframe/shot_03": "da1539c2529d4367f50a06da0215f80b441370c7b3e16a7353070620eb93bc5b",
 }
 
 
@@ -111,3 +124,15 @@ def test_a_plan_unlike_the_pinned_ones_would_put_their_takes_out_of_date(pipelin
     moved = dataclasses.replace(plan, params={**plan.params, "line_start_seconds": 1.5})
 
     assert not ctx.made_from(step, moved, PINNED["lipsync/shot_02"])
+
+
+def test_a_staged_scenes_plans_keep_their_hashes(pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    produce(pipeline, project_id, scene)
+
+    ctx, found = plans(pipeline, project_id, scene)
+    pinned = {key: (step, dataclasses.replace(plan, files={}) if step.NAME == "keyframe" else plan)
+              for key, (step, plan) in found.items() if key in STAGED_PINNED}
+
+    assert set(pinned) == set(STAGED_PINNED)
+    assert [key for key, (step, plan) in pinned.items() if not ctx.made_from(step, plan, STAGED_PINNED[key])] == []

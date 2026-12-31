@@ -40,6 +40,7 @@ from server.production.dependents import Dependent
 from server.production.editor import Timeline
 from server.production.jobs import Job
 from server.production.models import ChangeReferences, Cut, SceneState, Script, Slot
+from server.production.parts import StagingParts
 from server.production.pipeline import CaptionFormat, SlotStatus, TakeFile
 from server.production.staging import Staging
 from server.production.steps.keyframe_step import FoundCrop
@@ -180,6 +181,14 @@ def edit_staging(project_id: str, scene: SceneNumber, body: Staging, pipeline: P
     """Save a staging changed by hand as a new take, in use. One that doesn't fit the scene (a character it doesn't
     place, someone outside the room, a staged shot without a camera) is refused with what's wrong."""
     pipeline.edit_staging(project_id, scene, body)
+
+
+@router.get(SCENE + "/staging/parts")
+def staging_parts(project_id: str, scene: SceneNumber, pipeline: PipelineDep) -> StagingParts:
+    """What there is to draw of the scene's staging in use, for a client that draws it itself: the room, the set's
+    shapes, placed props and pictures on its walls, everyone who's in each staged shot, and how it's lit. 409 while
+    there's no staging, or no set."""
+    return pipeline.staging_parts(project_id, scene)
 
 
 @router.get(SCENE + "/shots/{shot}/view", response_class=Response)

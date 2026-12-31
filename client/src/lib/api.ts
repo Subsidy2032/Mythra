@@ -1817,6 +1817,75 @@ export function getStaging(token: string, projectId: string, scene: number): Pro
   return request(`/projects/${encodeURIComponent(projectId)}/scenes/${scene}/staging`, { token });
 }
 
+/** A place in a set, or a direction in it: x to the right, y from the entrance to the back wall, z up; in metres. */
+export type Point = [number, number, number];
+
+/** A spot on a set's floor. */
+export type Spot = [number, number];
+
+/** A camera in a set: where it is, the point it looks at, and its vertical field of view in degrees. */
+export type StagingCamera = { position: Point; look_at: Point; vertical_fov: number };
+
+/**
+ * A picture on a set's wall: a piece (crop: left, top, width and height, as fractions from the top left) of one of the
+ * location's reference images (image, null for the main one; take, the one in use), shown at brightness times its own
+ * colors. inward is the way it faces, and across runs from its left to its right.
+ */
+export type WallPicture = {
+  kind: "picture";
+  name: string;
+  center: Point;
+  inward: Point;
+  across: Point;
+  size: [number, number];
+  image: string | null;
+  crop: [number, number, number, number];
+  brightness: number;
+  take: number;
+};
+
+/** Something in a set: a box (size and turn, clockwise seen from above), an upright cylinder, or a wall's picture. */
+export type SetPart =
+  | { kind: "box"; name: string; center: Point; size: Point; turn: number; colour: string; glow: boolean }
+  | { kind: "cylinder"; name: string; center: Point; radius: number; height: number; colour: string; glow: boolean }
+  | WallPicture;
+
+/** A piece of a figure around its own spot, facing the back wall: a rounded rod (a limb) or an ellipsoid (a head). */
+export type BodyPart =
+  | { kind: "capsule"; start: Point; end: Point; radius: number }
+  | { kind: "ellipsoid"; center: Point; radii: Point };
+
+/**
+ * Someone in a staged shot, a character or (character null) an extra: their spot, which way they face (degrees
+ * clockwise from the back wall), and their body, by its place in StagingParts.bodies.
+ */
+export type StagedPerson = {
+  character: string | null;
+  name: string;
+  colour: string;
+  position: Spot;
+  facing: number;
+  body: number;
+};
+
+/**
+ * What there is to draw of a scene's staging, all of it said by the server (server/production/parts.py), which draws
+ * its own pictures from the same: the room, what's in it, the bodies people are drawn as, who's in each staged shot
+ * (by ID), and how it's lit and lined. take is the staging's take it's of.
+ */
+export type StagingParts = {
+  take: number;
+  room: { size: Point; walls: string; ceiling: string; floor: string };
+  parts: SetPart[];
+  bodies: { pose: "standing" | "sitting"; seat_height: number; parts: BodyPart[] }[];
+  shots: Record<string, StagedPerson[]>;
+  look: {
+    background: string;
+    light: { sky: number; ground: number; side: number; direction: Point };
+    edges: { degrees: number; colour: string; room_colour: string };
+  };
+};
+
 /** Adds a file made elsewhere as a new take, in use from then on; a sound's length is read from it. */
 export function uploadTake(token: string, projectId: string, slot: SlotRef, file: Blob, fileName: string): Promise<Slot> {
   const body = new FormData();

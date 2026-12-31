@@ -628,7 +628,7 @@ def _check_remake(remake: Remake, kind: JobKind, step_name: str | None, shot: st
         raise ValueError("A redo that names its outputs itself takes no shot or effect")
     for each in remake.outputs:
         _check_target_args(step_name, each.shot, each.effect)
-        if each.effect is None and step_name is not None and STEPS_BY_NAME[step_name].SCOPE == "effect":
+        if each.effect is None and step_name is not None and all_steps()[step_name].SCOPE == "effect":
             raise ValueError(f"{step_name} is per sound effect, so each output it names needs its effect")
 
 

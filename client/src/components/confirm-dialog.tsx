@@ -34,7 +34,10 @@ export function ConfirmDialog({
   const heading = useId();
   const [open, setOpen] = useState(!trigger);
   useEffect(() => {
-    if (open && !dialog.current?.open) dialog.current?.showModal();
+    if (!open || !dialog.current || dialog.current.open) return;
+    dialog.current.showModal();
+    // Focusing the cancel button scrolls to it, and a long question is read, and answered, from its top.
+    dialog.current.scrollTop = 0;
   }, [open]);
   return (
     <>

@@ -43,6 +43,7 @@ export function apiJob(fields: Partial<Job> = {}): Job {
     take: null,
     change: null,
     references: [],
+    without: [],
     status: "queued",
     cancel_requested: false,
     progress: [],

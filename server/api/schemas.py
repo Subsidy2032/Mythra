@@ -79,6 +79,7 @@ from server.production.pipeline import (
 from server.production.states import STATE_LABELS
 from server.production.steps.assembly_step import AMBIENCE_DB, CLIP_DB, EFFECT_DB, MUSIC_DB, VOICE_DB
 from server.production.steps.base_step import Scope, Step
+from server.production.steps.registry import from_picture
 from server.production.steps.tracks import track_kind, track_steps
 from server.production.suggestions import SuggestionField
 from server.production.target import Target
@@ -368,6 +369,10 @@ class RunRequest(Body):
     run_all runs everything that can run until the scene is finished or a step fails. What a step refuses to make as
     things are doesn't stop any of them: the job makes the rest, then fails naming it. Nor does what isn't ready, with
     nothing on its way to make it so: a run or redo of a step then fails naming it too, and run_all leaves it as it is.
+
+    A run_all with without_picture leaves out the shots' videos and what's made from them (the steps from_picture names
+    in GET /project-rules), so the scene can be watched without them before they're paid for: it ends once everything
+    else is made, and a run_all after it makes the rest.
     """
 
     action: Literal["run", "redo", "run_all"] = "run"
@@ -376,6 +381,7 @@ class RunRequest(Body):
     # text that no shot's or effect's ID can be is refused here, before it's saved with the job.
     shot: Id | None = None
     effect: Id | None = None
+    without_picture: bool = False
 
 
 # Long enough for any passphrase; the limit only stops huge bodies from being hashed.
@@ -953,6 +959,9 @@ class StepOut(BaseModel):
     settings: list[str]
     # For a step that makes a still of a shot's frame, which: "first" (its keyframe) or "last" (its end frame).
     frame: Literal["first", "last"] | None
+    # Whether it makes the shots' picture (their videos), or something made from that: what a scene run leaves out when
+    # it's asked to do without them (RunRequest.without_picture).
+    from_picture: bool
 
     @classmethod
     def of(cls, step: Step) -> "StepOut":
@@ -967,6 +976,7 @@ class StepOut(BaseModel):
             croppable=step.croppable,
             settings=[] if step.SETTINGS is None else list(step.SETTINGS.model_fields),
             frame=step.FRAME,
+            from_picture=step.NAME in from_picture(),
         )
 
 

@@ -515,6 +515,12 @@ def test_what_an_unfinished_job_will_still_work_on(pipeline, queue, project_id):
     assert run_all.covers(keyframe, needs_work=True)
     assert not run_all.covers(keyframe, needs_work=False)
     assert not run_all.covers(Action("keyframe", Target.for_shot(2, "shot_01")), needs_work=True)
+    # One that leaves out the videos: none of those, nor what's made from them, so a job behind it waits for neither.
+    no_videos = queue.enqueue_run(project_id, scene, "run_all", without_picture=True)
+    assert no_videos.covers(VOICE_1, needs_work=True) and no_videos.covers(keyframe, needs_work=True)
+    for later in (Action("video", SHOT_1), Action("lipsync", SHOT_1), Action("subtitles", Target.for_scene(scene)),
+                  Action("assembly", Target.for_scene(scene))):
+        assert run_all.covers(later, needs_work=True) and not no_videos.covers(later, needs_work=True)
     # A redo: its step's outputs, even done ones.
     assert redo.covers(VOICE_1, needs_work=False)
     assert not redo.covers(keyframe, needs_work=True)

@@ -1063,9 +1063,20 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * One call to the API. It waits as long as the API takes: an upload, or a suggestion that runs a model, isn't given
+ * up on halfway. signal: ends the call when it aborts, such as a caller's time limit (AbortSignal.timeout); the call
+ * then fails with the signal's reason (a TimeoutError), not an ApiError, unless the API had already answered with an
+ * error whose words were still being read: that's the ApiError of its status, without the words.
+ */
 async function request<T>(
   path: string,
-  { method = "GET", token, body }: { method?: string; token?: string; body?: unknown } = {},
+  {
+    method = "GET",
+    token,
+    body,
+    signal,
+  }: { method?: string; token?: string; body?: unknown; signal?: AbortSignal } = {},
 ): Promise<T> {
   const headers: Record<string, string> = {};
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -1077,6 +1088,7 @@ async function request<T>(
     headers,
     body: body === undefined ? undefined : multipart ? body : JSON.stringify(body),
     cache: "no-store",
+    signal,
   });
   if (!response.ok) {
     const error = await response.json().catch(() => null);
@@ -1802,14 +1814,23 @@ export function queueFilm(token: string, projectId: string): Promise<Job> {
   return request(`/projects/${encodeURIComponent(projectId)}/film/jobs`, { method: "POST", token });
 }
 
-/** The project's jobs, oldest first: those in one of statuses, or every one. */
-export function listJobs(token: string, projectId: string, statuses: JobStatus[] = []): Promise<Job[]> {
+/**
+ * The project's jobs, oldest first: those in one of statuses, or every one. signal: ends the call when it aborts (see
+ * request), for a caller that can't wait as long as the API takes.
+ */
+export function listJobs(
+  token: string,
+  projectId: string,
+  statuses: JobStatus[] = [],
+  signal?: AbortSignal,
+): Promise<Job[]> {
   const filter = statuses.length ? `?${new URLSearchParams(statuses.map((status) => ["status", status]))}` : "";
-  return request(`/projects/${encodeURIComponent(projectId)}/jobs${filter}`, { token });
+  return request(`/projects/${encodeURIComponent(projectId)}/jobs${filter}`, { token, signal });
 }
 
-export function getJob(token: string, jobId: number): Promise<Job> {
-  return request(`/jobs/${jobId}`, { token });
+/** A job by its ID. signal: as for listJobs. */
+export function getJob(token: string, jobId: number, signal?: AbortSignal): Promise<Job> {
+  return request(`/jobs/${jobId}`, { token, signal });
 }
 
 /** Cancels a queued job, or stops a running one once the targets it's working on finish. */

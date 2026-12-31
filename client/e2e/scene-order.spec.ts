@@ -265,20 +265,24 @@ test("the question closes when its own scene is deleted elsewhere, saying so, an
 
   await expect(page.getByRole("dialog")).toHaveCount(0);
   const told = page.getByRole("alert").filter({ hasText: "The scene you were moving isn't there any more." });
-  await expect(told).toBeVisible();
+  await expect(told).toBeInViewport();
   await page.getByText("Trash · 1 deleted scene").click();
   await page.getByRole("button", { name: "Restore" }).click();
   await expect(cards(page)).toHaveCount(3);
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(told).toHaveCount(0);
 });
 
-test("why a scene deleted elsewhere wasn't moved stays on the page without its card", async ({ page, request }) => {
+test("why a scene deleted elsewhere wasn't moved stays on the page without its card, in sight", async ({ page, request }) => {
   const call = await threeScenes(request);
+  for (const direction of ["Dawn", "Noon", "Dusk", "Night"]) {
+    await call("POST", "/projects/night-signal/scenes", { data: { direction } });
+  }
   await openProject(page);
-  await call("DELETE", "/projects/night-signal/scenes/3");
-  await moveTo(page, 3, "First");
-  await expect(cards(page)).toHaveCount(2);
-  await expect(page.getByRole("alert").filter({ hasText: "The scene you were moving isn't there any more." })).toBeVisible();
+  await call("DELETE", "/projects/night-signal/scenes/7");
+  await moveTo(page, 7, "First");
+  await expect(cards(page)).toHaveCount(6);
+  await expect(page.getByRole("alert").filter({ hasText: "The scene you were moving isn't there any more." })).toBeInViewport();
 });
 
 test("someone who scrolls on after moving a scene isn't taken back to it", async ({ page, request }) => {
@@ -403,6 +407,28 @@ test("a new scene isn't added after one that's gone, and keeps what was typed", 
   await expect(page).toHaveURL("/projects/night-signal/scenes/4");
   await page.goto("/projects/night-signal");
   await expectOrder(page, [4, 1, 3]);
+});
+
+test("a new scene goes after one that was gone and is back, and other errors stay as its place is chosen", async ({ page, request }) => {
+  const call = await threeScenes(request);
+  await openProject(page);
+  const form = newScene(page);
+  await form.getByLabel(/About how long/).fill("soon");
+  await form.getByRole("button", { name: "New scene" }).click();
+  await expect(form.getByRole("alert")).toContainText("seconds");
+  await form.getByLabel("Where it goes").selectOption({ label: "After scene 2: The ship answers" });
+  await expect(form.getByRole("alert")).toContainText("seconds");
+  await form.getByLabel(/About how long/).fill("");
+
+  await call("DELETE", "/projects/night-signal/scenes/2");
+  await form.getByRole("button", { name: "New scene" }).click();
+  await expect(form.getByRole("alert")).toHaveText("The scene it was to go after isn't there any more. Choose another place.");
+  await page.getByText("Trash · 1 deleted scene").click();
+  await page.getByRole("button", { name: "Restore" }).click();
+  await expect(form.getByLabel("Where it goes").getByRole("option", { selected: true })).toHaveText("After scene 2: The ship answers");
+  await expect(form.getByRole("alert")).toHaveCount(0);
+  await form.getByRole("button", { name: "New scene" }).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/4");
 });
 
 test("a new scene's place starts at the end again on Back", async ({ page, request }) => {

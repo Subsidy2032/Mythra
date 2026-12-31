@@ -35,9 +35,10 @@ export function NewScene({ projectId }: { projectId: string }) {
   const chosen = places.find(({ after }) => after === where);
   // Its number there; none after a scene that's gone.
   const place = chosen ? (chosen.gone ? null : chosen.place + 1) : order.length + 1;
-  // What was refused before another place was chosen no longer holds.
-  const [answered, setAnswered] = useState<SaveState>(undefined);
-  const refused = state !== answered && !chosen?.gone ? state?.error : null;
+  // What was refused for a scene that's gone is said by the list of places, which goes by what's there now.
+  const [said, setSaid] = useState<SaveState>(undefined);
+  if (chosen?.gone && said !== state) setSaid(state);
+  const refused = state !== said ? state?.error : null;
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -67,10 +68,7 @@ export function NewScene({ projectId }: { projectId: string }) {
           places={places}
           end
           value={where}
-          onChange={(chosen) => {
-            setWhere(chosen);
-            setAnswered(state);
-          }}
+          onChange={setWhere}
         />
       )}
       {place !== null && place <= order.length && (

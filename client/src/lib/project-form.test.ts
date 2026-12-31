@@ -24,6 +24,7 @@ import {
   modelsInUse,
   nameWords,
   randomSeed,
+  savedImages,
   savedItems,
   sizeError,
   stepModels,
@@ -31,6 +32,7 @@ import {
   toFormData,
   uploadLimit,
   validateProject,
+  withSavedImages,
   workflowModels,
   type EntryInput,
   type OwnModels,
@@ -262,6 +264,37 @@ describe("what a project has saved", () => {
     const jonah = { id: "jonah", name: "Jonah", extraImages: [{ id: "wet", label: "Wet" }] };
     const behind = { ...mara, extraImages: [...mara.extraImages!, { id: "behind", label: "Behind" }] };
     expect(addedSince({ ...lists, characters: [behind, jonah] }, known)).toEqual(['Mara\'s image "Behind"', "Jonah"]);
+  });
+
+  it("gives the images in use by what they're of, leaving out those without one", () => {
+    const [main, side] = ["/files/mara/file?take=2", "/files/mara/file?image=side&take=1"];
+    const extraImages = [
+      { id: "side", image: side },
+      { id: "back", image: null },
+    ];
+    const characters = [{ id: "mara", image: main, extraImages }];
+    const locations = [{ id: "pier", image: null, extraImages: [] }];
+    expect([...savedImages({ characters, locations, props: [] })]).toEqual([
+      ["character/mara", main],
+      ["character/mara/side", side],
+    ]);
+  });
+
+  it("marks the saved entries and extra images that have an image now, not the form's new ones", () => {
+    const chosen = file("mara.png", "image/png");
+    const extraImages = [
+      { id: "side", label: "Side", image: null },
+      { id: "back", label: "Back", image: null },
+      { label: "New", image: null },
+    ];
+    const mara = { ...entry("Mara", chosen), id: "mara", description: "A weary keeper", extraImages };
+    const pier = { ...entry("Pier"), id: "pier" };
+    const input = { ...PROJECT, characters: [mara, entry("The Captain")], locations: [pier] };
+    const marked = withSavedImages(input, new Map([["character/mara", "/main"], ["character/mara/side", "/side"]]));
+    expect(marked.characters.map((character) => character.hasImage)).toEqual([true, false]);
+    expect(marked.characters[0].extraImages!.map((extra) => extra.hasImage)).toEqual([true, false, false]);
+    expect(marked.locations[0].hasImage).toBe(false);
+    expect(marked.characters[0]).toMatchObject({ image: chosen, description: "A weary keeper" });
   });
 });
 
@@ -579,6 +612,16 @@ describe("validation of a project being edited", () => {
     expect(validateProject({ ...PROJECT, props: [{ ...can, hasImage: false }] }, RULES)).toBe(
       '"Fizz can" must match exactly, so it needs an image of the real thing',
     );
+  });
+});
+
+describe("validation of a project whose images changed while its form was open", () => {
+  it("takes a must-match prop's image uploaded since", () => {
+    const input = { ...PROJECT, props: [{ ...entry("Fizz can"), mustMatch: true, id: "can" }] };
+    expect(validateProject(withSavedImages(input, new Map()), RULES)).toBe(
+      '"Fizz can" must match exactly, so it needs an image of the real thing',
+    );
+    expect(validateProject(withSavedImages(input, new Map([["prop/can", "/can"]])), RULES)).toBeNull();
   });
 });
 

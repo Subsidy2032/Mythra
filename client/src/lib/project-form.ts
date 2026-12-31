@@ -48,7 +48,7 @@ export type ExtraImageInput = {
   label: string;
   description?: string;
   image: File | null;
-  // Saved: its ID, and whether it has an image, which a chosen file replaces.
+  // Saved: its ID, and whether it has an image, which a chosen file replaces (told as it's sent: withSavedImages).
   id?: string;
   hasImage?: boolean;
 };
@@ -58,7 +58,7 @@ export type EntryInput = {
   description: string;
   // The main reference image.
   image: File | null;
-  // Saved: its ID, and whether its main image is there, which a chosen file replaces.
+  // Saved: its ID, and whether its main image is there, which a chosen file replaces (withSavedImages).
   id?: string;
   hasImage?: boolean;
   extraImages?: ExtraImageInput[];
@@ -914,6 +914,39 @@ export function savedItems({ characters, locations, props, tracks, documents, ru
   }
   for (const rule of rules) items.set(`rule/${rule}`, rule);
   return items;
+}
+
+type SavedImage = { id: string; image: string | null };
+/** A saved project's entries, for the URLs of their images in use. */
+type SavedImages = Record<"characters" | "locations" | "props", (SavedImage & { extraImages: SavedImage[] })[]>;
+
+/** The URLs of a saved project's reference images in use, by savedItems' keys; those without one are left out. */
+export function savedImages({ characters, locations, props }: SavedImages): Map<string, string> {
+  const images = new Map<string, string>();
+  for (const [kind, entries] of Object.entries({ character: characters, location: locations, prop: props })) {
+    for (const { id, image, extraImages } of entries) {
+      if (image) images.set(`${kind}/${id}`, image);
+      for (const extra of extraImages) if (extra.image) images.set(`${kind}/${id}/${extra.id}`, extra.image);
+    }
+  }
+  return images;
+}
+
+/**
+ * The form's input with whether each saved entry and extra image has an image now (images: savedImages of the project).
+ * The form itself doesn't hold that, since a job can make one while it's open.
+ */
+export function withSavedImages(input: ProjectInput, images: ReadonlyMap<string, string>): ProjectInput {
+  const marked = (kind: EntryKind) =>
+    entriesOf(input, kind).map((entry) => ({
+      ...entry,
+      hasImage: !!entry.id && images.has(`${kind}/${entry.id}`),
+      extraImages: entry.extraImages?.map((extra) => ({
+        ...extra,
+        hasImage: !!entry.id && !!extra.id && images.has(`${kind}/${entry.id}/${extra.id}`),
+      })),
+    }));
+  return { ...input, characters: marked("character"), locations: marked("location"), props: marked("prop") };
 }
 
 /** The names of what the lists have besides what's known (by savedItems' keys); an added entry's images go unsaid. */

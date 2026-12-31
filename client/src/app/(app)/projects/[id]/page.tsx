@@ -33,7 +33,6 @@ import { editsWait, progressOf } from "@/lib/scene-board";
 import { scriptsBeforeRules } from "@/lib/script-change";
 import { getSessionToken, requireUser } from "@/lib/session";
 import { modelsThatCantRun, type ModelThatCantRun } from "@/lib/step-models";
-import { keptFor } from "@/lib/trash";
 import { capitalized, rulesFor } from "@/lib/workflow";
 
 import { ApplyRules } from "./apply-rules";
@@ -131,11 +130,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
                 <NewScene projectId={project.id} place={scenes.length + 1} />
               </li>
             </ol>
-            <SceneTrash
-              projectId={project.id}
-              scenes={trashed.map(({ trashed_until, ...scene }) => ({ ...scene, kept: keptFor(trashed_until) }))}
-              busy={editsWait(jobs)}
-            />
+            <SceneTrash projectId={project.id} scenes={trashed} busy={editsWait(jobs)} />
           </section>
 
           {film.length > 0 && scenes.length > 0 && (

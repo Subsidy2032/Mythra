@@ -76,6 +76,17 @@ test("a scene in the trash is deleted for good once that's confirmed", async ({ 
   await expect(page.getByText("Trash · 1 deleted scene")).toBeFocused();
 });
 
+test("a page left open says how long a scene is still kept as its trash is opened", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("DELETE", "/projects/night-signal/scenes/1");
+  await openProject(page);
+  await expect(page.getByText("Trash · 1 deleted scene")).toBeVisible();
+
+  await page.clock.setFixedTime(Date.now() + 21 * 24 * 60 * 60 * 1000);
+  await page.getByText("Trash · 1 deleted scene").click();
+  await expect(trash(page).getByRole("listitem")).toContainText("Kept for 8 more days");
+});
+
 test("why a scene can't be restored stays on the page, once the trash has nothing left in it too", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await call("DELETE", "/projects/night-signal/scenes/1");

@@ -197,6 +197,7 @@ class JobQueue:
         """Queue a run of one step (all its targets, one shot or one effect), or of everything that can run.
 
         Only the arguments' shape is checked; whether the shot exists is up to the scene's script when the job runs.
+        The API takes a shot and an effect only as IDs (RunRequest), so neither is longer than a job's row holds.
         """
         if kind == "run_all":
             if step is not None or shot is not None or effect is not None:

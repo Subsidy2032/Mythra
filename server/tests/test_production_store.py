@@ -4,7 +4,9 @@ from datetime import timedelta
 
 import pydantic
 import pytest
+from sqlalchemy import String, update
 
+from server.db import tables
 from server.production import models
 from server.production import store as store_module
 from server.production.media import MediaStore, content_hash
@@ -81,6 +83,25 @@ def test_saving_an_outdated_project_fails(store, project):
 def test_creating_an_existing_project_fails(store, project):
     with pytest.raises(store_module.ConcurrentEditError):
         store.save_project(models.Project(id=project.id, title="Again", premise="Again"))
+
+
+def test_a_project_saved_with_the_longest_aspect_ratio_still_loads(store, project):
+    # Before a ratio had a length, any two whole numbers that fit the column were saved.
+    for ratio in ("12345678:1234567", "1:" + "9" * 14, "9" * 14 + ":1"):
+        saved = update(tables.ProjectRow).where(tables.ProjectRow.id == project.id).values(aspect_ratio=ratio)
+        with store.sessions.begin() as session:
+            session.execute(saved)
+        assert store.load_project(project.id).aspect_ratio == ratio
+    with pytest.raises(pydantic.ValidationError, match="at most 16 characters"):
+        models.Project(id="wide", title="Wide", premise="A premise", aspect_ratio="12345678:12345678")
+
+
+def test_the_database_holds_the_longest_id_and_aspect_ratio():
+    # What these types refuse past their length would otherwise fail where it's saved.
+    assert tables.Id.length == models.MAX_ID_CHARS
+    ratio = tables.ProjectRow.aspect_ratio.type
+    assert isinstance(ratio, String) and ratio.length == models.MAX_ASPECT_RATIO_CHARS
+    assert tables.JobRow.shot.type is tables.Id and tables.JobRow.effect.type is tables.Id
 
 
 # Scenes

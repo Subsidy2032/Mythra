@@ -7,7 +7,7 @@ from urllib.parse import quote
 import cv2
 import numpy as np
 import pytest
-from conftest import kit_mp3, kit_png, script_dict, wav
+from conftest import asked_for_a_login, kit_mp3, kit_png, script_dict, wav
 
 from server.clients.payloads import SpeechInput
 from server.constants.ai_platforms import ModelType
@@ -93,6 +93,37 @@ def test_project_requests_are_validated(client, project_id):
     assert (alike.status_code, alike.json()["detail"]) == (400, "Project 'Test Movie' already exists")
     assert client.patch(f"/projects/{project_id}", json={"aspect_ratio": "wide"}).status_code == 422
     assert client.patch(f"/projects/{project_id}", json={"titel": "Typo"}).status_code == 422
+
+
+def test_an_aspect_ratio_is_no_longer_than_a_project_holds(statements, client, project_id):
+    project = f"/projects/{project_id}"
+    before = client.get(project).json()
+    longest, too_long = "12345678:1234567", "12345678:12345678"
+    assert (len(longest), len(too_long)) == (16, 17)
+    login = asked_for_a_login(statements, client)
+    # One character more than projects.aspect_ratio holds would fail where the project is saved.
+    statements.clear()
+    refused = client.post("/projects", json={"title": "Wide", "premise": "A test.", "aspect_ratio": too_long})
+    assert statements == login
+    changed = client.patch(project, json={"aspect_ratio": too_long})
+    for each in (refused, changed):
+        [problem] = each.json()["detail"]
+        assert (each.status_code, problem["type"], problem["loc"]) == (422, "string_too_long", ["body", "aspect_ratio"])
+        assert "16" in problem["msg"]
+    # A suggestion's draft is read as the same type, so it's refused there too, before a model is asked.
+    drafted = client.post("/suggestions", json={"field": "title", "draft": {"aspect_ratio": too_long}})
+    found = [(each["type"], each["loc"]) for each in drafted.json()["detail"]]
+    assert (drafted.status_code, found) == (422, [("string_too_long", ["body", "draft", "aspect_ratio"])])
+    # No project was made, and this one is as it was, its version too.
+    assert [each["id"] for each in client.get("/projects").json()] == [project_id]
+    assert client.get(project).json() == before
+    # The longest it holds is saved as before, in a new project and in this one; so are the shapes models make.
+    made = client.post("/projects", json={"title": "Wide", "premise": "A test.", "aspect_ratio": longest})
+    assert (made.status_code, made.json()["aspect_ratio"]) == (201, longest)
+    assert client.get("/projects/wide").json()["aspect_ratio"] == longest
+    for ratio in (longest, "9:16", "1:1", "21:9", "16:9"):
+        assert client.patch(project, json={"aspect_ratio": ratio}).json()["aspect_ratio"] == ratio
+    assert client.post("/projects", json={"title": "Plain", "premise": "A test."}).json()["aspect_ratio"] == "16:9"
 
 
 def test_titles_and_names_can_be_in_any_script(client):
@@ -503,6 +534,34 @@ def test_queuing_checks_arguments(client, project_id):
     assert unknown.json()["detail"].startswith("Unknown step 'nope'")
     assert client.post(SCENE_1 + "/jobs", json={"action": "jump"}).status_code == 422
     assert client.post(f"/projects/{project_id}/scenes/9/jobs", json={"action": "run_all"}).status_code == 404
+
+
+def test_a_runs_shot_and_effect_are_ids(statements, client, project_id):
+    client.post(f"/projects/{project_id}/scenes", json={})
+    login = asked_for_a_login(statements, client)
+    longest = "a" * 64
+    # One character more than an ID has would fail where the job is saved, and a capital, a space, a dash in front
+    # or nothing at all is no shot's ID in any script. Each is refused where it is, before the database is asked.
+    for field, rest in (("shot", {"step": "voice"}), ("effect", {"step": "sound_effect", "shot": "shot_01"})):
+        for problem, written in (
+            ("string_too_long", (longest + "a",)),
+            ("string_pattern_mismatch", ("Shot_01", "shot 01", "-shot", "")),
+        ):
+            for text in written:
+                statements.clear()
+                refused = client.post(SCENE_1 + "/jobs", json={**rest, field: text})
+                assert refused.status_code == 422, (field, text)
+                found = [(each["type"], each["loc"]) for each in refused.json()["detail"]]
+                assert found == [(problem, ["body", field])], (field, text)
+                assert statements == login, (field, text)
+    too_long = client.post(SCENE_1 + "/jobs", json={"step": "voice", "shot": longest + "a"})
+    assert "64" in too_long.json()["detail"][0]["msg"]
+    assert client.get(f"/projects/{project_id}/jobs").json() == []
+    # An ID as long as one can be is queued as before; whether the script has it is found when the job runs.
+    shot = client.post(SCENE_1 + "/jobs", json={"step": "voice", "shot": longest})
+    assert (shot.status_code, shot.json()["status"], shot.json()["shot"]) == (202, "queued", longest)
+    effect = client.post(SCENE_1 + "/jobs", json={"step": "sound_effect", "shot": "shot_01", "effect": longest})
+    assert (effect.status_code, effect.json()["effect"]) == (202, longest)
 
 
 def test_scene_direction_and_deletion(client, pipeline, project_id):

@@ -399,7 +399,12 @@ def test_project_rules_steps(client):
         "croppable": False,
         "settings": [],
         "frame": None,
+        "from_picture": False,
     }
+    # What a scene run without the videos leaves out.
+    assert [step["name"] for step in steps if step["from_picture"]] == [
+        "video", "lipsync", "subtitles", "assembly", "film_subtitles", "film",
+    ]
     assert {step["name"]: step["settings"] for step in steps if step["settings"]} == {
         "set": ["needed"], "keyframe": ["crop"], "lipsync": ["speaker", "needed"],
     }
@@ -538,6 +543,23 @@ def test_queuing_checks_arguments(client, project_id):
     assert unknown.json()["detail"].startswith("Unknown step 'nope'")
     assert client.post(SCENE_1 + "/jobs", json={"action": "jump"}).status_code == 422
     assert client.post(f"/projects/{project_id}/scenes/9/jobs", json={"action": "run_all"}).status_code == 404
+
+
+def test_queuing_a_run_without_the_videos(client, project_id):
+    client.post(f"/projects/{project_id}/scenes", json={})
+    without = ["assembly", "film", "film_subtitles", "lipsync", "subtitles", "video"]
+
+    job = client.post(SCENE_1 + "/jobs", json={"action": "run_all", "without_picture": True})
+
+    assert (job.status_code, job.json()["kind"], job.json()["without"]) == (202, "run_all", without)
+    assert client.get(f"/jobs/{job.json()['id']}").json()["without"] == without
+    plain = client.post(SCENE_1 + "/jobs", json={"action": "run_all"}).json()
+    assert client.get(f"/jobs/{plain['id']}").json()["without"] == []
+    # A run of one step says what it makes itself.
+    voice = client.post(SCENE_1 + "/jobs", json={"step": "voice", "without_picture": True})
+    assert (voice.status_code, voice.json()["detail"]) == (
+        400, "Only a run of everything (run_all) can leave out the shots' picture",
+    )
 
 
 def test_a_runs_shot_and_effect_are_ids(statements, client, project_id):

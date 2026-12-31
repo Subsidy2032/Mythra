@@ -215,6 +215,7 @@ function TakeMedia({
   heard: boolean;
 }) {
   const name = `Take ${number}`;
+  const [unplayable, setUnplayable] = useState(false);
   if (media === "image") {
     // eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it
     return <img src={url} alt={name} />;
@@ -225,5 +226,17 @@ function TakeMedia({
   }
   // Shown by its own first frame: the panel's poster, the shot's keyframe, would make the clips all look the same.
   // Loaded ahead, so they can start together.
-  return <video src={`${url}#t=0.001`} playsInline preload="auto" aria-label={name} muted={!heard} />;
+  return (
+    <>
+      <video
+        src={`${url}#t=0.001`}
+        playsInline
+        preload="auto"
+        aria-label={name}
+        muted={!heard}
+        onError={() => setUnplayable(true)}
+      />
+      {unplayable && <p className={styles.costNote}>This browser can&apos;t play this take, so it&apos;s left out.</p>}
+    </>
+  );
 }

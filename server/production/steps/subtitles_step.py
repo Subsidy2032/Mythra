@@ -39,7 +39,8 @@ class SubtitlesStep(Step):
     MODEL_TYPE = None
     SCOPE = "scene"
     EXTENSION = ".vtt"
-    REQUIRES = ("script",)
+    # The cues are timed by the shots' clips (see affected_by).
+    REQUIRES = ("script", "video")
     DELIVERABLE = True
 
     def targets(self, ctx):

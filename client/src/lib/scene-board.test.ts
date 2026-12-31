@@ -46,6 +46,7 @@ import {
   type Cell,
   type CellState,
   type ScriptFailure,
+  type StepCount,
   type StepProgress,
 } from "@/lib/scene-board";
 import { apiJob } from "@/test/models";
@@ -53,6 +54,8 @@ import { apiEntry, apiProject } from "@/test/projects";
 import { RULES } from "@/test/rules";
 
 const STEPS = RULES.steps;
+// What a run without the videos leaves out.
+const LATER = STEPS.filter((step) => step.from_picture).map((step) => step.name);
 const NO_TARGET: Target = { scene: 1, shot: null, effect: null, asset_kind: null, asset_id: null, image: null };
 
 // Scene 1 was deleted and scene 2's script written again, so its shots and effects carry on from the first script's
@@ -245,6 +248,8 @@ it("names the shots' outputs a run stops before, since they need the user first"
 
   const labels = sceneLabels([{ number: 1, shots: [{ id: "shot_01", effects: [] }, { id: "shot_02", effects: [] }] }], 1);
   expect(waitingOnUser(board, labels, PROJECT)).toEqual([{ output: "Lip sync · Shot 2", needs }]);
+  // A run without the videos doesn't come to it.
+  expect(waitingOnUser(board, labels, PROJECT, LATER)).toEqual([]);
   // It isn't one a run of its step can make now.
   const lipsync = board.progress.find((each) => each.step.name === "lipsync")!;
   expect(lipsync.runnable).toEqual([]);
@@ -333,6 +338,8 @@ it("leaves out of a run what a step refuses to make and what waits for it, and s
     { outputs: "Video · Shot 1", reason: long },
     { outputs: "Sound effects · Shot 2, Effect 2 and Subtitles", reason: late },
   ]);
+  // A run without the videos isn't held up by one that can't be made, nor by the subtitles.
+  expect(refusedOutputs(board, labels, LATER)).toEqual([{ outputs: "Sound effects · Shot 2, Effect 2", reason: late }]);
   expect(refusedOutputs(buildBoard(STEPS, STATUS, SCRIPT, []), labels)).toEqual([]);
 });
 
@@ -492,6 +499,30 @@ it("counts what running the scene would make, by step", () => {
     ["video", 2],
     ["sound_effect", 1],
     ["music", 1],
+  ]);
+});
+
+it("counts apart what a run without the videos makes, and what it may go on to", () => {
+  const counted = (counts: StepCount[]) => counts.map(({ step, count }) => [step.name, count]);
+  const board = buildBoard(STEPS, STATUS, SCRIPT, []);
+  expect(counted(runSummary(board, LATER))).toEqual([["voice", 1], ["sound_effect", 1], ["music", 1]]);
+
+  const behind = (step: string, id: string) => ({ remade_after: [{ step, target: { ...NO_TARGET, shot: id } }] });
+  const keyframes = buildBoard(STEPS, [
+    status("script"),
+    status("keyframe", { shot: "shot_01" }, { state: "stale" }),
+    // Drawn with the first's, so it may be made again, and so may both videos.
+    status("keyframe", { shot: "shot_02" }, behind("keyframe", "shot_01")),
+    status("video", { shot: "shot_01" }, { state: "pending", selected: null, takes: 0 }),
+    status("video", { shot: "shot_02" }, behind("keyframe", "shot_02")),
+    // An effect the editor took out of a clip comes back with its next one, which this run doesn't make.
+    status("sound_effect", { shot: "shot_01", effect: "sfx_01" }, { state: "skipped", ...behind("video", "shot_01") }),
+  ], SCRIPT, []);
+  expect([counted(runSummary(keyframes)), counted(runMayMake(keyframes))]).toEqual([
+    [["keyframe", 1], ["video", 1]], [["keyframe", 1], ["sound_effect", 1]],
+  ]);
+  expect([counted(runSummary(keyframes, LATER)), counted(runMayMake(keyframes, LATER))]).toEqual([
+    [["keyframe", 1]], [["keyframe", 1]],
   ]);
 });
 
@@ -721,6 +752,19 @@ it("shows what a run leaves out as it stands, and as queued what it goes on to",
   }
 });
 
+it("shows the videos as they stand while a run without them makes the rest", () => {
+  const run = job({ status: "running", without: LATER });
+  const [voice, video, waiting] = [STATUS[3], STATUS[4], STATUS[5]];
+
+  expect(cellState(voice, [run])).toBe("queued");
+  expect([cellState(video, [run]), cellState(waiting, [run])]).toEqual(["pending", "waiting"]);
+  // So one can be queued beside it, and the run goes on from no take of it, whatever holds it back.
+  expect(cellState(video, [run, job({ id: 2, kind: "run", step: "video", shot: "shot_01" })])).toBe("queued");
+  const lipsync = status("lipsync", { shot: "shot_01" }, { state: "stale", ready: false, needs: "Mark the speaker's face" });
+  expect(leftOutOfRun(lipsync, [job({ status: "running" })])).toBe(true);
+  expect(leftOutOfRun(lipsync, [run])).toBe(false);
+});
+
 it("tells the outputs a run leaves out, whose takes it would go on from once they're changed", () => {
   const stale = { state: "stale", ready: false } as const;
   const image = { step: "reference_image", target: { ...NO_TARGET, scene: null, asset_kind: "character" as const, asset_id: "mara" } };
@@ -812,6 +856,7 @@ it("names each output by a key the URL can carry, and reads it back", () => {
 
 it("describes jobs and targets in words, numbered by their places", () => {
   expect(describeJob(job({ scene: 4 }), STEPS, NUMBERING)).toBe("Everything in Scene 2");
+  expect(describeJob(job({ scene: 4, without: LATER }), STEPS, NUMBERING)).toBe("Everything but the videos in Scene 2");
   expect(describeJob(job({ scene: 2, kind: "redo", step: "keyframe", shot: "shot_05" }), STEPS, NUMBERING)).toBe(
     "New take of keyframe · Scene 1, Shot 2",
   );
@@ -1030,9 +1075,9 @@ it("lists the scenes the film waits for, in story order", () => {
 // A workflow staged in 3D runs a set, a staging and a plate before the keyframe.
 const STAGED: StepInfo[] = [
   ...STEPS.slice(0, STEPS.findIndex((step) => step.name === "keyframe")),
-  { name: "set", label: "Set", scope: "asset", model_type: "text", media: "layout", uploadable: false, changeable: true, croppable: false, settings: ["needed"], frame: null },
-  { name: "staging", label: "Staging", scope: "scene", model_type: "text", media: "layout", uploadable: false, changeable: true, croppable: false, settings: [], frame: null },
-  { name: "plate", label: "Plate", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, croppable: false, settings: [], frame: null },
+  { name: "set", label: "Set", scope: "asset", model_type: "text", media: "layout", uploadable: false, changeable: true, croppable: false, settings: ["needed"], frame: null, from_picture: false },
+  { name: "staging", label: "Staging", scope: "scene", model_type: "text", media: "layout", uploadable: false, changeable: true, croppable: false, settings: [], frame: null, from_picture: false },
+  { name: "plate", label: "Plate", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, croppable: false, settings: [], frame: null, from_picture: false },
   ...STEPS.slice(STEPS.findIndex((step) => step.name === "keyframe")),
 ];
 

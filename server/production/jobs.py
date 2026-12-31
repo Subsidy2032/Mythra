@@ -136,7 +136,8 @@ class Job(Record):
     # "rest_made": the job left the output out, made everything else it could, and failed for it at its end. Such as
     # {"step": "voice", "scene": 1, "shot": "shot_02", "reason": "…", "more": 0, "rest_made": false}. None for a job
     # that didn't fail, one whose error isn't one output's (it couldn't be started, its worker stopped, something
-    # went wrong in Mythra), and one that failed before this was recorded: error is all those say.
+    # went wrong in Mythra outside the making of one), and one that failed before this was recorded: error is all
+    # those say.
     failure: dict | None = None
     worker: str | None
     created_at: datetime

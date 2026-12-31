@@ -25,6 +25,7 @@ from server.production.jobs import JobFinishedError, JobKind, JobNotFoundError, 
 from server.production.models import TakeInput
 from server.production.store import ProjectNotFoundError, SceneNotFoundError
 from server.production.target import Action, Target
+from server.production.worker import Worker
 
 LONG_AGO = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -558,6 +559,47 @@ def test_a_worker_told_to_stop_ends_its_heartbeats_too(worker, monkeypatch):
     worker.stop()
     worker.run_forever()
     assert worker._finished.is_set()
+
+
+@pytest.mark.parametrize("demo", [False, True])
+def test_every_worker_sweeps_as_it_starts_and_every_few_minutes(pipeline, queue, monkeypatch, demo):
+    monkeypatch.setattr(worker_module.signal, "signal", lambda *args: None)
+    clock = [0.0]
+    monkeypatch.setattr(worker_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    swept = []
+    monkeypatch.setattr(pipeline, "purge_trash", lambda: swept.append((clock[0], "trash")), raising=False)
+    monkeypatch.setattr(worker_module, "sweep_guests", lambda *args: swept.append((clock[0], "guests")))
+    worker = Worker(pipeline, queue, name="w", threads=1, demo=demo)
+
+    def wait(timeout):
+        clock[0] += 200
+        if clock[0] > 700:
+            worker.stop()
+
+    monkeypatch.setattr(worker, "wait", wait)
+    worker.run_forever()
+
+    # As it starts, and at the first look ten minutes later; only a demo has guests to sweep.
+    each = ["trash", "guests"] if demo else ["trash"]
+    assert swept == [(at, what) for at in (0, 600) for what in each]
+
+
+def test_a_sweep_that_fails_is_logged_and_keeps_no_other_from_running(pipeline, queue, monkeypatch, caplog):
+    swept = []
+
+    def fail():
+        raise RuntimeError("no disk")
+
+    monkeypatch.setattr(pipeline, "purge_trash", fail, raising=False)
+    monkeypatch.setattr(worker_module, "sweep_guests", lambda *args: swept.append("guests"))
+
+    with caplog.at_level("INFO", logger="server"):
+        Worker(pipeline, queue, name="w", threads=1, demo=True).sweep()
+
+    assert swept == ["guests"]
+    [record] = [record for record in caplog.records if "failed" in record.getMessage()]
+    assert (record.getMessage(), record.levelname) == ("purging the trash failed", "ERROR")
+    assert "no disk" in str(record.fields["error"])
 
 
 def test_a_worker_is_woken_only_once_a_generation_counts_as_done(pipeline, queue, worker, project_id):

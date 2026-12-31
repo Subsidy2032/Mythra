@@ -152,6 +152,7 @@ def test_spending_outlives_a_deleted_scene_and_a_new_scene_with_its_number_start
     scene = priced.new_scene(pid)
     priced.run_target(pid, scene, priced.next_actions(pid, scene)[0], user_id=user)
     priced.delete_scene(pid, scene)
+    priced.delete_scene_for_good(pid, scene)
     again = priced.new_scene(pid)
 
     assert again == scene

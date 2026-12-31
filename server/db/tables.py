@@ -235,6 +235,9 @@ class SceneRow(Base):
     next_shot_number: Mapped[int] = mapped_column(Integer)
     next_effect_number: Mapped[int] = mapped_column(Integer, server_default="1")
     version: Mapped[int] = mapped_column(Integer)
+    # When a scene in the project's trash is deleted for good (server/production/trash.py); NULL for one in its project,
+    # which is never deleted for good.
+    trashed_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class SlotRow(Base):

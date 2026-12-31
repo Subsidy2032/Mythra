@@ -19,6 +19,7 @@ import {
   getStepModels,
   listReferences,
   listScenes,
+  listTrashedScenes,
   type Names,
   type Project,
   type ProjectRules,
@@ -42,6 +43,9 @@ import { NewScene } from "./new-scene";
 import { OutputDrawer } from "./output-drawer";
 import styles from "./project.module.css";
 import { References } from "./references";
+import { SceneTrash } from "./scene-trash";
+
+const DATE = new Intl.DateTimeFormat("en", { dateStyle: "medium" });
 
 export const metadata: Metadata = {
   title: "Project · Mythra",
@@ -49,21 +53,23 @@ export const metadata: Metadata = {
 
 /**
  * The project's page: which of its steps' models can't run here, if any, its scenes, each opening its storyboard, with
- * a way to apply the project's rules to the scripts written before them, a way to add the next, the whole film they make
- * (where the workflow joins them), its reference images, and its graphics for end cards.
+ * a way to apply the project's rules to the scripts written before them, a way to add the next, and those deleted, to be
+ * restored, the whole film they make (where the workflow joins them), its reference images, and its graphics for end
+ * cards.
  */
 export default async function ProjectPage({ params, searchParams }: PageProps<"/projects/[id]">) {
   await requireUser();
   const { id } = await params;
   const { output } = await searchParams;
   const token = (await getSessionToken())!;
-  const [jobs, [project, scenes, references, film, allRules, workflow, costs, numbering, stepModels]] = await afterJobs(
+  const [jobs, [project, scenes, trashed, references, film, allRules, workflow, costs, numbering, stepModels]] = await afterJobs(
     token,
     id,
     () =>
       Promise.all([
         getProject(token, id),
         listScenes(token, id),
+        listTrashedScenes(token, id),
         listReferences(token, id),
         getFilm(token, id),
         getProjectRules(token),
@@ -118,6 +124,17 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
                 <NewScene projectId={project.id} place={scenes.length + 1} />
               </li>
             </ol>
+            {trashed.length > 0 && (
+              <SceneTrash
+                projectId={project.id}
+                scenes={trashed.map(({ trashed_until, ...scene }) => ({
+                  ...scene,
+                  // As the page's other dates are, by the server, so the browser says the same day.
+                  until: DATE.format(new Date(trashed_until)),
+                }))}
+                busy={editsWait(jobs)}
+              />
+            )}
           </section>
 
           {film.length > 0 && scenes.length > 0 && (

@@ -195,6 +195,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
               scripted={script !== null}
               running={jobs.some((job) => job.scene === number)}
               making={makingInScene(jobs, number)}
+              trashDays={rules.trash_days}
             />
             <div className={styles.cards}>
               <ScriptCard {...context} project={project} script={script} cell={board.script} targetSeconds={scene.target_seconds} />

@@ -39,8 +39,6 @@ logger = logging.getLogger(__name__)
 # The only platform whose models run in a demo, and what a model of another one says instead.
 DEMO_PLATFORMS = frozenset({"mock"})
 NOT_IN_DEMO = "Not in this demo: only the mock models run here"
-# How often a worker deletes expired guests.
-SWEEP_EVERY = timedelta(minutes=10)
 # The Postgres advisory lock a sweep holds, so two workers don't sweep at once.
 SWEEP_LOCK = 0x6D797468  # "myth"
 # How long the guests an address started count against it.

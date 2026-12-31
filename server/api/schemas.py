@@ -83,6 +83,7 @@ from server.production.steps.registry import from_picture
 from server.production.steps.tracks import track_kind, track_steps
 from server.production.suggestions import SuggestionField
 from server.production.target import Target
+from server.production.trash import TRASH_DAYS
 from server.production.uploads import ACCEPTED, MAX_CAPTION_BYTES, MAX_SOUND_SECONDS, MAX_UPLOAD_BYTES
 from server.production.workflow import Workflow, WorkflowFile, workflow_file
 
@@ -1040,6 +1041,8 @@ class ProjectRulesOut(BaseModel):
     # How many rules a project can have, and the longest one (PUT /projects/{id}/rules).
     max_rules: int
     max_rule_chars: int
+    # How many days a deleted scene stays in the project's trash, to be restored (DELETE /projects/{id}/scenes/{n}).
+    trash_days: int
     # The longest a transition between shots or a fade at a scene's start or end can be, and the longest black held
     # before or after a scene.
     max_transition_seconds: float
@@ -1100,6 +1103,7 @@ class ProjectRulesOut(BaseModel):
             max_change_chars=MAX_CHANGE_CHARS,
             max_rules=MAX_RULES,
             max_rule_chars=MAX_RULE_CHARS,
+            trash_days=TRASH_DAYS,
             max_transition_seconds=MAX_TRANSITION_SECONDS,
             max_black_seconds=MAX_BLACK_SECONDS,
             min_shot_seconds=MIN_SHOT_SECONDS,

@@ -10,6 +10,7 @@ export const RULES: ProjectRules = {
   max_change_chars: 2000,
   max_rules: 30,
   max_rule_chars: 1000,
+  trash_days: 30,
   audio_extensions: [".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac"],
   upload_extensions: {
     image: [".png", ".jpg", ".jpeg", ".webp"],

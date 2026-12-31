@@ -15,7 +15,6 @@ from server.api.deps import (
     OutputFree,
     PipelineDep,
     QueueDep,
-    SceneFree,
     SceneNumber,
     SceneRoom,
     StagingFree,
@@ -82,9 +81,11 @@ def get_scene(project_id: str, scene: SceneNumber, pipeline: PipelineDep) -> Sce
     return pipeline.load_scene(project_id, scene)
 
 
-@router.delete(SCENE, status_code=204, dependencies=[SceneFree])
+@router.delete(SCENE, status_code=204)
 def delete_scene(project_id: str, scene: SceneNumber, pipeline: PipelineDep) -> None:
-    """Permanently delete the scene with its takes, media files and queued jobs. Other scenes keep their numbers."""
+    """Move the scene to the project's trash with its takes and media files, and stop its jobs: 409 while one of its
+    outputs, the whole film or a script is being made. It can be restored for a while (trash_days in /project-rules;
+    see /projects/{id}/trash/scenes). Other scenes keep their numbers."""
     pipeline.delete_scene(project_id, scene)
 
 

@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import controls from "@/components/controls.module.css";
+import { useDemo } from "@/components/demo";
 import { Icon } from "@/components/icon";
 import { useNames } from "@/components/names";
 import { useNumbering } from "@/components/numbering";
@@ -82,7 +83,7 @@ export type RunList = {
  * them, with their names.
  * stalled: some of what's left waits, so with nothing a run can make, it isn't all done. running: one of the scene's
  * jobs hasn't finished. busy: a script is being written, so edits wait. making: one of the scene's outputs is being
- * made, so deleting the scene waits.
+ * made, so deleting the scene waits. trashDays: how long it can be restored once it's deleted.
  */
 export function SceneHeader({
   projectId,
@@ -103,6 +104,7 @@ export function SceneHeader({
   scripted,
   running,
   making,
+  trashDays,
 }: {
   projectId: string;
   scene: number;
@@ -122,10 +124,14 @@ export function SceneHeader({
   scripted: boolean;
   running: boolean;
   making: boolean;
+  trashDays: number;
 }) {
   const names = useNames();
+  // A guest's projects are deleted before the trash is emptied, so a demo names no days.
+  const demo = useDemo() !== null;
   // Its place among the project's scenes, which is how people number it.
-  const place = scenePlace(useNumbering(), scene);
+  const numbering = useNumbering();
+  const place = scenePlace(numbering, scene);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(direction ?? "");
   const [targetDraft, setTargetDraft] = useState(targetSeconds === null ? "" : String(targetSeconds));
@@ -237,7 +243,17 @@ export function SceneHeader({
             </button>
           )}
         >
-          <p>Its script, shots and every take made for it are deleted for good, including paid ones. Other {names.scenes} keep their numbers.</p>
+          <p>
+            It goes to the {names.project}&apos;s trash with its script, shots and every take made for it. You can restore
+            it from the {names.project}&apos;s page
+            {demo ? "." : ` for ${trashDays} days; after that it's deleted for good.`}
+          </p>
+          {(running || place < numbering.length) && (
+            <p>
+              {running && "What's queued in it is cancelled. "}
+              {place < numbering.length && `The ${names.scenes} after it move up one.`}
+            </p>
+          )}
         </ConfirmDialog>
         {(count > 0 || images.making || images.refused) && (
           <button

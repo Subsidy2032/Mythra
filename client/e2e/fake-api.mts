@@ -146,6 +146,10 @@ let spokenSamples: string[] = [];
 let uploads: { output: string; name: string; bytes: number }[] = [];
 // Each project's scenes, by number.
 let scenes = new Map<string, Map<number, FakeScene>>();
+// The scenes in each project's trash, by number, in the order they were deleted.
+let trash = new Map<string, Map<number, FakeScene>>();
+// When they're all deleted for good, whenever they were deleted.
+const TRASHED_UNTIL = "2027-01-30T12:00:00Z";
 // Every job, in the order it was queued.
 let jobs: FakeJob[] = [];
 // Each project's own outputs (the whole film's), by step.
@@ -813,6 +817,21 @@ const target = (fields: Partial<FakeTarget>): FakeTarget => ({
 });
 const slotKey = (step: string, { shot, effect }: FakeTarget) => [step, shot, effect].filter(Boolean).join("/");
 const stepOf = (name: string) => PROJECT_RULES.steps.find((step) => step.name === name);
+
+function trashOf(projectId: string): Map<number, FakeScene> {
+  projectOf(projectId);
+  if (!trash.has(projectId)) trash.set(projectId, new Map());
+  return trash.get(projectId)!;
+}
+
+/** Takes a scene out of the project's trash, to be restored or deleted for good, as either is refused on the real API. */
+function outOfTrash(projectId: string, number: number): FakeScene {
+  const scene = trashOf(projectId).get(number);
+  ensureEditable(projectId);
+  if (!scene) throw new HttpError(404, "That scene isn't in the trash");
+  trashOf(projectId).delete(number);
+  return scene;
+}
 
 function sceneOf(projectId: string, number: number): FakeScene {
   projectOf(projectId);
@@ -1638,6 +1657,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       spokenSamples = [];
       uploads = [];
       scenes = new Map();
+      trash = new Map();
       jobs = [];
       filmSlots = new Map();
       defaults = initialDefaults();
@@ -2534,7 +2554,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const { direction = null, target_seconds = null } = body;
       const byNumber = scenes.get(projectId) ?? new Map<number, FakeScene>();
       scenes.set(projectId, byNumber);
-      const number = Math.max(0, ...byNumber.keys()) + 1;
+      // Never the number of one in the trash, which has it back once it's restored.
+      const number = Math.max(0, ...byNumber.keys(), ...trashOf(projectId).keys()) + 1;
       const editing: FakeEditing = {
         ...{ opening: { fade_seconds: 0, black_seconds: 0 }, ending: { fade_seconds: 1, black_seconds: 0 }, cuts: {} },
         ...{ shots: {}, music: UNPLACED, ambience: UNPLACED, end_card: null },
@@ -2557,10 +2578,46 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     "DELETE",
     /^\/projects\/([\w-]+)\/scenes\/(\d+)$/,
     async (_request, [projectId, number]) => {
-      sceneOf(projectId, Number(number));
+      const scene = sceneOf(projectId, Number(number));
       // The whole film is made from every scene's video.
       ensureEditable(projectId, (current) => current.scene === Number(number) || WHOLE_FILM.includes(String(current.step)));
       scenes.get(projectId)!.delete(Number(number));
+      trashOf(projectId).set(Number(number), scene);
+      for (const job of jobs.filter((each) => each.project_id === projectId && each.scene === Number(number))) {
+        if (job.status === "queued") job.status = "cancelled";
+        else if (job.status === "running") job.cancel_requested = true;
+      }
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/trash\/scenes$/,
+    async (_request, [projectId]) => {
+      const trashed = [...trashOf(projectId).values()].reverse().map((scene) => {
+        const [{ number, direction }, script] = [scene, scriptOf(scene)];
+        const [summary, shots] = [script?.summary ?? null, script?.shots.length ?? 0];
+        return { number, direction, summary, shots, trashed_until: TRASHED_UNTIL };
+      });
+      return [200, trashed];
+    },
+    "active",
+  ],
+  [
+    "POST",
+    /^\/projects\/([\w-]+)\/trash\/scenes\/(\d+)\/restore$/,
+    async (_request, [projectId, number]) => {
+      scenes.get(projectId)!.set(Number(number), outOfTrash(projectId, Number(number)));
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "DELETE",
+    /^\/projects\/([\w-]+)\/trash\/scenes\/(\d+)$/,
+    async (_request, [projectId, number]) => {
+      outOfTrash(projectId, Number(number));
       jobs = jobs.filter((job) => !(job.project_id === projectId && job.scene === Number(number)));
       return [204];
     },
@@ -3219,7 +3276,9 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async (_request, [projectId, query]) => {
       projectOf(projectId);
       const statuses = new URLSearchParams(query ?? "").getAll("status");
-      return [200, jobs.filter((job) => job.project_id === projectId && (!statuses.length || statuses.includes(job.status)))];
+      // Those of a scene in the trash went with it.
+      const kept = jobs.filter((job) => job.project_id === projectId && !trashOf(projectId).has(job.scene ?? 0));
+      return [200, kept.filter((job) => !statuses.length || statuses.includes(job.status))];
     },
     "active",
   ],
@@ -3302,7 +3361,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
 // scene's number, and anything else finds no route.) The limit is written out here because the fake stands in for
 // the server, which has it; the client has no copy of it, and goes by the 422.
 const LARGEST_SCENE_NUMBER = 2 ** 31 - 1;
-const SCENE_IN_PATH = /^\/projects\/[\w-]+\/scenes\/(\d+)(?=[/?]|$)/;
+const SCENE_IN_PATH = /^\/projects\/[\w-]+(?:\/trash)?\/scenes\/(\d+)(?=[/?]|$)/;
 
 /** What the real API says of a scene's number it refuses; null for one a scene can have. */
 function sceneProblem(number: number): string | null {

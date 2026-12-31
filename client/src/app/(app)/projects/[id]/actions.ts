@@ -2,18 +2,20 @@
 
 import { redirect } from "next/navigation";
 
-import { errorState, queueJobs, readablePng, type ActionState, type SaveState } from "@/lib/action-errors";
+import { act, errorState, queueJobs, readablePng, type ActionState, type SaveState } from "@/lib/action-errors";
 import { afterJobs } from "@/lib/after-jobs";
 import {
   changeScript,
   createScene,
   deleteGraphic,
+  deleteTrashedScene,
   getProject,
   listScenes,
   queueFilm,
   queueReference,
   renameGraphic,
   replaceGraphicFile,
+  restoreTrashedScene,
   uploadGraphic,
   type Graphic,
   type Output,
@@ -84,6 +86,16 @@ export async function applyRules(
   return queueJobs(
     toChange.map(({ scene, take }) => (token) => changeScript(token, projectId, scene, take, "", null, false)),
   );
+}
+
+/** Puts a scene in the project's trash back where it was among its scenes, with all that was made for it. */
+export async function restoreScene(projectId: string, scene: number): Promise<ActionState> {
+  return act((token) => restoreTrashedScene(token, projectId, scene));
+}
+
+/** Deletes a scene in the project's trash for good, with every take made for it. */
+export async function deleteSceneForGood(projectId: string, scene: number): Promise<ActionState> {
+  return act((token) => deleteTrashedScene(token, projectId, scene));
 }
 
 // The project's graphics (logos, end cards)

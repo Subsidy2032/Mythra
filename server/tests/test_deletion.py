@@ -148,6 +148,7 @@ def test_deleting_a_scene_keeps_the_other_scenes_and_the_bible(pipeline, store, 
     characters = pipeline.load_project(project_id).characters
 
     pipeline.delete_scene(project_id, second)
+    pipeline.delete_scene_for_good(project_id, second)
 
     assert pipeline.scenes(project_id) == [first, third]
     assert media_keys(store, f"{project_id}/scenes/002") == []
@@ -186,9 +187,14 @@ def test_deletions_are_logged(pipeline, project_id, caplog):
     caplog.set_level(logging.INFO, logger=ROOT_LOGGER)
     produce_scene(pipeline, project_id)
     pipeline.delete_scene(project_id, 1)
+    pipeline.restore_scene(project_id, 1)
+    pipeline.delete_scene(project_id, 1)
+    pipeline.delete_scene_for_good(project_id, 1)
     pipeline.delete_project(project_id)
 
-    deleted = {record.getMessage(): record.fields for record in caplog.records if "deleted" in record.getMessage()}
+    logged = {record.getMessage(): record.fields for record in caplog.records}
+    assert logged["scene put in the trash"]["scene"] == logged["scene restored"]["scene"] == 1
+    deleted = {message: fields for message, fields in logged.items() if "deleted" in message}
     assert deleted["scene deleted"]["scene"] == 1 and deleted["scene deleted"]["files"] > 0
     assert deleted["project deleted"]["project"] == project_id and deleted["project deleted"]["files"] > 0
 

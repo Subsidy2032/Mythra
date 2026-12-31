@@ -152,7 +152,7 @@ export async function saveSceneEdit(projectId: string, scene: number, edit: Scen
   );
 }
 
-/** Deletes the scene with everything made for it, then goes back to the project. */
+/** Moves the scene to the project's trash with everything made for it, then goes back to the project, which has it. */
 export async function removeScene(projectId: string, scene: number): Promise<SaveState> {
   try {
     await deleteScene(await token(), projectId, scene);

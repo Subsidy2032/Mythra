@@ -364,6 +364,71 @@
   justify-self: start;
 }
 
+/* Under the scenes: those in the trash, folded away until they're looked for. */
+
+.trash {
+  margin-top: 20px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+}
+
+.trash > summary {
+  padding: 14px 18px;
+  font-size: 0.85rem;
+  color: var(--muted);
+  border-radius: 16px;
+  cursor: pointer;
+}
+
+.trash > summary:hover {
+  color: var(--accent);
+}
+
+.trash > ul {
+  margin: 0;
+  padding: 0 18px;
+  list-style: none;
+}
+
+.trash > [role="alert"] {
+  padding: 0 18px 14px;
+}
+
+.trashed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  padding: 14px 0;
+  border-top: 1px solid var(--border);
+}
+
+/* The text beside its buttons, or over them where there's no room for both. */
+.trashed > :first-child {
+  display: grid;
+  flex: 1 1 260px;
+  gap: 6px;
+  min-width: 0;
+}
+
+.trashedMeta {
+  composes: sceneMeta;
+  justify-content: start;
+}
+
+.trashedActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.trashedActions > button {
+  padding: 8px 14px;
+  font-size: 0.85rem;
+}
+
 /* References, by kind: each entry's images side by side. */
 
 .referenceKind + .referenceKind {

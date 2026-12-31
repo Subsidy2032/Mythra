@@ -5,8 +5,8 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import controls from "./controls.module.css";
 
 /**
- * Asks before doing something that can't be taken back, such as deleting a scene (danger), or that costs, such as
- * running one. trigger renders what opens it, given the function that does. Without one it asks as soon as it's
+ * Asks before doing something that loses what was made, such as deleting a scene for good (danger), or that costs, such
+ * as running one. trigger renders what opens it, given the function that does. Without one it asks as soon as it's
  * rendered, and onClose says when it's answered, either way, for what rendered it to take it away. The cancel button is
  * focused first, so Enter (or Escape) keeps things as they are.
  */

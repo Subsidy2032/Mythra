@@ -345,6 +345,8 @@ def test_project_rules(client):
     rules = client.get("/project-rules").json()
     assert (rules["max_seed"], rules["max_document_chars"], rules["max_track_bytes"]) == (2**31 - 1, 20_000, 30 << 20)
     assert rules["max_change_chars"] == 2000
+    # How long a deleted scene can be restored.
+    assert rules["trash_days"] == 30
     assert ".flac" in rules["audio_extensions"]
     assert rules["upload_extensions"] == {
         "image": [".png", ".jpg", ".jpeg", ".webp"], "audio": rules["audio_extensions"],

@@ -18,7 +18,7 @@ from collections.abc import Callable, Collection, Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import and_, delete, func, literal, select, update
+from sqlalchemy import and_, delete, func, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -38,10 +38,9 @@ from server.logs import log_event
 from server.production.limits import Limit
 from server.production.models import AssetKind, Record, TakeInput, asset_kind, required
 from server.production.names import names
-from server.production.pipeline import STEPS_BY_NAME
 from server.production.steps.reference_image_step import must_match_message
-from server.production.steps.registry import from_picture, step_label
-from server.production.store import ProjectNotFoundError, SceneNotFoundError, target_matches
+from server.production.steps.registry import all_steps, from_picture, step_label
+from server.production.store import IN_TRASH, ProjectNotFoundError, scene_row, target_matches
 from server.production.target import Action, Target
 
 logger = logging.getLogger(__name__)
@@ -235,8 +234,7 @@ class JobQueue:
             _check_target_args(step, shot, effect)
         with self.sessions.begin() as session:
             _require_project(session, project_id)
-            if session.get(SceneRow, (project_id, scene)) is None:
-                raise SceneNotFoundError(f"Project {project_id!r} has no scene {scene}")
+            _require_scene(session, project_id, scene)
             row = JobRow(project_id=project_id, scene_number=scene, kind=kind, step=step, shot=shot, effect=effect,
                          params=_params(without=list(from_picture())) if without_picture else {}, user_id=user_id)
             return self._add(session, row)
@@ -301,8 +299,8 @@ class JobQueue:
         target = action.target
         with self.sessions.begin() as session:
             _require_project(session, project_id)
-            if target.scene is not None and session.get(SceneRow, (project_id, target.scene)) is None:
-                raise SceneNotFoundError(f"Project {project_id!r} has no scene {target.scene}")
+            if target.scene is not None:
+                _require_scene(session, project_id, target.scene)
             row = JobRow(
                 project_id=project_id,
                 scene_number=target.scene,
@@ -336,9 +334,12 @@ class JobQueue:
             return _jobs(session, session.scalars(select(JobRow).where(JobRow.id.in_(job_ids)).order_by(JobRow.id)))
 
     def for_project(self, project_id: str, statuses: Collection[JobStatus] = ()) -> list[Job]:
-        """A project's jobs, oldest first: those in one of statuses, or every one without any."""
+        """A project's jobs, oldest first: those in one of statuses, or every one without any. Those of a scene in the
+        trash aren't among them: they went with it, and are back if it's restored."""
+        trashed = select(SceneRow.number).where(SceneRow.project_id == project_id, IN_TRASH)
+        kept = or_(JobRow.scene_number.is_(None), JobRow.scene_number.not_in(trashed))
         with self.sessions() as session:
-            query = select(JobRow).where(JobRow.project_id == project_id).order_by(JobRow.id)
+            query = select(JobRow).where(JobRow.project_id == project_id, kept).order_by(JobRow.id)
             if statuses:
                 query = query.where(JobRow.status.in_(statuses))
             return _jobs(session, session.scalars(query))
@@ -377,18 +378,7 @@ class JobQueue:
         target.
         """
         with self.sessions() as session:
-            query = select(GenerationRow).where(GenerationRow.project_id == project_id).order_by(GenerationRow.id)
-            rows = list(session.scalars(query))
-        alone = next((row for row in rows if row.exclusive), None)
-        if alone is not None:
-            raise ProjectBusyError(
-                f"Job {alone.job_id} is making the {alone.step}, and nothing else can be changed until it's done"
-            )
-        changed = next((row for row in rows if changes(_generation_action(row))), None)
-        if changed is not None:
-            raise ProjectBusyError(
-                f"Job {changed.job_id} is making the {changed.step} this changes; try again once it's done"
-            )
+            check_editable(session, project_id, changes)
 
     # Cancelling
 
@@ -403,10 +393,7 @@ class JobQueue:
                 raise JobNotFoundError(f"No job {job_id}")
             if row.status in FINISHED:
                 raise JobFinishedError(f"Job {job_id} already finished ({row.status})")
-            if row.status == "queued":
-                row.status, row.finished_at = "cancelled", func.now()
-            else:
-                row.cancel_requested = True
+            _ask_to_stop(row)
             session.flush()
             session.refresh(row)
             job = _jobs(session, [row])[0]
@@ -564,12 +551,47 @@ class JobQueue:
         return job
 
 
+def check_editable(session: Session, project_id: str, changes: Callable[[Action], bool]) -> None:
+    """JobQueue.ensure_editable in a transaction of the caller's. One that holds GENERATIONS_LOCK first knows that
+    nothing it's to change starts being made until it ends."""
+    query = select(GenerationRow).where(GenerationRow.project_id == project_id).order_by(GenerationRow.id)
+    rows = list(session.scalars(query))
+    alone = next((row for row in rows if row.exclusive), None)
+    if alone is not None:
+        raise ProjectBusyError(
+            f"Job {alone.job_id} is making the {alone.step}, and nothing else can be changed until it's done"
+        )
+    changed = next((row for row in rows if changes(_generation_action(row))), None)
+    if changed is not None:
+        raise ProjectBusyError(
+            f"Job {changed.job_id} is making the {changed.step} this changes; try again once it's done"
+        )
+
+
+def stop_scene_jobs(session: Session, project_id: str, scene: int) -> None:
+    """Cancel a scene's queued jobs, and ask its running ones to stop, as request_cancel does with one, in a
+    transaction of the caller's: nothing of them starts once it's committed (see JobQueue.start_generation)."""
+    query = select(JobRow).where(
+        JobRow.project_id == project_id, JobRow.scene_number == scene, JobRow.status.not_in(FINISHED)
+    )
+    for row in session.scalars(query.order_by(JobRow.id).with_for_update()):
+        _ask_to_stop(row)
+
+
+def _ask_to_stop(row: JobRow) -> None:
+    """End a queued job as cancelled, or have a running one, whose row is locked, start nothing more."""
+    if row.status == "queued":
+        row.status, row.finished_at = "cancelled", func.now()
+    else:
+        row.cancel_requested = True
+
+
 def _check_target_args(step_name: str | None, shot: str | None, effect: str | None) -> None:
     if step_name is None:
         raise ValueError("A step is needed")
-    step = STEPS_BY_NAME.get(step_name)
+    step = all_steps().get(step_name)
     if step is None:
-        raise ValueError(f"Unknown step {step_name!r}; steps are {', '.join(STEPS_BY_NAME)}")
+        raise ValueError(f"Unknown step {step_name!r}; steps are {', '.join(all_steps())}")
     if step.SCOPE == "asset":
         raise ValueError(f"{step_name} is for bible assets; queue an asset job")
     if step.SCOPE == "project":
@@ -590,6 +612,12 @@ def _action_fields(action: Action) -> dict:
 def _require_project(session: Session, project_id: str) -> None:
     if session.get(ProjectRow, project_id) is None:
         raise ProjectNotFoundError(f"No project {project_id!r}")
+
+
+def _require_scene(session: Session, project_id: str, scene: int) -> None:
+    """Raise SceneNotFoundError unless the scene is in its project. Its row stays locked until the job is queued, so a
+    scene deleted at that moment has the job stopped with its others, or isn't there for it."""
+    scene_row(session, project_id, scene, lock=True)
 
 
 def _limit_reason(session: Session, limit: Limit) -> str | None:

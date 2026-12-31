@@ -36,6 +36,7 @@ import {
   modelsInUse,
   pictureSoundProblem,
   removedItems,
+  savedImages,
   savedItems,
   speakingType,
   stepModels,
@@ -44,6 +45,7 @@ import {
   trackKindRule,
   validateProject,
   withAdded,
+  withSavedImages,
   type EntryInput,
   type EntryKind,
   type EntryRef,
@@ -82,11 +84,10 @@ import { VoicePicker, type SpeechModel, type VoiceValue, type Voicing } from "./
 import { WorkflowChooser } from "./workflow";
 import { ZoomableImage } from "./zoomable-image";
 
-// Saved: imageUrl, its image's URL, which a chosen file replaces; savedVoices, a character's voice by speech platform;
-// recording, the URL of the recording a character's voice was cloned from; scenes, those whose scripts use it.
+// Saved: savedVoices, a character's voice by speech platform; recording, the URL of the recording a character's voice
+// was cloned from; scenes, those whose scripts use it. Not its image, which a job can make meanwhile (savedImages).
 type Entry = EntryInput & {
   key: number;
-  imageUrl?: string | null;
   savedVoices?: Record<string, string>;
   recording?: string | null;
   scenes?: number[];
@@ -99,7 +100,7 @@ type FallbackSeeds = { text: number | null; image: number | null };
 // image: for an extra image's suggestion, what it shows.
 type RequestFor = (field: SuggestionField, entry?: EntryRef, image?: ImageShown) => SuggestionRequest;
 // seed: its suggestions' own, kept by the form only; without one, they get the entry's.
-type ExtraImage = ExtraImageInput & { key: number; seed?: number | null; imageUrl?: string | null; scenes?: number[] };
+type ExtraImage = ExtraImageInput & { key: number; seed?: number | null; scenes?: number[] };
 
 const newEntry = (kind: EntryKind): Entry => ({
   key: newKey(),
@@ -187,11 +188,8 @@ function startingLists(saved: SavedProject | undefined, speech: SpeechModel | nu
     description: from.description,
     seed: from.seed,
     image: null,
-    hasImage: !!from.image,
-    imageUrl: from.image,
-    extraImages: from.extraImages.map(({ id, label, description, image, scenes }) => ({
-      ...{ key: startingKey(), id, label, description, image: null },
-      ...{ hasImage: !!image, imageUrl: image, scenes },
+    extraImages: from.extraImages.map(({ id, label, description, scenes }) => ({
+      ...{ key: startingKey(), id, label, description, image: null, scenes },
     })) as ExtraImage[],
     scenes: from.scenes,
     ...(kind === "prop" && { mustMatch: from.mustMatch }),
@@ -284,6 +282,9 @@ export default function ProjectForm({
   const [starting] = useState(() => startingLists(saved, speech));
   // What the project had as the form opened; saved follows the project as it is now, as its jobs move on.
   const [openedWith] = useState(() => (saved ? [...savedItems(saved).keys()] : []));
+  // The reference images the project has now, which its jobs can make while the form is open: not part of what's filled
+  // in, so one that's made meanwhile is no change of the form's.
+  const images = saved ? savedImages(saved) : new Map<string, string>();
   const [characters, setCharacters] = useState<Entry[]>(starting.characters);
   const [locations, setLocations] = useState<Entry[]>(starting.locations);
   const [props, setProps] = useState<Entry[]>(starting.props);
@@ -427,14 +428,15 @@ export default function ProjectForm({
   // Sent by hand rather than through <form action>, which would clear the fields (and chosen files) on an error.
   function submit(event: FormEvent) {
     event.preventDefault();
+    const sent = withSavedImages(input, images);
     const problem =
       workflowProblem ??
       pictureSoundProblem(workflow, chosenModel(known, chosenModels.video)) ??
-      validateProject(input, rules, { voiceRequired: !!speech && !speech.defaultVoice && speaking === "speech" });
+      validateProject(sent, rules, { voiceRequired: !!speech && !speech.defaultVoice && speaking === "speech" });
     setInvalid(problem);
     if (problem) return;
-    setSentTypes((sent) => [...new Set([...sent, ...input.chosenTypes])]);
-    startTransition(() => dispatch(toFormData(input)));
+    setSentTypes((types) => [...new Set([...types, ...input.chosenTypes])]);
+    startTransition(() => dispatch(toFormData(sent)));
   }
 
   const error = invalid ?? state?.error;
@@ -617,6 +619,7 @@ export default function ProjectForm({
             <EntryList
               kind="character"
               entries={characters}
+              images={images}
               onChange={setCharacters}
               requestFor={requestFor}
               seedable={seedable}
@@ -640,6 +643,7 @@ export default function ProjectForm({
             <EntryList
               kind="location"
               entries={locations}
+              images={images}
               onChange={setLocations}
               requestFor={requestFor}
               seedable={seedable}
@@ -648,6 +652,7 @@ export default function ProjectForm({
             <EntryList
               kind="prop"
               entries={props}
+              images={images}
               onChange={setProps}
               requestFor={requestFor}
               seedable={seedable}
@@ -739,6 +744,7 @@ function Slate({ title, aspectRatio, counts }: { title: string; aspectRatio: str
 function EntryList({
   kind,
   entries,
+  images,
   onChange,
   requestFor,
   seedable,
@@ -747,6 +753,8 @@ function EntryList({
 }: {
   kind: EntryKind;
   entries: Entry[];
+  // The project's reference images as they are now (savedImages).
+  images: ReadonlyMap<string, string>;
   onChange: (entries: Entry[]) => void;
   requestFor: RequestFor;
   seedable: Seedable;
@@ -757,6 +765,10 @@ function EntryList({
   const label = ENTRY_LABELS[kind];
   const update = (key: number, change: Partial<Entry>) =>
     onChange(entries.map((entry) => (entry.key === key ? { ...entry, ...change } : entry)));
+  // The URL of the image a saved entry has now, or its extra image; null for one without, or not saved yet.
+  const savedImage = (entry: Entry) => (entry.id && images.get(`${kind}/${entry.id}`)) || null;
+  const savedExtra = (entry: Entry, extra: ExtraImage) =>
+    (entry.id && extra.id && images.get(`${kind}/${entry.id}/${extra.id}`)) || null;
   return (
     <Section id={`${kind}s`} icon={kind} title={label.many} hint={ENTRY_HINTS[kind]}>
       {entries.map((entry, index) => (
@@ -834,7 +846,7 @@ function EntryList({
           <div className={styles.images}>
             <ImagePicker
               image={entry.image}
-              saved={entry.imageUrl ?? null}
+              saved={savedImage(entry)}
               onChange={(image) => update(entry.key, { image })}
               // A must-match prop's images have to be of the real thing.
               suggest={entry.mustMatch ? null : () => requestFor("image", { kind, index })}
@@ -846,8 +858,9 @@ function EntryList({
               seedHint={`Saved with this ${label.one.toLowerCase()}: all its images are made with it, here and later.`}
             />
             <ExtraImageList
-              hasMain={!!(entry.image || entry.imageUrl)}
+              hasMain={!!(entry.image || savedImage(entry))}
               images={(entry.extraImages ?? []) as ExtraImage[]}
+              savedImage={(extra) => savedExtra(entry, extra)}
               onChange={(extraImages) => update(entry.key, { extraImages })}
               suggest={entry.mustMatch ? null : (image) => requestFor("image", { kind, index }, image)}
               seedable={seedable.image}
@@ -874,12 +887,13 @@ function EntryList({
 /**
  * Reference images besides the main one, such as a side view, each with a label saying what it shows, and optionally a
  * description of it in full, which stands in for the entry's. Another can be added once the last image (main, when
- * there are none) has a file or a saved image. fallbackSeed: the seed their suggestions get without one of their own
- * (the entry's, or the image model's).
+ * there are none) has a file or a saved image. savedImage: the URL of the image a saved one has now. fallbackSeed: the
+ * seed their suggestions get without one of their own (the entry's, or the image model's).
  */
 function ExtraImageList({
   hasMain,
   images,
+  savedImage,
   onChange,
   suggest,
   seedable,
@@ -887,6 +901,7 @@ function ExtraImageList({
 }: {
   hasMain: boolean;
   images: ExtraImage[];
+  savedImage: (extra: ExtraImage) => string | null;
   onChange: (images: ExtraImage[]) => void;
   suggest: ((image: ImageShown) => SuggestionRequest) | null;
   seedable: boolean;
@@ -895,7 +910,7 @@ function ExtraImageList({
   const update = (key: number, change: Partial<ExtraImage>) =>
     onChange(images.map((image) => (image.key === key ? { ...image, ...change } : image)));
   const last = images.at(-1);
-  const canAdd = last ? !!(last.image || last.imageUrl) : hasMain;
+  const canAdd = last ? !!(last.image || savedImage(last)) : hasMain;
   return (
     <>
       {images.map((extra, index) => (
@@ -926,7 +941,7 @@ function ExtraImageList({
           </p>
           <ImagePicker
             image={extra.image}
-            saved={extra.imageUrl ?? null}
+            saved={savedImage(extra)}
             onChange={(image) => update(extra.key, { image })}
             suggest={suggest && (() => suggest(extra))}
             seedable={seedable}

@@ -164,6 +164,61 @@ test("the edit form shows the project's jobs over its buttons, and keeps what's 
   expect([project.title, project.characters[0].description]).toEqual(["Night Signal at Dawn", "A weary keeper"]);
 });
 
+test("the edit form shows a reference image made while it's open, and is still as it was saved", async ({
+  page,
+  request,
+}) => {
+  const call = await savedProject(request);
+  await call("POST", "/projects/night-signal/assets/location/lighthouse/jobs");
+  await moveJobs(request, "start");
+  await openEditor(page);
+  const lighthouse = page.getByRole("group", { name: "Location 1" });
+  await expect(lighthouse.getByText("No image")).toBeVisible();
+
+  await moveJobs(request, "finish");
+  await expect(jobsBar(page)).toBeHidden();
+  await expect(lighthouse.getByRole("img", { name: "Saved image" })).toBeVisible();
+  await expect(lighthouse.getByText("Replace image")).toBeVisible();
+  await expect(lighthouse.getByRole("button", { name: "Add image" })).toBeVisible();
+
+  // So does an extra image: a second view of Mara, which has none yet.
+  await call("POST", "/projects/night-signal/assets/character/mara/images", { data: { label: "Behind" } });
+  await page.reload();
+  const views = page.getByRole("group", { name: "Character 1" }).getByRole("img", { name: "Saved image" });
+  await expect(views).toHaveCount(2);
+  await call("POST", "/projects/night-signal/assets/character/mara/jobs?image=behind");
+  await page.reload();
+  await moveJobs(request, "finish");
+  await expect(views).toHaveCount(3);
+  // They're the project's, not changes of the form's.
+  expect(await asksBeforeLeaving(page)).toBe(false);
+});
+
+test("a must-match prop's photo uploaded while the edit form is open counts, and what's typed stays", async ({
+  page,
+  request,
+}) => {
+  const call = await savedProject(request);
+  await call("POST", "/projects/night-signal/props", { data: { name: "Fizz can", description: "", must_match: true } });
+  await voicesQueued(call, request);
+  await moveJobs(request, "start");
+  await openEditor(page);
+  const mara = page.getByRole("group", { name: "Character 1" });
+  await mara.getByLabel(/^Description/).fill("A weary keeper");
+
+  // From another tab; the page is loaded again as the voices' job ends.
+  const file = { name: "can.png", mimeType: "image/png", buffer: await png() };
+  await call("POST", "/projects/night-signal/assets/prop/fizz_can/takes", { multipart: { file } });
+  await moveJobs(request, "finish");
+  await expect(jobsBar(page)).toBeHidden();
+  await expect(page.getByRole("group", { name: "Prop 1" }).getByRole("img", { name: "Saved image" })).toBeVisible();
+  await expect(mara.getByLabel(/^Description/)).toHaveValue("A weary keeper");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  const [project] = (await apiState(request)).projects;
+  expect(project.characters[0].description).toBe("A weary keeper");
+});
+
 test("the edit form's jobs can be stopped, which sends nothing of the form", async ({ page, request }) => {
   const call = await savedProject(request);
   await voicesQueued(call, request);

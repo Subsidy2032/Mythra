@@ -35,6 +35,7 @@ import {
   scriptFailure,
   shotWaitsFor,
   slotOf,
+  stagingWaits,
   stateLabel,
   stillToMake,
   stepRunTitle,
@@ -562,6 +563,13 @@ it("holds up every edit only while the script is written, and deleting a scene w
   expect(editsWait([{ ...script, status: "queued", current: [] }])).toBe(false);
   expect([1, 2, 3].map((scene) => makingInScene([video, script], scene))).toEqual([true, true, false]);
   expect(makingInScene([{ ...video, status: "succeeded", current: [] }], 1)).toBe(false);
+});
+
+it("holds up saving a staging while it, or a script, is being made", () => {
+  const staging = job({ status: "running", current: [{ step: "staging", scene: 1 }] });
+  expect([1, 2].map((scene) => stagingWaits([staging], scene))).toEqual([true, false]);
+  expect(stagingWaits([job({ status: "running", current: [{ step: "plate", scene: 1, shot: "shot_01" }] })], 1)).toBe(false);
+  expect(stagingWaits([job({ scene: 2, status: "running", current: [{ step: "script", scene: 2 }], exclusive: true })], 1)).toBe(true);
 });
 
 it("holds up deleting the project while anything of it is being made", () => {

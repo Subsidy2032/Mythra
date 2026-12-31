@@ -7,6 +7,7 @@ import EditProjectPage from "./edit/page";
 import ProjectPage from "./page";
 import ScenePage from "./scenes/[n]/page";
 import ScriptPage from "./scenes/[n]/script/page";
+import StagingPage from "./scenes/[n]/staging/page";
 
 vi.mock("next/headers", async () => (await import("@/test/next")).headersMock);
 vi.mock("next/navigation", async () => (await import("@/test/next")).navigationMock);
@@ -60,6 +61,7 @@ describe("a page that follows the project's jobs", () => {
       load: () => ScriptPage(scene),
       output: `${PROJECT}/scenes/1/slots/script`,
     },
+    { page: "the cameras'", load: () => StagingPage(scene), output: `${PROJECT}/scenes/1/staging` },
     { page: "the edit form's", load: () => EditProjectPage(project), output: PROJECT },
   ])("reads the jobs before what it shows beside them: $page", async ({ load, output }) => {
     await expect(load()).rejects.toThrow(NOT_HERE);
@@ -114,6 +116,10 @@ describe("a scene's address with a number no scene can have", () => {
     { page: "the scene's", load: () => ScenePage(past), read: `${PAST}/costs` },
     { page: "the script editor's", load: () => ScriptPage(past), read: `${PAST}/script` },
     { page: "the script editor's", load: () => ScriptPage(past), read: `${PAST}/slots/script` },
+    { page: "the cameras'", load: () => StagingPage(past), read: `${PAST}/script` },
+    { page: "the cameras'", load: () => StagingPage(past), read: `${PAST}/costs` },
+    { page: "the cameras'", load: () => StagingPage(past), read: `${PAST}/staging` },
+    { page: "the cameras'", load: () => StagingPage(past), read: `${PAST}/staging/parts` },
   ])("isn't found, whichever read of the scene is refused: $page, $read", async ({ load, read }) => {
     answering((path) => (path === read ? 422 : undefined));
     await expect(load()).rejects.toBeInstanceOf(NotFound);
@@ -123,6 +129,7 @@ describe("a scene's address with a number no scene can have", () => {
   it.each([
     { page: "the scene's", load: () => ScenePage(past) },
     { page: "the script editor's", load: () => ScriptPage(past) },
+    { page: "the cameras'", load: () => StagingPage(past) },
   ])("isn't found when every read of the scene is refused at once: $page", async ({ load }) => {
     answering((path) => (path.startsWith(PAST) ? 422 : undefined));
     await expect(load()).rejects.toBeInstanceOf(NotFound);
@@ -136,6 +143,7 @@ describe("a read the API refuses for anything but the scene's number", () => {
     { page: "the scene's", load: () => ScenePage(scene), read: JOBS },
     { page: "the script editor's", load: () => ScriptPage(scene), read: JOBS },
     { page: "the script editor's", load: () => ScriptPage(scene), read: "/models?type=video" },
+    { page: "the cameras'", load: () => StagingPage(scene), read: JOBS },
   ])("stays an error: $page, $read", async ({ load, read }) => {
     answering((path) => (path === read ? 422 : undefined));
     await expect(load()).rejects.toMatchObject({ status: 422 });
@@ -148,6 +156,10 @@ describe("a project or a scene the API doesn't have", () => {
     { page: "the project's", load: () => ProjectPage(project), read: PROJECT },
     { page: "the scene's", load: () => ScenePage(scene), read: `${PROJECT}/scenes/1/status` },
     { page: "the script editor's", load: () => ScriptPage(scene), read: `${PROJECT}/scenes/1/script` },
+    { page: "the cameras'", load: () => StagingPage(scene), read: `${PROJECT}/scenes/1/script` },
+    { page: "the cameras'", load: () => StagingPage(scene), read: `${PROJECT}/scenes/1/costs` },
+    { page: "the cameras'", load: () => StagingPage(scene), read: `${PROJECT}/scenes/1/staging` },
+    { page: "the cameras'", load: () => StagingPage(scene), read: `${PROJECT}/scenes/1/staging/parts` },
   ])("isn't found: $page, $read", async ({ load, read }) => {
     answering((path) => (path === read ? 404 : undefined));
     await expect(load()).rejects.toBeInstanceOf(NotFound);

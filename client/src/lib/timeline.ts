@@ -967,17 +967,20 @@ export function lipSyncMoved(timeline: Timeline, draft: Draft): string[] {
 
 // History
 
-/** The draft with what it was before each change, and after each one undone. gesture: what made the last change. */
-export type History = { past: Draft[]; present: Draft; future: Draft[]; gesture: string | null };
-export type HistoryAction =
+/**
+ * What's edited (a scene's draft, or another form's own) with what it was before each change, and after each one undone.
+ * gesture: what made the last change.
+ */
+export type History<T = Draft> = { past: T[]; present: T; future: T[]; gesture: string | null };
+export type HistoryAction<T = Draft> =
   // gesture names what's changing it (a drag, typing in a field): its changes in a row undo as one.
-  { type: "change"; draft: Draft; gesture?: string } | { type: "undo" } | { type: "redo" } | { type: "reset"; draft: Draft };
+  { type: "change"; draft: T; gesture?: string } | { type: "undo" } | { type: "redo" } | { type: "reset"; draft: T };
 
-export function historyOf(draft: Draft): History {
+export function historyOf<T>(draft: T): History<T> {
   return { past: [], present: draft, future: [], gesture: null };
 }
 
-export function history(state: History, action: HistoryAction): History {
+export function history<T>(state: History<T>, action: HistoryAction<T>): History<T> {
   switch (action.type) {
     case "reset":
       return historyOf(action.draft);

@@ -15,6 +15,9 @@ npm run build >"$OUT/build.log" 2>&1 || { tail -30 "$OUT/build.log"; failed+=(bu
 npm run typecheck >"$OUT/typecheck.log" 2>&1 & c=$!
 pids=()
 if [ ${#failed[@]} -eq 0 ]; then
+  # The fake API reads the staged scene that the server's tests have, by its place beside client/: runs/e2e/ here, where
+  # the shards are.
+  mkdir -p "$HERE/runs/e2e/server/tests" && cp "$C/../server/tests/stage_scene.json" "$HERE/runs/e2e/server/tests/"
   for i in $(seq "$N"); do
     d="$HERE/runs/e2e/$i"; mkdir -p "$d"
     rsync -a --delete --exclude node_modules --exclude .next --exclude test-results --exclude playwright-report "$C/" "$d/"

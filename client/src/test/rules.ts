@@ -35,6 +35,7 @@ export const RULES: ProjectRules = {
   card_margin: 0.05,
   max_graphic_bytes: 10 * 1024 * 1024,
   min_crop_width: 0.2,
+  staging: { min_fov: 5, max_fov: 120 },
   mix: {
     voice_db: 0,
     clip_db: 0,

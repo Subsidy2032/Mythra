@@ -29,7 +29,7 @@ import {
   type Target,
 } from "@/lib/api";
 import { aspectOf } from "@/lib/crop";
-import { capitalized, keyframeStep, plateStep } from "@/lib/workflow";
+import { capitalized, keyframeStep, plateStep, stagingStep } from "@/lib/workflow";
 import { referenceUrl, setViewUrl, shotViewUrl, takeUrl } from "@/lib/files";
 import { sceneLabels, scenePlace } from "@/lib/numbering";
 import { uploadLimit } from "@/lib/project-form";
@@ -260,9 +260,7 @@ function layoutViews(
   }
   // A staged shot's plate, or its keyframe drawn on it.
   const staged = target.shot && plateOf(target.shot);
-  const staging = statuses.find((each) => each.step !== step.name && rules.steps.some(
-    (rule) => rule.name === each.step && rule.media === "layout" && rule.scope === "scene",
-  ));
+  const staging = statuses.find((each) => each.step === stagingStep(rules.steps)?.name);
   if (!staged || !staging || staging.selected === null || (step.name !== plates && step.frame !== "first")) return [];
   return [{
     label: `${labels.shot(target.shot!)} · open the staging`,
@@ -393,6 +391,11 @@ export async function OutputDrawer({
       .filter((each) => each.number !== slot.selected)
       .map((each) => [each.number, outOfDateWith(dependents, rules.steps, numbering, each.number)]),
   );
+  const views = layoutViews(project, rules, statuses, step, target, slot, numbering, script);
+  // A staged shot's plate or keyframe, which has its view, is drawn through a camera that can be moved by hand.
+  const moveCamera = target.shot && views.length
+    ? `/projects/${encodeURIComponent(project.id)}/scenes/${scene}/staging?${new URLSearchParams({ shot: target.shot })}`
+    : null;
   // How large a file uploaded as a take of it can be, and the words that say so.
   const upload = uploadLimit(rules, step.media);
   return (
@@ -466,7 +469,8 @@ export async function OutputDrawer({
       foundSpeaker={foundSpeaker}
       crop={cropped?.match_shot ? cropInfo(project, rules, statuses, step.name, target, cropped.match_shot, numbering, foundCrop) : undefined}
       cropping={step.croppable ? { aspect: aspectOf(project.aspect_ratio), minWidth: rules.min_crop_width } : undefined}
-      views={layoutViews(project, rules, statuses, step, target, slot, numbering, script)}
+      views={views}
+      moveCamera={moveCamera}
       accept={rules.upload_extensions[step.media] ?? []}
       maxUploadBytes={upload.maxBytes}
       uploadHint={upload.hint}

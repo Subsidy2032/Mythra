@@ -1,0 +1,414 @@
+"use client";
+
+import { startTransition, useActionState, useEffect, useEffectEvent, useReducer, useRef, useState, type FormEvent } from "react";
+
+import { ActionBar } from "@/components/action-bar";
+import { ConfirmDialog } from "@/components/confirm-dialog";
+import controls from "@/components/controls.module.css";
+import { Icon } from "@/components/icon";
+import { LeaveLink } from "@/components/leave-link";
+import { useLeaveWarning } from "@/components/leave-warning";
+import { useNames } from "@/components/names";
+import { useNumbering, useSceneLabels } from "@/components/numbering";
+import type { SaveState } from "@/lib/action-errors";
+import type { Job, ProjectRules, SceneCosts, ShotStaging, Staging, StagingCamera, StagingCheck, StagingParts, StepInfo } from "@/lib/api";
+import { costsByOutput, runCost, totalNote } from "@/lib/costs";
+import { scenePlace } from "@/lib/numbering";
+import { sameValue } from "@/lib/same-value";
+import { outOfDateNotice, outOfDateWith, outputKey, stagingWaits } from "@/lib/scene-board";
+import { heightSet, OFF_WALL, settled } from "@/lib/staging";
+import { history, historyOf } from "@/lib/timeline";
+import { capitalized } from "@/lib/workflow";
+
+import { RefusedSession } from "../../../refused-session";
+import { useLiveJobs } from "../../../use-live-jobs";
+import { checkSceneStaging } from "./actions";
+import { Plan } from "./plan";
+import { ShotView } from "./shot-view";
+import styles from "./staging.module.css";
+
+/** How long after the last change what saving would do is asked, in milliseconds. */
+const CHECK_AFTER = 400;
+
+/** A staging, and what there is to draw of it. */
+type Saved = { staging: Staging; parts: StagingParts };
+
+/**
+ * A staged scene's cameras, a shot at a time: what the shot's camera sees, as it's moved; a plan of the set, where the
+ * camera and the point it looks at are dragged; sliders for their heights and for how much the camera sees; and what
+ * each of the shot's characters is doing, in the words the image model is told. Saving makes a new take of the staging,
+ * and says first what that puts out of date. shots: those with a camera, in the script's order, with what the script
+ * says each shows; first: the one shown first. saved: the staging in use, which a job, or another tab, can put another
+ * in place of while this is open: an untouched form goes on from that one, and one with changes says so and offers it
+ * (as ScriptForm does with a script). limits: how much a camera can see. jobs: the project's unfinished ones: saving
+ * waits while one makes this staging or a script.
+ */
+export function StagingForm({
+  projectId,
+  projectTitle,
+  scene,
+  aspect,
+  shots,
+  first,
+  saved,
+  steps,
+  limits,
+  costs,
+  jobs,
+  action,
+}: {
+  projectId: string;
+  projectTitle: string;
+  scene: number;
+  aspect: number;
+  shots: { id: string; visual: string }[];
+  first: string;
+  saved: Saved;
+  steps: StepInfo[];
+  limits: ProjectRules["staging"];
+  costs: SceneCosts;
+  jobs: Job[];
+  action: (state: SaveState, staging: Staging) => Promise<SaveState>;
+}) {
+  const names = useNames();
+  const labels = useSceneLabels();
+  const numbering = useNumbering();
+  const place = scenePlace(numbering, scene);
+  const [state, dispatch, pending] = useActionState(action, undefined);
+  const { refusal } = useLiveJobs(projectId, jobs, true);
+  const busy = stagingWaits(jobs, scene);
+
+  // The staging it started from, to tell what's changed since: as the page opened with it, or a newer one opened since.
+  const [started, setStarted] = useState(saved);
+  const [edits, edit] = useReducer(history<Staging>, saved.staging, historyOf<Staging>);
+  const staging = edits.present;
+  const unsaved = !sameValue(started.staging, staging);
+  useLeaveWarning(unsaved, { saving: pending });
+  const newer = !sameValue(started.staging, saved.staging);
+  function open(next: Saved) {
+    setStarted(next);
+    edit({ type: "reset", draft: next.staging });
+  }
+  // Only as one arrives, so taking back the last change later doesn't put another staging in place.
+  const [loaded, setLoaded] = useState(saved);
+  if (saved !== loaded) {
+    setLoaded(saved);
+    if (newer && !unsaved) open(saved);
+    // The same staging in another set, or with other pictures on its walls.
+    else if (!newer && !sameValue(started.parts, saved.parts)) setStarted({ ...started, parts: saved.parts });
+  }
+
+  // A shot the script has no more, once it's written again while this is open, gives way to the first.
+  const [chosen, setChosen] = useState(first);
+  const shot = shots.find((each) => each.id === chosen && staging.shots[each.id]) ?? shots.find((each) => staging.shots[each.id]);
+  const changed = (id: string) => !sameValue(started.staging.shots[id], staging.shots[id]);
+  function choose(id: string) {
+    setChosen(id);
+    // In the address, so the page opened again shows it, without loading it again now.
+    window.history.replaceState(null, "", `?${new URLSearchParams({ shot: id })}`);
+  }
+
+  // What saving would do, asked once the changes have stopped for a moment, and one question at a time: the actions of a
+  // page run one after another, so "Save" would wait for every one asked. Only the answer about what's here now is told.
+  const [checked, setChecked] = useState<{ of: Staging; found: StagingCheck | null } | null>(null);
+  const [asking, setAsking] = useState(false);
+  const known = checked?.of === staging;
+  useEffect(() => {
+    if (!unsaved || known || asking) return;
+    const timer = setTimeout(async () => {
+      setAsking(true);
+      const found = await checkSceneStaging(projectId, scene, staging).catch(() => null);
+      setChecked({ of: staging, found });
+      setAsking(false);
+    }, CHECK_AFTER);
+    return () => clearTimeout(timer);
+  }, [projectId, scene, staging, unsaved, known, asking]);
+  const found = unsaved && known ? checked.found : null;
+  // Nothing of one that doesn't fit, which says why instead, or when the answer didn't come.
+  const saving = !unsaved ? null : !known ? "Finding out what saving puts out of date…" : told(found);
+  function told(check: StagingCheck | null): string | null {
+    if (!check || check.problems.length) return null;
+    const outOfDate = outOfDateWith(check.out_of_date, steps, numbering);
+    if (!outOfDate) return "Saving puts nothing more out of date.";
+    const price = totalNote(runCost(costsByOutput(costs), check.out_of_date.map(outputKey)), costs.currency);
+    return [outOfDateNotice("Saving puts out of date", outOfDate), price].filter(Boolean).join(" ");
+  }
+
+  // What the last save said is about what it sent.
+  const [sent, setSent] = useState<Staging | null>(null);
+  const refused = sent === staging && !pending ? state?.error : undefined;
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    setSent(staging);
+    startTransition(() => dispatch(staging));
+  }
+
+  /** Takes the last change back, or makes it again, in the shot it's of. */
+  function step(type: "undo" | "redo") {
+    const next = type === "undo" ? edits.past.at(-1) : edits.future[0];
+    if (!next) return;
+    edit({ type });
+    const of = shots.find((each) => !sameValue(next.shots[each.id], staging.shots[each.id]));
+    if (of && of.id !== shot?.id) choose(of.id);
+  }
+  // From anywhere on the page but a field, which undoes its own typing.
+  const shortcut = useEffectEvent((event: KeyboardEvent) => {
+    const typing = (event.target as Element).closest?.("textarea, input:not([type=range]), select, dialog");
+    if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "z" || typing) return;
+    event.preventDefault();
+    step(event.shiftKey ? "redo" : "undo");
+  });
+  useEffect(() => {
+    const pressed = (event: KeyboardEvent) => shortcut(event);
+    window.addEventListener("keydown", pressed);
+    return () => window.removeEventListener("keydown", pressed);
+  }, []);
+
+  const back = `/projects/${encodeURIComponent(projectId)}/scenes/${scene}`;
+  const room = started.parts.room.size;
+  const own = shot && staging.shots[shot.id];
+  const camera = own && settled(own.camera, room);
+  const label = shot ? labels.shot(shot.id) : "";
+  // Copies of the whole record, so what isn't shown here is saved as it came.
+  const change = (part: Partial<ShotStaging>, gesture: string) => {
+    if (!shot || !own) return;
+    const next = { ...staging, shots: { ...staging.shots, [shot.id]: { ...own, ...part } } };
+    edit({ type: "change", draft: next, gesture: `${shot.id}-${gesture}` });
+  };
+  const aim = (next: StagingCamera | null, gesture: string) => next && change({ camera: next }, gesture);
+  const people = (shot && started.parts.shots[shot.id]) ?? [];
+  const changedShots = shots.filter((each) => changed(each.id)).map((each) => labels.shot(each.id));
+
+  return (
+    <main className={styles.page}>
+      <form onSubmit={submit} noValidate autoComplete="off">
+        <header className={styles.header}>
+          <LeaveLink href={back} className={styles.back}>
+            ← <bdi>{projectTitle}</bdi>, {names.scene} {place}
+          </LeaveLink>
+          <p className={controls.eyebrow}>
+            {capitalized(names.scene)} {String(place).padStart(2, "0")}
+          </p>
+          <h1>Move the cameras</h1>
+          <p className={controls.hint}>
+            Saving makes a new take of the staging; what the changed shots made goes out of date until it&apos;s made
+            again.
+          </p>
+        </header>
+
+        {shot && own && camera && (
+          <div className={styles.columns}>
+            <div className={styles.shots} role="group" aria-label="Shots">
+              {shots.map((each) => (
+                <button key={each.id} type="button" aria-pressed={each.id === shot.id} onClick={() => choose(each.id)}>
+                  {labels.shot(each.id)}
+                  {changed(each.id) && <span className={styles.changed} role="img" aria-label="changed" />}
+                </button>
+              ))}
+            </div>
+            <p className={styles.visual} dir="auto">
+              {shot.visual}
+            </p>
+            <ShotView
+              projectId={projectId}
+              scene={scene}
+              shot={shot.id}
+              label={label}
+              location={started.staging.location}
+              parts={started.parts}
+              camera={camera}
+              aspect={aspect}
+            />
+            <section className={styles.above} aria-labelledby="above">
+              <header>
+                <h2 id="above">From above</h2>
+                <div className={styles.steps}>
+                  <button type="button" disabled={!edits.past.length} onClick={() => step("undo")}>
+                    <Icon name="undo" size={16} />
+                    Undo
+                  </button>
+                  <button type="button" disabled={!edits.future.length} onClick={() => step("redo")}>
+                    <Icon name="redo" size={16} />
+                    Redo
+                  </button>
+                </div>
+              </header>
+              <Plan
+                // Another shot's handles start afresh.
+                key={shot.id}
+                parts={started.parts}
+                people={people}
+                camera={camera}
+                aspect={aspect}
+                onChange={aim}
+              />
+              <p className={controls.hint}>
+                Drag the camera, or the ring, which is the point it looks at. The arrow keys move the one chosen, farther
+                with Shift.
+              </p>
+            </section>
+            <div className={styles.fields}>
+              <Slider
+                label="Camera height"
+                value={camera.position[2]}
+                range={[OFF_WALL, room[2] - OFF_WALL]}
+                step={0.05}
+                shown={(value) => `${value.toFixed(2)} m`}
+                onChange={(value, gesture) => aim(heightSet(camera, "position", value), gesture)}
+              />
+              <Slider
+                label="Height it looks at"
+                value={camera.look_at[2]}
+                range={[0, room[2]]}
+                step={0.05}
+                shown={(value) => `${value.toFixed(2)} m`}
+                onChange={(value, gesture) => aim(heightSet(camera, "look_at", value), gesture)}
+              />
+              <Slider
+                label="Angle of view"
+                value={camera.vertical_fov}
+                range={[limits.min_fov, limits.max_fov]}
+                step={1}
+                shown={(value) => `${Math.round(value)}°`}
+                onChange={(value, gesture) => aim({ ...camera, vertical_fov: value }, gesture)}
+              />
+              <Doing key={shot.id} label={label} people={people} doing={own.doing} onChange={(doing, gesture) => change({ doing }, gesture)} />
+            </div>
+          </div>
+        )}
+
+        <ActionBar
+          notice={
+            (refusal !== null || (newer && !pending) || saving !== null) && (
+              <>
+                {refusal !== null && <RefusedSession refusal={refusal} className={styles.refused} />}
+                {/* Not while saving: the newer staging may be the one just saved. */}
+                {newer && !pending && (
+                  <div className={styles.newer}>
+                    <p role="status">
+                      The {names.scene}&apos;s staging has changed since this was opened. Saving puts yours in use instead;
+                      the other stays among its takes.
+                    </p>
+                    <ConfirmDialog
+                      trigger={(ask) => (
+                        <button type="button" className={controls.secondary} onClick={() => (unsaved ? ask() : open(saved))}>
+                          Open the new staging
+                        </button>
+                      )}
+                      title="Open the new staging?"
+                      confirm="Open it"
+                      cancel="Keep editing"
+                      onConfirm={() => open(saved)}
+                    >
+                      Your changes aren&apos;t saved: opening it loses what&apos;s changed here.
+                    </ConfirmDialog>
+                  </div>
+                )}
+                {saving !== null && (
+                  <p role="status" data-testid="saving-does">
+                    {saving}
+                  </p>
+                )}
+              </>
+            )
+          }
+          error={found?.problems.length ? `${found.problems.join("; ")}.` : refused}
+          summary={
+            (changedShots.length ? `${changedShots.join(", ")} changed` : "Nothing changed yet") +
+            (busy ? " · wait until what's being written is done to save" : "")
+          }
+        >
+          <LeaveLink href={back} className={controls.secondary}>
+            Cancel
+          </LeaveLink>
+          <button type="submit" className={controls.primary} disabled={pending || busy || !unsaved || refusal !== null}>
+            <Icon name="video" size={16} />
+            {pending ? "Saving…" : "Save"}
+          </button>
+        </ActionBar>
+      </form>
+    </main>
+  );
+}
+
+/** A value set by a slider, said beside its name (shown). onChange's gesture is one movement of it, or a run of keys. */
+function Slider({
+  label,
+  value,
+  range: [min, max],
+  step,
+  shown,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  range: [number, number];
+  step: number;
+  shown: (value: number) => string;
+  onChange: (value: number, gesture: string) => void;
+}) {
+  const taken = useRef(0);
+  return (
+    <label className={styles.slider}>
+      <span>
+        {/* Read out as the slider's value, so it isn't part of its name. */}
+        {label} <span aria-hidden="true">{shown(value)}</span>
+      </span>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        aria-valuetext={shown(value)}
+        onPointerDown={(event) => (taken.current = event.timeStamp)}
+        onFocus={(event) => (taken.current = event.timeStamp)}
+        onChange={(event) => onChange(Number(event.target.value), `${label}-${taken.current}`)}
+      />
+    </label>
+  );
+}
+
+/** What each of a shot's characters is doing, in the words its image is drawn by; nothing for a shot without any. */
+function Doing({
+  label,
+  people,
+  doing,
+  onChange,
+}: {
+  label: string;
+  people: StagingParts["shots"][string];
+  doing: ShotStaging["doing"];
+  onChange: (doing: ShotStaging["doing"], gesture: string) => void;
+}) {
+  const typed = useRef(0);
+  const characters = people.flatMap(({ character, name, colour }) => (character === null ? [] : [{ character, name, colour }]));
+  if (!characters.length) return null;
+  return (
+    <fieldset className={`${styles.doing} ${controls.fields}`}>
+      <legend>What they do in {label}</legend>
+      <p className={controls.hint}>
+        The image model is told these words with the picture. They can say which side of it someone looks towards, which
+        a camera moved to their other side turns round.
+      </p>
+      {characters.map(({ character, name, colour }) => (
+        <label key={character}>
+          <span>
+            <span className={styles.colour} style={{ background: colour }} /> <bdi>{name}</bdi>
+          </span>
+          <textarea
+            dir="auto"
+            rows={2}
+            value={doing[character] ?? ""}
+            onFocus={(event) => (typed.current = event.timeStamp)}
+            onChange={({ target }) => {
+              // Without words it's as if nothing was ever said of them.
+              const rest = Object.fromEntries(Object.entries(doing).filter(([each]) => each !== character));
+              onChange(target.value ? { ...rest, [character]: target.value } : rest, `doing-${character}-${typed.current}`);
+            }}
+          />
+        </label>
+      ))}
+    </fieldset>
+  );
+}

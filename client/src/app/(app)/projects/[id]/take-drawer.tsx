@@ -84,7 +84,8 @@ import { useRun } from "./use-run";
  * crop: for the keyframe of a shot cropped out of another's, the keyframe it's cut out of and where (see CropInfo);
  * undefined for other outputs. cropping: for a shot's keyframe or end frame, what cropping a take of it into a new
  * take needs and does (see CroppingInfo); undefined for other outputs. views: for a set or a staging, the pictures of its take in use; for a staged shot's plate
- * and keyframe, the shot's view in the staging; none for other outputs. accept: the extensions of the files that can
+ * and keyframe, the shot's view in the staging; none for other outputs. moveCamera: for those two, where the shot's camera
+ * is moved by hand. accept: the extensions of the files that can
  * be uploaded as a take of it; maxUploadBytes: the largest such file for this output, in bytes, and uploadHint: the
  * sentence under the field that says so (uploadLimit); null when the API doesn't say.
  */
@@ -112,6 +113,7 @@ export function TakeDrawer({
   change,
   scriptChange = null,
   views = [],
+  moveCamera = null,
   models,
   model,
   seedable,
@@ -149,6 +151,7 @@ export function TakeDrawer({
   change: ChangeInfo | null;
   scriptChange?: ScriptChangeInfo | null;
   views?: LayoutView[];
+  moveCamera?: string | null;
   models: Model[];
   model: ApiModelChoice | null;
   seedable: boolean;
@@ -340,6 +343,12 @@ export function TakeDrawer({
                 drawn from it, and the keyframe on the plate, one person at a time.
               </p>
               <Views views={views} label="Its view in the staging" />
+              {moveCamera && (
+                <Link href={moveCamera} className={`${controls.secondary} ${styles.moveCamera}`}>
+                  <Icon name="video" size={16} />
+                  Move its camera
+                </Link>
+              )}
             </div>
           )}
 

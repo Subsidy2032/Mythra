@@ -170,6 +170,10 @@
   margin: 0;
 }
 
+.moveCamera {
+  justify-self: start;
+}
+
 .script {
   width: 100%;
   padding: 14px 16px;

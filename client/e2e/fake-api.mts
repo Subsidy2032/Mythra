@@ -21,6 +21,7 @@
 // succeeded otherwise, as the real worker ends one. Nothing happens by time, so the tests are the same every run.
 // Run with: PORT=4010 node e2e/fake-api.mts
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
 // As the real GET /project-rules returns them: the client's unit tests use the same, without the steps of a project
@@ -32,6 +33,19 @@ const STAGING_STEPS = [
   { name: "staging", label: "Staging", scope: "scene", model_type: "text", media: "layout", uploadable: false, changeable: true, croppable: false, settings: [], frame: null, from_picture: false },
   { name: "plate", label: "Plate", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, croppable: false, settings: [], frame: null, from_picture: false },
 ] as const;
+// The staged scene that the server's drawing and the browser's are both held to (server/tests/stage_scene.py): a set of
+// Mara's lighthouse, two shots staged in it, and what there is to draw of them. The fake's stagings are that one.
+type FakeCamera = { position: number[]; look_at: number[]; vertical_fov: number };
+type FakeShotStaging = { camera: FakeCamera; moved: object[]; doing: Record<string, string>; extras: string; add: string };
+type FakeStaging = { location: string; cast: object[]; extras: object[]; props: object[]; shots: Record<string, FakeShotStaging> };
+const STAGE: {
+  inputs: { staging: Omit<FakeStaging, "shots"> & { shots: Record<string, Partial<FakeShotStaging> & { camera: FakeCamera }> } };
+  parts: {
+    room: { size: number[] };
+    parts: { kind: string; image?: string | null }[];
+    shots: Record<string, { character: string | null }[]>;
+  };
+} = JSON.parse(readFileSync(new URL("../../server/tests/stage_scene.json", import.meta.url), "utf8"));
 const KEYFRAME_AT = RULES.steps.findIndex((step) => step.name === "keyframe");
 const PROJECT_RULES = {
   ...RULES,
@@ -1411,14 +1425,77 @@ function make(project: Project, scene: FakeScene | null, step: string, at: FakeT
   if (step !== "assembly" && assembled?.selected) assembled.stale = true;
 }
 
-/** A staging of the scene's shots: a camera for each, at the location of its first. */
-function stagingOf(scene: FakeScene): Record<string, unknown> {
+/** The shared staging (STAGE) for the scene's shots at the location of its first; a shot it hasn't gets shot_01's camera. */
+function stagingOf(scene: FakeScene): FakeStaging {
   const shots = scriptOf(scene)?.shots ?? [];
   const location = shots.find((shot) => shot.location)?.location;
-  const camera = { position: [2, 0.2, 1.5], look_at: [2, 4, 1.2], vertical_fov: 45 };
-  return { location, cast: [], extras: [], props: [], shots: Object.fromEntries(
-    shots.filter((shot) => shot.location === location).map((shot) => [shot.id, { camera }]),
-  ) };
+  const { staging } = STAGE.inputs;
+  const staged = shots.filter((shot) => shot.location === location).map((shot): [string, FakeShotStaging] => {
+    const doing = Object.fromEntries(shot.characters.map((id) => [id, "Looks towards the left of the picture."]));
+    const { camera, moved = [] } = staging.shots[shot.id!] ?? { camera: staging.shots.shot_01.camera };
+    return [shot.id!, { camera, moved, doing, extras: "Someone waiting.", add: "" }];
+  });
+  return { ...staging, location: location!, shots: Object.fromEntries(staged) };
+}
+
+/** The scene's staging in use, or null while it has none. */
+function stagingInUse(scene: FakeScene): FakeStaging | null {
+  const slot = scene.slots.staging;
+  return slot?.selected ? (slot.takes[slot.selected - 1].content as FakeStaging) : null;
+}
+
+/** Refuses what's asked of a staging in a project that isn't staged in 3D, as the real API does. */
+function ensureStaged(project: Project): void {
+  if (project.workflowChoices.staging !== "three_d") throw new HttpError(400, "Staging isn't part of this film's workflow (Film)");
+}
+
+/** What there is to draw of the scene's staging, as GET .../staging/parts gives it: a wall's picture only once its image is made. */
+function stagingParts(project: Project, scene: FakeScene) {
+  const staging = stagingInUse(scene);
+  if (!staging) throw new HttpError(409, `Scene ${scene.number} has no staging yet`);
+  const made = (image: string | null | undefined) =>
+    ["location", staging.location, image].filter(Boolean).join("/") in project.images;
+  const shots = (scriptOf(scene)?.shots ?? []).filter((shot) => staging.shots[shot.id!]).map((shot) => {
+    const people = STAGE.parts.shots[shot.id!] ?? STAGE.parts.shots.shot_01;
+    return [shot.id, people.filter(({ character }) => character === null || shot.characters.includes(character))];
+  });
+  return {
+    ...STAGE.parts,
+    take: scene.slots.staging.selected,
+    // The fake keeps one take of each reference image.
+    parts: STAGE.parts.parts.filter((part) => part.kind !== "picture" || made(part.image))
+      .map((part) => (part.kind === "picture" ? { ...part, take: 1 } : part)),
+    shots: Object.fromEntries(shots),
+  };
+}
+
+/**
+ * What's wrong with a staging changed by hand, of what the API checks and in its words: a camera outside the room, and a
+ * shot at its location without one.
+ */
+function stagingProblems(scene: FakeScene, staging: FakeStaging): string[] {
+  const outside = ({ position }: FakeCamera) =>
+    position.some((each, axis) => each < -0.1 || each > STAGE.parts.room.size[axis] + 0.1);
+  return (scriptOf(scene)?.shots ?? []).flatMap((shot, index) => {
+    if (shot.location !== staging.location) return [];
+    const staged = staging.shots[shot.id!];
+    if (!staged) return [`Shot ${index + 1} has no camera`];
+    return outside(staged.camera) ? [`Shot ${index + 1}'s camera is outside the room`] : [];
+  });
+}
+
+/**
+ * The outputs made straight from a staging that another in its place puts out of date: a shot's plate when its camera
+ * changes, and its keyframe with anything of it. (The real API finds a plate that takes its look from another's too.)
+ */
+function restaged(scene: FakeScene, staging: FakeStaging): { step: string; target: FakeTarget }[] {
+  const before = stagingInUse(scene);
+  return Object.entries(staging.shots).flatMap(([shot, now]) => {
+    const was = before?.shots[shot];
+    const at = target({ scene: scene.number, shot });
+    const plate = JSON.stringify(was?.camera) === JSON.stringify(now.camera) ? [] : [{ step: "plate", target: at }];
+    return JSON.stringify(was) === JSON.stringify(now) ? [] : [...plate, { step: "keyframe", target: at }];
+  });
 }
 
 /**
@@ -2940,8 +3017,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async (_request, [projectId, number]) => [200, sceneStatus(projectOf(projectId), sceneOf(projectId, Number(number)))],
     "active",
   ],
-  // A project staged in 3D: a location's set (the asset routes with ?step=set; one take at most), a scene's staging,
-  // and the pictures of them, which are the fake's image.
+  // A project staged in 3D: a location's set (the asset routes with ?step=set; one take at most), a scene's staging and
+  // what there is to draw of it, and the pictures of them, which are the fake's image.
   [
     "GET",
     /^\/projects\/([\w-]+)\/assets\/location\/([\w-]+)\?step=set$/,
@@ -2981,9 +3058,58 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   [
     "GET",
     /^\/projects\/([\w-]+)\/scenes\/(\d+)\/staging$/,
+    async (_request, [projectId, number]) => [200, stagingInUse(sceneOf(projectId, Number(number)))],
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/staging$/,
+    async (request, [projectId, number]) => {
+      const scene = sceneOf(projectId, Number(number));
+      ensureEditable(projectId, isOutput("staging", target({ scene: scene.number })));
+      ensureStaged(projectOf(projectId));
+      const staging = (await readJson(request)) as FakeStaging;
+      const problems = stagingProblems(scene, staging);
+      if (problems.length) throw new HttpError(400, problems.join("; "));
+      const changed = restaged(scene, staging);
+      addTake(slotOf(scene, "staging"), "edited", staging);
+      for (const each of changed) {
+        const slot = scene.slots[slotKey(each.step, each.target)];
+        if (slot?.selected) slot.stale = true;
+      }
+      return [204];
+    },
+    "active",
+  ],
+  [
+    "GET",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/staging\/parts$/,
     async (_request, [projectId, number]) => {
-      const slot = sceneOf(projectId, Number(number)).slots.staging;
-      return [200, slot?.selected ? slot.takes[slot.selected - 1].content : null];
+      const project = projectOf(projectId);
+      const scene = sceneOf(projectId, Number(number));
+      ensureStaged(project);
+      return [200, stagingParts(project, scene)];
+    },
+    "active",
+  ],
+  // What saving a staging would do; it saves nothing. What's made from an output that goes out of date goes with it.
+  [
+    "POST",
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/staging\/check$/,
+    async (request, [projectId, number]) => {
+      const scene = sceneOf(projectId, Number(number));
+      ensureStaged(projectOf(projectId));
+      const staging = (await readJson(request)) as FakeStaging;
+      const problems = stagingProblems(scene, staging);
+      const found = new Map<string, { step: string; target: FakeTarget; asks: string | null; kept_by: number[] }>();
+      for (const each of problems.length ? [] : restaged(scene, staging)) {
+        const made = each.step === "keyframe" ? dependentsOf(scene, each.step, each.target) : [];
+        for (const one of [{ ...each, asks: null }, ...made]) {
+          const slot = scene.slots[slotKey(one.step, one.target)];
+          if (slot?.selected && !slot.stale) found.set(slotKey(one.step, one.target), { ...one, kept_by: [] });
+        }
+      }
+      return [200, { problems, out_of_date: [...found.values()] }];
     },
     "active",
   ],
@@ -3582,8 +3708,8 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     if (problem) return send(response, 422, { detail: [{ loc: ["path", "scene"], msg: problem }] });
     const [status, body] = await handler(request, match.slice(1));
     // Every change to a project saves it, which counts its versions, as the real API does; asking which reference
-    // images shots send changes nothing.
-    const changed = request.url!.match(/^\/projects\/([\w-]+)(?:\/(?!shot-references$)|$)/)?.[1];
+    // images shots send, or what saving a staging would do, changes nothing.
+    const changed = request.url!.match(/^\/projects\/([\w-]+)(?:\/(?!shot-references$|scenes\/\d+\/staging\/check$)|$)/)?.[1];
     if (method !== "GET" && changed && kept.has(changed)) kept.get(changed)!.version += 1;
     if (body && typeof body === "object" && "file" in body && Buffer.isBuffer(body.file)) {
       const { file, type, disposition } = body as { file: Buffer; type: string; disposition?: string };

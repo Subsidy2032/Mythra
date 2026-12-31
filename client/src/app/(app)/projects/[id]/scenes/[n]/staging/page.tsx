@@ -1,0 +1,88 @@
+import type { Metadata } from "next";
+import { notFound, redirect } from "next/navigation";
+
+import { NamesProvider } from "@/components/names";
+import { NumberingProvider } from "@/components/numbering";
+import { afterJobs } from "@/lib/after-jobs";
+import {
+  ApiError,
+  getNumbering,
+  getProject,
+  getProjectRules,
+  getProjectWorkflow,
+  getSceneCosts,
+  getScript,
+  getStaging,
+  getStagingParts,
+} from "@/lib/api";
+import { aspectOf } from "@/lib/crop";
+import { sceneNumberOf, unlessMissing, unlessNoSuchScene } from "@/lib/not-found";
+import { getSessionToken, requireUser } from "@/lib/session";
+import { rulesFor, stagingStep } from "@/lib/workflow";
+
+import { saveSceneStaging } from "./actions";
+import { StagingForm } from "./staging-form";
+
+export const metadata: Metadata = {
+  title: "Cameras · Mythra",
+};
+
+/** Null for what a scene doesn't have yet (409), or that a project that isn't staged in 3D never has (400). */
+function unlessNone(error: unknown): null {
+  if (error instanceof ApiError && (error.status === 409 || error.status === 400)) return null;
+  throw error;
+}
+
+/**
+ * The scene's staged shots' cameras, moved by hand: where a scene is staged in 3D, and back to the scene while it isn't
+ * staged yet. ?shot= says which shot is shown first.
+ */
+export default async function StagingPage({ params, searchParams }: PageProps<"/projects/[id]/scenes/[n]/staging">) {
+  await requireUser();
+  const { id, n } = await params;
+  const scene = sceneNumberOf(n);
+  const { shot } = await searchParams;
+  const token = (await getSessionToken())!;
+  const [jobs, [project, allRules, workflow, [script, costs, staging, parts], numbering]] = await afterJobs(token, id, () =>
+    Promise.all([
+      getProject(token, id),
+      getProjectRules(token),
+      getProjectWorkflow(token, id),
+      // The scene's own reads, together: a number no scene can have is refused by whichever of them answers first.
+      Promise.all([
+        getScript(token, id, scene).catch(unlessNone),
+        getSceneCosts(token, id, scene),
+        getStaging(token, id, scene).catch(unlessNone),
+        getStagingParts(token, id, scene).catch(unlessNone),
+      ]).catch(unlessNoSuchScene),
+      getNumbering(token, id),
+    ]),
+  ).catch(unlessMissing);
+  const rules = rulesFor(allRules, workflow);
+  if (!stagingStep(rules.steps)) notFound();
+  // The shots with a camera, in the script's order.
+  const shots = (script?.shots ?? []).flatMap(({ id: shotId, visual }) =>
+    shotId && staging?.shots[shotId] ? [{ id: shotId, visual }] : [],
+  );
+  if (!staging || !parts || !shots.length) redirect(`/projects/${encodeURIComponent(project.id)}/scenes/${scene}`);
+  return (
+    <NamesProvider names={workflow.names}>
+      <NumberingProvider numbering={numbering} scene={scene}>
+        <StagingForm
+          projectId={project.id}
+          projectTitle={project.title}
+          scene={scene}
+          aspect={aspectOf(project.aspect_ratio)}
+          shots={shots}
+          first={shots.find((each) => each.id === shot)?.id ?? shots[0].id}
+          saved={{ staging, parts }}
+          steps={rules.steps}
+          limits={rules.staging}
+          costs={costs}
+          jobs={jobs}
+          action={saveSceneStaging.bind(null, project.id, scene)}
+        />
+      </NumberingProvider>
+    </NamesProvider>
+  );
+}

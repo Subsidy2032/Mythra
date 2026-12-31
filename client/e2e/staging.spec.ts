@@ -1,6 +1,19 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import sharp from "sharp";
 
-import { agreeToMake, apiState, jobsBar, makeQuestion, moveJobs, openScene, project, resetApi } from "./helpers";
+import { STAGE, type StageView } from "../src/test/stage";
+import {
+  agreeToMake,
+  apiState,
+  asksBeforeLeaving,
+  jobsBar,
+  makeQuestion,
+  moveJobs,
+  openScene,
+  project,
+  resetApi,
+  stagedScene,
+} from "./helpers";
 
 test.beforeEach(async ({ request }) => {
   await resetApi(request);
@@ -66,4 +79,346 @@ test("a project staged in 3D makes its sets, stages its scene, and shows each sh
     change: "Move Mara to the window",
     references: [],
   });
+});
+
+// The cameras' page, where they're moved by hand
+
+const CAMERAS = "/projects/night-signal/scenes/1/staging";
+// The staging itself in the API, which has the same address there.
+const STAGING = CAMERAS;
+const view = (page: Page) => page.getByTestId("shot-view");
+const camera = (page: Page) => page.getByRole("button", { name: /^The camera,/ });
+const lookedAt = (page: Page) => page.getByRole("button", { name: /^The point it looks at,/ });
+/** What the page says saving does, in the bar at the bottom. */
+const savingDoes = (page: Page) => page.getByTestId("saving-does");
+const save = (page: Page) => page.getByRole("button", { name: "Save", exact: true });
+
+async function openCameras(page: Page, shot = "shot_01") {
+  await openScene(page);
+  await page.goto(`${CAMERAS}?shot=${shot}`);
+  await expect(view(page)).toHaveAttribute("data-live", "true");
+}
+
+/** Drags a handle so many metres to the right and to the back, as the plan's size has them: the set is 4 m wide. */
+async function dragBy(page: Page, handle: Locator, [right, back]: [number, number]) {
+  const from = (await handle.boundingBox())!;
+  const plan = (await page.getByRole("group", { name: "The plan, from above" }).boundingBox())!;
+  const metre = plan.width / 4.6;
+  const [x, y] = [from.x + from.width / 2, from.y + from.height / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + (right * metre) / 2, y, { steps: 4 });
+  await page.mouse.move(x + right * metre, y - back * metre, { steps: 4 });
+  await page.mouse.up();
+}
+
+test("a shot's camera is dragged on the plan, says what that puts out of date, and is saved alone", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  const before = await call("GET", STAGING);
+  await openScene(page);
+  await staging(page).getByRole("link", { name: "Move the cameras" }).click();
+  await expect(page).toHaveURL(CAMERAS);
+  await expect(page.getByRole("button", { name: "Shot 1" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText("The lighthouse at dusk")).toBeVisible();
+  await expect(view(page)).toHaveAttribute("data-live", "true");
+  await expect(save(page)).toBeDisabled();
+
+  await dragBy(page, camera(page), [1, 0]);
+
+  await expect(camera(page)).toHaveAccessibleName(/^The camera, 2\.\d\d m from the left wall and 0\.\d\d m from the entrance$/);
+  await expect(page.getByRole("button", { name: "Shot 1 changed" })).toBeVisible();
+  // Shot 1 has no lip sync: its line is the narrator's.
+  await expect(savingDoes(page)).toHaveText(
+    "Saving puts out of date: Plate, Keyframe, Video and Scene, in scene 1. Making them again calls their models, at a " +
+      "cost. That's about $0.89, at one take of each.",
+  );
+  await save(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+
+  const after = await call("GET", STAGING);
+  const { position, ...rest } = after.shots.shot_01.camera;
+  expect(position[0]).toBeGreaterThan(2.7);
+  expect(position[0]).toBeLessThan(2.9);
+  expect(position[2]).toBe(1.6);
+  // It looks at the same point, and nothing else is touched.
+  const { look_at, vertical_fov } = before.shots.shot_01.camera;
+  expect(rest).toEqual({ look_at, vertical_fov });
+  const moved = { ...before.shots.shot_01, camera: after.shots.shot_01.camera };
+  expect(after).toEqual({ ...before, shots: { ...before.shots, shot_01: moved } });
+});
+
+test("the keyboard and the sliders move a camera too, and Undo takes each back", async ({ page, request }) => {
+  await stagedScene(request);
+  await openCameras(page);
+  const undo = page.getByRole("button", { name: "Undo" });
+  const height = page.getByRole("slider", { name: "Camera height" });
+  await expect(camera(page)).toHaveAccessibleName("The camera, 1.80 m from the left wall and 0.30 m from the entrance");
+
+  await camera(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Shift+ArrowUp");
+  await expect(camera(page)).toHaveAccessibleName("The camera, 1.90 m from the left wall and 0.80 m from the entrance");
+  await lookedAt(page).focus();
+  await page.keyboard.press("Shift+ArrowLeft");
+  await page.keyboard.press("ArrowDown");
+  await expect(lookedAt(page)).toHaveAccessibleName("The point it looks at, 1.60 m from the left wall and 3.90 m from the entrance");
+  await height.fill("2.2");
+  await page.getByRole("slider", { name: "Height it looks at" }).fill("0.5");
+  const angle = page.getByRole("slider", { name: "Angle of view" });
+  await expect(angle).toHaveAttribute("min", "5");
+  await expect(angle).toHaveAttribute("max", "120");
+  await angle.fill("30");
+  await expect(page.getByText("30°")).toBeVisible();
+
+  // Each slider's movement, and each run of keys, is taken back as one.
+  await undo.click();
+  await expect(page.getByText("60°")).toBeVisible();
+  await undo.click();
+  await expect(page.getByText("1.30 m")).toBeVisible();
+  await expect(page.getByText("2.20 m")).toBeVisible();
+  await undo.click();
+  await expect(page.getByText("1.60 m")).toBeVisible();
+  await page.keyboard.press("Control+z");
+  await expect(lookedAt(page)).toHaveAccessibleName(/^The point it looks at, 2\.10 m .* 4\.00 m/);
+  await page.keyboard.press("Control+z");
+  await expect(camera(page)).toHaveAccessibleName(/^The camera, 1\.80 m .* 0\.30 m/);
+  await expect(undo).toBeDisabled();
+  await expect(savingDoes(page)).toHaveCount(0);
+
+  // The other shot is left for the one whose change it is.
+  await page.getByRole("button", { name: "Shot 2" }).click();
+  await page.getByRole("button", { name: "Redo" }).click();
+  await expect(page.getByRole("button", { name: "Shot 1 changed" })).toHaveAttribute("aria-pressed", "true");
+  await expect(camera(page)).toHaveAccessibleName(/^The camera, 1\.90 m .* 0\.80 m/);
+});
+
+test("the camera's and its point's handles can both be taken hold of when they're close", async ({ page, request }) => {
+  await stagedScene(request);
+  await openCameras(page, "shot_02");
+  // From 3.60 and 0.50 m to right over the point it looks at.
+  await camera(page).focus();
+  for (let step = 0; step < 4; step++) await page.keyboard.press("Shift+ArrowLeft");
+  for (let step = 0; step < 2; step++) await page.keyboard.press("ArrowLeft");
+  for (let step = 0; step < 7; step++) await page.keyboard.press("Shift+ArrowUp");
+  await expect(camera(page)).toHaveAccessibleName(/ 1\.40 m .* 4\.00 m/);
+  await expect(lookedAt(page)).toHaveAccessibleName(/ 1\.40 m .* 4\.00 m/);
+
+  const [one, other] = [(await camera(page).boundingBox())!, (await lookedAt(page).boundingBox())!];
+  expect(Math.hypot(one.x - other.x, one.y - other.y)).toBeGreaterThanOrEqual(43);
+  await dragBy(page, lookedAt(page), [1, 0]);
+  await expect(camera(page)).toHaveAccessibleName(/ 1\.40 m .* 4\.00 m/);
+  await expect(lookedAt(page)).toHaveAccessibleName(/ 2\.(3|4)\d m .* 4\.00 m/);
+});
+
+test("what someone does in a shot is changed, and the rest of the staging is saved as it was", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  const before = await call("GET", STAGING);
+  await openCameras(page);
+  // Nobody the script names is in the first shot.
+  await expect(page.getByRole("group", { name: /^What they do/ })).toHaveCount(0);
+  await page.getByRole("button", { name: "Shot 2" }).click();
+  await expect(page).toHaveURL(`${CAMERAS}?shot=shot_02`);
+  await page.getByRole("group", { name: "What they do in Shot 2" }).getByLabel("Mara").fill("Looks towards the right of the picture.");
+  // Her keyframe is drawn by the words; the empty place isn't.
+  await expect(savingDoes(page)).toContainText("Saving puts out of date: Keyframe, Video, Lip sync and Scene, in scene 1.");
+  await save(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+
+  const shot = { ...before.shots.shot_02, doing: { mara: "Looks towards the right of the picture." } };
+  expect(await call("GET", STAGING)).toEqual({ ...before, shots: { ...before.shots, shot_02: shot } });
+});
+
+test("leaving with a camera moved asks first", async ({ page, request }) => {
+  await stagedScene(request);
+  await openCameras(page);
+  await camera(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await page.getByRole("link", { name: "Cancel" }).click();
+  const question = page.getByRole("dialog", { name: "Leave without saving?" });
+  await expect(question).toBeVisible();
+  await question.getByRole("button", { name: "Keep editing" }).click();
+  await expect(page).toHaveURL(`${CAMERAS}?shot=shot_01`);
+  expect(await asksBeforeLeaving(page)).toBe(true);
+});
+
+test("a staging made again while the page is open is taken at once, or offered over what's changed", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  const again = async (across: number) => {
+    const now = await call("GET", STAGING);
+    now.shots.shot_01.camera.position[0] = across;
+    await call("PUT", STAGING, { data: now });
+  };
+  // Something that's being made has the page look at the jobs, and load again once it's done.
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "music" } });
+  await openCameras(page);
+  await again(1);
+  await moveJobs(request, "finish");
+  await expect(camera(page)).toHaveAccessibleName(/^The camera, 1\.00 m/);
+
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "music" } });
+  await page.reload();
+  await camera(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await again(3);
+  await moveJobs(request, "finish");
+  await expect(page.getByText("The scene's staging has changed since this was opened.")).toBeVisible();
+  await expect(camera(page)).toHaveAccessibleName(/^The camera, 1\.10 m/);
+  await page.getByRole("button", { name: "Open the new staging" }).click();
+  await page.getByRole("dialog", { name: "Open the new staging?" }).getByRole("button", { name: "Open it" }).click();
+  await expect(camera(page)).toHaveAccessibleName(/^The camera, 3\.00 m/);
+  await expect(save(page)).toBeDisabled();
+});
+
+test.describe("on a phone", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("a finger drags a camera without scrolling the page, which fits the window", async ({ page, request }) => {
+    await stagedScene(request);
+    await openCameras(page);
+    await camera(page).evaluate((handle) => handle.scrollIntoView({ block: "center" }));
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    for (const handle of [camera(page), lookedAt(page)]) {
+      const box = (await handle.boundingBox())!;
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+    }
+
+    const box = (await camera(page).boundingBox())!;
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    // Nothing lies over it there: not the picture that stays at the top, nor the bar at the bottom.
+    expect(await camera(page).evaluate((handle, at) => handle.contains(document.elementFromPoint(at[0], at[1])), [x, y])).toBe(true);
+    const scrolled = await page.evaluate(() => window.scrollY);
+    const touch = await page.context().newCDPSession(page);
+    const finger = (type: "touchStart" | "touchMove" | "touchEnd", at: { x: number; y: number }[]) =>
+      touch.send("Input.dispatchTouchEvent", { type, touchPoints: at });
+    await finger("touchStart", [{ x, y }]);
+    for (let step = 1; step <= 6; step++) await finger("touchMove", [{ x: x + step * 5, y: y - step * 15 }]);
+    await finger("touchEnd", []);
+
+    await expect(camera(page)).not.toHaveAccessibleName(/ 1\.80 m .* 0\.30 m/);
+    await expect(savingDoes(page)).toContainText("Saving puts out of date: Plate");
+    expect(await page.evaluate(() => window.scrollY)).toBe(scrolled);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  });
+});
+
+test("without WebGL the picture is the saved one, and a camera is moved all the same", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await page.addInitScript(() => {
+    const real = HTMLCanvasElement.prototype.getContext;
+    // As a browser without it answers.
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind: string, ...rest: unknown[]) {
+      return kind.startsWith("webgl") ? null : Reflect.apply(real, this, [kind, ...rest]);
+    } as typeof real;
+  });
+  await openScene(page);
+  await page.goto(CAMERAS);
+  await expect(page.getByRole("status").filter({ hasText: "so this is Shot 1 as it's saved" })).toBeVisible();
+  await expect(view(page).locator("img")).toHaveAttribute("src", "/files/night-signal/scenes/1/shots/shot_01/view?v=1");
+
+  await dragBy(page, camera(page), [1, 0]);
+  await expect(savingDoes(page)).toContainText("Saving puts out of date: Plate");
+  await save(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  expect((await call("GET", STAGING)).shots.shot_01.camera.position[0]).toBeGreaterThan(2.7);
+});
+
+/** How far, at most, a color on the page is from the server's, over a view's rays (server/tests/stage_scene.py). */
+async function farthestFrom(page: Page, drawn: StageView): Promise<{ off: number; at: string }> {
+  const { data, info } = await sharp(await view(page).screenshot()).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  let farthest = { off: 0, at: "" };
+  for (const ray of drawn.rays) {
+    const [column, row] = [
+      Math.floor(((ray.pixel[0] + 0.5) / drawn.width) * info.width),
+      Math.floor(((ray.pixel[1] + 0.5) / drawn.height) * info.height),
+    ];
+    const start = (row * info.width + column) * 3;
+    const colour = [...data.subarray(start, start + 3)];
+    const off = Math.max(...colour.map((each, index) => Math.abs(each - ray.drawn[index])));
+    if (off > farthest.off) farthest = { off, at: `${ray.sees} at ${ray.pixel}: ${colour}, not ${ray.drawn}` };
+  }
+  return farthest;
+}
+
+/** The shared scene whole: Mara in both shots, and the image its wall pictures are cut out of. */
+async function sharedScene(call: Awaited<ReturnType<typeof stagedScene>>) {
+  const script = await call("GET", "/projects/night-signal/scenes/1/script");
+  script.shots[0].characters = ["mara"];
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: script });
+  // As reference_image in server/tests/stage_scene.py: redder to the right and greener downwards, so a color says the spot.
+  const pixels = Buffer.alloc(256 * 256 * 3, 255);
+  for (let spot = 0; spot < 256 * 256; spot++) pixels.set([spot % 256, spot >> 8], spot * 3);
+  const buffer = await sharp(pixels, { raw: { width: 256, height: 256, channels: 3 } }).png().toBuffer();
+  const file = { name: "gradient.png", mimeType: "image/png", buffer };
+  const lighthouse = "/projects/night-signal/assets/location/lighthouse";
+  await call("POST", `${lighthouse}/images`, { data: { label: "from the stairs", description: "" } });
+  await call("POST", `${lighthouse}/takes`, { multipart: { file } });
+  await call("POST", `${lighthouse}/takes?image=from_the_stairs`, { multipart: { file } });
+}
+
+test("the live view shows what the server draws, and is drawn again after the browser takes it away", async ({ page, request }) => {
+  await sharedScene(await stagedScene(request));
+  await openCameras(page);
+  // Over everything else, and three times as large as the server drew it, so the middle of one of its pixels is that of
+  // one here.
+  await page.addStyleTag({ content: "[data-testid=shot-view] { position: fixed; inset: 0 auto auto 0; z-index: 999; width: 960px !important }" });
+  await expect.poll(async () => (await view(page).boundingBox())!.width).toBe(960);
+  for (const drawn of STAGE.views.filter(({ name }) => name === "shot_01" || name === "shot_02")) {
+    // By its key, since the picture is over it.
+    await page.getByRole("button", { name: drawn.name === "shot_01" ? "Shot 1" : "Shot 2" }).press("Enter");
+    // Once the pictures on the walls are there. Another browser may round, and smooth, a little differently.
+    await expect(async () => {
+      const { off, at } = await farthestFrom(page, drawn);
+      expect(off, at).toBeLessThanOrEqual(8);
+    }).toPass({ timeout: 15_000 });
+  }
+
+  const canvas = view(page).locator("canvas");
+  const context = await canvas.evaluateHandle((each) => (each as HTMLCanvasElement).getContext("webgl2")!.getExtension("WEBGL_lose_context")!);
+  await context.evaluate((each) => each.loseContext());
+  await expect(page.getByRole("status").filter({ hasText: "so this is Shot 2 as it's saved" })).toBeVisible();
+  await expect(view(page).locator("img")).toBeVisible();
+  await context.evaluate((each) => each.restoreContext());
+  await expect(view(page)).toHaveAttribute("data-live", "true");
+  await expect(view(page).locator("img")).toHaveCount(0);
+  const last = STAGE.views.find(({ name }) => name === "shot_02")!;
+  await expect(async () => {
+    const { off, at } = await farthestFrom(page, last);
+    expect(off, at).toBeLessThanOrEqual(8);
+  }).toPass({ timeout: 15_000 });
+});
+
+test("a staging that no longer fits the scene says why above Save, before and after it's pressed", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  const script = await call("GET", "/projects/night-signal/scenes/1/script");
+  script.shots.push({ ...script.shots[0], id: "", visual: "The stairs, empty" });
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: script });
+  await openCameras(page);
+  await expect(page.getByRole("group", { name: "Shots" }).getByRole("button")).toHaveCount(2);
+  await camera(page).focus();
+  await page.keyboard.press("ArrowRight");
+  const refused = page.locator("footer").getByRole("alert");
+  await expect(refused).toHaveText("Shot 3 has no camera.");
+  await expect(savingDoes(page)).toHaveCount(0);
+  await save(page).click();
+  await expect(save(page)).toBeEnabled();
+  await expect(refused).toContainText("Shot 3 has no camera");
+  await expect(page).toHaveURL(`${CAMERAS}?shot=shot_01`);
+});
+
+test("a plate's panel leads to its shot's camera", async ({ page, request }) => {
+  await stagedScene(request);
+  await openScene(page);
+  await page.goto("/projects/night-signal/scenes/1?output=plate/shot_02");
+  await drawer(page).getByRole("link", { name: "Move its camera" }).click();
+  await expect(page).toHaveURL(`${CAMERAS}?shot=shot_02`);
+  await expect(page.getByRole("button", { name: "Shot 2" })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("a scene that isn't staged has no cameras to move", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await openScene(page);
+  expect((await page.goto(CAMERAS))!.status()).toBe(404);
+  await call("PUT", "/projects/night-signal/workflow", { data: { workflow: "film", choices: { staging: "three_d" } } });
+  await page.goto(CAMERAS);
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
 });

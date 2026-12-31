@@ -287,8 +287,9 @@ class SceneSummary:
 
 @dataclass(frozen=True)
 class UsedBy:
-    """The scenes whose scripts use something of the project (Pipeline.script_uses), by number in order: those in the
-    project, and those in its trash, whose scripts it puts out of date as well, once they're restored."""
+    """The scenes whose scripts use something of the project (Pipeline.script_uses), by number, in the order of the
+    story: those in the project, and those in its trash, whose scripts it puts out of date as well, once they're
+    restored."""
 
     scenes: list[int] = field(default_factory=list)
     trashed: list[int] = field(default_factory=list)
@@ -1363,10 +1364,20 @@ class Pipeline:
         return self.store.load_scene(project_id, scene)
 
     @_logged
-    def new_scene(self, project_id: str, direction: str | None = None, target_seconds: int | None = None) -> int:
-        self.store.load_project(project_id)
+    def new_scene(
+        self,
+        project_id: str,
+        direction: str | None = None,
+        target_seconds: int | None = None,
+        *,
+        after: int | Literal["end"] | None = "end",
+    ) -> int:
+        """Add a scene to the story: directly after another, with None before the first, or at the end. Returns its
+        number. As when a scene is moved, nothing goes out of date but the whole film."""
+        self._context(project_id)
         number = self.store.next_scene_number(project_id)
-        self.store.save_scene(project_id, SceneState(number=number, direction=direction, target_seconds=target_seconds))
+        scene = SceneState(number=number, direction=direction, target_seconds=target_seconds)
+        self.store.save_scene(project_id, scene, after=after)
         _info("scene created", scene=number)
         return number
 
@@ -1379,6 +1390,15 @@ class Pipeline:
         """
         trash.put_scene(self.store, project_id, scene)
         _info("scene put in the trash")
+
+    @_logged
+    def move_scene(self, project_id: str, scene: int, after: int | None) -> None:
+        """Move a scene in the story: directly after another, or with None, before the first. Nothing made in any scene
+        goes out of date, since the scenes before one are only context for its script (ScriptStep.plan): the scripts
+        written from now on go by the new order. The whole film goes out of date, and is made again without a model."""
+        self._context(project_id)
+        self.store.move_scene(project_id, scene, after)
+        _info("scene moved", after=after)
 
     @_logged
     def trashed_scenes(self, project_id: str) -> list[TrashedScene]:

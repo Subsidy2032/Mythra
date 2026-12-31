@@ -1131,8 +1131,12 @@ it("lists the scenes the film waits for, in story order", () => {
     film("film_subtitles", { state: "pending", waits_for: [assembly(4), assembly(2)] }),
     film("film", { state: "pending", waits_for: [assembly(4)] }),
   ];
-  expect(filmWaitsFor(statuses)).toEqual([2, 4]);
-  expect(filmWaitsFor([film("film")])).toEqual([]);
+  expect(filmWaitsFor(statuses, [1, 2, 3, 4])).toEqual([2, 4]);
+  // Scene 4 was moved before scene 2.
+  expect(filmWaitsFor(statuses, [4, 1, 2, 3])).toEqual([4, 2]);
+  // Scene 4 was deleted since.
+  expect(filmWaitsFor(statuses, [1, 2, 3])).toEqual([2]);
+  expect(filmWaitsFor([film("film")], [1, 2])).toEqual([]);
 });
 
 // A workflow staged in 3D runs a set, a staging and a plate before the keyframe.

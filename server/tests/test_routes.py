@@ -73,6 +73,7 @@ SHOT = {"params": {"shot": "shot_01"}}
 SCENE_REQUESTS: dict[tuple[str, str], dict] = {
     ("GET", SCENE): {},
     ("DELETE", SCENE): {},
+    ("PUT", SCENE + "/place"): {"json": {"after": None}},
     ("PUT", SCENE + "/direction"): {"json": {"direction": "Rain"}},
     ("PUT", SCENE + "/target-length"): {"json": {"target_seconds": 30}},
     ("PUT", SCENE + "/edges"): {"json": {"opening": {}, "ending": {}}},
@@ -126,7 +127,7 @@ def test_a_scene_number_is_a_number_a_scene_can_have(client, project_id, method,
     # The largest number the database can give a scene is asked of it, and no scene has it.
     largest = ask(client, project_id, method, path, 2**31 - 1)
     # (The trash is asked for one of its own scenes.)
-    missing = f"Project {project_id!r} has no scene 2147483647"
+    missing = f"Project {project_id!r} has no such scene"
     if path.startswith(TRASHED_SCENE):
         missing = "That scene isn't in the trash"
     assert (largest.status_code, largest.json()) == (404, {"detail": missing})
@@ -149,7 +150,7 @@ def test_a_scene_in_the_trash_is_one_that_isnt_there_on_every_route(client, pipe
         if not path.startswith(TRASHED_SCENE):
             response = ask(client, project_id, method, path, scene)
             assert (response.status_code, response.json()) == (
-                404, {"detail": f"Project {project_id!r} has no scene {scene}"}), (method, path)
+                404, {"detail": f"Project {project_id!r} has no such scene"}), (method, path)
     assert [each.number for each in pipeline.trashed_scenes(project_id)] == [scene]
 
 
@@ -172,8 +173,8 @@ def test_a_scene_number_is_read_as_one_type():
                 if scene is not None:
                     readers.append((route.path, reads.__name__))
                     assert scene.annotation is SceneNumber or SceneNumber in get_args(scene.annotation), readers[-1]
-    # 35 routes, and the 7 checks on them that read the scene (6 OutputFree, StagingFree).
-    assert len(readers) == 42
+    # 36 routes, and the 7 checks on them that read the scene (6 OutputFree, StagingFree).
+    assert len(readers) == 43
 
 
 def project_routes() -> list[tuple[str, str]]:
@@ -228,7 +229,7 @@ def test_a_project_that_isnt_there_is_a_404_on_every_route_that_reads_or_deletes
     assert len(reads) == 51
     for method, path in reads:
         # An ID that a project can have and none has is asked of the database, by the route or a check of its own.
-        # A scene's route says it of the scene ("Project 'no-such-film' has no scene 1").
+        # A scene's route says it of the scene ("Project 'no-such-film' has no such scene").
         response = client.request(method, under(path, "no-such-film"), params={"shot": "shot_01"})
         assert response.status_code == 404, (method, path, response.json())
         assert "'no-such-film'" in response.json()["detail"], (method, path)
@@ -254,7 +255,7 @@ def test_every_route_under_a_project_names_it_as_the_checks_read_it():
             # path has none would be read from the query, which neither check looks at.
             assert isinstance(route, APIRoute)
             assert "project_id" not in read_from_the_query(route.dependant), route.path
-    assert len(PROJECT_ROUTES) == 108
+    assert len(PROJECT_ROUTES) == 109
 
 
 def test_a_project_isnt_looked_at_before_the_login(client, users):
@@ -308,7 +309,7 @@ def test_a_nul_in_a_path_is_refused_on_every_route(statements, client, project_i
                 assert answer == (422, not_storable("path", name)), (method, path, name)
                 assert statements == ([] if public else login), (method, path, name)
                 places += 1
-    assert places == 139
+    assert places == 140
 
 
 def test_a_nul_in_a_query_is_refused_on_every_route(statements, client, project_id):
@@ -322,7 +323,7 @@ def test_a_nul_in_a_query_is_refused_on_every_route(statements, client, project_
         assert answer == (422, not_storable("query", "anything")), (method, path)
         # A public route's is refused before anything is asked: no session is looked at.
         assert statements == ([] if public else login), (method, path)
-    assert (len(ROUTES), len([path for _, path, public in ROUTES if public])) == (146, 6)
+    assert (len(ROUTES), len([path for _, path, public in ROUTES if public])) == (147, 6)
 
 
 def test_a_nul_in_a_body_is_refused_on_every_route_that_reads_one(statements, client, project_id):
@@ -348,7 +349,7 @@ def test_a_nul_in_a_body_is_refused_on_every_route_that_reads_one(statements, cl
         assert (response.status_code, response.json()["detail"]) == (422, not_storable(*place)), (method, path)
         assert statements == ([] if public else login), (method, path)
     # The 8 forms are the uploads (test_every_upload_checks_a_demos_room).
-    assert read == {"application/json": 55, "multipart/form-data": 8}
+    assert read == {"application/json": 56, "multipart/form-data": 8}
 
 
 def read_from_the_request(dependant) -> list:

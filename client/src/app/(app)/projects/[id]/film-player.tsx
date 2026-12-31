@@ -26,7 +26,7 @@ import styles from "./project.module.css";
 const notes = ({ project, scene }: Names): Record<Exclude<CellState, "done" | "skipped">, string> => ({
   waiting: `Once every ${scene} is put together, they're joined here so you can watch the whole ${project}.`,
   pending: `Every ${scene} is put together: join them to watch the whole ${project}.`,
-  stale: `Out of date: a ${scene} has been put together again, added or deleted since the ${project} was made.`,
+  stale: `Out of date: a ${scene} has been put together again, moved, added or deleted since the ${project} was made.`,
   failed: `Making the ${project} failed.`,
   queued: "Queued to be made.",
   making: `Making the ${project}…`,
@@ -68,7 +68,7 @@ export function FilmPlayer({
     posterStep && first.cover_shot ? takeUrl(project.id, { scene: first.number, step: posterStep.name, shot: first.cover_shot }, null) : null;
   // The scenes it waits for, by their places, each opening its page.
   const places = new Map(scenes.map((scene, index) => [scene.number, index + 1]));
-  const waiting = filmWaitsFor(statuses).filter((number) => places.has(number));
+  const waiting = filmWaitsFor(statuses, [...places.keys()]);
   // Making its captions is making the film too, and the video waiting only for them can be made: the film's job makes
   // them first.
   const states = statuses.map((each) => cellState(each, jobs));

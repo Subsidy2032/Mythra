@@ -234,7 +234,7 @@ def test_nothing_is_queued_or_saved_in_a_trashed_scene(pipeline, queue, store, p
     scene = scenes[0]
     loaded = store.load_scene(project_id, scene)
     pipeline.delete_scene(project_id, scene)
-    gone = f"^Project '{project_id}' has no scene {scene}$"
+    gone = f"^Project '{project_id}' has no such scene$"
 
     with pytest.raises(SceneNotFoundError, match=gone):
         queue.enqueue_run(project_id, scene, "run_all")
@@ -243,7 +243,7 @@ def test_nothing_is_queued_or_saved_in_a_trashed_scene(pipeline, queue, store, p
     with pytest.raises(SceneNotFoundError, match=gone):
         pipeline.run_all(project_id, scene)
     # Nor from a copy loaded before: an edit saves the scene whole, a run the output it made.
-    with pytest.raises(ConcurrentEditError, match=f"^Scene {scene} was deleted$"):
+    with pytest.raises(ConcurrentEditError, match=r"^The scene was deleted$"):
         store.save_scene(project_id, loaded)
     target = Target.for_shot(scene, "shot_01")
     take = store.add_take(project_id, "sound_effect", target, slot := Slot(), data=b"late", extension=".mp3",

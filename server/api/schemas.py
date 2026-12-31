@@ -8,6 +8,7 @@ from typing import Annotated, Literal, cast, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, NonNegativeFloat, PositiveFloat, PositiveInt
 
+from server.api.deps import SceneNumber
 from server.clients.api_keys import ApiKey
 from server.clients.base_client import BaseClient
 from server.clients.payloads import AudioOutput, Voice
@@ -301,6 +302,15 @@ class VoiceChoice(Body):
 class SceneCreate(Body):
     direction: str | None = None
     target_seconds: int | None = Field(default=None, gt=0)
+    # The scene it goes directly after in the story, or null for the first. Left out, it goes at the end.
+    after: SceneNumber | None = None
+
+
+class ScenePlace(Body):
+    """Where a scene goes in the story: directly after this scene, or with null, first. It has no default, so a request
+    that doesn't say isn't a move to the start."""
+
+    after: SceneNumber | None
 
 
 class Direction(Body):

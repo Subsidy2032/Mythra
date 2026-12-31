@@ -1580,25 +1580,35 @@ export function getNumbering(token: string, projectId: string): Promise<Numberin
 }
 
 /**
- * Adds a scene after the last one; direction says what happens in it, or with null, the story goes on. targetSeconds:
- * about how long it should run, or null to leave it to the story.
+ * Adds a scene to the story; direction says what happens in it, or with null, the story goes on. targetSeconds: about
+ * how long it should run, or null to leave it to the story. after: the scene it goes directly after, by number, or null
+ * for the first; left out, it goes at the end, whichever scene is last by then.
  */
 export async function createScene(
   token: string,
   projectId: string,
   direction: string | null,
   targetSeconds: number | null = null,
+  after?: number | null,
 ): Promise<number> {
   const created = await request<{ number: number }>(scenesPath(projectId), {
     method: "POST",
     token,
-    body: { direction, target_seconds: targetSeconds },
+    body: { direction, target_seconds: targetSeconds, after },
   });
   return created.number;
 }
 
 export function getScene(token: string, projectId: string, scene: number): Promise<Scene> {
   return request(`${scenesPath(projectId)}/${scene}`, { token });
+}
+
+/**
+ * Moves a scene in the story: directly after another, by number, or with null, before the first. Only the whole film
+ * goes out of date.
+ */
+export function setScenePlace(token: string, projectId: string, scene: number, after: number | null): Promise<void> {
+  return request(`${scenesPath(projectId)}/${scene}/place`, { method: "PUT", token, body: { after } });
 }
 
 /** Moves a scene to the project's trash, with its takes, and stops its jobs; the other scenes keep their numbers. */

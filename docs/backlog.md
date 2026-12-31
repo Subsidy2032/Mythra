@@ -183,7 +183,7 @@ A project's rules reach the script step and script changes (Rules and Changing a
 - **Suggestions.** Text suggestions in the project form follow the documents, not the rules.
 
 ### Keep later scenes in sync with earlier ones
-A scene's script is written using the summaries of earlier scenes, but changing an earlier scene doesn't mark later scripts as stale yet.
+A scene's script is written from the summaries of the scenes before it, and stays as it is when one of them is written again, or when scenes are moved, added or deleted (Moving a scene in `docs/api.md`). That's on purpose: a run writes an out-of-date script again with new shots, so everything made for the scene would be paid for again. But nothing tells the user which scripts were told another story. Each script could record the scenes it was told of and their summaries, as it records its rules (`Script.rules`), and the project's page could name those that were told others and offer to write them again, at what it costs, as it does for the rules. Never by making them stale.
 
 ### Remaking outputs with a new model
 The ↻ beside a step, over a scene's shots, makes again the outputs that another model made (Making again what another model made in `docs/api.md`). What's left:
@@ -194,8 +194,11 @@ The ↻ beside a step, over a scene's shots, makes again the outputs that anothe
 - **A clip trimmed after asking is still replaced.** The job goes by the take in use, so what's edited about a shot in the editor while the job waits stays with a take that's then no longer in use, which the question couldn't say.
 - **The project form says nothing of what's already made.** Choosing another model there doesn't say that the outputs of the old one stay in use; only the take panel's hint does.
 
-### Reordering scenes
-Scenes are ordered by their number, which never changes, so the story order can't be changed. (People see a scene's place, not its number, so a deleted scene leaves no gap: see `GET /projects/{id}/numbering`.) Give scenes a separate position that can be changed, keeping the number as a fixed ID so media files don't have to move. A script's "story so far" should follow the new order, and reordering should mark scripts that relied on the old order as stale. The whole film takes its scenes in the order `ProjectStore.scene_numbers` gives (`film_step.py`), and lists them in its plan in that order, so it goes stale once it follows the new one.
+### More for the order of scenes
+A scene can be moved, and added between two others (Moving a scene in `docs/api.md`). Left for later:
+- **Telling a script what comes after it.** It's told the scenes before it, so one written between two others can use up what the next one shows. The later scenes' summaries in its prompt, to lead up to and not to tell, would need judging with a real model.
+- **Dragging the cards**, beside the dialog, which a keyboard and a touch screen need anyway; and moving several scenes at once.
+- **Downloads are named by the scene's number**, `scene-4` for what the page calls scene 1 once it was moved. By place, a video and captions saved before and after a move would have each other's names.
 
 ### More for the trash
 A deleted scene stays in its project's trash for 30 days, with everything made for it (Trash in `docs/api.md`, `server/production/trash.py`). Left for later:
@@ -204,7 +207,7 @@ A deleted scene stays in its project's trash for 30 days, with everything made f
 - **What a trashed scene looks like and cost.** The list has its summary, not its cover or what was spent on it, which says best whether it's worth restoring. Its files answer 404 like the rest of it, so a cover needs a route of its own.
 - **A deployment's own number of days.** It's `TRASH_DAYS` in `trash.py`. As a setting (`server/deployment/settings.py`), a change should leave the scenes already in the trash the date they were given.
 - **Its files take room.** Deleting a scene no longer frees any disk at once, nor any of a guest's `max_project_mb`: they have to delete it for good for that, and the refusal of an upload only tells them to delete uploads.
-- **A script being written as an earlier scene is deleted.** It reads the scenes before it, and fails if one goes at that very moment ("Project … has no scene 1"). Run again, it's written. So does the film's job.
+- **A script being written as an earlier scene is deleted.** It reads the scenes before it, and fails if one goes at that very moment ("Project … has no such scene"). Run again, it's written. So does the film's job.
 - **Changing a track's kind back.** The edit form says what a track's new kind puts out of date by who uses the track at all (`usedBy` in `client/src/lib/saved-project.ts`), not as which kind (`as_kind`), so choosing the kind the scripts use it as warns of them too.
 - **A job queued as its project is deleted can deadlock**, since queuing it locks the scene before the project (`_require_scene` in `server/production/jobs.py`). One of the two requests then fails and changes nothing. No page deletes a project yet.
 

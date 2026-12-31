@@ -906,12 +906,10 @@ export function filmStep(steps: StepInfo[]): StepInfo | undefined {
 }
 
 /**
- * The scenes the whole film waits for, by number in story order: those whose assembled video isn't done (not made, or
- * out of date), from its outputs' statuses.
+ * The scenes the whole film waits for, by number, of the project's (scenes: all of them, in order), in their order:
+ * those whose assembled video isn't done (not made, or out of date), from its outputs' statuses.
  */
-export function filmWaitsFor(statuses: SlotStatus[]): number[] {
-  const scenes = new Set(
-    statuses.flatMap((status) => status.waits_for.flatMap(({ target }) => (target.scene == null ? [] : [target.scene]))),
-  );
-  return [...scenes].sort((a, b) => a - b);
+export function filmWaitsFor(statuses: SlotStatus[], scenes: number[]): number[] {
+  const waited = new Set(statuses.flatMap((status) => status.waits_for.map(({ target }) => target.scene)));
+  return scenes.filter((scene) => waited.has(scene));
 }

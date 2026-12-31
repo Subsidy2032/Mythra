@@ -362,6 +362,9 @@ _WRONG = {
     "int_from_float": "isn't a whole number",
     "string_pattern_mismatch": "isn't written as it has to be",
     "string_too_long": "is longer than {max_length} characters",
+    "string_too_short": "is too short",
+    # A list with too many entries, such as a place given by three numbers where two say it.
+    "too_long": "has more than {max_length} entries",
     "greater_than": "has to be more than {gt}",
     "greater_than_equal": "has to be at least {ge}",
     "less_than": "has to be less than {lt}",

@@ -256,9 +256,9 @@ export type SlotStatus = {
   // While it's done: the model that made its take in use and the one a run would call now ("platform/id"), when they
   // differ; null for a take the user had a hand in (uploaded, cropped, edited, changed), or that no model made.
   other_model: { made_by: string; now: string } | null;
-  // The outputs with an other_model that it's made from, directly or through others: making one of them again may put it
-  // out of date.
-  made_from_other_model: Output[];
+  // What it's made from now, by output key ("keyframe/shot_02", "reference_image/character/mara"; see outputKey in
+  // scene-board.ts): another take of one may put it out of date, and what's made from it, and so on.
+  made_from: string[];
 };
 
 /** Where an output's seed comes from: its own pinned one, its entry's, or the project's for its model's type. */

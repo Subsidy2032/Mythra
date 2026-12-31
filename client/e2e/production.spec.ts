@@ -2232,7 +2232,7 @@ test("a question that's open keeps what it asked while the page loads again, and
   await expect(jobsBar(page)).toContainText("1 new take of video · Scene 1");
   await moveJobs(request, "finish");
   await expect(failedLine(page)).toHaveText(
-    "1 new take of video · Scene 1 failed: Video is made with fake/fake-video now, so nothing more was made again with keyed/keyed-video",
+    "1 new take of video · Scene 1 failed: Video is made with fake/fake-video now, so nothing more was made again with keyed/keyed-video (0 of 1 made)",
   );
   expect(await videoTakes(request)).toEqual([[1, 1], [1, 1]]);
   await expect(remakeOf(page, "Video")).toHaveCount(0);
@@ -2263,6 +2263,85 @@ test("what another model made waits for a run of the scene, which would go on fr
   await expect(remaking(page).getByRole("button", { name: "Make 2 again" })).toBeDisabled();
   await expect(remaking(page)).toContainText("Wait until the run of the scene is done");
   expect((await remakeJobs(request)).filter((job: { remake: unknown }) => job.remake)).toEqual([]);
+});
+
+test("what another model made isn't made again beside a run of the scene the page hasn't heard of", async ({ page, request }) => {
+  const call = await producedThenSwitched(request);
+  await openScene(page);
+  await remakeOf(page, "Video").click();
+  // From another tab: with no job of its own to follow, this page doesn't know.
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await remaking(page).getByRole("button", { name: "Make 2 again" }).click();
+
+  await expect(stripStep(page, "Video").getByRole("alert")).toHaveText(
+    "Wait until the run of the scene is done: it would make, and pay for, what the new takes put out of date",
+  );
+  expect(await remakeJobs(request)).toEqual([]);
+  await expect(remakeOf(page, "Video")).toBeDisabled();
+
+  // It's read whole on a phone, which the page stays as wide as.
+  await page.setViewportSize({ width: 390, height: 800 });
+  const said = await stripStep(page, "Video").getByRole("alert").boundingBox();
+  expect(said!.x + said!.width).toBeLessThanOrEqual(390);
+});
+
+test("a video whose keyframe is on its way is offered once that's made", async ({ page, request }) => {
+  const call = await producedThenSwitched(request);
+  await call("PUT", "/projects/night-signal/models/keyframe", { data: { platform: "fake", model_id: "fake-image-wide" } });
+  await openScene(page);
+  const first = "Some of what these are made from was made by another model too (Keyframe).";
+  await remakeOf(page, "Video").click();
+  await expect(remaking(page)).toContainText(first);
+  await page.keyboard.press("Escape");
+
+  await remakeOf(page, "Keyframe").click();
+  const keyframes = page.getByRole("dialog", { name: "Make these again with fake/fake-image-wide?" });
+  await keyframes.getByRole("checkbox", { name: /^Shot 1/ }).uncheck();
+  await keyframes.getByRole("button", { name: "Make 1 again" }).click();
+  await expect(jobsBar(page)).toContainText("1 new take of keyframe · Scene 1");
+
+  await expect(remakeOf(page, "Video")).toHaveAttribute("title", /^1 made by another model/);
+  await remakeOf(page, "Video").click();
+  await expect(remaking(page).getByRole("checkbox")).toHaveCount(1);
+  await expect(remaking(page).getByRole("checkbox", { name: /^Shot 1/ })).toBeChecked();
+  await expect(remaking(page)).toContainText("1 more made by another model can be made again once what it waits for is done.");
+  await page.keyboard.press("Escape");
+
+  await moveJobs(request, "fail", "The provider refused it");
+  await expect(failedLine(page)).toHaveText(
+    "1 new take of keyframe · Scene 1 failed at Shot 2: The provider refused it (0 of 1 made)",
+  );
+});
+
+test("more than a few outputs can be ticked or unticked together", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  const script = await call("GET", "/projects/night-signal/scenes/1/script");
+  for (let added = 0; added < 3; added++) script.shots.push({ ...script.shots[0], id: undefined, sounds: [] });
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: script });
+  await produceScene(call, request);
+  await call("PUT", "/settings/keys/keyed", { data: { key: "good-key-1234" } });
+  await call("PUT", "/projects/night-signal/models/video", { data: KEYED });
+  await openScene(page);
+
+  await remakeOf(page, "Video").click();
+  await remaking(page).getByRole("button", { name: "Untick all" }).click();
+  await expect(remaking(page).getByRole("checkbox", { checked: true })).toHaveCount(0);
+  await expect(remaking(page).getByRole("button", { name: "Make again" })).toBeDisabled();
+  await remaking(page).getByRole("checkbox", { name: /^Shot 4/ }).check();
+  await expect(remaking(page).getByRole("button", { name: "Make 1 again" })).toBeEnabled();
+  await remaking(page).getByRole("button", { name: "Untick all" }).click();
+  await remaking(page).getByRole("button", { name: "Tick all" }).click();
+  await expect(remaking(page).getByRole("button", { name: "Make 5 again" })).toBeEnabled();
+});
+
+test("the hint on making takes again calls a series' scene a clip", async ({ page, request }) => {
+  const call = await producedThenSwitched(request);
+  await call("PUT", "/projects/night-signal/workflow", { data: { workflow: "clip" } });
+  await openScene(page);
+  await shots(page).nth(2).getByRole("link", { name: /^Video/ }).click();
+  await expect(drawer(page)).toContainText(
+    "To make a clip's again with the new model, use ↻ by the step, over the clip's shots.",
+  );
 });
 
 test("a video is still changed by a default model its client dropped, which can't be chosen again", async ({ page, request }) => {

@@ -84,7 +84,7 @@ function status(step: string, target: Partial<Target> = {}, fields: Partial<Slot
     waits_for: [],
     remade_after: [],
     other_model: null,
-    made_from_other_model: [],
+    made_from: [],
     ...fields,
   };
 }
@@ -930,6 +930,16 @@ it("queues of a redo that names its outputs only those, each while the take it's
   const named = (id: string) =>
     job({ ...again, step: "sound_effect", remake: { model: "fake/b", outputs: [{ shot: "shot_01", effect: id, take: 1 }] } });
   expect([cellState(effect, [named("sfx_01")]), cellState(effect, [named("sfx_02")])]).toEqual(["done", "queued"]);
+});
+
+it("says of a redo that names its outputs how many it made before it failed", () => {
+  const outputs = ["shot_04", "shot_05", "shot_06"].map((each) => ({ shot: each, take: 1 }));
+  const made = { step: "video", scene: 2, shot: "shot_04" };
+  const failure = { step: "video", scene: 2, shot: "shot_05", reason: "It was refused", more: 0, rest_made: false };
+  const again = job({ scene: 2, kind: "redo", step: "video", remake: { model: "fake/b", outputs }, status: "failed" });
+  const told = (fields: Partial<Job>) => describeFailure({ ...again, ...fields }, STEPS, NUMBERING);
+  expect(told({ failure, progress: [made] })).toBe("failed at Shot 2: It was refused (1 of 3 made)");
+  expect(told({ error: "Video is made with fake/a now", progress: [] })).toBe("failed: Video is made with fake/a now (0 of 3 made)");
 });
 
 it("sums up outputs by step, with their scenes", () => {

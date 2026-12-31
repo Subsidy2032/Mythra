@@ -863,13 +863,17 @@ export function describeWaits(jobs: Job[], steps: StepInfo[], numbering: Numberi
  * for a job of that one output ("New take of script · Scene 1" "failed: The model's script isn't JSON"), by its shot
  * or effect for a step's run ("failed at Shot 2: …"), and with its step for a scene's run or the film's ("failed at
  * Voice · Shot 2: …", "failed at Film subtitles: …"). Then how many more failed, and that the rest is made when the
- * job went on past it. Without the parts, the API's whole sentence, which names what failed itself.
+ * job went on past it. Without the parts, the API's whole sentence, which names what failed itself. A redo that names
+ * its outputs says how many of them it made, either way, since the others are as they were: "(1 of 3 made)".
  */
 export function describeFailure(job: Job, steps: StepInfo[], numbering: Numbering): string {
   const failure = job.failure;
-  if (!failure) return `failed: ${job.error ?? "no reason was given"}`;
+  const named = job.remake?.outputs.length;
+  const count = named !== undefined && `${job.progress.length} of ${named} made`;
+  if (!failure) return `failed: ${job.error ?? "no reason was given"}${count ? ` (${count})` : ""}`;
   const at = failedAt(job, failure, steps, numbering);
   const notes = [
+    count,
     failure.more > 0 && `and ${failure.more} more failed`,
     failure.rest_made && "everything else it could make is made",
   ].filter(Boolean);

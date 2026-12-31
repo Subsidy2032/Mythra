@@ -229,9 +229,9 @@ class SlotStatus:
     # leaves a take done unless that model would get another request, so only this says so. None for a take the person
     # had a hand in, which another would lose (see _remakeable).
     other_model: OtherModel | None = None
-    # The outputs with an other_model that it's made from, directly or through others: making one of them again may put
-    # it out of date.
-    made_from_other_model: list[Action] = field(default_factory=list)
+    # What it's made from now (Step.affected_by), each by its output key (see outputs.py), such as
+    # "keyframe/shot_02": another take of one may put it out of date, and what's made from it, and so on.
+    made_from: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -1665,28 +1665,29 @@ class Pipeline:
         instead_of: int | None = None,
         user_id: int | None = None,
         use: ModelUse | None = None,
-    ) -> None:
+    ) -> bool:
         """Run a step for one target (in the scene, or a bible asset's with None), from the project as it is now, so
         it sees what other runs saved. Unless it's a redo, an output that no longer needs work (another run made it)
         is left as it is. instead_of: the take in use that a redo is to replace, when it's only for that one
         (Job.remake); with another in use by now, or none that can be made again without losing what the person did to
-        it (_remakeable), the output is left as it is too. Its model calls are recorded for user_id. use: what a job's
-        run may ask of models, which is told of each call that succeeded, and of each rate limit that refused one before
-        anything was made. When every call was refused so, and it says each is worth waiting out, this raises
-        StepPutOffError and leaves the output as it was, for the target to be started again; otherwise the step fails,
-        as after any error. When the output needs another model than the one use is for, this raises OtherModelError,
-        with no call made and nothing saved."""
+        it (_remakeable), the output is left as it is too, and this returns False. Its model calls are recorded for
+        user_id. use: what a job's run may ask of models, which is told of each call that succeeded, and of each rate
+        limit that refused one before anything was made. When every call was refused so, and it says each is worth
+        waiting out, this raises StepPutOffError and leaves the output as it was, for the target to be started again;
+        otherwise the step fails, as after any error. When the output needs another model than the one use is for, this
+        raises OtherModelError, with no call made and nothing saved."""
         ctx = self._context(project_id, scene, user_id=user_id, use=use)
         step = ctx.workflow.step(action.step)
         if not redo and output_state(ctx, step, action.target).state not in NEEDS_WORK:
             _info("step not needed", step=step.NAME, target=action.target.describe())
-            return
+            return True
         if instead_of is not None:
             take = _remakeable(ctx, step, action.target, output_state(ctx, step, action.target).plan)
             if take is None or take.number != instead_of:
                 _info("take to replace not in use", step=step.NAME, target=action.target.describe(), take=instead_of)
-                return
+                return False
         self._run_target(ctx, step, action.target)
+        return True
 
     @_logged
     def fail_target(self, project_id: str, scene: int | None, action: Action, message: str) -> StepFailedError:
@@ -2706,8 +2707,6 @@ class Pipeline:
         early: set[Action] = set()
         # What each done or skipped output has behind it that needs work (SlotStatus.remade_after, for the done ones).
         behind: dict[Action, list[Action]] = {}
-        # What each output has behind it that another model made (SlotStatus.made_from_other_model).
-        others: dict[Action, list[Action]] = {}
 
         def unmade(sources: list[Action]) -> list[Action]:
             found: dict[Action, None] = {}
@@ -2717,21 +2716,11 @@ class Pipeline:
                     found |= dict.fromkeys([source] if needs_work else behind[source])
             return list(found)
 
-        def by_others(sources: list[Action]) -> list[Action]:
-            found: dict[Action, None] = {}
-            for source in sources:
-                if source in statuses:
-                    itself = statuses[source].other_model is not None
-                    found |= dict.fromkeys([*([source] if itself else []), *others[source]])
-            return list(found)
-
         for step in ctx.workflow.steps:
             for target in step.targets(ctx):
                 action = Action(step.NAME, target)
                 sources = [Action(name, each) for name, each in step.affected_by(ctx, target)]
-                others[action] = by_others(sources)
-                status = self._status(ctx, step, target, statuses, remade)
-                status = statuses[action] = replace(status, made_from_other_model=others[action])
+                status = statuses[action] = self._status(ctx, step, target, statuses, remade)
                 # An image isn't among the outputs a scene lists when it only places a crop, so it's asked for itself.
                 changing = [
                     source for source in sources
@@ -2809,6 +2798,9 @@ class Pipeline:
             settings=slot.settings,
             waits_for=list(dict.fromkeys(waits_for)),
             other_model=_other_model(ctx, step, target, plan) if state == "done" else None,
+            made_from=list(dict.fromkeys(
+                output_key(name, each, target.scene) for name, each in step.affected_by(ctx, target)
+            )),
         )
 
     def _run(
@@ -3109,14 +3101,14 @@ def _made_with(ctx: StepContext, step: Step, slot: Slot, plan: Plan, model: str)
 def _remakeable(ctx: StepContext, step: Step, target: Target, plan: Plan | None) -> Take | None:
     """An output's take in use, when another take can be made in its place and nothing the person did to it is lost:
     one a run made. None for one they uploaded, cropped, edited or changed as they described, for a project's track, for
-    an output the scene does without (a sound effect removed in the editor), and when a run of the plan would call no
-    model."""
+    an output the scene does without (a sound effect removed in the editor) or whose place in the script is gone (a
+    shot, or the frame it ended on), and when a run of the plan would call no model."""
     take = ctx.selected_take(step.NAME, target)
     if take is None or take.source != "generated":
         return None
-    if step.unneeded(ctx, target) is not None or ctx.model_called(step, plan) is None:
+    if target not in step.targets(ctx) or step.unneeded(ctx, target) is not None:
         return None
-    return take
+    return None if ctx.model_called(step, plan) is None else take
 
 
 def _other_model(ctx: StepContext, step: Step, target: Target, plan: Plan | None) -> OtherModel | None:

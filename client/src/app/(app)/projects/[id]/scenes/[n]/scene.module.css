@@ -132,6 +132,10 @@
   accent-color: var(--accent);
 }
 
+.runChoice button {
+  justify-self: start;
+}
+
 .runWhat {
   display: flex;
   flex: 1;
@@ -316,6 +320,7 @@
 .strip ol {
   display: flex;
   flex-wrap: wrap;
+  align-items: flex-start;
   gap: 6px;
   margin: 0;
   padding: 0;
@@ -332,6 +337,18 @@
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 999px;
+}
+
+/* What a button of the step couldn't do, under its name, within a phone's width too. */
+.stripStep:has([role="alert"]) {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  max-width: 100%;
+  border-radius: 14px;
+}
+
+.stripStep [role="alert"] {
+  flex-basis: 100%;
 }
 
 /* A step none of whose outputs are needed. */

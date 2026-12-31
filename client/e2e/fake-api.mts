@@ -747,7 +747,8 @@ type FakeStatus = {
   settings: FakeSlot["settings"];
   waits_for: { step: string; target: FakeTarget }[];
   other_model: { made_by: string; now: string } | null;
-  made_from_other_model: { step: string; target: FakeTarget }[];
+  // What it's made from, by output key.
+  made_from: string[];
 };
 type FakeShot = {
   id?: string;
@@ -1167,18 +1168,15 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
     const sources = deps.flatMap(([from, where]) => rowOf(from, where) ?? []);
     const remade_after = state !== "done" ? [] : sources.flatMap((each) =>
       NEEDS_WORK.includes(each.state) ? [{ step: each.step, target: each.target }] : each.remade_after);
-    // While it's done: which model made its take in use, when that's another than the step's now, and what it's made
-    // from that another model made.
+    // While it's done: which model made its take in use, when that's another than the step's now.
     const take = state === "done" ? slot!.takes[slot!.selected! - 1] : null;
     const now = modelOf(project, step);
     const other_model = take?.source === "generated" && take.model && take.model !== now ? { made_by: take.model, now } : null;
-    const others = new Map(sources
-      .flatMap((each) => [...(each.other_model ? [{ step: each.step, target: each.target }] : []), ...each.made_from_other_model])
-      .map((each) => [keyOf(each.step, each.target), each]));
-    const made_from_other_model = [...others.values()];
+    const made_from = deps.map(([from, { shot, effect, asset_kind, asset_id, image }]) =>
+      [from, asset_kind, asset_id, image, shot, effect].filter(Boolean).join("/"));
     rows.push({
       ...{ ...row, message, needs, refusal, settings: slot?.settings ?? {}, waits_for, remade_after, ...seed },
-      ...{ other_model, made_from_other_model },
+      ...{ other_model, made_from },
     });
   };
   const sceneTarget = target({ scene: scene.number });
@@ -1202,7 +1200,7 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
       : null;
     rows.push({ step: "reference_image", target: at, state: made ? "done" : "pending", ready: !needs, takes: made ? 1 : 0,
                 selected: made ? 1 : null, message: null, needs, refusal: null, settings: {}, waits_for: [], remade_after: [],
-                other_model: null, made_from_other_model: [], ...seedOf(project, "reference_image", at, null) });
+                other_model: null, made_from: [], ...seedOf(project, "reference_image", at, null) });
   }
   // A shot's reference images, which its keyframe and video are drawn with and wait for.
   const imagesOf = (shot: FakeShot): [string, FakeTarget][] => [
@@ -1221,7 +1219,7 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
     rows.push({ step: "set", target: setAt, state: made ? "done" : "pending", ready, takes: made ? 1 : 0,
                 selected: made ? 1 : null, message: null, needs: null, refusal: null, settings: {},
                 waits_for: made || ready ? [] : [{ step: image[0], target: image[1] }], remade_after: [],
-                other_model: null, made_from_other_model: [], seed: null, seed_from: null });
+                other_model: null, made_from: [], seed: null, seed_from: null });
     add("staging", sceneTarget, false, scripted && made, null, [["set", setAt]]);
   }
   for (const shot of shots) {
@@ -1534,7 +1532,7 @@ function filmStatus(project: Project): FakeStatus[] {
     rows.push({
       step, target: target({}), state, ready: !waiting.length && captionsDone, takes: slot?.takes.length ?? 0,
       selected: slot?.selected ?? null, message, seed: null, seed_from: null, needs: null, refusal: null, settings: {},
-      waits_for: NEEDS_WORK.includes(state) ? waiting : [], remade_after: [], other_model: null, made_from_other_model: [],
+      waits_for: NEEDS_WORK.includes(state) ? waiting : [], remade_after: [], other_model: null, made_from: [],
     });
   }
   return rows;
@@ -3199,6 +3197,11 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       if (action !== "run_all" && !stepOf(step ?? "")) throw new HttpError(400, `Unknown step '${step}'`);
       const without = body.without_picture ? PROJECT_RULES.steps.filter((each) => each.from_picture).map((each) => each.name) : [];
       const remake = (body.remake ?? null) as FakeJob["remake"];
+      const runs = jobs.some((job) => job.kind === "run_all" && job.project_id === projectId && job.scene === Number(number) &&
+        ["queued", "running"].includes(job.status) && !job.cancel_requested);
+      if (remake && runs) {
+        throw new HttpError(409, "Wait until the run of the scene is done: it would make, and pay for, what the new takes put out of date");
+      }
       if (remake && (action !== "redo" || shot)) throw new HttpError(400, "Only a redo can name the outputs it makes again");
       return [202, enqueue(projectId, { scene: Number(number), kind: action, step, shot, effect, without, remake })];
     },
@@ -3317,7 +3320,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
               : null;
             return { step: "reference_image", target: at, state: made ? "done" : "pending", ready: !needs,
                      takes: made ? 1 : 0, selected: made ? 1 : null, message: null, needs, refusal: null, settings: {}, waits_for: [], remade_after: [],
-                     other_model: null, made_from_other_model: [], ...seedOf(project, "reference_image", at, null) };
+                     other_model: null, made_from: [], ...seedOf(project, "reference_image", at, null) };
           }),
         ),
       );

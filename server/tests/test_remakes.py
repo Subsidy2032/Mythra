@@ -10,7 +10,7 @@ from test_model_use import GapWorker, another, edit
 
 from server.clients.payloads import VideoInput
 from server.constants.ai_platforms import ModelType
-from server.db.tables import TakeRow
+from server.db.tables import JobRow, TakeRow
 from server.production.crops import Crop
 from server.production.models import Editing, EffectEdit, RemadeOutput, Remake, ShotEdit
 from server.production.pipeline import OtherModel
@@ -23,8 +23,7 @@ OLD, NEW = "kit/kit-video", "kit/kit-video-2"
 BY_ANOTHER = OtherModel(made_by=OLD, now=NEW)
 
 
-@pytest.fixture
-def made(pipeline, project_id, kit):
+def make_scene(pipeline, project_id, kit) -> None:
     """Scene 1, made whole: a bell tower with a line told over it, a dialogue shot that's lip-synced, and a crow."""
     shots = [
         shot("The bell tower", location="town", line="Nobody expected him back.", seconds=4, sounds=[BELL]),
@@ -36,6 +35,11 @@ def made(pipeline, project_id, kit):
     pipeline.new_scene(project_id)
     produce(pipeline, project_id, 1)
     kit.calls.clear()
+
+
+@pytest.fixture
+def made(pipeline, project_id, kit):
+    make_scene(pipeline, project_id, kit)
 
 
 @pytest.fixture
@@ -284,6 +288,203 @@ def test_a_keyframe_is_made_again_after_the_one_its_drawn_with(pipeline, queue, 
     assert set(states(pipeline, project_id, 1, "keyframe").values()) == {"done"}
 
 
+# What loses its place in the script after the job was taken
+
+
+def taken_out(pipeline, project_id, how) -> None:
+    changes = {
+        "end frame": lambda script: script["shots"][1].update(last_frame=""),
+        "shot": lambda script: script["shots"].pop(),
+        "effect": lambda script: script["shots"][1]["sounds"].pop(),
+    }
+    edit(pipeline, project_id, changes[how])
+
+
+@pytest.mark.parametrize(("how", "step", "model_type"), [
+    ("end frame", "end_frame", ModelType.IMAGE), ("shot", "keyframe", ModelType.IMAGE),
+    ("effect", "sound_effect", ModelType.SOUND),
+])
+@pytest.mark.parametrize("when", ["queued", "running", "starting"])
+def test_what_loses_its_place_in_the_script_is_left(pipeline, queue, clock, project_id, kit, how, step, model_type,
+                                                    when):
+    """Two shots, whose second is what the edit takes something out of, or takes out whole."""
+    shots = [shot(f"Shot {number}", location="town", seconds=4, last_frame=f"Door {number} is shut", sounds=[BELL])
+             for number in (1, 2)]
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(shots))
+    pipeline.new_scene(project_id)
+    produce(pipeline, project_id, 1)
+    now = switch(pipeline, project_id, step, model_type)
+    kit.calls.clear()
+
+    def act():
+        taken_out(pipeline, project_id, how)
+
+    # The worker's list is made as it takes the job, and the second output is looked at again before it starts.
+    gap = {"queued": [], "running": [act], "starting": [lambda: None, act]}[when]
+    worker = GapWorker(pipeline, queue, clock, *gap)
+    outputs = [("shot_01", "sfx_01", 1), ("shot_02", "sfx_02", 1)] if how == "effect" else [
+        ("shot_01", 1), ("shot_02", 1)]
+    queue.enqueue_run(project_id, 1, "redo", step=step, remake=remake(*outputs, model=now))
+    if when == "queued":
+        act()
+
+    job = worker.run_job()
+
+    assert (job.status, job.error, paid(kit)) == ("succeeded", None, 1)
+    # What was left isn't told as made.
+    assert [each["shot"] for each in job.progress] == ["shot_01"]
+
+
+# What's queued behind one that ends partway
+
+
+KEYFRAMES = "kit/kit-image-2"
+
+
+def drain(worker, queue, project_id) -> None:
+    """Run every queued job side by side, as a worker that goes on does."""
+    while queue.for_project(project_id, ("queued", "running")):
+        worker.schedule()
+        worker.wait(None if worker._free_threads() < worker.threads else 0)
+
+
+def refused(pipeline, queue, project_id, kit, job):
+    def draw(request):
+        if len(kit.calls_of(ModelType.IMAGE)) == 2:
+            raise RuntimeError("refused for its content")
+        return kit_png(f"new {len(kit.calls)}")
+
+    kit.handlers[ModelType.IMAGE] = draw
+
+
+def drawn_first(kit, act) -> None:
+    """Have the first keyframe drawn, and then act done."""
+    def draw(request):
+        if len(kit.calls_of(ModelType.IMAGE)) == 1:
+            act()
+        return kit_png(f"new {len(kit.calls)}")
+
+    kit.handlers[ModelType.IMAGE] = draw
+
+
+def another_model(pipeline, queue, project_id, kit, job):
+    drawn_first(kit, lambda: pipeline.set_model(project_id, "keyframe", "kit", "kit-image"))
+
+
+def stopped(pipeline, queue, project_id, kit, job):
+    drawn_first(kit, lambda: queue.request_cancel(job.id))
+
+
+def stopped_before_it_started(pipeline, queue, project_id, kit, job):
+    queue.request_cancel(job.id)
+
+
+@pytest.fixture
+def both_switched(live_pipeline, live_project, kit):
+    """The scene with other models chosen since for its keyframes and its videos."""
+    make_scene(live_pipeline, live_project, kit)
+    switch(live_pipeline, live_project, "keyframe", ModelType.IMAGE)
+    switch(live_pipeline, live_project, "video", ModelType.VIDEO)
+
+
+ALL = [(each, 1) for each in SHOTS]
+
+
+def keyframes_of_new_videos(pipeline, project_id) -> dict[str, int]:
+    """Of each video made again, which take of its keyframe it was made from."""
+    videos = {each: pipeline.slot(project_id, 1, "video", shot=each).selected_take() for each in SHOTS}
+    return {each: next(given.take for given in take.inputs if given.output == f"keyframe/{each}")
+            for each, take in videos.items() if take.number > 1}
+
+
+def test_videos_wait_for_the_keyframes_made_again_before_them(live_pipeline, live_queue, live_project, kit, clock,
+                                                              both_switched):
+    live_queue.enqueue_run(live_project, 1, "redo", step="keyframe", remake=remake(*ALL, model=KEYFRAMES))
+    live_queue.enqueue_run(live_project, 1, "redo", step="video", remake=remake(*ALL))
+
+    drain(GapWorker(live_pipeline, live_queue, clock), live_queue, live_project)
+
+    assert keyframes_of_new_videos(live_pipeline, live_project) == dict.fromkeys(SHOTS, 2)
+
+
+@pytest.mark.parametrize("ends", [refused, another_model, stopped, stopped_before_it_started])
+def test_videos_arent_made_from_keyframes_that_were_to_be_made_again(live_pipeline, live_queue, live_project, kit,
+                                                                     clock, both_switched, ends):
+    first = live_queue.enqueue_run(live_project, 1, "redo", step="keyframe", remake=remake(*ALL, model=KEYFRAMES))
+    videos = live_queue.enqueue_run(live_project, 1, "redo", step="video", remake=remake(*ALL))
+    ends(live_pipeline, live_queue, live_project, kit, first)
+
+    drain(GapWorker(live_pipeline, live_queue, clock), live_queue, live_project)
+
+    assert set(keyframes_of_new_videos(live_pipeline, live_project).values()) <= {2}
+    finished = live_queue.get(videos.id)
+    left = {"refused": 3, "stopped_before_it_started": 1}.get(ends.__name__, 2)
+    of = f"of scene 1, Shot {left}"
+    assert (finished.status, finished.error) == ("failed", (
+        f"The job that was to make the keyframe {of} again ended without it, so the video {of} wasn't made from the "
+        "take there is. Run it again to use that take."
+    ))
+    assert finished.failure["reason"] == (
+        f"The job that was to make the keyframe {of} again ended without it, so this wasn't made from the take there "
+        "is. Run this again to use that take."
+    )
+
+
+def test_a_video_goes_on_from_another_keyframe_put_in_use_since(live_pipeline, live_queue, live_project, kit, clock,
+                                                                both_switched):
+    first = live_queue.enqueue_run(live_project, 1, "redo", step="keyframe",
+                                   remake=remake(("shot_02", 1), ("shot_03", 1), model=KEYFRAMES))
+    live_queue.enqueue_run(live_project, 1, "redo", step="video", remake=remake(("shot_01", 1), ("shot_03", 1)))
+    live_queue.request_cancel(first.id)
+    live_pipeline.upload(live_project, 1, "keyframe", kit_png("mine"), shot="shot_03")
+
+    drain(GapWorker(live_pipeline, live_queue, clock), live_queue, live_project)
+
+    # Shot 1's was never to be made again.
+    assert keyframes_of_new_videos(live_pipeline, live_project) == {"shot_01": 1, "shot_03": 2}
+
+
+def test_videos_asked_for_once_the_keyframes_were_stopped_use_those_there_are(
+    live_pipeline, live_queue, live_project, kit, clock, both_switched
+):
+    first = live_queue.enqueue_run(live_project, 1, "redo", step="keyframe", remake=remake(*ALL, model=KEYFRAMES))
+    live_queue.request_cancel(first.id)
+    videos = live_queue.enqueue_run(live_project, 1, "redo", step="video", remake=remake(*ALL))
+
+    drain(GapWorker(live_pipeline, live_queue, clock), live_queue, live_project)
+
+    assert live_queue.get(videos.id).status == "succeeded"
+    assert keyframes_of_new_videos(live_pipeline, live_project) == dict.fromkeys(SHOTS, 1)
+
+
+def test_a_keyframe_made_again_and_then_set_back_isnt_one_the_job_ended_without(
+    live_queue, live_sessions, live_project, both_switched
+):
+    keyframes = live_queue.enqueue_run(live_project, 1, "redo", step="keyframe", remake=remake(*ALL, model=KEYFRAMES))
+    videos = live_queue.enqueue_run(live_project, 1, "redo", step="video", remake=remake(*ALL))
+    # Shot 1's was made, and the person has gone back to the take before it.
+    with live_sessions.begin() as session:
+        made = [{"step": "keyframe", "scene": 1, "shot": "shot_01"}]
+        session.execute(update(JobRow).where(JobRow.id == keyframes.id).values(progress=made))
+    live_queue.finish(keyframes.id, "failed", "It failed")
+
+    assert live_queue.unmade(videos) == [Action("keyframe", Target.for_shot(1, each)) for each in SHOTS[1:]]
+
+
+def test_nothing_waits_for_an_output_a_job_will_leave(pipeline, queue, unwaiting_worker, project_id, kit, switched):
+    """A video uploaded while a job is to make it again isn't replaced, so its lip sync needn't wait for that job."""
+    queue.enqueue_run(project_id, 1, "redo", step="video", remake=remake(("shot_01", 1), ("shot_02", 1)))
+    # On another worker, busy with the first shot's.
+    queue.claim("another-worker")
+    # Longer than the one there was, so the lip sync is out of date.
+    longer = kit_video(VideoInput(prompt="Mine", aspect_ratio="16:9", duration_seconds=8))
+    pipeline.upload(project_id, 1, "video", longer, shot="shot_02", duration_seconds=8)
+    queue.enqueue_run(project_id, 1, "run", step="lipsync", shot="shot_02")
+
+    assert unwaiting_worker.run_job().status == "succeeded"
+    assert len(kit.calls_of(ModelType.LIPSYNC)) == 1
+
+
 # What the status says
 
 
@@ -291,33 +492,28 @@ def test_the_status_says_what_another_model_made_and_what_is_made_from_it(pipeli
     assert other_models(pipeline, project_id) == {("video", each): BY_ANOTHER for each in SHOTS}
     assert set(states(pipeline, project_id, 1, "video").values()) == {"done"}
 
-    def videos(*shots):
-        return [Action("video", Target.for_shot(1, each)) for each in shots]
-
-    made_from = {(each.step, each.target.effect or each.target.shot): each.made_from_other_model
-                 for each in pipeline.status(project_id, 1) if each.made_from_other_model}
-    assert made_from == {
-        **{("lipsync", each): videos(each) for each in SHOTS},
-        ("subtitles", None): videos(*SHOTS),
-        ("assembly", None): videos(*SHOTS),
-    }
+    made_from = {(each.step, each.target.shot): each.made_from for each in pipeline.status(project_id, 1)}
+    assert made_from["video", "shot_02"] == [
+        "script", "voice/shot_02", "keyframe/shot_02", "reference_image/character/hero",
+        "reference_image/location/town",
+    ]
+    assert made_from["reference_image", None] == []
+    assert "video/shot_02" in made_from["lipsync", "shot_02"]
 
 
-def test_what_its_made_from_is_followed_through_others(pipeline, project_id, made):
-    switch(pipeline, project_id, "keyframe", ModelType.IMAGE)
+def test_what_goes_out_of_date_can_be_followed_from_what_each_is_made_from(pipeline, project_id, switched):
+    """What's made from an output, by the status, directly or through others, is what its dependents are."""
+    statuses = {status.target.slot_key(status.step): status for status in pipeline.status(project_id, 1)}
 
-    behind = status_of(pipeline, project_id, "lipsync", "shot_02").made_from_other_model
+    def behind(key: str) -> set[str]:
+        direct = {each for each in statuses[key].made_from if each in statuses}
+        return direct.union(*map(behind, direct))
 
-    assert behind == [Action("keyframe", Target.for_shot(1, "shot_02"))]
-
-
-def test_what_it_says_goes_out_of_date_does(pipeline, queue, unwaiting_worker, project_id, kit, switched):
-    """What's made from a video made again, by the status, is what its dependents are."""
-    said = {Action(each.step, each.target) for each in pipeline.status(project_id, 1)
-            if Action("video", Target.for_shot(1, "shot_02")) in each.made_from_other_model
-            and each.selected is not None}
-    assert said == {Action(each.step, each.target) for each in pipeline.dependents(project_id, 1, "video",
-                                                                                  shot="shot_02")}
+    for asked in ("video/shot_02", "keyframe/shot_02", "voice/shot_01"):
+        step, in_shot = asked.split("/")
+        said = {key for key, status in statuses.items() if status.selected is not None and asked in behind(key)}
+        assert said == {each.target.slot_key(each.step)
+                        for each in pipeline.dependents(project_id, 1, step, shot=in_shot)}
 
 
 def test_a_take_of_the_new_model_isnt_another_models(pipeline, project_id, switched):
@@ -453,6 +649,32 @@ def test_asking_the_api_for_one(client, worker, project_id, kit, switched):
     worker.run_once()
     job = client.get(f"/jobs/{queued.json()['id']}").json()
     assert (job["status"], job["remake"], paid(kit)) == ("succeeded", kept, 1)
+
+
+def test_the_api_refuses_one_while_a_run_of_the_scene_goes_on(client, queue, pipeline, project_id, switched):
+    """It would go on to make, and pay for, what the new takes put out of date."""
+    asked = {"action": "redo", "step": "video", "remake": {"model": NEW, "outputs": [{"shot": "shot_01", "take": 1}]}}
+    pipeline.new_scene(project_id)
+    queue.enqueue_run(project_id, 2, "run_all")
+    assert client.post(SCENE_1 + "/jobs", json=asked).status_code == 202
+    run = queue.enqueue_run(project_id, 1, "run_all")
+
+    refusal = client.post(SCENE_1 + "/jobs", json=asked)
+
+    said = "Wait until the run of the {} is done: it would make, and pay for, what the new takes put out of date"
+    assert (refusal.status_code, refusal.json()["detail"]) == (409, said.format("scene"))
+    # What a job makes without naming outputs is as it was.
+    one = {"action": "redo", "step": "video", "shot": "shot_01"}
+    assert client.post(SCENE_1 + "/jobs", json=one).status_code == 202
+    pipeline.set_workflow(project_id, "commercial")
+    assert client.post(SCENE_1 + "/jobs", json=asked).json()["detail"] == said.format("spot")
+
+    # Asked to stop, it makes nothing more.
+    while queue.get(run.id).status == "queued":
+        queue.claim("another-worker")
+    assert client.post(SCENE_1 + "/jobs", json=asked).status_code == 409
+    queue.request_cancel(run.id)
+    assert (queue.get(run.id).status, client.post(SCENE_1 + "/jobs", json=asked).status_code) == ("running", 202)
 
 
 @pytest.mark.parametrize("asked", [

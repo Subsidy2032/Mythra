@@ -71,6 +71,10 @@ class ProjectBusyError(Exception):
     """A job is generating something an edit can't be saved beside (see JobQueue.ensure_editable)."""
 
 
+class SceneRunGoesOnError(Exception):
+    """A run of the whole scene isn't done, so it would go on from what a redo that names its outputs makes."""
+
+
 class DailyLimitError(Exception):
     """A model's limit per day is used up, so a generation can't start until it frees up."""
 
@@ -154,13 +158,15 @@ class Job(Record):
 
     def covers(self, action: Action, needs_work: bool) -> bool:
         """Whether the job, unfinished, may still work on an output (needs_work: whether the output needs work now):
-        what it runs, as far as the output needs it. It's covers() in client/src/lib/scene-board.ts, for the server,
-        but for a job asked to cancel: the board counts that one only for what it's generating, since it starts
-        nothing more (JobQueue.start_generation), and this counts all it runs until it ends. A scene run's look reads
-        what's being generated before it reads the jobs, and only once (Worker._candidates), so an image that such a
-        job started on another worker between the two, just before it was asked to cancel, is seen as coming only
-        through this. (Worker._claim reads what's being generated again after the jobs, so there it's found as being
-        made, unless it also ended in between.) Counting the job until it ends only makes a later job wait."""
+        what it runs, as far as the output needs it. A redo that names its outputs makes one only while the take it's to
+        replace is in use, which this isn't given: JobQueue.leaves has those it won't make. But for that, it's covers()
+        in client/src/lib/scene-board.ts, for the server, and for a job asked to cancel: the board counts that one only
+        for what it's generating, since it starts nothing more (JobQueue.start_generation), and this counts all it runs
+        until it ends. A scene run's look reads what's being generated before it reads the jobs, and only once
+        (Worker._candidates), so an image that such a job started on another worker between the two, just before it was
+        asked to cancel, is seen as coming only through this. (Worker._claim reads what's being generated again after
+        the jobs, so there it's found as being made, unless it also ended in between.) Counting the job until it ends
+        only makes a later job wait."""
         if _action_fields(action) in self.progress:
             return False
         target = action.target
@@ -231,6 +237,8 @@ class JobQueue:
         steps those are is kept on the job as it's queued, so nothing that changes meanwhile has it make one.
 
         remake: which of the step's outputs a redo makes again, each only while it's as the person who asked saw it.
+        Refused (SceneRunGoesOnError) while a run of everything in the scene isn't done: it would make, and pay for,
+        what the new takes put out of date, which the person wasn't told of.
 
         Only the arguments' shape is checked; whether the shot exists is up to the scene's script when the job runs.
         The API takes a shot and an effect only as IDs (RunRequest), so neither is longer than a job's row holds.
@@ -249,7 +257,13 @@ class JobQueue:
             params |= _params(remake=remake)
         with self.sessions.begin() as session:
             _require_project(session, project_id)
+            # Locks the scene's row, so no run of it is queued between the look for one and this job.
             _require_scene(session, project_id, scene)
+            if remake is not None and _scene_runs(session, project_id, scene):
+                raise SceneRunGoesOnError(
+                    f"Wait until the run of the {names().scene} is done: it would make, and pay for, what the new "
+                    f"takes put out of date"
+                )
             row = JobRow(project_id=project_id, scene_number=scene, kind=kind, step=step, shot=shot, effect=effect,
                          params=params, user_id=user_id)
             return self._add(session, row)
@@ -374,6 +388,31 @@ class JobQueue:
         ).order_by(JobRow.id)
         with self.sessions() as session:
             return [change for change in _jobs(session, session.scalars(query)) if _left_as_it_was(session, change)]
+
+    def unmade(self, job: Job) -> list[Action]:
+        """The outputs named by the redos a job was queued behind (Job.remake) that those ended without making since,
+        failed or cancelled, as long as the take to be replaced is still in use: the job wasn't to be made from that one
+        either (see Worker._claim). Whoever stopped such a redo doesn't want what they'd asked for after it paid for
+        from the takes there were; what they ask for once it's stopped is made from those."""
+        query = select(JobRow).where(
+            JobRow.project_id == job.project_id,
+            JobRow.status.in_(("failed", "cancelled")),
+            JobRow.kind == "redo",
+            JobRow.id < job.id,
+            JobRow.finished_at > job.created_at,
+        ).order_by(JobRow.id)
+        with self.sessions() as session:
+            ended = _jobs(session, session.scalars(query))
+            return [output for each in ended for output in _still_to_replace(session, each)]
+
+    def leaves(self, jobs: Iterable[Job]) -> set[tuple[int, Action]]:
+        """Of the outputs that jobs named to make again (Job.remake), those each won't make as things are, with the
+        job's ID: it made them, or another take than the one to replace is in use."""
+        with self.sessions() as session:
+            return {
+                (job.id, output) for job in jobs if job.remake is not None
+                for output in set(_named(job)) - set(_still_to_replace(session, job))
+            }
 
     def generations(self, project_id: str) -> list[tuple[int, Action]]:
         """What the project's jobs are generating now, as (job ID, action), in the order they started."""
@@ -689,6 +728,41 @@ def _generation_action(row: GenerationRow) -> Action:
         image=row.asset_image,
     )
     return Action(row.step, target)
+
+
+def _named(job: Job) -> list[Action]:
+    """The outputs a redo names to make again (Job.remake); none for any other job."""
+    if job.remake is None:
+        return []
+    step = required(job.step, f"{job.kind} job {job.id} has no step")
+    return [Action(step, Target(scene=job.scene, shot=each.shot, effect=each.effect)) for each in job.remake.outputs]
+
+
+def _still_to_replace(session: Session, job: Job) -> list[Action]:
+    """Those of them the job hasn't made, whose take in use is still the one it's to replace."""
+    if job.remake is None:
+        return []
+    slots = select(SlotRow.shot, SlotRow.effect, SlotRow.selected).where(
+        SlotRow.project_id == job.project_id, SlotRow.scene_number == job.scene, SlotRow.step == job.step
+    )
+    in_use = {(slot.shot, slot.effect): slot.selected for slot in session.execute(slots)}
+    takes: dict[tuple[str | None, str | None], int] = {
+        (each.shot, each.effect): each.take for each in job.remake.outputs
+    }
+    return [
+        output for output in _named(job)
+        if _action_fields(output) not in job.progress
+        and in_use.get(at := (output.target.shot, output.target.effect)) == takes[at]
+    ]
+
+
+def _scene_runs(session: Session, project_id: str, scene: int) -> bool:
+    """Whether a run of everything in a scene is queued or goes on. One asked to cancel starts nothing more."""
+    running = select(JobRow.id).where(
+        JobRow.project_id == project_id, JobRow.scene_number == scene, JobRow.kind == "run_all",
+        JobRow.status.not_in(FINISHED), JobRow.cancel_requested.is_(False),
+    )
+    return session.scalar(running.limit(1)) is not None
 
 
 def _left_as_it_was(session: Session, change: Job) -> bool:

@@ -29,7 +29,7 @@ from server.deployment.demo import (
 )
 from server.logs import configure_logging, log_event
 from server.production import failures
-from server.production.jobs import JobFinishedError, JobQueue, ProjectBusyError
+from server.production.jobs import JobFinishedError, JobQueue, ProjectBusyError, SceneRunGoesOnError
 from server.production.pipeline import Pipeline, StepNotReadyError
 from server.production.steps.base_step import StepError
 from server.production.store import ConcurrentEditError
@@ -50,6 +50,7 @@ ERROR_STATUS: dict[type[Exception], int] = {
     ConcurrentEditError: 409,
     ProjectBusyError: 409,
     JobFinishedError: 409,
+    SceneRunGoesOnError: 409,
     TooManyGuestsError: 429,
     DemoFullError: 503,
 }

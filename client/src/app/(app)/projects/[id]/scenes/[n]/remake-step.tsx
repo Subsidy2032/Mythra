@@ -16,6 +16,9 @@ import { useRun } from "../../use-run";
 import { runScene } from "./actions";
 import styles from "./scene.module.css";
 
+// With more outputs than these, they can be ticked or unticked together.
+const FEW = 4;
+
 /**
  * The ↻ beside a step some of whose outputs in use another model made: it lists them, each with a tick and what a take
  * costs with the step's model now, says what the new takes can put out of date, and makes those ticked again as one job.
@@ -120,6 +123,15 @@ export function RemakeStep({
               </span>
             </label>
           ))}
+          {outputs.length > FEW && (
+            <button
+              type="button"
+              className={styles.link}
+              onClick={() => setUnticked(chosen.length ? outputs.map(({ key }) => key) : [])}
+            >
+              {chosen.length ? "Untick all" : "Tick all"}
+            </button>
+          )}
         </fieldset>
         {price && (
           <p>{cost.unknown === chosen.length ? "What that costs isn't known." : `That's ${price}, at one take of each.`}</p>

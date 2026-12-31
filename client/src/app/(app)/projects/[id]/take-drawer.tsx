@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type P
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { ModelOptions } from "@/components/model-options";
+import { useNames } from "@/components/names";
 import { StateBadge } from "@/components/state-badge";
 import type {
   ApiModelChoice,
@@ -1417,6 +1418,7 @@ function ModelChoice({
   title?: string;
   onChoose: (model: ApiModelChoice) => void;
 }) {
+  const names = useNames();
   const chosenKey = chosen ? modelKey({ platform: chosen.platform, modelId: chosen.model_id }) : "";
   const keyOf = (model: Model) => modelKey({ platform: model.platform, modelId: model.id });
   const offered = !chosen || models.some((model) => keyOf(model) === chosenKey);
@@ -1447,7 +1449,7 @@ function ModelChoice({
         The next take is the new model&apos;s. Takes made stay in use, unless the new model is asked something else (such
         as fewer reference images or other clip lengths), which makes them out of date.
         {(step.scope === "shot" || step.scope === "effect") &&
-          " To make a scene's again with the new model, use ↻ by the step, over the scene's shots."}
+          ` To make a ${names.scene}'s again with the new model, use ↻ by the step, over the ${names.scene}'s shots.`}
       </p>
     </div>
   );

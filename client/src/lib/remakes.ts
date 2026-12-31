@@ -1,6 +1,6 @@
-import type { Editing, Job, OutputCost, RunRequest, SlotStatus, StepInfo, Target } from "@/lib/api";
+import type { Editing, Job, OutputCost, RunRequest, StepInfo, Target } from "@/lib/api";
 import type { SceneLabels } from "@/lib/numbering";
-import { boardOutputs, outputKey, type Board } from "@/lib/scene-board";
+import { boardOutputs, outputKey, type Board, type Cell } from "@/lib/scene-board";
 
 // Making a step's outputs again that another model made (SlotStatus.other_model): what the ↻ beside a step offers, and
 // what's said of the outputs ticked before anything is made.
@@ -8,8 +8,9 @@ import { boardOutputs, outputKey, type Board } from "@/lib/scene-board";
 /**
  * One of the outputs offered: what it's called in its scene ("Shot 2, Effect 1"), the take in use that a new one is to
  * replace and the model that made it, and what a take costs with the step's model now (null when that isn't known).
- * edited: whether the take is a shot's clip that was edited by hand. behind: the steps of what it's made from that
- * another model made too and that can be made again the same way, by label in the steps' order.
+ * edited: whether the take is a shot's clip that was edited by hand. behind: the steps of what it's made from, directly
+ * or through others, that another model made too and that are made again on their own, by label in the steps' order: a
+ * shot's or a sound effect's (with their step's ↻), and reference images and sets (from their takes).
  */
 export type RemakeOutput = {
   key: string;
@@ -41,9 +42,9 @@ const perShot = (step: StepInfo) => step.scope === "shot" || step.scope === "eff
 /**
  * What the ↻ beside a step offers to make again, in the script's order; null for nothing. Only a step with an output
  * for each shot or sound effect has one: what a scene has one of is made again from its takes. An output a job has isn't
- * offered, and one that isn't ready, or is made from something that needs work, is only counted (later): made now, it
- * would be made, and paid for, again after that. costs: the scene's outputs' costs by key. picture: the step whose takes
- * the editor's changes belong to.
+ * offered, and one that isn't ready, or is made from something that needs work, or that a job is making or is to make, is
+ * only counted (later): made now, it would be made, and paid for, again after that. costs: the scene's outputs' costs
+ * by key. picture: the step whose takes the editor's changes belong to.
  */
 export function remakeOffer(
   board: Board,
@@ -59,13 +60,21 @@ export function remakeOffer(
   const others = board.shots
     .flatMap((row) => row.cells[step.name] ?? [])
     .filter(({ state, status }) => state === "done" && status.other_model);
-  const now = others.filter(({ status }) => status.ready && !status.remade_after.length);
+  const all = new Map([...board.references, ...boardOutputs(board)].map((cell) => [cell.key, cell]));
+  const underWay = ({ state }: Cell) => state === "queued" || state === "making";
+  const now = others.filter(
+    (cell) => cell.status.ready && !cell.status.remade_after.length && !sourcesOf(cell, all).some(underWay),
+  );
   if (!now.length) return null;
-  const labelsOf = (status: SlotStatus) =>
-    board.shotSteps
-      .filter((each) => each.name !== step.name && status.made_from_other_model.some((source) => source.step === each.name))
-      .map(({ label }) => label);
-  const outputs = now.map(({ key, status }): RemakeOutput => {
+  const labelsOf = (cell: Cell) => {
+    const steps = new Set(sourcesOf(cell, all).filter(({ status }) => status.other_model).map(({ status }) => status.step));
+    return board.progress
+      .filter((each) => each.step.name !== step.name && steps.has(each.step.name))
+      .filter((each) => perShot(each.step) || each.step.scope === "asset")
+      .map((each) => each.step.label);
+  };
+  const outputs = now.map((cell): RemakeOutput => {
+    const { key, status } = cell;
     const { shot, effect } = status.target;
     const take = status.selected!;
     return {
@@ -77,19 +86,34 @@ export function remakeOffer(
       madeBy: status.other_model!.made_by,
       perTake: costs.get(key)?.per_take ?? null,
       edited: step.name === picture && !!editing.shots[shot!]?.[take],
-      behind: labelsOf(status),
+      behind: labelsOf(cell),
     };
   });
   const offered = new Set(outputs.map(({ key }) => key));
   const madeFrom = boardOutputs(board)
     .filter(({ status }) => status.state === "done")
-    .map(({ status }) => ({
-      step: status.step,
-      target: status.target,
-      from: status.made_from_other_model.map(outputKey).filter((key) => offered.has(key)),
+    .map((cell) => ({
+      step: cell.status.step,
+      target: cell.status.target,
+      from: sourcesOf(cell, all).map(({ key }) => key).filter((key) => offered.has(key)),
     }))
     .filter(({ from }) => from.length > 0);
   return { step: step.name, model: now[0].status.other_model!.now, outputs, later: others.length - now.length, madeFrom };
+}
+
+/** What an output is made from, directly or through others (SlotStatus.made_from), of the outputs in all, by key. */
+function sourcesOf(output: Cell, all: Map<string, Cell>): Cell[] {
+  const found = new Set<Cell>();
+  const ahead = [output];
+  for (let cell = ahead.pop(); cell; cell = ahead.pop()) {
+    for (const key of cell.status.made_from) {
+      const source = all.get(key);
+      if (!source || found.has(source)) continue;
+      found.add(source);
+      ahead.push(source);
+    }
+  }
+  return [...found];
 }
 
 /** What new takes of the outputs chosen (by key) can put out of date: what's made from them, but for themselves. */

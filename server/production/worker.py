@@ -10,10 +10,12 @@ MYTHRA_WORKER_POLL_SECONDS setting.
 A target waits, rather than starts, while one of its dependencies is being generated, or may still be by a job queued
 before its own: "redo the keyframe", then "make the video", makes the video from the new keyframe. If that job is a
 change of a take and fails, the target fails too, rather than be made, and paid for, from the take the change was to
-replace. A failure or a cancel stops a job from starting more targets; those it started finish, since they're paid for.
-A cancel does so from the moment it's answered: whatever the worker last read of the job, the queue refuses to start a
-target of one asked to cancel (JobQueue.start_generation). A job asked to cancel ends cancelled only when that left
-something of it unmade (Worker._left_undone): when what it was making was the last of it, it ends succeeded.
+replace. So it does when that job is a redo that named the outputs it was to make again (Job.remake) and ended without
+this one, failed or stopped. A failure or a cancel stops a job from starting more targets; those it started finish,
+since they're paid for. A cancel does so from the moment it's answered: whatever the worker last read of the job, the
+queue refuses to start a target of one asked to cancel (JobQueue.start_generation). A job asked to cancel ends cancelled
+only when that left something of it unmade (Worker._left_undone): when what it was making was the last of it, it ends
+succeeded.
 
 No job but a change of a take starts an output its step refuses to make as things are (Readiness.refused, and
 Pipeline.scene_work for a scene run), or one that isn't ready and has nothing to wait for (Readiness.blockers: what it's
@@ -84,7 +86,7 @@ from server.production.pipeline import (
     StepNotReadyError,
     StepPutOffError,
 )
-from server.production.states import NEEDS_WORK
+from server.production.states import NEEDS_WORK, SlotState
 from server.production.steps.registry import step_label
 from server.production.store import SceneNotFoundError
 from server.production.target import Action
@@ -104,6 +106,16 @@ SWEEP_EVERY = timedelta(minutes=10)
 STOPPED_WAITING = (
     "Mythra's worker was stopped while this, or a job before it, waited for a provider that takes no more requests for "
     "now. Run it again."
+)
+
+# Why an output isn't made from another's take in use (kept), which a job before its own was to replace: a change of it
+# failed, or a redo that named it (Job.remake) ended without it.
+CHANGE_FAILED = (
+    "The change of {kept} failed, so {output} wasn't made from the take before it. Run {again} again to use that take."
+)
+NOT_MADE_AGAIN = (
+    "The job that was to make {kept} again ended without it, so {output} wasn't made from the take there is. Run "
+    "{again} again to use that take."
 )
 
 
@@ -460,12 +472,12 @@ class Worker:
         """Start generations of the candidates that can start now (adding them to claimed, for the caller to run, each
         with what it may ask of models), returning those that wait and why. Those that can't be made as things are,
         since their step refuses to or they aren't ready with nothing to wait for, are noted on the run (held_back), as
-        is all it leaves out for them (left_out). A target that waited for a change of a take that failed raises
-        StepFailedError, as does one of a redo that names another model than its step's now (Job.remake), and one whose
-        model's limit for the day is used up fails, which all stop the job. The limit is recorded on the output, unless
-        the job is a change of one of its takes, which leaves it as it was. A job asked to cancel since the worker last
-        read it starts nothing more here: the queue refuses its next target (CancelRequestedError), which is noted on
-        the run (cancelled), and what it claimed before that is still run."""
+        is all it leaves out for them (left_out). A target that waited for a take that was to be replaced and wasn't
+        (_not_replaced) raises StepFailedError, as does one of a redo that names another model than its step's now
+        (Job.remake), and one whose model's limit for the day is used up fails, which all stop the job. The limit is
+        recorded on the output, unless the job is a change of one of its takes, which leaves it as it was. A job asked
+        to cancel since the worker last read it starts nothing more here: the queue refuses its next target
+        (CancelRequestedError), which is noted on the run (cancelled), and what it claimed before that is still run."""
         job = run.job
         in_flight = {action for _, action in self.queue.generations(job.project_id)}
         unfinished = self.queue.for_project(job.project_id, ("queued", "running"))
@@ -481,7 +493,12 @@ class Worker:
             if other.project_id == job.project_id
         ]
         # Read after the unfinished jobs, so a change that fails between the two looks isn't missed.
-        failed_changes = self._failed_changes(run)
+        not_replaced = self._not_replaced(run)
+        # What of the outputs they name earlier jobs won't make, since another take is in use by now.
+        left = self.queue.leaves([*earlier, *stopped])
+
+        def covers(other: Job, output: Action, state: SlotState) -> bool:
+            return other.covers(output, state in NEEDS_WORK) and (other.id, output) not in left
 
         def blocker(action: Action) -> str | None:
             """Why the action waits for a dependency being made, or one that an earlier job may still remake."""
@@ -500,26 +517,23 @@ class Worker:
                     run.pending is not None and dep in run.pending and (run.redo or state in NEEDS_WORK)
                 ):
                     return f"Waits for {said(dep)}, which this job makes first"
-                if any(other.covers(dep, state in NEEDS_WORK) for other in stopped):
+                if any(covers(other, dep, state) for other in stopped):
                     # It won't be made, and this would use, and pay for something made from, what's there from before.
                     raise self._stop_waiting(job)
-                other = next((other for other in earlier if other.covers(dep, state in NEEDS_WORK)), None)
+                other = next((other for other in earlier if covers(other, dep, state)), None)
                 if other is not None:
                     return f"Waits for job {other.id}, which may remake {said(dep)}"
-                changed = failed_changes.get(dep)
-                if changed is not None and state not in NEEDS_WORK:
-                    # It would be made, and paid for, from the take the change was to replace. (One that needs work
-                    # can't be used as it is anyway, which is said below.)
+                kept = not_replaced.get(dep)
+                if kept is not None and state not in NEEDS_WORK:
+                    # It would be made, and paid for, from the take that was to be replaced. (One that needs work can't
+                    # be used as it is anyway, which is said below.)
                     # Said twice: naming the output, and for where it's named already (a job's failure in parts), as
-                    # "this", since "it" would be the change.
-                    told = (
-                        "The change of {changed} failed, so {output} wasn't made from the take before it. Run {again} "
-                        "again to use that take."
-                    )
+                    # "this", since "it" would be the other one.
+                    output, told = kept
                     raise StepFailedError(
-                        told.format(changed=said(changed), output=said(action), again="it"),
+                        told.format(kept=said(output), output=said(action), again="it"),
                         output=action,
-                        reason=told.format(changed=said(changed), output="this", again="this"),
+                        reason=told.format(kept=said(output), output="this", again="this"),
                     )
             return None
 
@@ -621,21 +635,26 @@ class Worker:
         self._stopped_waiting.add(job.id)
         return StepFailedError(STOPPED_WAITING)
 
-    def _failed_changes(self, run: _Run) -> dict[Action, Action]:
-        """What the job isn't made from as it is, each with the output whose change failed while the job was queued
-        behind it: that output, and for a scene run, which waits for what's behind a reference image or set too (see
-        _candidates), what its scene made from one of those, directly or through others. Nothing for a change, which
-        is made from its own take."""
-        found: dict[Action, Action] = {}
+    def _not_replaced(self, run: _Run) -> dict[Action, tuple[Action, str]]:
+        """What the job isn't made from as it is, each with the output whose take in use a job before it was to replace
+        and didn't, while this one was queued behind it, and how that's told (CHANGE_FAILED, NOT_MADE_AGAIN): that
+        output itself, whose change failed or which a redo named and ended without (JobQueue.unmade); and after a failed
+        change, for a scene run, which waits for what's behind a reference image or set too (see _candidates), what its
+        scene made from one of those, directly or through others. Nothing for a change, which is made from its own
+        take."""
+        found: dict[Action, tuple[Action, str]] = {}
         if not run.needs_ready:
             return found
         job = run.job
+        for output in self.queue.unmade(job):
+            found[output] = (output, NOT_MADE_AGAIN)
         for change in self.queue.failed_changes(job):
             changed = change.change_action()
-            found[changed] = changed
+            found[changed] = (changed, CHANGE_FAILED)
             if run.pending is None and changed.target.is_asset:
                 scene = required(job.scene, "A scene run has a scene")
-                found |= dict.fromkeys(self.pipeline.made_from(job.project_id, scene, changed), changed)
+                behind = self.pipeline.made_from(job.project_id, scene, changed)
+                found |= dict.fromkeys(behind, (changed, CHANGE_FAILED))
         return found
 
     def _set_waiting(self, run: _Run, waits: list[tuple[Action, str]]) -> None:
@@ -692,10 +711,11 @@ class Worker:
                                               references=job.references, shots=job.shots,
                                               keep_as_rule=job.keep_as_rule, if_current=job.if_current,
                                               user_id=job.user_id, use=use)
+                    done = True
                 else:
-                    self.pipeline.run_target(job.project_id, job.scene, action, redo=redo,
-                                             instead_of=_replaces(job, action), user_id=job.user_id, use=use)
-            done = True
+                    # Not one it left after all, as one that a redo names can be.
+                    done = self.pipeline.run_target(job.project_id, job.scene, action, redo=redo,
+                                                    instead_of=_replaces(job, action), user_id=job.user_id, use=use)
         except OtherModelError as error:
             with log_context(job=job.id, project=job.project_id, scene=job.scene):
                 log_event(logger, logging.INFO, "to be looked at again", step=action.step,

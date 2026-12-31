@@ -19,14 +19,15 @@ function status(name: string, target: Partial<Target> = {}, fields: Partial<Slot
   return {
     ...{ step: name, target: { ...NO_TARGET, ...target }, state: "done", ready: true, takes: 1, selected: 1, message: null },
     ...{ needs: null, refusal: null, settings: {}, seed: null, seed_from: null, waits_for: [], remade_after: [] },
-    ...{ other_model: null, made_from_other_model: [] },
+    ...{ other_model: null, made_from: [] },
     ...fields,
   };
 }
 
 const video = (shot: string, fields: Partial<SlotStatus> = {}) => status("video", { shot }, { other_model: OTHER, ...fields });
 const output = (name: string, shot: string) => ({ step: name, target: { ...NO_TARGET, shot } });
-const videos = (...shots: string[]) => ({ made_from_other_model: shots.map((shot) => output("video", shot)) });
+const madeFrom = (...keys: string[]) => ({ made_from: keys });
+const videos = (...shots: string[]) => madeFrom(...shots.map((shot) => `video/${shot}`));
 
 const SCRIPT = {
   shots: SHOTS.map((id) => ({ id, sounds: id === "shot_01" ? [{ id: "sfx_01" }] : [] })),
@@ -92,6 +93,33 @@ describe("what's offered to be made again", () => {
     expect(offer([video("shot_03", { remade_after: [stale] })])).toBeNull();
   });
 
+  it("isn't made from what a job is to make, directly or through others, whichever model made that", () => {
+    const keyframe = (shot: string) => status("keyframe", { shot }, madeFrom("reference_image/character/mara"));
+    const mara = status("reference_image", { scene: null, asset_kind: "character", asset_id: "mara" });
+    const lipsync = (shot: string) => status("lipsync", { shot }, { other_model: OTHER, ...videos(shot) });
+    const scene = [
+      mara, keyframe("shot_01"), keyframe("shot_02"),
+      status("video", { shot: "shot_01" }, madeFrom("keyframe/shot_01")),
+      status("video", { shot: "shot_02" }, madeFrom("keyframe/shot_02")),
+      lipsync("shot_01"), lipsync("shot_02"),
+    ];
+    const left = (...jobs: Parameters<typeof buildBoard>[3]) => {
+      const offered = offer(scene, { name: "lipsync", jobs });
+      return [keys(offered), offered?.later];
+    };
+
+    expect(left()).toEqual([["lipsync/shot_02", "lipsync/shot_01"], 0]);
+    const again = apiJob({ kind: "redo", step: "keyframe", shot: "shot_02" });
+    expect(left(again)).toEqual([["lipsync/shot_01"], 1]);
+    const making = { step: "keyframe", scene: 1, shot: "shot_02" };
+    expect(left({ ...again, status: "running", current: [making] })).toEqual([["lipsync/shot_01"], 1]);
+    // Mara's image is behind both, so there's nothing to offer until it's made.
+    const image = { asset_kind: "character", asset_id: "mara" } as const;
+    expect(left(apiJob({ kind: "generate_asset", scene: null, step: "reference_image", ...image }))).toEqual([
+      undefined, undefined,
+    ]);
+  });
+
   it("is only for a step with an output for each shot or sound effect", () => {
     expect(offer([status("music", {}, { other_model: OTHER })], { name: "music" })).toBeNull();
     expect(offer([status("script", {}, { other_model: OTHER })], { name: "script" })).toBeNull();
@@ -129,25 +157,30 @@ describe("what's said of the outputs ticked", () => {
   it("puts out of date a keyframe drawn with another, unless it's made again itself", () => {
     const keyframe = (shot: string, fields: Partial<SlotStatus> = {}) =>
       status("keyframe", { shot }, { other_model: OTHER, ...fields });
-    const drawnWith = { made_from_other_model: [output("keyframe", "shot_01")] };
+    const drawnWith = madeFrom("keyframe/shot_01");
     const offered = offer([keyframe("shot_01"), keyframe("shot_02", drawnWith)], { name: "keyframe" })!;
 
     expect(putOutOfDate(offered, ["keyframe/shot_01"]).map(outputKey)).toEqual(["keyframe/shot_02"]);
     expect(putOutOfDate(offered, ["keyframe/shot_01", "keyframe/shot_02"])).toEqual([]);
   });
 
-  it("names the steps behind them that another model made too, but not those the strip can't make again", () => {
-    const script = { step: "script", target: NO_TARGET };
-    const behind = (shot: string, ...names: string[]) =>
-      video(shot, { made_from_other_model: [script, ...names.map((name) => output(name, shot))] });
+  it("names the steps behind them that another model made too, reference images as well, but not the script", () => {
+    const image = status("reference_image", { scene: null, asset_kind: "character", asset_id: "mara" }, { other_model: OTHER });
+    const own = status("reference_image", { scene: null, asset_kind: "location", asset_id: "tower" });
     const offered = offer([
+      status("script", {}, { other_model: OTHER }),
+      image,
+      own,
       status("voice", { shot: "shot_01" }, { other_model: OTHER }),
-      status("keyframe", { shot: "shot_01" }, { other_model: OTHER }),
-      behind("shot_01", "voice"),
-      behind("shot_02", "keyframe", "voice"),
+      status("voice", { shot: "shot_02" }),
+      status("keyframe", { shot: "shot_02" }, madeFrom("script", "reference_image/character/mara")),
+      video("shot_01", madeFrom("script", "voice/shot_01", "reference_image/location/tower")),
+      video("shot_02", madeFrom("script", "voice/shot_02", "keyframe/shot_02")),
     ])!;
 
-    expect(madeFirst(offered, ["video/shot_01", "video/shot_02"])).toEqual(["Voice", "Keyframe"]);
+    // Mara's image is behind Shot 1's video through its keyframe.
+    expect(madeFirst(offered, ["video/shot_01", "video/shot_02"])).toEqual(["Reference images", "Voice"]);
+    expect(madeFirst(offered, ["video/shot_02"])).toEqual(["Reference images"]);
     expect(madeFirst(offered, ["video/shot_01"])).toEqual(["Voice"]);
     expect(madeFirst(offered, [])).toEqual([]);
   });

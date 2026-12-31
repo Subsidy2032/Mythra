@@ -29,6 +29,7 @@ const PROJECT: ProjectInput = {
   tracks: [],
   documents: [],
   rules: [],
+  openedWith: [],
   narratorVoice: "",
   narratorVoiceSample: null,
   narratorVoiceConsent: false,

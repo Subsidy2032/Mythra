@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Model, ProjectRules } from "@/lib/api";
 import {
+  addedSince,
   changedSeeds,
   changedStepModels,
   chosenModel,
@@ -23,6 +24,7 @@ import {
   modelsInUse,
   nameWords,
   randomSeed,
+  savedItems,
   sizeError,
   stepModels,
   suggestionRequest,
@@ -62,6 +64,7 @@ const PROJECT: ProjectInput = {
   tracks: [],
   documents: [],
   rules: [],
+  openedWith: [],
   narratorVoice: "",
   narratorVoiceSample: null,
   narratorVoiceConsent: false,
@@ -226,8 +229,39 @@ describe("form data of a project being edited", () => {
       ],
       tracks: [track("Theme", null, { id: "theme" })],
       documents: [{ id: "brief", name: "Brief", text: "Quiet." }, { name: "Notes", text: "More." }],
+      openedWith: ["character/mara", "character/mara/side", "rule/Mara sits at the head.\nNobody smiles."],
     };
     expect(fromFormData(toFormData(input))).toEqual(input);
+  });
+});
+
+describe("what a project has saved", () => {
+  const lists = {
+    ...{ props: [], tracks: [], documents: [{ id: "brief", name: "Brief" }], rules: ["Nobody smiles."] },
+    characters: [
+      { id: "mara", name: "Mara", extraImages: [{ id: "side", label: "Side" }, { label: "Back" }] },
+      { name: "The Captain" },
+    ],
+    locations: [{ id: "pier", name: "Pier" }],
+  };
+
+  it("names the saved items, not the form's new ones", () => {
+    expect([...savedItems(lists)]).toEqual([
+      ["character/mara", "Mara"],
+      ["character/mara/side", 'Mara\'s image "Side"'],
+      ["location/pier", "Pier"],
+      ["document/brief", "Brief"],
+      ["rule/Nobody smiles.", "Nobody smiles."],
+    ]);
+  });
+
+  it("names what was added since, an added entry without its images", () => {
+    const known = [...savedItems(lists).keys()];
+    expect(addedSince(lists, known)).toEqual([]);
+    const [mara] = lists.characters;
+    const jonah = { id: "jonah", name: "Jonah", extraImages: [{ id: "wet", label: "Wet" }] };
+    const behind = { ...mara, extraImages: [...mara.extraImages!, { id: "behind", label: "Behind" }] };
+    expect(addedSince({ ...lists, characters: [behind, jonah] }, known)).toEqual(['Mara\'s image "Behind"', "Jonah"]);
   });
 });
 

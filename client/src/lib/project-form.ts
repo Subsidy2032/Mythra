@@ -112,6 +112,9 @@ export type ProjectInput = {
   documents: DocumentInput[];
   // What every script must keep to, in order (Project.rules), such as where each person sits at a table.
   rules: string[];
+  // What the project had when the form was opened, as savedItems names it; none for a new project. Saving deletes only
+  // what of it the form no longer has: what the project has besides was added since, by a script or in another tab.
+  openedWith: string[];
   // Like characters' voices: "" uses the platform's default voice.
   narratorVoice: string;
   narratorVoiceSample: File | null;
@@ -438,7 +441,7 @@ export function rulesProblem(rules: string[], limits: Pick<ProjectRules, "max_ru
  * .extra.<m>.label / .extra.<m>.description / .extra.<m>.image / .voice / .voice_sample / .voice_consent (and location,
  * and prop with .must_match, without .seed when it's set);
  * track.<n>.name / .description / .kind / .owner ("<kind>.<n>") / .seconds / .file; document.<n>.name / .text;
- * rule.<n>.text.
+ * rule.<n>.text; opened.<n>.item (what the form was opened with).
  * Saved items also have .id, and saved images .has_image.
  */
 export function toFormData(input: ProjectInput): FormData {
@@ -493,6 +496,7 @@ export function toFormData(input: ProjectInput): FormData {
     if (document.id) data.set(`document.${index}.id`, document.id);
   }
   for (const [index, rule] of input.rules.entries()) data.set(`rule.${index}.text`, rule);
+  for (const [index, item] of input.openedWith.entries()) data.set(`opened.${index}.item`, item);
   return data;
 }
 
@@ -576,6 +580,7 @@ export function fromFormData(data: FormData): ProjectInput {
       ...saved(`document.${index}`),
     })),
     rules: indexes("rule", "text").map((index) => text(`rule.${index}.text`)),
+    openedWith: indexes("opened", "item").map((index) => text(`opened.${index}.item`)),
     narratorVoice: text("narrator_voice"),
     narratorVoiceSample: file("narrator_voice_sample"),
     narratorVoiceConsent: data.get("narrator_voice_consent") === "on",
@@ -884,6 +889,37 @@ export function changedStepModels(
  */
 export function formChanged(start: ProjectInput, now: ProjectInput): boolean {
   return !sameValue(start, now);
+}
+
+type Listed = { id?: string; name: string; extraImages?: { id?: string; label: string }[] };
+/** The lists of a saved project, or of the form. */
+type Lists = Record<"characters" | "locations" | "props" | "tracks" | "documents", Listed[]> & { rules: string[] };
+
+/**
+ * The saved items of the lists, each with its name: "character/mara", "character/mara/side" for an extra image,
+ * "track/theme", "document/brief", and a rule by its text ("rule/Nobody smiles."), since it has no ID and no two are
+ * the same. The form's new items have no ID yet, so they aren't among them.
+ */
+export function savedItems({ characters, locations, props, tracks, documents, rules }: Lists): Map<string, string> {
+  const lists = { character: characters, location: locations, prop: props, track: tracks, document: documents };
+  const items = new Map<string, string>();
+  for (const [kind, list] of Object.entries(lists)) {
+    for (const { id, name, extraImages = [] } of list) {
+      if (!id) continue;
+      items.set(`${kind}/${id}`, name);
+      for (const image of extraImages) {
+        if (image.id) items.set(`${kind}/${id}/${image.id}`, `${name}'s image "${image.label}"`);
+      }
+    }
+  }
+  for (const rule of rules) items.set(`rule/${rule}`, rule);
+  return items;
+}
+
+/** The names of what the lists have besides what's known (by savedItems' keys); an added entry's images go unsaid. */
+export function addedSince(lists: Lists, known: string[]): string[] {
+  const added = new Map([...savedItems(lists)].filter(([item]) => !known.includes(item)));
+  return [...added].filter(([item]) => !added.has(item.slice(0, item.lastIndexOf("/")))).map(([, name]) => name);
 }
 
 /**

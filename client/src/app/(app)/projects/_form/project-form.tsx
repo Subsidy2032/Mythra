@@ -18,10 +18,12 @@ import { LeaveLink } from "@/components/leave-link";
 import { useLeaveWarning } from "@/components/leave-warning";
 import { RailLayout, type RailItem } from "@/components/rail";
 import { Section } from "@/components/section";
-import type { SaveState } from "@/lib/action-errors";
+import type { ProjectSaveState } from "@/lib/action-errors";
 import type { Model, ProjectRules, ResolvedWorkflow, Voice, Workflow } from "@/lib/api";
 import { newKey } from "@/lib/keys";
 import {
+  addedSince,
+  andList,
   chosenModel,
   commonAspectRatios,
   ENTRY_LABELS,
@@ -33,6 +35,7 @@ import {
   modelsByType,
   modelsInUse,
   pictureSoundProblem,
+  savedItems,
   speakingType,
   stepModels,
   suggestionRequest,
@@ -54,6 +57,7 @@ import {
   type TrackKind,
 } from "@/lib/project-form";
 import type { SavedEntry, SavedProject } from "@/lib/saved-project";
+import { EDITS_WAIT } from "@/lib/scene-board";
 
 import { resolveWorkflow } from "./actions";
 import { ModelChooser } from "./models";
@@ -219,7 +223,8 @@ function startingLists(saved: SavedProject | undefined, speech: SpeechModel | nu
  * form says so where a type's default is one, and a saved project that uses such a default goes on using it. seeds: a
  * new project's, to start with (a saved one has its own).
  * workflows: every workflow; workflow: the one it starts with, as it runs with the options it starts with. notice: what
- * to know before saving, over the buttons: a saved project's jobs, while any runs.
+ * to know before saving, over the buttons: a saved project's jobs, while any runs. waits: a script is being written, so
+ * the API would refuse a save.
  */
 export default function ProjectForm({
   models,
@@ -231,16 +236,18 @@ export default function ProjectForm({
   workflows,
   workflow: startingWorkflow,
   notice,
+  waits = false,
 }: {
   models: Model[];
   unoffered?: Model[];
   rules: ProjectRules;
-  action: (state: SaveState, data: FormData) => Promise<SaveState>;
+  action: (state: ProjectSaveState, data: FormData) => Promise<ProjectSaveState>;
   saved?: SavedProject;
   seeds?: Seeds;
   workflows: Workflow[];
   workflow: ResolvedWorkflow;
   notice?: ReactNode;
+  waits?: boolean;
 }) {
   const [state, dispatch, pending] = useActionState(action, undefined);
   const [title, setTitle] = useState(saved?.title ?? "");
@@ -273,6 +280,8 @@ export default function ProjectForm({
   const aspectRatios = offeredRatios.includes(aspectRatio) ? offeredRatios : [aspectRatio, ...offeredRatios];
   const [loudness, setLoudness] = useState(() => saved?.loudness ?? rules.loudness_standards[0]?.name ?? "");
   const [starting] = useState(() => startingLists(saved, speech));
+  // What the project had as the form opened; saved follows the project as it is now, as its jobs move on.
+  const [openedWith] = useState(() => (saved ? [...savedItems(saved).keys()] : []));
   const [characters, setCharacters] = useState<Entry[]>(starting.characters);
   const [locations, setLocations] = useState<Entry[]>(starting.locations);
   const [props, setProps] = useState<Entry[]>(starting.props);
@@ -316,6 +325,7 @@ export default function ProjectForm({
     tracks: tracks.map((track) => trackInput(track, owners)),
     documents,
     rules: projectRules.map(({ text }) => text),
+    openedWith,
     narratorVoice: narrator.voice,
     narratorVoiceSample: narrator.sample,
     narratorVoiceConsent: narrator.consent,
@@ -426,6 +436,10 @@ export default function ProjectForm({
   }
 
   const error = invalid ?? state?.error;
+  // What was added since the form was opened, other than by its own saves; not told during one, which may be adding it.
+  // A rule isn't named: it can be a paragraph.
+  const since =
+    saved && !pending ? addedSince({ ...saved, rules: [] }, [...openedWith, ...(state?.added ?? [])]) : [];
   // Back to the project's page, or home when there's no project yet.
   const cancelHref = saved ? `/projects/${encodeURIComponent(saved.id)}` : "/";
   const rail: RailItem[] = [
@@ -638,7 +652,16 @@ export default function ProjectForm({
             <RuleList rules={projectRules} onChange={setProjectRules} />
 
             <ActionBar
-              notice={notice}
+              notice={
+                <>
+                  {notice}
+                  {since.length > 0 && (
+                    <p role="status">
+                      Added since this was opened, and kept when you save: <bdi>{andList(since)}</bdi>.
+                    </p>
+                  )}
+                </>
+              }
               error={error}
               summary={
                 <>
@@ -650,7 +673,12 @@ export default function ProjectForm({
               <LeaveLink href={cancelHref} className={controls.secondary}>
                 Cancel
               </LeaveLink>
-              <button type="submit" className={controls.primary} disabled={pending}>
+              <button
+                type="submit"
+                className={controls.primary}
+                disabled={pending || waits}
+                title={waits ? EDITS_WAIT : undefined}
+              >
                 <Icon name="story" size={16} />
                 {saved ? (pending ? "Saving…" : "Save changes") : pending ? "Creating…" : "Create project"}
               </button>

@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
+import type { ProjectSaveState } from "@/lib/action-errors";
 import {
   addBibleEntry,
   addDocument,
@@ -114,6 +115,10 @@ const UNCHANGED: ProjectInput = {
     { id: "old", name: "Old", text: "Gone." },
   ],
   rules: ["Mara sits at the head of the table."],
+  openedWith: [
+    ...["character/mara", "character/mara/side", "location/lighthouse", "track/theme", "track/surf"],
+    ...["document/brief", "document/old", "rule/Mara sits at the head of the table."],
+  ],
   narratorVoice: "warm",
   narratorVoiceSample: null,
   narratorVoiceConsent: false,
@@ -144,9 +149,15 @@ beforeEach(() => {
     label,
     description,
   }));
+  vi.mocked(uploadTrack).mockImplementation(async (_token, _project, { name, description, kind, owner }) => ({
+    ...{ id: name.toLowerCase(), name, description, kind, owner, duration_seconds: 1 },
+  }));
+  vi.mocked(addDocument).mockImplementation(async (_token, _project, { name, text }) => ({
+    ...{ id: name.toLowerCase(), name, text },
+  }));
 });
 
-const save = (input: ProjectInput) => saveProject("night-signal", undefined, toFormData(input));
+const save = (input: ProjectInput, state?: ProjectSaveState) => saveProject("night-signal", state, toFormData(input));
 
 it("changes nothing when nothing changed, and goes home", async () => {
   expect(await redirectOf(save(UNCHANGED))).toBe("/projects/night-signal");
@@ -375,6 +386,96 @@ it("deletes the entries and extra images removed, before adding others", async (
   expect(vi.mocked(deleteBibleEntry).mock.invocationCallOrder[0]).toBeLessThan(
     vi.mocked(addBibleEntry).mock.invocationCallOrder[0],
   );
+});
+
+it("keeps what was added since the form was opened", async () => {
+  const [mara] = SAVED.characters;
+  vi.mocked(getProject).mockResolvedValue({
+    ...SAVED,
+    characters: [
+      { ...mara, extra_images: [...mara.extra_images, { id: "behind", label: "Behind", description: "" }] },
+      apiEntry({ id: "jonah", name: "Jonah" }),
+    ],
+    locations: [...SAVED.locations, apiEntry({ id: "pier", name: "Pier" })],
+    props: [apiEntry({ id: "lamp", name: "Lamp" })],
+    tracks: [
+      ...SAVED.tracks,
+      { id: "bell", name: "Bell", description: "", kind: "effect", owner: null, duration_seconds: 2 },
+    ],
+    documents: [...SAVED.documents, { id: "notes", name: "Notes", text: "More." }],
+    rules: [...SAVED.rules, "Nobody smiles."],
+  });
+  expect(await redirectOf(save(UNCHANGED))).toBe("/projects/night-signal");
+  for (const remove of [deleteBibleEntry, deleteExtraImage, deleteTrack, deleteDocument]) {
+    expect(remove).not.toHaveBeenCalled();
+  }
+  expect(setRules).not.toHaveBeenCalled();
+
+  // What was removed from the form still goes, and only that. The new rule comes after the form's.
+  const rules = ["Mara sits at the head of the table.", "The sea is never calm."];
+  await redirectOf(save({ ...UNCHANGED, documents: [UNCHANGED.documents[0]], rules }));
+  expect(vi.mocked(deleteDocument).mock.calls).toEqual([["t1", "night-signal", "old"]]);
+  for (const remove of [deleteBibleEntry, deleteExtraImage, deleteTrack]) expect(remove).not.toHaveBeenCalled();
+  expect(vi.mocked(setRules).mock.calls).toEqual([["t1", "night-signal", [...rules, "Nobody smiles."]]]);
+
+  // A rule removed from the form goes too.
+  await redirectOf(save({ ...UNCHANGED, rules: [] }));
+  expect(setRules).toHaveBeenLastCalledWith("t1", "night-signal", ["Nobody smiles."]);
+});
+
+it("adds nothing twice when it's sent again after stopping halfway, and keeps what was added in between", async () => {
+  const [mara] = UNCHANGED.characters;
+  const file = new File(["ID3"], "bell.mp3", { type: "audio/mpeg" });
+  const input: ProjectInput = {
+    ...UNCHANGED,
+    characters: [{ ...mara, extraImages: [...mara.extraImages!, { label: "Back", image: null }] }],
+    locations: [...UNCHANGED.locations, { name: "Harbour", description: "", image: null }],
+    tracks: [...UNCHANGED.tracks, { name: "Bell", description: "", kind: "effect", owner: null, seconds: 2, file }],
+    documents: [...UNCHANGED.documents, { name: "Notes", text: "More." }],
+    rules: [...UNCHANGED.rules, "Nobody smiles."],
+  };
+  vi.mocked(setRules).mockRejectedValueOnce(new ApiError(409, "Project is busy"));
+  const added = ["character/mara/back", "location/harbour", "track/bell", "document/notes"];
+  const stopped = await save(input);
+  expect(stopped).toEqual({ error: "Project is busy", added });
+
+  // The project as that left it, with what a script added since.
+  const [saved] = SAVED.characters;
+  vi.mocked(getProject).mockResolvedValue({
+    ...SAVED,
+    characters: [
+      { ...saved, extra_images: [...saved.extra_images, { id: "back", label: "Back", description: "" }] },
+      apiEntry({ id: "jonah", name: "Jonah" }),
+    ],
+    locations: [...SAVED.locations, apiEntry({ id: "harbour", name: "Harbour" })],
+    tracks: [
+      ...SAVED.tracks,
+      { id: "bell", name: "Bell", description: "", kind: "effect", owner: null, duration_seconds: 2 },
+    ],
+    documents: [...SAVED.documents, { id: "notes", name: "Notes", text: "More." }],
+  });
+  // A save refused before it changes anything still knows of them.
+  const refused = await save({ ...input, premise: " " }, stopped);
+  expect(refused).toEqual({ error: "Describe the premise", added });
+
+  expect(await redirectOf(save(input, refused))).toBe("/projects/night-signal");
+  expect(vi.mocked(deleteExtraImage).mock.calls).toEqual([["t1", "night-signal", "character", "mara", "back"]]);
+  expect(vi.mocked(deleteBibleEntry).mock.calls).toEqual([["t1", "night-signal", "location", "harbour"]]);
+  expect(vi.mocked(deleteTrack).mock.calls).toEqual([["t1", "night-signal", "bell"]]);
+  expect(vi.mocked(deleteDocument).mock.calls).toEqual([["t1", "night-signal", "notes"]]);
+  for (const add of [addExtraImage, addBibleEntry, uploadTrack, addDocument]) expect(add).toHaveBeenCalledTimes(2);
+});
+
+it("deletes what a failed save added and the form no longer has, never what it still has", async () => {
+  // The failed save added the harbour, which was then removed from the form, and put Mara back, deleted elsewhere.
+  vi.mocked(getProject).mockResolvedValue({
+    ...SAVED,
+    locations: [...SAVED.locations, apiEntry({ id: "harbour", name: "Harbour" })],
+  });
+  const state = { error: "Project is busy", added: ["location/harbour", "character/mara"] };
+  expect(await redirectOf(save(UNCHANGED, state))).toBe("/projects/night-signal");
+  expect(vi.mocked(deleteBibleEntry).mock.calls).toEqual([["t1", "night-signal", "location", "harbour"]]);
+  expect(addBibleEntry).not.toHaveBeenCalled();
 });
 
 it("gives a saved track another kind and new audio, keeping it", async () => {

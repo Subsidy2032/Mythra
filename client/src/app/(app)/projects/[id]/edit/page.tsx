@@ -12,6 +12,7 @@ import {
 import { afterJobs } from "@/lib/after-jobs";
 import { unlessMissing } from "@/lib/not-found";
 import { loadSavedProject } from "@/lib/saved-project";
+import { editsWait } from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
 import { rulesFor } from "@/lib/workflow";
 
@@ -52,7 +53,9 @@ export default async function EditProjectPage({ params }: PageProps<"/projects/[
         saved={saved}
         workflows={workflows}
         workflow={workflow}
-        // The API refuses a save while a script is being written, and deleting an entry whose image is being made.
+        // The API refuses to delete an entry whose image is being made, and any save while a script is written, which
+        // this waits for. By the page's own jobs, as they come with what the script added.
+        waits={editsWait(jobs)}
         notice={<LiveJobs projectId={saved.id} jobs={jobs} steps={rulesFor(rules, workflow).steps} inForm />}
       />
     </NumberingProvider>

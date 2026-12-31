@@ -762,6 +762,19 @@ def test_a_refused_request_has_a_reference_to_its_log_line_and_says_when_the_pag
     assert "body.titel" in refused[0].fields["error"] and "Typo" not in refused[0].fields["error"]
 
 
+def test_a_refused_request_whose_path_has_an_escape_character_writes_none_to_the_log(client, logged):
+    assert client.get("/jobs/%1B%5B2J").status_code == 422
+    [refused] = records(logged, "request refused")
+    # The path is the request's, decoded; the text format writes the character as its escape, as the JSON format does.
+    assert refused.fields["path"] == "/jobs/\x1b[2J"
+    assert TextFormatter().format(refused).endswith(
+        f'WARNING server.api.app: request refused path="/jobs/\\u001b[2J" error={json.dumps(refused.fields["error"])} '
+        f"ref={REF} outdated=False"
+    )
+    assert "\x1b" not in lines(logged)
+    assert json.loads(JsonFormatter().format(refused))["path"] == "/jobs/\x1b[2J"
+
+
 def test_a_refused_request_says_where_and_whats_wrong_and_not_what_was_sent(client, project_id, logged):
     secret = "a password nobody should read back"
     # A value past its field's limit, in a body and in a path.

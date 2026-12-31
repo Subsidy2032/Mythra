@@ -13,9 +13,9 @@ def make_record(fields=None, exc_info=None, message="step finished"):
     return record
 
 
-def raised_exc_info():
+def raised_exc_info(message="boom"):
     try:
-        raise ValueError("boom")
+        raise ValueError(message)
     except ValueError:
         return sys.exc_info()
 
@@ -44,6 +44,43 @@ def test_text_format_appends_tracebacks():
     assert "Traceback" in line and line.rstrip().endswith("ValueError: boom")
 
 
+def test_text_format_quotes_values_with_characters_that_arent_printable():
+    # An escape, a NUL, a delete, a C1 control, one that turns the text's direction, a line separator: a terminal
+    # showing the log would follow some of them.
+    fields = {"escape": "/jobs/\x1b[2J", "nul": "a\x00b", "delete": "a\x7fb", "csi": "\x9b2J", "override": "a\u202eb",
+              "separator": "a\u2028b"}
+    line = logs.TextFormatter().format(make_record(fields))
+    assert line.endswith('escape="/jobs/\\u001b[2J" nul="a\\u0000b" delete="a\\u007fb" csi="\\u009b2J" '
+                         'override="a\\u202eb" separator="a\\u2028b"')
+    assert line.isprintable()
+
+
+def test_text_format_writes_printable_values_as_they_are():
+    # An escape typed out, in six characters, isn't quoted, so it can be told from a real one.
+    fields = {"path": "/jobs/12", "take": 2, "title": "לילה", "typed": "/jobs/\\u001b"}
+    line = logs.TextFormatter().format(make_record(fields))
+    assert line.endswith("path=/jobs/12 take=2 title=לילה typed=/jobs/\\u001b")
+
+
+def test_text_format_keeps_a_value_with_a_line_break_on_one_line():
+    line = logs.TextFormatter().format(make_record({"error": "first\nsecond\r\x0bthird"}))
+    assert line.endswith('error="first\\nsecond\\r\\u000bthird"')
+    assert len(line.splitlines()) == 1
+
+
+def test_text_format_writes_a_tracebacks_unprintable_characters_as_escapes():
+    line = logs.TextFormatter().format(make_record(exc_info=raised_exc_info("no voice \x1b[2J\x00\u202e\rלילה")))
+    # The traceback's own lines are kept, and so are letters that are printable.
+    assert "\nTraceback (most recent call last):\n" in line
+    assert line.endswith("ValueError: no voice \\u001b[2J\\u0000\\u202e\\rלילה")
+    assert all(character.isprintable() or character == "\n" for character in line)
+
+
+def test_text_format_keeps_a_tracebacks_tabs():
+    line = logs.TextFormatter().format(make_record(exc_info=raised_exc_info("first\tsecond\x0bthird")))
+    assert line.endswith("ValueError: first\tsecond\\u000bthird")
+
+
 def test_records_without_fields_still_format():
     assert logs.TextFormatter().format(make_record()).endswith("INFO server.test: step finished")
 
@@ -59,6 +96,12 @@ def test_json_format_is_one_parsable_object():
 def test_json_fields_cannot_replace_the_standard_keys():
     data = json.loads(logs.JsonFormatter().format(make_record({"message": "spoofed"})))
     assert data["message"] == "step finished"
+
+
+def test_json_format_escapes_what_isnt_printable():
+    line = logs.JsonFormatter().format(make_record({"path": "/jobs/\x1b[2J\u202e"}, raised_exc_info("\x1b")))
+    assert line.isprintable()
+    assert json.loads(line)["path"] == "/jobs/\x1b[2J\u202e"
 
 
 # Context

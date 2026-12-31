@@ -13,6 +13,7 @@ import type {
   ApiModelChoice,
   CropBox,
   FoundCrop,
+  LocationParts,
   Model,
   OutputCosts,
   Script,
@@ -39,6 +40,7 @@ import {
   type ReferenceParts,
 } from "@/lib/scene-board";
 import { pointIn } from "@/lib/speaker";
+import type { Viewpoint } from "@/lib/stage-room";
 import { comparable, describeTake } from "@/lib/takes";
 
 import { CompareTakes } from "./compare-takes";
@@ -56,6 +58,7 @@ import {
   type Output,
 } from "./take-actions";
 import { ReferenceName } from "./reference-name";
+import { RoomView } from "./room-view";
 import { ScriptChangeForm, type ScriptChangeInfo } from "./script-change";
 import styles from "./take-drawer.module.css";
 import { useRun } from "./use-run";
@@ -83,10 +86,11 @@ import { useRun } from "./use-run";
  * where lip sync finds the speaker on that picture by their reference images, or null when it couldn't be asked.
  * crop: for the keyframe of a shot cropped out of another's, the keyframe it's cut out of and where (see CropInfo);
  * undefined for other outputs. cropping: for a shot's keyframe or end frame, what cropping a take of it into a new
- * take needs and does (see CroppingInfo); undefined for other outputs. views: for a set or a staging, the pictures of its take in use; for a staged shot's plate
- * and keyframe, the shot's view in the staging; none for other outputs. moveCamera: for those two, where the shot's camera
- * is moved by hand. accept: the extensions of the files that can
- * be uploaded as a take of it; maxUploadBytes: the largest such file for this output, in bytes, and uploadHint: the
+ * take needs and does (see CroppingInfo); undefined for other outputs. views: for a set or a staging, the pictures of
+ * its take in use; for a staged shot's plate and keyframe, the shot's view in the staging; none for other outputs.
+ * moveCamera: for those two, where the shot's camera is moved by hand. room: for a set, what there is to draw of its
+ * take in use, to look round it; null for other outputs, and where that couldn't be read. accept: the extensions of the
+ * files that can be uploaded as a take of it; maxUploadBytes: the largest such file for this output, in bytes, and uploadHint: the
  * sentence under the field that says so (uploadLimit); null when the API doesn't say.
  */
 export function TakeDrawer({
@@ -113,6 +117,7 @@ export function TakeDrawer({
   change,
   scriptChange = null,
   views = [],
+  room = null,
   moveCamera = null,
   models,
   model,
@@ -151,6 +156,7 @@ export function TakeDrawer({
   change: ChangeInfo | null;
   scriptChange?: ScriptChangeInfo | null;
   views?: LayoutView[];
+  room?: SetRoom | null;
   moveCamera?: string | null;
   models: Model[];
   model: ApiModelChoice | null;
@@ -179,12 +185,14 @@ export function TakeDrawer({
   // The field of the file to upload, and why the file chosen was too large to send, until another is chosen.
   const uploadField = useRef<HTMLInputElement>(null);
   const [tooLarge, setTooLarge] = useState<string | null>(null);
-  // The take looked at: the one in use, until another is chosen; a new one in use is looked at when it comes.
-  const [looked, setLooked] = useState(slot.selected ?? slot.takes.at(-1)?.number ?? null);
+  // The take looked at: the one in use, or the last while none is (it's turned off), until another is chosen; a new one
+  // in use is looked at when it comes.
+  const inUseOrLast = slot.selected ?? slot.takes.at(-1)?.number ?? null;
+  const [looked, setLooked] = useState(inUseOrLast);
   const [lastSelected, setLastSelected] = useState(slot.selected);
   if (slot.selected !== lastSelected) {
     setLastSelected(slot.selected);
-    setLooked(slot.selected);
+    setLooked(inUseOrLast);
   }
   const take = slot.takes.find((each) => each.number === looked) ?? null;
   const made = take && madeFrom[take.number];
@@ -267,7 +275,9 @@ export function TakeDrawer({
             {waitsFor.length > 0 && state === "waiting" ? (
               // In place of the message about the missing take, which names the image by its ID.
               <p>
-                It waits for reference images, which running the scene doesn&apos;t make:{" "}
+                {/* A set is no scene's either, so there's no run to speak of. */}
+                It waits for reference images
+                {output.target.scene !== null && <>, which running the scene doesn&apos;t make</>}:{" "}
                 {waitsFor.map(({ key, name, label }, index) => (
                   <span key={key}>
                     {index > 0 && ", "}
@@ -288,6 +298,7 @@ export function TakeDrawer({
           {step.settings.includes("needed") && (
             <NeededToggle
               label={step.label}
+              place={output.target.asset_kind === "location"}
               needed={slot.settings.needed ?? true}
               disabled={pending || editsWait}
               title={busyTitle}
@@ -329,7 +340,14 @@ export function TakeDrawer({
             {!take ? (
               <p>No take yet.</p>
             ) : step.media === "layout" ? (
-              <LayoutPreview take={take} views={views} inUse={take.number === slot.selected} />
+              <LayoutPreview
+                projectId={projectId}
+                take={take}
+                views={views}
+                room={room}
+                inUse={take.number === slot.selected}
+                off={off}
+              />
             ) : (
               <Preview take={take} step={step} url={urls[take.number]} poster={poster} />
             )}
@@ -590,17 +608,19 @@ export function TakeDrawer({
 
 /**
  * Whether the output is needed (its needed setting), which the user turns off for one that isn't, such as lip sync for
- * a shot whose speaker's mouth isn't seen, and back on; label: the step's. It shows a click at once, and what's saved
- * once the page has it.
+ * a shot whose speaker's mouth isn't seen, or a set for a place that isn't worth one (place), and back on; label: the
+ * step's. It shows a click at once, and what's saved once the page has it.
  */
 function NeededToggle({
   label,
+  place,
   needed,
   disabled,
   title,
   onChange,
 }: {
   label: string;
+  place: boolean;
   needed: boolean;
   disabled: boolean;
   title?: string;
@@ -612,6 +632,9 @@ function NeededToggle({
     setSaved(needed);
     setShown(needed);
   }
+  const why = place
+    ? "Turn it off for a place that isn't worth one, such as a plain sky: its shots are drawn as without staging."
+    : "Turn it off for a shot that doesn't need it, such as one where the speaker's mouth isn't seen; its video is used as it is.";
   return (
     <div className={`${styles.needed} ${controls.fields}`}>
       <label className={styles.neededLabel}>
@@ -627,12 +650,12 @@ function NeededToggle({
             onChange(event.target.checked);
           }}
         />
-        Needs {label.toLowerCase()}
+        Needs {place && "a "}{label.toLowerCase()}
       </label>
       <p className={controls.hint}>
         {shown
-          ? "Turn it off for a shot that doesn't need it, such as one where the speaker's mouth isn't seen; its video is used as it is."
-          : "Turned off for this shot. Its takes are kept, so turning it back on uses the last one again if it still fits."}
+          ? why
+          : `Turned off for this ${place ? "place" : "shot"}. Its takes are kept, so turning it back on uses the last one again if it still fits.`}
       </p>
     </div>
   );
@@ -1308,49 +1331,99 @@ function OutputLink({ href, children }: { href: string | null; children: ReactNo
 
 /**
  * A picture of a 3D layout (a set's or a staging's): what it shows ("From above", "Shot 2"), where it's loaded from,
- * and what it opens (a shot's plate), if anything.
+ * and what it opens (a shot's plate, a reference image's takes), if anything. beside: the picture it's compared with,
+ * after it.
  */
-export type LayoutView = { label: string; url: string; href: string | null };
+export type LayoutView = { label: string; url: string; href: string | null; beside?: LayoutView };
+
+/** What there is to draw of a location's set (location: its ID). */
+export type SetRoom = { location: string; parts: LocationParts };
 
 /** Pictures of a layout, each with what it shows, opening what it's of where there's something to open. */
 function Views({ views, label }: { views: LayoutView[]; label: string }) {
   return (
     <ul className={styles.views} aria-label={label}>
-      {views.map((view) => {
-        const content = (
-          <>
-            {/* eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it */}
-            <img src={view.url} alt="" loading="lazy" />
-            <span>{view.label}</span>
-          </>
-        );
-        return (
-          <li key={view.url}>
-            {view.href ? (
-              <Link href={view.href} scroll={false}>
-                {content}
-              </Link>
-            ) : (
-              content
-            )}
-          </li>
-        );
-      })}
+      {views.map((view) => (
+        <li key={view.url} className={view.beside && styles.pair}>
+          <View view={view} />
+          {view.beside && <View view={view.beside} />}
+        </li>
+      ))}
     </ul>
   );
 }
 
+function View({ view }: { view: LayoutView }) {
+  const content = (
+    <>
+      {/* eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it */}
+      <img src={view.url} alt="" loading="lazy" />
+      <span>{view.label}</span>
+    </>
+  );
+  if (!view.href) return <div className={styles.view}>{content}</div>;
+  return (
+    <Link href={view.href} scroll={false} className={styles.view}>
+      {content}
+    </Link>
+  );
+}
+
 /**
- * A take of a set or a staging: its pictures, which are drawn of the take in use (inUse), and the layout itself as
- * JSON, for the curious.
+ * A take of a set or a staging: its pictures, which are drawn of the take in use (inUse), a way to look round a set
+ * (room), and the layout itself as JSON, for the curious. off: it's turned off, so none of its takes is in use.
  */
-function LayoutPreview({ take, views, inUse }: { take: Take; views: LayoutView[]; inUse: boolean }) {
+function LayoutPreview({
+  projectId,
+  take,
+  views,
+  room,
+  inUse,
+  off,
+}: {
+  projectId: string;
+  take: Take;
+  views: LayoutView[];
+  room: SetRoom | null;
+  inUse: boolean;
+  off: boolean;
+}) {
+  const [round, setRound] = useState(false);
+  // Where the room is seen from, kept while it's put away.
+  const seenFrom = useRef<Viewpoint | null>(null);
   return (
     <div className={styles.layout}>
       {inUse ? (
         <Views views={views} label="Pictures of it" />
       ) : (
-        <p className={controls.hint}>Its pictures are drawn of the take in use: use this take to see them.</p>
+        <p className={controls.hint}>
+          Its pictures are drawn of the take in use: {off ? "turn it on again" : "use this take"} to see them.
+        </p>
+      )}
+      {inUse && room && (
+        <>
+          <button
+            type="button"
+            className={`${controls.secondary} ${styles.lookRound}`}
+            aria-expanded={round}
+            onClick={() => setRound(!round)}
+          >
+            Look round
+          </button>
+          {round && (
+            <div className={styles.room}>
+              <RoomView
+                projectId={projectId}
+                location={room.location}
+                parts={room.parts}
+                label="The set from outside"
+                instead="The room can't be drawn in 3D in this browser."
+                place={seenFrom}
+              />
+              <p className={controls.hint}>Drag to turn it. Press it first for the wheel to zoom.</p>
+            </div>
+          )}
+        </>
       )}
       <details>
         <summary>The layout, as written</summary>

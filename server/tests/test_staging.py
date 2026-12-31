@@ -1270,3 +1270,135 @@ def test_the_images_a_set_is_made_from_are_listed_with_the_scene(pipeline, proje
     [made] = [status for status in statuses if status.step == "set"]
     assert {(action.step, action.target.image) for action in made.waits_for} == {
         ("reference_image", None), ("reference_image", extra.id)}
+
+
+# Sets on the project's page
+
+
+TOWN = "/projects/{}/assets/location/town"
+
+
+def sets_listed(client, project_id):
+    """The sets in the project's list of reference images, by location."""
+    return {row["target"]["asset_id"]: row for row in client.get(f"/projects/{project_id}/assets").json()
+            if row["step"] == "set"}
+
+
+def set_for_town(pipeline, project_id, kit, cameras=()):
+    """Stage the project in 3D before it has a scene, and make its town's image and its set, with these cameras."""
+    pipeline.set_workflow(project_id, "film", {"staging": "three_d"})
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(_SET | {"cameras": list(cameras)})
+    pipeline.generate_asset(project_id, "location", "town")
+    pipeline.generate_asset(project_id, "location", "town", step="set")
+
+
+def test_the_assets_list_each_places_set_when_staged(client, pipeline, project_id, kit, store):
+    # A text model that reads images, so the set waits for its place's.
+    store.add_model(Model("kit", "kit-text-sees", ModelType.TEXT, max_reference_images=4))
+    pipeline.set_model(project_id, "set", "kit", "kit-text-sees")
+    pipeline.add_location(project_id, "Town", "A dusty town square")
+    pipeline.add_location(project_id, "Harbour", "Boats at rest")
+    assert sets_listed(client, project_id) == {}
+
+    pipeline.set_workflow(project_id, "film", {"staging": "three_d"})
+    listed = client.get(f"/projects/{project_id}/assets").json()
+    # No scene is staged yet, in either place; the sets come after every image.
+    assert [(row["step"], row["target"]["asset_id"]) for row in listed] == [
+        ("reference_image", "town"), ("reference_image", "harbour"), ("set", "town"), ("set", "harbour")]
+    town = listed[2]
+    assert (town["state"], town["ready"]) == ("pending", False)
+    assert [(each["step"], each["target"]["asset_id"]) for each in town["waits_for"]] == [("reference_image", "town")]
+
+    set_for_town(pipeline, project_id, kit)
+    listed = sets_listed(client, project_id)
+    assert {place: (row["state"], row["selected"]) for place, row in listed.items()} == {
+        "town": ("done", 1), "harbour": ("pending", None)}
+
+
+def test_a_set_turned_off_is_still_listed_and_can_be_turned_on(client, pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    produce(pipeline, project_id, scene)
+    settings = TOWN.format(project_id) + "/settings"
+
+    def in_the_scene():
+        return [status.step for status in pipeline.status(project_id, scene) if status.step == "set"]
+
+    assert in_the_scene() == ["set"]
+    assert client.put(settings, params={"step": "set"}, json={"needed": False}).status_code == 204
+    off = sets_listed(client, project_id)["town"]
+    assert (off["state"], off["settings"], off["takes"], off["selected"]) == ("skipped", {"needed": False}, 1, None)
+    assert in_the_scene() == []
+
+    assert client.put(settings, params={"step": "set"}, json={"needed": True}).status_code == 204
+    on = sets_listed(client, project_id)["town"]
+    assert (on["state"], on["settings"], on["takes"], on["selected"]) == ("done", {"needed": True}, 1, 1)
+    assert in_the_scene() == ["set"]
+    # Everything made from it is as it was.
+    assert set(states(pipeline, project_id, scene).values()) <= {"done", "skipped"}
+
+
+FROM_THE_DOOR = {"position": [3.0, 0.3, 1.6], "look_at": [2.8, 8.0, 1.0], "vertical_fov": 40}
+
+
+def test_a_set_is_seen_from_where_an_images_camera_stood(client, pipeline, project_id, kit):
+    pipeline.add_location(project_id, "Town", "A dusty town square")
+    above = pipeline.add_extra_image(project_id, "location", "town", "From above")
+    stairs = pipeline.add_extra_image(project_id, "location", "town", "From the stairs")
+    kit.handlers[ModelType.IMAGE] = lambda request: png(160, 90, (120, 90, 60))
+    cameras = [{"image": image, **FROM_THE_DOOR} for image in ("main", stairs.id)]
+    set_for_town(pipeline, project_id, kit, cameras)
+    path = f"/projects/{project_id}/locations/town/set/view"
+
+    seen = client.get(path, params={"image": "main"})
+    assert (seen.status_code, seen.headers["content-type"]) == (200, "image/png")
+    # As wide and high as the image, whatever the project's pictures are.
+    drawn = layers.empty_view(pipeline.set_of(project_id, "town"), Camera(**FROM_THE_DOOR), (), {}, 1024, 576)
+    assert np.array_equal(layers.decode(seen.content), drawn)
+    pipeline.upload_asset(project_id, "location", "town", png(90, 120, (120, 90, 60)))
+    assert layers.decode(client.get(path, params={"image": "main"}).content).shape == (1024, 768, 3)
+    small = client.get(path, params={"image": "main", "size": 200})
+    assert layers.decode(small.content).shape == (200, 150, 3)
+
+    def refused(**params):
+        answer = client.get(path, params=params)
+        return answer.status_code, answer.json()["detail"]
+
+    assert refused(image=above.id) == (
+        404, "The set doesn't say where the camera of location Town, image From above stood")
+    assert refused(image="gone") == (404, "Town has no image 'gone'")
+    assert refused(image=stairs.id) == (409, "No reference images selected for location Town, image From the stairs")
+    scene = pipeline.new_scene(project_id)
+    assert refused(image="main", scene=scene)[0] == 400
+
+
+def test_a_set_can_be_seen_small(client, pipeline, project_id, kit):
+    pipeline.add_location(project_id, "Town", "A dusty town square")
+    set_for_town(pipeline, project_id, kit)
+    path = f"/projects/{project_id}/locations/town/set/view"
+
+    assert layers.decode(client.get(path).content).shape == (1024, 1024, 3)
+    assert layers.decode(client.get(path, params={"size": 320}).content).shape == (320, 320, 3)
+    assert client.get(path, params={"size": 2000}).status_code == 422
+
+
+def test_the_api_says_what_there_is_to_draw_of_a_set(client, pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    path = f"/projects/{project_id}/locations/town/set/parts"
+    refused = client.get(path)
+    assert (refused.status_code, refused.json()["detail"]) == (400, "No location 'town' in the bible")
+    pipeline.run(project_id, scene, "script")
+    refused = client.get(path)
+    assert (refused.status_code, refused.json()["detail"]) == (409, "Town has no set yet")
+    produce(pipeline, project_id, scene)
+    sign = Sign(name="neon", wall="back", at=(2, 8, 2), size=(1, 1), crop=(0, 0, 1, 1))
+    pipeline.edit_set(project_id, "town", pipeline.set_of(project_id, "town").model_copy(update={"signs": [sign]}))
+
+    found = client.get(path).json()
+
+    # A staging there without props has the same, and its people.
+    staged = client.get(f"/projects/{project_id}/scenes/{scene}/staging/parts").json()
+    assert found["take"] == 2
+    assert found["parts"][-1]["name"] == "neon"
+    assert {each: found[each] for each in ("room", "parts", "look")} == {
+        each: staged[each] for each in ("room", "parts", "look")}
+    assert set(found) == {"take", "room", "parts", "look"}

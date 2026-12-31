@@ -500,6 +500,12 @@
   object-fit: cover;
 }
 
+/* A set seen from above: the whole of it, on the white that the picture has around it. */
+.reference .fromAbove {
+  object-fit: contain;
+  background: #fff;
+}
+
 .noImage {
   display: grid;
   place-items: center;

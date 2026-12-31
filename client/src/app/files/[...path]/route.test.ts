@@ -47,6 +47,13 @@ it("passes on a scene's takes, by shot and sound effect, with the range asked fo
   );
 });
 
+it("passes on how a set is seen: with a scene's staging, or from where an image's camera stood, and how large", async () => {
+  await get("/files/night-signal/locations/old-pier/set/view?scene=2&v=3");
+  expect(fetchProjectFile).toHaveBeenLastCalledWith("t1", "night-signal/locations/old-pier/set/view?scene=2", null);
+  await get("/files/night-signal/locations/old-pier/set/view?image=main&size=320&v=3-1");
+  expect(fetchProjectFile).toHaveBeenLastCalledWith("t1", "night-signal/locations/old-pier/set/view?image=main&size=320", null);
+});
+
 it("passes on a download, its format and the name to save it under", async () => {
   vi.mocked(fetchProjectFile).mockResolvedValue(
     new Response("1\n", {

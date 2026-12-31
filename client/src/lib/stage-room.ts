@@ -11,8 +11,8 @@ import {
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
-import type { Point, StagedPerson, StagingCamera, StagingParts, WallPicture } from "./api";
-import { aim, drawOn, plain, type StageRenderer } from "./stage-scene";
+import type { Point, StagedPerson, StagingCamera, WallPicture } from "./api";
+import { aim, drawOn, plain, type StageParts, type StageRenderer } from "./stage-scene";
 
 /*
  * A staging's room (src/lib/stage-scene.ts) looked at from outside and turned by hand, with a shot's camera marked in
@@ -82,7 +82,7 @@ export function startView([width, depth, height]: Point, aspect: number): Viewpo
  */
 export function openRoom(
   canvas: HTMLCanvasElement,
-  parts: StagingParts,
+  parts: StageParts,
   urlOf: (part: WallPicture) => string,
   { lost, colour, place }: { lost: (lost: boolean) => void; colour: string; place: { current: Viewpoint | null } },
   renderer?: (canvas: HTMLCanvasElement) => StageRenderer | null,

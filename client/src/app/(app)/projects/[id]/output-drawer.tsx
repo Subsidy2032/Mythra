@@ -10,12 +10,14 @@ import {
   getReferenceChangeReferences,
   getReferenceCosts,
   getReferenceDependents,
+  getSetParts,
   getSlot,
   listModels,
   listUnofferedModels,
   REFERENCE_STEP,
   type Dependent,
   type Job,
+  type LocationSet,
   type Numbering,
   type Project,
   type ProjectRules,
@@ -64,20 +66,27 @@ function entryOf(project: Project, { asset_kind, asset_id }: Target) {
   return entries.find((each) => each.id === asset_id);
 }
 
-/** What a reference image is called: its entry, and which of its images. */
-function referenceTitle(project: Project, target: Target): string {
-  const entry = entryOf(project, target);
-  const extra = target.image && entry?.extra_images.find((each) => each.id === target.image);
-  return [entry?.name ?? target.asset_id, extra ? extra.label : target.image ? target.image : "Main image"].join(" · ");
+/** Which of its entry's images a reference image is. */
+function imageTitle(project: Project, target: Target): string {
+  const extra = target.image && entryOf(project, target)?.extra_images.find((each) => each.id === target.image);
+  return extra ? extra.label : (target.image ?? "Main image");
+}
+
+/** What a bible entry's output is called: its entry, and which of its images, or its step's for another (a set). */
+function assetTitle(project: Project, step: StepInfo, target: Target): string {
+  const which = step.name === REFERENCE_STEP ? imageTitle(project, target) : step.label;
+  return `${entryOf(project, target)?.name ?? target.asset_id} · ${which}`;
 }
 
 /**
- * What the drawer calls an output: a reference image by its entry (and image), a shot's by the shot, the scene, or the
- * whole film (with what the workflow calls a project).
+ * What the drawer calls an output: a reference image by its entry (and image), a set by its place, a shot's by the shot,
+ * the scene, or the whole film (with what the workflow calls a project).
  */
-function titleOf(project: Project, target: Target, numbering: Numbering, scene = "scene", whole = "project"): string {
+function titleOf(
+  project: Project, step: StepInfo, target: Target, numbering: Numbering, scene = "scene", whole = "project",
+): string {
   const { shot, effect } = target;
-  if (target.asset_kind) return referenceTitle(project, target);
+  if (target.asset_kind) return assetTitle(project, step, target);
   if (isProject(target)) return `The whole ${whole}`;
   const labels = sceneLabels(numbering, target.scene!);
   if (shot) return [labels.shot(shot), effect && labels.effect(effect)].filter(Boolean).join(" · ");
@@ -86,9 +95,9 @@ function titleOf(project: Project, target: Target, numbering: Numbering, scene =
 
 /**
  * How the drawer shows other outputs that the drawer's own output (own) was or can be made from, by their keys: each
- * one's name (a reference image's, the step's for another of the shot's outputs, or with its shot's, another shot's
- * still, and another scene's with its scene too), a link that opens its takes when the page shows them, and a take's
- * image if it's one. sceneName: what the project's workflow calls a scene.
+ * one's name (a reference image's, a set's, the step's for another of the shot's outputs, or with its shot's, another
+ * shot's still, and another scene's with its scene too), a link that opens its takes when the page shows them, and a
+ * take's image if it's one. sceneName: what the project's workflow calls a scene.
  */
 function inputNames(
   project: Project,
@@ -113,7 +122,7 @@ function inputNames(
     const name = !parsed
       ? key
       : parsed.target.asset_kind
-        ? referenceTitle(project, parsed.target)
+        ? assetTitle(project, parsed.step, parsed.target)
         : ofScene
           ? `${sceneVideo ? "" : `${parsed.step.label} of `}${capitalized(sceneName)} ${scenePlace(numbering, itsScene)}`
           : shot && labels && (shot !== ownShot || elsewhere)
@@ -217,7 +226,8 @@ function cropInfo(
 }
 
 /**
- * The pictures the drawer shows of a 3D layout: for a set, it from above; for a staging, its set from above with
+ * The pictures the drawer shows of a 3D layout: for a set, it from above, then each of its place's reference images
+ * whose camera it knows (opening its takes), beside it from there; for a staging, its set from above with
  * everyone where the scene starts, then each staged shot's view through its camera (opening its plate's takes); for a
  * staged shot's plate or keyframe, its view (opening the staging's takes). Each is drawn of the take in use, and its
  * number is in the URL, so another take is drawn afresh. None for other outputs.
@@ -234,7 +244,25 @@ function layoutViews(
 ): LayoutView[] {
   const selected = slot.selected;
   if (step.media === "layout" && selected !== null && target.asset_kind) {
-    return [{ label: "From above", url: setViewUrl(project.id, target.asset_id!, null, selected), href: null }];
+    const location = target.asset_id!;
+    const set = slot.takes.find((each) => each.number === selected)?.content as LocationSet | null | undefined;
+    const taken = [...new Set(set?.cameras?.map(({ image }) => image))].flatMap((image) => {
+      const at: Target = { ...target, image: image === "main" ? null : image };
+      const key = outputKey({ step: REFERENCE_STEP, target: at });
+      const inUse = statuses.find((each) => outputKey(each) === key)?.selected ?? null;
+      if (inUse === null) return [];
+      return [{
+        label: imageTitle(project, at),
+        url: referenceUrl(project.id, "location", location, inUse, at.image),
+        href: `?output=${key}`,
+        beside: {
+          label: "The set from there",
+          url: setViewUrl(project.id, location, null, `${selected}-${inUse}`, { image }),
+          href: null,
+        },
+      }];
+    });
+    return [{ label: "From above", url: setViewUrl(project.id, location, null, selected), href: null }, ...taken];
   }
   const scene = target.scene;
   if (scene === null) return [];
@@ -331,7 +359,9 @@ export async function OutputDrawer({
   const cropped = step.settings.includes("crop") && target.shot
     ? script?.shots.find((each) => each.id === target.shot && each.crop && each.match_shot)
     : undefined;
-  const [slot, models, unoffered, dependents, costs, references, foundSpeaker, foundCrop] = await Promise.all([
+  // A set in use, which can be looked round.
+  const madeSet = step.media === "layout" && !!target.asset_kind && status.selected !== null;
+  const [slot, models, unoffered, dependents, costs, references, foundSpeaker, foundCrop, setParts] = await Promise.all([
     target.asset_kind
       ? getAssetSlot(token, project.id, target.asset_kind, target.asset_id!, target.image ?? undefined, step.name)
       : getSlot(token, project.id, slotOf(step.name, target)),
@@ -358,6 +388,8 @@ export async function OutputDrawer({
     marksSpeaker ? getFoundSpeaker(token, project.id, slotOf(step.name, target)).catch(() => null) : null,
     // Where a cropped keyframe is placed around its characters, shown until the user draws it; it works without.
     cropped ? getFoundCrop(token, project.id, slotOf(step.name, target)).catch(() => null) : null,
+    // What there is to draw of a set; the panel works without it.
+    madeSet ? getSetParts(token, project.id, target.asset_id!).catch(() => null) : null,
   ]);
   const names = inputNames(project, rules, statuses, scene, output!, numbering, sceneName);
   const changeImage = changeImageOf(names, rules, scene, sceneName, numbering);
@@ -407,11 +439,7 @@ export async function OutputDrawer({
       projectId={project.id}
       output={{ step: step.name, target }}
       step={step}
-      title={
-        target.asset_kind && step.name !== REFERENCE_STEP
-          ? `${entryOf(project, target)?.name ?? target.asset_id} · ${step.label}`
-          : titleOf(project, status.target, numbering, sceneName, projectName)
-      }
+      title={titleOf(project, step, status.target, numbering, sceneName, projectName)}
       status={status}
       state={cellState(status, jobs)}
       leftOut={leftOutOfRun(status, jobs)}
@@ -473,6 +501,7 @@ export async function OutputDrawer({
       crop={cropped?.match_shot ? cropInfo(project, rules, statuses, step.name, target, cropped.match_shot, numbering, foundCrop) : undefined}
       cropping={step.croppable ? { aspect: aspectOf(project.aspect_ratio), minWidth: rules.min_crop_width } : undefined}
       views={views}
+      room={setParts && { location: target.asset_id!, parts: setParts }}
       moveCamera={moveCamera}
       accept={rules.upload_extensions[step.media] ?? []}
       maxUploadBytes={upload.maxBytes}

@@ -15,6 +15,7 @@ from server.api.deps import SceneNumber, UploadRoom
 from server.api.routes import route_modules
 from server.api.routes.assets import ASSET, LOCATION_SET
 from server.api.routes.scenes import SCENE, SLOT
+from server.api.routes.trash import TRASHED_SCENE
 from server.api.schemas import PlanIn, SceneEdit
 from server.production.models import BedEdit, Record, Script, Take
 from server.production.pipeline import STEPS_BY_NAME
@@ -103,6 +104,8 @@ SCENE_REQUESTS: dict[tuple[str, str], dict] = {
     ("GET", SLOT + "/costs"): {},
     ("POST", SCENE + "/jobs"): {"json": {"action": "run_all"}},
     ("GET", LOCATION_SET + "/view"): {},
+    ("POST", TRASHED_SCENE + "/restore"): {},
+    ("DELETE", TRASHED_SCENE): {},
 }
 
 
@@ -122,7 +125,11 @@ def test_a_scene_number_is_a_number_a_scene_can_have(client, project_id, method,
     place = ("path" if "{scene}" in path else "query", "scene")
     # The largest number the database can give a scene is asked of it, and no scene has it.
     largest = ask(client, project_id, method, path, 2**31 - 1)
-    assert (largest.status_code, largest.json()) == (404, {"detail": f"Project {project_id!r} has no scene 2147483647"})
+    # (The trash is asked for one of its own scenes.)
+    missing = f"Project {project_id!r} has no scene 2147483647"
+    if path.startswith(TRASHED_SCENE):
+        missing = "That scene isn't in the trash"
+    assert (largest.status_code, largest.json()) == (404, {"detail": missing})
     # One past it would fail in the database, so it's refused as a scene that isn't a number is, and so is one below
     # 1, where a project starts counting its scenes.
     for problem, written in (("less_than_equal", ("2147483648", "9" * 30)), ("greater_than_equal", ("0", "-1"))):
@@ -132,6 +139,18 @@ def test_a_scene_number_is_a_number_a_scene_can_have(client, project_id, method,
             # A check that reads the scene too (OutputFree and the like) says the same of it, so it can be there twice.
             problems = {(each["type"], tuple(each["loc"])) for each in refused.json()["detail"]}
             assert problems == {(problem, place)}, scene
+
+
+def test_a_scene_in_the_trash_is_one_that_isnt_there_on_every_route(client, pipeline, project_id):
+    scene = pipeline.new_scene(project_id)
+    pipeline.delete_scene(project_id, scene)
+    for method, path in SCENE_ROUTES:
+        # The trash's own routes are where it is.
+        if not path.startswith(TRASHED_SCENE):
+            response = ask(client, project_id, method, path, scene)
+            assert (response.status_code, response.json()) == (
+                404, {"detail": f"Project {project_id!r} has no scene {scene}"}), (method, path)
+    assert [each.number for each in pipeline.trashed_scenes(project_id)] == [scene]
 
 
 def test_every_route_that_reads_a_scene_number_is_asked_for_one():
@@ -153,8 +172,8 @@ def test_a_scene_number_is_read_as_one_type():
                 if scene is not None:
                     readers.append((route.path, reads.__name__))
                     assert scene.annotation is SceneNumber or SceneNumber in get_args(scene.annotation), readers[-1]
-    # 33 routes, and the 8 checks on them that read the scene (6 OutputFree, StagingFree, SceneFree).
-    assert len(readers) == 41
+    # 35 routes, and the 7 checks on them that read the scene (6 OutputFree, StagingFree).
+    assert len(readers) == 42
 
 
 def project_routes() -> list[tuple[str, str]]:
@@ -206,7 +225,7 @@ def test_text_no_projects_id_can_be_is_a_project_that_isnt_there_on_every_route(
 
 def test_a_project_that_isnt_there_is_a_404_on_every_route_that_reads_or_deletes(client):
     reads = [(method, path) for method, path in PROJECT_ROUTES if method in ("GET", "DELETE")]
-    assert len(reads) == 49
+    assert len(reads) == 51
     for method, path in reads:
         # An ID that a project can have and none has is asked of the database, by the route or a check of its own.
         # A scene's route says it of the scene ("Project 'no-such-film' has no scene 1").
@@ -235,7 +254,7 @@ def test_every_route_under_a_project_names_it_as_the_checks_read_it():
             # path has none would be read from the query, which neither check looks at.
             assert isinstance(route, APIRoute)
             assert "project_id" not in read_from_the_query(route.dependant), route.path
-    assert len(PROJECT_ROUTES) == 105
+    assert len(PROJECT_ROUTES) == 108
 
 
 def test_a_project_isnt_looked_at_before_the_login(client, users):
@@ -289,7 +308,7 @@ def test_a_nul_in_a_path_is_refused_on_every_route(statements, client, project_i
                 assert answer == (422, not_storable("path", name)), (method, path, name)
                 assert statements == ([] if public else login), (method, path, name)
                 places += 1
-    assert places == 137
+    assert places == 139
 
 
 def test_a_nul_in_a_query_is_refused_on_every_route(statements, client, project_id):
@@ -303,7 +322,7 @@ def test_a_nul_in_a_query_is_refused_on_every_route(statements, client, project_
         assert answer == (422, not_storable("query", "anything")), (method, path)
         # A public route's is refused before anything is asked: no session is looked at.
         assert statements == ([] if public else login), (method, path)
-    assert (len(ROUTES), len([path for _, path, public in ROUTES if public])) == (143, 6)
+    assert (len(ROUTES), len([path for _, path, public in ROUTES if public])) == (146, 6)
 
 
 def test_a_nul_in_a_body_is_refused_on_every_route_that_reads_one(statements, client, project_id):

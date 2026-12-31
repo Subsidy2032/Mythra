@@ -98,7 +98,8 @@ export type Project = {
 
 /**
  * Something of the project the scenes' scripts use, with the scenes whose script uses it: a character, location or
- * prop (with image, one of its extra images), or a track, used as_kind. Deleting it makes those scripts stale.
+ * prop (with image, one of its extra images), or a track, used as_kind. Deleting it makes those scripts stale. trashed:
+ * the same of the scenes in the project's trash, whose scripts are stale once they're restored.
  */
 export type ScriptUse = {
   kind: EntryKind | "track";
@@ -106,6 +107,7 @@ export type ScriptUse = {
   image: string | null;
   as_kind: TrackKind | null;
   scenes: number[];
+  trashed: number[];
 };
 
 /**
@@ -274,6 +276,12 @@ export type SceneSummary = {
   states: Partial<Record<SlotState, number>>;
   // Its script take in use: where it stands, and the project's rules it was written with; null without a script.
   script: { take: number; state: SlotState; rules: string[] } | null;
+};
+
+/** A scene in the project's trash as GET /projects/{id}/trash/scenes lists it, the last deleted first. */
+export type TrashedScene = Pick<SceneSummary, "number" | "direction" | "summary" | "shots"> & {
+  // When it's deleted for good.
+  trashed_until: string;
 };
 
 /** A scene's number, and the IDs of its shots and their sound effects in its script's order (none without one). */
@@ -921,6 +929,8 @@ export type ProjectRules = {
   // How many rules a project can have, and the longest one.
   max_rules: number;
   max_rule_chars: number;
+  // How many days a deleted scene stays in the project's trash, to be restored.
+  trash_days: number;
   // The longest a transition or a scene's fade can be, and the longest black held before or after a scene.
   max_transition_seconds: number;
   max_black_seconds: number;
@@ -1591,9 +1601,25 @@ export function getScene(token: string, projectId: string, scene: number): Promi
   return request(`${scenesPath(projectId)}/${scene}`, { token });
 }
 
-/** Deletes a scene with its takes, files and queued jobs; the other scenes keep their numbers. */
+/** Moves a scene to the project's trash, with its takes, and stops its jobs; the other scenes keep their numbers. */
 export function deleteScene(token: string, projectId: string, scene: number): Promise<void> {
   return request(`${scenesPath(projectId)}/${scene}`, { method: "DELETE", token });
+}
+
+const trashedScenesPath = (projectId: string) => `/projects/${encodeURIComponent(projectId)}/trash/scenes`;
+
+export function listTrashedScenes(token: string, projectId: string): Promise<TrashedScene[]> {
+  return request(trashedScenesPath(projectId), { token });
+}
+
+/** Puts a scene in the trash back in the project, where it was among the others. Its jobs stay stopped. */
+export function restoreTrashedScene(token: string, projectId: string, scene: number): Promise<void> {
+  return request(`${trashedScenesPath(projectId)}/${scene}/restore`, { method: "POST", token });
+}
+
+/** Deletes a scene in the trash for good, with its takes and files. */
+export function deleteTrashedScene(token: string, projectId: string, scene: number): Promise<void> {
+  return request(`${trashedScenesPath(projectId)}/${scene}`, { method: "DELETE", token });
 }
 
 /** Sets what happens in the scene, which the script is written from; null lets the story go on. */

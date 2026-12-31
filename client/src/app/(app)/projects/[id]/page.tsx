@@ -19,6 +19,7 @@ import {
   getStepModels,
   listReferences,
   listScenes,
+  listTrashedScenes,
   type Names,
   type Project,
   type ProjectRules,
@@ -42,6 +43,7 @@ import { NewScene } from "./new-scene";
 import { OutputDrawer } from "./output-drawer";
 import styles from "./project.module.css";
 import { References } from "./references";
+import { SceneTrash } from "./scene-trash";
 
 export const metadata: Metadata = {
   title: "Project · Mythra",
@@ -49,21 +51,23 @@ export const metadata: Metadata = {
 
 /**
  * The project's page: which of its steps' models can't run here, if any, its scenes, each opening its storyboard, with
- * a way to apply the project's rules to the scripts written before them, a way to add the next, the whole film they make
- * (where the workflow joins them), its reference images, and its graphics for end cards.
+ * a way to apply the project's rules to the scripts written before them, a way to add the next, and those deleted, to be
+ * restored, the whole film they make (where the workflow joins them), its reference images, and its graphics for end
+ * cards.
  */
 export default async function ProjectPage({ params, searchParams }: PageProps<"/projects/[id]">) {
   await requireUser();
   const { id } = await params;
   const { output } = await searchParams;
   const token = (await getSessionToken())!;
-  const [jobs, [project, scenes, references, film, allRules, workflow, costs, numbering, stepModels]] = await afterJobs(
+  const [jobs, [project, scenes, trashed, references, film, allRules, workflow, costs, numbering, stepModels]] = await afterJobs(
     token,
     id,
     () =>
       Promise.all([
         getProject(token, id),
         listScenes(token, id),
+        listTrashedScenes(token, id),
         listReferences(token, id),
         getFilm(token, id),
         getProjectRules(token),
@@ -96,7 +100,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
 
           <section className={styles.part} aria-labelledby="scenes">
             <header className={styles.partHeader}>
-              <h2 id="scenes">{capitalized(names.scenes)}</h2>
+              <h2 id="scenes" tabIndex={-1}>{capitalized(names.scenes)}</h2>
               <p className={controls.hint}>
                 Each {names.scene} is made step by step, as the {workflow.name.toLowerCase()} workflow has it. Open one
                 to run it and choose its takes.
@@ -126,6 +130,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
                 <NewScene projectId={project.id} place={scenes.length + 1} />
               </li>
             </ol>
+            <SceneTrash projectId={project.id} scenes={trashed} busy={editsWait(jobs)} />
           </section>
 
           {film.length > 0 && scenes.length > 0 && (

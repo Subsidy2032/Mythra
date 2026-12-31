@@ -15,7 +15,7 @@ from server.api.routes import projects as projects_routes
 from server.clients.base_client import BaseClient, PlatformNotRunError
 from server.clients.local_client import ollama_text
 from server.constants.ai_platforms import ModelType
-from server.db.tables import ChargeRow, SessionRow, UserRow
+from server.db.tables import ChargeRow, SceneRow, SessionRow, UserRow
 from server.deployment.demo import (
     DEMO_PLATFORMS,
     MAX_GUEST_HOURS,
@@ -565,6 +565,22 @@ def test_a_guests_project_has_a_few_scenes(pipeline, queue, users, suffix):
     assert "1 scenes" in response.json()["detail"]
 
 
+def test_a_scene_is_restored_only_where_theres_room(pipeline, queue, users, suffix):
+    with demo_app(pipeline, queue, users, max_scenes=1) as client:
+        guest = as_guest(client)
+        scenes = f"/projects/{(project := create(client, guest))}/scenes"
+        assert client.post(scenes, json={}, headers=guest).status_code == 201
+        assert client.delete(f"{scenes}/1", headers=guest).status_code == 204
+        # A scene in the trash takes no room.
+        assert client.post(scenes, json={}, headers=guest).json() == {"number": 2}
+        restore = f"/projects/{project}/trash/scenes/1/restore"
+        refused = client.post(restore, headers=guest)
+        assert (refused.status_code, refused.json()["detail"]) == (
+            400, "A project can have 1 scenes in this demo. Delete one first.")
+        client.delete(f"{scenes}/2", headers=guest)
+        assert client.post(restore, headers=guest).status_code == 204
+
+
 def test_uploads_stop_once_a_project_is_full(pipeline, queue, users, suffix):
     with demo_app(pipeline, queue, users, max_project_mb=1) as client:
         guest = as_guest(client)
@@ -655,6 +671,18 @@ def test_a_sweep_deletes_expired_guests_with_what_they_made(pipeline, users, que
         assert session.get(UserRow, kept) is not None
     assert pipeline.store.project_exists(new)
     assert charges(db_sessions, kept) == 1
+
+
+def test_a_sweep_deletes_a_guests_trash_with_them(pipeline, users, queue, db_sessions):
+    _, project = guest_with_project(pipeline, users, db_sessions, NOW - timedelta(minutes=1), "Old")
+    pipeline.delete_scene(project, pipeline.new_scene(project))
+    pipeline.store.media.write(f"{project}/scenes/001/voice/take_01.mp3", b"a line")
+
+    assert len(sweep_guests(pipeline, users, queue, NOW)) == 1
+
+    assert not pipeline.store.media.path(project).exists()
+    with db_sessions() as session:
+        assert session.scalar(select(func.count()).select_from(SceneRow).where(SceneRow.project_id == project)) == 0
 
 
 def test_a_sweep_waits_for_a_guests_running_job(pipeline, users, queue, db_sessions):

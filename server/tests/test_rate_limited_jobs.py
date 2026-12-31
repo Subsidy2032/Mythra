@@ -182,6 +182,36 @@ def test_a_job_is_cancelled_while_it_waits(pipeline, queue, worker, clock, proje
     assert (slot.takes, slot.error) == ([], None)
 
 
+@pytest.mark.parametrize("restored", [False, True])
+@pytest.mark.parametrize("kind", ["step", "scene"])
+def test_deleting_the_scene_of_a_job_that_waits_ends_it(pipeline, queue, worker, clock, project_id, kit, caplog, kind,
+                                                        restored):
+    scene = scripted_scene(pipeline, project_id)
+    make_references(pipeline, project_id, scene)
+    refuse_first(kit, ModelType.SPEECH, rate_limited(200))
+    asked = {"kind": "run", "step": "voice", "shot": "shot_01"} if kind == "step" else {"kind": "run_all"}
+    queue.enqueue_run(project_id, scene, **asked)
+    calls = []
+
+    def delete():
+        calls.append(len(kit.calls))
+        pipeline.delete_scene(project_id, scene)
+        if restored:
+            pipeline.restore_scene(project_id, scene)
+
+    worker.while_waiting = delete
+
+    with caplog.at_level("INFO", logger="server"):
+        finished = worker.run_job()
+
+    # It ends at the next look, asks no model for anything more, restored meanwhile or not, and it's no problem.
+    assert (finished.status, finished.error, finished.waiting) == ("cancelled", None, [])
+    assert (calls, clock.now) == ([len(kit.calls)], 1)
+    told = [record for record in caplog.records if record.name.endswith("worker")]
+    assert [record.getMessage() for record in told if record.levelname != "INFO"] == []
+    assert told[-1].getMessage() == "job cancelled"
+
+
 def test_a_job_cancelled_during_a_request_thats_put_off_for_a_rate_limit_is_cancelled(pipeline, queue, worker, clock,
                                                                                       project_id, kit):
     scene = scripted_scene(pipeline, project_id)

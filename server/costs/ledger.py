@@ -2,8 +2,7 @@
 
 Spending is read back by take, output, scene and project, and how a user works as how many takes they usually make of
 each step's outputs. Rows outlive what they paid for: a deleted project's rows lose their project (a new project with
-its ID starts clean) and a deleted slot's keep its ID, which is never reused, so a scene number used again starts clean
-too.
+its ID starts clean) and a deleted slot's keep its ID, which is never reused.
 
     ledger = Ledger(sessions, prices)
     ledger.record(calls, user_id=1, project_id="night-signal", kind="take", step="video", target=target, take=3)

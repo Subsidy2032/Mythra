@@ -44,7 +44,7 @@ from server.costs.prices import PriceSource
 from server.deployment.keys import ApiKeyStore
 from server.deployment.settings import DeploymentSettings
 from server.logs import log_context, log_event
-from server.production import changes, costs, crops, dependents, layers
+from server.production import changes, costs, crops, dependents, layers, trash
 from server.production.captions import read_webvtt, render_srt
 from server.production.context import ModelUse, OtherModelError, SeedSource, StepContext, client_for
 from server.production.dependents import Dependent
@@ -133,6 +133,7 @@ from server.production.suggestions import (
 )
 from server.production.target import Action, Target, asset_target, bible_image_targets
 from server.production.timing import scene_timeline
+from server.production.trash import TrashedScene
 from server.production.uploads import read_sound, read_upload
 from server.production.workflow import Workflow, WorkflowError, WorkflowFile, workflow_file, workflow_files
 
@@ -282,6 +283,15 @@ class SceneSummary:
     states: dict[SlotState, int]
     # Its script in use, or None while the scene has no usable script.
     script: ScriptInUse | None
+
+
+@dataclass(frozen=True)
+class UsedBy:
+    """The scenes whose scripts use something of the project (Pipeline.script_uses), by number in order: those in the
+    project, and those in its trash, whose scripts it puts out of date as well, once they're restored."""
+
+    scenes: list[int] = field(default_factory=list)
+    trashed: list[int] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -1355,19 +1365,45 @@ class Pipeline:
     @_logged
     def new_scene(self, project_id: str, direction: str | None = None, target_seconds: int | None = None) -> int:
         self.store.load_project(project_id)
-        number = max(self.store.scene_numbers(project_id), default=0) + 1
+        number = self.store.next_scene_number(project_id)
         self.store.save_scene(project_id, SceneState(number=number, direction=direction, target_seconds=target_seconds))
         _info("scene created", scene=number)
         return number
 
     @_logged
     def delete_scene(self, project_id: str, scene: int) -> None:
-        """Permanently delete a scene with its takes and media files.
+        """Move a scene to the project's trash (server/production/trash.py), where it stays for TRASH_DAYS with its
+        takes and media files, and stop its jobs. Raises ProjectBusyError while something is made in it.
 
         Other scenes keep their numbers, and the bible (characters, locations, reference images) is kept.
         """
-        files = self.store.delete_scene(project_id, scene)
+        trash.put_scene(self.store, project_id, scene)
+        _info("scene put in the trash")
+
+    @_logged
+    def trashed_scenes(self, project_id: str) -> list[TrashedScene]:
+        """The scenes in the project's trash, the last deleted first."""
+        self._context(project_id)
+        return trash.scenes(self.store, project_id)
+
+    @_logged
+    def restore_scene(self, project_id: str, scene: int) -> None:
+        """Put a scene in the trash back in the project, with all that was made for it. Nothing is run."""
+        self._context(project_id)
+        trash.restore_scene(self.store, project_id, scene)
+        _info("scene restored")
+
+    @_logged
+    def delete_scene_for_good(self, project_id: str, scene: int) -> None:
+        """Permanently delete a scene in the trash with its takes and media files."""
+        self._context(project_id)
+        files = trash.delete_scene(self.store, project_id, scene)
         _info("scene deleted", files=files)
+
+    def purge_trash(self, now: datetime | None = None) -> int:
+        """Permanently delete the scenes of every project whose time in the trash is up; returns how many. now: when it
+        is, instead of the database's time."""
+        return trash.purge(self.store, now)
 
     @_logged
     def shot_references(self, project_id: str, shots: list[Shot]) -> ShotReferences:
@@ -1382,19 +1418,23 @@ class Pipeline:
         )
 
     @_logged
-    def script_uses(self, project_id: str) -> list[tuple[ScriptUse, list[int]]]:
+    def script_uses(self, project_id: str) -> list[tuple[ScriptUse, UsedBy]]:
         """What the scenes' selected scripts use of the project (see script_uses), each with the scenes whose script
-        uses it, so a client can say which scripts deleting or changing it puts out of date."""
+        uses it, those in the trash apart, so a client can say which scripts deleting or changing it puts out of
+        date."""
         ctx = self._context(project_id)
-        scenes: dict[ScriptUse, list[int]] = {}
+        found: dict[ScriptUse, UsedBy] = {}
         for number in self.store.scene_numbers(project_id):
             try:
                 script = ctx.script(self.store.load_scene(project_id, number))
             except StepError:
                 continue
             for use in script_uses(script):
-                scenes.setdefault(use, []).append(number)
-        return list(scenes.items())
+                found.setdefault(use, UsedBy()).scenes.append(number)
+        for number, script in trash.scripts(self.store, project_id).items():
+            for use in script_uses(script):
+                found.setdefault(use, UsedBy()).trashed.append(number)
+        return list(found.items())
 
     @_logged
     def set_direction(self, project_id: str, scene: int, direction: str | None) -> None:

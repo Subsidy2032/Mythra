@@ -65,8 +65,8 @@ def suffix(monkeypatch):
 # The demo's values
 
 
-def demo_file(tmp_path, guest_hours: int):
-    """A valid demo file whose guests last guest_hours."""
+def demo_file(tmp_path, guest_hours: int | str):
+    """A demo file, valid but perhaps for its guest_hours, which is written as given."""
     path = tmp_path / "demo.toml"
     path.write_text(
         f'source_url = "https://example.com/mythra"\nguest_hours = {guest_hours}\nmax_guests = 10\n'
@@ -92,8 +92,12 @@ def test_a_demo_files_guests_last_a_year_at_most(tmp_path):
     assert demo.guest_lifetime == timedelta(days=365)
     assert NOW + demo.guest_lifetime == datetime(2027, 12, 15, 12, tzinfo=UTC)
     # An hour more is refused, saying which value and the most it can be, and nothing else of the file.
-    with pytest.raises(DemoConfigError, match=r"^demo\.toml: guest_hours: [^;]*8760"):
+    with pytest.raises(DemoConfigError, match=r"^demo\.toml: guest_hours: [^;]*8760$"):
         load_demo(demo_file(tmp_path, MAX_GUEST_HOURS + 1))
+    # The hours are a whole number, as they were: a year's written otherwise isn't read as one.
+    for written in ("8760.0", '"8760"', "true"):
+        with pytest.raises(DemoConfigError, match=r"^demo\.toml: guest_hours: [^;]*$"):
+            load_demo(demo_file(tmp_path, written))
 
 
 def test_guest_hours_too_many_to_count_are_refused_when_the_file_is_read(tmp_path):
@@ -138,7 +142,7 @@ def test_a_guest_of_a_year_starts(pipeline, queue, users, db_sessions):
     # The end the answer gives is what the client keeps the login until, and what the guest and their session have.
     expires = datetime.fromisoformat(login["user"]["expires_at"])
     assert before + timedelta(days=365) <= expires <= after + timedelta(days=365)
-    assert me.json()["expires_at"] == login["user"]["expires_at"]
+    assert datetime.fromisoformat(me.json()["expires_at"]) == expires
     with db_sessions() as session:
         guest = login["user"]["id"]
         assert session.get(UserRow, guest).expires_at == expires

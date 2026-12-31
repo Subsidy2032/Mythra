@@ -864,7 +864,9 @@ def test_changing_a_take_by_describing_the_change(client, project_id, produced, 
     shots = client.post(SCENE_1 + "/slots/keyframe/changes", params=keyframe, json={
         "take": 1, "change": "More", "shots": ["shot_02"],
     })
-    assert (shots.status_code, shots.json()["detail"]) == (400, "Only a script's change chooses shots or keeps a rule")
+    assert (shots.status_code, shots.json()["detail"]) == (
+        400, "Only a script's change chooses shots, keeps a rule or depends on the take in use",
+    )
 
 
 def test_changing_a_reference_image(client, project_id, worker):

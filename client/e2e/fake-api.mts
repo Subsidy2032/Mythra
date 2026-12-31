@@ -788,6 +788,8 @@ type FakeJob = {
   // A script change's shots (null for every shot), and whether its words are kept as a rule.
   shots?: string[] | null;
   keep_as_rule?: boolean;
+  // Whether it's made only if the take is still in use, and up to date, when its turn comes.
+  if_current?: boolean;
   // The steps a scene run was asked to leave out (without_picture).
   without: string[];
   status: string;
@@ -2443,6 +2445,14 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async () => {
       const job = startJob();
       const project = projectOf(job.project_id);
+      const inUse = job.if_current ? slotOf(sceneOf(project.id, job.scene!), "script").selected : null;
+      if (job.if_current && inUse !== job.take) {
+        const reason = `take ${inUse} is in use now`;
+        const error = `Take ${job.take} of the script for scene ${job.scene} wasn't changed: ${reason}`;
+        const failure = { ...fields("script", target({ scene: job.scene })), reason, more: 0, rest_made: false };
+        Object.assign(job, { status: "failed", current: [], exclusive: false, waiting: [], error, failure });
+        return [200, job];
+      }
       const makeOne = (step: string, at: FakeTarget) => {
         const scene = job.scene === null ? null : sceneOf(project.id, job.scene);
         if (job.kind === "change_take") change(project, scene, job, at);
@@ -2846,15 +2856,15 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async (request, [projectId, number, step, query]) => {
       const scene = sceneOf(projectId, Number(number));
       const at = slotTarget(number, query);
-      type Body = { take: number; change?: string; references?: FakeJob["references"]; shots?: string[] | null; keep_as_rule?: boolean };
-      const { take, change: words = "", references = [], shots = null, keep_as_rule = false } = (await readJson(request)) as Body;
+      type Body = { take: number; change?: string; references?: FakeJob["references"]; shots?: string[] | null; keep_as_rule?: boolean; if_current?: boolean };
+      const { take, change: words = "", references = [], shots = null, keep_as_rule = false, if_current = false } = (await readJson(request)) as Body;
       if (step === "script") {
         const script = slotOf(scene, "script").takes[take - 1]?.content as FakeScript | undefined;
         if (!script) throw new HttpError(404, `The script of scene ${number} has no take ${take}`);
         if (keep_as_rule && !words.trim()) throw new HttpError(400, "Describe the rule to keep");
         if (!words.trim() && !projectOf(projectId).rules.length) throw new HttpError(400, "Describe the change to make");
         if (shots && !shots.length) throw new HttpError(400, "Choose the shots to change");
-        const fieldsGiven = { scene: scene.number, kind: "change_take", step, take, change: words.trim(), shots, keep_as_rule };
+        const fieldsGiven = { scene: scene.number, kind: "change_take", step, take, change: words.trim(), shots, keep_as_rule, if_current };
         return [202, enqueue(projectId, fieldsGiven)];
       }
       if (!words.trim()) throw new HttpError(400, "Describe the change to make");

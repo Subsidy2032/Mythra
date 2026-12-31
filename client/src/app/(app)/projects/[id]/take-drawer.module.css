@@ -691,9 +691,12 @@ button.input {
   font-weight: 600;
 }
 
+/* A long scene's shots scroll in place, so the button under them stays near the words. */
 .scriptShots ul {
   display: grid;
   gap: 6px;
+  max-height: 16rem;
+  overflow-y: auto;
   margin: 4px 0 0;
   padding: 0;
   list-style: none;

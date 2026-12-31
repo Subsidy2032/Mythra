@@ -89,8 +89,9 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   const scriptCost = beforeRules.apply.length
     ? await getOutputCosts(token, id, { scene: beforeRules.apply[0].scene, step: "script" }).catch(() => null)
     : null;
-  const perScript = scriptCost?.output.per_take;
-  const rulesCost = perScript ? `about ${formatCost(perScript * beforeRules.apply.length, scriptCost.currency)}` : null;
+  const perScript = scriptCost?.output.per_take ?? null;
+  const rulesCost =
+    scriptCost && perScript ? `about ${formatCost(perScript * beforeRules.apply.length, scriptCost.currency)}` : null;
   const { names } = workflow;
   return (
     <NamesProvider names={names}>
@@ -107,7 +108,14 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
                 to run it and choose its takes.
               </p>
             </header>
-            {beforeRules.apply.length > 0 && <ApplyRules projectId={project.id} {...beforeRules} cost={rulesCost} />}
+            {beforeRules.apply.length + beforeRules.again.length > 0 && (
+              <ApplyRules
+                projectId={project.id}
+                {...beforeRules}
+                cost={rulesCost}
+                gap={perScript === null ? (scriptCost?.output.gap ?? null) : null}
+              />
+            )}
             <ol className={styles.scenes}>
               {scenes.map((scene, index) => (
                 <li key={scene.number}>

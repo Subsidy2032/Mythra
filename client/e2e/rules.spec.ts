@@ -113,16 +113,18 @@ test("rules are applied to every script written before them, and again to one th
   await expect(page).toHaveURL("/");
   await page.goto("/projects/night-signal");
 
-  const note = page.getByRole("complementary", { name: "Scripts written before a rule" });
-  await expect(note).toContainText("The scripts of scenes 1 and 2 were written before a rule:");
+  const note = page.getByRole("complementary", { name: "Scripts written without a rule" });
+  await expect(note).toContainText("The scripts of scenes 1 and 2 were written without one of the project's rules:");
   await expect(note.getByRole("listitem")).toHaveText([SEATING]);
-  await expect(note).toContainText("The script of scene 3 has to be written again");
+  await expect(note).toContainText("The script of scene 3 isn't up to date. Written again, it keeps to every rule");
   await note.getByRole("button", { name: "Apply to these 2 scenes" }).click();
   const asks = page.getByRole("dialog", { name: "Apply the rules to 2 scenes?" });
   await expect(asks).toContainText("about $0.10 in all");
   await asks.getByRole("button", { name: "Apply the rules" }).click();
   await expect(jobsBar(page)).toContainText("Change of script take 1 · Scene 1");
-  await expect(note).toHaveCount(0);
+  // What's left is the one that's out of date, which the button doesn't touch.
+  await expect(note.getByRole("button")).toHaveCount(0);
+  await expect(note).toContainText("The script of scene 3 isn't up to date");
   const queued = (await apiState(request)).jobs.slice(-2);
   expect(
     queued.map((job: Record<string, unknown>) => [job.kind, job.step, job.scene, job.take, job.change, job.shots]),
@@ -135,8 +137,17 @@ test("rules are applied to every script written before them, and again to one th
   await moveJobs(request, "fail", "The model's script isn't JSON");
   await expect(jobsBar(page)).toContainText("Change of script take 1 · Scene 2 failed: The model's script isn't JSON");
   // Only the one that failed is left to apply them to.
-  await expect(note).toContainText("The script of scene 2 was written before a rule");
-  await expect(note.getByRole("button", { name: "Apply to scene 2" })).toBeEnabled();
+  await expect(note).toContainText("The script of scene 2 was written without one of the project's rules");
+  await note.getByRole("button", { name: "Apply to scene 2" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Apply the rules" }).click();
+  await expect(jobsBar(page)).toContainText("Change of script take 1 · Scene 2");
+
+  // Edited by hand before its turn, it stays as it was left.
+  const script = await call("GET", "/projects/night-signal/scenes/2/script");
+  await call("PUT", "/projects/night-signal/scenes/2/script", { data: { ...script, summary: "Mara answers." } });
+  await moveJobs(request, "finish");
+  await expect(jobsBar(page)).toContainText("Change of script take 1 · Scene 2 failed: take 2 is in use now");
+  expect((await call("GET", "/projects/night-signal/scenes/2/script")).summary).toBe("Mara answers.");
 });
 
 test("a shot's row asks for a change of that shot alone", async ({ page, request }) => {
@@ -168,6 +179,42 @@ test("a shot's row asks for a change of that shot alone", async ({ page, request
   await expect(page).toHaveURL("/projects/night-signal/scenes/1");
   await scriptCard(page).getByRole("link", { name: "Ask for a change" }).click();
   await expect(form.getByLabel("Every shot")).toBeChecked();
+});
+
+test("words typed for the next shot stay as the change before is made", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  await openScene(page);
+  await page.getByRole("link", { name: "Ask for a change of Shot 1" }).click();
+  const form = drawer(page).getByTestId("script-change");
+  await form.getByLabel("Change take 1: Shot 1").fill("At dusk");
+  await form.getByRole("button", { name: "Change the script" }).click();
+  await expect(jobsBar(page)).toContainText("Change of script take 1 · Scene 1");
+  await page.keyboard.press("Escape");
+  await page.getByRole("link", { name: "Ask for a change of Shot 2" }).click();
+  await form.getByLabel("Change take 1: Shot 2").fill("She sits");
+  await moveJobs(request, "finish");
+
+  await expect(form.getByLabel("Change take 2: Shot 2")).toHaveValue("She sits");
+  await page.keyboard.type(" down");
+  await expect(form.getByLabel("Change take 2: Shot 2")).toHaveValue("She sits down");
+  await form.getByRole("button", { name: "Change the script" }).click();
+  await expect.poll(async () => (await apiState(request)).jobs.at(-1)).toMatchObject({ take: 2, change: "She sits down", shots: ["shot_02"] });
+});
+
+test("a change of an earlier take says that its other shots come back with it", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes/1/slots/script/changes", { data: { take: 1, change: "At dusk", shots: ["shot_01"] } });
+  await moveJobs(request, "finish");
+  await openScene(page);
+  await page.getByRole("link", { name: "Ask for a change of Shot 2" }).click();
+  const form = drawer(page).getByTestId("script-change");
+  await expect(form.getByLabel("Change take 2: Shot 2")).toBeFocused();
+  await expect(form).toContainText("Only what's made from a shot whose words change goes out of date.");
+
+  await drawer(page).getByRole("button", { name: /^Take 1/ }).click();
+  await expect(form.getByLabel("Change take 1: Shot 2")).toBeVisible();
+  await expect(form).toContainText("Take 1 isn't the one in use. The new script has its other shots too");
+  await expect(form).not.toContainText("Only what's made from a shot whose words change");
 });
 
 test("a change asked for a shot the script doesn't have leaves the shots to be chosen", async ({ page, request }) => {

@@ -107,12 +107,14 @@ class Job(Record):
     # What a job of its kind is given besides its target, kept together in its row's params (see _params), so a new
     # one is a field here and nothing in the database. A change_take job's: the take it changes, the change as the
     # user described it, and the takes of other images sent with the take it changes, in order; for a script, the
-    # shots it rewrites (by ID; None for every shot) and whether the words are kept as one of the project's rules.
+    # shots it rewrites (by ID; None for every shot), whether the words are kept as one of the project's rules, and
+    # whether it's made only if the take is still in use, and up to date, when its turn comes.
     take: int | None = None
     change: str | None = None
     references: list[TakeInput] = []
     shots: list[str] | None = None
     keep_as_rule: bool = False
+    if_current: bool = False
     # A run_all job's: the steps it was asked to leave out (from_picture), so the scene can be watched before its videos
     # are paid for; none for a run that makes everything.
     without: list[str] = []
@@ -285,6 +287,7 @@ class JobQueue:
         references: Collection[TakeInput] = (),
         shots: list[str] | None = None,
         keep_as_rule: bool = False,
+        if_current: bool = False,
         user_id: int | None = None,
     ) -> Job:
         """Queue a new take of an image, video or script output, changed from one of its takes as described, with the
@@ -294,8 +297,8 @@ class JobQueue:
         if action.step != "script":
             if not change.strip():
                 raise ValueError("Describe the change to make")
-            if shots is not None or keep_as_rule:
-                raise ValueError("Only a script's change chooses shots or keeps a rule")
+            if shots is not None or keep_as_rule or if_current:
+                raise ValueError("Only a script's change chooses shots, keeps a rule or depends on the take in use")
         target = action.target
         with self.sessions.begin() as session:
             _require_project(session, project_id)
@@ -313,7 +316,7 @@ class JobQueue:
                 asset_image=target.image,
                 params=_params(
                     take=take, change=change.strip(), references=list(references), shots=shots,
-                    keep_as_rule=keep_as_rule,
+                    keep_as_rule=keep_as_rule, if_current=if_current,
                 ),
                 user_id=user_id,
             )

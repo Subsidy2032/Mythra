@@ -477,8 +477,8 @@ export function TakeDrawer({
 
           {scriptChange && take?.content && output.target.scene != null && !off && (
             <ScriptChangeForm
-              key={take.number}
               take={take.number}
+              inUse={slot.selected}
               script={take.content as Script}
               info={scriptChange}
               disabled={pending || making}

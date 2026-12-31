@@ -315,6 +315,7 @@ class Worker:
             return [self.pipeline.change_action(
                 job.project_id, target.scene_number, action.step, take, shot=target.shot, effect=target.effect,
                 references=job.references, change=job.change or "", shots=job.shots, keep_as_rule=job.keep_as_rule,
+                if_current=job.if_current,
             )]
         raise ValueError(f"Unknown job kind {job.kind!r}")
 
@@ -653,7 +654,8 @@ class Worker:
                     take, change = required(job.take, "A change has a take"), job.change or ""
                     self.pipeline.change_take(job.project_id, job.scene, action, take=take, change=change,
                                               references=job.references, shots=job.shots,
-                                              keep_as_rule=job.keep_as_rule, user_id=job.user_id, use=use)
+                                              keep_as_rule=job.keep_as_rule, if_current=job.if_current,
+                                              user_id=job.user_id, use=use)
                 else:
                     self.pipeline.run_target(job.project_id, job.scene, action, redo=redo, user_id=job.user_id,
                                              use=use)

@@ -29,9 +29,9 @@ function Scenes({ projectId, scripts }: { projectId: string; scripts: SceneScrip
 }
 
 /**
- * Which scripts were written before some of the project's rules (scriptsBeforeRules), over the scenes, with a way to
- * apply the rules to all of them, which asks first. cost: what that costs in words, or null when it costs nothing or
- * isn't known.
+ * Which scripts were written without some of the project's rules (scriptsBeforeRules), over the scenes, with a way to
+ * apply the rules to all of those that are up to date, which asks first. cost: what that costs in words, or null when
+ * it costs nothing or isn't known; gap: why it isn't known.
  */
 export function ApplyRules({
   projectId,
@@ -39,35 +39,42 @@ export function ApplyRules({
   apply,
   again,
   cost,
+  gap,
 }: {
   projectId: string;
   rules: string[];
   apply: SceneScript[];
   again: SceneScript[];
   cost: string | null;
+  gap: string | null;
 }) {
   const names = useNames();
   const { pending, error, run } = useRun();
   const one = apply.length === 1;
   const which = one ? `${names.scene} ${apply[0].place}` : `${apply.length} ${names.scenes}`;
+  const single = again.length === 1;
+  const outOfDate = again.length > 0 && (
+    <p>
+      The {single ? "script" : "scripts"} of <Scenes projectId={projectId} scripts={again} />{" "}
+      {single
+        ? "isn't up to date. Written again, it keeps to every rule; kept as it is, it can have the rules applied."
+        : "aren't up to date. Written again, they keep to every rule; kept as they are, they can have the rules applied."}
+    </p>
+  );
+  const label = "Scripts written without a rule";
+  if (!apply.length) return <aside className={styles.rulesNote} aria-label={label}>{outOfDate}</aside>;
   return (
-    <aside className={styles.rulesNote} aria-label="Scripts written before a rule">
+    <aside className={styles.rulesNote} aria-label={label}>
       <p>
         The {one ? "script" : "scripts"} of <Scenes projectId={projectId} scripts={apply} /> {one ? "was" : "were"}{" "}
-        written before {rules.length === 1 ? "a rule" : "some of the project's rules"}:
+        written without {rules.length === 1 ? "one of" : "some of"} the project&apos;s rules:
       </p>
       <ul>
         {rules.map((rule) => (
           <li key={rule}><bdi>{rule}</bdi></li>
         ))}
       </ul>
-      {again.length > 0 && (
-        <p>
-          The {again.length === 1 ? "script" : "scripts"} of <Scenes projectId={projectId} scripts={again} />{" "}
-          {again.length === 1 ? "has to be written again, which keeps it" : "have to be written again, which keeps them"}{" "}
-          to every rule.
-        </p>
-      )}
+      {outOfDate}
       <ConfirmDialog
         title={`Apply the rules to ${which}?`}
         confirm="Apply the rules"
@@ -83,10 +90,11 @@ export function ApplyRules({
         <p>
           The text model rewrites the shots that don&apos;t keep to the project&apos;s rules, with one call for{" "}
           {one ? "the script" : "each script"}
-          {cost && `, ${cost}${one ? "" : " in all"}`}.
+          {cost && `, ${cost}${one ? "" : " in all"}`}.{gap && ` ${gap}.`}
         </p>
         <ul>
           {!one && <li>The scripts are changed one after another.</li>}
+          <li>A script that&apos;s edited before its turn stays as you left it.</li>
           <li>While a script is changed, nothing else in the {names.project} can be changed or made.</li>
           <li>
             What&apos;s made from a rewritten shot, such as its keyframe and video, goes out of date. Making it again

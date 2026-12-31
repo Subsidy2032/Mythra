@@ -1,7 +1,6 @@
 import type { CSSProperties } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { notFound } from "next/navigation";
 
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
@@ -10,7 +9,6 @@ import { NumberingProvider } from "@/components/numbering";
 import { StatesProvider } from "@/components/state-badge";
 import { afterJobs } from "@/lib/after-jobs";
 import {
-  ApiError,
   getFilm,
   getProject,
   getProjectCosts,
@@ -28,6 +26,7 @@ import {
 import { describeCosts } from "@/lib/costs";
 import { takeUrl } from "@/lib/files";
 import { hueOf } from "@/lib/hue";
+import { unlessMissing } from "@/lib/not-found";
 import { editsWait, progressOf } from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
 import { modelsThatCantRun, type ModelThatCantRun } from "@/lib/step-models";
@@ -70,10 +69,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
         getNumbering(token, id),
         getStepModels(token, id),
       ]),
-  ).catch((error) => {
-    if (error instanceof ApiError && error.status === 404) notFound();
-    throw error;
-  });
+  ).catch(unlessMissing);
   const rules = rulesFor(allRules, workflow);
   const sceneCosts = Object.fromEntries(
     costs.scenes.map((each) => [each.number, describeCosts(each, costs.currency)]),

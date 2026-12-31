@@ -1,9 +1,7 @@
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
 
 import { NumberingProvider } from "@/components/numbering";
 import {
-  ApiError,
   getNumbering,
   getProjectRules,
   getProjectWorkflow,
@@ -11,6 +9,7 @@ import {
   listUnofferedModels,
   listWorkflows,
 } from "@/lib/api";
+import { unlessMissing } from "@/lib/not-found";
 import { loadSavedProject } from "@/lib/saved-project";
 import { getSessionToken, requireUser } from "@/lib/session";
 
@@ -37,10 +36,7 @@ export default async function EditProjectPage({ params }: PageProps<"/projects/[
     loadSavedProject(token, id),
     getProjectWorkflow(token, id),
     getNumbering(token, id),
-  ]).catch((error) => {
-    if (error instanceof ApiError && error.status === 404) notFound();
-    throw error;
-  });
+  ]).catch(unlessMissing);
   return (
     // Which scenes' scripts use what's removed is told by their places.
     <NumberingProvider numbering={numbering}>

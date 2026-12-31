@@ -1076,6 +1076,24 @@ test("scenes and shots are numbered by their places, whatever was deleted or wri
   await expect(shots(page).getByRole("rowheader")).toHaveText([/^Shot 1/, /^Shot 2/]);
 });
 
+test("a scene's address with no scene behind it isn't found, whatever its number", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  await openScene(page);
+  await expect(page.getByRole("heading", { name: "Mara hears the signal", level: 1 })).toBeVisible();
+  // 99: a number the project has no scene for (404). 2147483648: one past the largest a scene can have, which the API
+  // refuses rather than looks for (422).
+  for (const number of ["99", "2147483648"]) {
+    for (const path of [`/projects/night-signal/scenes/${number}`, `/projects/night-signal/scenes/${number}/script`]) {
+      const answer = await page.goto(path);
+      expect(answer?.status(), path).toBe(404);
+      await expect(page.getByText("This page could not be found.")).toBeVisible();
+    }
+  }
+  // The script editor of the scene that is there still opens.
+  await page.goto("/projects/night-signal/scenes/1/script");
+  await expect(page.getByRole("group", { name: "Shot 1", exact: true })).toBeVisible();
+});
+
 // The take panel.
 
 const drawer = (page: Page) => page.getByRole("dialog");

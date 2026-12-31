@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
 
 import { NamesProvider } from "@/components/names";
 import { NumberingProvider } from "@/components/numbering";
@@ -16,6 +15,7 @@ import {
   type BibleEntry,
   type Script,
 } from "@/lib/api";
+import { sceneNumberOf, unlessMissing, unlessNoSuchScene } from "@/lib/not-found";
 import { getSessionToken, requireUser } from "@/lib/session";
 
 import { saveSceneScript } from "./actions";
@@ -32,28 +32,31 @@ const choices = (entries: BibleEntry[]): BibleChoice[] =>
 export default async function ScriptPage({ params }: PageProps<"/projects/[id]/scenes/[n]/script">) {
   await requireUser();
   const { id, n } = await params;
-  const scene = Number(n);
-  if (!Number.isInteger(scene) || scene < 1) notFound();
+  const scene = sceneNumberOf(n);
   const token = (await getSessionToken())!;
-  const [jobs, [project, workflow, script, slot, numbering, videoModels, unoffered]] = await afterJobs(token, id, () =>
-    Promise.all([
-      getProject(token, id),
-      getProjectWorkflow(token, id),
-      // 409 while the scene has no script.
-      getScript(token, id, scene).catch((error): Script | null => {
-        if (error instanceof ApiError && error.status === 409) return null;
-        throw error;
-      }),
-      // The script's takes, for why writing it last failed (the slot's error), which a job saves before it ends.
-      getSlot(token, id, { scene, step: "script" }),
-      getNumbering(token, id),
-      listModels(token, "video"),
-      listUnofferedModels(token),
-    ]),
-  ).catch((error) => {
-    if (error instanceof ApiError && error.status === 404) notFound();
-    throw error;
-  });
+  const [jobs, [project, workflow, [script, slot], numbering, videoModels, unoffered]] = await afterJobs(
+    token,
+    id,
+    () =>
+      Promise.all([
+        getProject(token, id),
+        getProjectWorkflow(token, id),
+        // The scene's own reads, together (the slot's names the script step too, which the API takes as any text): a
+        // number no scene can have is refused by whichever of them answers first.
+        Promise.all([
+          // 409 while the scene has no script.
+          getScript(token, id, scene).catch((error): Script | null => {
+            if (error instanceof ApiError && error.status === 409) return null;
+            throw error;
+          }),
+          // The script's takes, for why writing it last failed (the slot's error), which a job saves before it ends.
+          getSlot(token, id, { scene, step: "script" }),
+        ]).catch(unlessNoSuchScene),
+        getNumbering(token, id),
+        listModels(token, "video"),
+        listUnofferedModels(token),
+      ]),
+  ).catch(unlessMissing);
   // The project's video model, or the default one when it chose none: what it takes says which stills reach it.
   // A default its client dropped still runs here, so it counts too.
   const choice = project.model_choices[workflow.picture];

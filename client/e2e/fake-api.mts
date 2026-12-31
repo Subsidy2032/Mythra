@@ -3219,6 +3219,21 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   ],
 ];
 
+// A scene's number in a route's path, as the real API reads it (SceneNumber in server/api/deps.py): a whole number from
+// 1 to the largest its database can give a scene, and a 422 for 0 or one past that, before the route looks for the
+// project or the scene. (The real API answers 422 for what isn't a whole number too; here only digits are read as a
+// scene's number, and anything else finds no route.) The limit is written out here because the fake stands in for
+// the server, which has it; the client has no copy of it, and goes by the 422.
+const LARGEST_SCENE_NUMBER = 2 ** 31 - 1;
+const SCENE_IN_PATH = /^\/projects\/[\w-]+\/scenes\/(\d+)(?=[/?]|$)/;
+
+/** What the real API says of a scene's number it refuses; null for one a scene can have. */
+function sceneProblem(number: number): string | null {
+  if (number < 1) return "Input should be greater than or equal to 1";
+  if (number > LARGEST_SCENE_NUMBER) return `Input should be less than or equal to ${LARGEST_SCENE_NUMBER}`;
+  return null;
+}
+
 async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
   for (const [method, pattern, handler, access] of ROUTES) {
     const match = request.url!.match(pattern);
@@ -3227,6 +3242,10 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
       throw new HttpError(403, `${userFor(request).username} has to change their password first`);
     }
     if (access === "user") userFor(request);
+    // Once the user is known, as the real API checks the session before it reads the path.
+    const scene = request.url!.match(SCENE_IN_PATH)?.[1];
+    const problem = scene === undefined ? null : sceneProblem(Number(scene));
+    if (problem) return send(response, 422, { detail: [{ loc: ["path", "scene"], msg: problem }] });
     const [status, body] = await handler(request, match.slice(1));
     // Every change to a project saves it, which counts its versions, as the real API does; asking which reference
     // images shots send changes nothing.

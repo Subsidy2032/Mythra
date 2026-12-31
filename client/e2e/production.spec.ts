@@ -10,6 +10,7 @@ import {
   jobsBar,
   leaveAndComeBack,
   logIn,
+  makeReferences,
   moveJobs,
   openScene,
   produceScene,
@@ -139,10 +140,13 @@ test("writing the script shows the job, then a row per shot", async ({ page, req
   await openScene(page);
   await expect(page.getByRole("heading", { name: "The story goes on from the scenes before.", level: 1 })).toBeVisible();
 
-  // A run would write it, and may go on to the videos of shots nobody has seen yet.
+  // A run would write it, and may go on to the videos of shots nobody has seen yet, so it can leave those for later.
   await page.getByRole("button", { name: "Run scene" }).click();
   const dialog = page.getByRole("dialog", { name: "Run scene 1?" });
-  await expect(dialog).toContainText("To check the timing before paying for the videos, make the other steps one at a time");
+  await expect(dialog.getByRole("radio", { name: /^Everything but the videos/ })).toBeChecked();
+  await expect(dialog).toContainText("Then preview the scene: it plays without its videos");
+  // Its shots aren't written yet, so neither price has them, and what they add is what tells the two apart.
+  await expect(dialog.getByRole("radio", { name: "Everything about $0.20, plus its shots with their videos" })).toBeVisible();
   await dialog.getByRole("button", { name: "Not now" }).click();
 
   await page.getByRole("button", { name: "Write script" }).click();
@@ -205,18 +209,23 @@ test("running the scene says what it will make, and its shots wait for the refer
     "Voice2about $0.02",
     "Sound effects1about $0.02",
     "Music1about $0.10",
-    "Subtitles1",
   ]);
   await expect(dialog).toContainText("That's about $0.14, at one take of each.");
   await expect(dialog.getByRole("list").nth(1).getByRole("listitem")).toHaveText(["Shot 1 Lighthouse", "Shot 2 Lighthouse and Mara"]);
-  // It makes no videos, so there's nothing to check before them.
-  await expect(dialog).not.toContainText("preview the scene");
+  await expect(dialog).toContainText("If you make those while it runs, it goes on to these shots without waiting for you to check them, but not to their videos:");
+  // It lists no videos, so there's nothing to choose, and it's told to make none: the images could be made while it
+  // runs, and it would go on to them.
+  await expect(dialog.getByRole("radio")).toHaveCount(0);
   await dialog.getByRole("button", { name: "Run" }).click();
-  await expect(jobsBar(page)).toContainText("Everything in Scene 1");
+  await expect(jobsBar(page)).toContainText("Everything but the videos in Scene 1");
+  expect((await apiState(request)).jobs.at(-1)).toMatchObject({ without: expect.arrayContaining(["video"]) });
   await moveJobs(request, "finish");
 
   await expect(jobsBar(page)).toBeHidden();
   // What's left waits for the images, which each shot names.
+  await expect(page.getByRole("button", { name: "Run scene" })).toHaveAttribute(
+    "title", "What's left waits for reference images, or for you. Subtitles: made with the videos, or with ▶",
+  );
   await expect(page.getByRole("button", { name: "Run scene" })).toBeDisabled();
   await expect(shots(page).nth(2)).toContainText("Waits for reference images: Lighthouse, Mara");
   await expect(shots(page).nth(2).getByRole("link", { name: "Keyframe: Waiting" })).toBeVisible();
@@ -235,23 +244,24 @@ test("running the scene says what it will make, and its shots wait for the refer
   await expect(page.getByRole("button", { name: /reference images/ })).toHaveCount(0);
 
   await page.getByRole("button", { name: "Run scene" }).click();
+  await dialog.getByRole("radio", { name: "Everything about $1.98", exact: true }).check();
   await expect(dialog.getByRole("list").first().getByRole("listitem")).toHaveText([
     "Keyframe2about $0.08",
     "Video2about $1.60",
     "Lip sync1about $0.30",
+    "Subtitles1",
     "Scene1",
   ]);
-  await expect(dialog).toContainText(
-    "To check the timing before paying for the videos, make the other steps one at a time instead, with the ▶ beside each",
-  );
-  await expect(dialog).toContainText("then preview the scene");
   await dialog.getByRole("button", { name: "Not now" }).click();
-  // Once the videos are what's left, it can be previewed as it is.
+  // Once the videos are what's left, there's nothing to choose, and it can be previewed as it is.
   await page.getByRole("button", { name: "Make keyframe" }).click();
+  await expect(jobsBar(page)).toContainText("Keyframe · Scene 1");
   await moveJobs(request, "finish");
   await expect(jobsBar(page)).toBeHidden();
+  await expect(shots(page).nth(2).getByRole("link", { name: "Keyframe: Done, take 1" })).toBeVisible();
   await page.getByRole("button", { name: "Run scene" }).click();
   await expect(dialog).toContainText("To check the timing before paying for the videos, preview the scene first");
+  await expect(dialog.getByRole("radio")).toHaveCount(0);
   await dialog.getByRole("button", { name: "Run" }).click();
   await expect(jobsBar(page)).toContainText("Everything in Scene 1");
   await moveJobs(request, "finish");
@@ -270,6 +280,11 @@ test("running the scene while its reference images are made says what it goes on
 
   await page.getByRole("button", { name: "Run scene" }).click();
   const dialog = page.getByRole("dialog", { name: "Run scene 1?" });
+  // Without the videos, it goes on to the keyframes and stops there.
+  await expect(dialog.getByRole("radio", { name: "Everything but the videos up to about $0.22" })).toBeChecked();
+  await expect(dialog.getByRole("list", { name: "It may also make" }).getByRole("listitem")).toHaveText(["Keyframe2about $0.08"]);
+
+  await dialog.getByRole("radio", { name: "Everything up to about $2.12", exact: true }).check();
   await expect(dialog).toContainText("That's about $0.14, at one take of each.");
   await expect(dialog.getByRole("list", { name: "It may also make" }).getByRole("listitem")).toHaveText([
     "Keyframe2about $0.08",
@@ -289,6 +304,135 @@ test("running the scene while its reference images are made says what it goes on
   await expect(shots(page).nth(2).getByRole("link", { name: "Keyframe: Queued" })).toBeVisible();
 });
 
+test("a scene is run without its videos, previewed, and then run again for them", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await makeReferences(call, request);
+  await openScene(page);
+
+  await page.getByRole("button", { name: "Run scene" }).click();
+  const dialog = page.getByRole("dialog", { name: "Run scene 1?" });
+  const listed = dialog.getByRole("list").first().getByRole("listitem");
+  const choice = dialog.getByRole("group", { name: "What to make" });
+  await expect(choice.getByRole("radio", { name: "Everything but the videos about $0.22" })).toBeChecked();
+  await expect(listed).toHaveText([
+    "Voice2about $0.02",
+    "Keyframe2about $0.08",
+    "Sound effects1about $0.02",
+    "Music1about $0.10",
+  ]);
+  await expect(dialog).toContainText("That's about $0.22, at one take of each.");
+  await expect(dialog).toContainText("Then preview the scene: it plays without its videos");
+  // The other lists them, with what they cost.
+  await choice.getByRole("radio", { name: "Everything about $2.12", exact: true }).check();
+  await expect(listed.filter({ hasText: /^Video/ })).toHaveText("Video2about $1.60");
+  await expect(dialog).toContainText("That's about $2.12, at one take of each.");
+  // Asked again, it's the one without them that's chosen, also after Back, when the browser puts back what was.
+  await dialog.getByRole("button", { name: "Not now" }).click();
+  await leaveAndComeBack(page, page.getByRole("button", { name: "Run scene" }));
+  await page.getByRole("button", { name: "Run scene" }).click();
+  await expect(choice.getByRole("radio", { name: /^Everything but the videos/ })).toBeChecked();
+  await dialog.getByRole("button", { name: "Run" }).click();
+
+  await expect(jobsBar(page)).toContainText("Everything but the videos in Scene 1");
+  await expect(shots(page).nth(1).getByRole("link", { name: "Keyframe: Queued" })).toBeVisible();
+  await expect(shots(page).nth(1).getByRole("link", { name: "Video: Waiting" })).toBeVisible();
+  await moveJobs(request, "finish");
+  await expect(jobsBar(page)).toBeHidden();
+  await expect(shots(page).nth(1).getByRole("link", { name: "Keyframe: Done, take 1" })).toBeVisible();
+  await expect(shots(page).nth(1).getByRole("link", { name: "Video: Not made yet" })).toBeVisible();
+
+  await page.getByRole("link", { name: "Preview the scene" }).click();
+  const picture = page.getByRole("dialog").getByLabel("Picture", { exact: true });
+  await expect(picture.locator("img[data-shot]")).toHaveCount(2);
+  await expect(picture.locator("video")).toHaveCount(0);
+  await page.goto("/projects/night-signal/scenes/1");
+
+  // The videos are what's left, so the next run makes them, and nothing again.
+  await page.getByRole("button", { name: "Run scene" }).click();
+  await expect(choice).toHaveCount(0);
+  await expect(listed).toHaveText(["Video2about $1.60", "Lip sync1about $0.30", "Subtitles1", "Scene1"]);
+  await dialog.getByRole("button", { name: "Run" }).click();
+  await expect(jobsBar(page)).toContainText("Everything in Scene 1");
+  await moveJobs(request, "finish");
+  await expect(page.getByRole("button", { name: "All done" })).toBeDisabled();
+  await expect(page.getByText("$2.17 spent", { exact: true })).toBeVisible();
+});
+
+test("what a run is to make is asked where a phone shows it first", async ({ page, request }) => {
+  await page.setViewportSize({ width: 390, height: 600 });
+  await project(request);
+  await (await asAlice(request))("POST", "/projects/night-signal/scenes", { data: {} });
+  await openScene(page);
+  await page.getByRole("button", { name: "Run scene" }).click();
+  const dialog = page.getByRole("dialog", { name: "Run scene 1?" });
+  await expect(dialog.getByRole("radio", { name: /^Everything but the videos/ })).toBeInViewport();
+  // The question is longer than the screen, so it's scrolled to be answered; Enter still keeps things as they are.
+  await expect(dialog.getByRole("button", { name: "Run" })).not.toBeInViewport();
+  await expect(dialog.getByRole("button", { name: "Not now" })).toBeFocused();
+});
+
+/** A character of no scene's, whose image is being made: the page follows its job, and loads again as jobs move on. */
+async function imageMadeElsewhere(call: Awaited<ReturnType<typeof project>>) {
+  await call("POST", "/projects/night-signal/characters", { data: { name: "Jonah", description: "A sailor" } });
+  await call("POST", "/projects/night-signal/assets/character/jonah/jobs");
+}
+
+test("a run that leaves out the videos still does once the page has loaded again under its question", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await makeReferences(call, request);
+  await imageMadeElsewhere(call);
+  await openScene(page);
+  await page.getByRole("button", { name: "Run scene" }).click();
+  const dialog = page.getByRole("dialog", { name: "Run scene 1?" });
+  await expect(dialog.getByRole("radio", { name: /^Everything but the videos/ })).toBeChecked();
+
+  // All of that is made meanwhile, as from another tab, so nothing but the videos is left.
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all", without_picture: true } });
+  await moveJobs(request, "finish");
+  await moveJobs(request, "finish");
+
+  await expect(dialog).toContainText("Everything but the videos is made.");
+  await expect(dialog.getByRole("radio", { name: /^Everything but the videos/ })).toBeChecked();
+  await dialog.getByRole("button", { name: "Run" }).click();
+  await expect.poll(async () => (await apiState(request)).jobs.length).toBe(6);
+  expect((await apiState(request)).jobs.at(-1)).toMatchObject({ kind: "run_all", without: expect.arrayContaining(["video"]) });
+});
+
+test("a run asked about before it could make videos leaves them out once it could", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await imageMadeElsewhere(call);
+  await openScene(page);
+  await page.getByRole("button", { name: "Run scene" }).click();
+  const dialog = page.getByRole("dialog", { name: "Run scene 1?" });
+  await expect(dialog.getByRole("radio")).toHaveCount(0);
+  await expect(dialog).toContainText("That's about $0.14, at one take of each.");
+
+  // Its shots' images are made meanwhile, so a run would go on to the videos, which nobody was told of.
+  await moveJobs(request, "finish");
+  await makeReferences(call, request);
+
+  await expect(dialog.getByRole("radio", { name: /^Everything but the videos/ })).toBeChecked();
+  await dialog.getByRole("button", { name: "Run" }).click();
+  await expect(jobsBar(page)).toContainText("Everything but the videos in Scene 1");
+});
+
+test("a run asked about while its images are made says what it still makes when one of them fails", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  await openScene(page);
+  await page.getByRole("button", { name: "Make the reference images" }).click();
+  await expect(page.getByRole("button", { name: "Making the reference images…" })).toBeDisabled();
+  await page.getByRole("button", { name: "Run scene" }).click();
+  const dialog = page.getByRole("dialog", { name: "Run scene 1?" });
+  await expect(dialog.getByRole("radio", { name: "Everything but the videos up to about $0.22" })).toBeChecked();
+
+  // The lighthouse, which every shot shows.
+  await moveJobs(request, "fail", "The provider refused the picture");
+
+  await expect(dialog.getByRole("radio", { name: "Everything but the videos about $0.14" })).toBeChecked();
+  await expect(dialog).toContainText("That's about $0.14, at one take of each.");
+  await expect(dialog).not.toContainText("Everything but the videos is made.");
+});
+
 test("running the scene says what can't be made as it is, makes the rest and ends saying so", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   const script = await call("GET", "/projects/night-signal/scenes/1/script");
@@ -301,17 +445,17 @@ test("running the scene says what can't be made as it is, makes the rest and end
   const late = "Effect 1 starts at 5s but Shot 1's clip is 4s; move it or lengthen the shot";
   await page.getByRole("button", { name: "Run scene" }).click();
   const dialog = page.getByRole("dialog", { name: "Run scene 1?" });
-  // Neither the effect nor the subtitles, which caption it, is counted or priced.
+  // The effect isn't counted or priced, and the subtitles, which caption it, come with the videos.
   await expect(dialog.getByRole("list").first().getByRole("listitem")).toHaveText(["Music1about $0.10"]);
   await expect(dialog).toContainText("That's about $0.10, at one take of each.");
   await expect(dialog.getByRole("list").nth(2).getByRole("listitem")).toHaveText([
     `Sound effects · Shot 1, Effect 1 and Subtitles ${late}`,
   ]);
   await dialog.getByRole("button", { name: "Run" }).click();
-  await expect(jobsBar(page)).toContainText("Everything in Scene 1");
+  await expect(jobsBar(page)).toContainText("Everything but the videos in Scene 1");
   // The jobs bar says it while the run goes on.
   await moveJobs(request, "start");
-  await expect(jobsBar(page)).toContainText(`Sound effects · Scene 1, Shot 1, Effect 1: ${late} (and 1 more waiting)`);
+  await expect(jobsBar(page)).toContainText(`Sound effects · Scene 1, Shot 1, Effect 1: ${late}`);
   // What it leaves out shows as it stands, not as queued.
   await expect(page.getByRole("link", { name: "Subtitles: Not made yet" })).toBeVisible();
   await expect(shots(page).nth(1).getByRole("link", { name: "Keyframe: Waiting" })).toBeVisible();
@@ -320,10 +464,10 @@ test("running the scene says what can't be made as it is, makes the rest and end
   // The bar says the scene and that it failed once, and the API's sentence has both again.
   const left = `Shot 1, Effect 1: ${late}`;
   await expect(failedLine(page)).toHaveText(
-    `Everything in Scene 1 failed at Sound effects · ${left} (and 1 more failed; everything else it could make is made)`,
+    `Everything but the videos in Scene 1 failed at Sound effects · ${left} (everything else it could make is made)`,
   );
   expect((await apiState(request)).jobs.at(-1).error).toBe(
-    `Everything else it could make is made, but sound effects failed for scene 1, ${left} (and 1 more failed)`,
+    `Everything else it could make is made, but sound effects failed for scene 1, ${left}`,
   );
   await expect(page.getByRole("link", { name: "Music: Done, take 1" })).toBeVisible();
   // With nothing else a run could make, the button says why.

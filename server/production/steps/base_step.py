@@ -125,7 +125,9 @@ class Step(ABC):
     MAKES: ClassVar[frozenset[SoundKind]] = frozenset()
     # Whether its output is a shot's picture, so any sound it makes is part of the shot's clip; every workflow has one.
     PICTURE: ClassVar[bool] = False
-    # Steps that must come before it in every workflow that runs it.
+    # Steps that must come before it in every workflow that runs it. One whose output is made from the shots' picture
+    # (PICTURE), or from what is, names that step here even if it doesn't wait for it, as the subtitles don't: a scene
+    # run without the videos finds what it leaves out by this (from_picture in registry.py).
     REQUIRES: ClassVar[tuple[str, ...]] = ()
     # Whether it sends a shot's reference images to its model.
     SENDS_REFERENCES: ClassVar[bool] = False

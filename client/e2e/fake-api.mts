@@ -28,9 +28,9 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { RULES } from "../src/test/rules.ts";
 
 const STAGING_STEPS = [
-  { name: "set", label: "Set", scope: "asset", model_type: "text", media: "layout", uploadable: false, changeable: true, croppable: false, settings: ["needed"], frame: null },
-  { name: "staging", label: "Staging", scope: "scene", model_type: "text", media: "layout", uploadable: false, changeable: true, croppable: false, settings: [], frame: null },
-  { name: "plate", label: "Plate", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, croppable: false, settings: [], frame: null },
+  { name: "set", label: "Set", scope: "asset", model_type: "text", media: "layout", uploadable: false, changeable: true, croppable: false, settings: ["needed"], frame: null, from_picture: false },
+  { name: "staging", label: "Staging", scope: "scene", model_type: "text", media: "layout", uploadable: false, changeable: true, croppable: false, settings: [], frame: null, from_picture: false },
+  { name: "plate", label: "Plate", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, croppable: false, settings: [], frame: null, from_picture: false },
 ] as const;
 const KEYFRAME_AT = RULES.steps.findIndex((step) => step.name === "keyframe");
 const PROJECT_RULES = {
@@ -784,6 +784,8 @@ type FakeJob = {
   // A script change's shots (null for every shot), and whether its words are kept as a rule.
   shots?: string[] | null;
   keep_as_rule?: boolean;
+  // The steps a scene run was asked to leave out (without_picture).
+  without: string[];
   status: string;
   cancel_requested: boolean;
   progress: Record<string, unknown>[];
@@ -1521,7 +1523,7 @@ const isOfStep = (job: FakeJob, row: FakeStatus) =>
 function refusedBy(job: FakeJob, project: Project): FakeStatus[] {
   if (!["run_all", "run", "redo"].includes(job.kind)) return [];
   const rows = sceneStatus(project, sceneOf(project.id, job.scene!));
-  return rows.filter((row) => row.refusal && (job.kind === "run_all" || isOfStep(job, row)));
+  return rows.filter((row) => row.refusal && !job.without.includes(row.step) && (job.kind === "run_all" || isOfStep(job, row)));
 }
 
 /** The outputs a job makes, in order, given how the scene stands; run_all goes on until nothing is left it can make. */
@@ -1542,8 +1544,8 @@ function nextTarget(job: FakeJob, project: Project): FakeStatus | undefined {
   const scene = sceneOf(project.id, job.scene!);
   const done = (row: FakeStatus) => job.progress.some((each) => JSON.stringify(each) === JSON.stringify(fields(row.step, row.target)));
   return sceneStatus(project, scene).find((row) => {
-    // No run makes what a step refuses to make.
-    if (done(row) || row.refusal) return false;
+    // No run makes what a step refuses to make, nor a scene run what it was asked to leave out.
+    if (done(row) || row.refusal || job.without.includes(row.step)) return false;
     // A scene run doesn't make reference images, which have their own jobs.
     if (job.kind === "run_all") return NEEDS_WORK.includes(row.state) && row.ready && !["reference_image", "set"].includes(row.step);
     return isOfStep(job, row) && (job.kind === "redo" || NEEDS_WORK.includes(row.state));
@@ -1567,7 +1569,7 @@ function startJob(): FakeJob {
 function enqueue(projectId: string, fieldsGiven: Partial<FakeJob>): FakeJob {
   const job: FakeJob = {
     ...{ id: jobs.length + 1, project_id: projectId, scene: null, kind: "run", step: null, shot: null, effect: null },
-    ...{ asset_kind: null, asset_id: null, asset_image: null, take: null, change: null, references: [] },
+    ...{ asset_kind: null, asset_id: null, asset_image: null, take: null, change: null, references: [], without: [] },
     ...{ status: "queued", cancel_requested: false, progress: [] },
     ...{ current: [], exclusive: false, waiting: [], error: null, failure: null },
     ...fieldsGiven,
@@ -3076,9 +3078,14 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/scenes\/(\d+)\/jobs$/,
     async (request, [projectId, number]) => {
       sceneOf(projectId, Number(number));
-      const { action = "run", step = null, shot = null, effect = null } = (await readJson(request)) as Record<string, string>;
+      const body = await readJson(request);
+      const { action = "run", step = null, shot = null, effect = null } = body as Record<string, string>;
+      if (action !== "run_all" && body.without_picture) {
+        throw new HttpError(400, "Only a run of everything (run_all) can leave out the shots' picture");
+      }
       if (action !== "run_all" && !stepOf(step ?? "")) throw new HttpError(400, `Unknown step '${step}'`);
-      return [202, enqueue(projectId, { scene: Number(number), kind: action, step, shot, effect })];
+      const without = body.without_picture ? PROJECT_RULES.steps.filter((each) => each.from_picture).map((each) => each.name) : [];
+      return [202, enqueue(projectId, { scene: Number(number), kind: action, step, shot, effect, without })];
     },
     "active",
   ],

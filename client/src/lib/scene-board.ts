@@ -179,8 +179,9 @@ function covers(job: Job, status: SlotStatus): boolean {
   // The whole film's: its outputs, as far as they need work, never a scene's.
   if (job.kind === "make_film") return isProject(target) && needsWork(status.state);
   if (job.scene !== target.scene) return false;
-  // A scene run makes everything that needs work; a redo makes new takes even of what's done.
-  if (job.kind === "run_all") return needsWork(status.state);
+  // A scene run makes everything that needs work, but for the steps it was asked to leave out; a redo makes new takes
+  // even of what's done.
+  if (job.kind === "run_all") return needsWork(status.state) && !job.without?.includes(status.step);
   return (
     job.step === status.step &&
     (job.shot === null || job.shot === target.shot) &&
@@ -496,30 +497,29 @@ export function whyRefused(refused: Cell[], sceneName: string): string {
   return `can't be made as the ${sceneName} is now: ${refused[0].status.refusal}${more}`;
 }
 
-/** Every one of a scene's outputs on the board but its reference images and set. */
-function sceneOutputs(board: Board): Cell[] {
+/** Every one of a scene's outputs on the board but its reference images and set, and those of the steps in without. */
+function sceneOutputs(board: Board, without: string[] = []): Cell[] {
   return [
     ...[board.script, board.staging, board.sceneVideo].filter((each): each is Cell => each !== null),
     ...board.shots.flatMap((row) => Object.values(row.cells).flat()),
     ...board.sceneCells,
-  ];
+  ].filter((each) => !without.includes(each.status.step));
 }
 
 /**
  * What running the whole scene would make now: each step with outputs that need work and that the run doesn't stop
  * before (held), how many, and their keys (see outputKey). Reference images aren't among them: a scene run doesn't make
  * them. Steps after the script only know their outputs once it exists, so before that it's the script and the scene's
- * own outputs.
+ * own outputs. without: the steps the run is asked to leave out, by name.
  */
-export function runSummary(board: Board): StepCount[] {
-  return byStep(board, runMakes(board));
+export function runSummary(board: Board, without: string[] = []): StepCount[] {
+  return byStep(board, runMakes(sceneOutputs(board, without)));
 }
 
 /** How many of a step's outputs, and their keys (see outputKey). */
 export type StepCount = { step: StepInfo; count: number; keys: string[] };
 
-const runMakes = (board: Board) =>
-  sceneOutputs(board).filter((each) => needsWork(each.status.state) && !held(each.status));
+const runMakes = (outputs: Cell[]) => outputs.filter((each) => needsWork(each.status.state) && !held(each.status));
 
 /**
  * What running the whole scene may go on to make, and pay for, besides its summary, by step: what's done but made from
@@ -527,18 +527,19 @@ const runMakes = (board: Board) =>
  * (SlotStatus.remade_after), and what waits only for reference
  * images (or sets) that are queued or being made, since the run waits for those and then goes on, without waiting for
  * anyone to check them. Not all of
- * it need be made: a line that comes out as long as the last one leaves its video as it is.
+ * it need be made: a line that comes out as long as the last one leaves its video as it is. without: as for
+ * runSummary, so what only follows from a video, such as an effect removed from the last take, isn't among them either.
  */
-export function runMayMake(board: Board): StepCount[] {
+export function runMayMake(board: Board, without: string[] = []): StepCount[] {
   const coming = new Set(
     board.references.filter(({ state }) => state === "queued" || state === "making").map(({ key }) => key),
   );
-  const outputs = sceneOutputs(board);
+  const outputs = sceneOutputs(board, without);
   const next = outputs.filter(
     ({ status }) =>
       needsWork(status.state) && held(status) && !held(status, (each) => coming.has(outputKey(each))),
   );
-  const made = new Set([...runMakes(board), ...next].map(({ key }) => key));
+  const made = new Set([...runMakes(outputs), ...next].map(({ key }) => key));
   for (const key of coming) made.add(key);
   const again = outputs.filter(
     ({ status }) => status.remade_after.some((each) => made.has(outputKey(each))),
@@ -561,6 +562,31 @@ function byStep(board: Board, cells: Cell[]): StepCount[] {
  */
 export function unfilmed(board: Board, picture: string): boolean {
   return board.shots.some((row) => row.shot && (row.cells[picture]?.[0]?.status.selected ?? null) === null);
+}
+
+/** The steps, by name, that a run without the videos leaves out: the one that makes them, and all that's made from it. */
+export const fromPicture = (board: Board): string[] =>
+  board.progress.filter(({ step }) => step.from_picture).map(({ step }) => step.name);
+
+/**
+ * Whether running the whole scene makes the videos, which cost the most and which the scene can be previewed without:
+ * - "asked": it makes, or may go on to make, some shot's first video, as with a script it writes (first), and there's
+ *   anything else to make, so it can leave them out.
+ * - "left" out without asking: some shot has none, and it lists no video or lip sync, as while no shot's images are
+ *   made. If they were made while it runs, it would go on to videos nobody was told of.
+ * - "made": there's nothing to ask.
+ * picture: the step that makes a shot's video.
+ */
+export function videosOfRun(board: Board, picture: string): { videos: "asked" | "left" | "made"; first: boolean } {
+  const steps = (without: string[] = []) =>
+    [...runSummary(board, without), ...runMayMake(board, without)].map(({ step }) => step);
+  const runs = steps();
+  const writes = runs.some((step) => step.media === "script");
+  const lacks = unfilmed(board, picture);
+  const first = writes || (lacks && runs.some((step) => step.name === picture));
+  const listed = runs.some((step) => step.from_picture && step.media === "video");
+  if (lacks && !writes && !listed) return { videos: "left", first };
+  return { videos: first && steps(fromPicture(board)).length ? "asked" : "made", first };
 }
 
 /** The reference images that some of cells wait for, by key (see outputKey), in the order they're first waited for. */
@@ -615,9 +641,12 @@ export function shotWaitsFor(board: Board, row: ShotRow): Cell[] {
 /**
  * The outputs that wait for the user before they can be made (SlotStatus.needs), with what to do: a shot's, such as
  * lip sync for a shot whose speaker isn't marked ("Lip sync · Shot 2"), and a reference image that has to be uploaded
- * ("Reference images · Fizz"). A run of the whole scene stops before them.
+ * ("Reference images · Fizz"). A run of the whole scene stops before them. without: the steps the run is asked to leave
+ * out, whose outputs it doesn't come to.
  */
-export function waitingOnUser(board: Board, labels: SceneLabels, project: Project): { output: string; needs: string }[] {
+export function waitingOnUser(
+  board: Board, labels: SceneLabels, project: Project, without: string[] = [],
+): { output: string; needs: string }[] {
   const asked = (cell: Cell) => cell.status.needs !== null && cell.state !== "skipped";
   const referenceStep = board.progress.find(({ step }) => step.scope === "asset")?.step;
   return [
@@ -628,7 +657,7 @@ export function waitingOnUser(board: Board, labels: SceneLabels, project: Projec
         needs: cell.status.needs!,
       })),
     ...board.shots.flatMap((row) =>
-      board.shotSteps.flatMap((step) =>
+      board.shotSteps.filter((step) => !without.includes(step.name)).flatMap((step) =>
         (row.cells[step.name] ?? [])
           .filter(asked)
           .map((cell) => ({ output: `${step.label} · ${labels.shot(row.id)}`, needs: cell.status.needs! })),
@@ -640,11 +669,14 @@ export function waitingOnUser(board: Board, labels: SceneLabels, project: Projec
 /**
  * The scene's outputs that their steps refuse to make as things are (SlotStatus.refusal), in step order, together where
  * the reason is the same: a sound effect that starts after its clip ends keeps the subtitles from being made too
- * ("Sound effects · Shot 1, Effect 2 and Subtitles"). A run of the whole scene leaves them out.
+ * ("Sound effects · Shot 1, Effect 2 and Subtitles"). A run of the whole scene leaves them out. without: as for
+ * waitingOnUser.
  */
-export function refusedOutputs(board: Board, labels: SceneLabels): { outputs: string; reason: string }[] {
+export function refusedOutputs(
+  board: Board, labels: SceneLabels, without: string[] = [],
+): { outputs: string; reason: string }[] {
   const byReason = new Map<string, string[]>();
-  const cells = sceneOutputs(board);
+  const cells = sceneOutputs(board, without);
   for (const { step } of board.progress) {
     for (const { status } of cells.filter((each) => each.status.step === step.name)) {
       if (status.refusal === null) continue;
@@ -719,7 +751,7 @@ export function describeJob(job: Job, steps: StepInfo[], numbering: Numbering): 
     { scene: job.scene, shot: job.shot, effect: job.effect, asset_id: job.asset_id, image: job.asset_image },
     numbering,
   );
-  if (job.kind === "run_all") return `Everything in ${where}`;
+  if (job.kind === "run_all") return `Everything${job.without?.length ? " but the videos" : ""} in ${where}`;
   if (job.kind === "redo") return `New take of ${label(job.step).toLowerCase()} · ${where}`;
   if (job.kind === "change_take") return `Change of ${label(job.step).toLowerCase()} take ${job.take} · ${where}`;
   return `${label(job.step)} · ${where}`;

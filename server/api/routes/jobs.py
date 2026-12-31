@@ -17,7 +17,7 @@ def queue_run(project_id: str, scene: SceneNumber, body: RunRequest, queue: Queu
     """Queue a run; poll GET /jobs/{id} until it finishes. A project's jobs run side by side, but what a job makes
     waits while an earlier one may still remake what it's made from."""
     return queue.enqueue_run(project_id, scene, body.action, step=body.step, shot=body.shot, effect=body.effect,
-                             user_id=user.id)
+                             without_picture=body.without_picture, user_id=user.id)
 
 
 @router.get("/projects/{project_id}/jobs")

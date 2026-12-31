@@ -21,6 +21,22 @@ import styles from "./scene.module.css";
 
 const MAKING = "Wait until what's being made in it is done";
 
+const VIDEOS_COST =
+  "Videos cost the most, and a line that comes out longer than its clip makes the clip longer, which costs more.";
+
+// What a run goes on to once it has written the script, whose shots aren't known until then.
+const UNWRITTEN = {
+  everything:
+    "The script comes first; then each of its shots gets a voice. Its keyframes and videos, which cost the most, wait " +
+    "for the reference images of who and what they show: those that aren't made yet, you make and check, then run it " +
+    "again; a shot whose images are all made goes on to its video in this run. What the shots cost isn't in the price, " +
+    "since they aren't written yet.",
+  butVideos:
+    "The script comes first; then each of its shots gets a voice. Its keyframes wait for the reference images of who " +
+    "and what they show: those that aren't made yet, you make and check, then run it again. What the shots cost isn't " +
+    "in the price, since they aren't written yet.",
+};
+
 /** The bible's outputs of one kind that a scene waits for (see SceneHeader's images and sets). */
 type ToMake = {
   toMake: Output[];
@@ -31,21 +47,37 @@ type ToMake = {
 };
 
 /**
+ * What a run of the scene makes, by step, with what one take of each costs, and what that comes to (cost); the same for
+ * what it may go on to make after those (mayMake and mayCost; see runMayMake); price: what it all comes to at most;
+ * waiting: the outputs it stops before, since they need the user first; refused: those their steps refuse to make as
+ * the scene is now, which it leaves out, and why. A cost is "" for what's made without a model.
+ */
+export type RunList = {
+  makes: { label: string; count: number; cost: string }[];
+  cost: string;
+  mayMake: { label: string; count: number; cost: string }[];
+  mayCost: string;
+  price: string;
+  waiting: { output: string; needs: string }[];
+  refused: { outputs: string; reason: string }[];
+};
+
+/**
  * The scene's number and direction (what happens in it, which the script is written from) with about how long it
  * should run (targetSeconds) against how long its shots run as planned (plannedSeconds, null without a script), the
- * button that runs everything that can run, and deleting the scene. summary: what a run would make, by step, with
- * what one take of each costs; runCost: the same for the whole run. mayMake and mayCost: the same for what it may go on
- * to make after those (runMayMake). scriptAgain: the run writes the scene's script again. costs: what the scene has cost and is expected to,
- * and how that was worked out.
- * scripted: the scene has a script, so the summary counts its shots' outputs. waiting: the outputs a run stops before,
- * since they need the user first. previewFirst: the run makes, or may go on to make, the first videos of some shots, so
- * the dialog says how to check the timing before paying for them: with what the scene is previewed by made already
- * ("play"), or to be made first ("make"); null when it makes none. refused: the outputs their steps refuse to make as
- * the scene is now, which a run leaves out, and why. images: the reference images the scene's outputs wait for, which
- * a run doesn't make: those "Make the reference images" queues (toMake, with their names and what one take of each
- * costs), whether others are queued or being made already, and how many their step refuses to make as the scene is now,
- * with why (refused). sets: the same for the sets of a project staged in 3D ("Make the sets"), which are made from their
- * locations' images. shotsWaiting: the shots whose outputs wait for them, with their names.
+ * button that runs everything that can run, and deleting the scene. everything: what a run makes. butVideos: what one
+ * that leaves out the shots' videos, and what's made from them, makes. videos: whether a run makes the videos: "asked"
+ * when it comes to some shot's first one and has anything else to make, since they cost the most and the scene can be
+ * previewed without them; "left" out when some shot has none and the run would list none; "made" otherwise (see
+ * videosOfRun). previewFirst: the videos are what's left to make, so the dialog says to preview the
+ * scene before paying for them. scriptAgain: the run writes the scene's script again. costs: what the scene has cost and is expected
+ * to, and how that was worked out.
+ * scripted: the scene has a script, so a run's list counts its shots' outputs. images: the reference images the
+ * scene's outputs wait for, which a run doesn't make: those "Make the reference images" queues (toMake, with their
+ * names and what one take of each costs), whether others are queued or being made already, and how many their step
+ * refuses to make as the scene is now, with why (refused). sets: the same for the sets of a project staged in 3D
+ * ("Make the sets"), which are made from their locations' images. shotsWaiting: the shots whose outputs wait for
+ * them, with their names.
  * stalled: some of what's left waits, so with nothing a run can make, it isn't all done. running: one of the scene's
  * jobs hasn't finished. busy: a script is being written, so edits wait. making: one of the scene's outputs is being
  * made, so deleting the scene waits.
@@ -57,15 +89,12 @@ export function SceneHeader({
   direction,
   targetSeconds,
   plannedSeconds,
-  summary,
-  runCost,
-  mayMake,
-  mayCost,
+  everything,
+  butVideos,
+  videos,
+  previewFirst,
   scriptAgain,
   costs,
-  waiting,
-  previewFirst,
-  refused,
   images,
   sets,
   shotsWaiting,
@@ -80,15 +109,12 @@ export function SceneHeader({
   direction: string | null;
   targetSeconds: number | null;
   plannedSeconds: number | null;
-  summary: { label: string; count: number; cost: string }[];
-  runCost: string | null;
-  mayMake: { label: string; count: number; cost: string }[];
-  mayCost: string | null;
+  everything: RunList;
+  butVideos: RunList;
+  videos: "asked" | "left" | "made";
+  previewFirst: boolean;
   scriptAgain: boolean;
   costs: { text: string; note: string };
-  waiting: { output: string; needs: string }[];
-  previewFirst: "make" | "play" | null;
-  refused: { outputs: string; reason: string }[];
   images: ToMake;
   sets: ToMake;
   shotsWaiting: { shot: string; images: string[] }[];
@@ -105,6 +131,21 @@ export function SceneHeader({
   const [targetDraft, setTargetDraft] = useState(targetSeconds === null ? "" : String(targetSeconds));
   const length = lengthNote(plannedSeconds, targetSeconds);
   const { pending, error, run } = useRun();
+  // Since the question of what to run was opened: whether it left out the videos, whether it offered them, and whether
+  // the person chose everything. What's left out or offered stays so, and what's chosen is only theirs to change, whatever
+  // the page learns while the question is open (a job ends, and it loads again): a run that was to leave out the videos
+  // never makes them.
+  const [left, setLeft] = useState(false);
+  const [offered, setOffered] = useState(false);
+  const [choseAll, setChoseAll] = useState(false);
+  if (videos !== "made" && !left) setLeft(true);
+  if (videos === "asked" && !offered) setOffered(true);
+  const leavingVideos = left && !choseAll;
+  const { makes, cost, mayMake, mayCost, waiting } = leavingVideos ? butVideos : everything;
+  // Left out without a choice, the videos that can't be made are named all the same.
+  const { refused } = leavingVideos && offered ? butVideos : everything;
+  // Whether there's anything for a run to make now, as it would be asked for.
+  const runnable = (videos === "left" ? butVideos : everything).makes.length > 0;
   const count = images.toMake.length;
   const imagesTitle = toMakeTitle(
     images,
@@ -123,9 +164,12 @@ export function SceneHeader({
   );
 
   // Why there's nothing to run, though some of it isn't made.
-  const stalledTitle = refused.length
-    ? `${refused[0].outputs} can't be made as the ${names.scene} is now: ${refused[0].reason}`
+  const [refusedNow] = everything.refused;
+  const stalledTitle = refusedNow
+    ? `${refusedNow.outputs} can't be made as the ${names.scene} is now: ${refusedNow.reason}`
     : "What's left waits for reference images, or for you";
+  // What a run would leave for the videos, such as the subtitles, can still be made by itself.
+  const alone = everything.makes.map(({ label }) => label);
 
   return (
     <header className={styles.header}>
@@ -233,37 +277,88 @@ export function SceneHeader({
           confirm="Run"
           cancel="Not now"
           danger={false}
-          onConfirm={() => run(() => runScene(projectId, scene, { action: "run_all" }))}
+          onConfirm={() =>
+            run(() =>
+              runScene(projectId, scene, { action: "run_all", ...(leavingVideos && { without_picture: true }) }),
+            )
+          }
           trigger={(open) => (
             <button
               type="button"
               className={controls.primary}
-              onClick={open}
-              disabled={running || !summary.length || pending}
-              title={!running && !summary.length && stalled ? stalledTitle : undefined}
+              onClick={() => {
+                setLeft(videos !== "made");
+                setOffered(videos === "asked");
+                setChoseAll(false);
+                open();
+              }}
+              disabled={running || !runnable || pending}
+              title={
+                !running && !runnable && stalled
+                  ? `${stalledTitle}${alone.length ? `. ${andList(alone)}: made with the videos, or with ▶` : ""}`
+                  : undefined
+              }
             >
               <Icon name="play" size={16} />
-              {running ? "Running…" : summary.length || stalled ? `Run ${names.scene}` : "All done"}
+              {running ? "Running…" : runnable || stalled ? `Run ${names.scene}` : "All done"}
             </button>
           )}
         >
-          <p>This makes, step by step, everything that isn&apos;t made yet or is out of date:</p>
-          <ul className={styles.summary}>
-            {summary.map(({ label, count, cost }) => (
-              <li key={label}>
-                <span>{label}</span>
-                <span>{count}</span>
-                <span className={styles.summaryCost}>{cost}</span>
-              </li>
-            ))}
-          </ul>
-          {runCost && <p>That&apos;s {runCost}, at one take of each.</p>}
+          {offered && (
+            <fieldset className={styles.runChoice}>
+              <legend>What to make</legend>
+              {[
+                { label: "Everything but the videos", all: false, price: butVideos.price, shots: "without their videos" },
+                { label: "Everything", all: true, price: everything.price, shots: "with their videos" },
+              ].map(({ label, all, price, shots }) => (
+                <label key={label}>
+                  <input
+                    type="radio"
+                    name="run"
+                    checked={choseAll === all}
+                    onChange={() => setChoseAll(all)}
+                    // A refresh or Back mustn't put back what the state doesn't have (Fields start afresh in docs/client.md).
+                    autoComplete="off"
+                  />
+                  <span className={styles.runWhat}>
+                    <span>{label}</span>{" "}
+                    <span className={styles.runPrice}>
+                      {[price, !scripted && `its shots ${shots}`].filter(Boolean).join(", plus ")}
+                    </span>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+          )}
+          {makes.length > 0 ? (
+            <>
+              <p>
+                This makes, step by step,{" "}
+                {leavingVideos
+                  ? "what isn't made yet or is out of date, but for the videos and what's made from them:"
+                  : "everything that isn't made yet or is out of date:"}
+              </p>
+              <ul className={styles.summary}>
+                {makes.map(({ label, count, cost }) => (
+                  <li key={label}>
+                    <span>{label}</span>
+                    <span>{count}</span>
+                    <span className={styles.summaryCost}>{cost}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            !mayMake.length && <p>{leavingVideos ? "Everything but the videos is made." : "Nothing is left to make."}</p>
+          )}
+          {cost && <p>That&apos;s {cost}, at one take of each.</p>}
           {mayMake.length > 0 && (
             <>
               <p>
-                It may go on to make these too, once what they&apos;re made from is made: what that puts out of date, sound
-                effects you removed from a clip that&apos;s made again, and what waits for reference images or sets being
-                made now, which it won&apos;t wait for you to check:
+                {makes.length ? "It may go on to make these too" : "Nothing can be made yet, but it may go on to make these"},
+                once what they&apos;re made from is made: what that puts out of date,
+                {!leavingVideos && " sound effects you removed from a clip that's made again,"} and what waits for
+                reference images or sets being made now, which it won&apos;t wait for you to check:
               </p>
               <ul className={styles.summary} aria-label="It may also make">
                 {mayMake.map(({ label, count, cost }) => (
@@ -274,7 +369,7 @@ export function SceneHeader({
                   </li>
                 ))}
               </ul>
-              {mayCost && <p>That&apos;s {mayCost} more, if it makes all of them.</p>}
+              {mayCost && <p>That&apos;s {mayCost}{cost && " more"}, if it makes all of them.</p>}
             </>
           )}
           {scriptAgain && (
@@ -283,8 +378,9 @@ export function SceneHeader({
           {shotsWaiting.length > 0 && (
             <>
               <p>
-                It leaves out these shots, and what&apos;s made from them, until the reference images they wait for are
-                made and you&apos;ve checked them; running the {names.scene} doesn&apos;t make them:
+                It leaves out these shots, and what&apos;s made from them, since running the {names.scene} doesn&apos;t
+                make the reference images they wait for. If you make those while it runs, it goes on to these shots
+                without waiting for you to check them{leavingVideos ? ", but not to their videos" : ", videos included"}:
               </p>
               <ul className={styles.waitingOnYou}>
                 {shotsWaiting.map(({ shot, images }) => (
@@ -322,19 +418,20 @@ export function SceneHeader({
               </ul>
             </>
           )}
-          {previewFirst && (
+          {!scripted && <p>{leavingVideos ? UNWRITTEN.butVideos : UNWRITTEN.everything}</p>}
+          {previewFirst && !leavingVideos && (
             <p>
-              To check the timing before paying for the videos,{" "}
-              {previewFirst === "make"
-                ? `make the other steps one at a time instead, with the ▶ beside each, then preview the ${names.scene}: ` +
-                  "it plays without its videos."
-                : `preview the ${names.scene} first: it plays without them.`}
+              To check the timing before paying for the videos, preview the {names.scene} first: it plays without them.
+            </p>
+          )}
+          {leavingVideos && (
+            <p>
+              Then preview the {names.scene}: it plays without its videos, so you can check the timing, and fix the script
+              while that&apos;s cheap. Run it again for the videos.
             </p>
           )}
           <p>
-            {scripted
-              ? "Videos cost the most, and a line that comes out longer than its clip makes the clip longer, which costs more."
-              : "The script comes first; then each of its shots gets a voice. Its keyframes and videos, which cost the most, wait for the reference images of who and what they show: those that aren't made yet, you make and check, then run it again; a shot whose images are all made goes on to its video in this run. What the shots cost isn't in the price, since they aren't written yet."}{" "}
+            {scripted && !leavingVideos && `${VIDEOS_COST} `}
             The run stops as soon as making something fails; what can&apos;t be made as the {names.scene} is, it leaves
             out and names at the end.
           </p>

@@ -601,6 +601,8 @@ def test_heartbeat_updates_only_running_jobs(pipeline, queue, db_sessions, proje
         ("run", {"step": "sound_effect", "effect": "sfx_01"}, "needs its shot"),
         ("run", {"step": "script", "shot": "shot_01"}, "isn't per shot"),
         ("run_all", {"step": "script"}, "takes no step"),
+        ("run", {"step": "voice", "without_picture": True}, "Only a run of everything"),
+        ("redo", {"step": "video", "without_picture": True}, "Only a run of everything"),
     ],
 )
 def test_queuing_checks_the_target_arguments(pipeline, queue, project_id, kind, args, message):

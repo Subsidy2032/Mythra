@@ -29,9 +29,11 @@ const followers = new Set<(ids: number[]) => void>();
 
 /**
  * Has the page follow the jobs an action queued, by ID (useRun does), so one that ends before the page is loaded with
- * it isn't missed.
+ * it isn't missed. For none, nothing is told: an update made as an action ends, even one that changes nothing, has React
+ * lose the jobs the page is loaded again with (reloaded), such as one queued elsewhere that the action was refused for.
  */
 export function followJobs(ids: number[]) {
+  if (!ids.length) return;
   for (const follow of followers) follow(ids);
 }
 

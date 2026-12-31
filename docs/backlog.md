@@ -196,7 +196,7 @@ A scene can be moved, and added between two others (Moving a scene in `docs/api.
 
 ### More for the trash
 A deleted project stays in the trash for 30 days, and a deleted scene in its project's, with everything made for it (Trash, twice, in `docs/api.md`, `server/production/trash.py`). Left for later:
-- **The trash for projects on a page.** Only the API moves a project there and back (`DELETE /projects/{id}`, `GET /trash/projects`): the project's page has no "Delete", and the home page doesn't show the trash.
+- **Whose a project is, in a demo.** The API doesn't say who made a project, so the page tells someone with an account only what happens if a guest did: it's deleted for good at once, not moved to the trash.
 - **Characters, locations, props, tracks, documents and graphics** are deleted for good. Each takes more than one click (Remove, then Save, for most) and the form warns when scripts use one, and `save_project` writes them whole, so everything that goes through a project's entries would have to leave those in the trash out.
 - **What a trashed scene looks like and cost**, and what a trashed project looks like. A scene's list has its summary, not its cover or what was spent on it, which says best whether it's worth restoring; a project's has what was spent, and no picture. Their files answer 404 like the rest of them, so a cover needs a route of its own.
 - **A deployment's own number of days.** It's `TRASH_DAYS` in `trash.py`. As a setting (`server/deployment/settings.py`), a change should leave what's already in the trash the date it was given.

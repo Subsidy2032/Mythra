@@ -16,6 +16,7 @@ import {
   imagesToAskFor,
   imagesToMake,
   leftOutOfRun,
+  makingAny,
   makingInScene,
   outOfDateNotice,
   outOfDateWith,
@@ -566,6 +567,14 @@ it("holds up every edit only while the script is written, and deleting a scene w
   expect(editsWait([{ ...script, status: "queued", current: [] }])).toBe(false);
   expect([1, 2, 3].map((scene) => makingInScene([video, script], scene))).toEqual([true, true, false]);
   expect(makingInScene([{ ...video, status: "succeeded", current: [] }], 1)).toBe(false);
+});
+
+it("holds up deleting the project while anything of it is being made", () => {
+  const image = job({ status: "running", current: [{ step: "reference_image", asset_kind: "character", asset_id: "mara" }] });
+  expect(makingAny([job({ status: "queued" }), image])).toBe(true);
+  // One that only waits is stopped with the project.
+  expect(makingAny([job({ status: "queued" }), { ...image, current: [] }])).toBe(false);
+  expect(makingAny([])).toBe(false);
 });
 
 it("takes a scene's script for being written only while one of its own jobs writes it", () => {

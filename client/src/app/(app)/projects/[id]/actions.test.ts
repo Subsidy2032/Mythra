@@ -9,7 +9,9 @@ import {
   changeTake,
   createScene,
   cropTake,
+  deleteProject,
   deleteScene,
+  deleteTrashedProject,
   deleteTrashedScene,
   getProject,
   listJobs,
@@ -17,6 +19,7 @@ import {
   queueFilm,
   queueReference,
   queueSceneJob,
+  restoreTrashedProject,
   restoreTrashedScene,
   saveScript,
   selectReferenceTake,
@@ -42,7 +45,17 @@ import { imageFile, isPng } from "@/test/images";
 import { apiJob } from "@/test/models";
 import { formData, jar, redirectOf } from "@/test/next";
 
-import { applyRules, deleteSceneForGood, makeFilm, makeReferences, moveScene, newScene, restoreScene } from "./actions";
+import { deleteProjectForGood, restoreProject } from "../_trash/actions";
+import {
+  applyRules,
+  deleteSceneForGood,
+  makeFilm,
+  makeReferences,
+  moveScene,
+  newScene,
+  removeProject,
+  restoreScene,
+} from "./actions";
 import { removeScene, runScene, runTargets, saveDirection, saveSceneEdit, writeScriptAgain } from "./scenes/[n]/actions";
 import { saveSceneScript } from "./scenes/[n]/script/actions";
 import {
@@ -336,4 +349,21 @@ it("sends a visitor whose session ended to log in", async () => {
   jar.clear();
   expect(await redirectOf(runScene("night-signal", 2, { action: "run_all" }))).toBe("/login");
   expect(await redirectOf(chooseTake("night-signal", EFFECT, 1))).toBe("/login");
+});
+
+it("deletes the project and goes home, or says why it can't", async () => {
+  expect(await redirectOf(removeProject("night-signal"))).toBe("/");
+  expect(deleteProject).toHaveBeenCalledWith("t1", "night-signal");
+  vi.mocked(deleteProject).mockRejectedValue(BUSY);
+  expect(await removeProject("night-signal")).toEqual({ error: BUSY.message });
+});
+
+it.each([
+  { what: "restores a project from the trash", action: restoreProject, asks: () => restoreTrashedProject },
+  { what: "deletes a project in the trash for good", action: deleteProjectForGood, asks: () => deleteTrashedProject },
+])("$what, saying why it can't", async ({ action, asks }) => {
+  expect(await action("night-signal")).toBeUndefined();
+  expect(asks()).toHaveBeenCalledWith("t1", "night-signal");
+  vi.mocked(asks()).mockRejectedValue(new ApiError(404, "That project isn't in the trash"));
+  expect(await action("night-signal")).toEqual({ error: "That project isn't in the trash" });
 });

@@ -8,6 +8,7 @@ import {
   changeScript,
   createScene,
   deleteGraphic,
+  deleteProject,
   deleteTrashedScene,
   getProject,
   listScenes,
@@ -91,6 +92,16 @@ export async function applyRules(
   return queueJobs(
     toChange.map(({ scene, take }) => (token) => changeScript(token, projectId, scene, take, "", null, false, true)),
   );
+}
+
+/**
+ * Moves the project to the trash with everything made for it (a guest's is deleted for good), then goes home, where the
+ * trash is.
+ */
+export async function removeProject(projectId: string): Promise<ActionState> {
+  const refused = await act((token) => deleteProject(token, projectId));
+  if (refused) return refused;
+  redirect("/");
 }
 
 /** Moves a scene in the story: directly after another, by number, or with null, before the first. */

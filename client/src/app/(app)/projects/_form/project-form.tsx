@@ -35,6 +35,7 @@ import {
   modelsByType,
   modelsInUse,
   pictureSoundProblem,
+  removedItems,
   savedImages,
   savedItems,
   speakingType,
@@ -43,6 +44,7 @@ import {
   toFormData,
   trackKindRule,
   validateProject,
+  withAdded,
   withSavedImages,
   type EntryInput,
   type EntryKind,
@@ -438,10 +440,14 @@ export default function ProjectForm({
   }
 
   const error = invalid ?? state?.error;
-  // What was added since the form was opened, other than by its own saves; not told during one, which may be adding it.
-  // A rule isn't named: it can be a paragraph.
+  // What was added since the form was opened, other than by its own saves, and is kept by the next; not told during one,
+  // which may be adding it. A rule isn't named: it can be a paragraph.
+  const mine = state?.added ?? [];
+  const now = saved && { ...saved, rules: [] };
   const since =
-    saved && !pending ? addedSince({ ...saved, rules: [] }, [...openedWith, ...(state?.added ?? [])]) : [];
+    now && !pending
+      ? addedSince(now, [...openedWith, ...mine], removedItems(withAdded(input, now, mine), openedWith, mine))
+      : [];
   // Back to the project's page, or home when there's no project yet.
   const cancelHref = saved ? `/projects/${encodeURIComponent(saved.id)}` : "/";
   const rail: RailItem[] = [

@@ -4,7 +4,7 @@ import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { StateBadge } from "@/components/state-badge";
 import type { Editing, Names, Project, ProjectRules } from "@/lib/api";
-import { needsWork, sceneProblem, type Board, type CellState } from "@/lib/scene-board";
+import { needsWork, sceneProblem, unfilmed, type Board, type CellState } from "@/lib/scene-board";
 import { endCardLabel } from "@/lib/transitions";
 import { keyframeStep } from "@/lib/workflow";
 
@@ -28,7 +28,8 @@ const notes = ({ scene }: Names): Record<Exclude<CellState, "done" | "skipped">,
  * The whole scene as one video, with its captions, once its shots are put together; until then, where that stands. An
  * out-of-date one still plays, with a way to put it together again. Its takes open from the badge, the video and its
  * captions download from links under it, and "Edit the scene" opens its editor, which works from the shots' own files,
- * so also before the scene is put together.
+ * so also before the scene is put together. Until every shot has a video (made by the step picture names) the link is
+ * "Preview the scene": the editor plays the keyframes in their place, so the timing can be checked before the videos.
  */
 export function ScenePlayer({
   projectId,
@@ -39,6 +40,7 @@ export function ScenePlayer({
   editing,
   rules,
   names,
+  picture,
 }: {
   projectId: string;
   scene: number;
@@ -48,6 +50,7 @@ export function ScenePlayer({
   editing: Editing;
   rules: ProjectRules;
   names: Names;
+  picture: string;
 }) {
   const video = board.sceneVideo;
   // Before the script, there are no shots to put together.
@@ -63,6 +66,7 @@ export function ScenePlayer({
   const note = state === "done" || state === "skipped" ? null : notes(names)[state];
   const problem = queued ? null : sceneProblem(board);
   const whole = `The whole ${names.scene}`;
+  const preview = unfilmed(board, picture);
   return (
     <section className={styles.scriptCard} aria-labelledby="scene-video">
       <header className={styles.cardHeader}>
@@ -84,10 +88,15 @@ export function ScenePlayer({
       )}
       <div className={styles.cardActions}>
         <Link href="?edit=scene" scroll={false} className={controls.secondary}>
-          <Icon name="edit" size={16} />
-          Edit the {names.scene}
+          <Icon name={preview ? "play" : "edit"} size={16} />
+          {preview ? "Preview" : "Edit"} the {names.scene}
         </Link>
-        <span className={controls.hint}>Trim shots, move sounds against the picture, and set the music and the levels.</span>
+        <span className={controls.hint}>
+          {preview
+            ? "Plays what's made so far, so you can check the timing before the videos, which cost the most: a shot " +
+              `without one is shown by ${posterStep ? "its keyframe, or by " : ""}what the script says happens in it.`
+            : "Trim shots, move sounds against the picture, and set the music and the levels."}
+        </span>
       </div>
       {url && (
         <div className={styles.cardActions} role="group" aria-label="Download">

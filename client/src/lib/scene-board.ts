@@ -555,6 +555,14 @@ function byStep(board: Board, cells: Cell[]): StepCount[] {
     .filter(({ count }) => count > 0);
 }
 
+/**
+ * Whether one of the script's shots has no video in use yet, up to date or not, so the scene's editor plays its
+ * keyframe in its place. picture: the step that makes a shot's video.
+ */
+export function unfilmed(board: Board, picture: string): boolean {
+  return board.shots.some((row) => row.shot && (row.cells[picture]?.[0]?.status.selected ?? null) === null);
+}
+
 /** The reference images that some of cells wait for, by key (see outputKey), in the order they're first waited for. */
 function waitedFor(cells: Cell[]): Set<string> {
   return new Set(

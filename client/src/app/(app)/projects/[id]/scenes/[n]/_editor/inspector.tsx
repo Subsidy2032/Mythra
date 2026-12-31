@@ -108,7 +108,8 @@ export function Inspector({
     shot.video_take === null ? (
       <>
         {labels.shot(shot.id)}&apos;s video isn&apos;t made yet. What&apos;s edited about a shot belongs to the video take
-        it&apos;s made on, so it can be edited once there&apos;s one.
+        it&apos;s made on, so it can be edited once there&apos;s one. Until then, the script sets how long it runs and
+        when its sounds start.
       </>
     ) : (
       <>

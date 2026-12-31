@@ -139,6 +139,12 @@ test("writing the script shows the job, then a row per shot", async ({ page, req
   await openScene(page);
   await expect(page.getByRole("heading", { name: "The story goes on from the scenes before.", level: 1 })).toBeVisible();
 
+  // A run would write it, and may go on to the videos of shots nobody has seen yet.
+  await page.getByRole("button", { name: "Run scene" }).click();
+  const dialog = page.getByRole("dialog", { name: "Run scene 1?" });
+  await expect(dialog).toContainText("To check the timing before paying for the videos, make the other steps one at a time");
+  await dialog.getByRole("button", { name: "Not now" }).click();
+
   await page.getByRole("button", { name: "Write script" }).click();
   await expect(jobsBar(page)).toContainText("Script · Scene 1 · waiting for a worker to start it");
   await moveJobs(request, "start");
@@ -203,6 +209,8 @@ test("running the scene says what it will make, and its shots wait for the refer
   ]);
   await expect(dialog).toContainText("That's about $0.14, at one take of each.");
   await expect(dialog.getByRole("list").nth(1).getByRole("listitem")).toHaveText(["Shot 1 Lighthouse", "Shot 2 Lighthouse and Mara"]);
+  // It makes no videos, so there's nothing to check before them.
+  await expect(dialog).not.toContainText("preview the scene");
   await dialog.getByRole("button", { name: "Run" }).click();
   await expect(jobsBar(page)).toContainText("Everything in Scene 1");
   await moveJobs(request, "finish");
@@ -233,6 +241,17 @@ test("running the scene says what it will make, and its shots wait for the refer
     "Lip sync1about $0.30",
     "Scene1",
   ]);
+  await expect(dialog).toContainText(
+    "To check the timing before paying for the videos, make the other steps one at a time instead, with the ▶ beside each",
+  );
+  await expect(dialog).toContainText("then preview the scene");
+  await dialog.getByRole("button", { name: "Not now" }).click();
+  // Once the videos are what's left, it can be previewed as it is.
+  await page.getByRole("button", { name: "Make keyframe" }).click();
+  await moveJobs(request, "finish");
+  await expect(jobsBar(page)).toBeHidden();
+  await page.getByRole("button", { name: "Run scene" }).click();
+  await expect(dialog).toContainText("To check the timing before paying for the videos, preview the scene first");
   await dialog.getByRole("button", { name: "Run" }).click();
   await expect(jobsBar(page)).toContainText("Everything in Scene 1");
   await moveJobs(request, "finish");

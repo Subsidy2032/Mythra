@@ -55,9 +55,11 @@ export async function EditorLoader({
   // clip was made with.
   const videoStep = step("shot", "video");
   const graphics = project.graphics.map((graphic) => ({ ...graphic, url: graphicUrl(project.id, graphic) }));
-  const media: EditorMedia = { pictures: {}, posters: {}, sounds: {}, lines: {}, graphics };
+  const media: EditorMedia = { pictures: {}, posters: {}, sounds: {}, lines: {}, visuals: {}, graphics };
   for (const shot of timeline.shots) {
-    media.pictures[shot.id] = url(shot.picture_step, shot.picture_take, shot.id);
+    // A shot whose lip sync isn't made yet is shown by the video it's made from.
+    const clip = videoStep ? url(videoStep.name, shot.video_take, shot.id) : null;
+    media.pictures[shot.id] = url(shot.picture_step, shot.picture_take, shot.id) ?? clip;
     const poster = statuses.find((each) => each.step === posterStep?.name && each.target.shot === shot.id);
     media.posters[shot.id] = posterStep && poster ? url(posterStep.name, poster.selected, shot.id) : null;
     if (shot.line && voiceStep) media.sounds[lineKey(shot.id)] = url(voiceStep.name, shot.line.take, shot.id);
@@ -65,7 +67,9 @@ export async function EditorLoader({
     for (const effect of shot.effects) {
       if (effectStep) media.sounds[effectKey(effect.id)] = url(effectStep.name, effect.take, shot.id, effect.id);
     }
-    media.lines[shot.id] = script?.shots.find((each) => each.id === shot.id)?.line ?? "";
+    const scripted = script?.shots.find((each) => each.id === shot.id);
+    media.lines[shot.id] = scripted?.line ?? "";
+    media.visuals[shot.id] = scripted?.visual ?? "";
   }
   for (const bed of [timeline.music, timeline.ambience]) {
     if (bed) media.sounds[bed.step] = url(bed.step, bed.take);

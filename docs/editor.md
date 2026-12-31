@@ -1,6 +1,6 @@
 # The scene editor's options
 
-What every field and button in the editor means: the window that "Edit the scene" (under a scene's player) and "Edit" (in a shot's row) open. How the editor is built is in `docs/client.md`, and what it saves is in `docs/api.md` (Editing by hand). This page is for someone using it.
+What every field and button in the editor means: the window that "Edit the scene" (under a scene's player; "Preview the scene" until every shot has a video) and "Edit" (in a shot's row) open. How the editor is built is in `docs/client.md`, and what it saves is in `docs/api.md` (Editing by hand). This page is for someone using it.
 
 The editor changes how a scene is put together from what's already made. Nothing in it calls a model: saving only puts the captions and the assembled scene out of date. The one exception is moving a lip-synced line, which needs that shot's lip sync again.
 
@@ -15,6 +15,15 @@ The editor changes how a scene is put together from what's already made. Nothing
 - **What's edited about a shot belongs to its video take.** Everything set for a shot (what's cut off it, where its line starts and how loud it is, and where each of its sound effects starts, what's cut off it, its fade, its level and whether it's removed) is kept for the video take on screen, since it's timed to that take's picture. Choosing or making another video take plays the shot as the script plans it, and choosing the first again brings its edit back. A lip-synced shot's edit belongs to the video its lip sync was made from, so making lip sync again from the same video keeps it. A new take of the voice or of an effect's sound keeps the shot's edit. Before a shot's video is made there's nothing for an edit to belong to, so its fields can't be changed yet. Transitions, how the scene opens and ends, the music, the ambience and the end card belong to the scene, whatever takes it plays.
 - **The script plans the times.** Where a line or an effect starts in the script is where every video take starts from. Moving it in the editor changes it for one take only and leaves the script as it is; the script editor changes the plan.
 - **The preview** plays the draft from the scene's own files, mixed in the browser. It isn't brought to the project's loudness, so the finished scene can be louder or quieter overall; the balance and the timing are what to judge by.
+
+## Before the videos are made
+
+Videos cost the most, so a scene can be watched before they're made (what filmmakers call an animatic), and its script fixed while that's still cheap. "Preview the scene" opens this window, which plays what there is, and says at its foot what's missing:
+
+- **What stands in for a clip.** A shot without a video is shown by its keyframe, and one without a keyframe by what the script says happens in it, on black. Clips that are made play among them, and one that still waits for its lip sync plays as it was made. Lines, effects, music and ambience that aren't made yet are silent, and their blocks dashed.
+- **How long a shot runs.** As long as the clip that will be asked for: the shortest the video model makes that fits the shot's line and the seconds its script plans. A line's length is known once its voice is made, so until then its shot can still get longer.
+- **What to make first.** The voices, keyframes, effects, ambience and music don't wait for the videos. Make the voices first, then the others, each with its step's ▶ on the scene's page; "Run scene" would go on to the videos. Sounds the workflow makes with the picture come only with the videos.
+- **What can be set already.** Transitions, how the scene opens and ends, the music, the ambience and the end card. How long a shot runs and when its line and effects start are the script's until it has a video: change them in the script editor.
 
 ## The scene (nothing selected)
 

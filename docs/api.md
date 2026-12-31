@@ -42,9 +42,9 @@ curl -s localhost:8000/projects -H "Authorization: Bearer $TOKEN"
 The web client (`client/`, see `docs/client.md`) logs in through the API; users and their sessions are saved in PostgreSQL (`server/auth/users.py`).
 
 - **The first user.** When the API starts and there's no `mythra` user, it creates one with a generated password and logs it once, at WARNING: `docker compose logs api | grep "first user"`. That user has to choose a new password after logging in (`must_change_password`).
-- `POST /auth/login` with `{"username", "password"}` returns `{"token", "user"}`. Send the token as `Authorization: Bearer <token>`; it's valid for 14 days. Only its SHA-256 is stored.
+- `POST /auth/login` with `{"username", "password"}` returns `{"token", "user"}`. Send the token as `Authorization: Bearer <token>`; it's valid for 14 days. Only its SHA-256 is stored. A username or password with text the database can't hold (a NUL, see Errors) is 422 before anyone is looked up, as a username over 64 characters is.
 - `GET /auth/me` returns the logged-in user, `POST /auth/logout` ends the session (204).
-- `POST /auth/password` with `{"current_password", "new_password"}` sets a new password of at least 12 characters and clears `must_change_password`. The user's other sessions end; this one stays logged in.
+- `POST /auth/password` with `{"current_password", "new_password"}` sets a new password of at least 12 characters and clears `must_change_password`. The user's other sessions end; this one stays logged in. A password with a NUL in it is refused like any text with one (422, see Errors), so none can be set.
 
 - `GET /auth/me` and the login's `user` are `{"id", "username", "must_change_password", "expires_at"}`; `expires_at` is null but for a guest.
 
@@ -327,10 +327,17 @@ Errors are returned as `{"detail": "..."}`.
 | 403 | The user still has to change their generated password |
 | 404 | No such project, scene, character, take, model or job |
 | 409 | A job is making what the edit changes (or a script), a step isn't ready (missing script, voice, dependency or marked speaker), someone else saved first, or the job already finished |
-| 422 | The request body or parameters don't match the schema (also unknown fields) |
+| 422 | The request body or parameters don't match the schema (also unknown fields), or have text the database can't hold |
 | 502 | A provider couldn't make what the request asked for (a suggestion, a voice's sample, a model's voices) |
 
 A 422 keeps FastAPI's list of problems as `detail`, and adds `ref`, which its log line ("request refused") also has, and `outdated`: whether the request sent a field the API doesn't know or left out one it needs. The client checks what it sends, so a 422 is a bug in it, or a page opened before the API changed; the client says which. The log has where each problem is and what it is, but not the values sent.
+
+Text the database can't hold is a 422 wherever a request has it: a NUL (`\u0000` in JSON, `%00` in a path or a query), or half of a surrogate pair, which JSON can write alone (`"\ud800"`) and which isn't a character. PostgreSQL takes neither, so such text would fail there rather than be saved or find nothing.
+
+- **Where it's looked for.** In the path's parameters, the query's names and values, and the body of a route that takes one: every text and every name of its JSON, however deep, or its form's fields (not the files). One check does it on every route (`require_storable_text` in `server/api/deps.py`), before the route or a check of its own reads any of the request, so it's the only problem the answer lists.
+- **What the answer says.** One problem, `{"type": "text_not_storable", "loc", "msg"}`, where `loc` says where the text is as FastAPI's problems do: `["body", "username"]`, `["path", "asset_id"]`, `["query", "shot"]`, `["body", "shots", 1, "line"]`. A name that has such text itself is written `"[key]"` (`["body", "plan_prices", "[key]"]`). Only the first place is said (the path's, then the query's, then the body's in the order it was sent, a mapping's names before what's under them), and never the text: the problem has no `input`, and the log line has the same `loc`.
+- **What comes before it.** The login and the project: without a login it's the 401, a project's ID with a NUL is still a project that isn't there (404, see IDs), and a guest is told of someone else's project or job (404) first. A route that needs no login (`/auth/...`, `GET /deployment`) looks at the text before anything else, so `POST /auth/password` with it is 422 with or without a session. A body that can't be read at all is refused before all of these, as ever.
+- **What isn't refused.** Every other character is text and is saved as it's sent: a line break, a tab, the other control characters, and a NUL's escape typed out in six characters (`"\\u0000"` in JSON). Only what a request sends is looked at: text too long for where it's saved isn't (see the backlog), nor is what a model writes.
 
 A 502 has, besides `detail`, the `kind` of problem and a `ref` (null unless whoever runs Mythra has to look into it). `detail` is what the person is told; what the provider said is in the log line ("provider failed").
 

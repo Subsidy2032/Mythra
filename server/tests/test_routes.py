@@ -1,8 +1,10 @@
 import inspect
+import re
 from typing import get_args
 from urllib.parse import quote
 
 import pytest
+from conftest import not_storable
 from fastapi import UploadFile
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
@@ -259,3 +261,93 @@ def test_a_project_isnt_looked_at_before_the_login(client, users):
             refused = visitor.request(method, under(path, "\x00"), headers=newcomer)
             assert (refused.status_code, refused.json()) == (
                 403, {"detail": "newcomer has to change their password first"}), (method, path)
+
+
+def every_route() -> list[tuple[str, str, bool]]:
+    """Every route, as (method, path, whether it's one of a public module's)."""
+    found = []
+    for module in route_modules():
+        for route in module.router.routes:
+            assert isinstance(route, APIRoute)
+            found += [(method, route.path, getattr(module, "PUBLIC", False)) for method in sorted(route.methods or ())]
+    return found
+
+
+ROUTES = every_route()
+# What stands for the path parameters that no route under a project has, and a job's number.
+OTHER_PATHS = {"job_id": 1, "workflow_id": "film", "model_id": "voice-1", "voice_id": "narrator", "group": "sync"}
+NUL = quote("a\x00", safe="")
+
+
+def at(path: str, **written: str) -> str:
+    """A route's path in the test project, with what stands for the rest of it, but for the parameters given, which
+    are written as given."""
+    return path.format(**{"project_id": "test-movie", **REST_OF_PATH, **OTHER_PATHS, **written})
+
+
+def asked_for_a_login(statements, client) -> list[str]:
+    """All that the database is asked for a request that's refused once its user is known: who's logged in, as it is
+    for /auth/me."""
+    statements.clear()
+    assert client.get("/auth/me").status_code == 200
+    login = list(statements)
+    assert len(login) == 1
+    return login
+
+
+def test_a_nul_in_a_path_is_refused_on_every_route(statements, client, project_id):
+    assert project_id == "test-movie"
+    login = asked_for_a_login(statements, client)
+    places = 0
+    for method, path, public in ROUTES:
+        # A project's ID with one is a project that isn't there (above); any other parameter with one is refused,
+        # in a project that's there, before the route or a check of its own reads it. Sent with nothing else.
+        for name in re.findall(r"\{(\w+)\}", path):
+            if name != "project_id":
+                statements.clear()
+                response = client.request(method, at(path, **{name: NUL}))
+                answer = (response.status_code, response.json()["detail"])
+                assert answer == (422, not_storable("path", name)), (method, path, name)
+                assert statements == ([] if public else login), (method, path, name)
+                places += 1
+    assert places == 137
+
+
+def test_a_nul_in_a_query_is_refused_on_every_route(statements, client, project_id):
+    assert project_id == "test-movie"
+    login = asked_for_a_login(statements, client)
+    for method, path, public in ROUTES:
+        statements.clear()
+        # Whether the route reads a query or not, and one by this name or not.
+        response = client.request(method, at(path), params={"anything": "\x00"})
+        answer = (response.status_code, response.json()["detail"])
+        assert answer == (422, not_storable("query", "anything")), (method, path)
+        # A public route's is refused before anything is asked: no session is looked at.
+        assert statements == ([] if public else login), (method, path)
+    assert (len(ROUTES), len([path for _, path, public in ROUTES if public])) == (143, 6)
+
+
+def test_a_nul_in_a_body_is_refused_on_every_route_that_reads_one(statements, client, project_id):
+    assert project_id == "test-movie"
+    login = asked_for_a_login(statements, client)
+    schema = client.app.openapi()["paths"]
+    read = {"application/json": 0, "multipart/form-data": 0}
+    for method, path, public in ROUTES:
+        body = schema[path][method.lower()].get("requestBody")
+        if body is None:
+            continue
+        [kind] = body["content"]
+        read[kind] += 1
+        statements.clear()
+        # In a field the route doesn't take: the text is looked for before the body is read as what the route takes.
+        if kind == "application/json":
+            response = client.request(method, at(path), json={"anything": ["\x00"]})
+            place = ("body", "anything", 0)
+        else:
+            file = {"file": ("take.png", b"a picture", "image/png")}
+            response = client.request(method, at(path), data={"anything": "\x00"}, files=file)
+            place = ("body", "anything")
+        assert (response.status_code, response.json()["detail"]) == (422, not_storable(*place)), (method, path)
+        assert statements == ([] if public else login), (method, path)
+    # The 8 forms are the uploads (test_every_upload_checks_a_demos_room).
+    assert read == {"application/json": 55, "multipart/form-data": 8}

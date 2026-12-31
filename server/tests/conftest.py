@@ -23,6 +23,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 from server.api.app import create_app
+from server.api.deps import UNSTORABLE_TEXT
 from server.auth.users import UserStore
 from server.catalog_sync import sync_catalog
 from server.clients import base_client, rate_limits
@@ -576,6 +577,12 @@ def stop_after_the_look(monkeypatch, queue, jobs: Collection[Job], then: Callabl
         return held
 
     monkeypatch.setattr(queue, "jobs", read_then_stop)
+
+
+def not_storable(*place: str | int) -> list[dict]:
+    """The problem a request is refused with for text the database can't hold (a 422's detail): where the text is,
+    and not what it is."""
+    return [{"type": "text_not_storable", "loc": list(place), "msg": UNSTORABLE_TEXT}]
 
 
 def after_lead(message: str) -> str:

@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from conftest import not_storable
 from fastapi import Request
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
@@ -317,6 +318,34 @@ def test_text_no_projects_id_can_be_answers_a_guest_as_it_answers_anyone(pipelin
         assert refused.status_code == 422
         # And for that, not for something else in what was sent.
         assert [each["loc"] for each in refused.json()["detail"]] == [["body", "project_id"]]
+
+
+def test_a_demo_refuses_text_the_database_cant_hold_from_anyone(pipeline, queue, users, suffix):
+    with demo_app(pipeline, queue, users) as client:
+        # A visitor's, who has no login: at the login, and as the address a guest starts from, which starts none.
+        login = client.post("/auth/login", json={"username": "guest\x00", "password": "p"})
+        assert (login.status_code, login.json()["detail"]) == (422, not_storable("body", "username"))
+        started = client.post("/auth/guest", json={"address": "203.0.113.7\x00"})
+        assert (started.status_code, started.json()["detail"]) == (422, not_storable("body", "address"))
+        assert users.count_guests(datetime.now(UTC)) == 0
+
+        first, second = as_guest(client), as_guest(client, "198.51.100.1")
+        project = create(client, first)
+        # A guest's, in what they may reach.
+        title = {"title": "\x00", "premise": "A test."}
+        refused = client.post("/projects", json=title, headers=first)
+        assert (refused.status_code, refused.json()["detail"]) == (422, not_storable("body", "title"))
+        renamed = client.patch(f"/projects/{project}", json={"title": "\x00"}, headers=first)
+        assert (renamed.status_code, renamed.json()["detail"]) == (422, not_storable("body", "title"))
+        # Another guest is told of that project what they're told whatever they send: that it isn't there.
+        others = client.patch(f"/projects/{project}", json={"title": "\x00"}, headers=second)
+        assert (others.status_code, others.json()) == (404, {"detail": f"No project {project!r}"})
+        # A job's number that isn't one stays the job that isn't there, which is all a guest is told of any job but
+        # their own (require_own_project).
+        job = client.get("/jobs/%00", headers=first)
+        assert (job.status_code, job.json()) == (404, {"detail": "No job \x00"})
+        assert [each["id"] for each in client.get("/projects", headers=first).json()] == [project]
+        assert client.get(f"/projects/{project}", headers=first).json()["title"] == "My Film"
 
 
 def test_a_guests_check_reads_the_project_as_the_check_before_it_does(pipeline, queue, users, monkeypatch):

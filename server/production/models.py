@@ -1,8 +1,9 @@
 """Data saved for a project: the bible, scenes, scripts, and the takes of every output.
 
-Unknown fields are rejected, so typos in edits are caught. IDs are restricted
-to safe characters because they become folder names for media files, and some
-of them come from model output.
+Unknown fields are rejected, so typos in edits are caught. A number has to be
+one there is: Infinity, -Infinity and NaN are refused, but for a take's length (see Take).
+IDs are restricted to safe characters because they become folder names for
+media files, and some of them come from model output.
 """
 
 from datetime import datetime
@@ -95,7 +96,10 @@ def loudness_target(value: str) -> LoudnessTarget:
 
 
 class Record(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    # A number has to be one there is. Python reads Infinity, -Infinity and NaN as numbers in JSON (a request's, a
+    # text model's reply), and TOML has them too; a number that only has to be at least 0 would take one, and the
+    # database's JSON can't hold it, so it failed where it was saved.
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
 
 class VoiceSample(Record):
@@ -264,7 +268,10 @@ class Take(Record):
     input_hash: str
     prompt: str = ""
     source: TakeSource = "generated"
-    duration_seconds: float | None = None
+    # As its column has it, which holds any number: a take uploaded before its length was held to one could be given
+    # a length that isn't one (NaN, Infinity), and its scene still has to load. An upload can't give one now
+    # (GivenSeconds in server/api/routes/scenes.py).
+    duration_seconds: float | None = Field(default=None, allow_inf_nan=True)
     # The seed the model was given, for a generated take of a model that takes one.
     seed: Seed | None = None
     # The model that made it ("platform/id"); None for a take no model made (uploaded, edited, a track, or made by a

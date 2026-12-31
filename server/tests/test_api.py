@@ -1,4 +1,5 @@
 import base64
+import json
 import logging
 import os
 import time
@@ -17,6 +18,8 @@ from server.production.pipeline import VOICE_SAMPLE_LINE
 from server.production.target import Action, Target
 
 SCENE_1 = "/projects/test-movie/scenes/1"
+# For a body with a number json= won't write (Infinity), sent as content.
+JSON = {"Content-Type": "application/json"}
 
 
 def run_job(client, worker, path, **request):
@@ -669,6 +672,19 @@ def test_editing_a_scene(client, pipeline, project_id, produced):
     too_loud = {**editing, "music": {"gain_db": 40}}
     assert client.put(SCENE_1 + "/editing", json={"editing": too_loud}).status_code == 422
 
+    # Where the music plays has no upper limit, and takes a number that is one.
+    music = {"start_seconds": 1, "end_seconds": 6, "offset_seconds": 2.5}
+    assert client.put(SCENE_1 + "/editing", json={"editing": {**editing, "music": music}}).status_code == 204
+    scene = client.get(SCENE_1).json()
+    assert scene["editing"]["music"] == {**music, "fade_in_seconds": None, "fade_out_seconds": None, "gain_db": 0}
+    for field in music:
+        # Python reads Infinity as a number, and what's saved for a scene can't hold it.
+        endless = json.dumps({"editing": {**editing, "music": {**music, field: float("inf")}}})
+        refused = client.put(SCENE_1 + "/editing", content=endless, headers=JSON)
+        assert (refused.status_code, [(each["type"], each["loc"]) for each in refused.json()["detail"]]) == (
+            422, [("finite_number", ["body", "editing", "music", field])])
+        assert client.get(SCENE_1).json()["editing"] == scene["editing"]
+
     rules = client.get("/project-rules").json()
     assert (rules["min_shot_seconds"], rules["min_gain_db"], rules["max_gain_db"]) == (0.5, -40, 12)
     assert rules["min_effect_seconds"] == 0.1
@@ -872,6 +888,11 @@ def test_setting_an_outputs_settings(client, project_id, produced):
     settings = client.get(SCENE_1 + "/slots/lipsync", params={"shot": "shot_02"}).json()["settings"]
     assert settings == {"speaker": {"x": 0.5, "y": 0.4, "keyframe": 1}, "needed": True}
     assert speaker(1.5).status_code == 400
+    # Settings are any JSON until the step's own model reads them, which takes no number that isn't one either.
+    endless = json.dumps({"speaker": {"x": float("inf"), "y": 0.4, "keyframe": 1}})
+    refused = client.put(path, params={"shot": "shot_02"}, content=endless, headers=JSON)
+    assert refused.status_code == 400
+    assert client.get(SCENE_1 + "/slots/lipsync", params={"shot": "shot_02"}).json()["settings"] == settings
     assert client.put(path, params={"shot": "shot_02"}, json={"mouth": "open"}).status_code == 400
     wrong = speaker(0.5, keyframe=3)
     assert wrong.status_code == 400

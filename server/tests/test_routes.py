@@ -1,6 +1,6 @@
 import inspect
 import re
-from typing import get_args
+from typing import Annotated, Any, Literal, get_args, get_origin
 from urllib.parse import quote
 
 import pytest
@@ -8,11 +8,16 @@ from conftest import asked_for_a_login, not_storable
 from fastapi import UploadFile
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
+from pydantic import BaseModel
+from pydantic.types import AllowInfNan
 
 from server.api.deps import SceneNumber, UploadRoom
 from server.api.routes import route_modules
-from server.api.routes.assets import LOCATION_SET
+from server.api.routes.assets import ASSET, LOCATION_SET
 from server.api.routes.scenes import SCENE, SLOT
+from server.api.schemas import PlanIn, SceneEdit
+from server.production.models import BedEdit, Record, Script, Take
+from server.production.pipeline import STEPS_BY_NAME
 
 
 def test_every_route_module_is_in_the_app(client):
@@ -325,3 +330,73 @@ def test_a_nul_in_a_body_is_refused_on_every_route_that_reads_one(statements, cl
         assert statements == ([] if public else login), (method, path)
     # The 8 forms are the uploads (test_every_upload_checks_a_demos_room).
     assert read == {"application/json": 55, "multipart/form-data": 8}
+
+
+def read_from_the_request(dependant) -> list:
+    """The fields a route, or any check under it, reads from the request: its path, query, headers, cookies and
+    body."""
+    fields = [
+        *dependant.path_params, *dependant.query_params, *dependant.header_params, *dependant.cookie_params,
+        *dependant.body_params,
+    ]
+    for under_it in dependant.dependencies:
+        fields += read_from_the_request(under_it)
+    return fields
+
+
+def held(annotation) -> list:
+    """The types a field's type is made of, however deep: a list's, a mapping's, each of a union's. A model is one of
+    them, not opened."""
+    if get_origin(annotation) is Annotated:
+        return held(get_args(annotation)[0])
+    parts = get_args(annotation)
+    if get_origin(annotation) is Literal or not parts:
+        return [annotation]
+    return [each for part in parts for each in held(part)]
+
+
+def test_every_number_a_request_sends_is_one_there_is():
+    models: set[type[BaseModel]] = set()
+
+    def note_models(types: list) -> None:
+        for each in types:
+            if isinstance(each, type) and issubclass(each, BaseModel) and each not in models:
+                models.add(each)
+                note_models([inner for field in each.model_fields.values() for inner in held(field.annotation)])
+
+    numbers, free_form = set(), set()
+    for module in route_modules():
+        for route in module.router.routes:
+            assert isinstance(route, APIRoute)
+            for field in read_from_the_request(route.dependant):
+                types = held(field.field_info.annotation)
+                note_models(types)
+                if float in types:
+                    numbers.add((route.path, field.name))
+                if Any in types or object in types:
+                    free_form.add(route.path)
+                # A number read outside a model says so itself: Infinity, -Infinity and "nan" are no number there is.
+                assert float not in types or AllowInfNan(False) in field.field_info.metadata, (route.path, field.name)
+
+    # What a request's JSON is read with refuses such a number wherever it has one, by the rule of Body or of Record:
+    # a model that was neither would take Infinity where a number only has a lower limit.
+    assert {SceneEdit, BedEdit, PlanIn, Script} <= models
+    for model in models:
+        assert model.model_config.get("allow_inf_nan") is False, model
+        for name, field in model.model_fields.items():
+            # Nor does a field take the rule back for itself, or hold whatever JSON it's sent.
+            assert not any(isinstance(rule, AllowInfNan) for rule in field.metadata), (model, name)
+            assert not {Any, object} & set(held(field.annotation)), (model, name)
+    # Only a take saved before an upload's length was held to one does (see Take.duration_seconds), and no request
+    # is read as one.
+    assert Take not in models
+
+    # The numbers read outside a model: a new one is added here once it's seen to refuse them.
+    assert numbers == {("/media/orphans", "min_age_hours"), (SLOT + "/takes", "duration_seconds")}
+    # And the bodies that are any JSON: a step's settings, which are read with the step's own model before they're
+    # saved (Pipeline._set_settings).
+    assert free_form == {SLOT + "/settings", ASSET + "/settings"}
+    settings = {step.NAME: step.SETTINGS for step in STEPS_BY_NAME.values() if step.SETTINGS is not None}
+    assert set(settings) == {"keyframe", "lipsync", "set"}
+    for model in settings.values():
+        assert issubclass(model, Record) and model.model_config.get("allow_inf_nan") is False, model

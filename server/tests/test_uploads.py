@@ -3,6 +3,7 @@ converted, or refused with what's wrong with it. The files are made here, by PyA
 
 import io
 import json
+import math
 import struct
 from fractions import Fraction
 from typing import cast
@@ -17,11 +18,14 @@ from av.video.stream import VideoStream
 from conftest import kit_mp3, kit_png, make_references, produce, script_dict, shot, states, wav
 from mutagen.id3 import APIC, ID3
 from mutagen.mp4 import MP4, MP4Cover
+from sqlalchemy import update
 from test_assembly import color_at, damaged_m4a, encoded, near
+from test_errors import problems
 
 from server.clients.media_files import MAX_SIDE, open_media
 from server.clients.mock_client.mock_mp4 import mp4, panning
 from server.constants.ai_platforms import ModelType
+from server.db.tables import TakeRow
 from server.production import audio, uploads
 from server.production.audio import DecodedSound
 from server.production.pipeline import STEPS_BY_NAME
@@ -241,6 +245,56 @@ def test_a_given_length_doesnt_excuse_a_file_that_isnt_sound(pipeline, project_i
     with pytest.raises(ValueError, match="isn't MP3, WAV, M4A, Ogg or FLAC audio"):
         pipeline.upload(project_id, scene, "voice", b"my recording", shot="shot_01", duration_seconds=2.0)
     assert pipeline.slot(project_id, scene, "voice", shot="shot_01").takes == []
+
+
+def test_a_given_length_has_to_be_one_a_sound_can_have(client, store, project_id, scene):
+    voice, line = f"/projects/{project_id}/scenes/{scene}/slots/voice", {"shot": "shot_01"}
+    before = sorted(store.media.keys())
+
+    def upload(**form):
+        return client.post(voice + "/takes", params=line, files={"file": ("line.wav", wav(2.0))}, data=form)
+
+    # What the form says is the take's length whatever the file holds, so it's a length a sound is kept with: a
+    # number there is, of a millisecond at least, and no longer than a file can be.
+    for problem, lengths in (
+        ("finite_number", ("nan", "inf", "-inf", "1e400")),
+        ("greater_than_equal", ("-1", "0", "0.0009")),
+        ("less_than_equal", ("3600.001",)),
+    ):
+        for length in lengths:
+            refused = upload(duration_seconds=length)
+            assert (refused.status_code, problems(refused)) == (422, [(problem, ["body", "duration_seconds"])]), length
+            assert client.get(voice, params=line).json()["takes"] == []
+            assert sorted(store.media.keys()) == before
+
+    for length in (0.001, 3600):
+        uploaded = upload(duration_seconds=str(length))
+        assert (uploaded.status_code, uploaded.json()["takes"][-1]["duration_seconds"]) == (201, length)
+    # Left out, or left empty, the length is the file's.
+    for form in ({}, {"duration_seconds": ""}):
+        uploaded = upload(**form)
+        assert (uploaded.status_code, uploaded.json()["takes"][-1]["duration_seconds"]) == (201, 2.0)
+
+
+def test_a_take_saved_with_a_length_that_isnt_one_still_loads(client, pipeline, db_sessions, project_id, scene):
+    voice, line = f"/projects/{project_id}/scenes/{scene}/slots/voice", {"shot": "shot_01"}
+    uploaded = client.post(voice + "/takes", params=line, files={"file": ("line.wav", wav(2.0))})
+    assert uploaded.status_code == 201
+
+    # As a take uploaded before its length was held to one can be: the column takes any number.
+    for length in (float("nan"), float("inf"), float("-inf"), -1.0, 0.0):
+        with db_sessions.begin() as session:
+            session.execute(update(TakeRow).where(TakeRow.source == "uploaded").values(duration_seconds=length))
+
+        [take] = pipeline.slot(project_id, scene, "voice", shot="shot_01").takes
+        assert repr(take.duration_seconds) == repr(length)
+        # JSON has no such number, so the API answers the ones that aren't finite as no length.
+        slot = client.get(voice, params=line)
+        assert slot.status_code == 200
+        assert slot.json()["takes"][0]["duration_seconds"] == (length if math.isfinite(length) else None)
+        whole = client.get(f"/projects/{project_id}/scenes/{scene}")
+        assert whole.status_code == 200
+        assert whole.json()["slots"]["voice/shot_01"]["takes"] == slot.json()["takes"]
 
 
 @pytest.mark.parametrize(("good", "message"), [

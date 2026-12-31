@@ -86,9 +86,11 @@ from server.production.workflow import Workflow, WorkflowFile, workflow_file
 
 
 class Body(BaseModel):
-    """Unknown fields are rejected, so a typo in a request isn't silently ignored."""
+    """Unknown fields are rejected, so a typo in a request isn't silently ignored. So is a number that isn't one:
+    Python reads Infinity, -Infinity and NaN in JSON as numbers, a price that only has to be at least 0 would take
+    the first, and the database's JSON holds none of them. What's saved for a project refuses them itself (Record)."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
 
 # Requests

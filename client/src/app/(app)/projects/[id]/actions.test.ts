@@ -121,8 +121,8 @@ it("says which jobs were queued before one was refused", async () => {
 it("applies the rules to each script's take without words, for every shot", async () => {
   await applyRules("night-signal", SCRIPTS);
   expect(vi.mocked(changeScript).mock.calls).toEqual([
-    ["t1", "night-signal", 1, 2, "", null, false],
-    ["t1", "night-signal", 3, 1, "", null, false],
+    ["t1", "night-signal", 1, 2, "", null, false, true],
+    ["t1", "night-signal", 3, 1, "", null, false, true],
   ]);
 });
 
@@ -131,7 +131,7 @@ it("applies the rules to no script that went out of date, got another take or a 
   vi.mocked(listJobs).mockResolvedValue([apiJob({ kind: "change_take", step: "script", scene: 4 })]);
   const shown = [{ scene: 1, take: 2 }, ...[2, 3, 4].map((scene) => ({ scene, take: 1 }))];
   expect(await applyRules("night-signal", shown)).toEqual({ queued: [5] });
-  expect(vi.mocked(changeScript).mock.calls).toEqual([["t1", "night-signal", 1, 2, "", null, false]]);
+  expect(vi.mocked(changeScript).mock.calls).toEqual([["t1", "night-signal", 1, 2, "", null, false, true]]);
   vi.mocked(listScenes).mockRejectedValue(new ApiError(404, "No project 'night-signal'"));
   expect(await applyRules("night-signal", shown)).toEqual({ error: "No project 'night-signal'" });
 });

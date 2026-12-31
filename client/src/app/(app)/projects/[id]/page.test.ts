@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SESSION_COOKIE } from "@/lib/session-cookie";
 import { jar, NotFound } from "@/test/next";
 
+import EditProjectPage from "./edit/page";
 import ProjectPage from "./page";
 import ScenePage from "./scenes/[n]/page";
 import ScriptPage from "./scenes/[n]/script/page";
@@ -59,6 +60,7 @@ describe("a page that follows the project's jobs", () => {
       load: () => ScriptPage(scene),
       output: `${PROJECT}/scenes/1/slots/script`,
     },
+    { page: "the edit form's", load: () => EditProjectPage(project), output: PROJECT },
   ])("reads the jobs before what it shows beside them: $page", async ({ load, output }) => {
     await expect(load()).rejects.toThrow(NOT_HERE);
     expect(asked.slice(0, 3)).toEqual(["/auth/me", JOBS, ANSWERED]);

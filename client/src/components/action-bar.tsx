@@ -4,7 +4,8 @@ import styles from "./action-bar.module.css";
 
 /**
  * A form's bar kept at the bottom of the window: why it can't be sent (error), or else what it holds so far
- * (summary), then its buttons. notice: something to know before sending it, with what to do about it, in a row above.
+ * (summary), then its buttons. notice: something to know before sending it, with what to do about it, in a row above,
+ * which isn't there while it renders nothing.
  */
 export function ActionBar({
   notice,

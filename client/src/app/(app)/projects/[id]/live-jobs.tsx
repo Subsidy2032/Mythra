@@ -20,9 +20,21 @@ import { useLiveJobs } from "./use-live-jobs";
  * job it was for can still be asked. It follows them (useLiveJobs), which refreshes the page as each target finishes,
  * so the page's outputs update; then it says how any that failed ended (describeFailure). When the session has ended
  * it says that instead, with the way to log in again, and doesn't leave by itself: the page may hold what isn't saved.
- * jobs: those that hadn't finished when the page was loaded.
+ * jobs: those that hadn't finished when the page was loaded. inForm: it's a row of a form's action bar (ActionBar's
+ * notice) rather than a bar of its own, since two can't both keep the bottom of the window; the way to log in again then
+ * opens in another tab, as leaving would lose what the form holds.
  */
-export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string; jobs: Job[]; steps: StepInfo[] }) {
+export function LiveJobs({
+  projectId,
+  jobs: loaded,
+  steps,
+  inForm = false,
+}: {
+  projectId: string;
+  jobs: Job[];
+  steps: StepInfo[];
+  inForm?: boolean;
+}) {
   const router = useRouter();
   const numbering = useNumbering();
   const { jobs, failed, dismiss, refusal } = useLiveJobs(projectId, loaded);
@@ -50,7 +62,7 @@ export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string
   }
 
   return (
-    <aside className={styles.bar} aria-label="Jobs">
+    <aside className={inForm ? `${styles.bar} ${styles.inForm}` : styles.bar} aria-label="Jobs">
       {refusal && (
         <div className={styles.row}>
           <p className={styles.what} role="alert">
@@ -58,7 +70,12 @@ export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string
               ? "Your session has ended, so the jobs aren't followed here any more."
               : "Your password has to be changed before the jobs are followed here again."}
           </p>
-          <Link href={refusal} className={styles.go}>
+          <Link
+            href={refusal}
+            className={styles.go}
+            target={inForm ? "_blank" : undefined}
+            rel={inForm ? "noreferrer" : undefined}
+          >
             {refusal === "/login" ? "Log in again" : "Change it"}
           </Link>
         </div>

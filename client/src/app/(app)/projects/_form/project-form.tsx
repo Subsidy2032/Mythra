@@ -1,6 +1,6 @@
 "use client";
 
-import { startTransition, useActionState, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { startTransition, useActionState, useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 
 import { ActionBar } from "@/components/action-bar";
 import controls from "@/components/controls.module.css";
@@ -209,7 +209,8 @@ function startingLists(saved: SavedProject | undefined, speech: SpeechModel | nu
  * models: those to choose from, of every type. unoffered: those no client lists, which can't be chosen: a new project's
  * form says so where a type's default is one, and a saved project that uses such a default goes on using it. seeds: a
  * new project's, to start with (a saved one has its own).
- * workflows: every workflow; workflow: the one it starts with, as it runs with the options it starts with.
+ * workflows: every workflow; workflow: the one it starts with, as it runs with the options it starts with. notice: what
+ * to know before saving, over the buttons: a saved project's jobs, while any runs.
  */
 export default function ProjectForm({
   models,
@@ -220,6 +221,7 @@ export default function ProjectForm({
   seeds: newSeeds = {},
   workflows,
   workflow: startingWorkflow,
+  notice,
 }: {
   models: Model[];
   unoffered?: Model[];
@@ -229,6 +231,7 @@ export default function ProjectForm({
   seeds?: Seeds;
   workflows: Workflow[];
   workflow: ResolvedWorkflow;
+  notice?: ReactNode;
 }) {
   const [state, dispatch, pending] = useActionState(action, undefined);
   const [title, setTitle] = useState(saved?.title ?? "");
@@ -621,6 +624,7 @@ export default function ProjectForm({
             <RuleList rules={projectRules} onChange={setProjectRules} />
 
             <ActionBar
+              notice={notice}
               error={error}
               summary={
                 <>

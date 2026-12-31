@@ -1,7 +1,17 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import sharp from "sharp";
 
-import { ALICE_PASSWORD, apiState, asAlice, asksBeforeLeaving, formError, logIn, resetApi } from "./helpers";
+import {
+  ALICE_PASSWORD,
+  apiState,
+  asAlice,
+  asksBeforeLeaving,
+  formError,
+  jobsBar,
+  logIn,
+  moveJobs,
+  resetApi,
+} from "./helpers";
 import { API_URL } from "./servers";
 
 test.beforeEach(async ({ request }) => {
@@ -108,6 +118,62 @@ test("shows the project as saved", async ({ page, request }) => {
   await expect(theme.getByRole("group", { name: "Saved audio" })).toBeVisible();
   await expect(theme.getByText("Replace audio file")).toBeVisible();
   await expect(page.getByRole("group", { name: "Document 2" }).getByLabel("Name")).toHaveValue("Old notes");
+  // None of its jobs is unfinished.
+  await expect(jobsBar(page)).toHaveCount(0);
+});
+
+/** Gives Night Signal a scene with a script, and a job for its voices, which leaves the project free to be edited. */
+async function voicesQueued(call: Awaited<ReturnType<typeof asAlice>>, request: APIRequestContext) {
+  await call("POST", "/projects/night-signal/scenes", { data: { direction: "Mara hears the signal" } });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "script" } });
+  await moveJobs(request, "finish");
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+}
+
+test("the edit form shows the project's jobs over its buttons, and keeps what's filled in as they end", async ({
+  page,
+  request,
+}) => {
+  const call = await savedProject(request);
+  await voicesQueued(call, request);
+  await openEditor(page);
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1 · waiting for a worker to start it");
+  await moveJobs(request, "start");
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1, Shot 1");
+
+  await page.getByLabel(/^Title/).fill("Night Signal at Dawn");
+  const mara = page.getByRole("group", { name: "Character 1" });
+  await mara.getByLabel(/^Description/).fill("A weary keeper");
+  const file = { name: "new.png", mimeType: "image/png", buffer: await png() };
+  await mara.locator('input[type=file][accept*="image"]').first().setInputFiles(file);
+  await expect(mara.getByRole("img", { name: "Preview of new.png" })).toBeVisible();
+
+  // The page is loaded again as the job ends: its heading is the title saved meanwhile, from another tab.
+  await call("PATCH", "/projects/night-signal", { data: { title: "Night Signals" } });
+  await moveJobs(request, "finish");
+  await expect(jobsBar(page)).toBeHidden();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Night Signals");
+  await expect(page.getByLabel(/^Title/)).toHaveValue("Night Signal at Dawn");
+  await expect(mara.getByLabel(/^Description/)).toHaveValue("A weary keeper");
+  await expect(mara.getByRole("img", { name: "Preview of new.png" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  const [project] = (await apiState(request)).projects;
+  expect([project.title, project.characters[0].description]).toEqual(["Night Signal at Dawn", "A weary keeper"]);
+});
+
+test("the edit form's jobs can be stopped, which sends nothing of the form", async ({ page, request }) => {
+  const call = await savedProject(request);
+  await voicesQueued(call, request);
+  await openEditor(page);
+  await page.getByLabel(/^Title/).fill("Night Signal at Dawn");
+  await jobsBar(page).getByRole("button", { name: "Stop" }).click();
+  await expect(jobsBar(page)).toBeHidden();
+  const state = await apiState(request);
+  expect([state.jobs.at(-1).status, state.projects[0].title]).toEqual(["cancelled", "Night Signal"]);
+  await expect(page).toHaveURL("/projects/night-signal/edit");
+  await expect(page.getByLabel(/^Title/)).toHaveValue("Night Signal at Dawn");
 });
 
 /**

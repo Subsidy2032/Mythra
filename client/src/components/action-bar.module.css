@@ -26,6 +26,11 @@
   font-size: 0.85rem;
 }
 
+/* One with nothing to say just now, such as the project's jobs once none is left, takes no row. */
+.notice:empty {
+  display: none;
+}
+
 .notice > p {
   flex: 1 1 240px;
   margin: 0;

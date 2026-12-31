@@ -641,13 +641,16 @@ def _generation_action(row: GenerationRow) -> Action:
 def _left_as_it_was(session: Session, change: Job) -> bool:
     """Whether the output of a change that failed still has a take from before that in use: not one made since (by a
     second change, a redo, by hand), nor the change's own, which its worker can stop just after making. False for an
-    output deleted since."""
+    output deleted since, and for a change that was only to be made while its take was in use (if_current) once another
+    is: whoever put that one in use had it to make things from."""
     action = change.change_action()
     in_use = and_(SlotRow.id == TakeRow.slot_id, SlotRow.selected == TakeRow.number)
     before = select(TakeRow.number).join(SlotRow, in_use).where(
         target_matches(SlotRow, change.project_id, action.step, action.target),
         TakeRow.created_at <= change.finished_at,
     )
+    if change.if_current:
+        before = before.where(TakeRow.number == change.take)
     return not change.progress and session.scalar(before) is not None
 
 

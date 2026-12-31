@@ -45,12 +45,16 @@ from server.production.staging import Staging
 from server.production.steps.keyframe_step import FoundCrop
 from server.production.steps.lipsync_step import FoundSpeaker
 from server.production.target import Action
-from server.production.uploads import MEDIA_TYPES
+from server.production.uploads import MAX_SOUND_SECONDS, MEDIA_TYPES, MIN_SOUND_SECONDS
 
 router = APIRouter(tags=["scenes"])
 SCENES = "/projects/{project_id}/scenes"
 SCENE = SCENES + "/{scene}"
 SLOT = SCENE + "/slots/{step}"
+# How long an uploaded take lasts, when the form says so rather than leaving it to the file: a length a sound can
+# be kept with, up to the longest a file can hold. "nan" and "inf" are no length, and a take saved with one, or with
+# 0 or less, failed the scene's next run.
+GivenSeconds = Annotated[float | None, Form(ge=MIN_SOUND_SECONDS, le=MAX_SOUND_SECONDS, allow_inf_nan=False)]
 
 
 @router.get(SCENES)
@@ -193,13 +197,13 @@ def upload_take(
     step: str,
     file: UploadFile,
     pipeline: PipelineDep,
-    duration_seconds: Annotated[float | None, Form()] = None,
+    duration_seconds: GivenSeconds = None,
     shot: str | None = None,
     effect: str | None = None,
 ) -> Slot:
     """Save a file you made yourself as a new, selected take, once it's read as what the step makes (400 when it
     isn't, see upload_extensions in GET /project-rules). A sound's duration_seconds is read from the file when it isn't
-    given."""
+    given; one that's given is a length a sound can have (422 otherwise, see GivenSeconds)."""
     pipeline.upload(
         project_id, scene, step, file.file.read(), shot=shot, effect=effect, duration_seconds=duration_seconds
     )

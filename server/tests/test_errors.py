@@ -819,16 +819,13 @@ def test_a_number_json_doesnt_have_is_refused_like_any_value_the_api_doesnt_take
 
     # Python reads NaN, Infinity and -Infinity as numbers (and writes them so), and JSON can't write them back:
     # wherever one is in a request that's refused, the answer says where the problem is as for any other value.
-    for number, past in ((float("nan"), "either"), (float("inf"), "less_than_equal"),
-                         (float("-inf"), "greater_than_equal")):
-        # Where a whole number, a number with limits, or text is expected.
+    for number in (float("nan"), float("inf"), float("-inf")):
+        # Where a whole number, a number with limits, or text is expected. A number that isn't one is said to be
+        # that, rather than past one of the limits.
         assert refused("POST", scenes, {"target_seconds": number}) == (
             [("finite_number", ["body", "target_seconds"])], False)
-        [(limit, where)], outdated = refused(
-            "PUT", scenes + "/1/edges", {"opening": {"fade_seconds": number}, "ending": {}})
-        # Which of a fade's two limits a NaN is past is pydantic's to say.
-        assert limit in ("less_than_equal", "greater_than_equal") and past in (limit, "either")
-        assert (where, outdated) == (["body", "opening", "fade_seconds"], False)
+        assert refused("PUT", scenes + "/1/edges", {"opening": {"fade_seconds": number}, "ending": {}}) == (
+            [("finite_number", ["body", "opening", "fade_seconds"])], False)
         assert refused("PATCH", project, {"title": number}) == ([("string_type", ["body", "title"])], False)
         # In a field the API doesn't know, as the whole body, and beside a field that's left out.
         assert refused("PATCH", project, {"titel": number}) == ([("extra_forbidden", ["body", "titel"])], True)
@@ -840,6 +837,49 @@ def test_a_number_json_doesnt_have_is_refused_like_any_value_the_api_doesnt_take
     assert [scene["number"] for scene in client.get(scenes).json()] == [1]
     assert client.get(scenes + "/1").json()["editing"]["opening"] == {"fade_seconds": 0, "black_seconds": 0}
     assert client.get(project).json()["title"] == "Test Movie"
+
+
+def test_a_number_there_isnt_is_refused_where_a_number_has_no_upper_limit(client, pipeline, project_id):
+    scene = f"/projects/{project_id}/scenes/1"
+    assert client.post(f"/projects/{project_id}/scenes", json={}).json() == {"number": 1}
+    editing = client.get(scene).json()["editing"]
+    kling, kling_video = "/settings/prices/platforms/kling", "/settings/prices/models/kling/kling-4.0"
+
+    def refused(path: str, body: object) -> tuple[list, bool]:
+        answer = client.put(path, content=json.dumps(body).encode(), headers=JSON)
+        assert answer.status_code == 422, (body, answer.text)
+        return problems(answer), answer.json()["outdated"]
+
+    # A number that only has to be at least 0, or has no limit at all, would take Infinity, and what's saved as JSON
+    # can't hold it: it's refused as no number there is, like NaN and -Infinity, and so before its own limit.
+    for number in (float("inf"), float("-inf"), float("nan")):
+        for bed in ("music", "ambience"):
+            for field in ("start_seconds", "end_seconds", "offset_seconds"):
+                assert refused(scene + "/editing", {"editing": {bed: {field: number}}}) == (
+                    [("finite_number", ["body", "editing", bed, field])], False), (number, bed, field)
+        trimmed = {"editing": {"shots": {"shot_01": {"1": {"trim_start_seconds": number}}}}}
+        assert refused(scene + "/editing", trimmed) == (
+            [("finite_number", ["body", "editing", "shots", "shot_01", "1", "trim_start_seconds"])], False)
+        # A plan's price, its allowance, its price by the plan's name, and a model's rate.
+        assert refused(kling, {"billing": "allowance", "plan_price": number}) == (
+            [("finite_number", ["body", "plan_price"])], False)
+        assert refused(kling, {"billing": "allowance", "plan_price": 32, "allowance": number}) == (
+            [("finite_number", ["body", "allowance"])], False)
+        assert refused(kling, {"billing": "allowance", "plan_prices": {"pro": number}}) == (
+            [("finite_number", ["body", "plan_prices", "pro"])], False)
+        assert refused(kling_video, {"billing": "per_use", "rates": {"seconds": number}}) == (
+            [("finite_number", ["body", "rates", "seconds"])], False)
+    # A number too large to hold is read as Infinity.
+    too_large = client.put(kling_video, content=b'{"billing": "per_use", "rates": {"seconds": 1e400}}', headers=JSON)
+    assert (too_large.status_code, problems(too_large)) == (422, [("finite_number", ["body", "rates", "seconds"])])
+
+    # Nothing was saved.
+    assert client.get(scene).json()["editing"] == editing
+    assert pipeline.settings.own() == []
+    # A rate that is a number is.
+    assert client.put(kling_video, json={"billing": "per_use", "rates": {"seconds": 0.12}}).status_code == 204
+    assert [(own.name, own.value) for own in pipeline.settings.own()] == [
+        ("kling/kling-4.0", {"per_use": {"seconds": 0.12}})]
 
 
 def test_a_problem_is_written_whatever_it_was_made_with():

@@ -295,6 +295,23 @@ def test_a_bad_script_names_its_shot_by_its_place(pipeline, project_id, kit):
         pipeline.run(project_id, scene, "script")
 
 
+def test_a_script_with_a_number_that_isnt_one_isnt_valid(pipeline, project_id, kit):
+    scene = pipeline.new_scene(project_id)
+    # Python writes and reads Infinity as a number in JSON, so a model's reply can have one.
+    reply = json.dumps(script_dict(shots=[shot(seconds=float("inf"))]))
+    assert '"seconds": Infinity' in reply
+    kit.handlers[ModelType.TEXT] = lambda prompt: reply
+
+    with pytest.raises(StepFailedError, match="The model's script isn't valid") as failed:
+        pipeline.run(project_id, scene, "script")
+
+    assert "shots.0.seconds" in str(failed.value) and "finite number" in str(failed.value)
+    slot = pipeline.slot(project_id, scene, "script")
+    assert (slot.takes, slot.error) == ([], str(failed.value).removeprefix("Script failed for scene 1: "))
+    [status] = [s for s in pipeline.status(project_id, scene) if s.step == "script"]
+    assert (status.state, status.ready) == ("failed", True)
+
+
 def test_the_prompt_numbers_earlier_scenes_by_their_place(pipeline, project_id, kit):
     first = run_script(pipeline, project_id)
     kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(summary="The hero rests."))

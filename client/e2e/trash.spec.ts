@@ -37,12 +37,14 @@ test("a deleted scene goes to its project's trash, and is restored to its place 
   const deleted = trash(page).getByRole("listitem");
   await expect(deleted).toContainText("Mara hears the signal.");
   await expect(deleted).toContainText("2 shots");
-  await expect(deleted).toContainText("Kept until Jan 30, 2027");
+  await expect(deleted).toContainText("Kept for 29 more days");
   await deleted.getByRole("button", { name: "Restore" }).click();
 
   await expect(card(page, /Scene 01/)).toContainText("Mara hears the signal.");
   await expect(card(page, /Scene 02/)).toContainText("The ship answers");
   await expect(trash(page)).toHaveCount(0);
+  // Its button is gone with it, so the keyboard goes on from the scenes it's back among.
+  await expect(page.getByRole("heading", { name: "Scenes", exact: true })).toBeFocused();
   await card(page, /Scene 01/).click();
   await expect(page.getByRole("heading", { name: "Mara hears the signal", level: 1 })).toBeVisible();
   // Nothing is made in it until someone asks again.
@@ -71,6 +73,21 @@ test("a scene in the trash is deleted for good once that's confirmed", async ({ 
   await expect(page.getByText("Trash · 1 deleted scene")).toBeVisible();
   await expect(deleted).toHaveCount(1);
   await expect(deleted).toContainText("No script yet");
+  await expect(page.getByText("Trash · 1 deleted scene")).toBeFocused();
+});
+
+test("why a scene can't be restored stays on the page, once the trash has nothing left in it too", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("DELETE", "/projects/night-signal/scenes/1");
+  await openProject(page);
+  await page.getByText("Trash · 1 deleted scene").click();
+  await call("POST", "/projects/night-signal/trash/scenes/1/restore");
+
+  await trash(page).getByRole("button", { name: "Restore" }).click();
+
+  await expect(card(page, /Scene 01/)).toContainText("Mara hears the signal.");
+  await expect(trash(page)).toHaveCount(0);
+  await expect(page.getByText("That scene isn't in the trash")).toBeVisible();
 });
 
 test("a scene restored elsewhere says so, and the trash shows what's in it", async ({ page, request }) => {
@@ -83,7 +100,7 @@ test("a scene restored elsewhere says so, and the trash shows what's in it", asy
 
   await trash(page).getByRole("listitem").last().getByRole("button", { name: "Restore" }).click();
 
-  await expect(trash(page).getByRole("alert")).toHaveText("That scene isn't in the trash");
+  await expect(page.getByRole("alert").filter({ hasText: "isn't in the trash" })).toBeVisible();
   await expect(trash(page).getByRole("listitem")).toHaveText([/The ship answers/]);
   await expect(card(page, /Scene 01/)).toContainText("Mara hears the signal.");
 });
@@ -125,5 +142,24 @@ test("a guest, whose projects go before the trash is emptied, is told no days", 
 
   await page.getByText("Trash · 1 deleted scene").click();
   await expect(trash(page).getByRole("listitem")).toContainText("2 shots");
-  await expect(trash(page)).not.toContainText("Kept until");
+  await expect(trash(page)).not.toContainText("Kept");
+});
+
+test("someone with an account in a demo, whose projects stay, is told the days", async ({ page, request }) => {
+  await resetApi(request, { demo: DEMO });
+  await project(request, { scripted: true });
+  await page.goto("/login");
+  await page.getByText("Log in with an account").click();
+  await page.getByLabel("Username").fill("alice");
+  await page.getByLabel("Password").fill(ALICE_PASSWORD);
+  await page.getByRole("button", { name: "Log in" }).click();
+  await expect(page).toHaveURL("/");
+  await page.goto("/projects/night-signal/scenes/1");
+
+  await page.getByRole("button", { name: "Delete" }).click();
+  const asks = page.getByRole("dialog", { name: "Delete scene 1?" });
+  await expect(asks).toContainText("for 30 days; after that it's deleted for good.");
+  await asks.getByRole("button", { name: "Delete" }).click();
+  await page.getByText("Trash · 1 deleted scene").click();
+  await expect(trash(page).getByRole("listitem")).toContainText("Kept for 29 more days");
 });

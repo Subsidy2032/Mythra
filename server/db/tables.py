@@ -107,6 +107,10 @@ class ProjectRow(Base):
     # What every script must keep to, in order (Project.rules).
     rules: Mapped[list] = mapped_column(JSONB, server_default="[]")
     version: Mapped[int] = mapped_column(Integer)
+    # The highest number of a scene of it that was deleted for good, 0 for none, so that no scene is ever given one's
+    # number again (ProjectStore.next_scene_number). Only that deletion writes it (server/production/trash.py): saving
+    # the project leaves it as it is.
+    last_deleted_scene: Mapped[int] = mapped_column(Integer, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     # Who created it; NULL for projects made before owners were recorded. A guest sees only their own (docs/demo.md).
     owner_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), index=True)
@@ -468,7 +472,7 @@ class ChargeRow(Base):
     # The project it was for; set to NULL when the project is deleted, so a new one with the same ID starts clean.
     project_id: Mapped[str | None] = mapped_column(Id, ForeignKey("projects.id", ondelete="SET NULL"), index=True)
     # The output (slot) it was made for. Deliberately not a foreign key, so the row outlives the slot; slot IDs aren't
-    # reused, so a new scene with an old one's number starts clean. NULL for suggestions and voice samples.
+    # reused. NULL for suggestions and voice samples.
     slot_id: Mapped[int | None] = mapped_column(Integer, index=True)
     step: Mapped[str | None] = mapped_column(Id)
     # The take it made; NULL when the call failed, its take was lost, or it made none (a suggestion).

@@ -16,9 +16,9 @@ const refused = (error: unknown): error is ApiError => error instanceof ApiError
  * Asks every one of the jobs (?jobs=, comma-separated IDs) to stop, whatever the others answer, since one that isn't
  * asked goes on making what it was queued for: queued ones are cancelled at once, and running ones stop once the
  * targets they're working on finish. They're asked STOP_AT_ONCE at a time. One that finished in the meantime is left
- * as it is, and one that's gone, as a queued job deleted with its scene is, has nothing left to stop. A session the
- * API refuses ends the asking, since it would refuse the rest too, and is the whole answer (401, 403), as for a check
- * of the jobs (/live/{project}). Anything else that went wrong is told once all were asked, in an answer that's still
+ * as it is, as is one that was stopped as its scene was deleted, and one that's gone has nothing left to stop. A session
+ * the API refuses ends the asking, since it would refuse the rest too, and is the whole answer (401, 403), as for a
+ * check of the jobs (/live/{project}). Anything else that went wrong is told once all were asked, in an answer that's still
  * OK: what the API refused in words (the first, in the jobs' order), or else how many jobs it failed to answer for (a
  * 5xx, no connection), in the client's words. Those go on, and can be asked again.
  *

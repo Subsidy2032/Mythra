@@ -98,7 +98,8 @@ export type Project = {
 
 /**
  * Something of the project the scenes' scripts use, with the scenes whose script uses it: a character, location or
- * prop (with image, one of its extra images), or a track, used as_kind. Deleting it makes those scripts stale.
+ * prop (with image, one of its extra images), or a track, used as_kind. Deleting it makes those scripts stale. trashed:
+ * the same of the scenes in the project's trash, whose scripts are stale once they're restored.
  */
 export type ScriptUse = {
   kind: EntryKind | "track";
@@ -106,6 +107,7 @@ export type ScriptUse = {
   image: string | null;
   as_kind: TrackKind | null;
   scenes: number[];
+  trashed: number[];
 };
 
 /**

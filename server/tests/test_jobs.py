@@ -676,7 +676,7 @@ def test_jobs_are_listed_per_project_and_status(pipeline, queue, project_id):
     assert [job.id for job in queue.for_project(project_id, ["queued", "running"])] == [first.id]
 
 
-def test_deleting_a_scene_or_project_deletes_its_jobs(pipeline, queue, db_sessions, project_id):
+def test_a_projects_jobs_go_with_a_deleted_scene_and_with_it(pipeline, queue, db_sessions, project_id):
     queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run_all")
     queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run_all")
     pipeline.add_character(project_id, "Hero", "A tired traveller")
@@ -689,6 +689,47 @@ def test_deleting_a_scene_or_project_deletes_its_jobs(pipeline, queue, db_sessio
     pipeline.delete_project(project_id)
     with db_sessions() as session:
         assert session.scalar(select(func.count()).select_from(JobRow)) == 0
+
+
+@pytest.mark.parametrize("look", ["targets", "readiness", "scene_work"])
+def test_a_job_whose_scene_is_deleted_as_the_worker_looks_at_it_is_cancelled(
+    pipeline, queue, unwaiting_worker, project_id, kit, monkeypatch, caplog, look
+):
+    # As it's claimed, as what it could start is looked at, and as a scene run looks for what's left.
+    scene = pipeline.new_scene(project_id)
+    if look == "scene_work":
+        job = queue.enqueue_run(project_id, scene, "run_all")
+    else:
+        job = queue.enqueue_run(project_id, scene, "run", step="script")
+    looks = getattr(pipeline, look)
+
+    def delete_first(*args, **kwargs):
+        monkeypatch.setattr(pipeline, look, looks)
+        pipeline.delete_scene(project_id, scene)
+        return looks(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline, look, delete_first)
+
+    with caplog.at_level("INFO", logger="server"):
+        finished = unwaiting_worker.run_once()
+
+    assert (finished.id, finished.status, finished.error, finished.failure) == (job.id, "cancelled", None, None)
+    told = [(record.levelname, record.getMessage()) for record in caplog.records if record.name.endswith("worker")]
+    assert told == [("INFO", "job started"), ("INFO", "job cancelled")]
+    assert kit.calls == []
+
+
+def test_a_job_whose_look_meets_another_deleted_scene_fails(pipeline, queue, worker, project_id, monkeypatch):
+    # Nobody asked it to stop, so it isn't cancelled.
+    queue.enqueue_run(project_id, pipeline.new_scene(project_id), "run", step="script")
+
+    def gone(*args, **kwargs):
+        raise SceneNotFoundError("Project 'test-movie' has no scene 7")
+
+    monkeypatch.setattr(pipeline, "readiness", gone)
+
+    finished = worker.run_once()
+    assert (finished.status, finished.error) == ("failed", "Project 'test-movie' has no scene 7")
 
 
 def test_jobs_are_logged(pipeline, queue, worker, project_id, caplog):

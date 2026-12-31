@@ -4,7 +4,7 @@ import { useState } from "react";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import controls from "@/components/controls.module.css";
-import { useDemo } from "@/components/demo";
+import { useGuest } from "@/components/demo";
 import { Icon } from "@/components/icon";
 import { useNames } from "@/components/names";
 import { useNumbering } from "@/components/numbering";
@@ -127,8 +127,8 @@ export function SceneHeader({
   trashDays: number;
 }) {
   const names = useNames();
-  // A guest's projects are deleted before the trash is emptied, so a demo names no days.
-  const demo = useDemo() !== null;
+  // A guest's projects are deleted before the trash is emptied, so they're told no days.
+  const guest = useGuest();
   // Its place among the project's scenes, which is how people number it.
   const numbering = useNumbering();
   const place = scenePlace(numbering, scene);
@@ -251,7 +251,7 @@ export function SceneHeader({
           <p>
             It goes to the {names.project}&apos;s trash with its script, shots and every take made for it. You can restore
             it from the {names.project}&apos;s page
-            {demo ? "." : ` for ${trashDays} days; after that it's deleted for good.`}
+            {guest ? "." : ` for ${trashDays} days; after that it's deleted for good.`}
           </p>
           {(running || place < numbering.length) && (
             <p>

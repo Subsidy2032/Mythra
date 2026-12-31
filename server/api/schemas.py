@@ -596,13 +596,14 @@ class ProjectSummary(BaseModel):
 
 class ScriptUseOut(BaseModel):
     """Something of the project the scenes' scripts use: a character, location or prop (with image, one of its extra
-    images), or a track, used as_kind; and the scenes whose script uses it."""
+    images), or a track, used as_kind; and the scenes whose script uses it, those in the project's trash apart."""
 
     kind: str
     id: str
     image: str | None
     as_kind: TrackKind | None
     scenes: list[int]
+    trashed: list[int]
 
 
 class ReferenceLimitOut(BaseModel):

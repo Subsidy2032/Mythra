@@ -33,6 +33,7 @@ import { editsWait, progressOf } from "@/lib/scene-board";
 import { scriptsBeforeRules } from "@/lib/script-change";
 import { getSessionToken, requireUser } from "@/lib/session";
 import { modelsThatCantRun, type ModelThatCantRun } from "@/lib/step-models";
+import { keptFor } from "@/lib/trash";
 import { capitalized, rulesFor } from "@/lib/workflow";
 
 import { ApplyRules } from "./apply-rules";
@@ -44,8 +45,6 @@ import { OutputDrawer } from "./output-drawer";
 import styles from "./project.module.css";
 import { References } from "./references";
 import { SceneTrash } from "./scene-trash";
-
-const DATE = new Intl.DateTimeFormat("en", { dateStyle: "medium" });
 
 export const metadata: Metadata = {
   title: "Project · Mythra",
@@ -102,7 +101,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
 
           <section className={styles.part} aria-labelledby="scenes">
             <header className={styles.partHeader}>
-              <h2 id="scenes">{capitalized(names.scenes)}</h2>
+              <h2 id="scenes" tabIndex={-1}>{capitalized(names.scenes)}</h2>
               <p className={controls.hint}>
                 Each {names.scene} is made step by step, as the {workflow.name.toLowerCase()} workflow has it. Open one
                 to run it and choose its takes.
@@ -132,17 +131,11 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
                 <NewScene projectId={project.id} place={scenes.length + 1} />
               </li>
             </ol>
-            {trashed.length > 0 && (
-              <SceneTrash
-                projectId={project.id}
-                scenes={trashed.map(({ trashed_until, ...scene }) => ({
-                  ...scene,
-                  // As the page's other dates are, by the server, so the browser says the same day.
-                  until: DATE.format(new Date(trashed_until)),
-                }))}
-                busy={editsWait(jobs)}
-              />
-            )}
+            <SceneTrash
+              projectId={project.id}
+              scenes={trashed.map(({ trashed_until, ...scene }) => ({ ...scene, kept: keptFor(trashed_until) }))}
+              busy={editsWait(jobs)}
+            />
           </section>
 
           {film.length > 0 && scenes.length > 0 && (

@@ -391,8 +391,8 @@
   list-style: none;
 }
 
-.trash > [role="alert"] {
-  padding: 0 18px 14px;
+.trashError {
+  margin-top: 12px;
 }
 
 .trashed {

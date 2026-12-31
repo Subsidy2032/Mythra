@@ -95,10 +95,12 @@ def get_project(project_id: str, pipeline: PipelineDep) -> Project:
 @router.get(PROJECT + "/script-uses")
 def script_uses(project_id: str, pipeline: PipelineDep) -> list[ScriptUseOut]:
     """What the scenes' scripts use of the project, each with the scenes whose script uses it: deleting it, or using
-    a track as another kind, makes those scripts stale."""
+    a track as another kind, makes those scripts stale, and those of the scenes in the trash (trashed) once they're
+    restored."""
     return [
-        ScriptUseOut(kind=use.kind, id=use.id, image=use.image, as_kind=use.as_kind, scenes=scenes)
-        for use, scenes in pipeline.script_uses(project_id)
+        ScriptUseOut(kind=use.kind, id=use.id, image=use.image, as_kind=use.as_kind, scenes=used_by.scenes,
+                     trashed=used_by.trashed)
+        for use, used_by in pipeline.script_uses(project_id)
     ]
 
 

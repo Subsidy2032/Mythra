@@ -135,6 +135,9 @@ class _Run:
     # anything of it unmade (Worker._left_undone); one that isn't running any more has its end recorded already, and is
     # only let go of (Worker._finish).
     cancelled: bool = False
+    # Whether a look at its scene found none, since the scene was deleted meanwhile, which asked its jobs to cancel: it
+    # ends cancelled, since what was left of it isn't known (see Worker._look_failed).
+    scene_gone: bool = False
     # Whether it has nothing left to start: its list is empty or only has what it leaves out, or a scene run found
     # nothing to do.
     exhausted: bool = False
@@ -224,8 +227,8 @@ class Worker:
         log_event(logger, logging.INFO, "worker stopped", worker=self.name)
 
     def sweep(self) -> None:
-        """Delete for good the scenes whose time in the trash is up, and a demo's expired guests with what they made.
-        Either failing is logged, and the next sweep tries again."""
+        """Delete for good the scenes whose time in the trash is up (each on its own, see trash.purge), and a demo's
+        expired guests with what they made. Either failing whole is logged, and the next sweep tries again."""
         self._try("purging the trash", self.pipeline.purge_trash)
         if self.demo:
             users = UserStore(self.pipeline.store.sessions)
@@ -275,7 +278,7 @@ class Worker:
         try:
             run.pending = self._actions(job)
         except Exception as error:
-            run.errors.append(error)
+            self._look_failed(run, error)
         self._runs[job.id] = run
         self._held = frozenset(self._runs)
         return run
@@ -318,6 +321,17 @@ class Worker:
                 if_current=job.if_current,
             )]
         raise ValueError(f"Unknown job kind {job.kind!r}")
+
+    def _look_failed(self, run: _Run, error: Exception) -> None:
+        """Note what kept a job from being looked at, which it fails for. But one that finds no scene, since its own was
+        deleted between the worker's looks, isn't a failure: the deletion asked the job to cancel at the same moment (or
+        the job has gone with the scene), so it's cancelled, as if the worker had read that first."""
+        if isinstance(error, SceneNotFoundError):
+            asked = self.queue.jobs([run.job.id])
+            if not asked or asked[0].cancel_requested:
+                run.cancelled = run.scene_gone = True
+                return
+        run.errors.append(error)
 
     def _refresh(self) -> None:
         """Bring the held jobs up to date, to see which were asked to cancel. One asked after this look, in the same
@@ -364,6 +378,8 @@ class Worker:
         counts as something left, so the job ends cancelled, as it was asked to, rather than failed for a look that
         only its end needed. So does one whose scene was deleted, which is what asked its jobs to cancel: there's no
         scene to look at."""
+        if run.scene_gone:
+            return True
         if run.pending is not None:
             return bool(run.pending)
         try:
@@ -419,7 +435,7 @@ class Worker:
             # First, so the person sees what won't be made while the job can still be stopped, or the script fixed.
             waits = [(each.action, each.reason) for each in run.held_back] + waits
         except Exception as error:
-            run.errors.append(error)
+            self._look_failed(run, error)
         self._set_waiting(run, waits if run.starting else [])
         for action, use in claimed.items():
             if run.pending is not None:

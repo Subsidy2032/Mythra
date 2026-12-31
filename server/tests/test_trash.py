@@ -4,6 +4,7 @@ one just restored, deleted for good; a scene in the trash that loses its files; 
 still shows where it was deleted from."""
 
 import json
+import logging
 import os
 import time
 from datetime import UTC, datetime, timedelta
@@ -25,6 +26,8 @@ from server.production.store import ConcurrentEditError, ProjectNotFoundError, S
 from server.production.target import Action, Target
 
 TRASHED_SCENES = "/projects/{project_id}/trash/scenes"
+# Says which scenes in the trash use something too, so that removing it is asked about.
+SCRIPT_USES = "/projects/{project_id}/script-uses"
 NOT_IN_TRASH = "^That scene isn't in the trash$"
 SCRIPT_1, SCRIPT_2 = (Action("script", Target.for_scene(scene)) for scene in (1, 2))
 
@@ -123,6 +126,54 @@ def test_a_scene_restored_as_the_purge_reaches_it_is_kept(
     rows, files = kept(db_sessions, store, project_id, scenes[0])
     assert files and rows[0]["trashed_until"] is None
     assert pipeline.scenes(project_id) == list(scenes)
+
+
+def test_a_scene_given_more_time_as_the_purge_reaches_it_is_kept(
+    pipeline, store, db_sessions, project_id, scenes, monkeypatch
+):
+    pipeline.delete_scene(project_id, scenes[0])
+    delete_scene = trash.delete_scene
+
+    def delete_again_first(store, project_id, number, *still):
+        # Restored and deleted again meanwhile, it's in the trash, but until another day.
+        with db_sessions.begin() as session:
+            session.get(SceneRow, (project_id, number)).trashed_until += timedelta(days=30)
+        return delete_scene(store, project_id, number, *still)
+
+    monkeypatch.setattr(trash, "delete_scene", delete_again_first)
+
+    assert pipeline.purge_trash(later(days=31)) == 0
+
+    assert kept(db_sessions, store, project_id, scenes[0])[1]
+    assert [scene.number for scene in pipeline.trashed_scenes(project_id)] == [scenes[0]]
+
+
+def test_a_scene_whose_files_cant_be_deleted_keeps_no_other_from_being_purged(
+    pipeline, store, db_sessions, project_id, scenes, monkeypatch, caplog
+):
+    left = {f"{project_id}/scenes/001/{file}" for file in kept(db_sessions, store, project_id, scenes[0])[1]}
+    for scene in scenes:
+        pipeline.delete_scene(project_id, scene)
+    delete_folder = store.media.delete_folder
+
+    def refuse_the_first(key):
+        if key.endswith("/001"):
+            raise PermissionError("not yours")
+        return delete_folder(key)
+
+    monkeypatch.setattr(store.media, "delete_folder", refuse_the_first)
+
+    with caplog.at_level(logging.INFO, logger="server"):
+        assert pipeline.purge_trash(later(days=31)) == 1
+
+    assert kept(db_sessions, store, project_id, scenes[1]) == ([], {})
+    [record] = [record for record in caplog.records if record.levelno >= logging.WARNING]
+    assert (record.getMessage(), record.fields["project"], record.fields["scene"]) == (
+        "purging a scene failed", project_id, 1)
+    assert "not yours" in record.fields["error"]
+    # Its rows are gone, so another purge doesn't find it; the sweep of orphans finds its files.
+    assert pipeline.purge_trash(later(days=31)) == 0
+    assert left and left <= set(store.orphaned_media(timedelta(0)))
 
 
 def test_restoring_a_scene_that_was_purged_finds_none(pipeline, project_id):
@@ -262,7 +313,7 @@ def test_a_scene_isnt_deleted_while_a_job_is_queued_in_it(live_pipeline, live_qu
 # It's gone from where it was deleted
 
 
-READS = [path for method, path in PROJECT_ROUTES if method == "GET" and path != TRASHED_SCENES]
+READS = [path for method, path in PROJECT_ROUTES if method == "GET" and path not in (TRASHED_SCENES, SCRIPT_USES)]
 
 
 def answers(client, project_id, scene) -> dict[str, tuple[int, bytes]]:
@@ -288,7 +339,7 @@ def test_a_project_reads_as_if_a_trashed_scene_were_deleted_for_good(client, pip
     beside_trashed = answers(client, project_id, first)
 
     changed = {path.removeprefix("/projects/{project_id}") for path in READS if before[path] != trashed[path]}
-    assert {"/scenes", "/numbering", "/film", "/costs", "/script-uses", "/jobs"} <= changed
+    assert {"/scenes", "/numbering", "/film", "/costs", "/jobs"} <= changed
     assert all(trashed[path][0] == 404 for path in READS if "{scene}" in path)
     # The other scene is as it was.
     assert {path for path in READS if "{scene}" in path and beside[path] != beside_trashed[path]} == set()
@@ -299,6 +350,22 @@ def test_a_project_reads_as_if_a_trashed_scene_were_deleted_for_good(client, pip
     client.delete(f"/projects/{project_id}/scenes/{second}")
     assert client.delete(f"/projects/{project_id}/trash/scenes/{second}").status_code == 204
     assert answers(client, project_id, second) == trashed
+
+
+def test_what_a_trashed_scenes_script_uses_is_told_apart(client, pipeline, project_id, scenes):
+    first, second = scenes
+
+    def used_by(kind, id):
+        uses = client.get(SCRIPT_USES.format(project_id=project_id)).json()
+        return [(use["scenes"], use["trashed"]) for use in uses if (use["kind"], use["id"]) == (kind, id)]
+
+    pipeline.delete_scene(project_id, second)
+    assert used_by("character", "hero") == [([first], [second])]
+    pipeline.delete_scene(project_id, first)
+    assert used_by("character", "hero") == used_by("location", "town") == [([], [first, second])]
+    pipeline.restore_scene(project_id, first)
+    pipeline.delete_scene_for_good(project_id, second)
+    assert used_by("character", "hero") == [([first], [])]
 
 
 def test_only_these_modules_read_scenes_rows():
@@ -341,6 +408,27 @@ def test_a_new_scene_never_takes_a_trashed_ones_number(pipeline, project_id):
     pipeline.restore_scene(project_id, 3)
 
     assert [summary.direction for summary in pipeline.scene_summaries(project_id)] == ["Dawn", "Noon", "Dusk", "Night"]
+
+
+def test_a_number_is_never_given_again(client, pipeline, store, project_id):
+    for direction in ("Dawn", "Noon", "Dusk"):
+        pipeline.new_scene(project_id, direction)
+    loaded = store.load_project(project_id)
+    for scene in (3, 2):
+        pipeline.delete_scene(project_id, scene)
+        pipeline.delete_scene_for_good(project_id, scene)
+
+    # Whatever is saved of the project from a copy that was loaded before, whole or one of its outputs.
+    loaded.title = "Another title"
+    store.save_project(loaded)
+    store.save_slot(project_id, "film", Target.for_project(), Slot(seed=7))
+    assert pipeline.new_scene(project_id, "Night") == 4
+    pipeline.delete_scene(project_id, 4)
+    # A page left open since before scene 3 was deleted for good asks for that one, not for the last one deleted.
+    assert client.delete(f"/projects/{project_id}/trash/scenes/3").status_code == 404
+    assert [scene.number for scene in pipeline.trashed_scenes(project_id)] == [4]
+    pipeline.purge_trash(later(days=31))
+    assert pipeline.new_scene(project_id) == 5
 
 
 # The trash itself

@@ -270,6 +270,15 @@ class SceneSummary:
 
 
 @dataclass(frozen=True)
+class UsedBy:
+    """The scenes whose scripts use something of the project (Pipeline.script_uses), by number in order: those in the
+    project, and those in its trash, whose scripts it puts out of date as well, once they're restored."""
+
+    scenes: list[int] = field(default_factory=list)
+    trashed: list[int] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
 class ShotNumbering:
     """A shot's ID and its sound effects' IDs, in the script's order."""
 
@@ -1390,19 +1399,23 @@ class Pipeline:
         )
 
     @_logged
-    def script_uses(self, project_id: str) -> list[tuple[ScriptUse, list[int]]]:
+    def script_uses(self, project_id: str) -> list[tuple[ScriptUse, UsedBy]]:
         """What the scenes' selected scripts use of the project (see script_uses), each with the scenes whose script
-        uses it, so a client can say which scripts deleting or changing it puts out of date."""
+        uses it, those in the trash apart, so a client can say which scripts deleting or changing it puts out of
+        date."""
         ctx = self._context(project_id)
-        scenes: dict[ScriptUse, list[int]] = {}
+        found: dict[ScriptUse, UsedBy] = {}
         for number in self.store.scene_numbers(project_id):
             try:
                 script = ctx.script(self.store.load_scene(project_id, number))
             except StepError:
                 continue
             for use in script_uses(script):
-                scenes.setdefault(use, []).append(number)
-        return list(scenes.items())
+                found.setdefault(use, UsedBy()).scenes.append(number)
+        for number, script in trash.scripts(self.store, project_id).items():
+            for use in script_uses(script):
+                found.setdefault(use, UsedBy()).trashed.append(number)
+        return list(found.items())
 
     @_logged
     def set_direction(self, project_id: str, scene: int, direction: str | None) -> None:

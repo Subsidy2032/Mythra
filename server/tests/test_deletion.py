@@ -124,7 +124,7 @@ def test_script_uses_lists_the_scenes_that_use_each_thing(pipeline, project_id):
     first, second = produce_scene(pipeline, project_id), produce_scene(pipeline, project_id)
     pipeline.new_scene(project_id)  # No script yet.
 
-    uses = {(use.kind, use.id): scenes for use, scenes in pipeline.script_uses(project_id)}
+    uses = {(use.kind, use.id): used_by.scenes for use, used_by in pipeline.script_uses(project_id)}
 
     # The kit's script shows the town in both shots, and the hero speaks in the second.
     assert uses == {("location", "town"): [first, second], ("character", "hero"): [first, second]}
@@ -133,7 +133,7 @@ def test_script_uses_lists_the_scenes_that_use_each_thing(pipeline, project_id):
 def test_api_script_uses(client, pipeline, project_id):
     scene = produce_scene(pipeline, project_id)
     uses = client.get(f"/projects/{project_id}/script-uses").json()
-    assert {"kind": "character", "id": "hero", "image": None, "as_kind": None, "scenes": [scene]} in uses
+    assert {"kind": "character", "id": "hero", "image": None, "as_kind": None, "scenes": [scene], "trashed": []} in uses
     assert client.get("/projects/missing/script-uses").status_code == 404
 
 

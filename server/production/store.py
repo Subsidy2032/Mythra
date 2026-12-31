@@ -381,10 +381,13 @@ class ProjectStore:
             return list(session.scalars(query.order_by(SceneRow.number)))
 
     def next_scene_number(self, project_id: str) -> int:
-        """The number of the project's next scene: the one after the highest there is, in the trash too, since a scene
-        restored from there has the number, and so the files, it had."""
+        """The number of the project's next scene: the one after the highest there ever was, since a number is never
+        given again. That counts those in the trash, which have it back once they're restored, and those deleted for
+        good: a page left open, or their files as they're being deleted, can still name them."""
+        highest = select(func.max(SceneRow.number)).where(SceneRow.project_id == project_id).scalar_subquery()
+        given = select(func.greatest(highest, ProjectRow.last_deleted_scene)).where(ProjectRow.id == project_id)
         with self.sessions() as session:
-            return (session.scalar(select(func.max(SceneRow.number)).where(SceneRow.project_id == project_id)) or 0) + 1
+            return (session.scalar(given) or 0) + 1
 
     def selected_contents(
         self, project_id: str, step_name: str, *, of: ColumnElement[bool] = IN_PROJECT

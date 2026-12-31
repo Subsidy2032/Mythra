@@ -148,8 +148,10 @@ let uploads: { output: string; name: string; bytes: number }[] = [];
 let scenes = new Map<string, Map<number, FakeScene>>();
 // The scenes in each project's trash, by number, in the order they were deleted.
 let trash = new Map<string, Map<number, FakeScene>>();
-// When they're all deleted for good, whenever they were deleted.
-const TRASHED_UNTIL = "2027-01-30T12:00:00Z";
+// How long each has left there, however long ago it was deleted: halfway through its first day.
+const TRASHED_FOR = 29.5 * 24 * 60 * 60 * 1000;
+// The highest number of a scene of each project that was deleted for good, which no scene is given again.
+let lastDeleted = new Map<string, number>();
 // Every job, in the order it was queued.
 let jobs: FakeJob[] = [];
 // Each project's own outputs (the whole film's), by step.
@@ -1660,6 +1662,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       uploads = [];
       scenes = new Map();
       trash = new Map();
+      lastDeleted = new Map();
       jobs = [];
       filmSlots = new Map();
       defaults = initialDefaults();
@@ -2564,8 +2567,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const { direction = null, target_seconds = null } = body;
       const byNumber = scenes.get(projectId) ?? new Map<number, FakeScene>();
       scenes.set(projectId, byNumber);
-      // Never the number of one in the trash, which has it back once it's restored.
-      const number = Math.max(0, ...byNumber.keys(), ...trashOf(projectId).keys()) + 1;
+      // Never the number of one in the trash, which has it back once it's restored, nor of one deleted for good.
+      const number = Math.max(lastDeleted.get(projectId) ?? 0, ...byNumber.keys(), ...trashOf(projectId).keys()) + 1;
       const editing: FakeEditing = {
         ...{ opening: { fade_seconds: 0, black_seconds: 0 }, ending: { fade_seconds: 1, black_seconds: 0 }, cuts: {} },
         ...{ shots: {}, music: UNPLACED, ambience: UNPLACED, end_card: null },
@@ -2608,7 +2611,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const trashed = [...trashOf(projectId).values()].reverse().map((scene) => {
         const [{ number, direction }, script] = [scene, scriptOf(scene)];
         const [summary, shots] = [script?.summary ?? null, script?.shots.length ?? 0];
-        return { number, direction, summary, shots, trashed_until: TRASHED_UNTIL };
+        return { number, direction, summary, shots, trashed_until: new Date(Date.now() + TRASHED_FOR).toISOString() };
       });
       return [200, trashed];
     },
@@ -2628,6 +2631,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     /^\/projects\/([\w-]+)\/trash\/scenes\/(\d+)$/,
     async (_request, [projectId, number]) => {
       outOfTrash(projectId, Number(number));
+      lastDeleted.set(projectId, Math.max(lastDeleted.get(projectId) ?? 0, Number(number)));
       jobs = jobs.filter((job) => !(job.project_id === projectId && job.scene === Number(number)));
       return [204];
     },

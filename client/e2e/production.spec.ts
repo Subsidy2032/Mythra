@@ -212,6 +212,7 @@ test("running the scene says what it will make, and its shots wait for the refer
   ]);
   await expect(dialog).toContainText("That's about $0.14, at one take of each.");
   await expect(dialog.getByRole("list").nth(1).getByRole("listitem")).toHaveText(["Shot 1 Lighthouse", "Shot 2 Lighthouse and Mara"]);
+  await expect(dialog).toContainText("If you make those while it runs, it goes on to these shots without waiting for you to check them, but not to their videos:");
   // It lists no videos, so there's nothing to choose, and it's told to make none: the images could be made while it
   // runs, and it would go on to them.
   await expect(dialog.getByRole("radio")).toHaveCount(0);
@@ -222,6 +223,9 @@ test("running the scene says what it will make, and its shots wait for the refer
 
   await expect(jobsBar(page)).toBeHidden();
   // What's left waits for the images, which each shot names.
+  await expect(page.getByRole("button", { name: "Run scene" })).toHaveAttribute(
+    "title", "What's left waits for reference images, or for you. Subtitles: made with the videos, or with ▶",
+  );
   await expect(page.getByRole("button", { name: "Run scene" })).toBeDisabled();
   await expect(shots(page).nth(2)).toContainText("Waits for reference images: Lighthouse, Mara");
   await expect(shots(page).nth(2).getByRole("link", { name: "Keyframe: Waiting" })).toBeVisible();
@@ -445,7 +449,7 @@ test("running the scene says what can't be made as it is, makes the rest and end
   await expect(dialog.getByRole("list").first().getByRole("listitem")).toHaveText(["Music1about $0.10"]);
   await expect(dialog).toContainText("That's about $0.10, at one take of each.");
   await expect(dialog.getByRole("list").nth(2).getByRole("listitem")).toHaveText([
-    `Sound effects · Shot 1, Effect 1 ${late}`,
+    `Sound effects · Shot 1, Effect 1 and Subtitles ${late}`,
   ]);
   await dialog.getByRole("button", { name: "Run" }).click();
   await expect(jobsBar(page)).toContainText("Everything but the videos in Scene 1");

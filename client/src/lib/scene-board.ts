@@ -564,6 +564,31 @@ export function unfilmed(board: Board, picture: string): boolean {
   return board.shots.some((row) => row.shot && (row.cells[picture]?.[0]?.status.selected ?? null) === null);
 }
 
+/** The steps, by name, that a run without the videos leaves out: the one that makes them, and all that's made from it. */
+export const fromPicture = (board: Board): string[] =>
+  board.progress.filter(({ step }) => step.from_picture).map(({ step }) => step.name);
+
+/**
+ * Whether running the whole scene makes the videos, which cost the most and which the scene can be previewed without:
+ * - "asked": it makes, or may go on to make, some shot's first video, as with a script it writes (first), and there's
+ *   anything else to make, so it can leave them out.
+ * - "left" out without asking: some shot has none, and it lists no video or lip sync, as while no shot's images are
+ *   made. If they were made while it runs, it would go on to videos nobody was told of.
+ * - "made": there's nothing to ask.
+ * picture: the step that makes a shot's video.
+ */
+export function videosOfRun(board: Board, picture: string): { videos: "asked" | "left" | "made"; first: boolean } {
+  const steps = (without: string[] = []) =>
+    [...runSummary(board, without), ...runMayMake(board, without)].map(({ step }) => step);
+  const runs = steps();
+  const writes = runs.some((step) => step.media === "script");
+  const lacks = unfilmed(board, picture);
+  const first = writes || (lacks && runs.some((step) => step.name === picture));
+  const listed = runs.some((step) => step.from_picture && step.media === "video");
+  if (lacks && !writes && !listed) return { videos: "left", first };
+  return { videos: first && steps(fromPicture(board)).length ? "asked" : "made", first };
+}
+
 /** The reference images that some of cells wait for, by key (see outputKey), in the order they're first waited for. */
 function waitedFor(cells: Cell[]): Set<string> {
   return new Set(

@@ -1802,13 +1802,22 @@ class Pipeline:
         """Save a scene's staging changed by hand as a new take, in use, raising ValueError for one that doesn't fit
         the scene (see check_staging)."""
         ctx = self._context(project_id, scene)
-        step = ctx.workflow.step(STAGING)
-        assert isinstance(step, StagingStep)
-        problems = step.problems(ctx, staging)
+        step, problems = _staging_problems(ctx, staging)
         if problems:
             raise ValueError("; ".join(problems))
         take = self._add_edited(ctx, step, Target.for_scene(scene), staging.model_dump(mode="json"))
         _info("staging edited", take=take.number)
+
+    @_logged
+    def staging_check(self, project_id: str, scene: int, staging: Staging) -> tuple[list[str], list[Dependent]]:
+        """What edit_staging would say is wrong with a scene's staging changed by hand, and, when nothing is, what
+        saving it would put out of date that isn't already (see dependents.put_out_by). Nothing is saved."""
+        ctx = self._context(project_id, scene)
+        step, problems = _staging_problems(ctx, staging)
+        if problems:
+            return problems, []
+        output = Action(step.NAME, Target.for_scene(scene))
+        return [], dependents.put_out_by(ctx, output, staging.model_dump(mode="json"))
 
     def _add_edited(self, ctx: StepContext, step: Step, target: Target, content: dict[str, Any]) -> Take:
         """Save JSON content changed by hand as a new take of an output, in use. Like an uploaded take, it counts as
@@ -3207,6 +3216,13 @@ def _other_model(ctx: StepContext, step: Step, target: Target, plan: Plan | None
     if take is None or take.model is None or now is None or take.model == str(now):
         return None
     return OtherModel(made_by=take.model, now=str(now))
+
+
+def _staging_problems(ctx: StepContext, staging: Staging) -> tuple[StagingStep, list[str]]:
+    """The step that stages the context's scene, and what's wrong with a staging for it (see check_staging)."""
+    step = ctx.workflow.step(STAGING)
+    assert isinstance(step, StagingStep)
+    return step, step.problems(ctx, staging)
 
 
 def _staged(ctx: StepContext) -> tuple[Take, Staging, Set]:

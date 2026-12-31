@@ -347,6 +347,7 @@ def test_project_rules(client):
     assert rules["max_change_chars"] == 2000
     # How long a deleted scene can be restored.
     assert rules["trash_days"] == 30
+    assert rules["staging"] == {"min_fov": 5, "max_fov": 120}
     assert ".flac" in rules["audio_extensions"]
     assert rules["upload_extensions"] == {
         "image": [".png", ".jpg", ".jpeg", ".webp"], "audio": rules["audio_extensions"],

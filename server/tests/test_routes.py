@@ -89,6 +89,7 @@ SCENE_REQUESTS: dict[tuple[str, str], dict] = {
     ("GET", SCENE + "/staging"): {},
     ("PUT", SCENE + "/staging"): {"json": {"location": "town"}},
     ("GET", SCENE + "/staging/parts"): {},
+    ("POST", SCENE + "/staging/check"): {"json": {"location": "town"}},
     ("GET", SCENE + "/shots/{shot}/view"): {},
     ("GET", SLOT): {},
     ("POST", SLOT + "/takes"): {"files": {"file": ("take.png", b"a picture", "image/png")}},
@@ -175,8 +176,8 @@ def test_a_scene_number_is_read_as_one_type():
                 if scene is not None:
                     readers.append((route.path, reads.__name__))
                     assert scene.annotation is SceneNumber or SceneNumber in get_args(scene.annotation), readers[-1]
-    # 37 routes, and the 7 checks on them that read the scene (6 OutputFree, StagingFree).
-    assert len(readers) == 44
+    # 38 routes, and the 7 checks on them that read the scene (6 OutputFree, StagingFree).
+    assert len(readers) == 45
 
 
 def project_routes() -> list[tuple[str, str]]:
@@ -308,7 +309,7 @@ def test_every_route_under_a_project_names_it_as_the_checks_read_it():
             # path has none would be read from the query, which neither check looks at.
             assert isinstance(route, APIRoute)
             assert "project_id" not in read_from_the_query(route.dependant), route.path
-    assert len(PROJECT_ROUTES) == 112
+    assert len(PROJECT_ROUTES) == 113
 
 
 def test_a_project_isnt_looked_at_before_the_login(client, users):
@@ -362,7 +363,7 @@ def test_a_nul_in_a_path_is_refused_on_every_route(statements, client, project_i
                 assert answer == (422, not_storable("path", name)), (method, path, name)
                 assert statements == ([] if public else login), (method, path, name)
                 places += 1
-    assert places == 141
+    assert places == 142
 
 
 def test_a_nul_in_a_query_is_refused_on_every_route(statements, client, project_id):
@@ -376,7 +377,7 @@ def test_a_nul_in_a_query_is_refused_on_every_route(statements, client, project_
         assert answer == (422, not_storable("query", "anything")), (method, path)
         # A public route's is refused before anything is asked: no session is looked at.
         assert statements == ([] if public else login), (method, path)
-    assert (len(ROUTES), len([path for _, path, public in ROUTES if public])) == (151, 6)
+    assert (len(ROUTES), len([path for _, path, public in ROUTES if public])) == (152, 6)
 
 
 def test_a_nul_in_a_body_is_refused_on_every_route_that_reads_one(statements, client, project_id):
@@ -402,7 +403,7 @@ def test_a_nul_in_a_body_is_refused_on_every_route_that_reads_one(statements, cl
         assert (response.status_code, response.json()["detail"]) == (422, not_storable(*place)), (method, path)
         assert statements == ([] if public else login), (method, path)
     # The 8 forms are the uploads (test_every_upload_checks_a_demos_room).
-    assert read == {"application/json": 56, "multipart/form-data": 8}
+    assert read == {"application/json": 57, "multipart/form-data": 8}
 
 
 def read_from_the_request(dependant) -> list:

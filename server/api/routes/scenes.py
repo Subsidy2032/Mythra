@@ -33,6 +33,7 @@ from server.api.schemas import (
     ScenePlace,
     SceneSummaryOut,
     SeedChoice,
+    StagingCheckOut,
     TakeChoice,
     TargetLength,
 )
@@ -189,6 +190,14 @@ def staging_parts(project_id: str, scene: SceneNumber, pipeline: PipelineDep) ->
     shapes, placed props and pictures on its walls, everyone who's in each staged shot, and how it's lit. 409 while
     there's no staging, or no set."""
     return pipeline.staging_parts(project_id, scene)
+
+
+@router.post(SCENE + "/staging/check")
+def check_staging(project_id: str, scene: SceneNumber, body: Staging, pipeline: PipelineDep) -> StagingCheckOut:
+    """What saving the staging as it's sent (PUT) would do, for a client that has it changed by hand: what's wrong with
+    it, and what it would put out of date. Nothing is saved, so it can be asked while the scene is worked on."""
+    problems, out_of_date = pipeline.staging_check(project_id, scene, body)
+    return StagingCheckOut(problems=problems, out_of_date=out_of_date)
 
 
 @router.get(SCENE + "/shots/{shot}/view", response_class=Response)

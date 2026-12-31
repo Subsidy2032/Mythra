@@ -27,6 +27,7 @@ from server.production.assembly import (
 )
 from server.production.audio import EXTENSIONS as AUDIO_EXTENSIONS
 from server.production.crops import MIN_CROP_WIDTH, Crop
+from server.production.dependents import Dependent
 from server.production.graphics import MAX_GRAPHIC_BYTES
 from server.production.loudness import STANDARDS
 from server.production.models import (
@@ -80,6 +81,7 @@ from server.production.pipeline import (
     Unavailable,
     UnavailableKind,
 )
+from server.production.staging import MAX_FOV, MIN_FOV
 from server.production.states import STATE_LABELS
 from server.production.steps.assembly_step import AMBIENCE_DB, CLIP_DB, EFFECT_DB, MUSIC_DB, VOICE_DB
 from server.production.steps.base_step import Scope, Step
@@ -716,6 +718,14 @@ class SceneLengthOut(BaseModel):
         return cls(**dataclasses.asdict(length))
 
 
+class StagingCheckOut(BaseModel):
+    """What saving a staging would do: what's wrong with it, which PUT refuses it for, and while there's nothing, what
+    it puts out of date in use that isn't already."""
+
+    problems: list[str]
+    out_of_date: list[Dependent]
+
+
 class SceneSummaryOut(BaseModel):
     number: int
     direction: str | None
@@ -1082,6 +1092,14 @@ class StateOut(BaseModel):
     label: str
 
 
+class StagingRulesOut(BaseModel):
+    """What a staging changed by hand can hold: how wide a shot's camera sees, by its vertical field of view in
+    degrees."""
+
+    min_fov: float
+    max_fov: float
+
+
 class ProjectRulesOut(BaseModel):
     """What a project can hold, so a form can be checked before it's sent; the API checks everything again."""
 
@@ -1122,6 +1140,7 @@ class ProjectRulesOut(BaseModel):
     # The narrowest crop the user can draw of the keyframe a cropped shot's keyframe is cut out of, as a share of its
     # width (the keyframe's crop setting).
     min_crop_width: float
+    staging: StagingRulesOut
     mix: MixOut
     # The extensions of the audio formats tracks and voice recordings can be in.
     audio_extensions: list[str]
@@ -1173,6 +1192,7 @@ class ProjectRulesOut(BaseModel):
             card_margin=CARD_MARGIN,
             max_graphic_bytes=MAX_GRAPHIC_BYTES,
             min_crop_width=MIN_CROP_WIDTH,
+            staging=StagingRulesOut(min_fov=MIN_FOV, max_fov=MAX_FOV),
             mix=MixOut.current(),
             audio_extensions=list(AUDIO_EXTENSIONS.values()),
             upload_extensions={MEDIA[kind]: list(extensions) for kind, extensions in ACCEPTED.items()},

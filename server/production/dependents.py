@@ -10,10 +10,13 @@ One of the output's own takes, put back in use, keeps what was made from it. Eac
 (kept_by), found by what its status would say with that take in use, which is what choosing the take says.
 """
 
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
+from typing import Any
 
 from server.production.context import StepContext
+from server.production.media import json_hash
+from server.production.models import Take
 from server.production.states import NEEDS_WORK, output_state
 from server.production.target import Action
 
@@ -29,9 +32,10 @@ class Dependent(Action):
     kept_by: tuple[int, ...] = ()
 
 
-def in_scene(ctx: StepContext, output: Action) -> list[Dependent]:
+def in_scene(ctx: StepContext, output: Action, takes: Sequence[int] | None = None) -> list[Dependent]:
     """The context's scene's outputs made from output, directly or through others, that have a take in use, in step
-    order, each with what it asks of the user again and which of output's other takes keep it."""
+    order, each with what it asks of the user again and which of output's other takes keep it. takes: the takes that
+    kept_by looks at instead, by number."""
     outputs = [Action(step.NAME, target) for step in ctx.workflow.steps for target in step.targets(ctx)]
     made_from: dict[Action, list[Action]] = {}
     for each in outputs:
@@ -54,7 +58,9 @@ def in_scene(ctx: StepContext, output: Action) -> list[Dependent]:
     # What each of the output's other takes would put out of date in use: what's made straight from the output and
     # would need work with that take, and what's made from those. The rest is kept by it.
     slot = ctx.slot(output.step, output.target) if direct else None
-    others = [] if slot is None else [take.number for take in slot.takes if take.number != slot.selected]
+    others = takes
+    if others is None:
+        others = [] if slot is None else [take.number for take in slot.takes if take.number != slot.selected]
     with_take = {number: reached_from(_out_of_date_with(ctx, output, number, direct)) for number in others}
     changed = reached | {output}
     return [
@@ -67,6 +73,24 @@ def in_scene(ctx: StepContext, output: Action) -> list[Dependent]:
         for each in outputs
         if each in reached and ctx.selected_take(each.step, each.target) is not None
     ]
+
+
+def put_out_by(ctx: StepContext, output: Action, content: dict[str, Any]) -> list[Dependent]:
+    """What a take of output with this JSON content would put out of date in use, that isn't already, for content that
+    isn't saved: of those in_scene lists, the ones the take in use keeps and this one wouldn't. The context has the
+    take among the output's only while it's asked, and isn't saved."""
+    slot = ctx.slot(output.step, output.target)
+    if slot.selected is None:
+        return []
+    number = max(take.number for take in slot.takes) + 1
+    # What it's made from (its input hash) says only whether it's out of date itself, which isn't asked.
+    slot.takes.append(Take(number=number, content=content, content_hash=json_hash(content), input_hash=""))
+    try:
+        found = in_scene(ctx, output, [slot.selected, number])
+    finally:
+        slot.takes.pop()
+    return [replace(each, kept_by=()) for each in found
+            if slot.selected in each.kept_by and number not in each.kept_by]
 
 
 def _out_of_date_with(ctx: StepContext, output: Action, take: int, direct: list[Action]) -> list[Action]:

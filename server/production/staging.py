@@ -34,6 +34,11 @@ MIN_SEAT_HEIGHT = 0.2
 MAX_SEAT_HEIGHT = 1.2
 # How far outside the room a person's spot or a shot's camera can be, for one standing against a wall.
 ROOM_MARGIN = 0.1
+# How wide a camera can see: its vertical field of view, in degrees.
+MIN_FOV = 5.0
+MAX_FOV = 120.0
+# How many people, or props, a staging can place.
+MAX_PLACED = 60
 # The look picture of a plate must be taken from a camera at least this far round from the shot's: one from a
 # similar angle pulls the plate's furniture towards where it has it (by 40 pixels in a test), while one at least this
 # far away gave its look alone.
@@ -98,7 +103,7 @@ class Camera(Record):
 
     position: Point
     look_at: Point
-    vertical_fov: Annotated[float, Field(ge=5, le=120)] = 40
+    vertical_fov: Annotated[float, Field(ge=MIN_FOV, le=MAX_FOV)] = 40
 
     @model_validator(mode="after")
     def _looks_somewhere(self) -> "Camera":
@@ -190,7 +195,7 @@ class ShotStaging(Record):
     glasses off)."""
 
     camera: Camera
-    moved: list[Person] = []
+    moved: list[Person] = Field(default=[], max_length=MAX_PLACED)
     doing: dict[Id, str] = {}
     extras: str = Field(default="", max_length=1000)
     add: str = Field(default="", max_length=1000)
@@ -202,9 +207,9 @@ class Staging(Record):
     without staging."""
 
     location: Id
-    cast: list[Person] = []
-    extras: list[Extra] = Field(default=[], max_length=60)
-    props: list[PlacedProp] = []
+    cast: list[Person] = Field(default=[], max_length=MAX_PLACED)
+    extras: list[Extra] = Field(default=[], max_length=MAX_PLACED)
+    props: list[PlacedProp] = Field(default=[], max_length=MAX_PLACED)
     shots: dict[Id, ShotStaging] = {}
 
     def placed(self, shot_id: str) -> dict[str, Person]:

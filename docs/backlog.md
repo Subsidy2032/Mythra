@@ -179,7 +179,7 @@ A project's rules reach the script step and script changes (Rules and Changing a
 - **Taking them back.** Rules applied to several scripts at once are taken back a scene at a time, by using each script's earlier take.
 - **A change from the script panel doesn't look again at its turn.** Applying the rules to every script leaves one alone that was edited, or went out of date, while its change waited (`if_current`). A change asked for in the panel, which can be of an earlier take on purpose, is made from the take it was asked for all the same, so an edit saved while it waits becomes an earlier take.
 - **A hand edit that keeps to a rule.** An edit by hand keeps the rules of the take it was made from, so a script fixed by hand still says it was written before the rule until it's applied by the model. The editor could let the user say it keeps to them.
-- **More from a change.** A change rewrites shots in place: it can't add, remove or reorder shots, nor change the summary, music or ambience, which the script editor does. A shot's row could also open the change with only that shot chosen.
+- **More from a change.** A change rewrites shots in place: it can't add, remove or reorder shots, nor change the summary, music or ambience, which the script editor does.
 - **Suggestions.** Text suggestions in the project form follow the documents, not the rules.
 
 ### Keep later scenes in sync with earlier ones
@@ -348,7 +348,7 @@ An image's take (a keyframe, an end frame or a reference image) or a video's can
 
 ### Seeds
 Models with `supports_seed` are given a seed: the output's pinned one, else its entry's (for reference images), else the project's for the model's type, recorded on the take; another take of the same inputs gets a new one (`docs/api.md`, Seeds). The project form sets the types' and entries' seeds, and its suggestions start from them. What's left:
-- **Redoing a take with its seed in one step.** The take panel's "Use take N's seed" pins it, and then the output has to be run; one action could do both.
+- **Redoing a take with its seed in one step.** The take panel's "Use take N's seed" pins it, and then the output has to be run; one action could do both. Of the real models, only Gemini Omni Flash and the local ones take a seed, so for most keyframes and clips it would never show. It also has a trap: pinning the seed of a take that isn't in use but was made from the same inputs makes the same picture again, and pays for it, since that take's hash has the seed set then, so `_made_with` (`server/production/pipeline.py`) doesn't recognise it. The API would have to say which takes were made from what's there now.
 - **Extra images' seeds in the form** are only for their suggestions; saving them as the image's pinned seed would keep them for later takes, as the entry's seed is.
 - **Seeds for shots of an entry.** An entry's seed is for its reference images only; a shot's keyframe and video use the project's. A shot with several entries would need a rule for whose seed wins.
 - **Suggestions for a saved project** get the project's seeds only because the client sends them; without a seed, the API picks a new one. It could fall back to the project's itself, as runs do.

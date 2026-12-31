@@ -151,9 +151,10 @@ function EffectList({ cells, shot, labels }: { cells: Cell[]; shot: Shot | null;
 }
 
 /**
- * What the shot shows and says, from the script, with the way into the shot's editor, and what it has cost and is
- * expected to (cost, null for a shot no longer in the script). waitsFor: the reference images its outputs wait for,
- * which running the scene doesn't make, each opening its takes.
+ * What the shot shows and says, from the script, with the ways into the shot's editor and to a change of its words by
+ * the text model (in the script's takes, for this shot alone), and what it has cost and is expected to (cost, null for
+ * a shot no longer in the script). waitsFor: the reference images its outputs wait for, which running the scene
+ * doesn't make, each opening its takes.
  */
 function ShotInfo({
   project,
@@ -178,10 +179,21 @@ function ShotInfo({
       {cost && <p className={styles.shotCost}>{cost}</p>}
       {shot ? (
         <>
-          <Link href={`?edit=${row.id}`} scroll={false} className={styles.editShot} aria-label={`Edit ${labels.shot(row.id)}`}>
-            <Icon name="edit" size={13} />
-            Edit
-          </Link>
+          <p className={styles.shotLinks}>
+            <Link href={`?edit=${row.id}`} scroll={false} className={styles.editShot} aria-label={`Edit ${labels.shot(row.id)}`}>
+              <Icon name="edit" size={13} />
+              Edit
+            </Link>
+            <Link
+              href={`?output=script&shot=${row.id}`}
+              scroll={false}
+              className={styles.editShot}
+              aria-label={`Ask for a change of ${labels.shot(row.id)}`}
+            >
+              <Icon name="document" size={13} />
+              Ask for a change
+            </Link>
+          </p>
           <p className={styles.visual} dir="auto">{shot.visual}</p>
           {(shot.camera || location) && (
             <p className={styles.camera}>

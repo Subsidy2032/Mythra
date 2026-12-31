@@ -190,9 +190,19 @@ export function TakeDrawer({
   const making = state === "queued" || state === "making";
   const { per_take: perTake, spent } = costs.output;
 
+  // The words of a script's change, gone to at once when the panel was opened to change one shot.
+  const changeWords = useRef<HTMLTextAreaElement>(null);
+  const forShot = !!scriptChange?.shot;
   useEffect(() => {
-    if (!dialog.current?.open) dialog.current?.showModal();
-  }, []);
+    if (dialog.current?.open) return;
+    dialog.current?.showModal();
+    // Once it's open, since opening moves the focus itself.
+    if (!forShot) return;
+    changeWords.current?.focus({ preventScroll: true });
+    changeWords.current?.form?.scrollIntoView();
+    // Under a long list of rules the take was written before, they're further down.
+    changeWords.current?.scrollIntoView({ block: "nearest" });
+  }, [forShot]);
 
   /** Whether the file in the upload field can be sent; one too large is said and taken out of the field. */
   function fits(field: HTMLInputElement): boolean {
@@ -467,12 +477,14 @@ export function TakeDrawer({
 
           {scriptChange && take?.content && output.target.scene != null && !off && (
             <ScriptChangeForm
-              key={take.number}
               take={take.number}
+              inUse={slot.selected}
               script={take.content as Script}
               info={scriptChange}
+              making={making}
               disabled={pending || making}
               title={making ? "Wait for the script being written" : undefined}
+              field={changeWords}
               onChange={(words, shots, keepAsRule) =>
                 run(() => changeScriptTake(projectId, output.target.scene!, take.number, words, shots, keepAsRule))
               }

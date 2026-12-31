@@ -880,12 +880,17 @@ a.notNeeded:focus-visible {
   }
 }
 
-/* Opens a shot's editor, beside its number. */
+/* Open a shot's editor and a change of its words, under its number. */
+.shotLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
 .editShot {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  justify-self: start;
   font-size: 0.78rem;
   font-weight: 600;
   color: var(--muted);

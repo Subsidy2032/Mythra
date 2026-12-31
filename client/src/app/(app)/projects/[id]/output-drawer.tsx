@@ -288,7 +288,8 @@ function seedOf(project: Project, status: SlotStatus, modelType: string | null):
  * page without the drawer. numbering: how the project's scenes, shots and sound effects are numbered. picture: the
  * step that makes each shot's video, which a shot without a keyframe has its speaker marked on. script: the scene's,
  * by which a shot's keyframe is cropped out of another's; null or left out where there's none. projectName: what the
- * project's workflow calls a project, for the whole film's outputs.
+ * project's workflow calls a project, for the whole film's outputs. changeShot: the shot, by ID, that a change of the
+ * script is asked for, which its form starts with; left out for every shot.
  */
 export async function OutputDrawer({
   token,
@@ -304,6 +305,7 @@ export async function OutputDrawer({
   projectName = "project",
   picture,
   script = null,
+  changeShot,
 }: {
   token: string;
   project: Project;
@@ -319,6 +321,7 @@ export async function OutputDrawer({
   projectName?: string;
   picture?: string;
   script?: Script | null;
+  changeShot?: string;
 }) {
   const parsed = output ? parseOutputKey(output, rules.steps, scene) : null;
   const status = parsed && statuses.find((each) => outputKey(each) === output);
@@ -394,8 +397,8 @@ export async function OutputDrawer({
   const upload = uploadLimit(rules, step.media);
   return (
     <TakeDrawer
-      // Another output's takes start afresh.
-      key={output}
+      // Another output's takes start afresh, and so does a change of another shot.
+      key={changeShot === undefined ? output : `${output} ${changeShot}`}
       projectId={project.id}
       output={{ step: step.name, target }}
       step={step}
@@ -445,7 +448,12 @@ export async function OutputDrawer({
       }
       scriptChange={
         step.media === "script" && !target.asset_kind
-          ? { rules: project.rules, maxChars: rules.max_change_chars, maxRuleChars: rules.max_rule_chars }
+          ? {
+              rules: project.rules,
+              maxChars: rules.max_change_chars,
+              maxRuleChars: rules.max_rule_chars,
+              shot: changeShot ?? null,
+            }
           : null
       }
       models={step.model_type ? models.filter((each) => each.type === step.model_type) : []}

@@ -24,10 +24,22 @@ export type Refusal = "/login" | "/change-password";
 /**
  * What the status of /live/{project}'s answer says of the session: that it has ended (401), or that its password has
  * to be changed first (403). Null for any other status, which says nothing of it: an answer, or a check that failed
- * for another reason and is made again.
+ * for another reason (asksAgain says whether it's made again).
  */
 export const refusalOf = (status: number): Refusal | null =>
   status === 401 ? "/login" : status === 403 ? "/change-password" : null;
+
+/**
+ * Whether the page asks again by itself, in a moment, after a check that brought nothing to go on from. refusal: what
+ * it knew of the session as it asked. status: the answer's; null when there was none, as when the request failed.
+ * Never after a refusal (refusalOf): the same would come again. With a session, after anything else, as it always
+ * has. While the session is refused, only after what says nothing of it and may pass: no answer, one that can't be
+ * read, or the failure of a server on the way (5xx), since a person who has logged in again elsewhere would otherwise
+ * wait for a check that never comes. Another answer (4xx) is about what was asked, such as a 404 for a project that
+ * isn't the person's any more, and would come again too.
+ */
+export const asksAgain = (refusal: Refusal | null, status: number | null): boolean =>
+  status === null || (!refusalOf(status) && (refusal === null || status < 400 || status >= 500));
 
 /** What's known of the project's jobs. */
 export type FollowedJobs = {
@@ -39,7 +51,8 @@ export type FollowedJobs = {
   failed: Job[];
   dismissed: number[];
   // Where the person has to go, once a check found the session refused; null until then, and again once a check is
-  // answered or the page is loaded again. Meanwhile nothing is asked on the clock.
+  // answered or the page is loaded again. Meanwhile nothing is asked on the clock, but after a check that got no
+  // answer (asksAgain).
   refusal: Refusal | null;
 };
 

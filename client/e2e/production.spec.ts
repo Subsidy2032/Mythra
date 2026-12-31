@@ -1725,6 +1725,50 @@ test("the clips compared play and stop together, with the sound of one of them",
   const [stopped, ...others] = await times();
   expect(others).toEqual([stopped, stopped]);
 
+  // A click on a clip plays them all too, and the slider goes along; another pauses them.
+  await clips.first().click();
+  await expect.poll(paused).toEqual([false, false, false]);
+  await expect.poll(async () => Number(await slider.inputValue())).toBeGreaterThan(stopped + 0.2);
+  await clips.first().click();
+  await expect.poll(paused).toEqual([true, true, true]);
+  // As a media key does, the browser plays the one that's heard: the others go with it.
+  await clips.first().evaluate((clip: HTMLVideoElement) => clip.play());
+  await expect.poll(paused).toEqual([false, false, false]);
+  // In the background, the browser would stop the silent ones and play the heard one on alone.
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    Reflect.deleteProperty(document, "hidden");
+  });
+  await expect(comparing(page).getByRole("button", { name: "Play" })).toBeVisible();
+  expect(await paused()).toEqual([true, true, true]);
+  expect(new Set(await times()).size).toBe(1);
+
+  // Played to the end, they stop, and start over; so they do from a frame before it.
+  await slider.fill("59.88");
+  await comparing(page).getByRole("button", { name: "Play" }).click();
+  await expect(comparing(page)).toContainText("1:00.0 / 1:00.0");
+  await comparing(page).getByRole("button", { name: "Play" }).click();
+  await expect.poll(async () => Number(await slider.inputValue())).toBeLessThan(5);
+  await expect.poll(paused).toEqual([false, false, false]);
+
+  // Held, the slider stops them; let go, they go on from there.
+  const box = (await slider.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 4, box.y + box.height / 2);
+  await page.mouse.down();
+  await expect.poll(paused).toEqual([true, true, true]);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  expect(await paused()).toEqual([true, true, true]);
+  await page.mouse.up();
+  await expect.poll(paused).toEqual([false, false, false]);
+  expect(Math.min(...(await times()))).toBeGreaterThan(25);
+  await comparing(page).getByRole("button", { name: "Pause" }).click();
+
+  // Nobody is heard once the one that was is pressed again.
+  await hear(1).click();
+  expect(await muted()).toEqual([true, true, true]);
+  await hear(1).click();
+
   await slider.fill("30");
   expect(await times()).toEqual([30, 30, 30]);
   await expect(comparing(page)).toContainText("0:30.0 / 1:00.0");

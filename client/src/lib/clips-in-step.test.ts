@@ -137,6 +137,17 @@ describe("clips played in step", () => {
     expect(paused()).toEqual([false, false]);
   });
 
+  it("start over from within a frame of the end, where a slider can stop short of it", () => {
+    step.moveTo(4.98);
+    found();
+    expect(step.atEnd).toBe(true);
+    step.play();
+    expect(times()).toEqual([0, 0]);
+    expect(step.playing).toBe(true);
+    step.moveTo(4.9);
+    expect(step.atEnd).toBe(false);
+  });
+
   it("go on playing from where they're moved to, or stay there when they were paused", () => {
     step.moveTo(4.8);
     expect(times()).toEqual([4.8, 4.5]);

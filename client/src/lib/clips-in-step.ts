@@ -31,8 +31,8 @@ export class ClipsInStep {
   /** The moment they stand at, in seconds; while they play, as of the last follow(). */
   time = 0;
   playing = false;
-  // Playing, but held at a moment until every clip is ready there.
-  private waiting = false;
+  /** Playing, but held at a moment until every clip is ready there. */
+  waiting = false;
 
   constructor(private readonly all: () => Clip[]) {}
 
@@ -45,9 +45,14 @@ export class ClipsInStep {
     return Math.max(0, ...this.clips.map((clip) => clip.duration));
   }
 
+  /** Whether they stand at the end, or so near it that there's nothing more to see. */
+  get atEnd(): boolean {
+    return this.time > this.seconds - LAST_FRAME;
+  }
+
   /** Plays them from where they stand, or from the start once they're at the end. */
   play(): void {
-    if (this.time >= this.seconds) this.moveTo(0);
+    if (this.atEnd) this.moveTo(0);
     this.playing = true;
     // At once, even those not ready yet, for which follow() then has the others wait: a browser may only let a clip be
     // heard when it's played as the button is pressed.

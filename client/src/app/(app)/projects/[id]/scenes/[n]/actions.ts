@@ -34,24 +34,6 @@ export async function runScene(projectId: string, scene: number, run: RunRequest
 }
 
 /**
- * Queues a run of one step for each target given (a shot, or a sound effect in one), one job each: a run of the whole
- * step would end failed for those that wait for what they're made from, and would make again one that another job has
- * if that job's try fails (stepRun in src/lib/scene-board.ts).
- */
-export async function runTargets(
-  projectId: string,
-  scene: number,
-  step: string,
-  targets: { shot: string | null; effect: string | null }[],
-): Promise<ActionState> {
-  return queueJobs(
-    targets.map(({ shot, effect }) => (token) =>
-      queueSceneJob(token, projectId, scene, { action: "run", step, shot: shot ?? undefined, effect: effect ?? undefined }),
-    ),
-  );
-}
-
-/**
  * Sets what happens in the scene and about how long it runs (target, in seconds as typed); empty leaves either to the
  * story. Changing either puts the script out of date.
  */

@@ -68,6 +68,13 @@ describe("a page that follows the project's jobs", () => {
   });
 });
 
+// The scene's costs say which model makes each output, so finding out whether every step's can run here, which can wait
+// for a server of one's own, holds the page up no more.
+it("doesn't read the project's models for a scene's page", async () => {
+  await expect(ScenePage(scene)).rejects.toThrow(NOT_HERE);
+  expect(asked).not.toContain(`${PROJECT}/models`);
+});
+
 /** What the API answers a request it refuses with, here of a scene's number no scene can have. */
 const REFUSED = {
   detail: [{ loc: ["path", "scene"], msg: "Input should be less than or equal to 2147483647" }],

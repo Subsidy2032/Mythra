@@ -1,5 +1,5 @@
 import type { Editing, Job, OutputCost, RunRequest, StepInfo, Target } from "@/lib/api";
-import type { SceneLabels } from "@/lib/numbering";
+import { outputPlace, type SceneLabels } from "@/lib/numbering";
 import { boardOutputs, outputKey, type Board, type Cell } from "@/lib/scene-board";
 
 // Making a step's outputs again that another model made (SlotStatus.other_model): what the ↻ beside a step offers, and
@@ -79,7 +79,7 @@ export function remakeOffer(
     const take = status.selected!;
     return {
       key,
-      name: [labels.shot(shot!), effect && labels.effect(effect)].filter(Boolean).join(", "),
+      name: outputPlace(labels, status.target),
       shot: shot!,
       effect,
       take,

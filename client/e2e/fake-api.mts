@@ -3,12 +3,12 @@
 // sessions on a password change, and IDs made from names. The real routes are tested with pytest.
 //
 // Tests set it up with POST /__reset {"users": [{username, password, must_change_password}], "failUploads"?, "demo"?,
-// "rules"?} (demo: what a guest may use, as GET /deployment says, to be a public demo, whose guests "Try the demo"
-// starts; rules: values GET /project-rules answers with in place of its own, such as a smaller max_upload_bytes or
-// other words for the states), make uploads fail later with POST /__fail-uploads, or a step's next change of model
-// with POST /__fail-model/<step>, or a job's next cancel, as when the API itself fails (a 500), with POST
-// /__fail-cancel/<job>, say
-// what a project's scenes' scripts use with POST /__script-uses/<project> (a list as GET
+// "rules"?, "free"?, "gaps"?} (demo: what a guest may use, as GET /deployment says, to be a public demo, whose guests
+// "Try the demo" starts; rules: values GET /project-rules answers with in place of its own, such as a smaller
+// max_upload_bytes or other words for the states; "free": models whose takes cost nothing, by name; "gaps": by step,
+// what the price of its takes leaves out), make uploads fail later with POST /__fail-uploads, or a step's next change
+// of model with POST /__fail-model/<step>, or a job's next cancel, as when the API itself fails (a 500), with POST
+// /__fail-cancel/<job>, say what a project's scenes' scripts use with POST /__script-uses/<project> (a list as GET
 // /projects/<project>/script-uses returns it), and read what the client created (and the suggestions it asked for, and
 // the files it sent as takes) with GET /__state. Projects can also be listed, read and edited, as the home and edit
 // pages do.
@@ -127,6 +127,9 @@ let trashedProjects = new Map<string, { project: Project; spent: number }>();
 // The IDs of the projects that were deleted for good, which no project is given again.
 let deletedProjects: string[] = [];
 let failUploads = false;
+// The models whose takes cost nothing, as a local model's do, and by step, what the price of its takes leaves out.
+let free: string[] = [];
+let gaps: Record<string, string> = {};
 // The step whose next change of model is refused, once.
 let failModel: string | null = null;
 // The jobs, by ID, whose next cancel fails as the API itself failing would, once each.
@@ -772,6 +775,7 @@ type FakeStatus = {
   other_model: { made_by: string; now: string } | null;
   // What it's made from, by output key.
   made_from: string[];
+  failed_again: boolean;
 };
 type FakeShot = {
   id?: string;
@@ -822,6 +826,7 @@ type FakeJob = {
   without: string[];
   // The outputs a redo was asked to make again, each with the take it's to replace, and the model that's to make them.
   remake: { model: string; outputs: { shot: string; effect?: string | null; take: number }[] } | null;
+  only: { model: string | null; outputs: { shot?: string | null; effect?: string | null }[] } | null;
   status: string;
   cancel_requested: boolean;
   progress: Record<string, unknown>[];
@@ -1130,6 +1135,12 @@ function speakerNeeds(scene: FakeScene, at: FakeTarget): string | null {
   return null;
 }
 
+/** The model that making an output of a scene calls, or null for none: its step has none, or it's a crop of another's. */
+function modelCalled(project: Project, scene: FakeScene | null, step: string, at: FakeTarget): string | null {
+  if (!(step in PROJECT_RULES.model_steps) || (step === "keyframe" && scene && croppedShot(scene, at))) return null;
+  return modelOf(project, step);
+}
+
 /** The shot at a target, when its keyframe is cropped out of the keyframe of the shot it matches. */
 function croppedShot(scene: FakeScene, at: FakeTarget) {
   const shot = scriptOf(scene)?.shots.find((each) => each.id === at.shot);
@@ -1210,7 +1221,7 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
       [from, asset_kind, asset_id, image, shot, effect].filter(Boolean).join("/"));
     rows.push({
       ...{ ...row, message, needs, refusal, settings: slot?.settings ?? {}, waits_for, remade_after, ...seed },
-      ...{ other_model, made_from },
+      ...{ other_model, made_from, failed_again: state === "failed" && !!slot?.selected && !slot.stale },
     });
   };
   const sceneTarget = target({ scene: scene.number });
@@ -1234,7 +1245,7 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
       : null;
     rows.push({ step: "reference_image", target: at, state: made ? "done" : "pending", ready: !needs, takes: made ? 1 : 0,
                 selected: made ? 1 : null, message: null, needs, refusal: null, settings: {}, waits_for: [], remade_after: [],
-                other_model: null, made_from: [], ...seedOf(project, "reference_image", at, null) });
+                other_model: null, made_from: [], failed_again: false, ...seedOf(project, "reference_image", at, null) });
   }
   // A shot's reference images, which its keyframe and video are drawn with and wait for.
   const imagesOf = (shot: FakeShot): [string, FakeTarget][] => [
@@ -1253,7 +1264,7 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
     rows.push({ step: "set", target: setAt, state: made ? "done" : "pending", ready, takes: made ? 1 : 0,
                 selected: made ? 1 : null, message: null, needs: null, refusal: null, settings: {},
                 waits_for: made || ready ? [] : [{ step: image[0], target: image[1] }], remade_after: [],
-                other_model: null, made_from: [], seed: null, seed_from: null });
+                other_model: null, made_from: [], failed_again: false, seed: null, seed_from: null });
     add("staging", sceneTarget, false, scripted && made, null, [["set", setAt]]);
   }
   for (const shot of shots) {
@@ -1327,16 +1338,17 @@ const TAKE_COSTS: Record<string, number> = {
 const NOTHING_SPENT = { cost: 0, unpriced: 0, unrecorded: 0 };
 
 /** What an output's takes the model made cost each, and in all; skipped outputs cost nothing more. */
-function outputCost(scene: FakeScene | null, status: FakeStatus) {
+function outputCost(project: Project, scene: FakeScene | null, status: FakeStatus) {
   const slot = scene?.slots[slotKey(status.step, status.target)];
-  const perTake = status.state === "skipped" ? 0 : TAKE_COSTS[status.step];
+  const model = status.state === "skipped" ? null : modelCalled(project, scene, status.step, status.target);
+  const perTake = model === null || free.includes(model) ? 0 : TAKE_COSTS[status.step];
   const takes = (slot?.takes ?? []).filter((take) => take.model).map((take) => ({ take: take.number, cost: TAKE_COSTS[status.step] }));
   const spent = { ...NOTHING_SPENT, cost: takes.reduce((sum, take) => sum + take.cost, 0) };
   // What it will have cost once made: what it did, and another take while it needs work.
   const needsWork = ["pending", "failed", "stale"].includes(status.state);
   const expected = spent.cost + (needsWork ? perTake : 0);
-  const output = { step: status.step, target: status.target, spent, per_take: perTake, takes_per_output: 1, expected,
-                   needs_work: needsWork, gap: null };
+  const output = { step: status.step, target: status.target, spent, per_take: perTake, model, takes_per_output: 1, expected,
+                   needs_work: needsWork, gap: (needsWork && perTake && gaps[status.step]) || null };
   return { output, takes };
 }
 
@@ -1346,7 +1358,7 @@ const spentOn = (project: Project) =>
 
 /** What a scene, its own outputs and each shot have cost and are expected to, as GET .../costs says. */
 function sceneCosts(project: Project, scene: FakeScene) {
-  const outputs = sceneStatus(project, scene).map((status) => outputCost(scene, status).output);
+  const outputs = sceneStatus(project, scene).map((status) => outputCost(project, scene, status).output);
   const sum = (of: typeof outputs) => ({
     spent: { ...NOTHING_SPENT, cost: of.reduce((total, each) => total + each.spent.cost, 0) },
     expected: of.reduce((total, each) => total + each.expected, 0),
@@ -1570,7 +1582,7 @@ function filmStatus(project: Project): FakeStatus[] {
     rows.push({
       step, target: target({}), state, ready: !waiting.length && captionsDone, takes: slot?.takes.length ?? 0,
       selected: slot?.selected ?? null, message, seed: null, seed_from: null, needs: null, refusal: null, settings: {},
-      waits_for: NEEDS_WORK.includes(state) ? waiting : [], remade_after: [], other_model: null, made_from: [],
+      waits_for: NEEDS_WORK.includes(state) ? waiting : [], remade_after: [], other_model: null, made_from: [], failed_again: false,
     });
   }
   return rows;
@@ -1602,12 +1614,15 @@ function nameOf(project: Project, at: FakeTarget): string {
 
 /**
  * Whether a run or a redo of one step is for an output: any of the step's, or only its shot's or its sound effect's; for
- * a redo that names its outputs, one of those while the take it's to replace is in use.
+ * a redo that names its outputs, one of those while the take it's to replace is in use; for a run that names them, one of
+ * those.
  */
 const isOfStep = (job: FakeJob, row: FakeStatus) =>
   row.step === job.step &&
   (!job.remake || job.remake.outputs.some((each) =>
     each.shot === row.target.shot && (each.effect ?? null) === row.target.effect && each.take === row.selected)) &&
+  (!job.only || job.only.outputs.some((each) =>
+    (each.shot ?? null) === row.target.shot && (each.effect ?? null) === row.target.effect)) &&
   (job.shot === null || row.target.shot === job.shot) &&
   (job.effect === null || row.target.effect === job.effect);
 
@@ -1661,7 +1676,7 @@ function startJob(): FakeJob {
 function enqueue(projectId: string, fieldsGiven: Partial<FakeJob>): FakeJob {
   const job: FakeJob = {
     ...{ id: jobs.length + 1, project_id: projectId, scene: null, kind: "run", step: null, shot: null, effect: null },
-    ...{ asset_kind: null, asset_id: null, asset_image: null, take: null, change: null, references: [], without: [], remake: null },
+    ...{ asset_kind: null, asset_id: null, asset_image: null, take: null, change: null, references: [], without: [], remake: null, only: null },
     ...{ status: "queued", cancel_requested: false, progress: [] },
     ...{ current: [], exclusive: false, waiting: [], error: null, failure: null },
     ...fieldsGiven,
@@ -1743,6 +1758,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       ownLimits = {};
       planChecks = {};
       failUploads = Boolean(body.failUploads);
+      free = (body.free as string[] | undefined) ?? [];
+      gaps = (body.gaps as Record<string, string> | undefined) ?? {};
       failModel = null;
       failCancels = new Set();
       demo = (body.demo as Record<string, number> | undefined) ?? null;
@@ -2577,6 +2594,15 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         Object.assign(job, { status: "failed", current: [], exclusive: false, waiting: [], error });
         return [200, job];
       }
+      // A run's too, as far as what it's still to make calls a model.
+      const next = job.only && nextTarget(job, project);
+      const called = next && modelCalled(project, sceneOf(project.id, job.scene!), next.step, next.target);
+      if (job.only && called && called !== job.only.model) {
+        const error = `${stepOf(job.step!)!.label} is made with ${called} now, so nothing more was made` +
+          (job.only.model ? ` with ${job.only.model}` : "");
+        Object.assign(job, { status: "failed", current: [], exclusive: false, waiting: [], error });
+        return [200, job];
+      }
       const makeOne = (step: string, at: FakeTarget) => {
         const scene = job.scene === null ? null : sceneOf(project.id, job.scene);
         if (job.kind === "change_take") change(project, scene, job, at);
@@ -2947,7 +2973,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       // A set is changed with words alone.
       if (what === "change-references") return [200, { max: 0, suggested: {}, available: [] }];
       const output = { step: "set", target: target({ asset_kind: "location", asset_id: id }), spent: NOTHING_SPENT,
-                       per_take: TAKE_COSTS.set, takes_per_output: 1, expected: 0, needs_work: false, gap: null };
+                       per_take: TAKE_COSTS.set, model: modelOf(projectOf(projectId), "set"), takes_per_output: 1, expected: 0, needs_work: false, gap: null };
       return [200, { currency: "USD", output, takes: [] }];
     },
     "active",
@@ -3060,7 +3086,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const at = slotTarget(number, query);
       const status = sceneStatus(project, scene).find((each) => each.step === step && slotKey(step, each.target) === slotKey(step, at));
       if (!status) throw new HttpError(400, `Scene ${number} has no ${step} for that`);
-      return [200, { currency: "USD", ...outputCost(scene, status) }];
+      return [200, { currency: "USD", ...outputCost(project, scene, status) }];
     },
     "active",
   ],
@@ -3071,7 +3097,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       entryOf(projectOf(projectId), kind, id);
       // The fake's reference images count as uploaded, so they cost nothing.
       const output = { step: "reference_image", target: target({ asset_kind: kind, asset_id: id }), spent: NOTHING_SPENT,
-                       per_take: TAKE_COSTS.reference_image, takes_per_output: 1, expected: 0, needs_work: false, gap: null };
+                       per_take: TAKE_COSTS.reference_image, model: modelOf(projectOf(projectId), "reference_image"), takes_per_output: 1, expected: 0, needs_work: false, gap: null };
       return [200, { currency: "USD", output, takes: [] }];
     },
     "active",
@@ -3312,7 +3338,9 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         throw new HttpError(409, "Wait until the run of the scene is done: it would make, and pay for, what the new takes put out of date");
       }
       if (remake && (action !== "redo" || shot)) throw new HttpError(400, "Only a redo can name the outputs it makes again");
-      return [202, enqueue(projectId, { scene: Number(number), kind: action, step, shot, effect, without, remake })];
+      const only = (body.only ?? null) as FakeJob["only"];
+      if (only && (action !== "run" || shot)) throw new HttpError(400, "Only a run of a step can name the outputs it's for");
+      return [202, enqueue(projectId, { scene: Number(number), kind: action, step, shot, effect, without, remake, only })];
     },
     "active",
   ],
@@ -3355,7 +3383,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async (_request, [projectId, step]) => {
       const status = filmStatus(projectOf(projectId)).find((each) => each.step === step);
       if (!status) throw new HttpError(400, `This project has no ${step}`);
-      return [200, { currency: "USD", ...outputCost(null, status) }];
+      return [200, { currency: "USD", ...outputCost(projectOf(projectId), null, status) }];
     },
     "active",
   ],
@@ -3429,7 +3457,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
               : null;
             return { step: "reference_image", target: at, state: made ? "done" : "pending", ready: !needs,
                      takes: made ? 1 : 0, selected: made ? 1 : null, message: null, needs, refusal: null, settings: {}, waits_for: [], remade_after: [],
-                     other_model: null, made_from: [], ...seedOf(project, "reference_image", at, null) };
+                     other_model: null, made_from: [], failed_again: false, ...seedOf(project, "reference_image", at, null) };
           }),
         ),
       );

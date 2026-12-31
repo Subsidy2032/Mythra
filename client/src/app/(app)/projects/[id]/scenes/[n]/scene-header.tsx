@@ -8,16 +8,17 @@ import { useGuest } from "@/components/demo";
 import { Icon } from "@/components/icon";
 import { useNames } from "@/components/names";
 import { useNumbering } from "@/components/numbering";
-import type { Output } from "@/lib/api";
 import { scenePlace } from "@/lib/numbering";
 import { andList } from "@/lib/project-form";
 import { EDITS_WAIT, MAKING, toMakeTitle } from "@/lib/scene-board";
 import { lengthNote } from "@/lib/scene-length";
+import type { Offer } from "@/lib/step-offer";
 import { capitalized } from "@/lib/workflow";
 
 import { makeReferences } from "../../actions";
 import { useRun } from "../../use-run";
 import { removeScene, runScene, saveDirection } from "./actions";
+import { MakeButton } from "./make-button";
 import styles from "./scene.module.css";
 
 const VIDEOS_COST =
@@ -38,22 +39,21 @@ const UNWRITTEN = {
 
 /** The bible's outputs of one kind that a scene waits for (see SceneHeader's images and sets). */
 type ToMake = {
-  toMake: Output[];
-  names: string[];
-  cost: string;
+  offer: Offer | null;
   making: boolean;
   refused: { count: number; why: string } | null;
 };
 
 /**
- * What a run of the scene makes, by step, with what one take of each costs, and what that comes to (cost); the same for
- * what it may go on to make after those (mayMake and mayCost; see runMayMake); price: what it all comes to at most;
+ * What a run of the scene makes, by step, with what one take of each costs, and what that comes to, as a sentence
+ * (total); the same for what it may go on to make after those (mayMake and mayCost; see runMayMake); price: what it all
+ * comes to at most;
  * waiting: the outputs it stops before, since they need the user first; refused: those their steps refuse to make as
  * the scene is now, which it leaves out, and why. A cost is "" for what's made without a model.
  */
 export type RunList = {
   makes: { label: string; count: number; cost: string }[];
-  cost: string;
+  total: string;
   mayMake: { label: string; count: number; cost: string }[];
   mayCost: string;
   price: string;
@@ -72,11 +72,11 @@ export type RunList = {
  * scene before paying for them. scriptAgain: the run writes the scene's script again. costs: what the scene has cost and is expected
  * to, and how that was worked out.
  * scripted: the scene has a script, so a run's list counts its shots' outputs. images: the reference images the
- * scene's outputs wait for, which a run doesn't make: those "Make the reference images" queues (toMake, with their
- * names and what one take of each costs), whether others are queued or being made already, and how many their step
- * refuses to make as the scene is now, with why (refused). sets: the same for the sets of a project staged in 3D
- * ("Make the sets"), which are made from their locations' images. shotsWaiting: the shots whose outputs wait for
- * them, with their names.
+ * scene's outputs wait for, which a run doesn't make: those "Make the reference images" makes, asking first when that
+ * costs (offer, null when the scene waits for none; see MakeButton), whether others are queued or being made already,
+ * and how many their step refuses to make as the scene is now, with why (refused). sets: the same for the sets of a
+ * project staged in 3D ("Make the sets"), which are made from their locations' images. shotsWaiting: the shots whose
+ * outputs wait for them, with their names.
  * stalled: some of what's left waits, so with nothing a run can make, it isn't all done. running: one of the scene's
  * jobs hasn't finished. busy: a script is being written, so edits wait. making: one of the scene's outputs is being
  * made, so deleting the scene waits. trashDays: how long it can be restored once it's deleted.
@@ -145,27 +145,32 @@ export function SceneHeader({
   if (videos !== "made" && !left) setLeft(true);
   if (videos === "asked" && !offered) setOffered(true);
   const leavingVideos = left && !choseAll;
-  const { makes, cost, mayMake, mayCost, waiting } = leavingVideos ? butVideos : everything;
+  const { makes, total, mayMake, mayCost, waiting } = leavingVideos ? butVideos : everything;
   // Left out without a choice, the videos that can't be made are named all the same.
   const { refused } = leavingVideos && offered ? butVideos : everything;
   // Whether there's anything for a run to make now, as it would be asked for.
   const runnable = (videos === "left" ? butVideos : everything).makes.length > 0;
-  const count = images.toMake.length;
+  const toMake = images.offer?.outputs ?? [];
+  const count = toMake.length;
+  const checkImages = `Check each and choose a take before running the ${names.scene}: running it doesn't make them.`;
   const imagesTitle = toMakeTitle(
-    images,
+    { ...images, toMake },
     "The reference images",
     `Makes ${count === 1 ? "the reference image" : `${count} reference images`} the ${names.scene} waits for (` +
-      `${andList(images.names)})${images.cost ? `, ${images.cost}` : ""}. Check each and choose a take before running ` +
-      `the ${names.scene}: running it doesn't make them.`,
+      `${andList(toMake.map(({ name }) => name))})${images.offer?.price ? `, ${images.offer.price}` : ""}. ${checkImages}`,
   );
-  const setCount = sets.toMake.length;
+  const setsToMake = sets.offer?.outputs ?? [];
+  const setCount = setsToMake.length;
+  const whatSets =
+    `a simple 3D model of the place, from its reference images. Check it from above before staging the ${names.scene}.`;
   const setsTitle = toMakeTitle(
-    sets,
+    { ...sets, toMake: setsToMake },
     "The sets",
-    `Makes ${setCount === 1 ? "the set" : `${setCount} sets`} the ${names.scene} is staged in (${andList(sets.names)})` +
-      `${sets.cost ? `, ${sets.cost}` : ""}: a simple 3D model of the place, from its reference images. Check it from ` +
-      `above before staging the ${names.scene}.`,
+    `Makes ${setCount === 1 ? "the set" : `${setCount} sets`} the ${names.scene} is staged in ` +
+      `(${andList(setsToMake.map(({ name }) => name))})${sets.offer?.price ? `, ${sets.offer.price}` : ""}: ${whatSets}`,
   );
+  const makeImages = ({ outputs, model }: Offer) =>
+    run(() => makeReferences(projectId, scene, model, outputs.map(({ step, target }) => ({ step, target }))));
 
   // Why there's nothing to run, though some of it isn't made.
   const [refusedNow] = everything.refused;
@@ -262,30 +267,30 @@ export function SceneHeader({
             </p>
           )}
         </ConfirmDialog>
-        {(count > 0 || images.making || images.refused) && (
-          <button
-            type="button"
-            className={controls.secondary}
-            onClick={() => run(() => makeReferences(projectId, images.toMake))}
-            disabled={!count || pending}
-            title={imagesTitle}
-          >
-            <Icon name="image" size={16} />
-            {!count && images.making ? "Making the reference images…" : "Make the reference images"}
-          </button>
-        )}
-        {(setCount > 0 || sets.making || sets.refused) && (
-          <button
-            type="button"
-            className={controls.secondary}
-            onClick={() => run(() => makeReferences(projectId, sets.toMake))}
-            disabled={!setCount || pending}
-            title={setsTitle}
-          >
-            <Icon name="location" size={16} />
-            {!setCount && sets.making ? "Making the sets…" : "Make the sets"}
-          </button>
-        )}
+        <MakeButton
+          offer={count > 0 || images.making || images.refused ? images.offer : null}
+          question="Make the reference images?"
+          note={checkImages}
+          make={makeImages}
+          className={controls.secondary}
+          title={imagesTitle}
+          disabled={pending}
+        >
+          <Icon name="image" size={16} />
+          {!count && images.making ? "Making the reference images…" : "Make the reference images"}
+        </MakeButton>
+        <MakeButton
+          offer={setCount > 0 || sets.making || sets.refused ? sets.offer : null}
+          question="Make the sets?"
+          note={`${setCount === 1 ? "It's" : "Each is"} ${whatSets}`}
+          make={makeImages}
+          className={controls.secondary}
+          title={setsTitle}
+          disabled={pending}
+        >
+          <Icon name="location" size={16} />
+          {!setCount && sets.making ? "Making the sets…" : "Make the sets"}
+        </MakeButton>
         <ConfirmDialog
           title={`Run ${names.scene} ${place}?`}
           confirm="Run"
@@ -365,7 +370,7 @@ export function SceneHeader({
           ) : (
             !mayMake.length && <p>{leavingVideos ? "Everything but the videos is made." : "Nothing is left to make."}</p>
           )}
-          {cost && <p>That&apos;s {cost}, at one take of each.</p>}
+          {total && <p>{total}</p>}
           {mayMake.length > 0 && (
             <>
               <p>
@@ -383,7 +388,7 @@ export function SceneHeader({
                   </li>
                 ))}
               </ul>
-              {mayCost && <p>That&apos;s {mayCost}{cost && " more"}, if it makes all of them.</p>}
+              {mayCost && <p>{mayCost}</p>}
             </>
           )}
           {scriptAgain && (

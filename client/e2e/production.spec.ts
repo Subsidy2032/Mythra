@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
 import {
+  agreeToMake,
   ALICE_PASSWORD,
   apiState,
   asAlice,
@@ -10,11 +11,13 @@ import {
   jobsBar,
   leaveAndComeBack,
   logIn,
+  makeQuestion,
   makeReferences,
   moveJobs,
   openScene,
   produceScene,
   project,
+  questionGone,
   resetApi,
 } from "./helpers";
 import { API_URL } from "./servers";
@@ -232,6 +235,7 @@ test("running the scene says what it will make, and its shots wait for the refer
   await expect(shots(page).nth(1).getByRole("link", { name: "Voice: Done, take 1" })).toBeVisible();
 
   await page.getByRole("button", { name: "Make the reference images" }).click();
+  await agreeToMake(page, "the reference images");
   await expect(page.getByRole("button", { name: "Making the reference images…" })).toBeDisabled();
   const queued = (await apiState(request)).jobs.slice(-2);
   expect(queued.map((job: { kind: string; asset_id: string }) => [job.kind, job.asset_id])).toEqual([
@@ -255,7 +259,8 @@ test("running the scene says what it will make, and its shots wait for the refer
   await dialog.getByRole("button", { name: "Not now" }).click();
   // Once the videos are what's left, there's nothing to choose, and it can be previewed as it is.
   await page.getByRole("button", { name: "Make keyframe" }).click();
-  await expect(jobsBar(page)).toContainText("Keyframe · Scene 1");
+  await agreeToMake(page, "keyframe");
+  await expect(jobsBar(page)).toContainText("Keyframe ×2 · Scene 1");
   await moveJobs(request, "finish");
   await expect(jobsBar(page)).toBeHidden();
   await expect(shots(page).nth(2).getByRole("link", { name: "Keyframe: Done, take 1" })).toBeVisible();
@@ -276,6 +281,7 @@ test("running the scene while its reference images are made says what it goes on
   await project(request, { scripted: true });
   await openScene(page);
   await page.getByRole("button", { name: "Make the reference images" }).click();
+  await agreeToMake(page, "the reference images");
   await expect(page.getByRole("button", { name: "Making the reference images…" })).toBeDisabled();
 
   await page.getByRole("button", { name: "Run scene" }).click();
@@ -420,6 +426,7 @@ test("a run asked about while its images are made says what it still makes when 
   await project(request, { scripted: true });
   await openScene(page);
   await page.getByRole("button", { name: "Make the reference images" }).click();
+  await agreeToMake(page, "the reference images");
   await expect(page.getByRole("button", { name: "Making the reference images…" })).toBeDisabled();
   await page.getByRole("button", { name: "Run scene" }).click();
   const dialog = page.getByRole("dialog", { name: "Run scene 1?" });
@@ -843,12 +850,31 @@ test("a step runs on its own from the strip", async ({ page, request }) => {
   const strip = page.getByRole("navigation", { name: "Steps" });
   await expect(strip.getByRole("listitem").filter({ hasText: "Voice" })).toContainText("0/2");
 
-  await strip.getByRole("button", { name: "Make voice" }).click();
-  await expect(jobsBar(page)).toContainText("Voice · Scene 1");
+  // It asks first, with what each costs, what they come to and the model that makes them.
+  const make = strip.getByRole("button", { name: "Make voice" });
+  await expect(make).toHaveAttribute("title", "Make the 2 voice that can be made now, about $0.02");
+  const before = (await apiState(request)).jobs.length;
+  await make.click();
+  const question = makeQuestion(page, "voice");
+  await expect(question).toContainText("This makes one take of each, with fake/fake-speech:");
+  await expect(question.getByRole("listitem")).toHaveText(["Shot 1 about $0.01", "Shot 2 about $0.01"]);
+  await expect(question).toContainText("That's about $0.02, at one take of each.");
+  await expect(question).toContainText("It stops as soon as making one fails.");
+  await expect(question).not.toContainText("out of date");
+  await expect(question).not.toContainText("It leaves these out");
+  await question.getByRole("button", { name: "Not now" }).click();
+  await questionGone(page, "voice");
+  expect((await apiState(request)).jobs).toHaveLength(before);
+
+  await make.click();
+  await question.getByRole("button", { name: "Make 2" }).click();
+  await expect(jobsBar(page)).toContainText("Voice ×2 · Scene 1");
   await moveJobs(request, "finish");
   await expect(strip.getByRole("listitem").filter({ hasText: "Voice" })).toContainText("2/2");
+  // One job, of what the question listed.
   const [job] = (await apiState(request)).jobs.slice(-1);
-  expect([job.kind, job.step, job.shot]).toEqual(["run", "voice", null]);
+  const outputs = [{ shot: "shot_01", effect: null }, { shot: "shot_02", effect: null }];
+  expect([job.kind, job.step, job.shot, job.only]).toEqual(["run", "voice", null, { model: "fake/fake-speech", outputs }]);
 });
 
 test("a step runs from the strip past what can't be made", async ({ page, request }) => {
@@ -867,23 +893,29 @@ test("a step runs from the strip past what can't be made", async ({ page, reques
   await expect(effects).toContainText("0/2");
   // The count leaves out the one that can't be made, and the title says why.
   await expect(make).toHaveAttribute(
-    "title", `Make the one sound effects that can be made now; 1 can't be made as the scene is now: ${late}`,
+    "title", `Make the one sound effects that can be made now, about $0.02; 1 can't be made as the scene is now: ${late}`,
   );
   await make.click();
-  await expect(jobsBar(page)).toContainText("Sound effects · Scene 1");
+  // So does the question, which names both.
+  const question = makeQuestion(page, "sound effects");
+  await expect(question.getByRole("list", { name: "It makes" }).getByRole("listitem")).toHaveText([
+    "Shot 2, Effect 1 about $0.02",
+  ]);
+  await expect(question.getByRole("list", { name: "It leaves out" }).getByRole("listitem")).toHaveText([
+    `Shot 1, Effect 1 ${late}`,
+  ]);
+  await agreeToMake(page, "sound effects");
+  await expect(jobsBar(page)).toContainText("Sound effects · Scene 1, Shot 2, Effect 1");
   await moveJobs(request, "start");
-  await expect(jobsBar(page)).toContainText(`Sound effects · Scene 1, Shot 1, Effect 1: ${late}`);
   // While the job has the other, there's nothing else to make, and the button still says why.
   await expect(make).toBeDisabled();
   await expect(make).toHaveAttribute("title", `Sound effects: 1 can't be made as the scene is now: ${late}`);
   await moveJobs(request, "finish");
 
-  await expect(failedLine(page)).toHaveText(
-    `Sound effects · Scene 1 failed at Shot 1, Effect 1: ${late} (everything else it could make is made)`,
-  );
-  const jobs = (await apiState(request)).jobs.filter((job: { step: string }) => job.step === "sound_effect");
-  expect(jobs.map((job: { kind: string; shot: string | null }) => [job.kind, job.shot])).toEqual([["run", null]]);
+  // It was told that the other one is left out, so its job doesn't fail for that.
+  await expect(jobsBar(page)).toBeHidden();
   await expect(effects).toContainText("1/2");
+  expect(await runsOf(request, "sound_effect")).toEqual([["shot_02"]]);
   await expect(make).toBeDisabled();
   await expect(make).toHaveAttribute("title", `Sound effects: 1 can't be made as the scene is now: ${late}`);
 });
@@ -897,8 +929,14 @@ test("a step run from the strip leaves a voice another job is making to that job
   const make = voice.getByRole("button", { name: "Make voice" });
   await expect(shots(page).nth(1).getByRole("link", { name: "Voice: Making…" })).toBeVisible();
   // The button counts the other voice, so that's all it queues: a run of the whole step would take in the first too.
-  await expect(make).toHaveAttribute("title", "Make the one voice that can be made now");
+  await expect(make).toHaveAttribute("title", "Make the one voice that can be made now, about $0.01");
   await make.click();
+  const question = makeQuestion(page, "voice");
+  await expect(question.getByRole("list", { name: "It makes" }).getByRole("listitem")).toHaveText(["Shot 2 about $0.01"]);
+  await expect(question.getByRole("list", { name: "It leaves out" }).getByRole("listitem")).toHaveText([
+    "Shot 1 Being made already, or queued to be",
+  ]);
+  await agreeToMake(page, "voice");
   // The click returns before the page queues the job, so the jobs are only moved on once the page shows it.
   await expect(jobsBar(page)).toContainText("Voice · Scene 1, Shot 1 · 1 more queued");
 
@@ -913,9 +951,8 @@ test("a step run from the strip leaves a voice another job is making to that job
   const jobs = (await apiState(request)).jobs.slice(-2);
   expect(jobs[0].error).toBe("Voice failed for scene 1, Shot 1: The speech model is down");
   expect(
-    jobs.map((job: { kind: string; step: string; shot: string | null; status: string; progress: unknown[] }) =>
-      [job.kind, job.step, job.shot, job.status, job.progress.length]),
-  ).toEqual([["run", "voice", "shot_01", "failed", 0], ["run", "voice", "shot_02", "succeeded", 1]]);
+    jobs.map((job: RunJob) => [job.kind, job.step, shotsOf(job), job.status, job.progress.length]),
+  ).toEqual([["run", "voice", ["shot_01"], "failed", 0], ["run", "voice", ["shot_02"], "succeeded", 1]]);
 });
 
 test("a step run from the strip leaves a new take of a voice that's done to its own job, though it fails", async ({ page, request }) => {
@@ -931,8 +968,9 @@ test("a step run from the strip leaves a new take of a voice that's done to its 
   const voice = page.getByRole("navigation", { name: "Steps" }).getByRole("listitem").filter({ hasText: "Voice" });
   const make = voice.getByRole("button", { name: "Make voice" });
   await expect(shots(page).nth(1).getByRole("link", { name: /^Voice: Making…/ })).toBeVisible();
-  await expect(make).toHaveAttribute("title", "Make the one voice that can be made now");
+  await expect(make).toHaveAttribute("title", "Make the one voice that can be made now, about $0.01");
   await make.click();
+  await agreeToMake(page, "voice");
   await expect(jobsBar(page)).toContainText("1 more queued");
 
   // The new take fails, and the button's job makes the other voice only: a run of the whole step would have taken in
@@ -945,9 +983,336 @@ test("a step run from the strip leaves a new take of a voice that's done to its 
   const jobs = (await apiState(request)).jobs.slice(-2);
   expect(jobs[0].error).toBe("Voice failed for scene 1, Shot 1: The speech model is down");
   expect(
-    jobs.map((job: { kind: string; step: string; shot: string | null; status: string; progress: unknown[] }) =>
-      [job.kind, job.step, job.shot, job.status, job.progress.length]),
-  ).toEqual([["redo", "voice", "shot_01", "failed", 0], ["run", "voice", "shot_02", "succeeded", 1]]);
+    jobs.map((job: RunJob) => [job.kind, job.step, shotsOf(job), job.status, job.progress.length]),
+  ).toEqual([["redo", "voice", ["shot_01"], "failed", 0], ["run", "voice", ["shot_02"], "succeeded", 1]]);
+});
+
+/** Changes a shot's keyframe in use, which puts its video out of date once the job is done. */
+const changeKeyframe = (call: Awaited<ReturnType<typeof project>>, shot: string) =>
+  call("POST", `/projects/night-signal/scenes/1/slots/keyframe/changes?shot=${shot}`, {
+    data: { take: 1, change: "Remove the water drops" },
+  });
+
+type RunJob = {
+  kind: string; step: string; shot: string | null; only: { outputs: { shot: string | null }[] } | null; status: string;
+  progress: unknown[];
+};
+
+/** The shots a run is of: those it names, or the one it's for; null for one of the whole step. */
+const shotsOf = ({ shot, only }: RunJob) => only?.outputs.map((each) => each.shot) ?? (shot ? [shot] : null);
+
+/** The runs of one step queued by now, each with the shots it's of. */
+const runsOf = async (request: APIRequestContext, step: string) =>
+  (await apiState(request)).jobs.filter((job: RunJob) => job.kind === "run" && job.step === step).map(shotsOf);
+
+test("videos out of date are made again from the strip only once it has said what that costs", async ({ page, request }) => {
+  const call = await producedThenSwitched(request);
+  for (const shot of ["shot_01", "shot_02"]) {
+    await changeKeyframe(call, shot);
+    await moveJobs(request, "finish");
+  }
+  await openScene(page);
+  await expect(stripStep(page, "Video")).toContainText("0/2");
+  // Out of date, they're ▶'s to make, not ↻'s.
+  await expect(remakeOf(page, "Video")).toHaveCount(0);
+  const make = page.getByRole("button", { name: "Make video" });
+  await expect(make).toHaveAttribute("title", /^Make the 2 video that can be made now, about \$1\.60/);
+
+  await make.click();
+  const question = makeQuestion(page, "video");
+  await expect(question).toContainText("This makes one take of each, with keyed/keyed-video:");
+  await expect(question.getByRole("listitem")).toHaveText(["Shot 1 about $0.80", "Shot 2 about $0.80"]);
+  await expect(question).toContainText("That's about $1.60, at one take of each.");
+  await expect(question).toContainText("They're all out of date, so they're made again.");
+  await question.getByRole("button", { name: "Not now" }).click();
+  await questionGone(page, "video");
+  expect(await runsOf(request, "video")).toEqual([]);
+
+  await make.click();
+  await question.getByRole("button", { name: "Make 2" }).click();
+  await expect(jobsBar(page)).toContainText("Video ×2 · Scene 1");
+  expect(await runsOf(request, "video")).toEqual([["shot_01", "shot_02"]]);
+  await moveJobs(request, "finish");
+  await expect(stripStep(page, "Video")).toContainText("2/2");
+  expect(await videoTakes(request)).toEqual([[2, 2], [2, 2]]);
+});
+
+test("a step's question keeps what it asked while the page loads again", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice", shot: "shot_01" } });
+  await moveJobs(request, "start");
+  await openScene(page);
+  const make = page.getByRole("button", { name: "Make voice", includeHidden: true });
+  await make.click();
+  const question = makeQuestion(page, "voice");
+  await expect(question.getByRole("list", { name: "It makes" }).getByRole("listitem")).toHaveText(["Shot 2 about $0.01"]);
+
+  // The other voice fails meanwhile, so ▶ would make both now.
+  await moveJobs(request, "fail", "The speech model is down");
+  await expect(make).toHaveAttribute("title", "Make the 2 voice that can be made now, about $0.02");
+  await expect(question.getByRole("list", { name: "It makes" }).getByRole("listitem")).toHaveText(["Shot 2 about $0.01"]);
+  await question.getByRole("button", { name: "Make it" }).click();
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1, Shot 2");
+  expect(await runsOf(request, "voice")).toEqual([["shot_01"], ["shot_02"]]);
+});
+
+test("a step makes only what its question listed, though more of it went out of date meanwhile", async ({ page, request }) => {
+  const call = await producedThenSwitched(request);
+  await changeKeyframe(call, "shot_01");
+  await moveJobs(request, "finish");
+  // Shot 2's video is still up to date while its keyframe waits to be changed.
+  await changeKeyframe(call, "shot_02");
+  await openScene(page);
+  const make = page.getByRole("button", { name: "Make video", includeHidden: true });
+  await make.click();
+  const question = makeQuestion(page, "video");
+  await expect(question.getByRole("listitem")).toHaveText(["Shot 1 about $0.80"]);
+
+  await moveJobs(request, "finish");
+  await expect(make).toHaveAttribute("title", /^Make the 2 video/);
+  await expect(question.getByRole("listitem")).toHaveText(["Shot 1 about $0.80"]);
+  await question.getByRole("button", { name: "Make it" }).click();
+  await expect(jobsBar(page)).toContainText("Video · Scene 1");
+  await moveJobs(request, "finish");
+  await expect(stripStep(page, "Video")).toContainText("1/2");
+  // A run of the whole step would have made, and charged for, the other too.
+  expect(await runsOf(request, "video")).toEqual([["shot_01"]]);
+  expect(await videoTakes(request)).toEqual([[2, 2], [1, 1]]);
+});
+
+test("a step's question stays when what it asked about is queued elsewhere, and its ▶ goes", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await moveJobs(request, "finish");
+  // One for the page to follow, which loads it again.
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "sound_effect" } });
+  await openScene(page);
+  const make = page.getByRole("button", { name: "Make music", includeHidden: true });
+  await make.click();
+  const question = makeQuestion(page, "music");
+  await expect(question).toBeVisible();
+
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "music" } });
+  await moveJobs(request, "finish");
+  await expect(make).toHaveCount(0);
+  await expect(question.getByRole("listitem")).toHaveText(["Music about $0.10"]);
+  await question.getByRole("button", { name: "Not now" }).click();
+  await questionGone(page, "music");
+  expect(await runsOf(request, "music")).toHaveLength(1);
+});
+
+test("what costs nothing is made from the strip without asking", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await call("PUT", "/projects/night-signal/scenes/1/cuts/shot_02", { data: { kind: "dissolve", seconds: 1 } });
+  await openScene(page);
+
+  const make = page.getByRole("button", { name: "Make subtitles" });
+  await expect(make).toHaveAttribute("title", "Make the one subtitles that can be made now");
+  await make.click();
+  await expect(jobsBar(page)).toContainText("Subtitles · Scene 1");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("a step's question is answered from the keyboard, and fits a phone", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  await openScene(page);
+  const make = page.getByRole("button", { name: "Make voice" });
+  const question = makeQuestion(page, "voice");
+
+  // Pressed twice, Enter opens it and closes it again.
+  await make.focus();
+  await page.keyboard.press("Enter");
+  await expect(question.getByRole("button", { name: "Not now" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await questionGone(page, "voice");
+  await expect(make).toBeFocused();
+  expect(await runsOf(request, "voice")).toEqual([]);
+
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.keyboard.press("Enter");
+  await expect(question).toBeVisible();
+  const box = (await question.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(390);
+  expect(await question.evaluate((dialog) => dialog.scrollWidth - dialog.clientWidth)).toBe(0);
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect(jobsBar(page)).toContainText("Voice ×2 · Scene 1");
+  expect(await runsOf(request, "voice")).toEqual([["shot_01", "shot_02"]]);
+});
+
+test("the reference images a scene waits for are made only once it has said what they cost", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/props", { data: { name: "Fizz can", description: "", must_match: true } });
+  const script = await call("GET", "/projects/night-signal/scenes/1/script");
+  script.shots[0].props = ["fizz_can"];
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: script });
+  await openScene(page);
+  const imageJobs = async () => (await apiState(request)).jobs.filter((job: { kind: string }) => job.kind === "generate_asset");
+
+  await page.getByRole("button", { name: "Make the reference images" }).click();
+  const question = makeQuestion(page, "the reference images");
+  await expect(question).toContainText("This makes one take of each, with fake/fake-image:");
+  await expect(question.getByRole("list", { name: "It makes" }).getByRole("listitem")).toHaveText([
+    "Lighthouse about $0.04", "Mara about $0.04",
+  ]);
+  await expect(question).toContainText("That's about $0.08, at one take of each.");
+  await expect(question.getByRole("list", { name: "It leaves out" }).getByRole("listitem")).toHaveText([/^Fizz can /]);
+  await expect(question).toContainText("Check each and choose a take before running the scene: running it doesn't make them.");
+  await question.getByRole("button", { name: "Not now" }).click();
+  await questionGone(page, "the reference images");
+  expect(await imageJobs()).toEqual([]);
+
+  // The strip's ▶ asks the same of the same images.
+  await page.getByRole("button", { name: "Make reference images" }).click();
+  const fromStrip = makeQuestion(page, "reference images");
+  await expect(fromStrip.getByRole("list", { name: "It makes" }).getByRole("listitem")).toHaveCount(2);
+  await expect(fromStrip).toContainText("Each is a job of its own, so one that fails doesn't stop the others.");
+  await fromStrip.getByRole("button", { name: "Make 2" }).click();
+  await expect(page.getByRole("button", { name: "Making the reference images…" })).toBeDisabled();
+  expect((await imageJobs()).map((job: { asset_id: string }) => job.asset_id)).toEqual(["lighthouse", "mara"]);
+});
+
+/** Leaves the scene's page for the project's by its link, and comes Back to it as the browser kept it. */
+async function backToScene(page: Page, meanwhile: () => Promise<unknown>) {
+  await page.getByRole("link", { name: /Night Signal/ }).first().click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  await meanwhile();
+  await page.goBack();
+  await expect(page).toHaveURL(/scenes\/1$/);
+}
+
+test("reference images made since the page was loaded aren't made again from it", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await openScene(page);
+  await expect(page.getByRole("button", { name: "Make the reference images" })).toBeVisible();
+  await backToScene(page, () => makeReferences(call, request));
+
+  // The page is as it was left, and still offers them.
+  await page.getByRole("button", { name: "Make the reference images" }).click();
+  await agreeToMake(page, "the reference images");
+  await expect(page.getByRole("button", { name: "Make the reference images" })).toHaveCount(0);
+  await expect(stripStep(page, "Reference images")).toContainText("2/2");
+  const images = (await apiState(request)).jobs.filter((job: { kind: string }) => job.kind === "generate_asset");
+  expect(images.map((job: { status: string }) => job.status)).toEqual(["succeeded", "succeeded"]);
+});
+
+test("reference images aren't made with another model than the page said", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await openScene(page);
+  await call("PUT", "/projects/night-signal/models/reference_image", { data: { platform: "fake", model_id: "fake-image-wide" } });
+  await page.getByRole("button", { name: "Make reference images" }).click();
+  await agreeToMake(page, "reference images");
+
+  await expect(stripStep(page, "Reference images").getByRole("alert")).toHaveText(
+    "The model was changed to fake/fake-image-wide since, so nothing was made. Look again at what it costs.",
+  );
+  await page.getByRole("button", { name: "Make reference images" }).click();
+  await expect(makeQuestion(page, "reference images")).toContainText("with fake/fake-image-wide:");
+  expect((await apiState(request)).jobs.some((job: { kind: string }) => job.kind === "generate_asset")).toBe(false);
+});
+
+test("a page that's old makes only what it listed, though more of the step went out of date since", async ({ page, request }) => {
+  const call = await producedThenSwitched(request);
+  await changeKeyframe(call, "shot_01");
+  await moveJobs(request, "finish");
+  await openScene(page);
+  const make = page.getByRole("button", { name: "Make video" });
+  await expect(make).toHaveAttribute("title", /^Make the one video/);
+  await backToScene(page, async () => {
+    await changeKeyframe(call, "shot_02");
+    await moveJobs(request, "finish");
+  });
+
+  await make.click();
+  await expect(makeQuestion(page, "video").getByRole("listitem")).toHaveText(["Shot 1 about $0.80"]);
+  await agreeToMake(page, "video");
+  await expect(jobsBar(page)).toContainText("Video · Scene 1, Shot 1");
+  await moveJobs(request, "finish");
+  await expect(make).toHaveAttribute("title", /^Make the one video/);
+  expect(await videoTakes(request)).toEqual([[2, 2], [1, 1]]);
+});
+
+test("a step that was free isn't made with a model that costs, chosen since the page was loaded", async ({ page, request }) => {
+  await resetApi(request, { free: ["fake/fake-video"] });
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await moveJobs(request, "finish");
+  await makeReferences(call, request);
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "keyframe" } });
+  await moveJobs(request, "finish");
+  await call("PUT", "/settings/keys/keyed", { data: { key: "good-key-1234" } });
+  await openScene(page);
+  const make = page.getByRole("button", { name: "Make video" });
+  await expect(make).toHaveAttribute("title", "Make the 2 video that can be made now");
+  await call("PUT", "/projects/night-signal/models/video", { data: KEYED });
+
+  // Free as the page has it, so it doesn't ask, but its job is held to the model that was.
+  await make.click();
+  await expect(jobsBar(page)).toContainText("Video ×2 · Scene 1");
+  await moveJobs(request, "finish");
+  await expect(failedLine(page)).toHaveText(
+    "Video ×2 · Scene 1 failed: Video is made with keyed/keyed-video now, so nothing more was made with fake/fake-video",
+  );
+  await expect(make).toHaveAttribute("title", "Make the 2 video that can be made now, about $1.60");
+  await make.click();
+  await expect(makeQuestion(page, "video")).toContainText("This makes one take of each, with keyed/keyed-video:");
+});
+
+test("a step's question names the model only of what calls it", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  const script = await call("GET", "/projects/night-signal/scenes/1/script");
+  Object.assign(script.shots[1], { match_shot: "shot_01", crop: true });
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: script });
+  await makeReferences(call, request);
+  await openScene(page);
+
+  await page.getByRole("button", { name: "Make keyframe" }).click();
+  const question = makeQuestion(page, "keyframe");
+  await expect(question).toContainText("This makes one take of each, and calls fake/fake-image for what costs:");
+  await expect(question.getByRole("listitem")).toHaveText(["Shot 1 about $0.04", "Shot 2 costs nothing"]);
+});
+
+test("a price that's known only in part is said to be", async ({ page, request }) => {
+  const gap = "Music leaves out its seconds until a take has been made with fake/fake-music";
+  await resetApi(request, { gaps: { music: gap } });
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await moveJobs(request, "finish");
+  await openScene(page);
+
+  const make = page.getByRole("button", { name: "Make music" });
+  await expect(make).toHaveAttribute("title", "Make the one music that can be made now, at least $0.10");
+  await make.click();
+  const question = makeQuestion(page, "music");
+  await expect(question.getByRole("listitem")).toHaveText(["Music at least $0.10"]);
+  await expect(question).toContainText(`${gap}.`);
+  await question.getByRole("button", { name: "Not now" }).click();
+  await questionGone(page, "music");
+
+  // Of all that a run may come to, what isn't known makes it neither the least nor the most.
+  await page.getByRole("button", { name: "Make the reference images" }).click();
+  await agreeToMake(page, "the reference images");
+  await expect(page.getByRole("button", { name: "Making the reference images…" })).toBeDisabled();
+  await page.getByRole("button", { name: "Run scene" }).click();
+  const run = page.getByRole("dialog", { name: "Run scene 1?" });
+  await expect(run.getByRole("radio", { name: "Everything but the videos up to about $0.20, plus what isn't known" })).toBeChecked();
+  await expect(run).toContainText("That's at least $0.12, at one take of each.");
+  await expect(run).toContainText("That's about $0.08 more, if it makes all of them.");
+});
+
+test("a step's question says when a take in use is up to date though another one failed", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "video", shot: "shot_01" } });
+  await moveJobs(request, "fail", "The video model is down");
+  await openScene(page);
+  await page.getByRole("button", { name: "Make video" }).click();
+  await expect(makeQuestion(page, "video")).toContainText(
+    "Only another take of it failed: the one in use is up to date. The new take is used once it's made, and the one there " +
+      "is now is kept. To keep the one there is, which costs nothing, press \"Keep as it is\" in its takes.",
+  );
 });
 
 test("a take of what a run leaves out can't be changed until the run is done", async ({ page, request }) => {
@@ -1416,7 +1781,8 @@ test('what a "Stop" couldn\'t do isn\'t said again of the next job', async ({ pa
   // Another is queued from the page, which isn't opened afresh for it: the bar that comes back is the one that said so,
   // now with the new job alone, which that "Stop" wasn't for.
   await page.getByRole("navigation", { name: "Steps" }).getByRole("button", { name: "Make sound effects" }).click();
-  await expect(jobsBar(page)).toContainText("Sound effects · Scene 1 · waiting for a worker to start it");
+  await agreeToMake(page, "sound effects");
+  await expect(jobsBar(page)).toContainText("Sound effects · Scene 1, Shot 1, Effect 1 · waiting for a worker to start it");
   await expect(told).toHaveCount(0);
   await expect(jobsBar(page).getByRole("button", { name: "Stop" })).toBeEnabled();
 });
@@ -1444,8 +1810,9 @@ test("stopping a run shows what it hasn't started as it stands, to be made again
   await expect(shots(page).nth(2).getByRole("link", { name: "Voice: Not made yet" })).toBeVisible();
   // The sound effect waits for the voice, with no job to go on to it.
   await expect(effects).toContainText("Waiting");
-  await expect(make).toHaveAttribute("title", "Make the one voice that can be made now");
+  await expect(make).toHaveAttribute("title", "Make the one voice that can be made now, about $0.01");
   await make.click();
+  await agreeToMake(page, "voice");
   // The click returns before the page queues the job, so the jobs are only moved on once the page shows it.
   await expect(jobsBar(page)).toContainText("Voice · Scene 1, Shot 1 · 1 more queued");
   await expect(shots(page).nth(2).getByRole("link", { name: "Voice: Queued" })).toBeVisible();
@@ -1462,9 +1829,8 @@ test("stopping a run shows what it hasn't started as it stands, to be made again
   // The new job is of the one voice the button counted, not of the step, which would take in the run's voice too.
   const jobs = (await apiState(request)).jobs.slice(-2);
   expect(
-    jobs.map((job: { kind: string; step: string | null; shot: string | null; status: string; progress: unknown[] }) =>
-      [job.kind, job.step, job.shot, job.status, job.progress.length]),
-  ).toEqual([["run_all", null, null, "cancelled", 1], ["run", "voice", "shot_02", "succeeded", 1]]);
+    jobs.map((job: RunJob) => [job.kind, job.step, shotsOf(job), job.status, job.progress.length]),
+  ).toEqual([["run_all", null, null, "cancelled", 1], ["run", "voice", ["shot_02"], "succeeded", 1]]);
 });
 
 test("a job that failed before the page was loaded again still says why", async ({ page, request }) => {
@@ -1473,7 +1839,8 @@ test("a job that failed before the page was loaded again still says why", async 
   await page.route("**/live/**", (route) => route.abort());
   await openScene(page);
   await page.getByRole("navigation", { name: "Steps" }).getByRole("button", { name: "Make voice" }).click();
-  await expect(jobsBar(page)).toContainText("Voice · Scene 1");
+  await agreeToMake(page, "voice");
+  await expect(jobsBar(page)).toContainText("Voice ×2 · Scene 1");
   await moveJobs(request, "fail", "The speech model is down");
 
   // Opening a take loads the page again, now without the job.

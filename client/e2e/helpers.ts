@@ -10,11 +10,14 @@ export const DEMO = { source_url: "https://example.com/mythra", guest_hours: 24,
 
 /**
  * A fresh fake API: "mythra" still has a generated password, "alice" chose her own; with demo, a public demo's; with
- * rules, GET /project-rules answers with these values in place of its own.
+ * rules, GET /project-rules answers with these values in place of its own; with free, takes of these models cost nothing;
+ * with gaps, by step, the price of a take leaves this out.
  */
 export async function resetApi(
   request: APIRequestContext,
-  options: { failUploads?: boolean; demo?: typeof DEMO; rules?: Record<string, unknown> } = {},
+  options: {
+    failUploads?: boolean; demo?: typeof DEMO; rules?: Record<string, unknown>; free?: string[]; gaps?: Record<string, string>;
+  } = {},
 ) {
   await request.post(`${API_URL}/__reset`, {
     data: {
@@ -112,6 +115,24 @@ export async function openScene(page: Page) {
   await expect(page).toHaveURL("/");
   await page.goto("/projects/night-signal/scenes/1");
 }
+
+/**
+ * The question asked before outputs that cost something are made, by a step's ▶ (what: "voice") or by the header's
+ * buttons ("the reference images").
+ */
+export const makeQuestion = (page: Page, what: string) =>
+  page.getByRole("dialog", { name: `Make ${what}?`, exact: true });
+
+/** Answers yes to it, once what asks it is pressed. */
+export const agreeToMake = (page: Page, what: string) =>
+  makeQuestion(page, what).getByRole("button", { name: /^Make/ }).click();
+
+/**
+ * Waits until it's put away, so that it can be asked again: the browser tells the page that it closed a frame later,
+ * and what's pressed in between would go with it.
+ */
+export const questionGone = (page: Page, what: string) =>
+  expect(page.locator("dialog", { hasText: `Make ${what}?` })).toHaveCount(0);
 
 export const jobsBar = (page: Page) => page.getByRole("complementary", { name: "Jobs" });
 

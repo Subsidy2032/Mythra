@@ -11,6 +11,8 @@ import {
   deleteProject,
   deleteTrashedScene,
   getProject,
+  getSceneCosts,
+  getSceneStatus,
   listScenes,
   queueFilm,
   queueReference,
@@ -24,6 +26,7 @@ import {
 } from "@/lib/api";
 import { graphicUrl } from "@/lib/files";
 import { parseTargetSeconds, TARGET_SECONDS_ERROR } from "@/lib/scene-length";
+import { outputKey, stillToMake } from "@/lib/scene-board";
 import { scriptsBeforeRules, type SceneScript } from "@/lib/script-change";
 import { getSessionToken } from "@/lib/session";
 
@@ -50,12 +53,34 @@ export async function newScene(projectId: string, _state: SaveState, formData: F
 }
 
 /**
- * Queues a new take of each of the bible's outputs given: reference images (an entry, and an extra image), and
- * locations' sets.
+ * Makes the bible's outputs given, a job each: reference images (an entry, and an extra image), and locations' sets,
+ * that a scene (by number) waits for. A job makes a new take whatever there is, and the page may have been open for a
+ * while, so they're looked up again first: one that has been made since, or that a job has, is left out, and none is
+ * made with another model than the page showed (model). The page says how they stand once it's refreshed.
  */
-export async function makeReferences(projectId: string, outputs: Output[]): Promise<ActionState> {
+export async function makeReferences(
+  projectId: string,
+  scene: number,
+  model: string | null,
+  outputs: Output[],
+): Promise<ActionState> {
+  let now: Output[];
+  try {
+    const session = await token();
+    const [jobs, [statuses, costs]] = await afterJobs(session, projectId, () =>
+      Promise.all([getSceneStatus(session, projectId, scene), getSceneCosts(session, projectId, scene)]),
+    );
+    now = stillToMake(outputs, statuses, jobs);
+    const keys = now.map(outputKey);
+    const other = costs.outputs.find((each) => keys.includes(outputKey(each)) && each.model !== model);
+    if (other) {
+      return { error: `The model was changed to ${other.model} since, so nothing was made. Look again at what it costs.` };
+    }
+  } catch (error) {
+    return errorState(error);
+  }
   return queueJobs(
-    outputs.map(({ step, target }) => (token) =>
+    now.map(({ step, target }) => (token) =>
       queueReference(token, projectId, target.asset_kind!, target.asset_id!, target.image, step),
     ),
   );

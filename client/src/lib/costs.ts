@@ -39,27 +39,45 @@ export function costsByOutput(costs: SceneCosts): Map<string, OutputCost> {
 }
 
 /**
- * What a run that makes one take of each of these outputs (by key) costs, and how many of them have no known cost
- * (left out of cost).
+ * What a run that makes one take of each of these outputs (by key) costs, as far as that's known, and how many of them
+ * have a cost that isn't, or only in part (OutputCost.gap).
  */
 export function runCost(outputs: Map<string, OutputCost>, keys: string[]): { cost: number; unknown: number } {
   let cost = 0;
   let unknown = 0;
   for (const key of keys) {
-    const perTake = outputs.get(key)?.per_take;
-    if (perTake == null) unknown += 1;
-    else cost += perTake;
+    const output = outputs.get(key);
+    // A price that leaves something out, such as how long a model's reply will be, is only part of what it costs.
+    if (output?.per_take == null || output.gap !== null) unknown += 1;
+    cost += output?.per_take ?? 0;
   }
   return { cost, unknown };
 }
 
 /**
- * What a run costs (see runCost), as "about $2.40": "at least" when some of it isn't known, "up to about" with upTo, for
- * one that need not make all of it, and "" for what's made without a model, which costs nothing.
+ * What a run costs (see runCost), as "about $2.40": "at least" when some of it isn't known, "cost not known" when no
+ * amount is, and "" for what's made without a model, which costs nothing. upTo: for one that need not make all of it, so
+ * it's "up to about" that, and what isn't known is said beside it: it makes the sum neither the least nor the most.
  */
 export function aboutCost({ cost, unknown }: { cost: number; unknown: number }, currency: string, upTo = false): string {
-  if (!cost && !unknown) return "";
-  return `${unknown ? "at least " : upTo ? "up to about " : "about "}${formatCost(cost, currency)}`;
+  if (!cost) return unknown ? "cost not known" : "";
+  const amount = formatCost(cost, currency);
+  if (upTo) return `up to about ${amount}${unknown ? ", plus what isn't known" : ""}`;
+  return `${unknown ? "at least" : "about"} ${amount}`;
+}
+
+/** What a question says that the outputs it lists come to (see runCost); "" for what costs nothing. */
+export function totalNote(run: { cost: number; unknown: number }, currency: string): string {
+  if (run.unknown && !run.cost) return "What that costs isn't known.";
+  const price = aboutCost(run, currency);
+  return price && `That's ${price}, at one take of each.`;
+}
+
+/** The same of what a run may go on to make, after what it makes for certain, if that costs something too (more). */
+export function mayNote(run: { cost: number; unknown: number }, currency: string, more: boolean): string {
+  if (run.unknown && !run.cost) return "What those cost isn't known.";
+  const price = aboutCost(run, currency);
+  return price && `That's ${price}${more ? " more" : ""}, if it makes all of them.`;
 }
 
 /** How the expected costs were worked out: from how many takes the user usually makes of each step's outputs. */

@@ -7,7 +7,7 @@ import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { useNumbering } from "@/components/numbering";
 import type { StepInfo } from "@/lib/api";
-import { aboutCost } from "@/lib/costs";
+import { aboutCost, totalNote } from "@/lib/costs";
 import { andList } from "@/lib/project-form";
 import { madeFirst, putOutOfDate, remakeRequest, type RemakeOffer } from "@/lib/remakes";
 import { outOfDateNotice, outOfDateWith } from "@/lib/scene-board";
@@ -67,7 +67,7 @@ export function RemakeStep({
     steps,
     numbering,
   );
-  const price = aboutCost(cost, currency);
+  const total = totalNote(cost, currency);
   const first = madeFirst(shown, keys);
   const edited = chosen.filter((each) => each.edited).map(({ name }) => name);
   return (
@@ -118,7 +118,7 @@ export function RemakeStep({
                 <span>{name}</span>{" "}
                 {makers.length > 0 && <span className={styles.remakeMaker}>made by {madeBy}</span>}{" "}
                 <span className={styles.runPrice}>
-                  {perTake === null ? "cost not known" : aboutCost({ cost: perTake, unknown: 0 }, currency)}
+                  {aboutCost({ cost: perTake ?? 0, unknown: perTake === null ? 1 : 0 }, currency)}
                 </span>
               </span>
             </label>
@@ -133,9 +133,7 @@ export function RemakeStep({
             </button>
           )}
         </fieldset>
-        {price && (
-          <p>{cost.unknown === chosen.length ? "What that costs isn't known." : `That's ${price}, at one take of each.`}</p>
-        )}
+        {total && <p>{total}</p>}
         {waits && <p>{waits}.</p>}
         {outOfDate && <p>{outOfDateNotice("The new takes can put out of date", outOfDate)}</p>}
         {first.length > 0 && (

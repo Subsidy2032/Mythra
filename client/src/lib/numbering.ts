@@ -34,3 +34,8 @@ export function sceneLabels(numbering: Numbering, scene: number): SceneLabels {
     effect: (id) => (effectPlaces.has(id) ? `Effect ${effectPlaces.get(id)}` : "Removed effect"),
   };
 }
+
+/** Where one of a scene's outputs is, in its shots' names: "Shot 2, Effect 1", or "" for the scene's own. */
+export function outputPlace(labels: SceneLabels, { shot, effect }: { shot: string | null; effect: string | null }): string {
+  return [shot && labels.shot(shot), effect && labels.effect(effect)].filter(Boolean).join(", ");
+}

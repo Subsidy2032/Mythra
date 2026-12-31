@@ -4,6 +4,7 @@ import type {
   JobFailure,
   JobTarget,
   Numbering,
+  Only,
   Output,
   Project,
   Remake,
@@ -17,7 +18,7 @@ import type {
   StepInfo,
   Target,
 } from "@/lib/api";
-import { sceneLabels, scenePlace, type SceneLabels } from "@/lib/numbering";
+import { outputPlace, sceneLabels, scenePlace, type SceneLabels } from "@/lib/numbering";
 import { andList, type EntryKind } from "@/lib/project-form";
 import { sameValue } from "@/lib/same-value";
 
@@ -102,26 +103,22 @@ export const turnedOff = (status: SlotStatus) => status.state === "skipped" && s
 /** One output: its status, what the board shows, and its key (see outputKey). */
 export type Cell = { status: SlotStatus; state: CellState; key: string };
 
-// The states the board shows of an output that's tied up: it waits for what it's made from, or a job has it.
-const TIED_UP: CellState[] = ["waiting", "queued", "making"];
-
 /** A shot's row: the shot from the script (null if the script doesn't have it any more), and its cells by step. */
 export type ShotRow = { id: string; shot: Shot | null; cells: Record<string, Cell[]> };
 
 /**
- * How far a step is: its outputs that are done (or not needed) out of all, the state that matters most, the outputs
- * its button makes now (they need work, what they're made from is done, and no job has them), those the step refuses
- * to make as things are (SlotStatus.refusal), which a run of it would leave out, and how many are tied up: the board
- * shows them waiting for what they're made from, or as a job's (queued or being made), whatever that job is of.
+ * How far a step is: its outputs (cells), how many are done (or not needed) out of all, the state that matters most,
+ * the outputs its button makes now (they need work, what they're made from is done, and no job has them), and those the
+ * step refuses to make as things are (SlotStatus.refusal), which it leaves out.
  */
 export type StepProgress = {
   step: StepInfo;
+  cells: Cell[];
   done: number;
   total: number;
   state: CellState | null;
   runnable: Cell[];
   refused: Cell[];
-  tiedUp: number;
 };
 
 export type Board = {
@@ -182,16 +179,21 @@ function covers(job: Job, status: SlotStatus): boolean {
   if (job.kind === "make_film") return isProject(target) && needsWork(status.state);
   if (job.scene !== target.scene) return false;
   // A scene run makes everything that needs work, but for the steps it was asked to leave out; a redo makes new takes
-  // even of what's done, though only of the outputs it names, when it names some.
+  // even of what's done. One of a step makes only the outputs it names, when it names some.
   if (job.kind === "run_all") return needsWork(status.state) && !job.without?.includes(status.step);
   return (
     job.step === status.step &&
     (job.shot === null || job.shot === target.shot) &&
     (job.effect === null || job.effect === target.effect) &&
     (!job.remake || remakes(job.remake, status)) &&
+    (!job.only || names(job.only, target)) &&
     (job.kind === "redo" || needsWork(status.state))
   );
 }
+
+/** Whether a run that names the outputs it's for names this one. */
+const names = ({ outputs }: Only, { shot, effect }: Target) =>
+  outputs.some((each) => each.shot === shot && each.effect === effect);
 
 /** Whether a redo that names its outputs makes this one: it's named, and the take it's to replace is still in use. */
 const remakes = ({ outputs }: Remake, { target, selected }: SlotStatus) =>
@@ -446,41 +448,22 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
       const free = cells.filter((each) => NEEDS_WORK.includes(each.state as SlotState));
       const runnable = free.filter((each) => each.status.refusal === null);
       const refused = free.filter((each) => each.status.refusal !== null);
-      // By what the board shows, so a new take being made of an output that's done counts as a job's too.
-      const tiedUp = cells.filter((each) => TIED_UP.includes(each.state)).length;
       const state = mostPressing(cells.map((each) => each.state));
-      return { step, done, total: cells.length, state, runnable, refused, tiedUp };
+      return { step, cells, done, total: cells.length, state, runnable, refused };
     });
   return board;
-}
-
-/**
- * What a step's button in the strip queues: the outputs it makes, which its title counts (stepRunTitle), and whether
- * as one run of the whole step or as a run of each. A run of the whole step takes in every output of the step that
- * needs work when a worker takes it, so it's queued only while none of the step's outputs is tied up, as the board
- * shows them. It goes past those the step refuses to make, and its job then says why they're left. It would go past
- * one that waits for what it's made from too, but end failed for it. And one that another job has, it would make
- * again, and pay for, if that job's try failed: a job of that output, one asked to stop that's still making it, or a
- * new take of one that's done, which a failed try leaves needing work. The button promises none of that, so then each
- * output it counts is run on its own. (The board doesn't say what a job is of, so a change of a take of one that's
- * done ties it up too, though a failed change leaves it done: the same outputs are made, as a job each.) So is a
- * reference image always: a job makes one.
- */
-export function stepRun({ step, runnable, tiedUp }: StepProgress): { makes: Cell[]; whole: boolean } {
-  return { makes: runnable, whole: step.scope !== "asset" && tiedUp === 0 };
 }
 
 /**
  * What a step's button in the strip makes, in words, and what it leaves out since the step refuses to make it, with
  * why: "Make the 2 sound effects that can be made now; 1 can't be made as the scene is now: Effect 2 starts at 5s…".
  * With none it can make, how many it can't, unless that's all of them. sceneName: what the project's workflow calls a
- * scene.
+ * scene. price: what the outputs it makes cost, said after them ("…, about $0.04; 1 can't be made…"); "" for nothing.
  */
-export function stepRunTitle(progress: StepProgress, sceneName: string): string {
-  const { step, total, refused } = progress;
-  const { makes } = stepRun(progress);
+export function stepRunTitle(progress: StepProgress, sceneName: string, price = ""): string {
+  const { step, total, refused, runnable: makes } = progress;
   const count = makes.length === 1 ? "the one" : `the ${makes.length}`;
-  const title = `Make ${count} ${step.label.toLowerCase()} that can be made now`;
+  const title = `Make ${count} ${step.label.toLowerCase()} that can be made now${price && `, ${price}`}`;
   if (!refused.length) return title;
   const why = whyRefused(refused, sceneName);
   if (makes.length) return `${title}; ${refused.length} ${why}`;
@@ -635,6 +618,16 @@ export function imagesToMake(images: Cell[]): Cell[] {
 }
 
 /**
+ * Of the reference images (or sets) asked for, those that are still to be made (imagesToMake) as the scene and the
+ * project's jobs are now: a job of one makes a new take whatever its state.
+ */
+export function stillToMake(asked: Output[], statuses: SlotStatus[], jobs: Job[]): Output[] {
+  const keys = asked.map(outputKey);
+  const cells = statuses.map((status) => ({ status, state: cellState(status, jobs), key: outputKey(status) }));
+  return imagesToMake(cells.filter(({ key }) => keys.includes(key))).map(({ status: { step, target } }) => ({ step, target }));
+}
+
+/**
  * Of the reference images (or sets) a scene waits for, those no job has that need work and that their step refuses to
  * make as things are (SlotStatus.refusal).
  */
@@ -690,17 +683,22 @@ export function waitingOnUser(
 export function refusedOutputs(
   board: Board, labels: SceneLabels, without: string[] = [],
 ): { outputs: string; reason: string }[] {
-  const byReason = new Map<string, string[]>();
+  const refused: { output: string; reason: string }[] = [];
   const cells = boardOutputs(board, without);
   for (const { step } of board.progress) {
     for (const { status } of cells.filter((each) => each.status.step === step.name)) {
       if (status.refusal === null) continue;
-      const { shot, effect } = status.target;
-      const where = [shot && labels.shot(shot), effect && labels.effect(effect)].filter(Boolean).join(", ");
-      byReason.set(status.refusal, [...(byReason.get(status.refusal) ?? []), labelled(step.label, where)]);
+      refused.push({ output: labelled(step.label, outputPlace(labels, status.target)), reason: status.refusal });
     }
   }
-  return [...byReason].map(([reason, outputs]) => ({ outputs: andList(outputs), reason }));
+  return byReason(refused);
+}
+
+/** Outputs that aren't made, by name, together where the reason is the same: "Shot 1 and Shot 3". */
+export function byReason(rows: { output: string; reason: string }[]): { outputs: string; reason: string }[] {
+  const outputs = new Map<string, string[]>();
+  for (const { output, reason } of rows) outputs.set(reason, [...(outputs.get(reason) ?? []), output]);
+  return [...outputs].map(([reason, of]) => ({ outputs: andList(of), reason }));
 }
 
 /** What a reference image is called: its character's, location's or prop's name, and an extra image's label. */
@@ -752,7 +750,7 @@ export function describeTarget(target: Partial<Target>, numbering: Numbering): s
 
 /**
  * What a job is doing, or will do, in a few words: "Video · Scene 2, Shot 3", or "… and 2 more" while it makes more;
- * "Film" for the whole film's.
+ * "Film" for the whole film's. A run that names several outputs says how many: "Video ×2 · Scene 2".
  */
 export function describeJob(job: Job, steps: StepInfo[], numbering: Numbering): string {
   const label = (name: string | null) => steps.find((step) => step.name === name)?.label ?? name ?? "";
@@ -762,10 +760,7 @@ export function describeJob(job: Job, steps: StepInfo[], numbering: Numbering): 
     return labelled(label(first.step), describeTarget(first, numbering)) + more;
   }
   if (job.kind === "make_film") return filmStep(steps)?.label ?? "Film";
-  const where = describeTarget(
-    { scene: job.scene, shot: job.shot, effect: job.effect, asset_id: job.asset_id, image: job.asset_image },
-    numbering,
-  );
+  const where = describeTarget({ scene: job.scene, ...placeOf(job), asset_id: job.asset_id, image: job.asset_image }, numbering);
   if (job.kind === "run_all") return `Everything${job.without?.length ? " but the videos" : ""} in ${where}`;
   if (job.kind === "redo") {
     const count = job.remake?.outputs.length;
@@ -773,7 +768,14 @@ export function describeJob(job: Job, steps: StepInfo[], numbering: Numbering): 
     return `${takes} of ${label(job.step).toLowerCase()} · ${where}`;
   }
   if (job.kind === "change_take") return `Change of ${label(job.step).toLowerCase()} take ${job.take} · ${where}`;
-  return `${label(job.step)} · ${where}`;
+  const named = job.only?.outputs.length ?? 0;
+  return `${label(job.step)}${named > 1 ? ` ×${named}` : ""} · ${where}`;
+}
+
+/** The shot and the sound effect a job is of, if it's of one: a run that names a single output is that one's. */
+function placeOf(job: Job): { shot: string | null; effect: string | null } {
+  const [first, ...others] = job.only?.outputs ?? [];
+  return first && !others.length ? first : { shot: job.shot, effect: job.effect };
 }
 
 /**
@@ -892,9 +894,10 @@ export function describeFailure(job: Job, steps: StepInfo[], numbering: Numberin
 /** The output a job failed at, as far as the job's own words (describeJob) don't say it; "" when they say it all. */
 function failedAt(job: Job, failure: JobFailure, steps: StepInfo[], numbering: Numbering): string {
   const labels = failure.scene == null ? null : sceneLabels(numbering, failure.scene);
+  const { shot, effect } = placeOf(job);
   const where = [
-    labels && failure.shot && !job.shot && labels.shot(failure.shot),
-    labels && failure.effect && !job.effect && labels.effect(failure.effect),
+    labels && failure.shot && !shot && labels.shot(failure.shot),
+    labels && failure.effect && !effect && labels.effect(failure.effect),
   ]
     .filter(Boolean)
     .join(", ");

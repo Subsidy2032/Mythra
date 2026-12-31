@@ -30,7 +30,9 @@ being made in the project, or queued before it, since that can give it more).
 A redo can name the outputs it makes again, each with the take in use that the person who asked was shown, and the model
 they were shown (Job.remake). It leaves out, without a word, one whose take in use is another by its turn, as a run
 leaves what another job made, and one that lost its place in the scene. When the step is made with another model by
-then, it makes nothing more and fails, saying so: it never pays for a model that nobody was shown.
+then, it makes nothing more and fails, saying so: it never pays for a model that nobody was shown. So does a run that
+names the outputs it's for (Job.only), which makes those of them that still need work, and nothing else of the step
+that has come to need some since.
 
 A scene run can be asked to leave steps out (Job.without): the videos, and what's made from them. It never starts
 those, whatever else changes while it goes on, and ends without a word of them once the rest is made.
@@ -315,6 +317,9 @@ class Worker:
             if job.remake is not None:
                 # In the step's order, so one drawn with another comes after it, and without a shot the script has lost.
                 targets = [each for each in targets if job.remake.take_of(each.shot, each.effect) is not None]
+            if job.only is not None:
+                # In the step's order too. What an earlier one of them puts out of date isn't added.
+                targets = [each for each in targets if job.only.names(each.shot, each.effect)]
             return [Action(step, target) for target in targets]
         if job.kind == "generate_asset":
             kind: AssetKind = required(job.asset_kind, f"{missing} asset")
@@ -473,10 +478,10 @@ class Worker:
         with what it may ask of models), returning those that wait and why. Those that can't be made as things are,
         since their step refuses to or they aren't ready with nothing to wait for, are noted on the run (held_back), as
         is all it leaves out for them (left_out). A target that waited for a take that was to be replaced and wasn't
-        (_not_replaced) raises StepFailedError, as does one of a redo that names another model than its step's now
-        (Job.remake), and one whose model's limit for the day is used up fails, which all stop the job. The limit is
-        recorded on the output, unless the job is a change of one of its takes, which leaves it as it was. A job asked
-        to cancel since the worker last read it starts nothing more here: the queue refuses its next target
+        (_not_replaced) raises StepFailedError, as does one of a redo or a run that names another model than its step's
+        now (Job.remake, Job.only), and one whose model's limit for the day is used up fails, which all stop the job.
+        The limit is recorded on the output, unless the job is a change of one of its takes, which leaves it as it was.
+        A job asked to cancel since the worker last read it starts nothing more here: the queue refuses its next target
         (CancelRequestedError), which is noted on the run (cancelled), and what it claimed before that is still run."""
         job = run.job
         in_flight = {action for _, action in self.queue.generations(job.project_id)}
@@ -552,12 +557,9 @@ class Worker:
                     run.pending.remove(action)
                     continue
                 if str(state.model) != job.remake.model:
-                    raise StepFailedError(
-                        f"{step_label(action.step, start=True)} is made with {state.model} now, so nothing more was "
-                        f"made again with {job.remake.model}"
-                    )
-            if not run.redo and state.state not in NEEDS_WORK:
-                # Another job made it meanwhile.
+                    raise _another_model(action, state.model, f"made again with {job.remake.model}")
+            if (not run.redo and state.state not in NEEDS_WORK) or (job.only is not None and not state.placed):
+                # Another job made it meanwhile, or the scene does without it.
                 if run.pending is not None:
                     run.pending.remove(action)
                 continue
@@ -572,6 +574,11 @@ class Worker:
                     run.held_back.append(held)
                     run.left_out.add(action)
                     continue
+            if job.only is not None and state.model is not None and str(state.model) != job.only.model:
+                # Asked only of what could start now, whose plan says whether it calls a model at all.
+                raise _another_model(
+                    action, state.model, f"made with {job.only.model}" if job.only.model else "made"
+                )
             startable.append(action)
         # What's made from those waits for what this job was to make first and won't, so it would wait for ever. Looked
         # for until no more is found, since an edit can have put a target before what it's made from.
@@ -713,9 +720,10 @@ class Worker:
                                               user_id=job.user_id, use=use)
                     done = True
                 else:
-                    # Not one it left after all, as one that a redo names can be.
+                    # Not one it left after all, as one that a redo or a run names can be.
                     done = self.pipeline.run_target(job.project_id, job.scene, action, redo=redo,
-                                                    instead_of=_replaces(job, action), user_id=job.user_id, use=use)
+                                                    instead_of=_replaces(job, action), named=job.only is not None,
+                                                    user_id=job.user_id, use=use)
         except OtherModelError as error:
             with log_context(job=job.id, project=job.project_id, scene=job.scene):
                 log_event(logger, logging.INFO, "to be looked at again", step=action.step,
@@ -797,6 +805,13 @@ def main() -> None:
 def _replaces(job: Job, action: Action) -> int | None:
     """The take of an output that a job makes a new one in place of, when it's only to replace that one (Job.remake)."""
     return None if job.remake is None else job.remake.take_of(action.target.shot, action.target.effect)
+
+
+def _another_model(action: Action, model: Model | None, not_done: str) -> StepFailedError:
+    """Why a job that names the model its outputs are made with (Job.remake, Job.only) makes no more of them: their step
+    is made with another now, which nobody was shown."""
+    now = f"{step_label(action.step, start=True)} is made with {model} now"
+    return StepFailedError(f"{now}, so nothing more was {not_done}")
 
 
 def _failure(error: BaseException) -> Failure:

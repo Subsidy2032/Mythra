@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import type { Theme } from "@/lib/theme";
@@ -8,6 +7,7 @@ import { capitalized, DEFAULT_NAMES } from "@/lib/workflow";
 
 import { AppIcon } from "./app-icon";
 import { Icon } from "./icon";
+import { LeaveLink } from "./leave-link";
 import styles from "./app-bar.module.css";
 import { useShownNames } from "./names";
 import { ThemeSwitch } from "./theme-switch";
@@ -26,7 +26,7 @@ const TITLES: [RegExp, (project: string, scene: string) => string][] = [
 /**
  * The bar at the top of the logged-in pages: the app's name, which leads home, the page's, the link to the settings, and
  * the theme switch. A public demo has no settings: it says it's a demo instead, and where to get Mythra to run it with
- * real providers.
+ * real providers. Its links ask first while the page's form has unsaved changes (LeaveLink).
  * theme: the one the user chose, if any. demo: in a public demo, what its "Demo" mark says of it and where Mythra's
  * source is; null otherwise.
  */
@@ -37,10 +37,10 @@ export function AppBar({ theme, demo }: { theme: Theme | null; demo: { note: str
   const title = path && name && pathname.replace(path, name(names.project, names.scene));
   return (
     <header className={styles.appBar}>
-      <Link href="/" className={styles.brand}>
+      <LeaveLink href="/" className={styles.brand}>
         <AppIcon size={28} />
         Mythra
-      </Link>
+      </LeaveLink>
       {title && <span className={styles.crumb}>{title}</span>}
       <nav className={styles.nav} aria-label="App">
         {demo !== null ? (
@@ -53,7 +53,7 @@ export function AppBar({ theme, demo }: { theme: Theme | null; demo: { note: str
             </span>
           </>
         ) : (
-          <Link
+          <LeaveLink
             href="/settings"
             className={styles.navLink}
             aria-label="Settings"
@@ -61,7 +61,7 @@ export function AppBar({ theme, demo }: { theme: Theme | null; demo: { note: str
             aria-current={pathname === "/settings" ? "page" : undefined}
           >
             <Icon name="settings" size={18} />
-          </Link>
+          </LeaveLink>
         )}
         <ThemeSwitch chosen={theme} />
       </nav>

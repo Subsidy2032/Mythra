@@ -686,6 +686,31 @@ test("the edit form's cancel asks first, and leaving goes back to the project", 
   expect((await apiState(request)).projects[0].title).toBe("Night Signal");
 });
 
+test("the app bar's links and the Models hint's ask before leaving the edit form with a change", async ({
+  page,
+  request,
+}) => {
+  await savedProject(request);
+  await openEditor(page);
+  const bar = page.getByRole("banner");
+  const asked = page.getByRole("dialog", { name: "Leave without saving?" });
+  await page.getByLabel(/^Title/).fill("Night Signals");
+  await page.getByRole("region", { name: "Models" }).getByRole("link", { name: "Settings" }).click();
+  await expect(asked).toContainText("Your changes aren't saved: leaving loses what's filled in here.");
+  await asked.getByRole("button", { name: "Keep editing" }).click();
+  await expect(page.getByLabel(/^Title/)).toHaveValue("Night Signals");
+  await bar.getByRole("link", { name: "Mythra" }).click();
+  await asked.getByRole("button", { name: "Leave" }).click();
+  await expect(page).toHaveURL("/");
+  expect((await apiState(request)).projects[0].title).toBe("Night Signal");
+
+  // As it was saved, it's left at once.
+  await page.goto("/projects/night-signal/edit");
+  await expect(page.getByLabel(/^Title/)).toHaveValue("Night Signal");
+  await bar.getByRole("link", { name: "Settings" }).click();
+  await expect(page).toHaveURL("/settings");
+});
+
 test("the edit form doesn't ask before leaving once the changes are saved", async ({ page, request }) => {
   await savedProject(request);
   await openEditor(page);

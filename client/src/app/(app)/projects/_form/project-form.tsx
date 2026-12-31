@@ -325,7 +325,12 @@ export default function ProjectForm({
     return () => setShownSuggestions((count) => count - 1);
   }, []);
   const unsaved = formChanged(started, input) || shownSuggestions > 0;
-  useLeaveWarning(unsaved);
+  useLeaveWarning(unsaved, {
+    saving: pending,
+    notSaved: saved ? undefined : "The project isn't created yet",
+    stillSaving: saved ? undefined : "The project is still being created",
+    alsoLost: shownSuggestions > 0 ? ", and suggestions not used yet would cost again to make" : "",
+  });
   const requestFor: RequestFor = (field, entry, image) => suggestionRequest(input, field, { entry, image });
   // Each kind of track is made by the chosen model of its type.
   const audioModel = (kind: TrackKind) => chosenModel(known, chosenModels[trackKindRule(rules, kind).model_type]);
@@ -633,15 +638,7 @@ export default function ProjectForm({
                 </>
               }
             >
-              <LeaveLink
-                href={cancelHref}
-                className={controls.secondary}
-                unsaved={unsaved}
-                saving={pending}
-                notSaved={saved ? undefined : "The project isn't created yet"}
-                stillSaving={saved ? undefined : "The project is still being created"}
-                alsoLost={shownSuggestions > 0 ? ", and suggestions not used yet would cost again to make" : ""}
-              >
+              <LeaveLink href={cancelHref} className={controls.secondary}>
                 Cancel
               </LeaveLink>
               <button type="submit" className={controls.primary} disabled={pending}>

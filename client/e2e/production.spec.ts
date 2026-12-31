@@ -739,6 +739,9 @@ const SESSION_ENDED = "Your session has ended, so the jobs aren't followed here 
 const jobsChecked = (page: Page) => page.waitForResponse((each) => each.url().includes("/live/"));
 // The person comes back to the window, as from another tab.
 const comeBackTo = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event("focus")));
+// The next check of the jobs fails for another reason than the session, once, as when the API is down for a moment.
+const failNextCheck = (page: Page) =>
+  page.route("**/live/**", (route) => route.fulfill({ status: 500, body: "Internal Server Error" }), { times: 1 });
 
 test("the jobs bar says that the session has ended and asks no more, until it's logged in again elsewhere", async ({
   page,
@@ -762,7 +765,7 @@ test("the jobs bar says that the session has ended and asks no more, until it's 
   await expect(page).toHaveURL("/projects/night-signal/scenes/1");
 
   // Nothing is asked on the clock: no check waits for its time, now or after one that's refused again, so the only
-  // ones made are those the window's focus brings.
+  // ones made are those that coming back to the page brings.
   const checks: string[] = [];
   page.on("request", (each) => {
     if (each.url().includes("/live/")) checks.push(each.url());
@@ -774,6 +777,24 @@ test("the jobs bar says that the session has ended and asks no more, until it's 
   expect((await refused).status()).toBe(401);
   expect(checks).toHaveLength(1);
   await page.clock.runFor(10_000);
+  // The page being shown again brings one too: all that tells of coming back where the window gets no focus.
+  expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
+  const refusedAgain = jobsChecked(page);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  expect((await refusedAgain).status()).toBe(401);
+  expect(checks).toHaveLength(2);
+  await page.clock.runFor(10_000);
+  // Coming back five times at once is one check, and one more after it for those that came while it was under way.
+  const answers: number[] = [];
+  page.on("response", (each) => {
+    if (each.url().includes("/live/")) answers.push(each.status());
+  });
+  await page.evaluate(() => {
+    for (let times = 0; times < 5; times++) window.dispatchEvent(new Event("focus"));
+  });
+  await expect.poll(() => answers).toEqual([401, 401]);
+  await page.clock.runFor(10_000);
+  expect(checks).toHaveLength(4);
   await page.clock.resume();
 
   // Logged in again in another tab, the next check on coming back is answered, and the jobs are followed as before.
@@ -783,7 +804,36 @@ test("the jobs bar says that the session has ended and asks no more, until it's 
   const answered = jobsChecked(page);
   await comeBackTo(page);
   expect((await answered).status()).toBe(200);
-  expect(checks).toHaveLength(2);
+  expect(checks).toHaveLength(5);
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1");
+  await expect(ended).toHaveCount(0);
+  await moveJobs(request, "finish");
+  await expect(jobsBar(page)).toBeHidden();
+});
+
+test("the jobs bar asks again by itself when the check on coming back got no answer", async ({
+  page,
+  context,
+  request,
+}) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await openScene(page);
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1");
+  await endSession(context, request);
+  const ended = jobsBar(page).getByRole("alert");
+  await expect(ended).toHaveText(SESSION_ENDED);
+  const other = await context.newPage();
+  await logIn(other, "alice", ALICE_PASSWORD);
+  await expect(other).toHaveURL("/");
+
+  // The check that coming back brings gets no answer about the session.
+  await failNextCheck(page);
+  const unanswered = jobsChecked(page);
+  await comeBackTo(page);
+  expect((await unanswered).status()).toBe(500);
+  // Nobody comes back a second time: the next check comes with the clock, and is answered.
+  expect((await jobsChecked(page)).status()).toBe(200);
   await expect(jobsBar(page)).toContainText("Voice · Scene 1");
   await expect(ended).toHaveCount(0);
   await moveJobs(request, "finish");
@@ -1877,9 +1927,13 @@ test("the script editor keeps what was typed when the session ends, says so, and
   await logIn(other, "alice", ALICE_PASSWORD);
   await expect(other).toHaveURL("/");
 
-  // Back in the editor's tab, it hears that the session is taken again, and goes on following the jobs: saving waits
-  // for the other scene's script as before.
+  // Back in the editor's tab, the check that brings fails for another reason, once. It's made again by itself, hears
+  // that the session is taken again, and goes on following the jobs: saving waits for the other scene's script as
+  // before.
+  await failNextCheck(page);
+  const unanswered = jobsChecked(page);
   await comeBackTo(page);
+  expect((await unanswered).status()).toBe(500);
   await expect(refused).toHaveCount(0);
   await expect(saveScript(page)).toBeEnabled();
   await moveJobs(request, "start");

@@ -102,7 +102,7 @@ describe("jobs", () => {
     expect(lastRequest().signal).toBeUndefined();
   });
 
-  it("fail with the limit's reason when it ends the call, not with an API's error", async () => {
+  it("fail with the limit's reason when it ends a call the API hasn't answered, not with an API's error", async () => {
     const timeout = new DOMException("The operation was aborted due to timeout", "TimeoutError");
     fetchMock.mockRejectedValueOnce(timeout);
     await expect(getJob("t1", 6, AbortSignal.abort(timeout))).rejects.toBe(timeout);

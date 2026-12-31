@@ -57,7 +57,7 @@ https://github.com/user-attachments/assets/3a844968-016e-45f7-9ebc-4b1d67f6b51e
 
 ![Scene 2's storyboard](docs/screenshots/storyboard.png)
 
-**A take panel.** Every take of an output, with the model that made it, its seed and its cost. Images, clips and sounds can be compared side by side, to pick the best take. A take can be made again, or changed by describing the change, with the reference images the model gets. This is how scene 1's close-ups of Mira were fixed: they're drawn from the office's "Customer side" image instead of its main one.
+**A take panel.** Every take of an output, with the model that made it, its seed and its cost. Images, clips and sounds can be compared side by side, with the clips playing in step, to pick the best take. A take can be made again, or changed by describing the change, with the reference images the model gets. This is how scene 1's close-ups of Mira were fixed: they're drawn from the office's "Customer side" image instead of its main one.
 
 ![The take panel of a shot's video](docs/screenshots/take-panel.png)
 

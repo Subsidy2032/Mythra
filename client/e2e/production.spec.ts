@@ -1783,6 +1783,129 @@ test("of the sounds compared, one plays at a time", async ({ page, request }) =>
   await expect(comparing(page)).toBeVisible();
 });
 
+/** A silent sound (WAV) of a length: a <video> plays it, and any Chromium can, which clips as they're made it can't. */
+function silence(seconds: number): Buffer {
+  const rate = 8000;
+  const samples = Buffer.alloc(seconds * rate, 128);
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + samples.length, 4);
+  header.write("WAVEfmt ", 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20); // PCM
+  header.writeUInt16LE(1, 22); // one channel
+  header.writeUInt32LE(rate, 24);
+  header.writeUInt32LE(rate, 28);
+  header.writeUInt16LE(1, 32);
+  header.writeUInt16LE(8, 34); // 8 bits a sample
+  header.write("data", 36);
+  header.writeUInt32LE(samples.length, 40);
+  return Buffer.concat([header, samples]);
+}
+
+test("the clips compared play and stop together, with the sound of one of them", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await uploadTakes(call, "video/takes?shot=shot_01", 2);
+  // The fake API's videos can't be played: take 1 is the longest, by far, so it's still playing when it's paused.
+  await page.route("**/slots/video/file?*", (route) => {
+    const sound = silence(new URL(route.request().url()).searchParams.get("take") === "1" ? 60 : 50);
+    const from = Number(/bytes=(\d+)/.exec(route.request().headers().range ?? "")?.[1] ?? 0);
+    return route.fulfill({
+      status: 206,
+      contentType: "audio/wav",
+      headers: { "Accept-Ranges": "bytes", "Content-Range": `bytes ${from}-${sound.length - 1}/${sound.length}` },
+      body: sound.subarray(from),
+    });
+  });
+  await openScene(page);
+  await page.goto("/projects/night-signal/scenes/1?output=video/shot_01");
+  await drawer(page).getByRole("button", { name: "Compare takes" }).click();
+  const clips = comparing(page).locator("video");
+  await expect(clips).toHaveCount(3);
+  const paused = () => clips.evaluateAll((all: HTMLVideoElement[]) => all.map((clip) => clip.paused));
+  const muted = () => clips.evaluateAll((all: HTMLVideoElement[]) => all.map((clip) => clip.muted));
+  const times = () => clips.evaluateAll((all: HTMLVideoElement[]) => all.map((clip) => clip.currentTime));
+  // One player for them all, rather than one each.
+  await expect(comparing(page).locator("video[controls]")).toHaveCount(0);
+  const slider = comparing(page).getByRole("slider", { name: "Time" });
+  await expect(slider).toHaveAttribute("max", "60");
+
+  // The take in use is heard until another is chosen.
+  const hear = (take: number) => compared(page, take).getByRole("button", { name: `Hear take ${take}` });
+  await expect(hear(3)).toHaveAttribute("aria-pressed", "true");
+  expect(await muted()).toEqual([true, true, false]);
+  await hear(1).click();
+  expect(await muted()).toEqual([false, true, true]);
+  await expect(hear(3)).toHaveAttribute("aria-pressed", "false");
+
+  await comparing(page).getByRole("button", { name: "Play" }).click();
+  await expect.poll(paused).toEqual([false, false, false]);
+  await expect.poll(async () => Math.min(...(await times()))).toBeGreaterThan(0.2);
+  await comparing(page).getByRole("button", { name: "Pause" }).click();
+  expect(await paused()).toEqual([true, true, true]);
+  const [stopped, ...others] = await times();
+  expect(others).toEqual([stopped, stopped]);
+
+  // A click on a clip plays them all too, and the slider goes along; another pauses them.
+  await clips.first().click();
+  await expect.poll(paused).toEqual([false, false, false]);
+  await expect.poll(async () => Number(await slider.inputValue())).toBeGreaterThan(stopped + 0.2);
+  await clips.first().click();
+  await expect.poll(paused).toEqual([true, true, true]);
+  // As a media key does, the browser plays the one that's heard: the others go with it.
+  await clips.first().evaluate((clip: HTMLVideoElement) => clip.play());
+  await expect.poll(paused).toEqual([false, false, false]);
+  // In the background, the browser would stop the silent ones and play the heard one on alone.
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    Reflect.deleteProperty(document, "hidden");
+  });
+  await expect(comparing(page).getByRole("button", { name: "Play" })).toBeVisible();
+  expect(await paused()).toEqual([true, true, true]);
+  expect(new Set(await times()).size).toBe(1);
+
+  // Played to the end, they stop, and start over; so they do from a frame before it.
+  await slider.fill("59.88");
+  await comparing(page).getByRole("button", { name: "Play" }).click();
+  await expect(comparing(page)).toContainText("1:00.0 / 1:00.0");
+  await comparing(page).getByRole("button", { name: "Play" }).click();
+  await expect.poll(async () => Number(await slider.inputValue())).toBeLessThan(5);
+  await expect.poll(paused).toEqual([false, false, false]);
+
+  // Held, the slider stops them; let go, they go on from there.
+  const box = (await slider.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 4, box.y + box.height / 2);
+  await page.mouse.down();
+  await expect.poll(paused).toEqual([true, true, true]);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  expect(await paused()).toEqual([true, true, true]);
+  await page.mouse.up();
+  await expect.poll(paused).toEqual([false, false, false]);
+  expect(Math.min(...(await times()))).toBeGreaterThan(25);
+  await comparing(page).getByRole("button", { name: "Pause" }).click();
+
+  // Nobody is heard once the one that was is pressed again.
+  await hear(1).click();
+  expect(await muted()).toEqual([true, true, true]);
+  await hear(1).click();
+
+  await slider.fill("30");
+  expect(await times()).toEqual([30, 30, 30]);
+  await expect(comparing(page)).toContainText("0:30.0 / 1:00.0");
+
+  // A take that's shown again joins the others where they stand; one that's taken away isn't heard any more.
+  const toggle = (take: number) =>
+    comparing(page).getByRole("group", { name: "Takes shown" }).getByRole("button", { name: `Take ${take}` });
+  await toggle(1).click();
+  await expect(clips).toHaveCount(2);
+  await expect(slider).toHaveAttribute("max", "50");
+  await expect(hear(2)).toHaveAttribute("aria-pressed", "true");
+  await toggle(1).click();
+  await expect.poll(times).toEqual([30, 30, 30]);
+});
+
 test("a video take is changed with reference images: those it was made from first, others from a menu", async ({
   page,
   request,

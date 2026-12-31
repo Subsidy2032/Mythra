@@ -39,8 +39,9 @@ const notes = ({ project, scene }: Names): Record<Exclude<CellState, "done" | "s
  * whose scenes make one story (statuses: its outputs', none otherwise). Until every scene is put together, it names
  * those it waits for; an out-of-date film still plays, with a way to make it again. A scene can need work while the
  * video it was last put together as is what the film shows, so over the downloads it names those (behind), and whether
- * bringing them up to date can cost something. Its takes open from the badge, and the video and its captions download
- * from links under it, named after the project.
+ * bringing them up to date can cost something; an out-of-date film that has to wait says that it was made before the
+ * changes. Its takes open from the badge, and the video and its captions download from links under it, named after the
+ * project.
  */
 export function FilmPlayer({
   project,
@@ -74,6 +75,9 @@ export function FilmPlayer({
   const places = new Map(scenes.map((scene, index) => [scene.number, index + 1]));
   const waiting = filmWaitsFor(statuses, [...places.keys()]);
   const behind = filmBehind(scenes, waiting);
+  // What's to be known of the film before it's downloaded, said over the links or under them.
+  const outdated = waiting.length > 0 && video.state === "stale";
+  const about = [behind.length > 0 && "film-behind", outdated && "film-waits"].filter(Boolean).join(" ");
   // Making its captions is making the film too, and the video waiting only for them can be made: the film's job makes
   // them first.
   const states = statuses.map((each) => cellState(each, jobs));
@@ -126,7 +130,7 @@ export function FilmPlayer({
           className={styles.filmActions}
           role="group"
           aria-label="Download"
-          aria-describedby={behind.length > 0 ? "film-behind" : undefined}
+          aria-describedby={about || undefined}
         >
           <a href={urlOf(video, { download: true })!} download className={controls.secondary}>
             <Icon name="download" size={16} />
@@ -147,7 +151,8 @@ export function FilmPlayer({
         </div>
       )}
       {waiting.length > 0 && (
-        <p className={styles.filmMessage}>
+        <p id="film-waits" className={styles.filmMessage}>
+          {outdated && url && `This ${names.project} was made before the latest changes. `}
           <ScenePlaces projectId={project.id} scenes={waiting} places={places} names={names} />{" "}
           {waiting.length === 1 ? "needs" : "need"} putting together first
           {url ? `, to make the ${names.project} again` : ""}.
@@ -203,5 +208,5 @@ function updateCost(behind: ReturnType<typeof filmBehind>, places: Map<number, n
   if (!costly.length) return "That costs nothing.";
   const [of, says] = costly.length === 1 ? [names.scene, "its page says"] : [names.scenes, "their pages say"];
   const which = costly.length < behind.length ? ` for ${of} ${andList(costly)}` : "";
-  return `That can cost something${which}: ${says} how much before anything is made.`;
+  return `That can cost something${which}: ${says} how much, as far as that's known, before anything is made.`;
 }

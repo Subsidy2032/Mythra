@@ -2656,9 +2656,13 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         const state = rows.find((row) => row.step === "script")!.state;
         const inUse = script && take ? { take, state, rules: script.rules ?? [] } : null;
         const { number, direction } = scene;
-        // Everything in a scene goes into its video here, so whatever needs work leaves the video behind.
+        // Everything in a scene goes into its video here, so whatever needs work leaves the video behind, but for what
+        // only failed at another take.
         const needsWork = rows.filter((row) => NEEDS_WORK.includes(row.state));
-        const video_behind = scene.slots.assembly?.selected ? [...new Set(needsWork.map((row) => row.step))] : null;
+        const current = (row: FakeStatus) => row.state === "failed" && !!row.selected && !scene.slots[slotKey(row.step, row.target)]?.stale;
+        const video_behind = scene.slots.assembly?.selected
+          ? [...new Set(needsWork.filter((row) => !current(row)).map((row) => row.step))]
+          : null;
         const remade = rows.filter((row) => row.remade_after.length > 0);
         const update_can_cost = !!video_behind?.length && [...needsWork, ...remade].some((row) => TAKE_COSTS[row.step] > 0);
         return { number, direction, summary: script?.summary ?? null, shots: script?.shots.length ?? 0, cover_shot: cover, states,

@@ -275,17 +275,46 @@ def test_a_scene_never_put_together_has_no_video_to_be_behind(pipeline, project_
     assert behind(pipeline, project_id) == [(None, False)]
 
 
-def test_an_output_that_couldnt_be_made_again_leaves_the_scenes_video_behind(priced, priced_id, kit):
+def refuse(request):
+    raise ValueError("not today")
+
+
+def test_a_new_take_that_fails_leaves_a_scene_as_up_to_date_as_it_was(priced, priced_id, kit):
     scene = made_scene(priced, priced_id, kit)
 
-    def refuse(request):
-        raise ValueError("no voice today")
+    kit.handlers[ModelType.VIDEO] = refuse
+    with pytest.raises(StepFailedError):
+        priced.redo(priced_id, scene, "video", "shot_01")
 
+    # The clip in use is still what its step would make, so the scene shows what it would.
+    assert states(priced, priced_id, scene, "video") == {("video", "shot_01"): "failed"}
+    assert behind(priced, priced_id) == [([], False)]
+    # What the clip is made from is still looked at.
+    priced.set_entry_seed(priced_id, "location", "town", 7)
+    assert behind(priced, priced_id) == [(["reference_image"], True)]
+
+
+def test_a_run_that_makes_a_failed_take_again_can_cost(priced, priced_id, kit):
+    scene = made_scene(priced, priced_id, kit)
+    kit.handlers[ModelType.VIDEO] = refuse
+    with pytest.raises(StepFailedError):
+        priced.redo(priced_id, scene, "video", "shot_01")
+
+    # Only the scene has to be put together again, but that waits for the clip, which a run makes again first.
+    priced.set_edges(priced_id, scene, Edge(), Edge(fade_seconds=0.5))
+
+    assert behind(priced, priced_id) == [(["assembly"], True)]
+
+
+def test_an_output_that_failed_and_is_out_of_date_leaves_the_scenes_video_behind(priced, priced_id, kit):
+    scene = made_scene(priced, priced_id, kit)
+    rewrite_line(priced, priced_id, scene, "Everybody expected him back.")
     kit.handlers[ModelType.SPEECH] = refuse
     with pytest.raises(StepFailedError):
-        priced.redo(priced_id, scene, "voice", "shot_01")
+        priced.run(priced_id, scene, "voice")
 
-    assert behind(priced, priced_id) == [(["voice"], True)]
+    assert states(priced, priced_id, scene, "voice") == {("voice", "shot_01"): "failed"}
+    assert behind(priced, priced_id) == [(["voice", "subtitles"], True)]
 
 
 def test_a_tracks_new_audio_costs_nothing_to_bring_a_scene_up_to_date_with(priced, priced_id, kit):
@@ -329,6 +358,22 @@ def test_models_that_cost_nothing_bring_a_scene_up_to_date_for_nothing(store, ke
     rewrite_line(free, project_id, scene, "Everybody expected him back.")
 
     assert behind(free, project_id) == [(["voice", "subtitles"], False)]
+
+
+def test_a_script_to_be_written_again_can_ask_for_what_the_scene_does_without(store, keys, kit, kit_catalog):
+    platforms = {"kit": {"billing": "free"}, "mock": {"billing": "per_use"}}
+    pipeline = Pipeline(store, prices=Prices.parse({**KIT_PRICES, "platforms": platforms}), keys=keys)
+    project_id = kit_project(pipeline, "Local")
+    scene = made_scene(pipeline, project_id, kit)
+
+    pipeline.set_direction(project_id, scene, "He leaves again")
+    assert behind(pipeline, project_id) == [(["script"], False)]
+
+    # The scene has no music, so nothing of it is to be made, but the next script can want some.
+    music = next(model for model in pipeline.available_models(ModelType.MUSIC) if model.platform == "mock")
+    pipeline.set_model(project_id, "music", music.platform, music.id)
+    assert states(pipeline, project_id, scene, "music") == {("music", None): "skipped"}
+    assert behind(pipeline, project_id) == [(["script"], True)]
 
 
 # Jobs

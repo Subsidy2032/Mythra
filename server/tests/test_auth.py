@@ -205,6 +205,31 @@ def test_a_password_with_text_the_database_cant_hold_isnt_set(client, users, ali
     assert client.get("/auth/me", headers=bearer(token)).status_code == 200
 
 
+def test_a_login_not_sent_as_json_is_looked_at_all_the_same(client, users, alice):
+    asked = []
+    login = users.login
+
+    def noting(username, password):
+        asked.append(username)
+        return login(username, password)
+
+    users.login = noting
+    # FastAPI reads a body as JSON only when it's sent as JSON, and hands the route anything else as it came, which the
+    # route refuses. The text is looked at before that: a body that reads as JSON is refused for what it holds.
+    typed = b'{"username": "alice\\u0000", "password": "p"}'
+    for headers in ({"Content-Type": "text/plain"}, {}):
+        refused = client.post("/auth/login", content=typed, headers=headers)
+        assert (refused.status_code, refused.json()["detail"]) == (422, not_storable("body", "username")), headers
+    # One that doesn't read as JSON at all, or is nested deeper than it can be read, is left to the route, which
+    # refuses it as it always did: nothing here fails for it.
+    for unreadable in (b"alice\x00", b"[" * 20_000, b""):
+        left = client.post("/auth/login", content=unreadable, headers={"Content-Type": "text/plain"})
+        assert left.status_code in (400, 422), unreadable[:10]
+        assert "text_not_storable" not in left.text, unreadable[:10]
+    assert asked == []
+    assert log_in(client)
+
+
 def test_store_raises_authentication_errors(users, alice):
     with pytest.raises(AuthenticationError):
         users.user_for_token("made-up-token")

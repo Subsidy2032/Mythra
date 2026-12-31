@@ -1749,7 +1749,8 @@ export function cropTake(token: string, projectId: string, slot: SlotRef, take: 
 /**
  * Queues a new take of the scene's script, made from its take with the shots chosen (by ID; every shot with null)
  * rewritten by the text model as described, or without words, to keep to the project's rules; keepAsRule adds the
- * words to the project's rules first. In use once made.
+ * words to the project's rules first; ifCurrent has it made only if the take is still in use, and up to date, when its
+ * turn comes. In use once made.
  */
 export function changeScript(
   token: string,
@@ -1759,8 +1760,9 @@ export function changeScript(
   change: string,
   shots: string[] | null,
   keepAsRule: boolean,
+  ifCurrent = false,
 ): Promise<Job> {
-  const body = { take, change, shots, keep_as_rule: keepAsRule };
+  const body = { take, change, shots, keep_as_rule: keepAsRule, if_current: ifCurrent };
   return request(`${scenesPath(projectId)}/${scene}/slots/script/changes`, { method: "POST", token, body });
 }
 

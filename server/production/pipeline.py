@@ -2167,17 +2167,19 @@ class Pipeline:
         change: str = "",
         shots: list[str] | None = None,
         keep_as_rule: bool = False,
+        if_current: bool = False,
     ) -> Action:
         """What changing a take of a scene's output runs (see change_take), raising ValueError for an output or a model
         that can't change one, references it can't be sent, or for a script, a change it can't make (see
-        check_script_change), and LookupError for a take it doesn't have."""
+        check_script_change), LookupError for a take it doesn't have, and StepNotReadyError for a script's that was to
+        be changed only while it's current (if_current) and isn't."""
         ctx = self._context(project_id, scene)
         step = ctx.workflow.step(step_name)
         target = self._made_target(ctx, step_name, scene, shot, effect)
         if step.NAME == ScriptStep.NAME:
             if references:
                 raise ValueError("A script is changed with words alone, without images")
-            self._script_change(ctx, target, take, shots, change, keep_as_rule)
+            self._script_change(ctx, target, take, shots, change, keep_as_rule, if_current)
             return Action(step.NAME, target)
         if isinstance(step, ChangesContent):
             self._content_source(ctx, step, target, take, references, change)
@@ -2187,14 +2189,27 @@ class Pipeline:
         return Action(step.NAME, target)
 
     def _script_change(
-        self, ctx: StepContext, target: Target, take: int, shots: list[str] | None, change: str, keep_as_rule: bool
+        self, ctx: StepContext, target: Target, take: int, shots: list[str] | None, change: str, keep_as_rule: bool,
+        if_current: bool,
     ) -> tuple[Take, Script, list[str], str]:
         """The script take a change is made from, as a script, with the shots it rewrites and the change in words
-        (see check_script_change), raising LookupError for a take the scene's script doesn't have."""
+        (see check_script_change), raising LookupError for a take the scene's script doesn't have. if_current: refuse a
+        take that isn't in use any more, whose change would replace the one that is (an edit by hand), or that's out of
+        date, which its change would count as up to date."""
         try:
             source = ctx.slot(ScriptStep.NAME, target).take(take)
         except LookupError:
             raise LookupError(f"The script of {ctx.describe(target)} has no take {take}") from None
+        if if_current:
+            step, selected = ctx.workflow.step(ScriptStep.NAME), ctx.slot(ScriptStep.NAME, target).selected
+            reason = None
+            if selected != take:
+                reason = "no take is in use now" if selected is None else f"take {selected} is in use now"
+            elif output_state(ctx, step, target)[0] in NEEDS_WORK:
+                reason = "it's out of date now, so it has to be written again"
+            if reason is not None:
+                message = f"Take {take} of the script for {ctx.describe(target)} wasn't changed: {reason}"
+                raise StepNotReadyError(message, output=Action(ScriptStep.NAME, target), reason=reason)
         script = Script.model_validate(source.content)
         chosen, words = check_script_change(ctx.project, script, shots, change, keep_as_rule)
         return source, script, chosen, words
@@ -2271,6 +2286,7 @@ class Pipeline:
         references: Sequence[TakeInput] = (),
         shots: list[str] | None = None,
         keep_as_rule: bool = False,
+        if_current: bool = False,
         user_id: int | None = None,
         use: ModelUse | None = None,
     ) -> None:
@@ -2278,7 +2294,7 @@ class Pipeline:
         takes, changed as described, such as "remove the water": the step's model gets the take with the words and
         the takes of other images given as references (each named in the words by what it shows), and the take stays
         as it was. An image model gets the take as its first reference image; a video model gets the clip. A script is
-        changed by the text model instead (see _change_script): shots and keep_as_rule are for it.
+        changed by the text model instead (see _change_script): shots, keep_as_rule and if_current are for it.
 
         The new take is in use from then on. Like an uploaded take, it counts as made from what the step is made from
         now, so it stays done until that changes. It records the take it was changed from as its first input, so a
@@ -2290,7 +2306,7 @@ class Pipeline:
         step, target = ctx.workflow.step(action.step), action.target
         with log_context(step=step.NAME, target=target.describe()):
             if step.NAME == ScriptStep.NAME:
-                self._change_script(ctx, step, target, take, change, shots, keep_as_rule)
+                self._change_script(ctx, step, target, take, change, shots, keep_as_rule, if_current)
                 return
             if isinstance(step, ChangesContent):
                 self._change_content(ctx, step, target, take, change)
@@ -2375,6 +2391,7 @@ class Pipeline:
         change: str,
         shots: list[str] | None,
         keep_as_rule: bool,
+        if_current: bool,
     ) -> None:
         """Make a new take of the scene's script from one of its takes, the shots chosen (every shot without shots)
         rewritten by the text model as described, or with no words, to keep to the project's rules; the other shots
@@ -2386,7 +2403,9 @@ class Pipeline:
         Like a generated script, it's checked as it's prepared (prepare_script), and it adds the entries it brings to
         the bible. It counts as made from what the script step is made from now, so it stays done until that changes,
         and records the take it was changed from as its input."""
-        source, script, chosen, words = self._script_change(ctx, target, take, shots, change, keep_as_rule)
+        source, script, chosen, words = self._script_change(
+            ctx, target, take, shots, change, keep_as_rule, if_current
+        )
         ctx.project.rules = check_rules(kept_rules(ctx.project, words, keep_as_rule))
         try:
             plan = ctx.plan(step, target)

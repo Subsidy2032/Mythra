@@ -64,7 +64,8 @@ export async function makeFilm(projectId: string): Promise<ActionState> {
  * one after another, since nothing else in a project is made beside a script, and one that fails leaves its script as
  * it was while the others go on. The page may have been open for a while, so the scripts are looked up again first: one
  * that's out of date by now, has another take in use, or that a job has is left out, and the page says how it stands
- * once it's refreshed.
+ * once it's refreshed. They're looked at once more as each one's turn comes, since the scripts can be edited while the
+ * changes wait behind something else being made: one that moved on by then stays as it is, and its job says why.
  */
 export async function applyRules(
   projectId: string,
@@ -82,7 +83,7 @@ export async function applyRules(
   }
   const toChange = now.filter(({ scene, take }) => scripts.some((each) => each.scene === scene && each.take === take));
   return queueJobs(
-    toChange.map(({ scene, take }) => (token) => changeScript(token, projectId, scene, take, "", null, false)),
+    toChange.map(({ scene, take }) => (token) => changeScript(token, projectId, scene, take, "", null, false, true)),
   );
 }
 

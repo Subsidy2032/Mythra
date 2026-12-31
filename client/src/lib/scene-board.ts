@@ -7,6 +7,7 @@ import type {
   Output,
   Project,
   Remake,
+  SceneSummary,
   Script,
   Shot,
   SlotRef,
@@ -920,4 +921,18 @@ export function filmStep(steps: StepInfo[]): StepInfo | undefined {
 export function filmWaitsFor(statuses: SlotStatus[], scenes: number[]): number[] {
   const waited = new Set(statuses.flatMap((status) => status.waits_for.map(({ target }) => target.scene)));
   return scenes.filter((scene) => waited.has(scene));
+}
+
+/**
+ * The scenes the whole film shows, or would if it were made now, as they were last put together though they aren't up to
+ * date (SceneSummary.video_behind), by number, in the order of scenes, each with whether bringing it up to date can cost
+ * something. waiting: the scenes the film waits for (filmWaitsFor), which are left out, since they're said already.
+ */
+export function filmBehind(
+  scenes: Pick<SceneSummary, "number" | "video_behind" | "update_can_cost">[],
+  waiting: number[],
+): { scene: number; costs: boolean }[] {
+  return scenes
+    .filter(({ number, video_behind }) => video_behind?.length && !waiting.includes(number))
+    .map(({ number, update_can_cost }) => ({ scene: number, costs: update_can_cost }));
 }

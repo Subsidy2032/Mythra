@@ -37,6 +37,8 @@ const scene = (number: number, script: SceneSummary["script"]): SceneSummary => 
   cover_shot: null,
   states: {},
   script,
+  video_behind: null,
+  update_can_cost: false,
 });
 
 it("finds the scripts written before a rule, by their scenes' places, with the rules they weren't written with", () => {

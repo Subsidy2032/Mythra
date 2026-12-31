@@ -313,7 +313,7 @@ Reading, queuing more jobs and cancelling always work. Queued jobs, and the targ
 
 ## Orphaned media
 
-A worker that's killed mid-run can leave media files that no take points to. `GET /media/orphans` lists them and `DELETE /media/orphans` deletes them, with the folders they leave empty. Both skip files newer than `min_age_hours` (default 1), since a run writes its file just before saving the take that points to it. A public demo has neither route: its workers delete orphans when they sweep expired guests (`docs/demo.md`).
+A worker that's killed mid-run can leave media files that no take points to. `GET /media/orphans` lists them and `DELETE /media/orphans` deletes them, with the folders they leave empty. Both skip files newer than `min_age_hours` (default 1), since a run writes its file just before saving the take that points to it. It's a number of hours from 0 to under 24000000000 (a thousand million days, more than an age can be counted in); anything else, `inf` and `nan` too, is a 422, and nothing is deleted. A public demo has neither route: its workers delete orphans when they sweep expired guests (`docs/demo.md`).
 
 ## Errors
 

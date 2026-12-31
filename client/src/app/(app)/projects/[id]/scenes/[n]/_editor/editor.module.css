@@ -255,6 +255,17 @@
   z-index: 4;
 }
 
+/* Where something that's dragged has caught, over the playhead it may have caught on. */
+.caught {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 1px dashed var(--text);
+  pointer-events: none;
+  z-index: 5;
+}
+
 /* Something on the timeline. Each kind has its color, which its drawing of the sound takes too. */
 .block {
   position: absolute;

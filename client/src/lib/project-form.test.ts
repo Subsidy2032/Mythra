@@ -24,6 +24,7 @@ import {
   modelsInUse,
   nameWords,
   randomSeed,
+  removedItems,
   savedImages,
   savedItems,
   sizeError,
@@ -32,6 +33,7 @@ import {
   toFormData,
   uploadLimit,
   validateProject,
+  withAdded,
   withSavedImages,
   workflowModels,
   type EntryInput,
@@ -259,11 +261,60 @@ describe("what a project has saved", () => {
 
   it("names what was added since, an added entry without its images", () => {
     const known = [...savedItems(lists).keys()];
-    expect(addedSince(lists, known)).toEqual([]);
+    const none = new Set<string>();
+    expect(addedSince(lists, known, none)).toEqual([]);
     const [mara] = lists.characters;
     const jonah = { id: "jonah", name: "Jonah", extraImages: [{ id: "wet", label: "Wet" }] };
     const behind = { ...mara, extraImages: [...mara.extraImages!, { id: "behind", label: "Behind" }] };
-    expect(addedSince({ ...lists, characters: [behind, jonah] }, known)).toEqual(['Mara\'s image "Behind"', "Jonah"]);
+    const now = { ...lists, characters: [behind, jonah] };
+    expect(addedSince(now, known, none)).toEqual(['Mara\'s image "Behind"', "Jonah"]);
+    // Mara was removed from the form, so saving it deletes the image with her.
+    expect(addedSince(now, known, new Set(["character/mara"]))).toEqual(["Jonah"]);
+  });
+
+  it("takes what a failed save added as the form's own, by name", () => {
+    const none = { characters: [], locations: [], props: [], tracks: [], documents: [], rules: [] };
+    const image = (label: string, id?: string) => ({ ...(id && { id }), label });
+    const project = {
+      ...none,
+      characters: [
+        { id: "mara", name: "Mara", extraImages: [image("Back", "back")] },
+        { id: "jonah", name: "Jonah", extraImages: [image("Wet", "wet"), image("Behind", "behind")] },
+        { id: "kane", name: "Kane", extraImages: [] },
+        { id: "wren", name: "Wren", extraImages: [] },
+      ],
+      props: [{ id: "lamp", name: "Lamp", extraImages: [] }],
+      documents: [{ id: "notes", name: "Notes" }],
+    };
+    const form = {
+      ...none,
+      characters: [
+        { id: "mara", name: "Mara", extraImages: [image("back")] },
+        { name: "jonah ", extraImages: [image("Wet")] },
+        { name: "Kane", extraImages: [] },
+        // One renamed, and a new one of its old name.
+        { id: "wren", name: "Wren the elder", extraImages: [] },
+        { name: "Wren", extraImages: [] },
+      ],
+      props: [{ name: "Lamp", extraImages: [] }],
+      documents: [{ name: "Notes, again" }],
+    };
+    const jonahs = ["character/jonah", "character/jonah/wet"];
+    const added = ["character/mara/back", ...jonahs, "character/wren", "prop/lamp", "document/notes"];
+    const { characters, props, documents } = withAdded(form, project, added);
+    expect(characters.map(({ id, extraImages }) => [id, extraImages.map((each) => each.id)])).toEqual([
+      ["mara", ["back"]],
+      ["jonah", ["wet"]],
+      // Another tab's, not the form's.
+      [undefined, []],
+      ["wren", []],
+      // Its ID is the renamed one's, in the form already.
+      [undefined, []],
+    ]);
+    expect(props).toEqual([{ id: "lamp", name: "Lamp", extraImages: [] }]);
+    // Renamed since, so it's a new one, and what the failed save added goes.
+    expect(documents).toEqual([{ name: "Notes, again" }]);
+    expect([...removedItems(withAdded(form, project, added), ["character/mara"], added)]).toEqual(["document/notes"]);
   });
 
   it("gives the images in use by what they're of, leaving out those without one", () => {

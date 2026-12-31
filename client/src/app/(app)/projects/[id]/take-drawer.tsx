@@ -556,9 +556,9 @@ export function TakeDrawer({
           urls={urls}
           describe={describe}
           outOfDateBy={outOfDateBy}
+          running={{ pending, error, run }}
           tall={tall}
-          disabled={editsWait}
-          disabledTitle={busyTitle}
+          waits={busyTitle}
           onClose={() => setComparing(false)}
         />
       )}

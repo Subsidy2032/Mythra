@@ -107,7 +107,7 @@ def change_take(
     )
     return queue.enqueue_change(
         project_id, action, body.take, body.change, references=body.references, shots=body.shots,
-        keep_as_rule=body.keep_as_rule, user_id=user.id,
+        keep_as_rule=body.keep_as_rule, if_current=body.if_current, user_id=user.id,
     )
 
 

@@ -10,6 +10,9 @@ import {
   createScene,
   cropTake,
   deleteScene,
+  getProject,
+  listJobs,
+  listScenes,
   queueFilm,
   queueReference,
   queueSceneJob,
@@ -25,7 +28,9 @@ import {
   uploadReferenceImage,
   uploadTake,
   type Job,
+  type Project,
   type SceneEdit,
+  type SceneSummary,
   type Script,
   type Target,
 } from "@/lib/api";
@@ -34,7 +39,7 @@ import { imageFile, isPng } from "@/test/images";
 import { apiJob } from "@/test/models";
 import { formData, jar, redirectOf } from "@/test/next";
 
-import { makeFilm, makeReferences, newScene } from "./actions";
+import { applyRules, makeFilm, makeReferences, newScene } from "./actions";
 import { removeScene, runScene, runTargets, saveDirection, saveSceneEdit, writeScriptAgain } from "./scenes/[n]/actions";
 import { saveSceneScript } from "./scenes/[n]/script/actions";
 import {
@@ -67,6 +72,7 @@ const BUSY = new ApiError(409, "Job 4 is making the script, and nothing else can
 
 const KEYFRAME: Output = { step: "keyframe", target: { ...NO_TARGET, shot: "shot_01" } };
 const SHOTS = ["shot_01", "shot_02", "shot_03"].map((shot) => ({ shot, effect: null }));
+const SCRIPTS = [{ scene: 1, take: 2 }, { scene: 3, take: 1 }];
 const FILM: Output = { step: "film", target: { ...NO_TARGET, scene: null } };
 
 beforeEach(() => {
@@ -78,7 +84,15 @@ beforeEach(() => {
   for (const queue of [queueSceneJob, queueReference, queueFilm, changeTake, changeReferenceTake, changeScript]) {
     vi.mocked<(...args: never[]) => Promise<Job>>(queue).mockImplementation(async () => apiJob({ id: ++last }));
   }
+  // The scripts of scenes 1 and 3 were written before the project's rule.
+  vi.mocked(listJobs).mockResolvedValue([]);
+  vi.mocked(getProject).mockResolvedValue({ rules: ["Nobody smiles."] } as Project);
+  vi.mocked(listScenes).mockResolvedValue(SCRIPTS.map(({ scene, take }) => written(scene, take)));
 });
+
+/** A scene whose script in use stands so, written before the project had rules. */
+const written = (number: number, take: number, state: "done" | "stale" = "done") =>
+  ({ number, script: { take, state, rules: [] } }) as unknown as SceneSummary;
 
 it.each([
   ["runScene", () => runScene("night-signal", 2, { action: "run_all" }), [5]],
@@ -86,6 +100,7 @@ it.each([
   ["writeScriptAgain", () => writeScriptAgain("night-signal", 2, "redo", "30", null), [5]],
   ["saveSceneEdit", () => saveSceneEdit("night-signal", 2, {} as SceneEdit, ["subtitles", "assemble"]), [5, 6]],
   ["makeReferences", () => makeReferences("night-signal", [SIDE_VIEW, SET]), [5, 6]],
+  ["applyRules", () => applyRules("night-signal", SCRIPTS), [5, 6]],
   ["makeFilm", () => makeFilm("night-signal"), [5]],
   ["makeTake of a scene's output", () => makeTake("night-signal", EFFECT, true), [5]],
   ["makeTake of a reference image", () => makeTake("night-signal", SIDE_VIEW, false), [5]],
@@ -101,6 +116,24 @@ it("says which jobs were queued before one was refused", async () => {
   vi.mocked(queueSceneJob).mockResolvedValueOnce(apiJob({ id: 5 })).mockRejectedValueOnce(BUSY);
   expect(await runTargets("night-signal", 2, "video", SHOTS)).toEqual({ error: BUSY.message, queued: [5] });
   expect(queueSceneJob).toHaveBeenCalledTimes(2);
+});
+
+it("applies the rules to each script's take without words, for every shot", async () => {
+  await applyRules("night-signal", SCRIPTS);
+  expect(vi.mocked(changeScript).mock.calls).toEqual([
+    ["t1", "night-signal", 1, 2, "", null, false, true],
+    ["t1", "night-signal", 3, 1, "", null, false, true],
+  ]);
+});
+
+it("applies the rules to no script that went out of date, got another take or a job since the page was opened", async () => {
+  vi.mocked(listScenes).mockResolvedValue([written(1, 2), written(2, 1, "stale"), written(3, 2), written(4, 1), written(5, 1)]);
+  vi.mocked(listJobs).mockResolvedValue([apiJob({ kind: "change_take", step: "script", scene: 4 })]);
+  const shown = [{ scene: 1, take: 2 }, ...[2, 3, 4].map((scene) => ({ scene, take: 1 }))];
+  expect(await applyRules("night-signal", shown)).toEqual({ queued: [5] });
+  expect(vi.mocked(changeScript).mock.calls).toEqual([["t1", "night-signal", 1, 2, "", null, false, true]]);
+  vi.mocked(listScenes).mockRejectedValue(new ApiError(404, "No project 'night-signal'"));
+  expect(await applyRules("night-signal", shown)).toEqual({ error: "No project 'night-signal'" });
 });
 
 it("puts the scene together again only once its edit is saved", async () => {

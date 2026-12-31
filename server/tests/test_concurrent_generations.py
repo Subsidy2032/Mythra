@@ -40,7 +40,7 @@ from server.production.jobs import (
     ProjectBusyError,
 )
 from server.production.limits import Limit, Limits
-from server.production.models import Slot
+from server.production.models import Script, Slot
 from server.production.pipeline import STEPS_BY_NAME
 from server.production.store import ConcurrentEditError
 from server.production.target import Action, Target
@@ -859,6 +859,37 @@ def test_a_failed_change_of_a_script_stops_what_was_to_be_made_from_it(live_pipe
         "failed", why_not_made("keyframe of scene 1, Shot 2", "script of scene 1")
     )
     assert len(kit.calls_of(ModelType.IMAGE)) == images
+
+
+def test_a_script_edited_while_its_change_waits_is_what_its_shots_are_made_from(live_pipeline, live_queue,
+                                                                                live_project, kit):
+    scene = scripted_scene(live_pipeline, live_project)
+    live_pipeline.set_rules(live_project, ["Nobody smiles."])
+    gate = kit.handlers[ModelType.SPEECH] = Gate(ModelType.SPEECH)
+    live_queue.enqueue_run(live_project, scene, "run", step="voice", shot="shot_01")
+    change = live_queue.enqueue_change(live_project, SCRIPT, 1, "", if_current=True)
+    worker = make_worker(live_pipeline, live_queue)
+    texts = len(kit.calls_of(ModelType.TEXT))
+    try:
+        worker.schedule()
+        assert gate.entered.wait(WAIT_SECONDS)
+        # The change is under way, and waits for the voice, since a script is made alone.
+        worker.schedule()
+        assert live_queue.get(change.id).status == "running"
+        edited = live_pipeline.slot(live_project, scene, "script").take(1).content
+        edited["shots"][1]["line"] = "I'm home at last."
+        live_pipeline.edit_script(live_project, scene, Script.model_validate(edited))
+        voice = live_queue.enqueue_run(live_project, scene, "run", step="voice", shot="shot_02")
+    finally:
+        gate.opened.set()
+
+    run_until_idle(worker, live_queue, live_project)
+
+    refused = live_queue.get(change.id)
+    assert (refused.status, refused.failure["reason"]) == ("failed", "take 2 is in use now")
+    assert len(kit.calls_of(ModelType.TEXT)) == texts
+    # The voice was asked for with the edited script in use, so the change's failure doesn't stop it.
+    assert live_queue.get(voice.id).status == "succeeded"
 
 
 def test_a_target_uses_the_take_another_change_made_after_one_failed(live_pipeline, live_queue, live_sessions,

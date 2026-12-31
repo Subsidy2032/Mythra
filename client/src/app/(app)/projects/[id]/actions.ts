@@ -3,9 +3,13 @@
 import { redirect } from "next/navigation";
 
 import { errorState, queueJobs, readablePng, type ActionState, type SaveState } from "@/lib/action-errors";
+import { afterJobs } from "@/lib/after-jobs";
 import {
+  changeScript,
   createScene,
   deleteGraphic,
+  getProject,
+  listScenes,
   queueFilm,
   queueReference,
   renameGraphic,
@@ -16,6 +20,7 @@ import {
 } from "@/lib/api";
 import { graphicUrl } from "@/lib/files";
 import { parseTargetSeconds, TARGET_SECONDS_ERROR } from "@/lib/scene-length";
+import { scriptsBeforeRules, type SceneScript } from "@/lib/script-change";
 import { getSessionToken } from "@/lib/session";
 
 /**
@@ -52,6 +57,34 @@ export async function makeReferences(projectId: string, outputs: Output[]): Prom
 /** Queues the job that makes the whole film from its scenes put together, as far as it needs work. */
 export async function makeFilm(projectId: string): Promise<ActionState> {
   return queueJobs([(token) => queueFilm(token, projectId)]);
+}
+
+/**
+ * Queues a change of each of these scripts' takes that keeps its shots to the project's rules, a job each: they're made
+ * one after another, since nothing else in a project is made beside a script, and one that fails leaves its script as
+ * it was while the others go on. The page may have been open for a while, so the scripts are looked up again first: one
+ * that's out of date by now, has another take in use, or that a job has is left out, and the page says how it stands
+ * once it's refreshed. They're looked at once more as each one's turn comes, since the scripts can be edited while the
+ * changes wait behind something else being made: one that moved on by then stays as it is, and its job says why.
+ */
+export async function applyRules(
+  projectId: string,
+  scripts: Pick<SceneScript, "scene" | "take">[],
+): Promise<ActionState> {
+  let now: SceneScript[];
+  try {
+    const session = await token();
+    const [jobs, [project, scenes]] = await afterJobs(session, projectId, () =>
+      Promise.all([getProject(session, projectId), listScenes(session, projectId)]),
+    );
+    now = scriptsBeforeRules(scenes, project.rules, jobs).apply;
+  } catch (error) {
+    return errorState(error);
+  }
+  const toChange = now.filter(({ scene, take }) => scripts.some((each) => each.scene === scene && each.take === take));
+  return queueJobs(
+    toChange.map(({ scene, take }) => (token) => changeScript(token, projectId, scene, take, "", null, false, true)),
+  );
 }
 
 // The project's graphics (logos, end cards)

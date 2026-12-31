@@ -15,6 +15,7 @@ import {
   getProjectRules,
   getProjectWorkflow,
   getNumbering,
+  getOutputCosts,
   getStepModels,
   listReferences,
   listScenes,
@@ -23,15 +24,17 @@ import {
   type ProjectRules,
   type SceneSummary,
 } from "@/lib/api";
-import { describeCosts } from "@/lib/costs";
+import { describeCosts, formatCost } from "@/lib/costs";
 import { takeUrl } from "@/lib/files";
 import { hueOf } from "@/lib/hue";
 import { unlessMissing } from "@/lib/not-found";
 import { editsWait, progressOf } from "@/lib/scene-board";
+import { scriptsBeforeRules } from "@/lib/script-change";
 import { getSessionToken, requireUser } from "@/lib/session";
 import { modelsThatCantRun, type ModelThatCantRun } from "@/lib/step-models";
 import { capitalized, rulesFor } from "@/lib/workflow";
 
+import { ApplyRules } from "./apply-rules";
 import { FilmPlayer } from "./film-player";
 import { Graphics } from "./graphics";
 import { LiveJobs } from "./live-jobs";
@@ -45,9 +48,9 @@ export const metadata: Metadata = {
 };
 
 /**
- * The project's page: which of its steps' models can't run here, if any, its scenes, each opening its storyboard, a way
- * to add the next, the whole film they make (where the workflow joins them), its reference images, and its graphics for
- * end cards.
+ * The project's page: which of its steps' models can't run here, if any, its scenes, each opening its storyboard, with
+ * a way to apply the project's rules to the scripts written before them, a way to add the next, the whole film they make
+ * (where the workflow joins them), its reference images, and its graphics for end cards.
  */
 export default async function ProjectPage({ params, searchParams }: PageProps<"/projects/[id]">) {
   await requireUser();
@@ -74,6 +77,15 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   const sceneCosts = Object.fromEntries(
     costs.scenes.map((each) => [each.number, describeCosts(each, costs.currency)]),
   );
+  // The scripts written before some of the project's rules, and what applying the rules to them costs: for each, about
+  // what writing one does, which is much the same for every scene, so it's asked of one. The page works without it.
+  const beforeRules = scriptsBeforeRules(scenes, project.rules, jobs);
+  const scriptCost = beforeRules.apply.length
+    ? await getOutputCosts(token, id, { scene: beforeRules.apply[0].scene, step: "script" }).catch(() => null)
+    : null;
+  const perScript = scriptCost?.output.per_take ?? null;
+  const rulesCost =
+    scriptCost && perScript ? `about ${formatCost(perScript * beforeRules.apply.length, scriptCost.currency)}` : null;
   const { names } = workflow;
   return (
     <NamesProvider names={names}>
@@ -90,6 +102,14 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
                 to run it and choose its takes.
               </p>
             </header>
+            {beforeRules.apply.length + beforeRules.again.length > 0 && (
+              <ApplyRules
+                projectId={project.id}
+                {...beforeRules}
+                cost={rulesCost}
+                unknown={perScript === null}
+              />
+            )}
             <ol className={styles.scenes}>
               {scenes.map((scene, index) => (
                 <li key={scene.number}>

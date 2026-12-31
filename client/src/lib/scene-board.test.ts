@@ -10,6 +10,7 @@ import {
   describeOutputs,
   describeWaits,
   editsWait,
+  filmBehind,
   filmStep,
   filmWaitsFor,
   imagesRefused,
@@ -1146,6 +1147,23 @@ it("lists the scenes the film waits for, in story order", () => {
   // Scene 4 was deleted since.
   expect(filmWaitsFor(statuses, [1, 2, 3])).toEqual([2]);
   expect(filmWaitsFor([film("film")], [1, 2])).toEqual([]);
+});
+
+it("tells the scenes the film shows as they were, in story order, and which can cost something to bring up to date", () => {
+  const scene = (number: number, video_behind: string[] | null, update_can_cost = false) => ({ number, video_behind, update_can_cost });
+  // Scene 4 was moved before scene 2; scene 1 is up to date, and scene 3 was never put together.
+  const scenes = [
+    scene(4, ["voice", "subtitles"], true),
+    scene(1, []),
+    scene(2, ["subtitles", "assembly"]),
+    scene(3, null),
+  ];
+  expect(filmBehind(scenes, [3])).toEqual([
+    { scene: 4, costs: true },
+    { scene: 2, costs: false },
+  ]);
+  // One the film waits for is said already.
+  expect(filmBehind(scenes, [2, 3])).toEqual([{ scene: 4, costs: true }]);
 });
 
 // A workflow staged in 3D runs a set, a staging and a plate before the keyframe.

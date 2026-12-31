@@ -159,7 +159,7 @@ class Estimator:
             return Decimal(0), None
         model = ctx.model(step)
         # Such a platform's models cost nothing whether or not they can run here, so no client is made to ask.
-        if self.prices.billing(model.platform) in ("free", "fake"):
+        if self.prices.costs_nothing(model.platform):
             return Decimal(0), None
         try:
             client = BaseClient.get_client_class(model.platform, model.type)(model)

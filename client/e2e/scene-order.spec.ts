@@ -71,6 +71,8 @@ test("a scene is moved to the start with the keyboard alone, and only the film g
   await call("PUT", "/projects/night-signal/scenes/1/edges", { data: { opening: { fade_seconds: 0, black_seconds: 0 }, ending: { fade_seconds: 0, black_seconds: 0 } } });
   await page.reload();
   await expect(film(page)).toContainText("Scene 2 needs putting together first");
+  // Which is said once.
+  await expect(film(page)).not.toContainText("up to date");
   await cards(page).first().click();
   await expect(page.getByText("Scene 01").first()).toBeVisible();
 });

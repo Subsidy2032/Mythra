@@ -290,6 +290,11 @@ export type SceneSummary = {
   states: Partial<Record<SlotState, number>>;
   // Its script take in use: where it stands, and the project's rules it was written with; null without a script.
   script: { take: number; state: SlotState; rules: string[] } | null;
+  // The steps, in order, with outputs that need work before its assembled video in use is up to date: empty when it is,
+  // null while none is in use. The whole film shows the video in use either way.
+  video_behind: string[] | null;
+  // Whether bringing that video up to date can cost something, or costs nothing for sure; false when it's up to date.
+  update_can_cost: boolean;
 };
 
 /** A scene in the project's trash as GET /projects/{id}/trash/scenes lists it, the last deleted first. */

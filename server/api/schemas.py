@@ -716,6 +716,8 @@ class SceneSummaryOut(BaseModel):
     cover_shot: str | None
     states: dict[SlotState, int]
     script: ScriptInUse | None
+    video_behind: list[str] | None
+    update_can_cost: bool
 
     @classmethod
     def of(cls, summary: SceneSummary) -> "SceneSummaryOut":

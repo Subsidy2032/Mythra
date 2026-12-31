@@ -1402,13 +1402,19 @@ function changeReferencesOf(project: Project, scene: FakeScene | null, step: str
 /**
  * The scene's outputs made from one, with a take in use, in step order, with what each asks of the user again, as
  * Pipeline.dependents finds them, as far as the fake pipeline goes: a keyframe's video and lip sync, a reference
- * image's keyframes, videos and lip sync of the shots that show its entry, and the scene put together from them.
+ * image's keyframes, videos and lip sync of the shots that show its entry, and the scene put together from them (which
+ * is all that's made from a lip sync); and
+ * which of the output's other takes keep them (kept_by), for a keyframe only.
  */
-function dependentsOf(scene: FakeScene, step: string, at: FakeTarget): { step: string; target: FakeTarget; asks: string | null }[] {
+function dependentsOf(
+  scene: FakeScene,
+  step: string,
+  at: FakeTarget,
+): { step: string; target: FakeTarget; asks: string | null; kept_by: number[] }[] {
   const entries = (shot: FakeShot): (string | null)[] =>
     ({ character: shot.characters, location: [shot.location], prop: shot.props })[at.asset_kind as "character" | "location" | "prop"];
   const shows = (shot: FakeShot) =>
-    step === "reference_image" ? entries(shot).includes(at.asset_id) : ["keyframe", "video"].includes(step) && shot.id === at.shot;
+    step === "reference_image" ? entries(shot).includes(at.asset_id) : ["keyframe", "video", "lipsync"].includes(step) && shot.id === at.shot;
   const shots = (scriptOf(scene)?.shots ?? []).filter(shows);
   const steps = { reference_image: ["keyframe", "video", "lipsync"], keyframe: ["video", "lipsync"], video: ["lipsync"] }[step] ?? [];
   const found = [
@@ -1420,7 +1426,18 @@ function dependentsOf(scene: FakeScene, step: string, at: FakeTarget): { step: s
     each.step === "lipsync" && step !== "video" && scene.slots[slotKey("lipsync", each.target)]?.settings.speaker
       ? "The speaker's face has to be marked again on the new keyframe."
       : null;
-  return found.filter((each) => scene.slots[slotKey(each.step, each.target)]?.selected).map((each) => ({ ...each, asks: asks(each) }));
+  // Another take of a keyframe keeps what's made from it when the shot's video in use was made from that take, as its
+  // inputs say; the real API finds it by the video's plan. The fake keeps nothing else.
+  const own = step === "keyframe" ? scene.slots[slotKey(step, at)] : undefined;
+  const video = step === "keyframe" ? scene.slots[slotKey("video", at)] : undefined;
+  const inputs = video?.selected ? (video.takes[video.selected - 1].inputs ?? []) : [];
+  const videoFrom = (take: number) => inputs.some((each) => each.output === slotKey(step, at) && each.take === take);
+  const keptBy = (own?.takes ?? [])
+    .map((take) => take.number)
+    .filter((number) => number !== own!.selected && videoFrom(number));
+  return found
+    .filter((each) => scene.slots[slotKey(each.step, each.target)]?.selected)
+    .map((each) => ({ ...each, asks: asks(each), kept_by: keptBy }));
 }
 
 // The whole film: the project's scenes put together, in story order, as one video with its captions.

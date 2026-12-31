@@ -798,6 +798,8 @@ def test_changing_a_take_by_describing_the_change(client, project_id, produced, 
     assert [(row["step"], row["target"]["shot"]) for row in dependents] == [
         ("video", "shot_02"), ("lipsync", "shot_02"), ("subtitles", None), ("assembly", None),
     ]
+    # The keyframe has one take, so no other take of it keeps them.
+    assert all(row["kept_by"] == [] for row in dependents)
     offered = client.get(SCENE_1 + "/slots/keyframe/change-references", params=keyframe).json()
     hero = {"output": "reference_image/character/hero", "take": 1}
     assert (offered["max"], offered["suggested"]["1"][0], offered["available"][0]) == (

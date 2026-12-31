@@ -1,4 +1,5 @@
 import type {
+  Dependent,
   Job,
   JobFailure,
   JobTarget,
@@ -16,6 +17,7 @@ import type {
 } from "@/lib/api";
 import { sceneLabels, scenePlace, type SceneLabels } from "@/lib/numbering";
 import { andList, type EntryKind } from "@/lib/project-form";
+import { sameValue } from "@/lib/same-value";
 
 // A scene's outputs laid out as a storyboard: the script, the reference images it uses, a row of cells per shot (one
 // per step, or one per sound effect), and the scene's own sound. What the steps are and how their outputs look comes
@@ -731,6 +733,65 @@ export function describeOutputs(outputs: Output[], steps: StepInfo[], numbering:
   scenes.sort((a, b) => a - b);
   const where = scenes.length ? `, in scene${scenes.length > 1 ? "s" : ""} ${andList(scenes.map(String))}` : "";
   return andList(names) + where;
+}
+
+/**
+ * What a take of an output puts out of date once it's in use, for the take panel to say before it is: the outputs,
+ * summed up (describeOutputs), whether making them again calls a model (costs), which putting a scene together and its
+ * subtitles don't, and what they then ask of the user again, in the API's words, each once.
+ */
+export type OutOfDate = { outputs: string; costs: boolean; asks: string[] };
+
+/**
+ * What a take of an output puts out of date, of what's made from the output as the API lists it; null for nothing.
+ * take: one of the output's takes that isn't in use, which keeps what the API says it does (kept_by: what was made
+ * from it); left out for a take there isn't yet, which nothing was made from.
+ */
+export function outOfDateWith(
+  dependents: Dependent[],
+  steps: StepInfo[],
+  numbering: Numbering,
+  take?: number,
+): OutOfDate | null {
+  const put = take === undefined ? dependents : dependents.filter((each) => !each.kept_by.includes(take));
+  const outputs = describeOutputs(put, steps, numbering);
+  if (outputs === null) return null;
+  const costs = put.some((each) => steps.some((step) => step.name === each.step && step.model_type !== null));
+  return { outputs, costs, asks: [...new Set(put.flatMap((each) => (each.asks ? [each.asks] : [])))] };
+}
+
+/**
+ * The take panel's warning before a take is put in use, the same wherever it's said: before, the words that come to the
+ * outputs ("The new take is used at once, which puts out of date"), then the outputs, that making them again costs when
+ * it calls a model, and what it asks of the user again.
+ */
+export function outOfDateNotice(before: string, { outputs, costs, asks }: OutOfDate): string {
+  const cost = costs ? ["Making them again calls their models, at a cost."] : [];
+  return [`${before}: ${outputs}.`, ...cost, ...asks].join(" ");
+}
+
+/** How another take of an output can come to be, as the take panel's buttons do it. */
+export type AnotherTake = "Making" | "Uploading" | "Making or uploading";
+
+/**
+ * What the take panel says under its takes' buttons before one is pressed. using: the take looked at, when it isn't
+ * the one in use and using it puts something out of date, with what; another: how there can be another take, and what
+ * it puts out of date, or null. It says "can": what's made after an output that's made again may come out the same,
+ * such as the video of a line whose next reading is as long. One sentence says both when they come to the same.
+ */
+export function takeNotices(
+  using: { take: number; outOfDate: OutOfDate } | null,
+  another: { how: AnotherTake; outOfDate: OutOfDate } | null,
+): string[] {
+  const use = using ? `Using take ${using.take}` : "";
+  if (using && another && sameValue(using.outOfDate, another.outOfDate)) {
+    const both = `${use}, or ${another.how.toLowerCase()} another, can put out of date`;
+    return [outOfDateNotice(both, another.outOfDate)];
+  }
+  return [
+    ...(using ? [outOfDateNotice(`${use} can put out of date`, using.outOfDate)] : []),
+    ...(another ? [outOfDateNotice(`${another.how} another take can put out of date`, another.outOfDate)] : []),
+  ];
 }
 
 /**

@@ -1382,6 +1382,47 @@ test("a keyframe take is changed by describing the change, saying first what tha
   await expect(shots(page).nth(2).getByRole("link", { name: /Video: Out of date/ })).toBeVisible();
 });
 
+test("a keyframe's takes say what another take puts out of date, but not the take its video was made from", async ({
+  page,
+  request,
+}) => {
+  const call = await project(request, { scripted: true });
+  await produceScene(call, request);
+  await openScene(page);
+
+  await shots(page).nth(2).getByRole("link", { name: "Keyframe: Done, take 1" }).click();
+  const notices = drawer(page).getByTestId("take-dependents");
+  const outOfDate =
+    "can put out of date: Video, Lip sync and Scene, in scene 1. Making them again calls their models, at a cost.";
+  // Said before anything is pressed.
+  await expect(drawer(page).getByRole("button", { name: "Make another take" })).toBeEnabled();
+  await expect(notices).toHaveText([`Making or uploading another take ${outOfDate}`]);
+
+  // A second keyframe take, in use: the video is still the one made from take 1.
+  await call("POST", "/projects/night-signal/scenes/1/slots/keyframe/takes?shot=shot_02");
+  await page.reload();
+  await expect(drawer(page).getByRole("button", { name: /Take 2/ })).toContainText("In use");
+  await drawer(page).getByRole("button", { name: /Take 1/ }).click();
+  await expect(drawer(page).getByRole("button", { name: "Use take 1" })).toBeVisible();
+  // Going back to take 1 puts nothing out of date, so only another take is warned about.
+  await expect(notices).toHaveText([`Making or uploading another take ${outOfDate}`]);
+
+  await drawer(page).getByRole("button", { name: "Use take 1" }).click();
+  await expect(drawer(page).getByRole("button", { name: /Take 1/ })).toContainText("In use");
+  // Take 2 isn't what the video was made from.
+  await drawer(page).getByRole("button", { name: /Take 2/ }).click();
+  await expect(notices).toHaveText([`Using take 2, or making or uploading another, ${outOfDate}`]);
+
+  // Only the scene is made from the shot's lip sync, and putting it together again calls no model.
+  await page.keyboard.press("Escape");
+  await shots(page).nth(2).getByRole("link", { name: "Lip sync: Done, take 1" }).click();
+  await expect(notices).toHaveText(["Making or uploading another take can put out of date: Scene, in scene 1."]);
+  // Nothing is made from the scene, so nothing is said.
+  await page.goto("/projects/night-signal/scenes/1?output=assembly");
+  await expect(drawer(page).getByRole("button", { name: "Make another take" })).toBeVisible();
+  await expect(notices).toHaveCount(0);
+});
+
 test("a video take is changed with reference images: those it was made from first, others from a menu", async ({
   page,
   request,

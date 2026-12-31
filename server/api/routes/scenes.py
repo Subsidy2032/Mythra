@@ -270,7 +270,8 @@ def dependents(
     effect: str | None = None,
 ) -> list[Dependent]:
     """The scene's outputs made from this one, directly or through others, that have a take in use: what another take
-    of it puts out of date, each with what it then asks of the user again (asks), or null."""
+    of it puts out of date, each with what it then asks of the user again (asks), or null, and the output's other
+    takes that keep it, put in use (kept_by)."""
     return pipeline.dependents(project_id, scene, step, shot=shot, effect=effect)
 
 

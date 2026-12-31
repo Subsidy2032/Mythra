@@ -55,17 +55,15 @@ export function runCost(outputs: Map<string, OutputCost>, keys: string[]): { cos
 }
 
 /**
- * What a run costs (see runCost), as "about $2.40": "at least" when some of it isn't known, "up to about" with upTo, for
- * one that need not make all of it, and "" for what's made without a model, which costs nothing.
+ * What a run costs (see runCost), as "about $2.40": "at least" when some of it isn't known, "cost not known" when no
+ * amount is, and "" for what's made without a model, which costs nothing. upTo: for one that need not make all of it, so
+ * it's "up to about" that, and what isn't known is said beside it: it makes the sum neither the least nor the most.
  */
 export function aboutCost({ cost, unknown }: { cost: number; unknown: number }, currency: string, upTo = false): string {
-  if (!cost && !unknown) return "";
-  return `${unknown ? "at least " : upTo ? "up to about " : "about "}${formatCost(cost, currency)}`;
-}
-
-/** What a run costs (see runCost), as aboutCost, or "cost not known" where there's no amount to give. */
-export function priceOf(run: { cost: number; unknown: number }, currency: string): string {
-  return run.unknown && !run.cost ? "cost not known" : aboutCost(run, currency);
+  if (!cost) return unknown ? "cost not known" : "";
+  const amount = formatCost(cost, currency);
+  if (upTo) return `up to about ${amount}${unknown ? ", plus what isn't known" : ""}`;
+  return `${unknown ? "at least" : "about"} ${amount}`;
 }
 
 /** What a question says that the outputs it lists come to (see runCost); "" for what costs nothing. */
@@ -73,6 +71,13 @@ export function totalNote(run: { cost: number; unknown: number }, currency: stri
   if (run.unknown && !run.cost) return "What that costs isn't known.";
   const price = aboutCost(run, currency);
   return price && `That's ${price}, at one take of each.`;
+}
+
+/** The same of what a run may go on to make, after what it makes for certain, if that costs something too (more). */
+export function mayNote(run: { cost: number; unknown: number }, currency: string, more: boolean): string {
+  if (run.unknown && !run.cost) return "What those cost isn't known.";
+  const price = aboutCost(run, currency);
+  return price && `That's ${price}${more ? " more" : ""}, if it makes all of them.`;
 }
 
 /** How the expected costs were worked out: from how many takes the user usually makes of each step's outputs. */

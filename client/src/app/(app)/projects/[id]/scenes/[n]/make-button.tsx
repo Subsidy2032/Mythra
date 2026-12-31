@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from "react";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { stillWhole, type Offer } from "@/lib/step-offer";
+import type { Offer } from "@/lib/step-offer";
 
 import styles from "./scene.module.css";
 
@@ -12,7 +12,7 @@ import styles from "./scene.module.css";
  * what that costs and with which model, what it leaves out, and the person agrees. offer: what it makes now, or null
  * for nothing, which shows no button. question: what it asks ("Make voice?"); note: what else the question says. make
  * queues what was offered. What's asked about stays as it was when the question was opened, whatever the page learns
- * while it's open, and is all that's queued.
+ * while it's open, and is what's queued.
  */
 export function MakeButton({
   offer,
@@ -49,7 +49,7 @@ export function MakeButton({
       )}
       {asked && (
         <MakeQuestion
-          asked={{ ...asked, whole: stillWhole(asked, offer) }}
+          asked={asked}
           question={question}
           note={note}
           make={make}
@@ -73,7 +73,7 @@ function MakeQuestion({
   make: (offer: Offer) => void;
   onClose: () => void;
 }) {
-  const { outputs, whole, total, mixed, gaps, model, again, leaves } = asked;
+  const { outputs, each, total, mixed, gaps, model, again, leaves } = asked;
   const several = outputs.length > 1;
   const takes = several ? "one take of each" : "one take";
   // What costs nothing beside what does calls no model, such as a keyframe cropped out of another.
@@ -103,7 +103,9 @@ function MakeQuestion({
       {gaps.map((gap) => (
         <p key={gap}>{gap}</p>
       ))}
-      {again && <p>{again}</p>}
+      {again.map((said) => (
+        <p key={said}>{said}</p>
+      ))}
       {note && <p>{note}</p>}
       {leaves.length > 0 && (
         <>
@@ -122,9 +124,9 @@ function MakeQuestion({
       )}
       {several && (
         <p>
-          {whole
-            ? "It stops as soon as making one fails."
-            : "Each is a job of its own, so one that fails doesn't stop the others."}
+          {each
+            ? "Each is a job of its own, so one that fails doesn't stop the others."
+            : "It stops as soon as making one fails."}
         </p>
       )}
     </ConfirmDialog>

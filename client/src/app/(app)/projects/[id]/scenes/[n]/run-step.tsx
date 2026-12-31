@@ -7,7 +7,7 @@ import type { Offer, StepOffer } from "@/lib/step-offer";
 
 import { makeReferences } from "../../actions";
 import { useRefusal, useRun } from "../../use-run";
-import { runScene, runTargets } from "./actions";
+import { runScene } from "./actions";
 import { MakeButton } from "./make-button";
 import styles from "./scene.module.css";
 
@@ -28,15 +28,15 @@ export function RunStep({
 }) {
   const { pending, error, run } = useRun();
   const refusal = useRefusal(error, pending, offer !== null);
-  // By the rule its title goes by (stepRun): one run of the whole step, or a job for each output it counts.
-  const make = ({ outputs, whole }: Offer) =>
+  // Only what the title counts, and with the model that was to make it, whatever has changed since the page was loaded:
+  // also for what was free, and so went without a question.
+  const make = ({ outputs, model }: Offer) =>
     run(() => {
       if (step.scope === "asset") {
-        return makeReferences(projectId, outputs.map(({ step, target }) => ({ step, target })));
+        return makeReferences(projectId, scene, model, outputs.map(({ step, target }) => ({ step, target })));
       }
-      if (whole) return runScene(projectId, scene, { action: "run", step: step.name });
-      const targets = outputs.map(({ target: { shot, effect } }) => ({ shot, effect }));
-      return runTargets(projectId, scene, step.name, targets);
+      const only = { model, outputs: outputs.map(({ target: { shot, effect } }) => ({ shot, effect })) };
+      return runScene(projectId, scene, { action: "run", step: step.name, only });
     });
   const label = step.label.toLowerCase();
   return (

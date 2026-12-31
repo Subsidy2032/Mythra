@@ -21,7 +21,8 @@ def queue_run(
         # Loads the project, so a refusal says what its workflow calls a scene (see names.py).
         pipeline.workflow(project_id)
     return queue.enqueue_run(project_id, scene, body.action, step=body.step, shot=body.shot, effect=body.effect,
-                             without_picture=body.without_picture, remake=body.remake, user_id=user.id)
+                             without_picture=body.without_picture, remake=body.remake, only=body.only,
+                             user_id=user.id)
 
 
 @router.get("/projects/{project_id}/jobs")

@@ -273,6 +273,9 @@ export type SlotStatus = {
   // What it's made from now, by output key ("keyframe/shot_02", "reference_image/character/mara"; see outputKey in
   // scene-board.ts): another take of one may put it out of date, and what's made from it, and so on.
   made_from: string[];
+  // While it's failed: whether that was only another take of it, so the one in use is still what its step would make,
+  // and keeping it as it is loses nothing.
+  failed_again: boolean;
 };
 
 /** Where an output's seed comes from: its own pinned one, its entry's, or the project's for its model's type. */
@@ -558,6 +561,8 @@ export type Job = {
   without?: string[];
   // The outputs a redo was asked to make again (RunRequest's remake); none for one that makes all of its own.
   remake?: Remake | null;
+  // The outputs a run of a step is for (RunRequest's only); none for one that makes all of its own that need work.
+  only?: Only | null;
   status: JobStatus;
   // A running job starts no more targets once cancelled, and stops when those it's working on finish.
   cancel_requested: boolean;
@@ -585,11 +590,19 @@ export type Job = {
 export type Remake = { model: string; outputs: { shot: string; effect?: string | null; take: number }[] };
 
 /**
+ * The outputs of a step that a run is for (by shot, and effect; neither for a scene's own output), and the model that's
+ * to make them ("platform/id"), or null when making them calls none. A job makes those that still need work by its turn,
+ * and fails rather than make one with another model.
+ */
+export type Only = { model: string | null; outputs: { shot: string | null; effect: string | null }[] };
+
+/**
  * What a scene job does: everything that can run, or one step (for one shot or effect), again with redo.
  * without_picture: everything but the shots' videos and what's made from them (StepInfo.from_picture). remake: which of
- * the step's outputs a redo makes again.
+ * the step's outputs a redo makes again. only: which of them a run is for.
  */
 export type RunRequest =
+  | { action: "run"; step: string; only: Only }
   | { action: "redo"; step: string; remake: Remake }
   | { action: "run_all"; without_picture?: true }
   | { action: "run" | "redo"; step: string; shot?: string; effect?: string };
@@ -1076,14 +1089,16 @@ export type Costs = { spent: Spent; expected: number; complete: boolean; gaps: s
 
 /**
  * One output's costs. per_take: what another take costs with its step's model now (0 when it calls no model, null when
- * it isn't known); expected: what it will have cost once made; needs_work: it isn't made, failed or is out of date;
- * gap: why expected isn't known, or what it leaves out.
+ * it isn't known); model: the one that take would call ("platform/id"), null when it calls none; expected: what it will
+ * have cost once made; needs_work: it isn't made, failed or is out of date; gap: why expected isn't known, or what it
+ * leaves out.
  */
 export type OutputCost = {
   step: string;
   target: Target;
   spent: Spent;
   per_take: number | null;
+  model: string | null;
   takes_per_output: number;
   expected: number | null;
   needs_work: boolean;

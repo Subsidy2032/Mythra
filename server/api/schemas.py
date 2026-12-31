@@ -54,6 +54,7 @@ from server.production.models import (
     Editing,
     Id,
     LoudnessTarget,
+    Only,
     Owner,
     Remake,
     Seed,
@@ -392,6 +393,9 @@ class RunRequest(Body):
     A redo with remake makes again only the outputs it names, each with the take in use as the person saw it, by the
     model they saw. One with another take in use by its turn is left as it is; with another model chosen for the step
     by then, the job makes nothing more and fails, saying so.
+
+    A run with only makes, of the outputs it names, those that still need work by their turn, by the model the person
+    saw, or none for what called none; with another model chosen for the step by then, it fails in the same way.
     """
 
     action: Literal["run", "redo", "run_all"] = "run"
@@ -403,6 +407,8 @@ class RunRequest(Body):
     without_picture: bool = False
     # A redo's: which of the step's outputs it makes again, in place of all of them.
     remake: Remake | None = None
+    # A run's: which of the step's outputs it's for, in place of every one that needs work.
+    only: Only | None = None
 
 
 # Long enough for any passphrase; the limit only stops huge bodies from being hashed.
@@ -518,6 +524,8 @@ class OutputCostOut(BaseModel):
     # What another take costs with the step's model now: 0 when it calls no model or its platform costs nothing, null
     # when it isn't known.
     per_take: float | None
+    # The model that another take would call now ("platform/id"); null when it calls none.
+    model: str | None
     takes_per_output: float
     # What it will have cost once it's made: spent, and per_take times takes_per_output while it needs work.
     expected: float | None
@@ -528,7 +536,7 @@ class OutputCostOut(BaseModel):
     @classmethod
     def of(cls, output: OutputCost) -> "OutputCostOut":
         return cls(step=output.step, target=output.target, spent=SpentOut.of(output.spent),
-                   per_take=_money(output.per_take), takes_per_output=output.takes_per_output,
+                   per_take=_money(output.per_take), model=output.model, takes_per_output=output.takes_per_output,
                    expected=_money(output.expected), needs_work=output.needs_work, gap=output.gap)
 
 

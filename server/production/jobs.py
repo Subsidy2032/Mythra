@@ -35,7 +35,7 @@ from server.db.tables import (
 )
 from server.logs import log_event
 from server.production.limits import Limit
-from server.production.models import AssetKind, Record, Remake, TakeInput, asset_kind, required
+from server.production.models import AssetKind, Only, Record, Remake, TakeInput, asset_kind, required
 from server.production.names import names
 from server.production.steps.reference_image_step import must_match_message
 from server.production.steps.registry import all_steps, from_picture, step_label
@@ -124,6 +124,9 @@ class Job(Record):
     # A redo job's: the outputs of its step it makes again, as the person who asked saw them; None for all of them, or
     # its one shot or effect.
     remake: Remake | None = None
+    # A run job's: the outputs of its step it's for, as the person who asked saw them; None for all of them that need
+    # work, or its one shot or effect.
+    only: Only | None = None
     # When a running job was first asked to stop (_ask_to_stop), kept with those; None for one that wasn't, one stopped
     # before it started, which ended then, and one stopped before this was recorded.
     stop_asked_at: datetime | None = None
@@ -188,8 +191,8 @@ class Job(Record):
         if self.scene != target.scene:
             return False
         # A scene run makes everything of its scene that needs work (reference images are the project's, made by their
-        # own jobs), but for the steps it was asked to leave out; a redo makes new takes even of what's done, though
-        # only of the outputs it names, when it names some.
+        # own jobs), but for the steps it was asked to leave out; a redo makes new takes even of what's done. One of a
+        # step makes only the outputs it names, when it names some.
         if self.kind == "run_all":
             return needs_work and action.step not in self.without
         return (
@@ -197,6 +200,7 @@ class Job(Record):
             and self.shot in (None, target.shot)
             and self.effect in (None, target.effect)
             and (self.remake is None or self.remake.take_of(target.shot, target.effect) is not None)
+            and (self.only is None or self.only.names(target.shot, target.effect))
             and (self.kind == "redo" or needs_work)
         )
 
@@ -231,6 +235,7 @@ class JobQueue:
         effect: str | None = None,
         without_picture: bool = False,
         remake: Remake | None = None,
+        only: Only | None = None,
         user_id: int | None = None,
     ) -> Job:
         """Queue a run of one step (all its targets, one shot or one effect), or of everything that can run.
@@ -241,6 +246,9 @@ class JobQueue:
         remake: which of the step's outputs a redo makes again, each only while it's as the person who asked saw it.
         Refused (SceneRunGoesOnError) while a run of everything in the scene isn't done: it would make, and pay for,
         what the new takes put out of date, which the person wasn't told of.
+
+        only: which of the step's outputs a run is for, each only while it needs work, as the person who asked was
+        shown them. One the run of everything makes meanwhile is left, so it isn't refused beside that.
 
         Only the arguments' shape is checked; whether the shot exists is up to the scene's script when the job runs.
         The API takes a shot and an effect only as IDs (RunRequest), so neither is longer than a job's row holds.
@@ -254,9 +262,13 @@ class JobQueue:
             _check_target_args(step, shot, effect)
         if remake is not None:
             _check_remake(remake, kind, step, shot)
+        if only is not None:
+            _check_only(only, kind, step, shot)
         params = _params(without=list(from_picture())) if without_picture else {}
         if remake is not None:
             params |= _params(remake=remake)
+        if only is not None:
+            params |= _params(only=only)
         with self.sessions.begin() as session:
             _require_project(session, project_id)
             # Locks the scene's row, so no run of it is queued between the look for one and this job.
@@ -397,7 +409,11 @@ class JobQueue:
         Worker._claim). However they ended: failed, stopped, or succeeded, which one does that left out an output with
         another take in use at its turn, though the person has put back the one to be replaced since. Whoever stopped
         such a redo doesn't want what they'd asked for after it paid for from the takes there were. What they ask for
-        once they've stopped it is made from those, also while it finishes what it was making (Job.stop_asked_at)."""
+        once they've stopped it is made from those, also while it finishes what it was making (Job.stop_asked_at).
+
+        A run that names its outputs (Job.only) isn't one of these: what it's for needs work, so while it isn't made,
+        nothing is made from it anyway. It's only done otherwise once the person has uploaded or chosen a take, kept
+        the one there is, or put back what that was made from, and then it's theirs to make things from."""
         query = select(JobRow).where(
             JobRow.project_id == job.project_id,
             JobRow.status.in_(FINISHED),
@@ -414,7 +430,8 @@ class JobQueue:
 
     def leaves(self, jobs: Iterable[Job]) -> set[tuple[int, Action]]:
         """Of the outputs that jobs named to make again (Job.remake), those each won't make as things are, with the
-        job's ID: it made them, or another take than the one to replace is in use."""
+        job's ID: it made them, or another take than the one to replace is in use. Those a run names (Job.only) need
+        no such look: it makes one just when it needs work, which is all Job.covers goes by."""
         with self.sessions() as session:
             return {
                 (job.id, output) for job in jobs if job.remake is not None
@@ -680,6 +697,21 @@ def _check_remake(remake: Remake, kind: JobKind, step_name: str | None, shot: st
         _check_target_args(step_name, each.shot, each.effect)
         if each.effect is None and step_name is not None and all_steps()[step_name].SCOPE == "effect":
             raise ValueError(f"{step_name} is per sound effect, so each output it names needs its effect")
+
+
+def _check_only(only: Only, kind: JobKind, step_name: str | None, shot: str | None) -> None:
+    """Refuse an only that a job of its kind can't have, or that names an output its step doesn't make."""
+    if kind != "run":
+        raise ValueError("Only a run of a step can name the outputs it's for")
+    if shot is not None:
+        raise ValueError("A run that names its outputs itself takes no shot or effect")
+    for each in only.outputs:
+        _check_target_args(step_name, each.shot, each.effect)
+        scope = None if step_name is None else all_steps()[step_name].SCOPE
+        if scope == "effect" and each.effect is None:
+            raise ValueError(f"{step_name} is per sound effect, so each output it names needs its effect")
+        if scope == "shot" and each.shot is None:
+            raise ValueError(f"{step_name} is per shot, so each output it names needs its shot")
 
 
 def _action_fields(action: Action) -> dict:

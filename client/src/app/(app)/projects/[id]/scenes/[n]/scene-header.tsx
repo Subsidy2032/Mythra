@@ -45,14 +45,15 @@ type ToMake = {
 };
 
 /**
- * What a run of the scene makes, by step, with what one take of each costs, and what that comes to (cost); the same for
- * what it may go on to make after those (mayMake and mayCost; see runMayMake); price: what it all comes to at most;
+ * What a run of the scene makes, by step, with what one take of each costs, and what that comes to, as a sentence
+ * (total); the same for what it may go on to make after those (mayMake and mayCost; see runMayMake); price: what it all
+ * comes to at most;
  * waiting: the outputs it stops before, since they need the user first; refused: those their steps refuse to make as
  * the scene is now, which it leaves out, and why. A cost is "" for what's made without a model.
  */
 export type RunList = {
   makes: { label: string; count: number; cost: string }[];
-  cost: string;
+  total: string;
   mayMake: { label: string; count: number; cost: string }[];
   mayCost: string;
   price: string;
@@ -144,7 +145,7 @@ export function SceneHeader({
   if (videos !== "made" && !left) setLeft(true);
   if (videos === "asked" && !offered) setOffered(true);
   const leavingVideos = left && !choseAll;
-  const { makes, cost, mayMake, mayCost, waiting } = leavingVideos ? butVideos : everything;
+  const { makes, total, mayMake, mayCost, waiting } = leavingVideos ? butVideos : everything;
   // Left out without a choice, the videos that can't be made are named all the same.
   const { refused } = leavingVideos && offered ? butVideos : everything;
   // Whether there's anything for a run to make now, as it would be asked for.
@@ -168,8 +169,8 @@ export function SceneHeader({
     `Makes ${setCount === 1 ? "the set" : `${setCount} sets`} the ${names.scene} is staged in ` +
       `(${andList(setsToMake.map(({ name }) => name))})${sets.offer?.price ? `, ${sets.offer.price}` : ""}: ${whatSets}`,
   );
-  const makeImages = ({ outputs }: Offer) =>
-    run(() => makeReferences(projectId, outputs.map(({ step, target }) => ({ step, target }))));
+  const makeImages = ({ outputs, model }: Offer) =>
+    run(() => makeReferences(projectId, scene, model, outputs.map(({ step, target }) => ({ step, target }))));
 
   // Why there's nothing to run, though some of it isn't made.
   const [refusedNow] = everything.refused;
@@ -281,7 +282,7 @@ export function SceneHeader({
         <MakeButton
           offer={setCount > 0 || sets.making || sets.refused ? sets.offer : null}
           question="Make the sets?"
-          note={`Each is ${whatSets}`}
+          note={`${setCount === 1 ? "It's" : "Each is"} ${whatSets}`}
           make={makeImages}
           className={controls.secondary}
           title={setsTitle}
@@ -369,7 +370,7 @@ export function SceneHeader({
           ) : (
             !mayMake.length && <p>{leavingVideos ? "Everything but the videos is made." : "Nothing is left to make."}</p>
           )}
-          {cost && <p>That&apos;s {cost}, at one take of each.</p>}
+          {total && <p>{total}</p>}
           {mayMake.length > 0 && (
             <>
               <p>
@@ -387,7 +388,7 @@ export function SceneHeader({
                   </li>
                 ))}
               </ul>
-              {mayCost && <p>That&apos;s {mayCost}{cost && " more"}, if it makes all of them.</p>}
+              {mayCost && <p>{mayCost}</p>}
             </>
           )}
           {scriptAgain && (

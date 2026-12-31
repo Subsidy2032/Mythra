@@ -10,11 +10,14 @@ export const DEMO = { source_url: "https://example.com/mythra", guest_hours: 24,
 
 /**
  * A fresh fake API: "mythra" still has a generated password, "alice" chose her own; with demo, a public demo's; with
- * rules, GET /project-rules answers with these values in place of its own.
+ * rules, GET /project-rules answers with these values in place of its own; with free, takes of these models cost nothing;
+ * with gaps, by step, the price of a take leaves this out.
  */
 export async function resetApi(
   request: APIRequestContext,
-  options: { failUploads?: boolean; demo?: typeof DEMO; rules?: Record<string, unknown> } = {},
+  options: {
+    failUploads?: boolean; demo?: typeof DEMO; rules?: Record<string, unknown>; free?: string[]; gaps?: Record<string, string>;
+  } = {},
 ) {
   await request.post(`${API_URL}/__reset`, {
     data: {

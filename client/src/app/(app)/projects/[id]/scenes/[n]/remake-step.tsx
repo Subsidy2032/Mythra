@@ -7,7 +7,7 @@ import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { useNumbering } from "@/components/numbering";
 import type { StepInfo } from "@/lib/api";
-import { priceOf, totalNote } from "@/lib/costs";
+import { aboutCost, totalNote } from "@/lib/costs";
 import { andList } from "@/lib/project-form";
 import { madeFirst, putOutOfDate, remakeRequest, type RemakeOffer } from "@/lib/remakes";
 import { outOfDateNotice, outOfDateWith } from "@/lib/scene-board";
@@ -118,7 +118,7 @@ export function RemakeStep({
                 <span>{name}</span>{" "}
                 {makers.length > 0 && <span className={styles.remakeMaker}>made by {madeBy}</span>}{" "}
                 <span className={styles.runPrice}>
-                  {priceOf({ cost: perTake ?? 0, unknown: perTake === null ? 1 : 0 }, currency)}
+                  {aboutCost({ cost: perTake ?? 0, unknown: perTake === null ? 1 : 0 }, currency)}
                 </span>
               </span>
             </label>

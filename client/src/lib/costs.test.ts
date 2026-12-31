@@ -9,7 +9,7 @@ import {
   describeSpent,
   formatCost,
   habitsNote,
-  priceOf,
+  mayNote,
   runCost,
   totalNote,
 } from "@/lib/costs";
@@ -23,6 +23,7 @@ function output(step: string, shot: string | null, perTake: number | null): Outp
     target: { ...NO_TARGET, shot },
     spent: { cost: 0, unpriced: 0, unrecorded: 0 },
     per_take: perTake,
+    model: "fake/a",
     takes_per_output: 1,
     expected: perTake,
     needs_work: true,
@@ -96,18 +97,18 @@ it("explains the estimate by the takes the user usually makes", () => {
   );
 });
 
-it("says about what a run costs, at least when some of it isn't known, and nothing for what costs nothing", () => {
+it("says about what a run costs, and nothing for what costs nothing", () => {
   expect(aboutCost({ cost: 2.4, unknown: 0 }, "USD")).toBe("about $2.40");
   expect(aboutCost({ cost: 2.4, unknown: 0 }, "USD", true)).toBe("up to about $2.40");
-  expect(aboutCost({ cost: 2.4, unknown: 1 }, "USD", true)).toBe("at least $2.40");
   expect(aboutCost({ cost: 0, unknown: 0 }, "USD")).toBe("");
 });
 
-it("says that a cost isn't known where there's no amount to give", () => {
-  expect(priceOf({ cost: 0.8, unknown: 0 }, "USD")).toBe("about $0.80");
-  expect(priceOf({ cost: 0.8, unknown: 1 }, "USD")).toBe("at least $0.80");
-  expect(priceOf({ cost: 0, unknown: 2 }, "USD")).toBe("cost not known");
-  expect(priceOf({ cost: 0, unknown: 0 }, "USD")).toBe("");
+it("says what's true of a run's cost when some of it isn't known", () => {
+  expect(aboutCost({ cost: 2.4, unknown: 1 }, "USD")).toBe("at least $2.40");
+  // It need not make all of what's in the sum, so that's neither the least it costs nor the most.
+  expect(aboutCost({ cost: 2.4, unknown: 1 }, "USD", true)).toBe("up to about $2.40, plus what isn't known");
+  expect(aboutCost({ cost: 0, unknown: 2 }, "USD")).toBe("cost not known");
+  expect(aboutCost({ cost: 0, unknown: 2 }, "USD", true)).toBe("cost not known");
 });
 
 it("says what a question's list comes to, and nothing for what costs nothing", () => {
@@ -115,4 +116,11 @@ it("says what a question's list comes to, and nothing for what costs nothing", (
   expect(totalNote({ cost: 1.6, unknown: 1 }, "USD")).toBe("That's at least $1.60, at one take of each.");
   expect(totalNote({ cost: 0, unknown: 2 }, "USD")).toBe("What that costs isn't known.");
   expect(totalNote({ cost: 0, unknown: 0 }, "USD")).toBe("");
+});
+
+it("says what a run may go on to cost, if it makes all of that", () => {
+  expect(mayNote({ cost: 1.98, unknown: 0 }, "USD", true)).toBe("That's about $1.98 more, if it makes all of them.");
+  expect(mayNote({ cost: 1.98, unknown: 1 }, "USD", false)).toBe("That's at least $1.98, if it makes all of them.");
+  expect(mayNote({ cost: 0, unknown: 1 }, "USD", true)).toBe("What those cost isn't known.");
+  expect(mayNote({ cost: 0, unknown: 0 }, "USD", true)).toBe("");
 });

@@ -54,7 +54,6 @@ describe("a page that follows the project's jobs", () => {
   it.each([
     { page: "the project's", load: () => ProjectPage(project), output: `${PROJECT}/scenes` },
     { page: "the scene's", load: () => ScenePage(scene), output: `${PROJECT}/scenes/1/status` },
-    { page: "the scene's, for the model a step would call", load: () => ScenePage(scene), output: `${PROJECT}/models` },
     { page: "the script editor's", load: () => ScriptPage(scene), output: `${PROJECT}/scenes/1/script` },
     {
       page: "the script editor's, for why its script failed",
@@ -67,6 +66,13 @@ describe("a page that follows the project's jobs", () => {
     expect(asked.slice(0, 3)).toEqual(["/auth/me", JOBS, ANSWERED]);
     expect(asked).toContain(output);
   });
+});
+
+// The scene's costs say which model makes each output, so finding out whether every step's can run here, which can wait
+// for a server of one's own, holds the page up no more.
+it("doesn't read the project's models for a scene's page", async () => {
+  await expect(ScenePage(scene)).rejects.toThrow(NOT_HERE);
+  expect(asked).not.toContain(`${PROJECT}/models`);
 });
 
 /** What the API answers a request it refuses with, here of a scene's number no scene can have. */

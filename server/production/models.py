@@ -261,6 +261,27 @@ class Remake(Record):
         return next((each.take for each in self.outputs if (each.shot, each.effect) == (shot, effect)), None)
 
 
+class OneOutput(Record):
+    """One of a step's outputs in a scene: its shot, and its sound effect for a step that makes one for each; neither
+    for a step whose output is the scene's own, such as the music."""
+
+    shot: Id | None = None
+    effect: Id | None = None
+
+
+class Only(Record):
+    """Which of a step's outputs a run is for, when it isn't every one that needs work, as the person who asked was
+    shown them, and the model that was to make them ("platform/id"), or None when making them was to call none. One
+    that needs no work by its turn is left as it is, and none is made with another model (Worker._claim)."""
+
+    model: str | None
+    outputs: list[OneOutput] = Field(min_length=1)
+
+    def names(self, shot: str | None, effect: str | None) -> bool:
+        """Whether an output of the step is among them."""
+        return any((each.shot, each.effect) == (shot, effect) for each in self.outputs)
+
+
 class ChangeReferences(Record):
     """The images a change of one of an output's takes can send its model as references (Pipeline.change_take): at
     most max of them; by take, the images that take was made from (following a changed take back to the takes it was

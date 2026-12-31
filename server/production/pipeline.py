@@ -233,6 +233,9 @@ class SlotStatus:
     # What it's made from now (Step.affected_by), each by its output key (see outputs.py), such as
     # "keyframe/shot_02": another take of one may put it out of date, and what's made from it, and so on.
     made_from: list[str] = field(default_factory=list)
+    # While it's failed: whether that was only another take of it, so the one in use is still what its step would make,
+    # and keeping it as it is loses nothing.
+    failed_again: bool = False
 
 
 @dataclass(frozen=True)
@@ -411,6 +414,8 @@ class Readiness:
     # The number of its take in use, when another model's can take its place without losing what the person did (see
     # _remakeable), or None: a redo that names its outputs makes only those (Job.remake).
     remakeable: int | None
+    # Whether its scene still has a place for it (_placed): a run that names its outputs makes only those (Job.only).
+    placed: bool
 
 
 @dataclass(frozen=True)
@@ -1711,6 +1716,7 @@ class Pipeline:
                 exclusive=step.EXCLUSIVE,
                 refused=None if refusal is None else Refused(action, ctx.describe(action.target), refusal),
                 remakeable=None if remakeable is None else remakeable.number,
+                placed=_placed(ctx, step, action.target),
             )
         return readiness
 
@@ -1723,24 +1729,29 @@ class Pipeline:
         *,
         redo: bool = False,
         instead_of: int | None = None,
+        named: bool = False,
         user_id: int | None = None,
         use: ModelUse | None = None,
     ) -> bool:
         """Run a step for one target (in the scene, or a bible asset's with None), from the project as it is now, so
-        it sees what other runs saved. Unless it's a redo, an output that no longer needs work (another run made it)
-        is left as it is. instead_of: the take in use that a redo is to replace, when it's only for that one
-        (Job.remake); with another in use by now, or none that can be made again without losing what the person did to
-        it (_remakeable), the output is left as it is too, and this returns False. Its model calls are recorded for
-        user_id. use: what a job's run may ask of models, which is told of each call that succeeded, and of each rate
-        limit that refused one before anything was made. When every call was refused so, and it says each is worth
-        waiting out, this raises StepPutOffError and leaves the output as it was, for the target to be started again;
-        otherwise the step fails, as after any error. When the output needs another model than the one use is for, this
-        raises OtherModelError, with no call made and nothing saved."""
+        it sees what other runs saved. Unless it's a redo, an output that no longer needs work (another run made it) is
+        left as it is. instead_of: the take in use that a redo is to replace, when it's only for that one (Job.remake);
+        with another in use by now, or none that can be made again without losing what the person did to it
+        (_remakeable), the output is left as it is too, and this returns False. named: whether the run is only for
+        outputs it names (Job.only), so one that has lost its place in the scene is left too, and this returns False for
+        whatever is left. Its model calls are recorded for user_id. use: what a job's run may ask of models, which is
+        told of each call that succeeded, and of each rate limit that refused one before anything was made. When every
+        call was refused so, and it says each is worth waiting out, this raises StepPutOffError and leaves the output as
+        it was, for the target to be started again; otherwise the step fails, as after any error. When the output needs
+        another model than the one use is for, this raises OtherModelError, with no call made and nothing saved."""
         ctx = self._context(project_id, scene, user_id=user_id, use=use)
         step = ctx.workflow.step(action.step)
+        if named and not _placed(ctx, step, action.target):
+            _info("not in the scene any more", step=step.NAME, target=action.target.describe())
+            return False
         if not redo and output_state(ctx, step, action.target).state not in NEEDS_WORK:
             _info("step not needed", step=step.NAME, target=action.target.describe())
-            return True
+            return not named
         if instead_of is not None:
             take = _remakeable(ctx, step, action.target, output_state(ctx, step, action.target).plan)
             if take is None or take.number != instead_of:
@@ -2861,6 +2872,7 @@ class Pipeline:
             made_from=list(dict.fromkeys(
                 output_key(name, each, target.scene) for name, each in step.affected_by(ctx, target)
             )),
+            failed_again=state == "failed" and output_state(ctx, step, target, but_for_error=True).state == "done",
         )
 
     def _run(
@@ -3158,6 +3170,12 @@ def _made_with(ctx: StepContext, step: Step, slot: Slot, plan: Plan, model: str)
     )
 
 
+def _placed(ctx: StepContext, step: Step, target: Target) -> bool:
+    """Whether an output still has its place: a scene's, in its script (its shot, its sound effect, the frame its shot
+    ends on). Anything else has none to lose, and a reference image can be asked about without a scene."""
+    return target.scene is None or target in step.targets(ctx)
+
+
 def _remakeable(ctx: StepContext, step: Step, target: Target, plan: Plan | None) -> Take | None:
     """An output's take in use, when another take can be made in its place and nothing the person did to it is lost:
     one a run made. None for one they uploaded, cropped, edited or changed as they described, for a project's track, for
@@ -3166,8 +3184,7 @@ def _remakeable(ctx: StepContext, step: Step, target: Target, plan: Plan | None)
     take = ctx.selected_take(step.NAME, target)
     if take is None or take.source != "generated":
         return None
-    # Only a scene's outputs have a place in its script; a reference image can be asked about without a scene.
-    if target.scene is not None and target not in step.targets(ctx):
+    if not _placed(ctx, step, target):
         return None
     if step.unneeded(ctx, target) is not None:
         return None

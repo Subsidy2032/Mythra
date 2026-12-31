@@ -14,6 +14,8 @@ import {
   deleteTrashedProject,
   deleteTrashedScene,
   getProject,
+  getSceneCosts,
+  getSceneStatus,
   listJobs,
   listScenes,
   queueFilm,
@@ -35,9 +37,11 @@ import {
   uploadTake,
   type Job,
   type Project,
+  type SceneCosts,
   type SceneEdit,
   type SceneSummary,
   type Script,
+  type SlotStatus,
   type Target,
 } from "@/lib/api";
 import { SESSION_COOKIE } from "@/lib/session-cookie";
@@ -56,7 +60,7 @@ import {
   removeProject,
   restoreScene,
 } from "./actions";
-import { removeScene, runScene, runTargets, saveDirection, saveSceneEdit, writeScriptAgain } from "./scenes/[n]/actions";
+import { removeScene, runScene, saveDirection, saveSceneEdit, writeScriptAgain } from "./scenes/[n]/actions";
 import { saveSceneScript } from "./scenes/[n]/script/actions";
 import {
   changeOutputTake,
@@ -87,7 +91,6 @@ const SET = { step: "set", target: { ...NO_TARGET, scene: null, asset_kind: "loc
 const BUSY = new ApiError(409, "Job 4 is making the script, and nothing else can be changed until it's done");
 
 const KEYFRAME: Output = { step: "keyframe", target: { ...NO_TARGET, shot: "shot_01" } };
-const SHOTS = ["shot_01", "shot_02", "shot_03"].map((shot) => ({ shot, effect: null }));
 const SCRIPTS = [{ scene: 1, take: 2 }, { scene: 3, take: 1 }];
 const FILM: Output = { step: "film", target: { ...NO_TARGET, scene: null } };
 
@@ -104,7 +107,16 @@ beforeEach(() => {
   vi.mocked(listJobs).mockResolvedValue([]);
   vi.mocked(getProject).mockResolvedValue({ rules: ["Nobody smiles."] } as Project);
   vi.mocked(listScenes).mockResolvedValue(SCRIPTS.map(({ scene, take }) => written(scene, take)));
+  // Scene 2 waits for a reference image and a set, made with fake/a, and its sound effects are made with another model.
+  vi.mocked(getSceneStatus).mockResolvedValue([toMake(SIDE_VIEW), toMake(SET)]);
+  vi.mocked(getSceneCosts).mockResolvedValue({
+    outputs: [{ ...EFFECT, model: "fake/sound" }, ...[SIDE_VIEW, SET].map((output) => ({ ...output, model: "fake/a" }))],
+  } as SceneCosts);
 });
+
+/** A reference image or set of scene 2 that's ready to be made, unless given. */
+const toMake = ({ step, target }: Output, fields: Partial<SlotStatus> = {}) =>
+  ({ step, target, state: "pending", ready: true, selected: null, refusal: null, waits_for: [], ...fields }) as SlotStatus;
 
 /** A scene whose script in use stands so, written before the project had rules. */
 const written = (number: number, take: number, state: "done" | "stale" = "done") =>
@@ -112,10 +124,9 @@ const written = (number: number, take: number, state: "done" | "stale" = "done")
 
 it.each([
   ["runScene", () => runScene("night-signal", 2, { action: "run_all" }), [5]],
-  ["runTargets", () => runTargets("night-signal", 2, "video", SHOTS.slice(0, 2)), [5, 6]],
   ["writeScriptAgain", () => writeScriptAgain("night-signal", 2, "redo", "30", null), [5]],
   ["saveSceneEdit", () => saveSceneEdit("night-signal", 2, {} as SceneEdit, ["subtitles", "assemble"]), [5, 6]],
-  ["makeReferences", () => makeReferences("night-signal", [SIDE_VIEW, SET]), [5, 6]],
+  ["makeReferences", () => makeReferences("night-signal", 2, "fake/a", [SIDE_VIEW, SET]), [5, 6]],
   ["applyRules", () => applyRules("night-signal", SCRIPTS), [5, 6]],
   ["makeFilm", () => makeFilm("night-signal"), [5]],
   ["makeTake of a scene's output", () => makeTake("night-signal", EFFECT, true), [5]],
@@ -129,9 +140,9 @@ it.each([
 });
 
 it("says which jobs were queued before one was refused", async () => {
-  vi.mocked(queueSceneJob).mockResolvedValueOnce(apiJob({ id: 5 })).mockRejectedValueOnce(BUSY);
-  expect(await runTargets("night-signal", 2, "video", SHOTS)).toEqual({ error: BUSY.message, queued: [5] });
-  expect(queueSceneJob).toHaveBeenCalledTimes(2);
+  vi.mocked(queueReference).mockResolvedValueOnce(apiJob({ id: 5 })).mockRejectedValueOnce(BUSY);
+  expect(await makeReferences("night-signal", 2, "fake/a", [SIDE_VIEW, SET])).toEqual({ error: BUSY.message, queued: [5] });
+  expect(queueReference).toHaveBeenCalledTimes(2);
 });
 
 it("applies the rules to each script's take without words, for every shot", async () => {
@@ -184,19 +195,35 @@ it("adds a scene and opens it; an empty direction lets the story go on", async (
   expect(await newScene("night-signal", undefined, formData({ direction: "Rain" }))).toEqual({ error: BUSY.message });
 });
 
-it("queues the scene's runs: everything, a step, or a step for each target that can run", async () => {
+it("queues the scene's runs, and a job for each reference image and set", async () => {
   expect(await runScene("night-signal", 2, { action: "run_all" })).toEqual({ queued: [5] });
-  await runTargets("night-signal", 2, "video", [
-    { shot: "shot_01", effect: null },
-    { shot: "shot_03", effect: null },
+  expect(queueSceneJob).toHaveBeenCalledWith("t1", "night-signal", 2, { action: "run_all" });
+  await makeReferences("night-signal", 2, "fake/a", [SIDE_VIEW, SET]);
+  expect(vi.mocked(queueReference).mock.calls).toEqual([
+    ["t1", "night-signal", "character", "mara", "side", "reference_image"],
+    ["t1", "night-signal", "location", "bar", null, "set"],
   ]);
-  expect(vi.mocked(queueSceneJob).mock.calls).toEqual([
-    ["t1", "night-signal", 2, { action: "run_all" }],
-    ["t1", "night-signal", 2, { action: "run", step: "video", shot: "shot_01", effect: undefined }],
-    ["t1", "night-signal", 2, { action: "run", step: "video", shot: "shot_03", effect: undefined }],
-  ]);
-  await makeReferences("night-signal", [{ step: "reference_image", target: SIDE_VIEW.target }]);
-  expect(queueReference).toHaveBeenCalledWith("t1", "night-signal", "character", "mara", "side", "reference_image");
+});
+
+it("makes no reference image that was made, or that a job has, since the page was opened", async () => {
+  vi.mocked(getSceneStatus).mockResolvedValue([toMake(SIDE_VIEW, { state: "done", selected: 1 }), toMake(SET)]);
+  expect(await makeReferences("night-signal", 2, "fake/a", [SIDE_VIEW, SET])).toEqual({ queued: [5] });
+  expect(vi.mocked(queueReference).mock.calls.map((each) => each[5])).toEqual(["set"]);
+
+  vi.mocked(getSceneStatus).mockResolvedValue([toMake(SIDE_VIEW), toMake(SET)]);
+  const making = apiJob({ kind: "generate_asset", scene: null, step: "set", asset_kind: "location", asset_id: "bar" });
+  vi.mocked(listJobs).mockResolvedValue([making]);
+  expect(await makeReferences("night-signal", 2, "fake/a", [SET])).toEqual({ queued: [] });
+  vi.mocked(getSceneStatus).mockRejectedValue(new ApiError(404, "No scene 2"));
+  expect(await makeReferences("night-signal", 2, "fake/a", [SET])).toEqual({ error: "No scene 2" });
+  expect(queueReference).toHaveBeenCalledTimes(1);
+});
+
+it("makes no reference image with another model than the page showed", async () => {
+  expect(await makeReferences("night-signal", 2, "local/own", [SIDE_VIEW, SET])).toEqual({
+    error: "The model was changed to fake/a since, so nothing was made. Look again at what it costs.",
+  });
+  expect(queueReference).not.toHaveBeenCalled();
 });
 
 it("sets the direction and length and deletes the scene, saying why it can't while a job runs", async () => {

@@ -32,6 +32,7 @@ test("a project staged in 3D makes its sets, stages its scene, and shows each sh
 
   await page.getByRole("button", { name: "Make the sets" }).click();
   await expect(makeQuestion(page, "the sets").getByRole("listitem")).toHaveText(["Lighthouse about $0.30"]);
+  await expect(makeQuestion(page, "the sets")).toContainText("It's a simple 3D model of the place, from its reference images.");
   await agreeToMake(page, "the sets");
   await expect(page.getByRole("button", { name: "Making the sets…" })).toBeDisabled();
   const [set] = (await apiState(request)).jobs.slice(-1);

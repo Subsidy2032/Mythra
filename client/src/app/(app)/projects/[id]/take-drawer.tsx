@@ -248,7 +248,12 @@ export function TakeDrawer({
   const busyTitle = busy ? EDITS_WAIT : state === "making" ? "Wait until the take being made is done" : undefined;
   // What using the take looked at, and another take, put out of date: said under the buttons before one is pressed.
   const using = take && take.number !== slot.selected ? outOfDateBy[take.number] : null;
-  const notices = takeNotices(take && using ? { take: take.number, outOfDate: using } : null, outOfDate);
+  // Not before there's a first take: what it goes into waits for it.
+  const how = generates ? (step.uploadable ? "Making or uploading" : "Making") : step.uploadable ? "Uploading" : null;
+  const notices = takeNotices(
+    take && using ? { take: take.number, outOfDate: using } : null,
+    how && outOfDate && slot.takes.length > 0 ? { how, outOfDate } : null,
+  );
   return (
     <dialog
       ref={dialog}
@@ -1001,7 +1006,7 @@ function CropTakeForm({
       </p>
       {outOfDate && (
         <p className={controls.hint} data-testid="crop-dependents">
-          {outOfDateNotice("The new take is used at once", outOfDate)}
+          {outOfDateNotice("The new take is used at once, which puts out of date", outOfDate)}
         </p>
       )}
       <div className={styles.cropActions}>
@@ -1195,7 +1200,7 @@ function ChangeForm({
       </p>
       {outOfDate && (
         <p className={controls.hint} data-testid="change-dependents">
-          {outOfDateNotice("The new take is used once it's made", outOfDate)}
+          {outOfDateNotice("The new take is used once it's made, which puts out of date", outOfDate)}
         </p>
       )}
       {mustMatch && (

@@ -29,9 +29,11 @@ const followers = new Set<(ids: number[]) => void>();
 
 /**
  * Has the page follow the jobs an action queued, by ID (useRun does), so one that ends before the page is loaded with
- * it isn't missed.
+ * it isn't missed. For none, nothing is told: an update made as an action ends, even one that changes nothing, has React
+ * lose the jobs the page is loaded again with (reloaded), such as one queued elsewhere that the action was refused for.
  */
 export function followJobs(ids: number[]) {
+  if (!ids.length) return;
   for (const follow of followers) follow(ids);
 }
 
@@ -42,13 +44,16 @@ export function followJobs(ids: number[]) {
  * when none is left. loaded: those that hadn't finished when the page was loaded. failed: those that failed since,
  * until dismissed. A session the API refuses ends the checks too (refusal: where the person has to go, null
  * otherwise): one is made as the person comes back to the page, and after one that got no answer they go on until
- * there is one (asksAgain in src/lib/live-jobs.ts). turnAway: tells the hook of a refusal that what uses it met itself,
+ * there is one (asksAgain in src/lib/live-jobs.ts). When the project isn't there any more, deleted elsewhere, the checks
+ * end and the page is loaded again, which says so; but not one that may hold what isn't saved (inForm), which would lose
+ * it. turnAway: tells the hook of a refusal that what uses it met itself,
  * asking something of the jobs, as "Stop" does. The hook doesn't leave the page, which may hold what isn't saved: what
  * uses it says so.
  */
 export function useLiveJobs(
   projectId: string,
   loaded: Job[],
+  inForm = false,
 ): {
   jobs: Job[];
   failed: Job[];
@@ -99,6 +104,8 @@ export function useLiveJobs(
         if (refused) {
           // Asking again on the clock would get the same answer: what's known now ends the checks.
           setKnown((known) => turnedAway(known, refused));
+        } else if (status === 404) {
+          if (!inForm) router.refresh();
         } else if (response.ok) {
           const live: LiveJobs = await response.json();
           if (stopped) return;
@@ -142,7 +149,7 @@ export function useLiveJobs(
       window.removeEventListener("focus", back);
       document.removeEventListener("visibilitychange", shown);
     };
-  }, [jobs, following, refusal, projectId, router]);
+  }, [jobs, following, refusal, projectId, inForm, router]);
 
   return {
     jobs,

@@ -20,16 +20,18 @@ import {
   listReferences,
   listScenes,
   listTrashedScenes,
+  type Job,
   type Names,
   type Project,
+  type ProjectCosts,
   type ProjectRules,
   type SceneSummary,
 } from "@/lib/api";
-import { describeCosts, formatCost } from "@/lib/costs";
+import { describeCosts, describeSpent, formatCost } from "@/lib/costs";
 import { takeUrl } from "@/lib/files";
 import { hueOf } from "@/lib/hue";
 import { unlessMissing } from "@/lib/not-found";
-import { cellState, editsWait, progressOf } from "@/lib/scene-board";
+import { cellState, editsWait, makingAny, progressOf } from "@/lib/scene-board";
 import { sceneOrder } from "@/lib/scene-order";
 import { scriptsBeforeRules } from "@/lib/script-change";
 import { getSessionToken, requireUser } from "@/lib/session";
@@ -37,6 +39,7 @@ import { modelsThatCantRun, type ModelThatCantRun } from "@/lib/step-models";
 import { capitalized, rulesFor } from "@/lib/workflow";
 
 import { ApplyRules } from "./apply-rules";
+import { DeleteProject } from "./delete-project";
 import { FilmPlayer } from "./film-player";
 import { Graphics } from "./graphics";
 import { LiveJobs } from "./live-jobs";
@@ -55,7 +58,7 @@ export const metadata: Metadata = {
  * The project's page: which of its steps' models can't run here, if any, its scenes, each opening its storyboard, with
  * a way to move it among them, to apply the project's rules to the scripts written before them, to add another, and to
  * restore those deleted, the whole film they make (where the workflow joins them), its reference images, and its graphics
- * for end cards.
+ * for end cards; and over them all, a way to edit the project and to delete it.
  */
 export default async function ProjectPage({ params, searchParams }: PageProps<"/projects/[id]">) {
   await requireUser();
@@ -97,7 +100,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
     <NamesProvider names={names}>
       <StatesProvider states={rules.states}>
         <main className={styles.page}>
-          <Hero project={project} rules={rules} names={names} spent={describeCosts(costs.total, costs.currency)} />
+          <Hero project={project} rules={rules} names={names} costs={costs} jobs={jobs} />
           <ModelNotice project={project} names={names} models={modelsThatCantRun(stepModels, rules.steps)} />
 
           <section className={styles.part} aria-labelledby="scenes">
@@ -196,9 +199,22 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
 
 /**
  * The project's title over its poster color, with its premise, look, where it will play, what it has cost and will
- * have cost once it's made (spent) and a way to edit it.
+ * have cost once it's made, and a way to edit it and to delete it.
  */
-function Hero({ project, rules, names, spent }: { project: Project; rules: ProjectRules; names: Names; spent: string }) {
+function Hero({
+  project,
+  rules,
+  names,
+  costs,
+  jobs,
+}: {
+  project: Project;
+  rules: ProjectRules;
+  names: Names;
+  costs: ProjectCosts;
+  jobs: Job[];
+}) {
+  const { spent } = costs.total;
   const loudness = rules.loudness_standards.find((standard) => standard.name === project.loudness);
   const counts = [
     [project.characters.length, "character"],
@@ -221,13 +237,24 @@ function Hero({ project, rules, names, spent }: { project: Project; rules: Proje
             </span>
           ))}
           {project.style && <span dir="auto">{project.style}</span>}
-          <span>{spent}</span>
+          <span>{describeCosts(costs.total, costs.currency)}</span>
         </p>
       </div>
-      <Link href={`/projects/${encodeURIComponent(project.id)}/edit`} className={styles.heroAction}>
-        <Icon name="story" size={16} />
-        Edit {names.project}
-      </Link>
+      <div className={styles.heroActions}>
+        <Link href={`/projects/${encodeURIComponent(project.id)}/edit`} className={styles.heroAction}>
+          <Icon name="story" size={16} />
+          Edit {names.project}
+        </Link>
+        <DeleteProject
+          projectId={project.id}
+          title={project.title}
+          spent={spent.cost || spent.unpriced || spent.unrecorded ? describeSpent(spent, costs.currency) : null}
+          trashDays={rules.trash_days}
+          busy={editsWait(jobs)}
+          making={makingAny(jobs)}
+          queued={jobs.length > 0}
+        />
+      </div>
     </header>
   );
 }

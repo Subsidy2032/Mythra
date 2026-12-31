@@ -27,3 +27,17 @@ export function useRun() {
   }
   return { pending, error, run };
 }
+
+/**
+ * Why an action was refused (error, as useRun has it), for as long as that can be so: null while it's run again, and
+ * once what it was asked of can be asked it (possible) after it couldn't, as when what was being made is done.
+ */
+export function useRefusal(error: string | null, pending: boolean, possible: boolean): string | null {
+  const [stands, setStands] = useState<"new" | "blocked" | "over">("new");
+  let now = stands;
+  if (pending) now = "new";
+  else if (stands === "new" && !possible) now = "blocked";
+  else if (stands === "blocked" && possible) now = "over";
+  if (now !== stands) setStands(now);
+  return pending || now === "over" ? null : error;
+}

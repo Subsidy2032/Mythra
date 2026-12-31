@@ -1236,8 +1236,14 @@ export function setProjectWorkflow(
   return request(path, { method: "PUT", token, body: { workflow, choices } });
 }
 
+/** Moves a project to the trash, with everything made for it, and stops its jobs. A guest's is deleted for good. */
 export function deleteProject(token: string, projectId: string): Promise<void> {
   return request(`/projects/${encodeURIComponent(projectId)}`, { method: "DELETE", token });
+}
+
+/** Deletes a project in the trash for good, with its takes and files. */
+export function deleteTrashedProject(token: string, projectId: string): Promise<void> {
+  return request(`/trash/projects/${encodeURIComponent(projectId)}`, { method: "DELETE", token });
 }
 
 export function listProjects(token: string): Promise<ProjectSummary[]> {

@@ -204,7 +204,7 @@ test("when the API refuses part of the project, it's removed and the form keeps 
   await expect(mara.getByLabel(/^Name/)).toHaveValue("Mara Voss");
   await expect(mara.getByRole("img", { name: "Preview of mara.png" })).toBeVisible();
 
-  expect(await apiState(request)).toMatchObject({ projects: [], deletedProjects: ["night-signal"] });
+  expect(await apiState(request)).toMatchObject({ projects: [], trashedProjects: [], deletedProjects: ["night-signal"] });
 });
 
 test("shows the API's reason when the project already exists", async ({ page }) => {

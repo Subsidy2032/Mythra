@@ -12,7 +12,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from server.api.deps import LoggedIn, OwnProject, PossibleProject, StorableText
+from server.api.deps import LoggedIn, OwnProject, PossibleProject, ProjectThere, StorableText
 from server.api.routes import route_modules
 from server.auth.users import AuthenticationError, PasswordChangeRequiredError, UserStore
 from server.clients.base_client import BaseClient, ClientNotFoundError
@@ -84,10 +84,12 @@ def create_app(
         # Everything needs a user with their own password, a path whose project, if it names one, has an ID a project
         # can have, and a user who may reach that project, in that order: except the routes of a module that sets
         # PUBLIC (logging in, and what a visitor needs to know before it). Then every route, a public one too, needs
-        # text the database can hold, before it reads anything else of the request.
+        # text the database can hold, before it reads anything else of the request. Last, the project has to be there,
+        # and not in the trash, except for the routes of the trash itself (REACHES_TRASH).
         public = getattr(module, "PUBLIC", False)
         checks = [] if public else [LoggedIn, PossibleProject, OwnProject]
-        app.include_router(module.router, dependencies=[*checks, StorableText])
+        there = [] if public or getattr(module, "REACHES_TRASH", False) else [ProjectThere]
+        app.include_router(module.router, dependencies=[*checks, StorableText, *there])
     return app
 
 

@@ -592,6 +592,57 @@ def test_uploads_stop_once_a_project_is_full(pipeline, queue, users, suffix):
     assert "1 MB" in response.json()["detail"]
 
 
+# Deleting
+
+
+@pytest.mark.parametrize("deleted_by", ["the guest", "an account"])
+def test_a_guests_project_goes_at_once_and_its_id_isnt_kept(
+    pipeline, queue, users, db_sessions, suffix, deleted_by
+):
+    users.create_user("admin", "admin-password")
+    with demo_app(pipeline, queue, users, max_projects=1) as client:
+        guest = as_guest(client)
+        admin = {"Authorization": f"Bearer {users.login('admin', 'admin-password').token}"}
+        own, project = create(client, admin), create(client, guest)
+        pipeline.store.media.write(f"{project}/file.bin", b"media")
+
+        response = client.delete(f"/projects/{project}", headers=guest if deleted_by == "the guest" else admin)
+
+        assert response.status_code == 204
+        assert pipeline.store.project_ids() == [own]
+        assert not pipeline.store.media.path(project).exists()
+        assert pipeline.store.project_title(project) is None
+        # So there's room for another at once.
+        assert create(client, guest) == project
+        # An account's goes to the trash, in a demo too.
+        client.delete(f"/projects/{own}", headers=admin)
+        assert [each["id"] for each in client.get("/trash/projects", headers=admin).json()] == [own]
+
+
+def test_a_guest_reaches_nothing_in_the_trash_of_anyone_else(pipeline, queue, users, monkeypatch, suffix):
+    users.create_user("admin", "admin-password")
+    with demo_app(pipeline, queue, users) as client:
+        guest, other = as_guest(client), as_guest(client)
+        admin = {"Authorization": f"Bearer {users.login('admin', 'admin-password').token}"}
+        accounts, others = create(client, admin, "Theirs"), create(client, other, "Others")
+        # Another guest's is in the trash only if its deletion was cut short.
+        with monkeypatch.context() as cut_short:
+            cut_short.setattr(pipeline, "delete_project_for_good", lambda project_id: None)
+            for project in (accounts, others):
+                assert client.delete(f"/projects/{project}", headers=admin).status_code == 204
+        trashed = {each["id"] for each in client.get("/trash/projects", headers=admin).json()}
+        assert trashed == {accounts, others}
+
+        assert client.get("/trash/projects", headers=guest).json() == []
+        assert [each["id"] for each in client.get("/trash/projects", headers=other).json()] == [others]
+        # They're told of these what they're told of one that never was.
+        for project in (accounts, others, "no-such-film"):
+            for refused in (client.post(f"/trash/projects/{project}/restore", headers=guest),
+                            client.delete(f"/trash/projects/{project}", headers=guest)):
+                assert (refused.status_code, refused.json()) == (404, {"detail": f"No project {project!r}"})
+        assert {each["id"] for each in client.get("/trash/projects", headers=admin).json()} == trashed
+
+
 # What a demo leaves out
 
 
@@ -683,6 +734,20 @@ def test_a_sweep_deletes_a_guests_trash_with_them(pipeline, users, queue, db_ses
     assert not pipeline.store.media.path(project).exists()
     with db_sessions() as session:
         assert session.scalar(select(func.count()).select_from(SceneRow).where(SceneRow.project_id == project)) == 0
+
+
+def test_a_sweep_deletes_a_guests_project_that_was_left_in_the_trash(pipeline, users, queue, monkeypatch, db_sessions):
+    _, project = guest_with_project(pipeline, users, db_sessions, NOW - timedelta(minutes=1), "Old")
+    # Their deletion of it was cut short once it was moved.
+    monkeypatch.setattr(pipeline, "delete_project_for_good", lambda project_id: None)
+    pipeline.delete_project(project)
+    monkeypatch.undo()
+    assert [each.id for each in pipeline.trashed_projects()] == [project]
+
+    assert len(sweep_guests(pipeline, users, queue, NOW)) == 1
+
+    assert (pipeline.trashed_projects(), pipeline.store.project_ids()) == ([], [])
+    assert not pipeline.store.media.path(project).exists()
 
 
 def test_a_sweep_waits_for_a_guests_running_job(pipeline, users, queue, db_sessions):

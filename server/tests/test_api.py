@@ -190,7 +190,7 @@ def test_text_that_isnt_an_id_names_no_project_and_isnt_looked_up(client, pipeli
 
         return asking
 
-    for name in ("project_exists", "project_owner", "load_project", "delete_project"):
+    for name in ("project_exists", "project_owner", "load_project"):
         monkeypatch.setattr(pipeline.store, name, noting(name, getattr(pipeline.store, name)))
     monkeypatch.setattr(queue, "ensure_editable", noting("ensure_editable", queue.ensure_editable))
 
@@ -229,7 +229,7 @@ def test_text_that_isnt_an_id_names_no_project_and_isnt_looked_up(client, pipeli
     # An ID that a project can have, and none has, is looked up.
     missing = client.get("/projects/night-signal")
     assert (missing.status_code, missing.json()) == (404, {"detail": "No project 'night-signal'"})
-    assert asked == ["load_project"]
+    assert asked == ["project_exists"]
 
 
 def test_bible_editing(client, pipeline, project_id):
@@ -569,7 +569,8 @@ def test_a_runs_shot_and_effect_are_ids(statements, client, project_id):
     login = asked_for_a_login(statements, client)
     longest = "a" * 64
     # One character more than an ID has would fail where the job is saved, and a capital, a space, a dash in front
-    # or nothing at all is no shot's ID in any script. Each is refused where it is, before the database is asked.
+    # or nothing at all is no shot's ID in any script. Each is refused where it is, before the database is asked for
+    # more than the project.
     for field, rest in (("shot", {"step": "voice"}), ("effect", {"step": "sound_effect", "shot": "shot_01"})):
         for problem, written in (
             ("string_too_long", (longest + "a",)),
@@ -581,7 +582,7 @@ def test_a_runs_shot_and_effect_are_ids(statements, client, project_id):
                 assert refused.status_code == 422, (field, text)
                 found = [(each["type"], each["loc"]) for each in refused.json()["detail"]]
                 assert found == [(problem, ["body", field])], (field, text)
-                assert statements == login, (field, text)
+                assert statements[:-1] == login and "FROM projects" in statements[-1], (field, text)
     too_long = client.post(SCENE_1 + "/jobs", json={"step": "voice", "shot": longest + "a"})
     assert "64" in too_long.json()["detail"][0]["msg"]
     assert client.get(f"/projects/{project_id}/jobs").json() == []

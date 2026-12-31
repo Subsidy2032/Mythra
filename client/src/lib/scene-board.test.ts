@@ -17,6 +17,8 @@ import {
   imagesToMake,
   leftOutOfRun,
   makingInScene,
+  outOfDateNotice,
+  outOfDateWith,
   outputKey,
   parseOutputKey,
   problemOf,
@@ -33,6 +35,7 @@ import {
   stateLabel,
   stepRun,
   stepRunTitle,
+  takeNotices,
   turnedOff,
   waitingImages,
   waitingOnUser,
@@ -824,6 +827,62 @@ it("sums up outputs by step, with their scenes", () => {
   // In the steps' order, whatever order they come in.
   const twoScenes = [at("video", 4, "shot_01"), at("keyframe", 4, "shot_01"), at("keyframe", 2, "shot_04"), at("video", 2, "shot_04")];
   expect(describeOutputs(twoScenes, STEPS, NUMBERING)).toBe("Keyframe ×2 and Video ×2, in scenes 1 and 2");
+});
+
+it("finds what a take puts out of date, but for what the API says it keeps", () => {
+  const marked = "The speaker's face has to be marked again on the new keyframe.";
+  const at = (step: string, kept_by: number[], asks: string | null = null) => ({
+    step,
+    target: { ...NO_TARGET, scene: 4, shot: step === "assembly" ? null : "shot_02" },
+    asks,
+    kept_by,
+  });
+  // A take there isn't yet keeps nothing; what's asked again is said once.
+  const dependents = [at("video", [1], marked), at("lipsync", [1], marked), at("assembly", [])];
+  expect(outOfDateWith(dependents, STEPS, NUMBERING)).toEqual({
+    outputs: "Video, Lip sync and Scene, in scene 2",
+    asks: [marked],
+  });
+  // The take the video and its lip sync were made from keeps them, and what they'd ask.
+  expect(outOfDateWith(dependents, STEPS, NUMBERING, 1)).toEqual({ outputs: "Scene, in scene 2", asks: [] });
+  expect(outOfDateWith(dependents, STEPS, NUMBERING, 2)).toEqual(outOfDateWith(dependents, STEPS, NUMBERING));
+  const allKept = [at("video", [1]), at("assembly", [1, 3])];
+  expect(outOfDateWith(allKept, STEPS, NUMBERING, 1)).toBeNull();
+  expect(outOfDateWith([], STEPS, NUMBERING)).toBeNull();
+});
+
+it("says what a take puts out of date in the same words wherever it's said", () => {
+  const outOfDate = { outputs: "Video, Lip sync and Scene, in scene 1", asks: [] as string[] };
+  expect(outOfDateNotice("The new take is used once it's made", outOfDate)).toBe(
+    "The new take is used once it's made, which puts out of date: Video, Lip sync and Scene, in scene 1. " +
+      "Making them again calls their models, at a cost.",
+  );
+  const marked = "The speaker's face has to be marked again on the new keyframe.";
+  expect(outOfDateNotice("The new take is used at once", { ...outOfDate, asks: [marked] })).toBe(
+    "The new take is used at once, which puts out of date: Video, Lip sync and Scene, in scene 1. " +
+      `Making them again calls their models, at a cost. ${marked}`,
+  );
+});
+
+it("says under a take's buttons what using it, and another take, put out of date", () => {
+  const all = { outputs: "Video, Lip sync and Scene, in scene 1", asks: [] as string[] };
+  const costs = "Making them again calls their models, at a cost.";
+  // Nothing is made from the output.
+  expect(takeNotices(null, null)).toEqual([]);
+  // The take in use is looked at, or one that keeps everything.
+  expect(takeNotices(null, all)).toEqual([
+    `Another take is used as soon as there is one, which puts out of date: ${all.outputs}. ${costs}`,
+  ]);
+  // A take nothing was made from: one sentence for both.
+  expect(takeNotices({ take: 2, outOfDate: { ...all } }, all)).toEqual([
+    `Take 2 is used at once, and another take as soon as there is one, which puts out of date: ${all.outputs}. ${costs}`,
+  ]);
+  // A take that keeps part of it: the take's first.
+  const part = { outputs: "Scene, in scene 1", asks: [] as string[] };
+  expect(takeNotices({ take: 1, outOfDate: part }, all)).toEqual([
+    `Take 1 is used at once, which puts out of date: ${part.outputs}. ${costs}`,
+    `Another take is used as soon as there is one, which puts out of date: ${all.outputs}. ${costs}`,
+  ]);
 });
 
 it("says why running jobs wait to start something", () => {

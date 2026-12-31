@@ -211,8 +211,12 @@ export type Target = {
 /** One output: a step's for a target (the API's Action). */
 export type Output = { step: string; target: Target };
 
-/** An output another take puts out of date, and what it then asks of the user again, in words (null for nothing). */
-export type Dependent = Output & { asks: string | null };
+/**
+ * An output another take puts out of date, and what it then asks of the user again, in words (null for nothing).
+ * kept_by: the other takes of the output asked about that don't put it out of date when put in use, since it was made
+ * from them.
+ */
+export type Dependent = Output & { asks: string | null; kept_by: number[] };
 
 /**
  * Where one output of a step stands. ready: what it needs is done, so it can run. message: what keeps it from being

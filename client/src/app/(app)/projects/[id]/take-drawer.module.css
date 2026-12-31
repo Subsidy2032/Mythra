@@ -261,6 +261,11 @@
   gap: 10px;
 }
 
+/* What the buttons put out of date, on lines of their own under them. */
+.outOfDate {
+  flex-basis: 100%;
+}
+
 .seed > p {
   grid-column: 1 / -1;
   font-size: 0.8rem;

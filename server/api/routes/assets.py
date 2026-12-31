@@ -128,7 +128,7 @@ def dependents(
 ) -> list[Dependent]:
     """The outputs of every scene made from the reference image (or set), directly or through others, that have a
     take in use: what another take of it puts out of date, each with what it then asks of the user again (asks), or
-    null."""
+    null, and the image's other takes that keep it, put in use (kept_by)."""
     return pipeline.asset_dependents(project_id, kind, asset_id, image=image, step=step)
 
 

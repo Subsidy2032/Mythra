@@ -2451,7 +2451,8 @@ class Pipeline:
     ) -> list[Dependent]:
         """The scene's outputs made from this one's take in use, directly or through others, that have a take in use
         themselves, in step order: what another take of it puts out of date, each with what it then asks of the user
-        again (marking the speaker on the new keyframe; see Step.affected_by and Step.asks_again)."""
+        again (marking the speaker on the new keyframe; see Step.affected_by and Step.asks_again), and which of the
+        output's other takes keep it, put in use (Dependent.kept_by)."""
         ctx = self._context(project_id, scene)
         return dependents.in_scene(ctx, Action(step_name, self._target(ctx, step_name, scene, shot, effect)))
 

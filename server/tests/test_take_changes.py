@@ -4,9 +4,11 @@ as references, and what another take of an output puts out of date (Pipeline.dep
 import json
 
 import pytest
-from conftest import KIT_PLATFORM, kit_png, produce, script_dict, states
+from conftest import KIT_PLATFORM, frame_size, kit_mp3, kit_png, produce, script_dict, states
 
 from server.clients.errors import ProviderError
+from server.clients.mock_client.mock_mp4 import mp4, panning
+from server.clients.payloads import AudioOutput
 from server.clients.video_files import video_length
 from server.constants.ai_platforms import Model, ModelType
 from server.production import pipeline as pipeline_module
@@ -416,6 +418,163 @@ def test_dependents_without_a_take_are_left_out(pipeline, project_id):
     assert pipeline.dependents(project_id, scene, "keyframe", shot="shot_02") == []
     assert [(action.step, action.target.shot) for action in pipeline.asset_dependents(project_id, "character", "hero")
             ] == [("keyframe", "shot_02")]
+
+
+def said_kept(dependents, take) -> dict:
+    """Whether each dependent is said to be kept by a take of the output asked about, by (scene, step, shot)."""
+    return {(each.target.scene, each.step, each.target.shot): take in each.kept_by for each in dependents}
+
+
+def really_kept(pipeline, project_id, *scenes) -> dict:
+    """Whether each of the scenes' outputs is done with nothing behind it still to make, by (scene, step, shot): what
+    the take just chosen kept, as the scene's status says it."""
+    return {(scene, status.step, status.target.shot): status.state == "done" and not status.remade_after
+            for scene in scenes for status in pipeline.status(project_id, scene)}
+
+
+def kept_as_said(said: dict, real: dict) -> bool:
+    """Whether what a take was said to keep is what's kept now that it's chosen, for every dependent."""
+    return said == {key: real[key] for key in said}
+
+
+def test_the_take_dependents_were_made_from_keeps_them(pipeline, project_id, kit, found_speakers, produced):
+    # A second keyframe, in use: the video is still the one made from take 1.
+    pipeline.upload(project_id, produced, "keyframe", kit_png("another keyframe"), shot="shot_02")
+    kit.calls.clear()
+    found_speakers.calls.clear()
+
+    dependents = pipeline.dependents(project_id, produced, "keyframe", shot="shot_02")
+
+    made = [("video", "shot_02"), ("lipsync", "shot_02"), ("subtitles", None), ("assembly", None)]
+    assert [(each.step, each.target.shot, each.kept_by) for each in dependents] == [(*each, (1,)) for each in made]
+    # Asking calls no model, looks for no face, and leaves the take in use as it was.
+    assert (kit.calls, found_speakers.calls) == ([], [])
+    assert pipeline.slot(project_id, produced, "keyframe", shot="shot_02").selected == 2
+    # Take 1, chosen, keeps them as said.
+    said = said_kept(dependents, 1)
+    pipeline.select_take(project_id, produced, "keyframe", 1, shot="shot_02")
+    assert kept_as_said(said, really_kept(pipeline, project_id, produced))
+    assert set(states(pipeline, project_id, produced).values()) <= {"done", "skipped"}
+
+    # Nothing was made from take 2, which is the other take now.
+    dependents = pipeline.dependents(project_id, produced, "keyframe", shot="shot_02")
+    assert [(each.step, each.target.shot, each.kept_by) for each in dependents] == [(*each, ()) for each in made]
+    said = said_kept(dependents, 2)
+    pipeline.select_take(project_id, produced, "keyframe", 2, shot="shot_02")
+    assert kept_as_said(said, really_kept(pipeline, project_id, produced))
+    assert states(pipeline, project_id, produced, "video")[("video", "shot_02")] == "stale"
+
+
+def test_a_take_keeps_a_shot_whose_lip_sync_isnt_needed(pipeline, project_id, produced):
+    # The first shot's line is narration, so its lip sync isn't made: no reason to say its scene goes out of date.
+    pipeline.upload(project_id, produced, "keyframe", kit_png("another keyframe"), shot="shot_01")
+
+    dependents = pipeline.dependents(project_id, produced, "keyframe", shot="shot_01")
+
+    assert [(each.step, each.target.shot, each.kept_by) for each in dependents] == [
+        ("video", "shot_01", (1,)), ("subtitles", None, (1,)), ("assembly", None, (1,)),
+    ]
+    said = said_kept(dependents, 1)
+    pipeline.select_take(project_id, produced, "keyframe", 1, shot="shot_01")
+    assert kept_as_said(said, really_kept(pipeline, project_id, produced))
+
+
+def another_clip(request):
+    """A clip of another colour than the kit's, so a second video take isn't the first one again."""
+    width, height = frame_size(request.aspect_ratio)
+    return mp4(width, height, (200, 40, 40), panning(width, height, request.duration_seconds))
+
+
+@pytest.mark.parametrize(("step", "model_type", "another", "kept_by_both"), [
+    ("video", ModelType.VIDEO, another_clip, set()),
+    # A reading as long as the first keeps the clip, which is made as long as the line and not from its sound.
+    ("voice", ModelType.SPEECH, lambda request: AudioOutput(kit_mp3("another reading", 3.0), 3.0),
+     {("video", "shot_02")}),
+])
+def test_another_take_of_a_video_or_a_line_keeps_only_what_it_was_made_into(
+    pipeline, project_id, kit, produced, step, model_type, another, kept_by_both
+):
+    # Made again to compare with the first, as takes are: what's made from the first is still there.
+    kit.handlers[model_type] = another
+    pipeline.redo(project_id, produced, step, shot="shot_02")
+
+    dependents = pipeline.dependents(project_id, produced, step, shot="shot_02")
+
+    assert dependents and all(each.kept_by == (1,) for each in dependents)
+    said = said_kept(dependents, 1)
+    pipeline.select_take(project_id, produced, step, 1, shot="shot_02")
+    assert kept_as_said(said, really_kept(pipeline, project_id, produced))
+    assert set(states(pipeline, project_id, produced).values()) <= {"done", "skipped"}
+
+    # The second, which nothing was made from, keeps only what would be made the same from it.
+    dependents = pipeline.dependents(project_id, produced, step, shot="shot_02")
+    assert {(each.step, each.target.shot) for each in dependents if each.kept_by == (2,)} == kept_by_both
+    said = said_kept(dependents, 2)
+    pipeline.select_take(project_id, produced, step, 2, shot="shot_02")
+    assert kept_as_said(said, really_kept(pipeline, project_id, produced))
+
+
+def test_a_reference_images_takes_keep_the_scenes_made_from_them(pipeline, project_id, kit):
+    pipeline.add_character(project_id, "Hero", "A tired traveller")
+    pipeline.add_location(project_id, "Town", "A dusty town square")
+    first, second = scene_with_hero(pipeline, project_id, kit), scene_with_hero(pipeline, project_id, kit)
+    # Another image of the hero, and the second scene made again from it: the first is still made from take 1.
+    pipeline.upload_asset(project_id, "character", "hero", kit_png("another hero"))
+    produce(pipeline, project_id, second, marked=True)
+    assert set(states(pipeline, project_id, second).values()) <= {"done", "skipped"}
+    kit.calls.clear()
+
+    dependents = pipeline.asset_dependents(project_id, "character", "hero")
+
+    made = [("keyframe", "shot_02"), ("video", "shot_02"), ("lipsync", "shot_02"), ("subtitles", None),
+            ("assembly", None)]
+    assert [(each.target.scene, each.step, each.target.shot, each.kept_by) for each in dependents] == [
+        (scene, *each, kept) for scene, kept in ((first, (1,)), (second, ())) for each in made
+    ]
+    # Asking calls no model and leaves the take in use as it was, though every scene was asked with the other one.
+    assert kit.calls == []
+    assert pipeline.asset_slot(project_id, "character", "hero").selected == 2
+    said = said_kept(dependents, 1)
+    pipeline.select_asset_take(project_id, "character", "hero", 1)
+    assert kept_as_said(said, really_kept(pipeline, project_id, first, second))
+
+    # The other way round with take 1 in use: take 2 keeps the second scene and not the first.
+    dependents = pipeline.asset_dependents(project_id, "character", "hero")
+    assert [(each.target.scene, each.kept_by) for each in dependents] == [
+        (scene, kept) for scene, kept in ((first, ()), (second, (2,))) for _ in made
+    ]
+    said = said_kept(dependents, 2)
+    pipeline.select_asset_take(project_id, "character", "hero", 2)
+    assert kept_as_said(said, really_kept(pipeline, project_id, first, second))
+
+
+def test_a_scripts_dependents_are_kept_by_the_take_they_were_made_from(pipeline, project_id, produced):
+    made = pipeline.dependents(project_id, produced, "script")
+    listed = [(each.step, each.target.shot) for each in made]
+    assert {("voice", "shot_02"), ("keyframe", "shot_02"), ("assembly", None)} <= set(listed)
+    # One shot's picture, described otherwise by hand: a second script, in use.
+    script = pipeline.script(project_id, produced)
+    script.shots[1].visual = "The hero looks down"
+    pipeline.edit_script(project_id, produced, script)
+
+    dependents = pipeline.dependents(project_id, produced, "script")
+
+    # Everything was made from the first script.
+    assert [(each.step, each.target.shot, each.kept_by) for each in dependents] == [(*each, (1,)) for each in listed]
+    assert pipeline.slot(project_id, produced, "script").selected == 2
+    said = said_kept(dependents, 1)
+    pipeline.select_take(project_id, produced, "script", 1)
+    assert kept_as_said(said, really_kept(pipeline, project_id, produced))
+    assert set(states(pipeline, project_id, produced).values()) <= {"done", "skipped"}
+
+    # The edited script keeps what it didn't rewrite: the other shot, and the lines.
+    dependents = pipeline.dependents(project_id, produced, "script")
+    kept = {(each.step, each.target.shot) for each in dependents if each.kept_by == (2,)}
+    assert {("keyframe", "shot_01"), ("video", "shot_01"), ("voice", "shot_02")} <= kept
+    assert not {("keyframe", "shot_02"), ("video", "shot_02"), ("assembly", None)} & kept
+    said = said_kept(dependents, 2)
+    pipeline.select_take(project_id, produced, "script", 2)
+    assert kept_as_said(said, really_kept(pipeline, project_id, produced))
 
 
 # Jobs

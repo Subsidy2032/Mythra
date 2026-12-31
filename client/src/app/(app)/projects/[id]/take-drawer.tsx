@@ -26,7 +26,17 @@ import type {
 import { describeSpent, formatCost } from "@/lib/costs";
 import { centred, moved, resized, sameBox } from "@/lib/crop";
 import { modelKey, modelRef, sizeError } from "@/lib/project-form";
-import { EDITS_WAIT, LEFT_OUT_WAITS, needsWork, outputKey, type CellState, type ReferenceParts } from "@/lib/scene-board";
+import {
+  EDITS_WAIT,
+  LEFT_OUT_WAITS,
+  needsWork,
+  outOfDateNotice,
+  outputKey,
+  takeNotices,
+  type CellState,
+  type OutOfDate,
+  type ReferenceParts,
+} from "@/lib/scene-board";
 import { pointIn } from "@/lib/speaker";
 
 import {
@@ -89,7 +99,9 @@ function sourceOf(take: Take, own: string, cropFrom?: string): string {
  * it is, and pin the seed. Closing it goes to closeHref, the page without it. status: where the output stands, as the
  * API says (its message, whether it's ready, what it needs from the user, which stops a take being made); state: as
  * the page shows it, with the jobs. madeFrom: by take, what the model made it from, for the takes that recorded it.
- * costs: what each take cost, what the output cost in all, and what another take costs.
+ * costs: what each take cost, what the output cost in all, and what another take costs. outOfDate: what another take
+ * puts out of date once it's in use; outOfDateBy: the same for each take that isn't in use, which keeps what was made
+ * from it. Both are said under the takes' buttons, and outOfDate by the change form and the crop too.
  * urls: each take's file; poster: the image a video is shown by. generates: whether the model can make it (a must-match prop's image can only be
  * uploaded); mustMatch: whether it's a must-match prop's image. change: for an image or a video, what changing a take
  * by describing the change needs and does (see ChangeInfo); null for other outputs. scriptChange: for a scene's script,
@@ -118,6 +130,8 @@ export function TakeDrawer({
   waitsFor,
   slot,
   costs,
+  outOfDate,
+  outOfDateBy,
   madeFrom,
   urls,
   poster,
@@ -152,6 +166,8 @@ export function TakeDrawer({
   waitsFor: ({ key: string } & ReferenceParts)[];
   slot: Slot;
   costs: OutputCosts;
+  outOfDate: OutOfDate | null;
+  outOfDateBy: Record<number, OutOfDate | null>;
   madeFrom: Record<number, MadeFrom | null>;
   urls: Record<number, string>;
   poster: string | null;
@@ -230,6 +246,9 @@ export function TakeDrawer({
 
   const editsWait = busy || state === "making";
   const busyTitle = busy ? EDITS_WAIT : state === "making" ? "Wait until the take being made is done" : undefined;
+  // What using the take looked at, and another take, put out of date: said under the buttons before one is pressed.
+  const using = take && take.number !== slot.selected ? outOfDateBy[take.number] : null;
+  const notices = takeNotices(take && using ? { take: take.number, outOfDate: using } : null, outOfDate);
   return (
     <dialog
       ref={dialog}
@@ -419,6 +438,11 @@ export function TakeDrawer({
               </p>
             )}
             {generates && perTake === null && costs.output.gap && <p className={styles.costNote}>{costs.output.gap}.</p>}
+            {notices.map((notice) => (
+              <p key={notice} className={`${styles.costNote} ${styles.outOfDate}`} data-testid="take-dependents">
+                {notice}
+              </p>
+            ))}
           </div>
         )}
 
@@ -428,6 +452,7 @@ export function TakeDrawer({
             key={take.number}
             take={take.number}
             change={change}
+            outOfDate={outOfDate}
             suggested={change.references.suggested[take.number] ?? []}
             mustMatch={mustMatch}
             disabled={pending || making || leftOut}
@@ -449,6 +474,7 @@ export function TakeDrawer({
             take={take.number}
             url={urls[take.number]}
             info={cropping}
+            outOfDate={outOfDate}
             disabled={pending || making || leftOut || editsWait}
             title={busyTitle ?? (making ? "Wait for the take being made" : leftOut ? LEFT_OUT_WAITS : undefined)}
             onCrop={(box) => run(() => cropOutputTake(projectId, output, take.number, box))}
@@ -910,22 +936,21 @@ function CropBoxEditor({
 
 /**
  * What cropping a take of a shot's keyframe or end frame into a new take needs and does: aspect, the project's aspect
- * ratio as a number, which the crop keeps; minWidth, the narrowest crop, as a share of the take's width; dependents,
- * what the new take, in use at once, puts out of date, in words (null for nothing); asks, what those outputs then ask
- * of the user again, in the API's words (marking a speaker on the new keyframe).
+ * ratio as a number, which the crop keeps; minWidth, the narrowest crop, as a share of the take's width.
  */
-export type CroppingInfo = { aspect: number; minWidth: number; dependents: string | null; asks: string[] };
+export type CroppingInfo = { aspect: number; minWidth: number };
 
 /**
  * Cropping the take looked at (take, its picture url) into a new take of the same output, to frame it tighter: the box
  * is cut out and enlarged back to the take's size without a model (onCrop), so the new take costs nothing and is in
  * use at once; this one stays as it is. It opens from a button, so the panel isn't crowded, and says first what the new
- * take puts out of date.
+ * take puts out of date (outOfDate, null for nothing).
  */
 function CropTakeForm({
   take,
   url,
   info,
+  outOfDate,
   disabled,
   title,
   onCrop,
@@ -933,11 +958,12 @@ function CropTakeForm({
   take: number;
   url: string;
   info: CroppingInfo;
+  outOfDate: OutOfDate | null;
   disabled: boolean;
   title?: string;
   onCrop: (box: CropBox) => void;
 }) {
-  const { aspect, minWidth, dependents, asks } = info;
+  const { aspect, minWidth } = info;
   const [open, setOpen] = useState(false);
   // The picture's width over its height, once it's loaded; the project's until then.
   const [shape, setShape] = useState(aspect);
@@ -973,11 +999,9 @@ function CropTakeForm({
         Drag the box over the part to keep, or its corner to resize it. It&apos;s cut out and enlarged back to the
         take&apos;s size as a new take, without a model, so a tight crop is softer; this take stays as it is.
       </p>
-      {dependents && (
+      {outOfDate && (
         <p className={controls.hint} data-testid="crop-dependents">
-          The new take is used at once, which puts out of date: {dependents}. Making them again calls their models, at a
-          cost.
-          {asks.map((each) => ` ${each}`)}
+          {outOfDateNotice("The new take is used at once", outOfDate)}
         </p>
       )}
       <div className={styles.cropActions}>
@@ -1003,9 +1027,7 @@ function CropTakeForm({
  * What changing a take of an image, a video or a layout (a set or a staging, which the text model changes with words
  * alone) by describing the change needs and does: media, which it is; possible,
  * whether the step's model (model, "platform/id") can change one (an image model that takes an image, a video model
- * that changes videos, up to maxSeconds long); dependents, what the new take, in use once it's made, puts out of date,
- * in words (null for nothing); asks, what those outputs then ask of the user again, in the API's words (marking a
- * speaker on the new keyframe); maxChars, the longest
+ * that changes videos, up to maxSeconds long); maxChars, the longest
  * description; references, the images a change can send with it (see ChangeReferences), by take for those suggested.
  */
 export type ChangeInfo = {
@@ -1013,8 +1035,6 @@ export type ChangeInfo = {
   possible: boolean;
   model: string | null;
   maxSeconds: number;
-  dependents: string | null;
-  asks: string[];
   maxChars: number;
   references: { max: number; suggested: Record<number, ChangeImage[]>; available: ChangeImage[] };
 };
@@ -1030,12 +1050,13 @@ const sameImage = (one: ChangeImage, other: ChangeImage) => one.key === other.ke
 /**
  * Changing the take looked at by describing the change ("Remove the water"): its model gets the take with the words
  * and the images chosen as references, starting with those the take was made from (suggested), and makes a new take,
- * in use once it's made, so the form says first what that puts out of date. A must-match prop's label or logo may
- * change with it. A model that can't change the take says so instead.
+ * in use once it's made, so the form says first what that puts out of date (outOfDate, null for nothing). A must-match
+ * prop's label or logo may change with it. A model that can't change the take says so instead.
  */
 function ChangeForm({
   take,
   change,
+  outOfDate,
   suggested,
   mustMatch,
   disabled,
@@ -1044,6 +1065,7 @@ function ChangeForm({
 }: {
   take: number;
   change: ChangeInfo;
+  outOfDate: OutOfDate | null;
   suggested: ChangeImage[];
   mustMatch: boolean;
   disabled: boolean;
@@ -1171,11 +1193,9 @@ function ChangeForm({
             ? `The model gets this clip, your words and the images above, and makes the clip again with the change; this one stays as it is. Its motion, timing and sound may shift. What's edited about the shot in the editor belongs to this take, so the new one plays as the script plans it. It changes clips of up to ${change.maxSeconds} s.`
             : "The model gets this take, your words and the images above, and makes a new take from it; this one stays as it is. It draws the whole image again, so other things may shift a little."}
       </p>
-      {change.dependents && (
+      {outOfDate && (
         <p className={controls.hint} data-testid="change-dependents">
-          The new take is used once it&apos;s made, which puts out of date: {change.dependents}. Making them again calls
-          their models, at a cost.
-          {change.asks.map((each) => ` ${each}`)}
+          {outOfDateNotice("The new take is used once it's made", outOfDate)}
         </p>
       )}
       {mustMatch && (

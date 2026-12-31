@@ -14,6 +14,7 @@ import {
   listModels,
   listUnofferedModels,
   REFERENCE_STEP,
+  type Dependent,
   type Job,
   type Numbering,
   type Project,
@@ -34,11 +35,11 @@ import { sceneLabels, scenePlace } from "@/lib/numbering";
 import { uploadLimit } from "@/lib/project-form";
 import {
   cellState,
-  describeOutputs,
   editsWait,
   isProject,
   leftOutOfRun,
   needsWork,
+  outOfDateWith,
   outputKey,
   parseOutputKey,
   referenceParts,
@@ -335,12 +336,14 @@ export async function OutputDrawer({
       : getSlot(token, project.id, slotOf(step.name, target)),
     listModels(token),
     listUnofferedModels(token),
-    // What a changed or cropped take, in use once it's made, puts out of date: said before either is asked for.
-    !step.changeable && !step.croppable
+    // What another take in use puts out of date, said before one is chosen, made, changed or cropped; the panel works
+    // without it. Nothing is made from the whole film's outputs.
+    isProject(target)
       ? []
-      : target.asset_kind
-        ? getReferenceDependents(token, project.id, target.asset_kind, target.asset_id!, target.image, step.name)
-        : getDependents(token, project.id, slotOf(step.name, target)),
+      : (target.asset_kind
+          ? getReferenceDependents(token, project.id, target.asset_kind, target.asset_id!, target.image, step.name)
+          : getDependents(token, project.id, slotOf(step.name, target))
+        ).catch((): Dependent[] => []),
     target.asset_kind
       ? getReferenceCosts(token, project.id, target.asset_kind, target.asset_id!, target.image, step.name)
       : getOutputCosts(token, project.id, slotOf(step.name, target)),
@@ -379,9 +382,14 @@ export async function OutputDrawer({
   const mustMatch = target.asset_kind === "prop" && project.props.some((prop) => prop.id === target.asset_id && prop.must_match);
   const video = step.media === "video";
   const layout = step.media === "layout";
-  const outOfDate = describeOutputs(dependents, rules.steps, numbering);
-  // What the outputs put out of date ask of the user again, such as a marked speaker on the new keyframe.
-  const asks = [...new Set(dependents.flatMap((each) => (each.asks ? [each.asks] : [])))];
+  // What a take there isn't yet puts out of date, and each take there is but the one in use, which keeps what was
+  // made from it.
+  const outOfDate = outOfDateWith(dependents, rules.steps, numbering);
+  const outOfDateBy = Object.fromEntries(
+    slot.takes
+      .filter((each) => each.number !== slot.selected)
+      .map((each) => [each.number, outOfDateWith(dependents, rules.steps, numbering, each.number)]),
+  );
   // How large a file uploaded as a take of it can be, and the words that say so.
   const upload = uploadLimit(rules, step.media);
   return (
@@ -405,6 +413,8 @@ export async function OutputDrawer({
         .map((each) => ({ key: outputKey(each), ...referenceParts(project, each.target) }))}
       slot={slot}
       costs={costs}
+      outOfDate={outOfDate}
+      outOfDateBy={outOfDateBy}
       madeFrom={Object.fromEntries(slot.takes.map((take) => [take.number, madeFromOf(names, take)]))}
       urls={urls}
       poster={poster ? takeUrl(project.id, slotOf(poster.step, poster.target), poster.selected) : null}
@@ -421,8 +431,6 @@ export async function OutputDrawer({
               possible: layout || (video ? (model?.max_change_seconds ?? 0) > 0 : (model?.max_reference_images ?? 0) > 0),
               model: model ? `${model.platform}/${model.id}` : null,
               maxSeconds: model?.max_change_seconds ?? 0,
-              dependents: outOfDate,
-              asks,
               maxChars: rules.max_change_chars,
               references: {
                 max: references.max,
@@ -448,11 +456,7 @@ export async function OutputDrawer({
       speakerPicture={marksSpeaker ? speakerPicture(project, statuses, posterStep?.name, picture, target) : undefined}
       foundSpeaker={foundSpeaker}
       crop={cropped?.match_shot ? cropInfo(project, rules, statuses, step.name, target, cropped.match_shot, numbering, foundCrop) : undefined}
-      cropping={
-        step.croppable
-          ? { aspect: aspectOf(project.aspect_ratio), minWidth: rules.min_crop_width, dependents: outOfDate, asks }
-          : undefined
-      }
+      cropping={step.croppable ? { aspect: aspectOf(project.aspect_ratio), minWidth: rules.min_crop_width } : undefined}
       views={layoutViews(project, rules, statuses, step, target, slot, numbering, script)}
       accept={rules.upload_extensions[step.media] ?? []}
       maxUploadBytes={upload.maxBytes}

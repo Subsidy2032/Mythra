@@ -2206,7 +2206,7 @@ class Pipeline:
             if selected != take:
                 reason = "no take is in use now" if selected is None else f"take {selected} is in use now"
             elif output_state(ctx, step, target)[0] in NEEDS_WORK:
-                reason = "it's out of date now, so it has to be written again"
+                reason = "it's out of date now"
             if reason is not None:
                 message = f"Take {take} of the script for {ctx.describe(target)} wasn't changed: {reason}"
                 raise StepNotReadyError(message, output=Action(ScriptStep.NAME, target), reason=reason)

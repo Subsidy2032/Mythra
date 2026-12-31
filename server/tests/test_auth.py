@@ -1,3 +1,4 @@
+import json
 import re
 
 import pytest
@@ -228,6 +229,53 @@ def test_a_login_not_sent_as_json_is_looked_at_all_the_same(client, users, alice
         assert "text_not_storable" not in left.text, unreadable[:10]
     assert asked == []
     assert log_in(client)
+
+
+def test_a_login_that_isnt_sent_as_json_is_refused_whatever_bytes_it_is(client, users, alice):
+    typed = json.dumps({"username": "alice", "password": PASSWORD}).encode()
+    # A route that takes JSON gets a body sent as anything else as it came, and refuses it: bytes that aren't text,
+    # which no answer could repeat, and a login typed out, whose password none should.
+    for headers in ({"Content-Type": "text/plain"}, {"Content-Type": "application/octet-stream"}, {}):
+        for sent in (b"\xff", typed):
+            # Starting as a guest reads its body before it says this isn't a demo.
+            for path in ("/auth/login", "/auth/guest"):
+                refused = client.post(path, content=sent, headers=headers)
+                assert refused.status_code == 422, (headers, sent, refused.content)
+                assert [(each["type"], each["loc"], sorted(each)) for each in refused.json()["detail"]] == [
+                    ("model_attributes_type", ["body"], ["loc", "msg", "type"])]
+                assert PASSWORD.encode() not in refused.content
+    # Sent as JSON, bytes that aren't text are a body that can't be read, which FastAPI answers itself.
+    unread = client.post("/auth/login", content=b"\xff", headers=JSON)
+    assert (unread.status_code, unread.json()) == (400, {"detail": "There was an error parsing the body"})
+    log_in(client)
+
+
+def test_a_login_nested_deeper_than_python_calls_is_refused_like_any_other(client, alice):
+    # Lists inside each other where the whole login goes, as its username, and in a field the API doesn't know.
+    logins = (b"%s", b'{"username": %s, "password": "p"}', b'{"x": %s}')
+
+    def nested(login: bytes, depth: int):
+        return client.post("/auth/login", content=login % (b"[" * depth + b"]" * depth), headers=JSON)
+
+    shallow = [nested(login, 1).json()["detail"] for login in logins]
+    assert [[(each["type"], each["loc"], sorted(each)) for each in detail] for detail in shallow] == [
+        [("model_attributes_type", ["body"], ["loc", "msg", "type"])],
+        [("string_type", ["body", "username"], ["loc", "msg", "type"])],
+        [("missing", ["body", "username"], ["loc", "msg", "type"]),
+         ("missing", ["body", "password"], ["loc", "msg", "type"]),
+         ("extra_forbidden", ["body", "x"], ["loc", "msg", "type"])],
+    ]
+    # However deep they go, the answer is the same, since it repeats none of them: under the depth Python's calls go
+    # to, about it, and well past it.
+    for depth in (990, 1000, 5000):
+        for login, detail in zip(logins, shallow, strict=True):
+            refused = nested(login, depth)
+            assert (refused.status_code, refused.json()["detail"]) == (422, detail), (depth, login)
+    # Too deep for the body to be read as JSON at all, which FastAPI answers itself.
+    for login in logins:
+        unread = nested(login, 200_000)
+        assert (unread.status_code, unread.json()) == (400, {"detail": "There was an error parsing the body"})
+    log_in(client)
 
 
 def test_store_raises_authentication_errors(users, alice):

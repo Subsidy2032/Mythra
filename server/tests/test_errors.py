@@ -12,8 +12,11 @@ from email.message import Message
 
 import pytest
 from conftest import Answer, CutOffAnswer, http_error, met
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from test_suggestions import DRAFT, kit_defaults  # noqa: F401 (a fixture)
 
+from server.api.app import _problems
 from server.clients.base_client import MissingApiKeyError, NotInstalledError, PlatformNotRunError
 from server.clients.byteplus_client import modelark_api
 from server.clients.elevenlabs_client import elevenlabs_api
@@ -31,6 +34,7 @@ from server.production.pipeline import StepFailedError
 from server.production.steps.base_step import StepError
 
 REF = "ab12cd"
+JSON = {"Content-Type": "application/json"}
 
 
 @pytest.fixture(autouse=True)
@@ -46,6 +50,15 @@ def logged(caplog):
 
 def records(caplog, message):
     return [record for record in caplog.records if record.getMessage() == message]
+
+
+def problems(refused) -> list[tuple[str, list]]:
+    """A refused request's problems, as (type, loc), once each is seen to have those and its msg and nothing more:
+    not what was sent."""
+    detail = refused.json()["detail"]
+    for each in detail:
+        assert set(each) == {"type", "loc", "msg"} and each["msg"], each
+    return [(each["type"], each["loc"]) for each in detail]
 
 
 def json_body(body) -> io.BytesIO:
@@ -740,9 +753,97 @@ def test_a_refused_request_has_a_reference_to_its_log_line_and_says_when_the_pag
 
     assert unknown.status_code == wrong.status_code == 422
     assert (unknown.json()["ref"], unknown.json()["outdated"], wrong.json()["outdated"]) == (REF, True, False)
-    # The problems are still FastAPI's, for whoever calls the API by hand.
+    # Where each problem is, for whoever calls the API by hand.
     assert unknown.json()["detail"][0]["loc"] == ["body", "titel"]
+    assert "Typo" not in unknown.text
     refused = records(logged, "request refused")
     assert [record.fields["outdated"] for record in refused] == [True, False]
     # Where each problem is and what it is; not what was sent, which can be a password.
     assert "body.titel" in refused[0].fields["error"] and "Typo" not in refused[0].fields["error"]
+
+
+def test_a_refused_request_says_where_and_whats_wrong_and_not_what_was_sent(client, project_id, logged):
+    secret = "a password nobody should read back"
+    # A value past its field's limit, in a body and in a path.
+    long = client.post("/auth/login", json={"username": "a" * 65, "password": secret})
+    assert (long.status_code, problems(long)) == (422, [("string_too_long", ["body", "username"])])
+    # The limit is said in words.
+    assert "64" in long.json()["detail"][0]["msg"]
+    assert {key: value for key, value in long.json().items() if key != "detail"} == {"ref": REF, "outdated": False}
+    no_scene = client.get(f"/projects/{project_id}/scenes/0")
+    assert (no_scene.status_code, problems(no_scene)) == (422, [("greater_than_equal", ["path", "scene"])])
+    # A field left out: FastAPI's own answer repeats everything sent beside it.
+    missing = client.post("/auth/login", json={"password": secret})
+    assert (missing.status_code, problems(missing)) == (422, [("missing", ["body", "username"])])
+    assert missing.json()["outdated"] is True
+    # A value as long as a request can be is answered as shortly as any.
+    huge = client.post("/auth/login", json={"username": "a" * 1_000_000, "password": secret})
+    assert (huge.status_code, huge.json()) == (422, long.json())
+    # A file where a form's text goes, which isn't read to say so.
+    picture = ("logo.png", b"not read", "image/png")
+    file = client.post(f"/projects/{project_id}/graphics", files={"name": picture, "file": picture})
+    assert (file.status_code, problems(file)) == (422, [("string_type", ["body", "name"])])
+    assert client.get(f"/projects/{project_id}").json()["graphics"] == []
+
+    for refused in (long, no_scene, missing, huge, file):
+        assert secret not in refused.text and "aaaa" not in refused.text and "not read" not in refused.text
+        assert len(refused.content) < 200
+    # The log line says the same of each: where it is and what's wrong.
+    said = [record.fields["error"] for record in records(logged, "request refused")]
+    assert [each.split(": ")[0] for each in said] == [
+        "body.username", "path.scene", "body.username", "body.username", "body.name"]
+    assert said[3] == said[0] and not any(secret in each for each in said)
+
+
+def test_a_number_json_doesnt_have_is_refused_like_any_value_the_api_doesnt_take(client, project_id):
+    project, scenes = f"/projects/{project_id}", f"/projects/{project_id}/scenes"
+    assert client.post(scenes, json={}).json() == {"number": 1}
+
+    def refused(method: str, path: str, body: object) -> tuple[list, bool]:
+        answer = client.request(method, path, content=json.dumps(body).encode(), headers=JSON)
+        assert answer.status_code == 422, (body, answer.text)
+        return problems(answer), answer.json()["outdated"]
+
+    # Python reads NaN, Infinity and -Infinity as numbers (and writes them so), and JSON can't write them back:
+    # wherever one is in a request that's refused, the answer says where the problem is as for any other value.
+    for number, past in ((float("nan"), "either"), (float("inf"), "less_than_equal"),
+                         (float("-inf"), "greater_than_equal")):
+        # Where a whole number, a number with limits, or text is expected.
+        assert refused("POST", scenes, {"target_seconds": number}) == (
+            [("finite_number", ["body", "target_seconds"])], False)
+        [(limit, where)], outdated = refused(
+            "PUT", scenes + "/1/edges", {"opening": {"fade_seconds": number}, "ending": {}})
+        # Which of a fade's two limits a NaN is past is pydantic's to say.
+        assert limit in ("less_than_equal", "greater_than_equal") and past in (limit, "either")
+        assert (where, outdated) == (["body", "opening", "fade_seconds"], False)
+        assert refused("PATCH", project, {"title": number}) == ([("string_type", ["body", "title"])], False)
+        # In a field the API doesn't know, as the whole body, and beside a field that's left out.
+        assert refused("PATCH", project, {"titel": number}) == ([("extra_forbidden", ["body", "titel"])], True)
+        assert refused("PATCH", project, number) == ([("model_attributes_type", ["body"])], False)
+        assert refused("POST", "/auth/login", {"password": "p", "x": number}) == (
+            [("missing", ["body", "username"]), ("extra_forbidden", ["body", "x"])], True)
+
+    # Nothing was changed.
+    assert [scene["number"] for scene in client.get(scenes).json()] == [1]
+    assert client.get(scenes + "/1").json()["editing"]["opening"] == {"fade_seconds": 0, "black_seconds": 0}
+    assert client.get(project).json()["title"] == "Test Movie"
+
+
+def test_a_problem_is_written_whatever_it_was_made_with():
+    error = RequestValidationError([
+        {"type": "value_error", "loc": ("body", "na\ud800me", 2), "msg": "Value error, no \udfff here",
+         "input": b"\xff", "ctx": {"error": ValueError("no")}},
+        {"type": "missing", "loc": ("body", "title"), "msg": "Field required", "input": float("nan")},
+        # What no problem of FastAPI's has: a part of where it is, or what's wrong, that isn't text or a whole number.
+        {"type": None, "loc": ("body", float("nan"), b"\xff", None), "msg": ValueError("no \ud800")},
+        {},
+    ])
+    written = _problems(error)
+    assert written == [
+        {"type": "value_error", "loc": ["body", "na\\ud800me", 2], "msg": "Value error, no \\udfff here"},
+        {"type": "missing", "loc": ["body", "title"], "msg": "Field required"},
+        {"type": "None", "loc": ["body", "nan", "b'\\xff'", "None"], "msg": "no \\ud800"},
+        {"type": "", "loc": [], "msg": ""},
+    ]
+    # As an answer is written: nothing JSON doesn't have.
+    assert json.loads(bytes(JSONResponse({"detail": written}).body)) == {"detail": written}

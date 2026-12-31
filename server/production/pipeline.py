@@ -1367,10 +1367,20 @@ class Pipeline:
         return self.store.load_scene(project_id, scene)
 
     @_logged
-    def new_scene(self, project_id: str, direction: str | None = None, target_seconds: int | None = None) -> int:
-        self.store.load_project(project_id)
+    def new_scene(
+        self,
+        project_id: str,
+        direction: str | None = None,
+        target_seconds: int | None = None,
+        *,
+        after: int | Literal["end"] | None = "end",
+    ) -> int:
+        """Add a scene to the story: directly after another, with None before the first, or at the end. Returns its
+        number. As when a scene is moved, nothing goes out of date but the whole film."""
+        self._context(project_id)
         number = self.store.next_scene_number(project_id)
-        self.store.save_scene(project_id, SceneState(number=number, direction=direction, target_seconds=target_seconds))
+        scene = SceneState(number=number, direction=direction, target_seconds=target_seconds)
+        self.store.save_scene(project_id, scene, after=after)
         _info("scene created", scene=number)
         return number
 

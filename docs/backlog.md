@@ -189,8 +189,7 @@ A scene's script is written from the summaries of the scenes before it, and stay
 Choosing another model for a step doesn't make its outputs stale unless the new model would get another request (`plan_hash` in `server/production/context.py`), so outputs made by the old model stay in use. Each take says which model made it, but nothing gathers them: the page could offer to remake a step's outputs that another model made, with its new one.
 
 ### More for the order of scenes
-A scene can be moved (Moving a scene in `docs/api.md`). Left for later:
-- **A new scene between two others.** It's added after the last, and moved from there before its script is written.
+A scene can be moved, and added between two others (Moving a scene in `docs/api.md`). Left for later:
 - **Telling a script what comes after it.** It's told the scenes before it, so one written between two others can use up what the next one shows. The later scenes' summaries in its prompt, to lead up to and not to tell, would need judging with a real model.
 - **Dragging the cards**, beside the dialog, which a keyboard and a touch screen need anyway; and moving several scenes at once.
 - **Downloads are named by the scene's number**, `scene-4` for what the page calls scene 1 once it was moved. By place, a video and captions saved before and after a move would have each other's names.

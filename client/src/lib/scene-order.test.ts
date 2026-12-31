@@ -22,6 +22,15 @@ it("lists the places a scene can be moved to, each but its own", () => {
   expect(placesFor(sceneOrder([scene(1)]), 1)).toEqual([]);
 });
 
+it("lists the places for a new scene, but the end, where it goes unless it's told otherwise", () => {
+  const listedNew = (chosen?: number | null) =>
+    placesFor(ORDER, null, chosen).map((place) => [place.after, placeLabel(place, "scene")]);
+  expect(listedNew()).toEqual([FIRST, AFTER_DAWN, AFTER_NOON]);
+  // After the last is another choice than the end: a scene added meanwhile comes after one, and before the other.
+  expect(listedNew(2)).toEqual([FIRST, AFTER_DAWN, AFTER_NOON, AFTER_THIRD]);
+  expect(placesFor([], null)).toEqual([]);
+});
+
 it("keeps the scene chosen, whatever became of it meanwhile", () => {
   // It's where it was to go already.
   expect(listed(1, 3)).toEqual([FIRST, AFTER_DAWN, AFTER_THIRD]);

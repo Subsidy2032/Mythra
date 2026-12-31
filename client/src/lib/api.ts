@@ -1569,19 +1569,21 @@ export function getNumbering(token: string, projectId: string): Promise<Numberin
 }
 
 /**
- * Adds a scene after the last one; direction says what happens in it, or with null, the story goes on. targetSeconds:
- * about how long it should run, or null to leave it to the story.
+ * Adds a scene to the story; direction says what happens in it, or with null, the story goes on. targetSeconds: about
+ * how long it should run, or null to leave it to the story. after: the scene it goes directly after, by number, or null
+ * for the first; left out, it goes at the end, whichever scene is last by then.
  */
 export async function createScene(
   token: string,
   projectId: string,
   direction: string | null,
   targetSeconds: number | null = null,
+  after?: number | null,
 ): Promise<number> {
   const created = await request<{ number: number }>(scenesPath(projectId), {
     method: "POST",
     token,
-    body: { direction, target_seconds: targetSeconds },
+    body: { direction, target_seconds: targetSeconds, after },
   });
   return created.number;
 }

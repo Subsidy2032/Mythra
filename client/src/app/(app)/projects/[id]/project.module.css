@@ -248,11 +248,21 @@
   font-size: 0.8rem;
 }
 
-/* No wider than its dialog, however long the summaries in it are. */
-.places select {
+/* What's said over the scenes, clear of the app's bar once it's scrolled to. */
+.lost {
+  scroll-margin-block: calc(var(--app-bar-height) + 24px) 24px;
+}
+
+/* A list of places, no wider than its dialog or the new scene's card however long the summaries in it are. */
+.places {
   width: 100%;
   min-width: 0;
   text-overflow: ellipsis;
+}
+
+.placeQuestion {
+  display: grid;
+  gap: 10px;
 }
 
 .scene,
@@ -377,7 +387,7 @@
   color: var(--muted);
 }
 
-/* The next scene: what should happen in it, then the button that adds it. */
+/* A new scene: what should happen in it and where it goes, then the button that adds it. */
 .newScene {
   gap: 12px;
   align-content: start;

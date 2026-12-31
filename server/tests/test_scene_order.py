@@ -133,6 +133,66 @@ def test_a_move_means_the_same_whatever_moved_meanwhile(pipeline, project_id):
     assert pipeline.scenes(project_id) == [3, 1, 4, 2]
 
 
+@pytest.mark.parametrize(("where", "expected"), [
+    ({"after": None}, [5, 1, 2, 3]),
+    ({"after": 1}, [1, 5, 2, 3]),
+    ({"after": 3}, [1, 2, 3, 5]),
+    ({}, [1, 2, 3, 5]),
+])
+def test_a_new_scene_is_added_where_its_told(pipeline, db_sessions, project_id, where, expected):
+    planned(pipeline, project_id, 4)
+    # The trash's keeps its place, and the new one's number isn't its.
+    pipeline.delete_scene(project_id, 4)
+
+    assert pipeline.new_scene(project_id, "Rain", 20, **where) == 5
+
+    assert pipeline.scenes(project_id) == expected
+    added = pipeline.load_scene(project_id, 5)
+    assert (added.direction, added.target_seconds) == ("Rain", 20)
+    pipeline.restore_scene(project_id, 4)
+    assert positions(db_sessions, project_id) == [1, 2, 3, 4, 5]
+
+
+def test_a_new_scene_after_one_that_isnt_there_isnt_added(pipeline, project_id):
+    planned(pipeline, project_id, 3)
+    pipeline.delete_scene(project_id, 2)
+
+    # One in the trash, one that never was, and the number the new one would have.
+    for after in (2, 9, 4):
+        with pytest.raises(SceneNotFoundError, match=r"^The scene it was to go after isn't there any more$"):
+            pipeline.new_scene(project_id, after=after)
+
+    assert pipeline.scenes(project_id) == [1, 3]
+    pipeline.restore_scene(project_id, 2)
+    assert pipeline.scenes(project_id) == [1, 2, 3]
+    assert pipeline.new_scene(project_id) == 4
+
+
+def test_a_new_scene_between_two_puts_nothing_of_theirs_out_of_date(pipeline, project_id, kit):
+    first = made_scene(pipeline, project_id, kit)
+    second = made_scene(pipeline, project_id, kit, line="He was home.")
+    make_film(pipeline, project_id)
+
+    def states() -> list[str]:
+        return [status.state for scene in (first, second) for status in pipeline.status(project_id, scene)]
+
+    before = states()
+
+    added = pipeline.new_scene(project_id, after=first)
+
+    assert states() == before
+    calls = len(kit.calls)
+    for scene in (first, second):
+        pipeline.run_all(project_id, scene)
+    assert len(kit.calls) == calls
+    # Its own script goes on from the first alone.
+    pipeline.run(project_id, added, "script")
+    assert "Story so far:\nScene 1: The hero arrives in town.\n\n" in kit.calls_of(ModelType.TEXT)[-1]
+    # And the film waits for it, between them.
+    assert set(film_states(pipeline, project_id).values()) == {"stale"}
+    assert pipeline.film(project_id)[0].message == "Scene 2 isn't put together yet"
+
+
 def test_a_restored_scene_has_the_place_it_had_among_the_others(pipeline, db_sessions, project_id):
     planned(pipeline, project_id, 4)
     pipeline.delete_scene(project_id, 2)
@@ -193,6 +253,7 @@ def test_an_edit_loaded_before_a_move_leaves_the_scene_where_it_went(pipeline, s
 @pytest.mark.parametrize(("beside", "expected"), [
     ("move", [5, 1, 4, 2]),
     ("add", [5, 1, 2, 4, 6]),
+    ("add between", [5, 1, 2, 6, 4]),
     ("delete", [5, 1, 2]),
     ("restore", [5, 1, 2, 3, 4]),
     ("delete for good", [5, 1, 2, 4]),
@@ -207,6 +268,7 @@ def test_no_scene_is_lost_or_doubled_by_another_change_at_once(
     others = {
         "move": lambda: live_pipeline.move_scene(live_project, 4, 1),
         "add": lambda: live_pipeline.new_scene(live_project),
+        "add between": lambda: live_pipeline.new_scene(live_project, after=2),
         "delete": lambda: live_pipeline.delete_scene(live_project, 4),
         "restore": lambda: live_pipeline.restore_scene(live_project, 3),
         "delete for good": lambda: live_pipeline.delete_scene_for_good(live_project, 3),
@@ -437,6 +499,25 @@ def test_moving_over_the_api(client, pipeline, queue, project_id):
     assert client.put(place.format(1), json={"after": None}).status_code == 409
 
     assert pipeline.scenes(project_id) == [3, 1]
+
+
+def test_adding_a_scene_between_two_over_the_api(client, pipeline, project_id):
+    planned(pipeline, project_id, 2)
+    scenes = f"/projects/{project_id}/scenes"
+
+    added = client.post(scenes, json={"direction": "Rain", "after": 1})
+    assert (added.status_code, added.json()) == (201, {"number": 3})
+    assert client.post(scenes, json={"after": None}).json() == {"number": 4}
+    # Left out, it's at the end, whichever scene is last by then.
+    assert client.post(scenes, json={}).json() == {"number": 5}
+    assert [scene["number"] for scene in client.get(scenes).json()] == [4, 1, 3, 2, 5]
+
+    refused = client.post(scenes, json={"after": 9})
+    assert (refused.status_code, refused.json()) == (
+        404, {"detail": "The scene it was to go after isn't there any more"})
+    for after in (0, 2**31, "end"):
+        assert client.post(scenes, json={"after": after}).status_code == 422, after
+    assert len(pipeline.scenes(project_id)) == 5
 
 
 def test_no_message_names_a_scene_by_the_number_its_kept_by(client, pipeline, store, project_id):

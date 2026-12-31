@@ -1,8 +1,9 @@
 """What the person making the film is told when something fails, and what the log gets instead.
 
 The person is told what they can act on: what to change, that trying again later may work, or, for what only whoever
-runs Mythra can fix, that it isn't them, with a reference to find the full story in the log by. What a provider or
-the code said in its own words goes to the log (see server/clients/errors.py for how providers' errors are sorted).
+runs Mythra can fix, that it isn't them, with a reference to find the full story in the log by. What a provider, a
+library or the code said in its own words goes to the log (see server/clients/errors.py for how providers' errors are
+sorted).
 """
 
 import secrets
@@ -41,8 +42,9 @@ def failure_of(error: BaseException) -> Failure:
     problem whose client gave advice, since the message says what to do (start Ollama, say). So is a model this process
     doesn't run (a demo's other platforms, a client whose libraries aren't installed): the reason is written for the
     person and says why. A StepError, and a ValueError, are problems with the project, written for the person (a shot
-    without a voice, a line too long for the model), and are told as they are; a ValueError may still be a bug, so it's
-    logged as one. Anything else is a problem in Mythra.
+    without a voice, a line too long for the model), and are told as they are; one that reads a model's reply has the
+    library's words for the log beside them (StepError.detail); a ValueError may still be a bug, so it's logged as one.
+    Anything else is a problem in Mythra.
     """
     detail = str(error) or type(error).__name__
     if isinstance(error, ProviderError):
@@ -52,7 +54,11 @@ def failure_of(error: BaseException) -> Failure:
             return Failure(error.message, detail, None, True)
         ref = new_reference()
         return Failure(f"{error.message} (ref {ref})", detail, ref, False)
-    if isinstance(error, (StepError, PlatformNotRunError)):
+    if isinstance(error, StepError):
+        # A step's words are for the person; where it has others for the log (a model's reply that isn't valid, problem
+        # by problem in the library's words), the log gets those.
+        return Failure(detail, error.detail or detail, None, True)
+    if isinstance(error, PlatformNotRunError):
         return Failure(detail, detail, None, True)
     ref = new_reference()
     if isinstance(error, ValueError):

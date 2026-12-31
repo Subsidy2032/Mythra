@@ -21,6 +21,7 @@ from server.production.steps.base_step import (
     Step,
     StepError,
     StepOutput,
+    invalid_reply,
     json_reply,
 )
 from server.production.steps.set_step import COORDINATES, content_change_prompt
@@ -212,4 +213,4 @@ def parse_staging(reply: str) -> Staging:
     try:
         return Staging.model_validate(json_reply(reply, "staging"))
     except pydantic.ValidationError as error:
-        raise StepError(f"The model's staging isn't valid: {error}") from error
+        raise invalid_reply("staging", error, {"extras": "extra", "props": "prop"}) from error

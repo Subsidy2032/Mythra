@@ -12,10 +12,13 @@ before it can run is its needs().
 """
 
 import json
+import re
 from abc import ABC, abstractmethod
-from collections.abc import Collection
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, get_args
+
+import pydantic
 
 from server.clients.payloads import ImageInput, MusicInput, SoundInput, VideoInput
 from server.clients.usage import Size
@@ -37,7 +40,13 @@ SOUND_KINDS: tuple[SoundKind, ...] = get_args(SoundKind)
 
 
 class StepError(Exception):
-    """A step can't build its request, or its output is unusable."""
+    """A step can't build its request, or its output is unusable. Its words are what the person making the film is
+    told; detail, where it has one, is what the log gets in their place (failure_of in server/production/failures.py):
+    what a library said of a model's reply, which the words leave out."""
+
+    def __init__(self, message: str, *, detail: str | None = None) -> None:
+        super().__init__(message)
+        self.detail = detail
 
 
 @dataclass(frozen=True)
@@ -311,7 +320,8 @@ class LineMaker(ABC):
 
 def json_reply(reply: str, what: str) -> object:
     """A text model's JSON reply (what: what it is, such as "script", for the error), tolerating a surrounding Markdown
-    code fence, raising StepError for one that isn't JSON."""
+    code fence, raising StepError for one that isn't JSON: the person is told that much; the log, where the reading
+    stopped, in the reader's words."""
     text = reply.strip()
     if text.startswith("```"):
         text = text.split("\n", 1)[1] if "\n" in text else ""
@@ -319,7 +329,145 @@ def json_reply(reply: str, what: str) -> object:
     try:
         return json.loads(text)
     except json.JSONDecodeError as error:
-        raise StepError(f"The model's {what} isn't JSON: {error}") from error
+        said = f"The model's {what} isn't JSON"
+        raise StepError(said, detail=f"{said}: {error}") from error
+
+
+# How many of the problems of a model's reply the person is told, and how many the log is; the rest are counted.
+TOLD_PROBLEMS = 2
+LOGGED_PROBLEMS = 10
+# The longest a name the model wrote is repeated (a field nothing has, a mapping's key), and the longest the words
+# about one problem are where they aren't Mythra's (a record's own rule, the library's in the log).
+NAME_CHARACTERS = 40
+WORDS_CHARACTERS = 200
+
+# What's wrong with a value in a model's reply, by pydantic's name for the kind of problem, in words that follow the
+# value's place ("Shot 2's seconds isn't a number"). A limit in them is the rule's, never what the model wrote. A kind
+# that isn't here "can't be used", and the log has the library's words for it.
+_WRONG = {
+    "missing": "is missing",
+    "string_type": "isn't text",
+    "bool_type": "isn't true or false",
+    "bool_parsing": "isn't true or false",
+    "list_type": "isn't a list",
+    "tuple_type": "isn't a list",
+    "dict_type": "isn't a JSON object",
+    "model_type": "isn't a JSON object",
+    # Infinity and NaN are numbers to JSON as Python reads it, and aren't ones a record takes (see Record).
+    "finite_number": "isn't a number",
+    "float_type": "isn't a number",
+    "float_parsing": "isn't a number",
+    "int_type": "isn't a whole number",
+    "int_parsing": "isn't a whole number",
+    "int_from_float": "isn't a whole number",
+    "string_pattern_mismatch": "isn't written as it has to be",
+    "string_too_long": "is longer than {max_length} characters",
+    "greater_than": "has to be more than {gt}",
+    "greater_than_equal": "has to be at least {ge}",
+    "less_than": "has to be less than {lt}",
+    "less_than_equal": "has to be at most {le}",
+    "literal_error": "has to be {expected}",
+}
+_CANT_BE_USED = "can't be used"
+# What pydantic ends a problem's place with when it's a mapping's key that can't be one, not what's under the key.
+_KEY = "[key]"
+
+
+def invalid_reply(
+    what: str,
+    error: pydantic.ValidationError,
+    entries: Mapping[str, str] | None = None,
+    within: Sequence[int | str] = (),
+) -> StepError:
+    """The StepError for a text model's reply that is JSON but not a valid `what` ("script", "set").
+
+    The person is told where its first problems are and what's wrong with each, as its step's other messages would
+    say it, and how many more there are: "The model's script isn't valid: summary is missing; Shot 2's seconds isn't a
+    number; and 3 more problems". entries says what an entry of each list is called ({"shots": "Shot"}); another
+    list's goes by the list's name ("characters 2"). within is where the value that was read sits in the reply, for
+    one read a part at a time (a changed script's shot).
+
+    The log gets the library's words for each of the first problems, by its place as the reply has it ("shots.1.seconds:
+    Input should be a valid number"). Neither repeats a value the model wrote, which can be as long as its reply: only
+    a name it gave (a field nothing has, a mapping's key), cut short, and what a record's own rule names in its words
+    (a sign, by the name the record holds it to)."""
+    found = error.errors(include_url=False, include_input=False)
+    told = [
+        _told((*within, *problem["loc"]), problem["type"], problem["msg"], problem.get("ctx", {}), entries or {})
+        for problem in found[:TOLD_PROBLEMS]
+    ]
+    if len(found) > TOLD_PROBLEMS:
+        more = len(found) - TOLD_PROBLEMS
+        told.append(f"and {more} more problem{'' if more == 1 else 's'}")
+    logged = [_logged((*within, *problem["loc"]), problem["msg"]) for problem in found[:LOGGED_PROBLEMS]]
+    if len(found) > LOGGED_PROBLEMS:
+        logged.append(f"and {len(found) - LOGGED_PROBLEMS} more")
+    said = f"The model's {what} isn't valid: "
+    return StepError(said + "; ".join(told), detail=said + "; ".join(logged))
+
+
+def _told(
+    loc: Sequence[int | str], kind: str, words: str, limits: Mapping[str, Any], entries: Mapping[str, str]
+) -> str:
+    """One problem of a model's reply as the person is told it: where it is, and what's wrong."""
+    if kind == "extra_forbidden" and loc:
+        # Its place ends in the name the model gave the field.
+        name = _cut(str(loc[-1]), NAME_CHARACTERS)
+        return f"{_place(loc[:-1], entries) or 'it'} has a field it doesn't take, {name!r}"
+    if len(loc) > 1 and loc[-1] == _KEY:
+        # The key is the place, as the person sees it.
+        loc = loc[:-1]
+    place = _place(loc, entries)
+    if kind == "value_error":
+        # A rule of the record's own, which says what's wrong in its own words (a sign cut from outside its image).
+        rule = _cut(words.removeprefix("Value error, "), WORDS_CHARACTERS)
+        return f"{place}: {rule}" if place else rule
+    # A limit that's a whole number is written as one, whichever way the rule has it ("more than 0", not "0.0").
+    whole = {name: int(limit) if isinstance(limit, float) and limit.is_integer() else limit
+             for name, limit in limits.items()}
+    try:
+        wrong = _WRONG.get(kind, _CANT_BE_USED).format(**whole)
+    except (LookupError, TypeError, ValueError):
+        wrong = _CANT_BE_USED
+    return f"{place or 'it'} {wrong}"
+
+
+def _logged(loc: Sequence[int | str], words: str) -> str:
+    """One problem of a model's reply as the log has it: its place as the reply has it, and the library's words."""
+    where = ".".join(_cut(str(part), NAME_CHARACTERS) for part in loc)
+    return f"{where}: {_cut(words, WORDS_CHARACTERS)}" if where else _cut(words, WORDS_CHARACTERS)
+
+
+def _place(loc: Sequence[int | str], entries: Mapping[str, str]) -> str:
+    """Where a problem is, as people say it: a list's entry by its number from 1, as shots are numbered ("Shot 2",
+    "characters 1"), what's its own after "'s", and a name inside a name after a dot ("music.needed", as the script's
+    own messages write it). Empty for the reply as a whole."""
+    said, after_entry = "", False
+    for at, part in enumerate(loc):
+        if isinstance(part, int):
+            before = loc[at - 1] if at else None
+            name = f"{entries.get(before) or _name(before)} {part + 1}" if isinstance(before, str) else str(part + 1)
+        elif at + 1 < len(loc) and isinstance(loc[at + 1], int):
+            # A list's name, said with the number after it.
+            continue
+        else:
+            name = _name(part)
+        said += ("'s " if after_entry else "." if said else "") + name
+        after_entry = isinstance(part, int)
+    return said
+
+
+def _name(name: str) -> str:
+    """A name on the way to a problem: as it is when it's plain letters, digits, _ and -, as a record's fields and IDs
+    are; anything else is the model's, and is quoted, cut short, with what doesn't print written out."""
+    plain = len(name) <= NAME_CHARACTERS and re.fullmatch(r"[A-Za-z0-9_-]+", name)
+    return name if plain else repr(_cut(name, NAME_CHARACTERS))
+
+
+def _cut(text: str, longest: int) -> str:
+    """Text whole when it has at most longest characters, or else its first longest and then how many more it had
+    ("[468 more]")."""
+    return text if len(text) <= longest else f"{text[:longest]}[{len(text) - longest} more]"
 
 
 def plan_size(plan: Plan) -> Size | None:

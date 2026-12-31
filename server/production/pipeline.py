@@ -2360,7 +2360,8 @@ class Pipeline:
             )
         except StepError as error:
             costs.record_take(self.ledger, ctx, step, target, None, kind="change")
-            log_event(logger, logging.WARNING, "take change failed", seconds=_since(started), error=str(error))
+            log_event(logger, logging.WARNING, "take change failed", seconds=_since(started),
+                      error=failure_of(error).detail)
             message = f"Changing take {take} of the script for {ctx.describe(target)} failed: {error}"
             raise StepFailedError(message) from error
         prepared.rules = list(ctx.project.rules) if len(chosen) == len(script.shots) else script.rules
@@ -2402,7 +2403,8 @@ class Pipeline:
             content = step.changed_content(ctx, target, reply)
         except StepError as error:
             costs.record_take(self.ledger, ctx, step, target, None, kind="change")
-            log_event(logger, logging.WARNING, "take change failed", seconds=_since(started), error=str(error))
+            log_event(logger, logging.WARNING, "take change failed", seconds=_since(started),
+                      error=failure_of(error).detail)
             raise StepFailedError(
                 f"Changing take {take} of the {step.LABEL.lower()} for {ctx.describe(target)} failed: {error}"
             ) from error

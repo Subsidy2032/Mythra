@@ -5,6 +5,7 @@ the picture it's asked to work on, as an image model that edits keeps what it is
 
 import itertools
 import json
+import logging
 import threading
 from decimal import Decimal
 
@@ -12,6 +13,7 @@ import numpy as np
 import pytest
 from conftest import ClockedWorker, produce, rate_limited, script_dict, shot, states
 from sqlalchemy import select
+from test_replies import logged, records  # noqa: F401 (a fixture)
 
 from server.clients.errors import ProviderError
 from server.clients.mock_client.mock_text_client import _SET, SET_PROMPT_OPENING, STAGING_PROMPT_OPENING, staging_for
@@ -37,6 +39,7 @@ from server.production.staging import (
     seen_from,
 )
 from server.production.steps import set_step, staging_step
+from server.production.steps.base_step import StepError
 from server.production.target import Action, Target
 
 # A small room with one red box in the middle, and a camera by the entrance looking at it.
@@ -563,6 +566,63 @@ def test_a_model_staging_that_doesnt_fit_fails(pipeline, project_id, kit):
     scene = staged_project(pipeline, project_id, kit, staging=without_cameras)
     with pytest.raises(StepFailedError, match="Shot 1 has no camera"):
         produce(pipeline, project_id, scene)
+
+
+def test_a_models_set_or_staging_that_isnt_valid_says_where():
+    with pytest.raises(StepError) as refused:
+        set_step.parse_set(json.dumps(_SET | {"room": {"width": 4.0}}))
+    assert (str(refused.value), refused.value.detail) == (
+        "The model's set isn't valid: room.depth is missing; room.height is missing",
+        "The model's set isn't valid: room.depth: Field required; room.height: Field required",
+    )
+
+    lying = {"location": "town", "extras": [{"name": "patron 1", "position": [1, 1], "pose": "lying"}]}
+    with pytest.raises(StepError) as refused:
+        staging_step.parse_staging(json.dumps(lying))
+    assert (str(refused.value), refused.value.detail) == (
+        "The model's staging isn't valid: extra 1's pose has to be 'standing' or 'sitting'",
+        "The model's staging isn't valid: extras.0.pose: Input should be 'standing' or 'sitting'",
+    )
+
+
+def test_a_set_made_or_a_staging_changed_into_one_that_isnt_valid_fails_with_those_words(
+    pipeline, project_id, kit, logged  # noqa: F811 (the fixture)
+):
+    scene = staged_project(pipeline, project_id, kit)
+    pipeline.run(project_id, scene, "script")
+    pipeline.generate_asset(project_id, "location", "town")
+    answer = kit.handlers[ModelType.TEXT]
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(_SET | {"room": {"width": 4.0}})
+
+    told = "The model's set isn't valid: room.depth is missing; room.height is missing"
+    with pytest.raises(StepFailedError) as failed:
+        pipeline.generate_asset(project_id, "location", "town", step="set")
+    assert str(failed.value) == f"Set failed for location Town: {told}"
+    assert pipeline.asset_slot(project_id, "location", "town", step="set").error == told
+    [step] = records(logged, "step failed")
+    assert (step.levelno, step.fields["error"]) == (
+        logging.WARNING, "The model's set isn't valid: room.depth: Field required; room.height: Field required",
+    )
+
+    kit.handlers[ModelType.TEXT] = answer
+    produce(pipeline, project_id, scene)
+    staging = pipeline.staging_of(project_id, scene)
+    lying = staging.model_dump(mode="json")
+    lying["cast"][0]["pose"] = "lying"
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(lying)
+    action = pipeline.change_action(project_id, scene, "staging", 1, change="Hero lies down")
+    with pytest.raises(StepFailedError) as failed:
+        pipeline.change_take(project_id, scene, action, take=1, change="Hero lies down")
+    assert str(failed.value) == (
+        "Changing take 1 of the staging for scene 1 failed: The model's staging isn't valid: cast 1's pose has to be "
+        "'standing' or 'sitting'"
+    )
+    [change] = records(logged, "take change failed")
+    assert (change.levelno, change.fields["error"]) == (
+        logging.WARNING, "The model's staging isn't valid: cast.0.pose: Input should be 'standing' or 'sitting'",
+    )
+    assert not change.exc_info and "ref" not in change.fields
+    assert pipeline.staging_of(project_id, scene) == staging
 
 
 def test_a_place_without_a_set_is_drawn_as_without_staging(pipeline, project_id, kit):

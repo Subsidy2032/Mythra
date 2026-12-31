@@ -251,6 +251,9 @@ export function editsWait(jobs: Job[]): boolean {
 /** Why a control is disabled while editsWait. */
 export const EDITS_WAIT = "Wait until the script being written is done";
 
+/** Why deleting a scene or the project waits, while something in it is being made (makingInScene, makingAny). */
+export const MAKING = "Wait until what's being made in it is done";
+
 /**
  * The job that is writing the scene's script now, or null: one of the scene's that is making an exclusive step's output
  * (see editsWait), whether it writes the script again or changes a take of it.
@@ -312,6 +315,11 @@ export function makingInScene(jobs: Job[], scene: number): boolean {
   return jobs.some(
     (job) => job.status === "running" && job.current.some((each) => each.scene === scene || isProject(each)),
   );
+}
+
+/** Whether a job is making any of the project's outputs now, so deleting the project waits. */
+export function makingAny(jobs: Job[]): boolean {
+  return jobs.some((job) => job.status === "running" && job.current.length > 0);
 }
 
 /** Whether a target is the project itself (the whole film's outputs): in no scene, and no asset. */

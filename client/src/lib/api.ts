@@ -45,6 +45,20 @@ export type ProjectSummary = {
   workflow_name: string;
 };
 
+/** A project in the trash as GET /trash/projects lists it, the last deleted first. */
+export type TrashedProject = {
+  id: string;
+  title: string;
+  names: Names;
+  // Without those in its own trash.
+  scenes: number;
+  // What was spent on it in all, in this currency.
+  currency: string;
+  spent: Spent;
+  // When it's deleted for good.
+  trashed_until: string;
+};
+
 /** A character, location or prop in the project's bible. */
 export type BibleEntry = {
   id: string;
@@ -929,7 +943,7 @@ export type ProjectRules = {
   // How many rules a project can have, and the longest one.
   max_rules: number;
   max_rule_chars: number;
-  // How many days a deleted scene stays in the project's trash, to be restored.
+  // How many days a deleted project stays in the trash, and a deleted scene in its project's, to be restored.
   trash_days: number;
   // The longest a transition or a scene's fade can be, and the longest black held before or after a scene.
   max_transition_seconds: number;
@@ -1239,6 +1253,16 @@ export function setProjectWorkflow(
 /** Moves a project to the trash, with everything made for it, and stops its jobs. A guest's is deleted for good. */
 export function deleteProject(token: string, projectId: string): Promise<void> {
   return request(`/projects/${encodeURIComponent(projectId)}`, { method: "DELETE", token });
+}
+
+/** The projects in the trash, the last deleted first; for a guest, those they created. */
+export function listTrashedProjects(token: string): Promise<TrashedProject[]> {
+  return request("/trash/projects", { token });
+}
+
+/** Takes a project out of the trash, as it was. Its jobs stay stopped. */
+export function restoreTrashedProject(token: string, projectId: string): Promise<void> {
+  return request(`/trash/projects/${encodeURIComponent(projectId)}/restore`, { method: "POST", token });
 }
 
 /** Deletes a project in the trash for good, with its takes and files. */

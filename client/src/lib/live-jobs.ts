@@ -48,14 +48,14 @@ export const refusalOf = (status: number): Refusal | null =>
 /**
  * Whether the page asks again by itself, in a moment, after a check that brought nothing to go on from. refusal: what
  * it knew of the session as it asked. status: the answer's; null when there was none, as when the request failed.
- * Never after a refusal (refusalOf): the same would come again. With a session, after anything else, as it always
- * has. While the session is refused, only after what says nothing of it and may pass: no answer, one that can't be
+ * Never after a refusal (refusalOf) or for a project that isn't there (404), such as one deleted elsewhere: the same
+ * would come again. With a session, after anything else, as it always has. While the session is refused, only after what says nothing of it and may pass: no answer, one that can't be
  * read, or the failure of a server on the way (5xx), since a person who has logged in again elsewhere would otherwise
- * wait for a check that never comes. Another answer (4xx) is about what was asked, such as a 404 for a project that
- * isn't the person's any more, and would come again too.
+ * wait for a check that never comes. Another answer (4xx) is about what was asked, and would come again too.
  */
 export const asksAgain = (refusal: Refusal | null, status: number | null): boolean =>
-  status === null || (!refusalOf(status) && (refusal === null || status < 400 || status >= 500));
+  status === null ||
+  (!refusalOf(status) && status !== 404 && (refusal === null || status < 400 || status >= 500));
 
 /** What's known of the project's jobs. */
 export type FollowedJobs = {

@@ -281,14 +281,31 @@ test("a save sent again after it stopped halfway adds nothing twice, and keeps w
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(formError(page)).toContainText("Changes before it were saved");
   await call("POST", "/projects/night-signal/characters", { data: { name: "Jonah", description: "Her brother" } });
+  // The script shows the harbour at night too, and its picture is made.
+  const file = { name: "night.png", mimeType: "image/png", buffer: await png() };
+  await call("POST", "/projects/night-signal/assets/location/harbour/images", { data: { label: "Night" } });
+  await call("POST", "/projects/night-signal/assets/location/harbour/takes?image=night", { multipart: { file } });
   await moveJobs(request, "finish");
 
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page).toHaveURL("/projects/night-signal");
   const [project] = (await apiState(request)).projects;
   expect(project.locations.map(({ id }: { id: string }) => id)).toEqual(["lighthouse", "harbour"]);
+  expect(Object.keys(project.images)).toContain("location/harbour/night");
   expect(project.characters.map(({ id }: { id: string }) => id)).toEqual(["mara", "jonah"]);
   expect(project.rules).toEqual(["Nobody smiles."]);
+});
+
+test("the edit form doesn't say that an image is kept of a character removed from it", async ({ page, request }) => {
+  const call = await savedProject(request);
+  await voicesQueued(call, request);
+  await moveJobs(request, "start");
+  await openEditor(page);
+  await page.getByRole("group", { name: "Character 1" }).getByRole("button", { name: "Remove character" }).click();
+  await call("POST", "/projects/night-signal/assets/character/mara/images", { data: { label: "Behind" } });
+  await call("POST", "/projects/night-signal/characters", { data: { name: "Jonah", description: "Her brother" } });
+  await moveJobs(request, "finish");
+  await expect(page.getByText(/kept when you save/)).toHaveText("Added since this was opened, and kept when you save: Jonah.");
 });
 
 /**

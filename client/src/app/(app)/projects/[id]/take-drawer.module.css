@@ -750,6 +750,9 @@ button.input {
 .compareWindow {
   display: grid;
   gap: 16px;
+  align-content: start;
+  /* On a phone the dialog is as high as the screen, and a tap under the takes isn't one on the backdrop. */
+  min-height: 100%;
   padding: 20px 24px 24px;
 }
 
@@ -811,6 +814,16 @@ button.input {
   }
 
   .compareWindow {
-    padding: 18px 16px;
+    padding: 0 16px 18px;
+  }
+
+  /* The way out stays in sight as the takes, one under another, are scrolled. */
+  .compareWindow > .header {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    margin: 0 -16px;
+    padding: 18px 16px 12px;
+    background: var(--surface);
   }
 }

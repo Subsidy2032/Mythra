@@ -10,7 +10,7 @@ import { MOST_COMPARED, takesToCompare } from "@/lib/takes";
 
 import { chooseTake, type Output } from "./take-actions";
 import styles from "./take-drawer.module.css";
-import { useRun } from "./use-run";
+import type { useRun } from "./use-run";
 
 /** Pauses what plays on the page, but for the player given, so one take is heard at a time. */
 function pauseOthers(playing?: HTMLMediaElement) {
@@ -22,10 +22,11 @@ function pauseOthers(playing?: HTMLMediaElement) {
 /**
  * An output's takes beside each other, over the take panel, to choose between them: each one's picture or player, how
  * it was made (describe, the panel's own words), and "Use take N", with what that puts out of date (outOfDateBy, as in
- * TakeDrawer). Using one closes it, back to the panel; when it can't be used, it stays open and says why. Up to
- * MOST_COMPARED are shown at once, and with more than two takes, which are is chosen above them. looked: the take the
- * panel shows. tall: the project's pictures are upright, so two fit beside each other on a phone. disabled, with why in
- * disabledTitle: edits wait.
+ * TakeDrawer). Using one closes it, back to the panel; when it can't be used, it stays open and says why under that
+ * take. Up to MOST_COMPARED are shown at once, and with more than two takes, which are is chosen above them. looked: the
+ * take the panel shows. running: the panel's own way to run what's asked, so the panel waits with it, and tells what
+ * failed once this is closed. tall: the project's pictures are upright, so two fit beside each other on a phone. waits:
+ * why no take can be used now, if none can.
  *
  * It's rendered beside the panel's dialog, never inside it: React hands a dialog's close event on to what's around it,
  * though the browser doesn't, so closing this one would close the panel too.
@@ -40,9 +41,9 @@ export function CompareTakes({
   urls,
   describe,
   outOfDateBy,
+  running,
   tall,
-  disabled,
-  disabledTitle,
+  waits,
   onClose,
 }: {
   projectId: string;
@@ -54,14 +55,16 @@ export function CompareTakes({
   urls: Record<number, string>;
   describe: (take: Take) => string;
   outOfDateBy: Record<number, OutOfDate | null>;
+  running: ReturnType<typeof useRun>;
   tall: boolean;
-  disabled: boolean;
-  disabledTitle?: string;
+  waits?: string;
   onClose: () => void;
 }) {
   const { takes, selected } = slot;
   const dialog = useRef<HTMLDialogElement>(null);
-  const { pending, error, run } = useRun();
+  const { pending, error, run } = running;
+  // The last take "Use take N" was pressed for, which what went wrong is told under.
+  const [asked, setAsked] = useState<number | null>(null);
   const [shown, setShown] = useState(() => takesToCompare(takes, selected, looked));
 
   useEffect(() => {
@@ -111,6 +114,7 @@ export function CompareTakes({
                   onClick={() => toggle(number)}
                 >
                   Take {number}
+                  {number === selected && <span className={styles.inUse}>In use</span>}
                 </button>
               );
             })}
@@ -120,9 +124,9 @@ export function CompareTakes({
           </div>
         )}
 
-        {error && (
-          <p className={controls.error} role="alert">
-            {error}
+        {waits && (
+          <p className={styles.costNote} role="status">
+            {waits}.
           </p>
         )}
 
@@ -144,14 +148,22 @@ export function CompareTakes({
                     <button
                       type="button"
                       className={controls.primary}
-                      disabled={pending || disabled}
-                      title={disabledTitle}
-                      // Closed rather than only taken off the page, so the focus goes back to where it was opened from.
-                      onClick={() => run(() => chooseTake(projectId, output, number), () => dialog.current?.close())}
+                      disabled={pending || !!waits}
+                      title={waits}
+                      onClick={() => {
+                        setAsked(number);
+                        // Closed rather than only taken off the page, so the focus goes back to where it was opened from.
+                        run(() => chooseTake(projectId, output, number), () => dialog.current?.close());
+                      }}
                     >
                       <Icon name="check" size={16} />
                       Use take {number}
                     </button>
+                  )}
+                  {error && number === asked && !pending && (
+                    <p className={controls.error} role="alert">
+                      {error}
+                    </p>
                   )}
                   {takeNotices(outOfDate ? { take: number, outOfDate } : null, null).map((notice) => (
                     <p key={notice} className={styles.costNote} data-testid="take-dependents">

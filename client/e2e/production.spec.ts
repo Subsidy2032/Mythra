@@ -1035,6 +1035,27 @@ test('a "Stop" the API answers for no job says so, and doesn\'t load the page ag
   ]);
 });
 
+test('"Stop" can\'t be asked twice while the page hasn\'t heard that the jobs were asked', async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
+  await moveJobs(request, "start");
+  await openScene(page);
+  await expect(jobsBar(page)).toContainText("Voice · Scene 1, Shot 1");
+  // No check tells the page, and the answer to "Stop" waits.
+  await page.route(CHECKS, (route) => route.abort());
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  await page.route(/\/live\/[^/]+\/stop/, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await jobsBar(page).getByRole("button", { name: "Stop" }).click();
+  await expect(jobsBar(page).getByRole("button", { name: "Stopping…" })).toBeDisabled();
+  answer();
+  await page.unroute(CHECKS);
+  await expect(jobsBar(page).getByRole("button", { name: "Stopping once these finish…" })).toBeDisabled();
+});
+
 test('a "Stop" that doesn\'t reach the client\'s server says so, and can be asked again', async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "voice" } });
@@ -1064,7 +1085,7 @@ test('what a "Stop" couldn\'t do isn\'t said beside the session\'s end', async (
   const told = jobsBar(page).getByRole("alert");
   await expect(told).toHaveText("The job couldn't be asked to stop. Try again in a moment.");
 
-  // The next check is refused: "Stop" would only lead to the login page, so the bar says that alone.
+  // The next check is refused: another "Stop" would be too, so the bar says that alone.
   await endSession(context, request);
   await expect(told).toHaveText(SESSION_ENDED);
 });
@@ -1559,21 +1580,32 @@ test("of more takes than fit, the one in use and the newest are compared first, 
   await expect(toggle(2)).toBeDisabled();
 });
 
-test("a take that can't be used from the comparison says why there", async ({ page, request }) => {
+test("a take that can't be used from the comparison says why under it, on a phone too", async ({ page, request }) => {
   const call = await project(request, { scripted: true });
   await produceScene(call, request);
-  await uploadTakes(call, "keyframe/takes?shot=shot_02", 1);
+  await uploadTakes(call, "keyframe/takes?shot=shot_02", 3);
+  await call("PUT", "/projects/night-signal/scenes/1/slots/keyframe/selected?shot=shot_02", { data: { take: 1 } });
+  await page.setViewportSize({ width: 390, height: 844 });
   await openScene(page);
-  await shots(page).nth(2).getByRole("link", { name: "Keyframe: Done, take 2" }).click();
+  await page.goto("/projects/night-signal/scenes/1?output=keyframe/shot_02");
   await drawer(page).getByRole("button", { name: "Compare takes" }).click();
-  await expect(compared(page, 1)).toBeVisible();
+  await expect(compared(page, 4)).toBeVisible();
 
   // The script starts being written again elsewhere, which the page, with no job to follow, doesn't know yet.
   await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "script" } });
   await moveJobs(request, "start");
-  await compared(page, 1).getByRole("button", { name: "Use take 1" }).click();
-  await expect(comparing(page).getByRole("alert")).toContainText("nothing else can be changed until it's done");
-  await expect(compared(page, 2)).toContainText("In use");
+  await compared(page, 4).getByRole("button", { name: "Use take 4" }).click();
+  const told = compared(page, 4).getByRole("alert");
+  await expect(told).toContainText("nothing else can be changed until it's done");
+  await expect(told).toBeInViewport();
+  await expect(comparing(page).getByRole("group", { name: "Takes shown" }).getByRole("button", { name: "Take 1" })).toContainText("In use");
+  // The page knows of the job now, and the comparison why no take can be used meanwhile.
+  await expect(comparing(page).getByRole("status")).toHaveText("Wait until the script being written is done.");
+  await expect(compared(page, 2).getByRole("button", { name: "Use take 2" })).toBeDisabled();
+
+  // Closed, the panel tells it too.
+  await comparing(page).getByRole("button", { name: "Close" }).click();
+  await expect(drawer(page).getByRole("alert")).toContainText("nothing else can be changed until it's done");
 });
 
 test("of the sounds compared, one plays at a time", async ({ page, request }) => {
@@ -1603,6 +1635,11 @@ test("of the sounds compared, one plays at a time", async ({ page, request }) =>
   await players[1].evaluate(play);
   await expect.poll(() => players[0].evaluate(paused)).toBe(true);
   expect(await players[1].evaluate(paused)).toBe(false);
+
+  // On a phone the comparison is as high as the screen: a tap under the takes isn't one beside it.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.mouse.click(195, 800);
+  await expect(comparing(page)).toBeVisible();
 });
 
 test("a video take is changed with reference images: those it was made from first, others from a menu", async ({

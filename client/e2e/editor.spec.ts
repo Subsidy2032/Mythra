@@ -301,6 +301,11 @@ test("a dragged effect catches on a cut, unless Ctrl is held", async ({ page, re
   await gull.focus();
   await gull.press("ArrowRight");
   await expect(start).toHaveValue("2.72");
+
+  // Nor does a click that shakes catch: under 3 pixels, nothing moves.
+  await pull(page, gull, 2);
+  await page.mouse.up();
+  await expect(start).toHaveValue("2.72");
 });
 
 test("a dragged effect catches on the playhead", async ({ page, request }) => {

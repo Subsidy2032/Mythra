@@ -6,8 +6,10 @@ import { getCurrentUser, getDemo } from "@/lib/session";
 
 import styles from "./layout.module.css";
 
-/** The logged-in pages (not login or change-password): the app bar over the page, lit from above, and the one dialog that asks
- * before a form with unsaved changes is left. */
+/**
+ * The logged-in pages (not login or change-password): the app bar over the page, lit from above, and the one dialog that
+ * asks before a form with unsaved changes is left.
+ */
 export default async function AppLayout({ children }: LayoutProps<"/">) {
   const [theme, demo, user] = await Promise.all([getChosenTheme(), getDemo(), getCurrentUser()]);
   return (

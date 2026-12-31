@@ -30,7 +30,7 @@ from server.production.models import (
 )
 from server.production.names import names
 from server.production.staging import describe_set
-from server.production.steps.base_step import Plan, Step, StepError, StepOutput, json_reply
+from server.production.steps.base_step import Plan, Step, StepError, StepOutput, invalid_reply, json_reply
 from server.production.steps.reference_image_step import must_match, picture_steps
 from server.production.steps.staged import sets_in_use
 from server.production.steps.tracks import track_kind, track_steps
@@ -300,13 +300,21 @@ def _shown(shot: Shot) -> list[tuple[AssetKind, str]]:
     return shown
 
 
+# What an entry of each of a script's lists is called where a reply's problems are told (invalid_reply): a shot as
+# everywhere, by its place.
+_ENTRIES = {"shots": "Shot", "sounds": "effect", "new_characters": "new character", "new_locations": "new location",
+            "new_props": "new prop", "new_images": "new image"}
+
+
 def parse_script(reply: str) -> Script:
     """Parse a model's reply into a Script, tolerating a surrounding Markdown code fence, and any line_kind for a shot
     without a line (models write "" or "none" there), which is narration since nothing is said.
 
     The model names the earlier shot a shot matches by its number, since shots get their IDs when the script is
     prepared: each shot gets a provisional ID by its place, and a match by number becomes that ID, which
-    prepare_script carries over to the shot's new one."""
+    prepare_script carries over to the shot's new one.
+
+    Raises StepError for a reply that isn't a valid script, told as invalid_reply says."""
     data = json_reply(reply, "script")
     shots = data.get("shots") if isinstance(data, dict) else None
     shots = shots if isinstance(shots, list) else []
@@ -319,7 +327,7 @@ def parse_script(reply: str) -> Script:
     try:
         return Script.model_validate(data)
     except pydantic.ValidationError as error:
-        raise StepError(f"The model's script isn't valid: {error}") from error
+        raise invalid_reply("script", error, _ENTRIES) from error
 
 
 def _as_parsed(shot: dict, shot_id: str, match_id) -> None:
@@ -1065,7 +1073,7 @@ def changed_script(script: Script, reply: str, shots: list[str]) -> Script:
         try:
             shot = Shot.model_validate(written)
         except pydantic.ValidationError as error:
-            raise StepError(f"The model's Shot {number} isn't valid: {error}") from error
+            raise invalid_reply("change", error, _ENTRIES, within=("shots", number - 1)) from error
         before = script.shots[number - 1].sounds
         for place, sound in enumerate(shot.sounds):
             sound.id = before[place].id if place < len(before) else None
@@ -1074,7 +1082,7 @@ def changed_script(script: Script, reply: str, shots: list[str]) -> Script:
         try:
             entries = Script.model_validate({"summary": "", "shots": [], field: data.get(field) or []})
         except pydantic.ValidationError as error:
-            raise StepError(f"The model's {field} isn't valid: {error}") from error
+            raise invalid_reply("change", error, _ENTRIES) from error
         added = getattr(entries, field)
         if field == "new_images":
             # An image the script asked for already, asked for again, is the same image.

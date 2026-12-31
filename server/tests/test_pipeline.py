@@ -305,9 +305,10 @@ def test_a_script_with_a_number_that_isnt_one_isnt_valid(pipeline, project_id, k
     with pytest.raises(StepFailedError, match="The model's script isn't valid") as failed:
         pipeline.run(project_id, scene, "script")
 
-    assert "shots.0.seconds" in str(failed.value) and "finite number" in str(failed.value)
+    told = "The model's script isn't valid: Shot 1's seconds isn't a number"
+    assert str(failed.value) == f"Script failed for scene 1: {told}"
     slot = pipeline.slot(project_id, scene, "script")
-    assert (slot.takes, slot.error) == ([], str(failed.value).removeprefix("Script failed for scene 1: "))
+    assert (slot.takes, slot.error) == ([], told)
     [status] = [s for s in pipeline.status(project_id, scene) if s.step == "script"]
     assert (status.state, status.ready) == ("failed", True)
 

@@ -22,6 +22,7 @@ from server.production.steps.base_step import (
     Step,
     StepError,
     StepOutput,
+    invalid_reply,
     json_reply,
 )
 from server.production.steps.staged import SET, SetSettings, location_images, staged_location
@@ -183,4 +184,4 @@ def parse_set(reply: str) -> Set:
     try:
         return Set.model_validate(json_reply(reply, "set"))
     except pydantic.ValidationError as error:
-        raise StepError(f"The model's set isn't valid: {error}") from error
+        raise invalid_reply("set", error, {"shapes": "shape", "signs": "sign", "cameras": "camera"}) from error

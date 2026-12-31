@@ -2,9 +2,11 @@
 change, or to keep them to the rules (Pipeline.change_take for the script)."""
 
 import json
+import logging
 
 import pytest
 from conftest import produce, script_dict, shot, states
+from test_replies import logged, records  # noqa: F401 (a fixture)
 
 from server.constants.ai_platforms import ModelType
 from server.production.models import MAX_RULE_CHARS, MAX_RULES, Script, TakeInput
@@ -229,6 +231,33 @@ def test_a_reply_that_cant_be_used_leaves_the_script_and_rules_as_they_were(
     with pytest.raises(StepFailedError, match=message):
         change_script(pipeline, project_id, produced, 1, SEATING, shots=["shot_02"], keep_as_rule=True)
 
+    slot = pipeline.slot(project_id, produced, "script")
+    assert (len(slot.takes), slot.selected) == (1, 1)
+    assert pipeline.load_project(project_id).rules == []
+
+
+@pytest.mark.parametrize(("reply", "told", "logged_words"), [
+    pytest.param({"shots": [{"number": 2, **shot("Later", location="town", seconds="five")}]},
+                 "Shot 2's seconds isn't a number",
+                 "shots.1.seconds: Input should be a valid number, unable to parse string as a number",
+                 id="a-rewritten-shot"),
+    pytest.param({"shots": [], "new_characters": [{"id": "The Ghost", "name": "Ghost", "description": "Pale"}]},
+                 "new character 1's id isn't written as it has to be",
+                 "new_characters.0.id: String should match pattern '^[a-z0-9][a-z0-9_-]*$'", id="a-new-entry"),
+])
+def test_a_changed_shot_that_isnt_valid_says_where_and_the_log_has_the_rest(
+    pipeline, project_id, kit, produced, logged, reply, told, logged_words  # noqa: F811 (the fixture)
+):
+    replies(kit, reply)
+
+    with pytest.raises(StepFailedError) as failed:
+        change_script(pipeline, project_id, produced, 1, SEATING, shots=["shot_02"], keep_as_rule=True)
+
+    invalid = "The model's change isn't valid: "
+    assert str(failed.value) == f"Changing take 1 of the script for scene 1 failed: {invalid}{told}"
+    [change] = records(logged, "take change failed")
+    assert (change.levelno, change.fields["error"]) == (logging.WARNING, invalid + logged_words)
+    assert not change.exc_info and "ref" not in change.fields
     slot = pipeline.slot(project_id, produced, "script")
     assert (len(slot.takes), slot.selected) == (1, 1)
     assert pipeline.load_project(project_id).rules == []

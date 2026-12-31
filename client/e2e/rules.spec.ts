@@ -181,6 +181,42 @@ test("a shot's row asks for a change of that shot alone", async ({ page, request
   await expect(form.getByLabel("Every shot")).toBeChecked();
 });
 
+test("words typed for the next shot stay as the change before is made", async ({ page, request }) => {
+  await project(request, { scripted: true });
+  await openScene(page);
+  await page.getByRole("link", { name: "Ask for a change of Shot 1" }).click();
+  const form = drawer(page).getByTestId("script-change");
+  await form.getByLabel("Change take 1: Shot 1").fill("At dusk");
+  await form.getByRole("button", { name: "Change the script" }).click();
+  await expect(jobsBar(page)).toContainText("Change of script take 1 · Scene 1");
+  await page.keyboard.press("Escape");
+  await page.getByRole("link", { name: "Ask for a change of Shot 2" }).click();
+  await form.getByLabel("Change take 1: Shot 2").fill("She sits");
+  await moveJobs(request, "finish");
+
+  await expect(form.getByLabel("Change take 2: Shot 2")).toHaveValue("She sits");
+  await page.keyboard.type(" down");
+  await expect(form.getByLabel("Change take 2: Shot 2")).toHaveValue("She sits down");
+  await form.getByRole("button", { name: "Change the script" }).click();
+  await expect.poll(async () => (await apiState(request)).jobs.at(-1)).toMatchObject({ take: 2, change: "She sits down", shots: ["shot_02"] });
+});
+
+test("a change of an earlier take says that its other shots come back with it", async ({ page, request }) => {
+  const call = await project(request, { scripted: true });
+  await call("POST", "/projects/night-signal/scenes/1/slots/script/changes", { data: { take: 1, change: "At dusk", shots: ["shot_01"] } });
+  await moveJobs(request, "finish");
+  await openScene(page);
+  await page.getByRole("link", { name: "Ask for a change of Shot 2" }).click();
+  const form = drawer(page).getByTestId("script-change");
+  await expect(form.getByLabel("Change take 2: Shot 2")).toBeFocused();
+  await expect(form).toContainText("Only what's made from a shot whose words change goes out of date.");
+
+  await drawer(page).getByRole("button", { name: /^Take 1/ }).click();
+  await expect(form.getByLabel("Change take 1: Shot 2")).toBeVisible();
+  await expect(form).toContainText("Take 1 isn't the one in use. The new script has its other shots too");
+  await expect(form).not.toContainText("Only what's made from a shot whose words change");
+});
+
 test("a change asked for a shot the script doesn't have leaves the shots to be chosen", async ({ page, request }) => {
   await project(request, { scripted: true });
   await openScene(page);

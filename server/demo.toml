@@ -7,7 +7,7 @@
 # Where a visitor can get Mythra, to run it themselves with real providers; the login page and the app bar link to it.
 source_url = "https://github.com/Subsidy2032/Mythra"
 
-# How long a guest, and everything they made, lasts from when they start.
+# How long a guest, and everything they made, lasts from when they start: 8760 hours (a year) at most.
 guest_hours = 24
 # How many guests there can be at once; past it, visitors are told the demo is full.
 max_guests = 300

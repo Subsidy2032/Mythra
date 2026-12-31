@@ -45,8 +45,13 @@ SWEEP_EVERY = timedelta(minutes=10)
 SWEEP_LOCK = 0x6D797468  # "myth"
 # How long the guests an address started count against it.
 ADDRESS_WINDOW_SECONDS = 3600
+# The most hours a guest can last: a year. A guest is a visitor trying the demo, and a year is far more than that
+# takes. The limit also keeps a guest's end a date that can be made: a file with hours past the year 9999 would load,
+# and then every guest's start would fail.
+MAX_GUEST_HOURS = 365 * 24
 
 Positive = Annotated[int, Field(strict=True, ge=1)]
+GuestHours = Annotated[int, Field(strict=True, ge=1, le=MAX_GUEST_HOURS)]
 
 
 class DemoConfigError(ValueError):
@@ -70,7 +75,7 @@ class Demo(Record):
     """What a guest may use, and for how long, and where to get Mythra to run it yourself (server/demo.toml)."""
 
     source_url: Annotated[str, Field(pattern=r"^https://\S+$")]
-    guest_hours: Positive
+    guest_hours: GuestHours
     max_guests: Positive
     guests_per_address_per_hour: Positive
     max_projects: Positive

@@ -15,9 +15,10 @@ from server.api.routes import projects as projects_routes
 from server.clients.base_client import BaseClient, PlatformNotRunError
 from server.clients.local_client import ollama_text
 from server.constants.ai_platforms import ModelType
-from server.db.tables import ChargeRow, UserRow
+from server.db.tables import ChargeRow, SessionRow, UserRow
 from server.deployment.demo import (
     DEMO_PLATFORMS,
+    MAX_GUEST_HOURS,
     NOT_IN_DEMO,
     Demo,
     DemoConfigError,
@@ -64,6 +65,16 @@ def suffix(monkeypatch):
 # The demo's values
 
 
+def demo_file(tmp_path, guest_hours: int | str):
+    """A demo file, valid but perhaps for its guest_hours, which is written as given."""
+    path = tmp_path / "demo.toml"
+    path.write_text(
+        f'source_url = "https://example.com/mythra"\nguest_hours = {guest_hours}\nmax_guests = 10\n'
+        "guests_per_address_per_hour = 10\nmax_projects = 3\nmax_scenes = 5\nmax_project_mb = 200\n"
+    )
+    return path
+
+
 def test_the_tracked_demo_file_is_valid():
     assert load_demo(DEMO_FILE).max_projects >= 1
 
@@ -73,6 +84,29 @@ def test_an_invalid_demo_file_says_where(tmp_path):
     path.write_text('source_url = "https://example.com"\nguest_hours = 0\n')
     with pytest.raises(DemoConfigError, match=r"demo\.toml: guest_hours"):
         load_demo(path)
+
+
+def test_a_demo_files_guests_last_a_year_at_most(tmp_path):
+    assert MAX_GUEST_HOURS == 8760
+    demo = load_demo(demo_file(tmp_path, MAX_GUEST_HOURS))
+    assert demo.guest_lifetime == timedelta(days=365)
+    assert NOW + demo.guest_lifetime == datetime(2027, 12, 15, 12, tzinfo=UTC)
+    # An hour more is refused, saying which value and the most it can be, and nothing else of the file.
+    with pytest.raises(DemoConfigError, match=r"^demo\.toml: guest_hours: [^;]*8760$"):
+        load_demo(demo_file(tmp_path, MAX_GUEST_HOURS + 1))
+    # The hours are a whole number, as they were: a year's written otherwise isn't read as one.
+    for written in ("8760.0", '"8760"', "true"):
+        with pytest.raises(DemoConfigError, match=r"^demo\.toml: guest_hours: [^;]*$"):
+            load_demo(demo_file(tmp_path, written))
+
+
+def test_guest_hours_too_many_to_count_are_refused_when_the_file_is_read(tmp_path):
+    for hours in (70_000_000, 24_000_000_000, 10**30):
+        # No end can be made of these: the date, or the hours themselves, are past what Python holds.
+        with pytest.raises(OverflowError):
+            _ = NOW + timedelta(hours=hours)
+        with pytest.raises(DemoConfigError, match=r"^demo\.toml: guest_hours: "):
+            load_demo(demo_file(tmp_path, hours))
 
 
 def test_the_deployment_says_whether_its_a_demo_without_a_login(pipeline, queue, users):
@@ -96,6 +130,23 @@ def test_a_guest_is_logged_in_until_they_expire(pipeline, queue, users):
     assert me["must_change_password"] is False
     expires = datetime.fromisoformat(me["expires_at"])
     assert timedelta(hours=23) < expires - datetime.now(UTC) <= timedelta(hours=24)
+
+
+def test_a_guest_of_a_year_starts(pipeline, queue, users, db_sessions):
+    with demo_app(pipeline, queue, users, guest_hours=MAX_GUEST_HOURS) as client:
+        before = datetime.now(UTC)
+        login = start_guest(client)
+        after = datetime.now(UTC)
+        me = client.get("/auth/me", headers={"Authorization": f"Bearer {login['token']}"})
+    assert me.status_code == 200
+    # The end the answer gives is what the client keeps the login until, and what the guest and their session have.
+    expires = datetime.fromisoformat(login["user"]["expires_at"])
+    assert before + timedelta(days=365) <= expires <= after + timedelta(days=365)
+    assert datetime.fromisoformat(me.json()["expires_at"]) == expires
+    with db_sessions() as session:
+        guest = login["user"]["id"]
+        assert session.get(UserRow, guest).expires_at == expires
+        assert session.scalar(select(SessionRow.expires_at).where(SessionRow.user_id == guest)) == expires
 
 
 def test_only_a_demo_starts_guests(client):

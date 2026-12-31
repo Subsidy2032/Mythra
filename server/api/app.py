@@ -129,15 +129,15 @@ def _provider_error(request: Request, error: Exception) -> JSONResponse:
 
 def _invalid_request(request: Request, error: Exception) -> JSONResponse:
     """A request whose values the API doesn't take: 422, with each problem as detail (_problems: its kind, where it
-    is and what's wrong with it, and never the value), and a reference to its log line. The client checks what it
-    sends, so one is a bug in it, or a page opened before the API changed (outdated: it sent a field the API doesn't
-    know, or left out one it needs). Text the database can't hold is one too (require_storable_text in
+    is and what's wrong with it, without the value beside it), and a reference to its log line. The client checks
+    what it sends, so one is a bug in it, or a page opened before the API changed (outdated: it sent a field the API
+    doesn't know, or left out one it needs). Text the database can't hold is one too (require_storable_text in
     server/api/deps.py), which says where the first such text is."""
     assert isinstance(error, RequestValidationError)
     problems = _problems(error)
     outdated = any(problem["type"] in ("extra_forbidden", "missing") for problem in problems)
     ref = failures.new_reference()
-    # The log line says of each problem what the answer does: where it is and what's wrong, not the value.
+    # The log line says of each problem what the answer does: where it is and what's wrong, without the value.
     said = "; ".join(f"{'.'.join(map(str, problem['loc']))}: {problem['msg']}" for problem in problems)
     log_event(logger, logging.WARNING, "request refused", path=request.url.path, error=said, ref=ref, outdated=outdated)
     return JSONResponse({"detail": problems, "ref": ref, "outdated": outdated}, status_code=422)
@@ -147,11 +147,14 @@ def _problems(error: RequestValidationError) -> list[dict[str, Any]]:
     """What the answer and the log line say of each problem of a refused request: its kind (type), where it is (loc:
     the part of the request, then the names and positions that lead to the value) and what's wrong with it, in words
     (msg), as FastAPI has them. FastAPI's own answer also repeats the value (input) and what it was held to (ctx,
-    which msg says in words); this one repeats neither. What was sent can be a password, and it can be as long as the
-    request. It can also be something JSON can't write (a body that isn't text, a NaN, an uploaded file, lists inside
-    each other deeper than Python's calls go), and the refusal would then fail as it's answered: a 400 in Python's own
-    words, or a 500, where the request was only wrong. So nothing here depends on what was sent: a problem is text and
-    whole numbers, whatever it was made with."""
+    which msg mostly says in words; of JSON that can't be read it had the reader's reason, which goes with it); this
+    one repeats neither. What was sent can be a password, and it can be as long as the request, or an uploaded file's
+    insides. It can also be something JSON can't write (a body that isn't text, a NaN, lists inside each other deeper
+    than Python's calls go), and the refusal would then fail as it's answered: a 400 in Python's own words, or a 500,
+    where the request was only wrong. So nothing here is read from what was sent: a problem is the text and whole
+    numbers that FastAPI, pydantic or one of the API's own checks made it with. The words are theirs, and where a
+    rule of the API's own words a problem with a name that was sent (a set's sign, by its name), that name is in
+    them."""
     return [
         {
             "type": _writable(str(problem.get("type", ""))),

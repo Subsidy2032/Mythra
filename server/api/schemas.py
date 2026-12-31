@@ -55,6 +55,7 @@ from server.production.models import (
     Id,
     LoudnessTarget,
     Owner,
+    Remake,
     Seed,
     Slot,
     TakeInput,
@@ -387,6 +388,10 @@ class RunRequest(Body):
     A run_all with without_picture leaves out the shots' videos and what's made from them (the steps from_picture names
     in GET /project-rules), so the scene can be watched without them before they're paid for: it ends once everything
     else is made, and a run_all after it makes the rest.
+
+    A redo with remake makes again only the outputs it names, each with the take in use as the person saw it, by the
+    model they saw. One with another take in use by its turn is left as it is; with another model chosen for the step
+    by then, the job makes nothing more and fails, saying so.
     """
 
     action: Literal["run", "redo", "run_all"] = "run"
@@ -396,6 +401,8 @@ class RunRequest(Body):
     shot: Id | None = None
     effect: Id | None = None
     without_picture: bool = False
+    # A redo's: which of the step's outputs it makes again, in place of all of them.
+    remake: Remake | None = None
 
 
 # Long enough for any passphrase; the limit only stops huge bodies from being hashed.

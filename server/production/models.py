@@ -239,6 +239,28 @@ class TakeInput(Record):
     take: int
 
 
+class RemadeOutput(Record):
+    """One of a step's outputs that a redo is to make again: its shot, its sound effect for a step that makes one for
+    each, and the take in use that the new one is to replace."""
+
+    shot: Id
+    effect: Id | None = None
+    take: int
+
+
+class Remake(Record):
+    """Which of a step's outputs a redo makes again, when it isn't all of them, as the person who asked was shown them:
+    each with its take in use, and the model that was to make the new ones ("platform/id"). An output that isn't as
+    they saw it by its turn is left as it is, and none is made with another model (Worker._claim)."""
+
+    model: str
+    outputs: list[RemadeOutput] = Field(min_length=1)
+
+    def take_of(self, shot: str | None, effect: str | None) -> int | None:
+        """The take of an output that it replaces, or None for an output it doesn't name."""
+        return next((each.take for each in self.outputs if (each.shot, each.effect) == (shot, effect)), None)
+
+
 class ChangeReferences(Record):
     """The images a change of one of an output's takes can send its model as references (Pipeline.change_take): at
     most max of them; by take, the images that take was made from (following a changed take back to the takes it was

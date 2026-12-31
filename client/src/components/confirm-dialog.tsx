@@ -9,7 +9,7 @@ import controls from "./controls.module.css";
  * as running one. trigger renders what opens it, given the function that does. Without one it asks as soon as it's
  * rendered, and onClose says when it's answered, either way, for what rendered it to take it away. The cancel button is
  * focused first, so Enter (or Escape) keeps things as they are; without a trigger, a field in the question is, if it
- * has one.
+ * has one. confirmDisabled: there's nothing to confirm as the question is answered so far.
  */
 export function ConfirmDialog({
   trigger,
@@ -18,6 +18,7 @@ export function ConfirmDialog({
   confirm,
   cancel = "Keep",
   danger = true,
+  confirmDisabled = false,
   onConfirm,
   onClose,
 }: {
@@ -28,6 +29,7 @@ export function ConfirmDialog({
   confirm: string;
   cancel?: string;
   danger?: boolean;
+  confirmDisabled?: boolean;
   onConfirm: () => void;
   onClose?: () => void;
 }) {
@@ -62,6 +64,7 @@ export function ConfirmDialog({
           <button
             type="button"
             className={danger ? controls.danger : controls.accept}
+            disabled={confirmDisabled}
             onClick={() => {
               dialog.current?.close();
               onConfirm();

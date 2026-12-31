@@ -53,6 +53,15 @@ export function runCost(outputs: Map<string, OutputCost>, keys: string[]): { cos
   return { cost, unknown };
 }
 
+/**
+ * What a run costs (see runCost), as "about $2.40": "at least" when some of it isn't known, "up to about" with upTo, for
+ * one that need not make all of it, and "" for what's made without a model, which costs nothing.
+ */
+export function aboutCost({ cost, unknown }: { cost: number; unknown: number }, currency: string, upTo = false): string {
+  if (!cost && !unknown) return "";
+  return `${unknown ? "at least " : upTo ? "up to about " : "about "}${formatCost(cost, currency)}`;
+}
+
 /** How the expected costs were worked out: from how many takes the user usually makes of each step's outputs. */
 export function habitsNote(takesPerOutput: Record<string, number>, steps: StepInfo[]): string {
   const known = steps.filter((step) => step.name in takesPerOutput);

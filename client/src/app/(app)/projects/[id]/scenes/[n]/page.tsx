@@ -22,9 +22,10 @@ import {
   type SceneLength,
   type Script,
 } from "@/lib/api";
-import { costsByOutput, describeCosts, formatCost, habitsNote, runCost } from "@/lib/costs";
+import { aboutCost, costsByOutput, describeCosts, habitsNote, runCost } from "@/lib/costs";
 import { sceneNumberOf, unlessMissing, unlessNoSuchScene } from "@/lib/not-found";
 import { sceneLabels } from "@/lib/numbering";
+import { remakeOffer, sceneRunGoesOn } from "@/lib/remakes";
 import {
   buildBoard,
   editsWait,
@@ -111,11 +112,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
   // A run makes one take of each output it makes, at what a take costs now.
   const outputCosts = costsByOutput(costs);
   // Nothing for outputs made without a model (subtitles, the scene put together). upTo: not all of them need be made.
-  const priced = (keys: string[], upTo = false) => {
-    const { cost, unknown } = runCost(outputCosts, keys);
-    if (!cost && !unknown) return "";
-    return `${unknown ? "at least " : upTo ? "up to about " : "about "}${formatCost(cost, costs.currency)}`;
-  };
+  const priced = (keys: string[], upTo = false) => aboutCost(runCost(outputCosts, keys), costs.currency, upTo);
   // What a run makes, may go on to make and stops before, and what that costs. without: the steps it's asked to leave out.
   const runList = (without: string[] = []): RunList => {
     const [makes, mayMake] = [runSummary(board, without), runMayMake(board, without)];
@@ -156,6 +153,13 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
   const shotCosts = Object.fromEntries(
     costs.shots.map((each) => [each.shot, describeCosts(each, costs.currency)]),
   );
+  // What each step's outputs that another model made are, which its ↻ makes again.
+  const remakeContext = { labels, costs: outputCosts, editing: scene.editing, picture: workflow.picture };
+  const remakes = Object.fromEntries(board.shotSteps.map((step) => [step.name, remakeOffer(board, step, remakeContext)]));
+  const remakesWait = sceneRunGoesOn(jobs, number)
+    ? `Wait until the run of the ${workflow.names.scene} is done, since it would make, and pay for, what the new takes ` +
+      "put out of date"
+    : null;
   // Every edit waits while the script is written (the API refuses them); an output's own edits wait while it's being
   // made, which its drawer knows. Queuing more doesn't wait.
   const busy = editsWait(jobs);
@@ -206,7 +210,14 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
                 />
               )}
             </div>
-            <StepStrip {...context} progress={board.progress} names={workflow.names} />
+            <StepStrip
+              {...context}
+              progress={board.progress}
+              names={workflow.names}
+              remakes={remakes}
+              remakesWait={remakesWait}
+              currency={costs.currency}
+            />
             <ScenePlayer
               {...context}
               project={project}

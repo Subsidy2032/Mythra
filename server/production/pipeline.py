@@ -184,6 +184,15 @@ class StepFailedError(OutputError):
 
 
 @dataclass(frozen=True)
+class OtherModel:
+    """The model that made an output's take in use, and the one a run would call now, when they differ, each as
+    "platform/id"."""
+
+    made_by: str
+    now: str
+
+
+@dataclass(frozen=True)
 class SlotStatus:
     step: str
     target: Target
@@ -216,6 +225,13 @@ class SlotStatus:
     # because an edit of a video take removed it: the same for that video (and its lip sync), whose next take has no
     # edits, so the run may make it after all.
     remade_after: list[Action] = field(default_factory=list)
+    # While it's done: which model made its take in use, when a run would call another now. Choosing another model
+    # leaves a take done unless that model would get another request, so only this says so. None for a take the person
+    # had a hand in, which another would lose (see _remakeable).
+    other_model: OtherModel | None = None
+    # What it's made from now (Step.affected_by), each by its output key (see outputs.py), such as
+    # "keyframe/shot_02": another take of one may put it out of date, and what's made from it, and so on.
+    made_from: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -380,6 +396,9 @@ class Readiness:
     exclusive: bool
     # Set when its step refuses to make it as things are, once nothing else holds it back (as SlotStatus.refusal is).
     refused: Refused | None
+    # The number of its take in use, when another model's can take its place without losing what the person did (see
+    # _remakeable), or None: a redo that names its outputs makes only those (Job.remake).
+    remakeable: int | None
 
 
 @dataclass(frozen=True)
@@ -1666,12 +1685,14 @@ class Pipeline:
             standing = output_state(ctx, step, action.target)
             blockers = self._blockers(ctx, step, action.target)
             refusal = None if blockers else standing.refusal
+            remakeable = _remakeable(ctx, step, action.target, standing.plan)
             readiness[action] = Readiness(
                 state=standing.state,
                 blockers=blockers,
                 model=ctx.model_called(step, None if change else standing.plan),
                 exclusive=step.EXCLUSIVE,
                 refused=None if refusal is None else Refused(action, ctx.describe(action.target), refusal),
+                remakeable=None if remakeable is None else remakeable.number,
             )
         return readiness
 
@@ -1683,22 +1704,32 @@ class Pipeline:
         action: Action,
         *,
         redo: bool = False,
+        instead_of: int | None = None,
         user_id: int | None = None,
         use: ModelUse | None = None,
-    ) -> None:
+    ) -> bool:
         """Run a step for one target (in the scene, or a bible asset's with None), from the project as it is now, so
         it sees what other runs saved. Unless it's a redo, an output that no longer needs work (another run made it)
-        is left as it is. Its model calls are recorded for user_id. use: what a job's run may ask of models, which is
-        told of each call that succeeded, and of each rate limit that refused one before anything was made. When every
-        call was refused so, and it says each is worth waiting out, this raises StepPutOffError and leaves the output as
-        it was, for the target to be started again; otherwise the step fails, as after any error. When the output needs
-        another model than the one use is for, this raises OtherModelError, with no call made and nothing saved."""
+        is left as it is. instead_of: the take in use that a redo is to replace, when it's only for that one
+        (Job.remake); with another in use by now, or none that can be made again without losing what the person did to
+        it (_remakeable), the output is left as it is too, and this returns False. Its model calls are recorded for
+        user_id. use: what a job's run may ask of models, which is told of each call that succeeded, and of each rate
+        limit that refused one before anything was made. When every call was refused so, and it says each is worth
+        waiting out, this raises StepPutOffError and leaves the output as it was, for the target to be started again;
+        otherwise the step fails, as after any error. When the output needs another model than the one use is for, this
+        raises OtherModelError, with no call made and nothing saved."""
         ctx = self._context(project_id, scene, user_id=user_id, use=use)
         step = ctx.workflow.step(action.step)
         if not redo and output_state(ctx, step, action.target).state not in NEEDS_WORK:
             _info("step not needed", step=step.NAME, target=action.target.describe())
-            return
+            return True
+        if instead_of is not None:
+            take = _remakeable(ctx, step, action.target, output_state(ctx, step, action.target).plan)
+            if take is None or take.number != instead_of:
+                _info("take to replace not in use", step=step.NAME, target=action.target.describe(), take=instead_of)
+                return False
         self._run_target(ctx, step, action.target)
+        return True
 
     @_logged
     def fail_target(self, project_id: str, scene: int | None, action: Action, message: str) -> StepFailedError:
@@ -2767,7 +2798,7 @@ class Pipeline:
         """An output's status; earlier: the statuses worked out before it, by output, which it reads what its
         dependencies wait for from (one not among them is worked out here). remade: the outputs before it that a scene
         run makes, or may make again (see _survey)."""
-        state, message, refusal, _ = output_state(ctx, step, target)
+        state, message, refusal, plan = output_state(ctx, step, target)
         slot = ctx.slot(step.NAME, target)
         seed, seed_from = ctx.seed(step, target)
         blockers = self._blockers(ctx, step, target)
@@ -2808,6 +2839,10 @@ class Pipeline:
             refusal=None if blockers or replaced else refusal,
             settings=slot.settings,
             waits_for=list(dict.fromkeys(waits_for)),
+            other_model=_other_model(ctx, step, target, plan) if state == "done" else None,
+            made_from=list(dict.fromkeys(
+                output_key(name, each, target.scene) for name, each in step.affected_by(ctx, target)
+            )),
         )
 
     def _run(
@@ -3103,6 +3138,31 @@ def _made_with(ctx: StepContext, step: Step, slot: Slot, plan: Plan, model: str)
         and ctx.made_from(step, plan, take.input_hash)
         for take in slot.takes
     )
+
+
+def _remakeable(ctx: StepContext, step: Step, target: Target, plan: Plan | None) -> Take | None:
+    """An output's take in use, when another take can be made in its place and nothing the person did to it is lost:
+    one a run made. None for one they uploaded, cropped, edited or changed as they described, for a project's track, for
+    an output the scene does without (a sound effect removed in the editor) or whose place in the script is gone (a
+    shot, or the frame it ended on), and when a run of the plan would call no model."""
+    take = ctx.selected_take(step.NAME, target)
+    if take is None or take.source != "generated":
+        return None
+    # Only a scene's outputs have a place in its script; a reference image can be asked about without a scene.
+    if target.scene is not None and target not in step.targets(ctx):
+        return None
+    if step.unneeded(ctx, target) is not None:
+        return None
+    return None if ctx.model_called(step, plan) is None else take
+
+
+def _other_model(ctx: StepContext, step: Step, target: Target, plan: Plan | None) -> OtherModel | None:
+    """The model that made an output's take in use and the one a run would call now, when they differ and the take can
+    be made again (_remakeable). None for a take made before models were recorded."""
+    take, now = _remakeable(ctx, step, target, plan), ctx.model_called(step, plan)
+    if take is None or take.model is None or now is None or take.model == str(now):
+        return None
+    return OtherModel(made_by=take.model, now=str(now))
 
 
 def _since(started: float) -> float:

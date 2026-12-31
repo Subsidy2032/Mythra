@@ -267,6 +267,12 @@ export type SlotStatus = {
   // removed it from a shot's video take: the same for that video (and its lip sync), whose
   // next take has it again.
   remade_after: Output[];
+  // While it's done: the model that made its take in use and the one a run would call now ("platform/id"), when they
+  // differ; null for a take the user had a hand in (uploaded, cropped, edited, changed), or that no model made.
+  other_model: { made_by: string; now: string } | null;
+  // What it's made from now, by output key ("keyframe/shot_02", "reference_image/character/mara"; see outputKey in
+  // scene-board.ts): another take of one may put it out of date, and what's made from it, and so on.
+  made_from: string[];
 };
 
 /** Where an output's seed comes from: its own pinned one, its entry's, or the project's for its model's type. */
@@ -545,6 +551,8 @@ export type Job = {
   // The steps a run_all was asked to leave out (RunRequest's without_picture), by name; none for one that makes
   // everything.
   without?: string[];
+  // The outputs a redo was asked to make again (RunRequest's remake); none for one that makes all of its own.
+  remake?: Remake | null;
   status: JobStatus;
   // A running job starts no more targets once cancelled, and stops when those it's working on finish.
   cancel_requested: boolean;
@@ -565,10 +573,19 @@ export type Job = {
 };
 
 /**
+ * Some of a step's outputs to make again: each with the take in use that a new one is to replace, and the model that's
+ * to make them ("platform/id"). A job leaves out one with another take in use by its turn, and fails rather than make one
+ * with another model.
+ */
+export type Remake = { model: string; outputs: { shot: string; effect?: string | null; take: number }[] };
+
+/**
  * What a scene job does: everything that can run, or one step (for one shot or effect), again with redo.
- * without_picture: everything but the shots' videos and what's made from them (StepInfo.from_picture).
+ * without_picture: everything but the shots' videos and what's made from them (StepInfo.from_picture). remake: which of
+ * the step's outputs a redo makes again.
  */
 export type RunRequest =
+  | { action: "redo"; step: string; remake: Remake }
   | { action: "run_all"; without_picture?: true }
   | { action: "run" | "redo"; step: string; shot?: string; effect?: string };
 

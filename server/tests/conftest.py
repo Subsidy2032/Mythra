@@ -573,9 +573,10 @@ def cancel_once_nothing_more_can_run(monkeypatch, pipeline, queue, job: Job) -> 
     run_target = pipeline.run_target
 
     def run_then_cancel(project_id, scene, action, **kwargs):
-        run_target(project_id, scene, action, **kwargs)
+        made = run_target(project_id, scene, action, **kwargs)
         if not pipeline.next_actions(project_id, scene):
             queue.request_cancel(job.id)
+        return made
 
     monkeypatch.setattr(pipeline, "run_target", run_then_cancel)
 

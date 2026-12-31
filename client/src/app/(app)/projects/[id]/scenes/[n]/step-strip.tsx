@@ -1,30 +1,39 @@
 import { Icon } from "@/components/icon";
 import { StateBadge } from "@/components/state-badge";
 import type { Names } from "@/lib/api";
+import type { RemakeOffer } from "@/lib/remakes";
 import { stepRun, stepRunTitle, type StepProgress } from "@/lib/scene-board";
 
 import { ActionButton } from "../../action-button";
 import { makeReferences } from "../../actions";
 import { runScene, runTargets } from "./actions";
+import { RemakeStep } from "./remake-step";
 import styles from "./scene.module.css";
 
 /**
  * The steps in the order a scene runs them, each with how many of its outputs are done; one with outputs it could
  * make now has a button that makes them, so the scene can be made a step at a time and checked in between. The button
  * says how many it makes, and what the step refuses to make as the scene is now, with why; with nothing else to make,
- * it's disabled.
+ * it's disabled. remakes: by step, its outputs in use that another model made, which a ↻ makes again (RemakeStep), with
+ * the costs' currency; remakesWait: why it can't now, or null.
  */
 export function StepStrip({
   projectId,
   scene,
   progress,
   names,
+  remakes,
+  remakesWait,
+  currency,
 }: {
   projectId: string;
   scene: number;
   busy: boolean;
   progress: StepProgress[];
   names: Names;
+  remakes: Record<string, RemakeOffer | null>;
+  remakesWait: string | null;
+  currency: string;
 }) {
   return (
     <nav className={styles.strip} aria-label="Steps">
@@ -64,6 +73,17 @@ export function StepStrip({
                   <Icon name="play" size={12} />
                   <span className={styles.visuallyHidden}>Make {step.label.toLowerCase()}</span>
                 </ActionButton>
+              )}
+              {step.name in remakes && (
+                <RemakeStep
+                  projectId={projectId}
+                  scene={scene}
+                  step={step}
+                  steps={progress.map((every) => every.step)}
+                  offer={remakes[step.name]}
+                  currency={currency}
+                  waits={remakesWait}
+                />
               )}
             </li>
           );

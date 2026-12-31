@@ -19,9 +19,6 @@ import { useRun } from "../../use-run";
 import { removeScene, runScene, saveDirection } from "./actions";
 import styles from "./scene.module.css";
 
-// What's left to a run without the videos once everything else is made.
-const NOTHING: RunList = { makes: [], cost: "", mayMake: [], mayCost: "", price: "", waiting: [], refused: [] };
-
 const MAKING = "Wait until what's being made in it is done";
 
 const VIDEOS_COST =
@@ -69,10 +66,11 @@ export type RunList = {
  * The scene's number and direction (what happens in it, which the script is written from) with about how long it
  * should run (targetSeconds) against how long its shots run as planned (plannedSeconds, null without a script), the
  * button that runs everything that can run, and deleting the scene. everything: what a run makes. butVideos: what one
- * that leaves out the shots' videos, and what's made from them, makes: the dialog then offers either, since the videos
- * cost the most and the scene can be previewed without them; null when a run comes to no shot's first video, or has
- * nothing else to make. previewFirst: the videos are what's left to make, so the dialog says to preview the scene before
- * paying for them. scriptAgain: the run writes the scene's script again. costs: what the scene has cost and is expected
+ * that leaves out the shots' videos, and what's made from them, makes. videos: whether a run makes the videos: "asked"
+ * when it comes to some shot's first one and has anything else to make, since they cost the most and the scene can be
+ * previewed without them; "left" out when some shot has none and the run would list none, so none is made that nobody
+ * was told of; "made" otherwise. previewFirst: the videos are what's left to make, so the dialog says to preview the
+ * scene before paying for them. scriptAgain: the run writes the scene's script again. costs: what the scene has cost and is expected
  * to, and how that was worked out.
  * scripted: the scene has a script, so a run's list counts its shots' outputs. images: the reference images the
  * scene's outputs wait for, which a run doesn't make: those "Make the reference images" queues (toMake, with their
@@ -93,6 +91,7 @@ export function SceneHeader({
   plannedSeconds,
   everything,
   butVideos,
+  videos,
   previewFirst,
   scriptAgain,
   costs,
@@ -111,7 +110,8 @@ export function SceneHeader({
   targetSeconds: number | null;
   plannedSeconds: number | null;
   everything: RunList;
-  butVideos: RunList | null;
+  butVideos: RunList;
+  videos: "asked" | "left" | "made";
   previewFirst: boolean;
   scriptAgain: boolean;
   costs: { text: string; note: string };
@@ -131,14 +131,19 @@ export function SceneHeader({
   const [targetDraft, setTargetDraft] = useState(targetSeconds === null ? "" : String(targetSeconds));
   const length = lengthNote(plannedSeconds, targetSeconds);
   const { pending, error, run } = useRun();
-  // Whether the question of what to run was offered with the videos left out, since it was opened, and whether the person
-  // chose everything instead. What's offered stays, and what's chosen is only theirs to change, whatever the page learns
-  // while the question is open (a job ends, and it loads again): a run that was to leave out the videos never makes them.
+  // Since the question of what to run was opened: whether it left out the videos, whether it offered them, and whether
+  // the person chose everything. What's left out or offered stays so, and what's chosen is only theirs to change, whatever
+  // the page learns while the question is open (a job ends, and it loads again): a run that was to leave out the videos
+  // never makes them.
+  const [left, setLeft] = useState(false);
   const [offered, setOffered] = useState(false);
   const [choseAll, setChoseAll] = useState(false);
-  if (butVideos !== null && !offered) setOffered(true);
-  const leavingVideos = offered && !choseAll;
-  const { makes, cost, mayMake, mayCost, waiting, refused } = leavingVideos ? (butVideos ?? NOTHING) : everything;
+  if (videos !== "made" && !left) setLeft(true);
+  if (videos === "asked" && !offered) setOffered(true);
+  const leavingVideos = left && !choseAll;
+  const { makes, cost, mayMake, mayCost, waiting, refused } = leavingVideos ? butVideos : everything;
+  // Whether there's anything for a run to make now, as it would be asked for.
+  const runnable = (videos === "left" ? butVideos : everything).makes.length > 0;
   const count = images.toMake.length;
   const imagesTitle = toMakeTitle(
     images,
@@ -278,15 +283,16 @@ export function SceneHeader({
               type="button"
               className={controls.primary}
               onClick={() => {
-                setOffered(butVideos !== null);
+                setLeft(videos !== "made");
+                setOffered(videos === "asked");
                 setChoseAll(false);
                 open();
               }}
-              disabled={running || !everything.makes.length || pending}
-              title={!running && !everything.makes.length && stalled ? stalledTitle : undefined}
+              disabled={running || !runnable || pending}
+              title={!running && !runnable && stalled ? stalledTitle : undefined}
             >
               <Icon name="play" size={16} />
-              {running ? "Running…" : everything.makes.length || stalled ? `Run ${names.scene}` : "All done"}
+              {running ? "Running…" : runnable || stalled ? `Run ${names.scene}` : "All done"}
             </button>
           )}
         >
@@ -294,7 +300,7 @@ export function SceneHeader({
             <fieldset className={styles.runChoice}>
               <legend>What to make</legend>
               {[
-                { label: "Everything but the videos", all: false, price: butVideos?.price, shots: "without their videos" },
+                { label: "Everything but the videos", all: false, price: butVideos.price, shots: "without their videos" },
                 { label: "Everything", all: true, price: everything.price, shots: "with their videos" },
               ].map(({ label, all, price, shots }) => (
                 <label key={label}>
@@ -355,7 +361,7 @@ export function SceneHeader({
                   </li>
                 ))}
               </ul>
-              {mayCost && <p>That&apos;s {mayCost} more, if it makes all of them.</p>}
+              {mayCost && <p>That&apos;s {mayCost}{cost && " more"}, if it makes all of them.</p>}
             </>
           )}
           {scriptAgain && (

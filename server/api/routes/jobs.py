@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query
 
-from server.api.deps import CurrentUserDep, JobId, QueueDep, SceneNumber
+from server.api.deps import CurrentUserDep, JobId, PipelineDep, QueueDep, SceneNumber
 from server.api.schemas import RunRequest
 from server.production.jobs import Job, JobStatus
 

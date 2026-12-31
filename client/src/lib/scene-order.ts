@@ -25,17 +25,17 @@ export function sceneOrder(scenes: Pick<SceneSummary, "number" | "summary" | "di
 }
 
 /**
- * Every place a scene of the project can be moved to, but the one it has (moved: its number). chosen: the place chosen
- * among them earlier, which stays in the list if the order has changed since: it can be the scene's own by now, or
- * after one that's gone.
+ * Every place a scene of the project can be moved to (moved: its number), but the one it has; or a new one can be added
+ * at (moved: null), but the end, where it goes unless it's told otherwise. chosen: the place chosen among them earlier,
+ * which stays in the list if the order has changed since: it can be the one it has by now, or after one that's gone.
  */
-export function placesFor(order: OrderedScene[], moved: number, chosen?: number | null): ScenePlace[] {
-  const now = order.findIndex(({ number }) => number === moved);
+export function placesFor(order: OrderedScene[], moved: number | null, chosen?: number | null): ScenePlace[] {
+  const now = moved === null ? order.length : order.findIndex(({ number }) => number === moved);
   const own = order[now - 1]?.number ?? null;
   const places: ScenePlace[] = [
     { after: null, place: 0, what: null },
     ...order.map(({ number, what }, index) => ({ after: number, place: index + 1, what })),
-  ].filter(({ after }) => after !== moved && (after !== own || after === chosen));
+  ].filter(({ after }) => (after === null || after !== moved) && (after !== own || after === chosen));
   if (chosen === undefined || places.some(({ after }) => after === chosen)) return places;
   return [{ after: chosen, place: 0, what: null, gone: true }, ...places];
 }

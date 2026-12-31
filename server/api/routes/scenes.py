@@ -74,7 +74,9 @@ def numbering(project_id: str, pipeline: PipelineDep) -> list[SceneNumberingOut]
 
 @router.post(SCENES, status_code=201, dependencies=[Editable, SceneRoom])
 def new_scene(project_id: str, body: SceneCreate, pipeline: PipelineDep) -> SceneCreated:
-    return SceneCreated(number=pipeline.new_scene(project_id, body.direction, body.target_seconds))
+    """Add a scene at the end of the story, or directly after another of the project's, or first."""
+    after = body.after if "after" in body.model_fields_set else "end"
+    return SceneCreated(number=pipeline.new_scene(project_id, body.direction, body.target_seconds, after=after))
 
 
 @router.get(SCENE)

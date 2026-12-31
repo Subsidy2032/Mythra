@@ -7,7 +7,7 @@ the output it made (save_slot), so runs on different outputs of one scene don't 
 A deleted scene stays in its project's trash for a while (server/production/trash.py), its rows and files where they
 were. All that's read and saved here is of the scenes in their projects, as if those in the trash weren't there, but
 for three: orphaned_media, which counts their takes' files as recorded, next_scene_number, which counts their numbers
-as taken, and move_scene, which keeps their places among the others.
+as taken, and a scene that's moved or added (_put_after), which leaves them their places among the others.
 
 Media files are written when a take is added, before the take's row exists. If the save that would
 record them fails, they're deleted again. Takes that aren't saved yet have no created_at.
@@ -19,7 +19,7 @@ import time
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from sqlalchemy import ColumnElement, and_, delete, func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -77,7 +77,7 @@ logger = logging.getLogger(__name__)
 ORPHAN_MIN_AGE = timedelta(hours=1)
 # Whether a scene's row is of one in its project, or in its project's trash.
 IN_PROJECT, IN_TRASH = SceneRow.trashed_until.is_(None), SceneRow.trashed_until.is_not(None)
-# Scenes in the order of the story, which the person can change (ProjectStore.move_scene). A number says which scene it
+# Scenes in the order of the story, which the person can change (_put_after). A number says which scene it
 # is, not where it comes; it only settles a tie, and no two scenes of a project have one place.
 STORY_ORDER = (SceneRow.position, SceneRow.number)
 
@@ -431,7 +431,10 @@ class ProjectStore:
                 version=row.version,
             )
 
-    def save_scene(self, project_id: str, scene: SceneState) -> None:
+    def save_scene(self, project_id: str, scene: SceneState, *, after: int | Literal["end"] | None = "end") -> None:
+        """Save the scene whole. after: where a new one goes in the story: directly after this scene, with None before
+        all of them, or at the end, after whichever is the last by then. SceneNotFoundError, adding none, when the scene
+        it's to go after isn't there."""
         unsaved = _unsaved_takes(scene.slots)
         try:
             with self.sessions.begin() as session:
@@ -453,6 +456,8 @@ class ProjectStore:
                 row.next_effect_number = scene.next_effect_number
                 row.version = scene.version + 1
                 _flush(session, f"Another {names().scene} was added at the same time")
+                if after != "end":
+                    _put_after(session, project_id, scene.number, after)
                 added, removed = _save_slots(session, project_id, scene.number, scene.slots)
         except Exception as error:
             if isinstance(error, ConcurrentEditError):
@@ -466,29 +471,11 @@ class ProjectStore:
 
     def move_scene(self, project_id: str, number: int, after: int | None) -> None:
         """Put a scene directly after another in the story, or with None, before all of them. Its version stays as it
-        is, so an edit or a run of any scene is saved beside the move. The trash's scenes have places among the rest,
-        so one that's restored comes where it did among them."""
+        is, so an edit or a run of any scene is saved beside the move."""
         if number == after:
             raise ValueError(f"A {names().scene} can't go after itself")
         with self.sessions.begin() as session:
-            # Held until this ends, so another move waits, and so does deleting a scene for good (delete_scene in
-            # server/production/trash.py). The places are read only then: they're those the one before it left.
-            project = select(ProjectRow.id).where(ProjectRow.id == project_id)
-            session.execute(project.with_for_update(key_share=True))
-            order = list(session.scalars(
-                select(SceneRow).where(SceneRow.project_id == project_id).order_by(*STORY_ORDER)
-            ))
-            moved = scene_row(session, project_id, number)
-            order.remove(moved)
-            at = 0
-            if after is not None:
-                try:
-                    at = order.index(scene_row(session, project_id, after)) + 1
-                except SceneNotFoundError:
-                    raise SceneNotFoundError(f"The {names().scene} it was to go after isn't there any more") from None
-            order.insert(at, moved)
-            for position, row in enumerate(order, start=1):
-                row.position = position
+            _put_after(session, project_id, number, after)
 
     # Slots and takes
 
@@ -708,6 +695,28 @@ def _no_such_scene(project_id: str) -> SceneNotFoundError:
     """A scene that isn't in the project, for people: without its number, by which they don't know it (its place, which
     they do, went with it). The log has it from the call or the job (log_context)."""
     return SceneNotFoundError(f"Project {project_id!r} has no such {names().scene}")
+
+
+def _put_after(session: Session, project_id: str, number: int, after: int | None) -> None:
+    """Give a project's scenes their places, with this one directly after another, or with None, before all of them.
+    The trash's have places among the rest, so one that's restored comes where it did among them."""
+    # Held until the transaction ends, so another scene's move waits, and so does deleting one for good (delete_scene in
+    # server/production/trash.py). The places are read only then: they're those the one before it left.
+    project = select(ProjectRow.id).where(ProjectRow.id == project_id)
+    session.execute(project.with_for_update(key_share=True))
+    rows = session.scalars(select(SceneRow).where(SceneRow.project_id == project_id).order_by(*STORY_ORDER)).all()
+    moved = scene_row(session, project_id, number)
+    order = [row for row in rows if row is not moved]
+    at = 0
+    if after is not None:
+        # Among the others, since a new scene isn't one that was there to go after.
+        there = [row.number for row in order if row.trashed_until is None]
+        if after not in there:
+            raise SceneNotFoundError(f"The {names().scene} it was to go after isn't there any more")
+        at = [row.number for row in order].index(after) + 1
+    order.insert(at, moved)
+    for position, row in enumerate(order, start=1):
+        row.position = position
 
 
 def scene_folder(number: int) -> str:

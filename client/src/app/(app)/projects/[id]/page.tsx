@@ -53,7 +53,7 @@ export const metadata: Metadata = {
 
 /**
  * The project's page: which of its steps' models can't run here, if any, its scenes, each opening its storyboard, with
- * a way to move it among them, to apply the project's rules to the scripts written before them, to add the next, and to
+ * a way to move it among them, to apply the project's rules to the scripts written before them, to add another, and to
  * restore those deleted, the whole film they make (where the workflow joins them), its reference images, and its graphics
  * for end cards.
  */
@@ -134,7 +134,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
                   </li>
                 ))}
                 <li>
-                  <NewScene projectId={project.id} place={scenes.length + 1} />
+                  <NewScene projectId={project.id} />
                 </li>
               </ol>
             </SceneMoves>

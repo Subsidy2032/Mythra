@@ -839,6 +839,17 @@ function outOfTrash(projectId: string, number: number): FakeScene {
   return scene;
 }
 
+const byPosition = (some: FakeScene[]) => some.sort((a, b) => a.position - b.position);
+
+/** Gives the project's scenes their places, with this one after another, or first; the trash's keep theirs among them. */
+function putAfter(projectId: string, scene: FakeScene, after: number | null): void {
+  const there = scenes.get(projectId)!;
+  if (after !== null && !there.has(after)) throw new HttpError(404, "The scene it was to go after isn't there any more");
+  const order = byPosition([...there.values(), ...trashOf(projectId).values()]).filter((each) => each !== scene);
+  order.splice(after === null ? 0 : order.findIndex((each) => each.number === after) + 1, 0, scene);
+  for (const [index, each] of order.entries()) each.position = index + 1;
+}
+
 function sceneOf(projectId: string, number: number): FakeScene {
   projectOf(projectId);
   const scene = scenes.get(projectId)?.get(number);
@@ -1474,8 +1485,6 @@ function filmSlotOf(projectId: string, step: string): FakeSlot {
   filmSlots.set(projectId, slots);
   return (slots[step] ??= { takes: [], selected: null, error: null, seed: null, settings: {}, stale: false });
 }
-
-const byPosition = (some: FakeScene[]) => some.sort((a, b) => a.position - b.position);
 
 function scenesInOrder(projectId: string): FakeScene[] {
   return byPosition([...(scenes.get(projectId)?.values() ?? [])]);
@@ -2568,8 +2577,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async (request, [projectId]) => {
       projectOf(projectId);
       ensureEditable(projectId);
-      const body = (await readJson(request)) as { direction?: string | null; target_seconds?: number | null };
-      const { direction = null, target_seconds = null } = body;
+      const body = (await readJson(request)) as { direction?: string | null; target_seconds?: number | null; after?: number | null };
+      const { direction = null, target_seconds = null, after } = body;
       const byNumber = scenes.get(projectId) ?? new Map<number, FakeScene>();
       scenes.set(projectId, byNumber);
       // Never the number of one in the trash, which has it back once it's restored, nor of one deleted for good.
@@ -2579,7 +2588,10 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         ...{ shots: {}, music: UNPLACED, ambience: UNPLACED, end_card: null },
       };
       const position = Math.max(0, ...[...byNumber.values(), ...trashOf(projectId).values()].map((scene) => scene.position)) + 1;
-      byNumber.set(number, { number, position, direction, target_seconds, editing, slots: {}, nextShot: 1, nextEffect: 1 });
+      const scene = { number, position, direction, target_seconds, editing, slots: {}, nextShot: 1, nextEffect: 1 };
+      // Left out, it's at the end.
+      if (after !== undefined) putAfter(projectId, scene, after);
+      byNumber.set(number, scene);
       return [201, { number }];
     },
     "active",
@@ -2651,13 +2663,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       ensureEditable(projectId);
       const { after } = (await readJson(request)) as { after: number | null };
       if (after === scene.number) throw new HttpError(400, "A scene can't go after itself");
-      if (after !== null && !scenes.get(projectId)!.has(after)) {
-        throw new HttpError(404, "The scene it was to go after isn't there any more");
-      }
-      // The trash's keep their places among the rest.
-      const order = byPosition([...scenes.get(projectId)!.values(), ...trashOf(projectId).values()]).filter((each) => each !== scene);
-      order.splice(after === null ? 0 : order.findIndex((each) => each.number === after) + 1, 0, scene);
-      for (const [index, each] of order.entries()) each.position = index + 1;
+      putAfter(projectId, scene, after);
       return [204];
     },
     "active",

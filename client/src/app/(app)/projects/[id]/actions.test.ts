@@ -88,6 +88,8 @@ const NO_TARGET: Target = { scene: 2, shot: null, effect: null, asset_kind: null
 const EFFECT = { step: "sound_effect", target: { ...NO_TARGET, shot: "shot_01", effect: "sfx_02" } };
 const SIDE_VIEW = { step: "reference_image", target: { ...NO_TARGET, scene: null, asset_kind: "character" as const, asset_id: "mara", image: "side" } };
 const SET = { step: "set", target: { ...NO_TARGET, scene: null, asset_kind: "location" as const, asset_id: "bar" } };
+// A scene's staging in that set, which is the scene's and not the location's.
+const STAGING = { step: "staging", target: { ...NO_TARGET, asset_kind: "location" as const, asset_id: "bar" } };
 const BUSY = new ApiError(409, "Job 4 is making the script, and nothing else can be changed until it's done");
 
 const KEYFRAME: Output = { step: "keyframe", target: { ...NO_TARGET, shot: "shot_01" } };
@@ -303,6 +305,25 @@ it("acts on a scene's output by its slot, and on a reference image by its entry"
   expect(queueReference).toHaveBeenLastCalledWith("t1", "night-signal", "location", "bar", null, "set");
   expect(setAssetSettings).toHaveBeenCalledWith("t1", "night-signal", "location", "bar", "set", { needed: false });
   expect(setSlotSettings).not.toHaveBeenCalled();
+});
+
+it("acts on a scene's staging by its slot, with its place, and never on the location", async () => {
+  const slot = { scene: 2, step: "staging", shot: null, effect: null, location: "bar" };
+  await chooseTake("night-signal", STAGING, 3);
+  await keepTake("night-signal", STAGING);
+  await pinSeed("night-signal", STAGING, 42);
+  await saveSettings("night-signal", STAGING, {});
+  await makeTake("night-signal", STAGING, true);
+  await changeOutputTake("night-signal", STAGING, 3, "Sal sits down");
+  expect(selectTake).toHaveBeenCalledWith("t1", "night-signal", slot, 3);
+  expect(acceptTake).toHaveBeenCalledWith("t1", "night-signal", slot);
+  expect(setSlotSeed).toHaveBeenCalledWith("t1", "night-signal", slot, 42);
+  expect(setSlotSettings).toHaveBeenCalledWith("t1", "night-signal", slot, {});
+  expect(queueSceneJob).toHaveBeenCalledWith("t1", "night-signal", 2, { action: "redo", step: "staging", location: "bar" });
+  expect(changeTake).toHaveBeenCalledWith("t1", "night-signal", slot, 3, "Sal sits down", []);
+  for (const ofTheLocation of [selectReferenceTake, acceptReference, setAssetSettings, queueReference, changeReferenceTake]) {
+    expect(ofTheLocation).not.toHaveBeenCalled();
+  }
 });
 
 it("queues a change of a take, of a scene's output or a reference image", async () => {

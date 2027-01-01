@@ -1,5 +1,5 @@
-"""What a step produces output for: a whole scene, one shot, one sound effect in a shot, a bible asset, or the project
-itself (the whole film)."""
+"""What a step produces output for: a whole scene, one of its places, one shot, one sound effect in a shot, a bible
+asset, or the project itself (the whole film)."""
 
 from dataclasses import dataclass
 from typing import get_args
@@ -7,12 +7,17 @@ from typing import get_args
 from server.production.models import AssetKind, Project, asset_kind, required
 from server.production.names import names
 
+# What the slot key of an output of one of a scene's places has after its step, before the place's ID
+# ("staging/location/bar"). So no shot has it for its ID (prepare_script).
+PLACE: AssetKind = "location"
+
 
 @dataclass(frozen=True)
 class Target:
     scene: int | None = None
     shot: str | None = None
     effect: str | None = None
+    # With a scene, the place of the scene that the output is of (its location in the bible); without, a bible asset.
     asset_kind: AssetKind | None = None
     asset_id: str | None = None
     # One of an asset's extra images; None for its main image.
@@ -31,6 +36,11 @@ class Target:
         return cls(scene=scene, shot=shot, effect=effect)
 
     @classmethod
+    def for_place(cls, scene: int, location: str) -> "Target":
+        """A scene at one of its places, such as its staging there."""
+        return cls(scene=scene, asset_kind=PLACE, asset_id=location)
+
+    @classmethod
     def for_asset(cls, kind: AssetKind, asset_id: str, image: str | None = None) -> "Target":
         return cls(asset_kind=kind, asset_id=asset_id, image=image)
 
@@ -41,7 +51,13 @@ class Target:
 
     @property
     def is_asset(self) -> bool:
-        return self.asset_kind is not None
+        """Whether it's of the bible itself, which every scene uses, and not of a scene's place."""
+        return self.asset_kind is not None and self.scene is None
+
+    @property
+    def location(self) -> str | None:
+        """The place of the scene that it's of, by its location's ID, or None for anything else."""
+        return None if self.scene is None else self.asset_id
 
     @property
     def is_project(self) -> bool:
@@ -62,6 +78,10 @@ class Target:
         return required(self.effect, f"{self.describe()} isn't a sound effect")
 
     @property
+    def location_id(self) -> str:
+        return required(self.location, f"{self.describe()} isn't one of a {names().scene}'s places")
+
+    @property
     def asset_ref(self) -> tuple[AssetKind, str]:
         """The asset's kind and ID."""
         message = f"{self.describe()} isn't an asset"
@@ -70,7 +90,7 @@ class Target:
     def slot_key(self, step_name: str) -> str:
         """Key of this target's slot, in the scene's slots or, for assets and the project's own outputs, the project's
         slots: the step's name alone for a scene's or the project's own output."""
-        if self.is_asset:
+        if self.asset_kind is not None:
             # The main image's key is the one assets had before they had extra images.
             if self.image is None:
                 return f"{step_name}/{self.asset_kind}/{self.asset_id}"
@@ -91,6 +111,8 @@ class Target:
                 return step_name, cls.for_project()
             kind, asset_id, *image = rest
             return step_name, cls.for_asset(asset_kind(kind), asset_id, image[0] if image else None)
+        if len(rest) == 2 and rest[0] == PLACE:
+            return step_name, cls.for_place(scene, rest[1])
         if len(rest) == 2:
             return step_name, cls.for_effect(scene, rest[0], rest[1])
         if rest:
@@ -107,6 +129,8 @@ class Target:
         if self.scene is None:
             return f"the whole {names().project}"
         scene = f"{names().scene} {self.scene}"
+        if self.location is not None:
+            return f"{scene} {PLACE} {self.location}"
         if self.effect is not None:
             return f"{scene} {self.shot} {self.effect}"
         if self.shot is not None:

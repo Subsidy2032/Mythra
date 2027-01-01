@@ -3,7 +3,8 @@ staging, each staged shot's plate, and its keyframe drawn in layers.
 
 A project stages its scenes when its workflow runs the staging step (the "Staging" choice, "in 3D"). A scene is staged
 at one location, the one most of its drawn shots are at whose set is needed; its shots there that have a keyframe of
-their own (not cropped out of another's) are staged, and the rest are drawn as without staging.
+their own (not cropped out of another's) are staged, and the rest are drawn as without staging. Its staging is that
+place's (Target.for_place), so one it had at another place is kept there, as it was, for when it's staged there again.
 """
 
 from collections import Counter
@@ -57,6 +58,15 @@ def staged_location(ctx: "StepContext", shots: Sequence[Shot] | None = None) -> 
         and set_needed(ctx, shot.location)
     )
     return counted.most_common(1)[0][0] if counted else None
+
+
+def why_unstaged(ctx: "StepContext", location: str) -> str | None:
+    """Why the current scene isn't staged at a location, for people to read, or None when it is."""
+    staged = staged_location(ctx)
+    if staged == location:
+        return None
+    return "No shot is at a place with a set" if staged is None else (
+        f"The scene is staged at {ctx.location_name(staged)}")
 
 
 def is_staged(ctx: "StepContext", shot: Shot) -> bool:
@@ -135,12 +145,25 @@ def sets_in_use(ctx: "StepContext") -> dict[str, Set]:
     return sets
 
 
-def staging_take(ctx: "StepContext") -> Take:
-    """The current scene's staging in use, raising StepError while it has none."""
-    take = ctx.selected_take(STAGING, Target.for_scene(ctx.current_scene.number))
+def staging_take(ctx: "StepContext", location: str) -> Take:
+    """The current scene's staging in use at one of its places, raising StepError while it has none there."""
+    take = ctx.selected_take(STAGING, Target.for_place(ctx.current_scene.number, location))
     if take is None or take.content is None:
-        raise StepError(f"{ctx.scene_name(ctx.current_scene.number).capitalize()} has no staging yet")
+        raise StepError(no_staging(ctx))
     return take
+
+
+def no_staging(ctx: "StepContext") -> str:
+    """What the person is told where the current scene has to be staged first."""
+    return f"{ctx.scene_name(ctx.current_scene.number).capitalize()} has no staging yet"
+
+
+def staging_of_shot(ctx: "StepContext", shot: Shot) -> Take:
+    """The staging in use that a shot of the current scene is drawn from, its place's, raising StepError for a shot
+    that isn't staged, and while there's none."""
+    if shot.location is None or not is_staged(ctx, shot):
+        raise StepError(f"{ctx.shot_name(shot.assigned_id)} isn't staged")
+    return staging_take(ctx, shot.location)
 
 
 def read_set(take: Take) -> Set:

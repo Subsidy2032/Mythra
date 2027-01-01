@@ -430,7 +430,7 @@ def test_a_change_in_words_keeps_what_it_leaves_as_it_was(pipeline, project_id, 
     staging["shots"]["shot_03"]["camera"]["vertical_fov"] = 30
     write = kit.handlers[ModelType.TEXT]
     kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(staging)
-    action = Action("staging", Target.for_scene(scene))
+    action = Action("staging", Target.for_place(scene, "town"))
     pipeline.change_take(project_id, scene, action, take=1, change="Hero steps left")
     kit.handlers[ModelType.TEXT] = write
     kept = pipeline.slot(project_id, scene, "staging").takes[-1].based_on.kept
@@ -623,7 +623,8 @@ def test_someone_whose_seat_is_gone_is_placed_again_and_the_rest_stays(pipeline,
     # The person had a hand in it, so it goes on counting as one another model's isn't made in place of.
     take = pipeline.slot(project_id, scene, "staging").takes[-1]
     assert (take.source, take.model) == ("changed", "kit/kit-text")
-    assert take.inputs == [TakeInput(output="staging", take=2), TakeInput(output="set/location/town", take=2)]
+    assert take.inputs == [
+        TakeInput(output="staging/location/town", take=2), TakeInput(output="set/location/town", take=2)]
 
 
 def test_a_shot_that_moves_whoever_is_placed_again_keeps_its_camera(pipeline, project_id, kit, scene):
@@ -913,7 +914,7 @@ def test_taking_a_prop_out_asks_no_model(pipeline, project_id, kit, store, monke
     assert says(pipeline, project_id, scene)[:2] == ("done", None)
     take = pipeline.slot(project_id, scene, "staging").takes[-1]
     assert (take.source, take.model, take.seed, take.prompt) == ("changed", None, None, "")
-    assert take.inputs[0] == TakeInput(output="staging", take=3)
+    assert take.inputs[0] == TakeInput(output="staging/location/town", take=3)
 
 
 def test_a_prop_that_another_shot_still_has_stays(pipeline, project_id, with_radio):
@@ -1172,6 +1173,55 @@ def test_a_plate_that_doesnt_see_a_change_stays(pipeline, project_id, kit, scene
         assert out_of_date(pipeline, project_id, scene) == set()
 
 
+# At another place
+
+
+def moved_to(pipeline, project_id, scene, location):
+    """Edit the script by hand: every shot at a location."""
+    script = pipeline.script(project_id, scene)
+    shots = [each.model_copy(update={"location": location}) for each in script.shots]
+    pipeline.edit_script(project_id, scene, script.model_copy(update={"shots": shots}))
+
+
+def test_a_place_keeps_its_staging_while_the_scene_is_elsewhere(pipeline, project_id, kit, scene):
+    pipeline.add_location(project_id, "Inn", "A low room", location_id="inn")
+    pipeline.generate_asset(project_id, "location", "inn")
+    pipeline.generate_asset(project_id, "location", "inn", step="set")
+    staging = pipeline.staging_of(project_id, scene)
+    edited = with_camera(staging, "shot_02", position=(3.4, 0.4, 1.5))
+    pipeline.edit_staging(project_id, scene, edited)
+
+    moved_to(pipeline, project_id, scene, "inn")
+    assert (staging_status(pipeline, project_id, scene).target, says(pipeline, project_id, scene)) == (
+        Target.for_place(scene, "inn"), ("pending", None, None))
+    kit.calls.clear()
+    produce(pipeline, project_id, scene)
+    assert len(stagings_asked(kit)) == 1
+    assert pipeline.staging_of(project_id, scene).location == "inn"
+    # The town's is there all along, with both its takes.
+    assert [take.number for take in pipeline.slot(project_id, scene, "staging", location="town").takes] == [1, 2]
+
+    moved_to(pipeline, project_id, scene, "town")
+    kit.calls.clear()
+    assert pipeline.slot(project_id, scene, "staging").selected == 2
+    assert says(pipeline, project_id, scene)[0] == "done"
+    produce(pipeline, project_id, scene)
+    assert pipeline.staging_of(project_id, scene) == edited
+    assert stagings_asked(kit) == []
+
+
+def test_a_reply_for_another_place_is_refused(pipeline, project_id, kit, scene):
+    pipeline.add_location(project_id, "Inn", "A low room", location_id="inn")
+    reply = pipeline.staging_of(project_id, scene).model_dump(mode="json") | {"location": "inn"}
+    answer(kit, reply)
+    with pytest.raises(StepFailedError, match="doesn't fit the scene: It's to be staged at Town"):
+        pipeline.redo(project_id, scene, "staging")
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(reply)
+    action = pipeline.change_action(project_id, scene, "staging", 1, change="To the inn")
+    with pytest.raises(StepFailedError, match="doesn't fit the scene: It's to be staged at Town"):
+        pipeline.change_take(project_id, scene, action, take=1, change="To the inn")
+
+
 # What saving a set would do
 
 
@@ -1200,11 +1250,11 @@ def test_what_saving_a_set_would_do_is_told_for_every_scene(client, pipeline, pr
     without_seat = changed(set_, "bench, right", center=(5.4, 1.5, 0.225))
     told = check(without_seat)
 
-    of_scene = {number: {(each["step"], each["target"]["shot"]): each["why"] for each in told["out_of_date"]
-                         if each["target"]["scene"] == number} for number in scenes}
+    of_scene = {number: {(each["step"], each["target"]["shot"] or each["target"]["asset_id"]): each["why"]
+                         for each in told["out_of_date"] if each["target"]["scene"] == number} for number in scenes}
     drawn = {(step, shot_id): None for step in ("plate", "keyframe") for shot_id in SHOTS}
     assert of_scene == {scenes[0]: drawn,
-                        scenes[1]: drawn | {("staging", None): "Ada has no seat there any more"}}
+                        scenes[1]: drawn | {("staging", "town"): "Ada has no seat there any more"}}
     # A plate is an image. The staged keyframes make a call for the extras, and one for each of their people.
     assert (told["cost"], told["unknown"]) == (pytest.approx(2 * (3 * 0.04 + 0.04 * (3 + 2 + 1))), 0)
     # Asking saves nothing.

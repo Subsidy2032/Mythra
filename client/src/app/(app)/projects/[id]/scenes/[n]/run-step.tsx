@@ -3,6 +3,7 @@
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import type { StepInfo } from "@/lib/api";
+import { locationOf } from "@/lib/scene-board";
 import type { Offer, StepOffer } from "@/lib/step-offer";
 
 import { makeReferences } from "../../actions";
@@ -35,7 +36,13 @@ export function RunStep({
       if (step.scope === "asset") {
         return makeReferences(projectId, scene, model, outputs.map(({ step, target }) => ({ step, target })));
       }
-      const only = { model, outputs: outputs.map(({ target: { shot, effect } }) => ({ shot, effect })) };
+      const only = {
+        model,
+        outputs: outputs.map(({ target }) => {
+          const location = locationOf(target);
+          return { shot: target.shot, effect: target.effect, ...(location !== null && { location }) };
+        }),
+      };
       return runScene(projectId, scene, { action: "run", step: step.name, only });
     });
   const label = step.label.toLowerCase();

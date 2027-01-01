@@ -214,22 +214,23 @@ def test_project_slots_are_saved_with_the_project(store, project):
 def test_what_a_take_is_based_on_is_saved_and_changes_as_its_accepted(store, project):
     first, second = (models.Basis(takes=[models.BasisTake(output="script", take=take, content_hash="c")], seed=seed)
                      for take, seed in ((1, None), (2, 7)))
-    scene = models.SceneState(number=1)
-    slot = scene.slots.setdefault("staging", models.Slot())
+    scene, place = models.SceneState(number=1), "staging/location/town"
+    slot = scene.slots.setdefault(place, models.Slot())
     for based_on in (first, None):
-        store.add_take(project.id, "staging", Target.for_scene(1), slot, content={}, input_hash="h", based_on=based_on)
+        store.add_take(project.id, "staging", Target.for_place(1, "town"), slot, content={}, input_hash="h",
+                       based_on=based_on)
     store.save_scene(project.id, scene)
     scene = store.load_scene(project.id, 1)
-    assert [take.based_on for take in scene.slots["staging"].takes] == [first, None]
+    assert [take.based_on for take in scene.slots[place].takes] == [first, None]
 
-    scene.slots["staging"].takes[0].based_on = second
+    scene.slots[place].takes[0].based_on = second
     store.save_scene(project.id, scene)
-    assert [take.based_on for take in store.load_scene(project.id, 1).slots["staging"].takes] == [second, None]
+    assert [take.based_on for take in store.load_scene(project.id, 1).slots[place].takes] == [second, None]
     # So it is by a save of the output alone.
-    slot = store.load_scene(project.id, 1).slots["staging"]
+    slot = store.load_scene(project.id, 1).slots[place]
     slot.takes[1].based_on = first
-    store.save_slot(project.id, "staging", Target.for_scene(1), slot)
-    assert [take.based_on for take in store.load_scene(project.id, 1).slots["staging"].takes] == [second, first]
+    store.save_slot(project.id, "staging", Target.for_place(1, "town"), slot)
+    assert [take.based_on for take in store.load_scene(project.id, 1).slots[place].takes] == [second, first]
 
 
 def test_accepting_a_take_updates_its_input_hash(store, project):

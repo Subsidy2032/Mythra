@@ -121,6 +121,8 @@ from server.production.steps.script_step import (
 from server.production.steps.staged import (
     SET,
     STAGING,
+    is_staged,
+    no_staging,
     read_set,
     read_staging,
     set_take,
@@ -130,6 +132,7 @@ from server.production.steps.staged import (
     sign_pictures,
     stages,
     staging_take,
+    why_unstaged,
 )
 from server.production.steps.staging_step import StagingStep
 from server.production.steps.tracks import track_steps
@@ -1658,11 +1661,14 @@ class Pipeline:
         shot: str | None = None,
         *,
         effect: str | None = None,
+        location: str | None = None,
         on_start: OnAction | None = None,
         on_done: OnAction | None = None,
     ) -> list[Target]:
-        """Run a step for every target that needs work (or just one shot or effect), returning the targets run."""
-        return self._run(project_id, scene, step_name, shot, effect, redo=False, on_start=on_start, on_done=on_done)
+        """Run a step for every target that needs work (or just one shot or effect, or one of the scene's places, by
+        its location), returning the targets run."""
+        return self._run(project_id, scene, step_name, shot, effect, location, redo=False, on_start=on_start,
+                         on_done=on_done)
 
     @_logged
     def redo(
@@ -1673,11 +1679,13 @@ class Pipeline:
         shot: str | None = None,
         *,
         effect: str | None = None,
+        location: str | None = None,
         on_start: OnAction | None = None,
         on_done: OnAction | None = None,
     ) -> list[Target]:
-        """Generate a new take for every target (or just one shot or effect), even ones that are already done."""
-        return self._run(project_id, scene, step_name, shot, effect, redo=True, on_start=on_start, on_done=on_done)
+        """Generate a new take for every target (or just one shot, effect or place), even ones that are already done."""
+        return self._run(project_id, scene, step_name, shot, effect, location, redo=True, on_start=on_start,
+                         on_done=on_done)
 
     @_logged
     def run_next(self, project_id: str, scene: int, *, on_start: OnAction | None = None) -> Action | None:
@@ -1716,11 +1724,11 @@ class Pipeline:
     @_logged
     def targets(
         self, project_id: str, scene: int, step_name: str, shot: str | None = None, *, effect: str | None = None,
-        redo: bool = False,
+        location: str | None = None, redo: bool = False,
     ) -> list[Target]:
         """What run (or redo, with redo) would run, without checking that it's ready."""
         ctx = self._context(project_id, scene)
-        return self._targets(ctx, ctx.workflow.step(step_name), scene, shot, effect, redo=redo)
+        return self._targets(ctx, ctx.workflow.step(step_name), scene, shot, effect, location, redo=redo)
 
     @_logged
     def readiness(
@@ -1777,6 +1785,10 @@ class Pipeline:
         if named and not _placed(ctx, step, action.target):
             _info("not in the scene any more", step=step.NAME, target=action.target.describe())
             return False
+        if step.SCOPE == "place" and not _placed(ctx, step, action.target):
+            # The scene has moved since it was asked for. What's there stays, for when it's staged there again.
+            refusal = _not_staged_there(ctx, step, action.target)
+            raise StepNotReadyError(refusal, output=action, reason=refusal)
         if not redo and output_state(ctx, step, action.target).state not in NEEDS_WORK:
             _info("step not needed", step=step.NAME, target=action.target.describe())
             return not named
@@ -1852,12 +1864,13 @@ class Pipeline:
 
     @_logged
     def edit_staging(self, project_id: str, scene: int, staging: Staging, *, take: int | None = None) -> None:
-        """Save a scene's staging changed by hand as a new take, in use, raising ValueError for one that doesn't fit
-        the scene (see check_staging). take: the one it was changed from, if that's known: with another in use by now,
-        which whoever changed it hasn't seen, nothing is saved (ConcurrentEditError)."""
+        """Save a scene's staging at one of its places (the staging's location), changed by hand, as a new take, in use,
+        raising ValueError for one that doesn't fit the scene (see check_staging). take: the one it was changed from, if
+        that's known: with another in use there by now, which whoever changed it hasn't seen, nothing is saved
+        (ConcurrentEditError)."""
         ctx = self._context(project_id, scene)
-        step, problems = _staging_problems(ctx, staging)
-        in_use = ctx.slot(step.NAME, Target.for_scene(scene)).selected
+        step, target, problems = _staging_problems(ctx, staging)
+        in_use = ctx.slot(step.NAME, target).selected
         if take is not None and take != in_use:
             now = f"has no staging now, and this was changed from take {take}"
             if in_use is not None:
@@ -1865,23 +1878,23 @@ class Pipeline:
             raise ConcurrentEditError(f"Nothing was saved: the {names().scene} {now}")
         if problems:
             raise ValueError("; ".join(problems))
-        new = self._add_edited(ctx, step, Target.for_scene(scene), staging.model_dump(mode="json"))
-        _info("staging edited", take=new.number)
+        new = self._add_edited(ctx, step, target, staging.model_dump(mode="json"))
+        _info("staging edited", location=staging.location, take=new.number)
 
     @_logged
     def staging_check(
         self, project_id: str, scene: int, staging: Staging
     ) -> tuple[list[str], list[Dependent], int | None]:
         """What edit_staging would refuse a scene's staging changed by hand for; when it wouldn't, what saving it would
-        put out of date that isn't already (see dependents.put_out_by); and the staging's take in use, by number.
-        Nothing is saved."""
+        put out of date that isn't already (see dependents.put_out_by); and its place's take in use, by number. Nothing
+        is saved."""
         ctx = self._context(project_id, scene)
-        step, problems = _staging_problems(ctx, staging)
-        output = Action(step.NAME, Target.for_scene(scene))
-        in_use = ctx.slot(step.NAME, output.target).selected
+        step, target, problems = _staging_problems(ctx, staging)
+        output = Action(step.NAME, target)
+        in_use = ctx.slot(step.NAME, target).selected
         if not problems:
             try:
-                _plan_by_hand(ctx, step, output.target)
+                _plan_by_hand(ctx, step, target)
             except (StepNotReadyError, ValueError) as error:
                 problems = [str(error)]
         if problems:
@@ -1908,22 +1921,28 @@ class Pipeline:
         return None if take is None or take.content is None else read_set(take)
 
     @_logged
-    def staging_of(self, project_id: str, scene: int) -> Staging | None:
-        """A scene's staging in use, or None while it has none."""
+    def staging_of(self, project_id: str, scene: int, location: str | None = None) -> Staging | None:
+        """A scene's staging in use at one of its places (the one it's staged at by default), or None while it has
+        none, or isn't staged anywhere."""
         ctx = self._context(project_id, scene)
-        ctx.workflow.step(STAGING)
-        take = ctx.selected_take(STAGING, Target.for_scene(scene))
+        step = ctx.workflow.step(STAGING)
+        if location is None and not step.targets(ctx):
+            return None
+        take = ctx.selected_take(STAGING, self._made_target(ctx, STAGING, scene, None, location=location))
         return None if take is None or take.content is None else read_staging(take)
 
     @_logged
     def shot_view(self, project_id: str, scene: int, shot: str) -> bytes:
         """A staged shot's view, as a PNG: the set from its camera, with its characters where the staging places
         them, each in their figure's colour, and the extras in grey. For checking a staging before anything is drawn
-        from it; StepNotReadyError while the scene has no staging or its location no set."""
+        from it. StepNotReadyError while there's no staging at the shot's place, or the place has no set, and ValueError
+        for a shot that isn't staged."""
         ctx = self._context(project_id, scene)
         ctx.workflow.step(STAGING)
         found = self._shot(ctx, scene, shot)
-        _, staging, set_ = _staged(ctx)
+        if found.location is None or not is_staged(ctx, found):
+            raise ValueError(f"{ctx.shot_name(shot)} isn't staged")
+        _, staging, set_ = _staged(ctx, found.location)
         if shot not in staging.shots:
             raise ValueError(f"The staging has no camera for {ctx.shot_name(shot)}")
         width, height = view_size(ctx.project.aspect_ratio)
@@ -1931,13 +1950,15 @@ class Pipeline:
         return layers.encode(layers.staged_layers(set_, staging, shot, found.characters, width, height, signs).everyone)
 
     @_logged
-    def staging_parts(self, project_id: str, scene: int) -> StagingParts:
-        """What there is to draw of a scene's staging in use (see parts.of_staging), for a client that draws it
-        itself, of the shots that are staged now; StepNotReadyError while the scene has no staging or its location no
-        set."""
+    def staging_parts(self, project_id: str, scene: int, location: str | None = None) -> StagingParts:
+        """What there is to draw of a scene's staging in use at one of its places (the one it's staged at by default;
+        see parts.of_staging), for a client that draws it itself, of the shots that are staged there now;
+        StepNotReadyError while there's no staging there, or the place has no set."""
         ctx = self._context(project_id, scene)
-        ctx.workflow.step(STAGING)
-        take, staging, set_ = _staged(ctx)
+        if location is None and not ctx.workflow.step(STAGING).targets(ctx):
+            raise StepNotReadyError(no_staging(ctx))
+        target = self._made_target(ctx, STAGING, scene, None, location=location)
+        take, staging, set_ = _staged(ctx, target.location_id)
         characters = {shot.assigned_id: shot.characters for shot in shots_at(ctx, ctx.shots(), staging.location)}
         return of_staging(ctx.project, set_, staging, characters, _sign_takes(ctx, staging.location, set_), take.number)
 
@@ -1965,13 +1986,13 @@ class Pipeline:
         if image is not None and scene is not None:
             raise ValueError("A set is seen with a scene's staging from above, not from where an image's camera stood")
         self._asset(ctx, SET, "location", location, None)
+        if scene is not None:
+            self._made_target(ctx, STAGING, scene, None, location=location)
         try:
             set_ = read_set(set_take(ctx, location))
-            staging = read_staging(staging_take(ctx)) if scene is not None else None
+            staging = None if scene is None else read_staging(staging_take(ctx, location))
         except StepError as error:
             raise StepNotReadyError(str(error)) from error
-        if staging is not None and staging.location != location:
-            raise ValueError(f"{ctx.scene_name(scene or 0).capitalize()} isn't staged at {location!r}")
         if image is None:
             shown = None if staging is None else passed_over(ctx, staging).cast
             return layers.encode(layers.set_view(set_, size, size, staging, shown))
@@ -2075,17 +2096,20 @@ class Pipeline:
         *,
         shot: str | None = None,
         effect: str | None = None,
+        location: str | None = None,
     ) -> None:
         ctx = self._context(project_id, scene)
-        self._select(ctx, self._made_target(ctx, step_name, scene, shot, effect), step_name, take)
+        self._select(ctx, self._made_target(ctx, step_name, scene, shot, effect, location), step_name, take)
 
     @_logged
     def accept(
-        self, project_id: str, scene: int | None, step_name: str, *, shot: str | None = None, effect: str | None = None
+        self, project_id: str, scene: int | None, step_name: str, *, shot: str | None = None, effect: str | None = None,
+        location: str | None = None,
     ) -> None:
         """Keep the selected take as it is even though its inputs changed, so it's no longer stale."""
         ctx = self._context(project_id, scene)
-        self._accept(ctx, ctx.workflow.step(step_name), self._made_target(ctx, step_name, scene, shot, effect))
+        target = self._made_target(ctx, step_name, scene, shot, effect, location)
+        self._accept(ctx, ctx.workflow.step(step_name), target)
 
     @_logged
     def set_seed(
@@ -2097,6 +2121,7 @@ class Pipeline:
         *,
         shot: str | None = None,
         effect: str | None = None,
+        location: str | None = None,
     ) -> None:
         """Pin the seed every run of an output uses, over its entry's and the project's, or with None, go back to
         those (or a new one each run, without them).
@@ -2106,7 +2131,7 @@ class Pipeline:
         seed already made a take of the same inputs gets a new seed instead, since it would make the same take.
         """
         ctx = self._context(project_id, scene)
-        target = self._made_target(ctx, step_name, scene, shot, effect)
+        target = self._made_target(ctx, step_name, scene, shot, effect, location)
         self._set_seed(ctx, ctx.workflow.step(step_name), target, seed)
 
     @_logged
@@ -2119,6 +2144,7 @@ class Pipeline:
         *,
         shot: str | None = None,
         effect: str | None = None,
+        location: str | None = None,
     ) -> None:
         """Set what the user sets on an output for its model, all of it at once, as its step's SETTINGS read it (such
         as lip sync's speaker), raising ValueError for settings that don't fit and StepNotReadyError for ones that
@@ -2132,7 +2158,7 @@ class Pipeline:
         step = ctx.workflow.step(step_name)
         if step.SETTINGS is None:
             raise ValueError(f"{step_name} takes no settings")
-        self._set_settings(ctx, step, self._made_target(ctx, step_name, scene, shot, effect), settings)
+        self._set_settings(ctx, step, self._made_target(ctx, step_name, scene, shot, effect, location), settings)
 
     @_logged
     def set_asset_settings(
@@ -2252,10 +2278,11 @@ class Pipeline:
 
     @_logged
     def slot(
-        self, project_id: str, scene: int | None, step_name: str, *, shot: str | None = None, effect: str | None = None
+        self, project_id: str, scene: int | None, step_name: str, *, shot: str | None = None, effect: str | None = None,
+        location: str | None = None,
     ) -> Slot:
         ctx = self._context(project_id, scene)
-        return ctx.slot(step_name, self._target(ctx, step_name, scene, shot, effect))
+        return ctx.slot(step_name, self._target(ctx, step_name, scene, shot, effect, location))
 
     # The whole film: the project's own outputs, made from every scene (server/production/steps/film_step.py). Their
     # takes are read, chosen and downloaded with the slot methods above, with no scene.
@@ -2428,6 +2455,7 @@ class Pipeline:
         *,
         shot: str | None = None,
         effect: str | None = None,
+        location: str | None = None,
         references: Sequence[TakeInput] = (),
         change: str = "",
         shots: list[str] | None = None,
@@ -2440,7 +2468,7 @@ class Pipeline:
         be changed only while it's current (if_current) and isn't."""
         ctx = self._context(project_id, scene)
         step = ctx.workflow.step(step_name)
-        target = self._made_target(ctx, step_name, scene, shot, effect)
+        target = self._made_target(ctx, step_name, scene, shot, effect, location)
         if step.NAME == ScriptStep.NAME:
             if references:
                 raise ValueError("A script is changed with words alone, without images")
@@ -2523,13 +2551,14 @@ class Pipeline:
 
     @_logged
     def change_references(
-        self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, effect: str | None = None
+        self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, effect: str | None = None,
+        location: str | None = None,
     ) -> ChangeReferences:
         """The images a change of a take of a scene's output can send as references: the bible's reference images and
         the scene's keyframes and end frames (see ChangeReferences)."""
         ctx = self._context(project_id, scene)
         step = ctx.workflow.step(step_name)
-        return changes.offered_references(ctx, step, self._target(ctx, step_name, scene, shot, effect))
+        return changes.offered_references(ctx, step, self._target(ctx, step_name, scene, shot, effect, location))
 
     @_logged
     def asset_change_references(
@@ -2724,6 +2753,10 @@ class Pipeline:
         assert isinstance(step, ChangesContent)
         source = self._content_source(ctx, step, target, take, (), change)
         words = changes.checked_words(change)
+        if step.SCOPE == "place" and not _placed(ctx, step, target):
+            # Before the model is asked: it would change it for what the scene shows elsewhere.
+            refusal = _not_staged_there(ctx, step, target)
+            raise StepNotReadyError(refusal, output=Action(step.NAME, target), reason=refusal)
         try:
             plan = ctx.plan(step, target)
         except StepError as error:
@@ -2758,14 +2791,16 @@ class Pipeline:
 
     @_logged
     def dependents(
-        self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, effect: str | None = None
+        self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, effect: str | None = None,
+        location: str | None = None,
     ) -> list[Dependent]:
         """The scene's outputs made from this one's take in use, directly or through others, that have a take in use
         themselves, in step order: what another take of it puts out of date, each with what it then asks of the user
         again (marking the speaker on the new keyframe; see Step.affected_by and Step.asks_again), and which of the
         output's other takes keep it, put in use (Dependent.kept_by)."""
         ctx = self._context(project_id, scene)
-        return dependents.in_scene(ctx, Action(step_name, self._target(ctx, step_name, scene, shot, effect)))
+        output = Action(step_name, self._target(ctx, step_name, scene, shot, effect, location))
+        return dependents.in_scene(ctx, output)
 
     @_logged
     def found_crop(self, project_id: str, scene: int, shot: str) -> FoundCrop:
@@ -2821,11 +2856,15 @@ class Pipeline:
             yield StepContext(self.store, project, self.store.load_scene(project.id, number))
 
     def _target(
-        self, ctx: StepContext, step_name: str, scene: int | None, shot: str | None, effect: str | None = None
+        self, ctx: StepContext, step_name: str, scene: int | None, shot: str | None, effect: str | None = None,
+        location: str | None = None,
     ) -> Target:
         """The target of a step's output in a scene, or with scene None, of one of the project's own outputs (the whole
-        film's), raising ValueError for one the step doesn't have there."""
+        film's), raising ValueError for one the step doesn't have there. location: for a step that makes an output for
+        each of the scene's places (its staging), which place's; without one, the place's that it makes one for now."""
         step = ctx.workflow.step(step_name)
+        if location is not None and step.SCOPE != "place":
+            raise ValueError(f"{step_name} isn't per place")
         if step.SCOPE == "project":
             if scene is not None or shot is not None or effect is not None:
                 raise ValueError(f"{step_name} is the whole {names().project}'s, not a {names().scene}'s")
@@ -2850,16 +2889,39 @@ class Pipeline:
             raise ValueError(f"{step_name} isn't per shot")
         if step.SCOPE == "asset":
             raise ValueError(f"{step_name} is for bible assets; use the asset methods")
+        if step.SCOPE == "place":
+            return self._place(ctx, step, scene, location)
         return Target.for_scene(scene)
 
+    def _place(self, ctx: StepContext, step: Step, scene: int, location: str | None) -> Target:
+        """The target of a step's output at one of a scene's places. Its takes stay readable while the step makes none
+        there, and once the location is deleted, so any place the scene has one for, or the bible has, will do. Without
+        a location it's the step's one place in the scene, raising ValueError when it has none, or several."""
+        if location is not None:
+            target = Target.for_place(scene, location)
+            if ctx.project.location(location) is None and target.slot_key(step.NAME) not in ctx.current_scene.slots:
+                raise ValueError(f"No location {location!r} in the bible")
+            return target
+        targets = step.targets(ctx)
+        if len(targets) == 1:
+            return targets[0]
+        where = ctx.scene_name(scene).capitalize()
+        if not targets:
+            raise ValueError(f"{where} has no {step.LABEL.lower()}: no shot is at a place with a set")
+        places = in_words([ctx.location_name(target.location_id) for target in targets])
+        raise ValueError(f"{where} has a {step.LABEL.lower()} at {places}: say which, by its location")
+
     def _made_target(
-        self, ctx: StepContext, step_name: str, scene: int | None, shot: str | None, effect: str | None = None
+        self, ctx: StepContext, step_name: str, scene: int | None, shot: str | None, effect: str | None = None,
+        location: str | None = None,
     ) -> Target:
         """A target, as _target finds it, that the step makes an output for: a shot's keyframe or end frame only
-        where it has one. Its takes stay readable after it stops having one (older takes were made from them), but
-        nothing else is done with them."""
-        target = self._target(ctx, step_name, scene, shot, effect)
+        where it has one, and a scene's staging only where it's staged. Its takes stay readable after it stops having
+        one (older takes were made from them), but nothing else is done with them."""
+        target = self._target(ctx, step_name, scene, shot, effect, location)
         step = ctx.workflow.step(step_name)
+        if step.SCOPE == "place" and target not in step.targets(ctx):
+            raise ValueError(_not_staged_there(ctx, step, target))
         if step.SCOPE == "shot" and target not in step.targets(ctx):
             raise ValueError(f"{ctx.shot_name(target.shot_id)} has no {step.LABEL.lower()}: its script leaves it out")
         return target
@@ -3017,6 +3079,7 @@ class Pipeline:
         step_name: str,
         shot: str | None,
         effect: str | None,
+        location: str | None,
         *,
         redo: bool,
         on_start: OnAction | None,
@@ -3024,7 +3087,7 @@ class Pipeline:
     ) -> list[Target]:
         ctx = self._context(project_id, scene)
         step = ctx.workflow.step(step_name)
-        targets = self._targets(ctx, step, scene, shot, effect, redo=redo)
+        targets = self._targets(ctx, step, scene, shot, effect, location, redo=redo)
         # A target can wait on one the run makes before it (a keyframe drawn with an earlier shot's).
         not_ready = {
             t: blockers
@@ -3048,16 +3111,17 @@ class Pipeline:
         return targets
 
     def _targets(
-        self, ctx: StepContext, step: Step, scene: int, shot: str | None, effect: str | None, *, redo: bool
+        self, ctx: StepContext, step: Step, scene: int, shot: str | None, effect: str | None, location: str | None, *,
+        redo: bool,
     ) -> list[Target]:
         if step.SCOPE == "effect" and effect is None:
             # Every effect, or every effect in one shot.
             if shot is not None:
                 self._shot(ctx, scene, shot)
             targets = [target for target in step.targets(ctx) if shot is None or target.shot == shot]
-        elif shot is not None or effect is not None or step.SCOPE in ("scene", "project"):
+        elif (shot, effect, location) != (None, None, None) or step.SCOPE in ("scene", "project"):
             # A project step's output isn't a scene's, so _target refuses it here (see film_actions).
-            targets = [self._made_target(ctx, step.NAME, scene, shot, effect)]
+            targets = [self._made_target(ctx, step.NAME, scene, shot, effect, location)]
         else:
             targets = step.targets(ctx)
         if not redo:
@@ -3195,11 +3259,12 @@ class Pipeline:
         shot: str | None = None,
         *,
         effect: str | None = None,
+        location: str | None = None,
         user_id: int | None = None,
     ) -> OutputCosts:
         """What one of a scene's outputs, and each of its takes, cost, and what another take costs."""
         ctx = self._context(project_id, scene)
-        step, target = ctx.workflow.step(step_name), self._target(ctx, step_name, scene, shot, effect)
+        step, target = ctx.workflow.step(step_name), self._target(ctx, step_name, scene, shot, effect, location)
         return costs.of_output(self.ledger, ctx, step, target, user_id, self._needs_work(ctx, step, target))
 
     @_logged
@@ -3362,18 +3427,24 @@ def _plan_by_hand(ctx: StepContext, step: Step, target: Target) -> Plan:
     return plan
 
 
-def _staging_problems(ctx: StepContext, staging: Staging) -> tuple[StagingStep, list[str]]:
-    """The step that stages the context's scene, and what's wrong with a staging for it (see check_staging)."""
+def _not_staged_there(ctx: StepContext, step: Step, target: Target) -> str:
+    """What the person is told when a scene isn't staged at the place they ask for."""
+    return f"{step.LABEL} for {ctx.describe(target)} isn't needed: {why_unstaged(ctx, target.location_id)}"
+
+
+def _staging_problems(ctx: StepContext, staging: Staging) -> tuple[StagingStep, Target, list[str]]:
+    """The step that stages the context's scene, the place of the scene that a staging is of, and what's wrong with it
+    for the scene (see check_staging)."""
     step = ctx.workflow.step(STAGING)
     assert isinstance(step, StagingStep)
-    return step, step.problems(ctx, staging)
+    return step, Target.for_place(ctx.current_scene.number, staging.location), step.problems(ctx, staging)
 
 
-def _staged(ctx: StepContext) -> tuple[Take, Staging, Set]:
-    """The context's scene's staging in use (its take, and read) and its location's set, raising StepNotReadyError
-    while it has no staging or the location no set."""
+def _staged(ctx: StepContext, location: str) -> tuple[Take, Staging, Set]:
+    """The context's scene's staging in use at a place (its take, and read) and the place's set, raising
+    StepNotReadyError while it has no staging there or the location has no set."""
     try:
-        take = staging_take(ctx)
+        take = staging_take(ctx, location)
         staging = read_staging(take)
         return take, staging, read_set(set_take(ctx, staging.location))
     except StepError as error:

@@ -330,6 +330,7 @@ def test_it_isnt_made_from_what_a_redo_ended_without(live_pipeline, live_queue, 
 
 
 ONE = only("shot_01")
+AT_TOWN = Only(model=BASIC, outputs=[OneOutput(location="town")])
 
 
 @pytest.mark.parametrize(("kind", "args", "message"), [
@@ -341,6 +342,8 @@ ONE = only("shot_01")
     ("run", {"step": "sound_effect", "only": ONE}, "sound_effect is per sound effect"),
     ("run", {"step": "video", "only": only(None)}, "video is per shot"),
     ("run", {"step": "video", "only": only(EFFECT)}, "video isn't per sound effect"),
+    ("run", {"step": "video", "only": AT_TOWN}, "video isn't per place"),
+    ("run", {"step": "staging", "location": "town", "only": AT_TOWN}, "names its outputs itself"),
 ])
 def test_queuing_checks_the_outputs_it_names(queue, pipeline, project_id, kind, args, message):
     pipeline.new_scene(project_id)
@@ -357,7 +360,7 @@ def test_asking_the_api_for_one(client, worker, project_id, kit, behind):
     queued = client.post(SCENE_1 + "/jobs", json={"step": "video", "only": asked})
 
     assert queued.status_code == 202
-    kept = {"model": BASIC, "outputs": [{"shot": "shot_01", "effect": None}]}
+    kept = {"model": BASIC, "outputs": [{"shot": "shot_01", "effect": None, "location": None}]}
     assert queued.json()["only"] == kept
     worker.run_once()
     job = client.get(f"/jobs/{queued.json()['id']}").json()

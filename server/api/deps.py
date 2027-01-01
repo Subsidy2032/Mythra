@@ -59,11 +59,17 @@ def require_editable(project_id: str, queue: QueueDep) -> None:
 
 
 def require_output_free(
-    project_id: str, scene: SceneNumber, step: str, queue: QueueDep, shot: str | None = None, effect: str | None = None
+    project_id: str, scene: SceneNumber, step: str, queue: QueueDep, shot: str | None = None, effect: str | None = None,
+    location: str | None = None,
 ) -> None:
-    """Also refuse an edit of a scene's output (its takes, selection, seed or settings) while it's being generated."""
-    output = Action(step, Target(scene=scene, shot=shot, effect=effect))
-    queue.ensure_editable(project_id, lambda action: action == output)
+    """Also refuse an edit of a scene's output (its takes, selection, seed or settings) while it's being generated. For
+    an output of one of the scene's places (?location=), that place's, or without one, any place's."""
+    def edited(action: Action) -> bool:
+        target = action.target
+        named = (action.step, target.scene, target.shot, target.effect) == (step, scene, shot, effect)
+        return named and (target.location is None or location in (None, target.location))
+
+    queue.ensure_editable(project_id, edited)
 
 
 def require_asset_free(
@@ -72,12 +78,6 @@ def require_asset_free(
     """Also refuse an edit of a reference image (?image= for an extra one) while it's being generated."""
     target = Target.for_asset(kind, asset_id, image)
     queue.ensure_editable(project_id, lambda action: action.target == target)
-
-
-def require_staging_free(project_id: str, scene: SceneNumber, queue: QueueDep) -> None:
-    """Also refuse an edit of a scene's staging while it's being generated."""
-    output = Action("staging", Target.for_scene(scene))
-    queue.ensure_editable(project_id, lambda action: action == output)
 
 
 def require_project_output_free(project_id: str, step: str, queue: QueueDep) -> None:
@@ -97,7 +97,9 @@ def _entry_free(kind: AssetKind, param: str) -> Any:
 
     def require_entry_free(project_id: str, request: Request, queue: QueueDep) -> None:
         entry = (kind, request.path_params[param])
-        queue.ensure_editable(project_id, lambda action: (action.target.asset_kind, action.target.asset_id) == entry)
+        queue.ensure_editable(
+            project_id, lambda action: action.target.is_asset and action.target.asset_ref == entry
+        )
 
     return Depends(require_entry_free)
 
@@ -110,7 +112,6 @@ Editable = Depends(require_editable)
 OutputFree = Depends(require_output_free)
 ProjectOutputFree = Depends(require_project_output_free)
 AssetFree = Depends(require_asset_free)
-StagingFree = Depends(require_staging_free)
 ExtraImageFree = Depends(require_extra_image_free)
 CharacterFree = _entry_free("character", "character_id")
 LocationFree = _entry_free("location", "location_id")

@@ -153,7 +153,7 @@ export function StagingForm({
   const place = scenePlace(numbering, scene);
   const { refusal, turnAway } = useLiveJobs(projectId, jobs, true);
   const [state, dispatch, pending] = useFormSave(projectId, action, { turnAway });
-  const busy = stagingWaits(jobs, scene);
+  const busy = stagingWaits(jobs, scene, saved.staging.location);
 
   // The staging it started from, to tell what's changed since: as the page opened with it, or a newer one opened since.
   const [started, setStarted] = useState(saved);

@@ -7,6 +7,7 @@ import { REFERENCE_STEP, type Editing, type Project, type Shot, type StateInfo, 
 import { referenceUrl, setViewUrl, takeUrl, type TakeFileOptions } from "@/lib/files";
 import type { SceneLabels } from "@/lib/numbering";
 import {
+  ofBible,
   referenceParts,
   shotWaitsFor,
   slotOf,
@@ -35,7 +36,7 @@ const MEDIA_ICONS: Record<StepInfo["media"], IconName> = {
 export function selectedUrl(project: Project, cell: Cell, options?: TakeFileOptions): string | null {
   const { step, target, selected } = cell.status;
   if (selected === null) return null;
-  if (target.asset_kind) {
+  if (ofBible(target)) {
     // A location's set is shown from above; a reference image as it is.
     if (step !== REFERENCE_STEP) return setViewUrl(project.id, target.asset_id!, null, selected);
     return referenceUrl(project.id, target.asset_kind, target.asset_id!, selected, target.image);

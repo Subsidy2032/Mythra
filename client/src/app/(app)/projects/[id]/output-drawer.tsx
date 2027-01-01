@@ -40,7 +40,9 @@ import {
   editsWait,
   isProject,
   leftOutOfRun,
+  locationOf,
   needsWork,
+  ofBible,
   outOfDateWith,
   outputKey,
   parseOutputKey,
@@ -80,17 +82,19 @@ function assetTitle(project: Project, step: StepInfo, target: Target): string {
 
 /**
  * What the drawer calls an output: a reference image by its entry (and image), a set by its place, a shot's by the shot,
- * the scene, or the whole film (with what the workflow calls a project).
+ * a staging by the scene and its place, the scene, or the whole film (with what the workflow calls a project).
  */
 function titleOf(
   project: Project, step: StepInfo, target: Target, numbering: Numbering, scene = "scene", whole = "project",
 ): string {
   const { shot, effect } = target;
-  if (target.asset_kind) return assetTitle(project, step, target);
+  if (ofBible(target)) return assetTitle(project, step, target);
   if (isProject(target)) return `The whole ${whole}`;
   const labels = sceneLabels(numbering, target.scene!);
   if (shot) return [labels.shot(shot), effect && labels.effect(effect)].filter(Boolean).join(" · ");
-  return `${capitalized(scene)} ${scenePlace(numbering, target.scene!)}`;
+  const place = locationOf(target);
+  const name = place !== null && (entryOf(project, target)?.name ?? place);
+  return [`${capitalized(scene)} ${scenePlace(numbering, target.scene!)}`, name].filter(Boolean).join(" · ");
 }
 
 /**
@@ -121,7 +125,7 @@ function inputNames(
     const sceneVideo = parsed?.step.media === "video";
     const name = !parsed
       ? key
-      : parsed.target.asset_kind
+      : ofBible(parsed.target)
         ? assetTitle(project, parsed.step, parsed.target)
         : ofScene
           ? `${sceneVideo ? "" : `${parsed.step.label} of `}${capitalized(sceneName)} ${scenePlace(numbering, itsScene)}`
@@ -134,7 +138,7 @@ function inputNames(
     const parsed = parseOutputKey(key, rules.steps, scene);
     if (parsed?.step.media !== "image") return null;
     const { step, target } = parsed;
-    return target.asset_kind
+    return ofBible(target)
       ? referenceUrl(project.id, target.asset_kind, target.asset_id!, number, target.image)
       : takeUrl(project.id, slotOf(step.name, target), number);
   };
@@ -172,7 +176,7 @@ function changeImageOf(
 ) {
   return ({ output, take }: TakeInput): ChangeImage => {
     const target = parseOutputKey(output, rules.steps, scene)?.target;
-    const group = target?.asset_kind
+    const group = target && ofBible(target)
       ? ENTRY_GROUPS[target.asset_kind]
       : target?.scene != null && target.scene !== scene
         ? `${capitalized(sceneName)} ${scenePlace(numbering, target.scene)}`
@@ -246,7 +250,7 @@ function layoutViews(
   script: Script | null,
 ): LayoutView[] {
   const selected = slot.selected;
-  if (step.media === "layout" && selected !== null && target.asset_kind) {
+  if (step.media === "layout" && selected !== null && ofBible(target)) {
     const location = target.asset_id!;
     const take = slot.takes.find((each) => each.number === selected);
     const taken = setPictures(take, target, statuses).map((each) => ({
@@ -267,8 +271,9 @@ function layoutViews(
   const plates = plateStep(rules.steps)?.name;
   const plateOf = (shot: string) =>
     statuses.find((each) => each.step === plates && each.target.shot === shot);
-  const set = statuses.find((each) => each.step === setStep(rules.steps)?.name);
-  const versionOf = (staging: number) => viewVersion(set?.selected, staging);
+  const setAt = (location: string) =>
+    statuses.find((each) => each.step === setStep(rules.steps)?.name && each.target.asset_id === location);
+  const versionOf = (location: string, staging: number) => viewVersion(location, setAt(location)?.selected, staging);
   if (step.media === "layout" && selected !== null) {
     const staging = slot.takes.find((each) => each.number === selected)?.content as Staging | null | undefined;
     if (!staging) return [];
@@ -278,21 +283,24 @@ function layoutViews(
       return plate ? [{ id, plate }] : [];
     });
     return [
-      { label: "From above", url: setViewUrl(project.id, staging.location, scene, versionOf(selected)), href: null },
+      { label: "From above", url: setViewUrl(project.id, staging.location, scene, versionOf(staging.location, selected)), href: null },
       ...shots.map(({ id, plate }) => ({
         label: labels.shot(id),
-        url: shotViewUrl(project.id, scene, id, versionOf(selected)),
+        url: shotViewUrl(project.id, scene, id, versionOf(staging.location, selected)),
         href: `?output=${outputKey(plate)}`,
       })),
     ];
   }
-  // A staged shot's plate, or its keyframe drawn on it.
+  // A staged shot's plate, or its keyframe drawn on it, with the staging of the shot's place.
   const staged = target.shot && plateOf(target.shot);
-  const staging = statuses.find((each) => each.step === stagingStep(rules.steps)?.name);
-  if (!staged || !staging || staging.selected === null || (step.name !== plates && step.frame !== "first")) return [];
+  const location = script?.shots.find((each) => each.id === target.shot)?.location;
+  const staging = statuses.find(
+    (each) => each.step === stagingStep(rules.steps)?.name && locationOf(each.target) === location,
+  );
+  if (!staged || !location || !staging || staging.selected === null || (step.name !== plates && step.frame !== "first")) return [];
   return [{
     label: `${labels.shot(target.shot!)} · open the staging`,
-    url: shotViewUrl(project.id, scene, target.shot!, versionOf(staging.selected)),
+    url: shotViewUrl(project.id, scene, target.shot!, versionOf(location, staging.selected)),
     href: `?output=${outputKey(staging)}`,
   }];
 }
@@ -360,9 +368,9 @@ export async function OutputDrawer({
     ? script?.shots.find((each) => each.id === target.shot && each.crop && each.match_shot)
     : undefined;
   // A set in use, which can be looked round.
-  const madeSet = step.media === "layout" && !!target.asset_kind && status.selected !== null;
+  const madeSet = step.media === "layout" && ofBible(target) && status.selected !== null;
   const [slot, models, unoffered, dependents, costs, references, foundSpeaker, foundCrop, setParts] = await Promise.all([
-    target.asset_kind
+    ofBible(target)
       ? getAssetSlot(token, project.id, target.asset_kind, target.asset_id!, target.image ?? undefined, step.name)
       : getSlot(token, project.id, slotOf(step.name, target)),
     listModels(token),
@@ -371,17 +379,17 @@ export async function OutputDrawer({
     // without it. Nothing is made from the whole film's outputs.
     isProject(target)
       ? []
-      : (target.asset_kind
+      : (ofBible(target)
           ? getReferenceDependents(token, project.id, target.asset_kind, target.asset_id!, target.image, step.name)
           : getDependents(token, project.id, slotOf(step.name, target))
         ).catch((): Dependent[] => []),
-    target.asset_kind
+    ofBible(target)
       ? getReferenceCosts(token, project.id, target.asset_kind, target.asset_id!, target.image, step.name)
       : getOutputCosts(token, project.id, slotOf(step.name, target)),
     // The images a change can send with it: those each take was made from first.
     !step.changeable
       ? null
-      : target.asset_kind
+      : ofBible(target)
         ? getReferenceChangeReferences(token, project.id, target.asset_kind, target.asset_id!, target.image, step.name)
         : getChangeReferences(token, project.id, slotOf(step.name, target)),
     // Where lip sync finds the speaker on the keyframe, shown until they're marked; the panel works without it.
@@ -394,7 +402,7 @@ export async function OutputDrawer({
   const names = inputNames(project, rules, statuses, scene, output!, numbering, sceneName);
   const changeImage = changeImageOf(names, rules, scene, sceneName, numbering);
   const urlOf = (take: number) =>
-    target.asset_kind
+    ofBible(target)
       ? referenceUrl(project.id, target.asset_kind, target.asset_id!, take, target.image)
       : takeUrl(project.id, slotOf(step.name, target), take);
   const urls =
@@ -445,7 +453,7 @@ export async function OutputDrawer({
       leftOut={leftOutOfRun(status, jobs)}
       // The reference images it waits for, which running the scene doesn't make, each to open its takes.
       waitsFor={status.waits_for
-        .filter((each) => each.target.asset_kind)
+        .filter((each) => ofBible(each.target))
         .map((each) => ({ key: outputKey(each), ...referenceParts(project, each.target) }))}
       slot={slot}
       costs={costs}
@@ -480,7 +488,7 @@ export async function OutputDrawer({
           : null
       }
       scriptChange={
-        step.media === "script" && !target.asset_kind
+        step.media === "script" && !ofBible(target)
           ? {
               rules: project.rules,
               maxChars: rules.max_change_chars,

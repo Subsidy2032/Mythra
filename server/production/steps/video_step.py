@@ -39,7 +39,7 @@ from server.production.steps.shot_prompt import (
     reference_file_name,
     reference_targets,
 )
-from server.production.steps.staged import pictured_from_staging, stages
+from server.production.steps.staged import pictured_from_staging
 from server.production.target import Target
 from server.production.timing import clip_seconds, estimated_line_seconds, line_dependencies, line_end
 
@@ -135,14 +135,10 @@ class VideoStep(Step, LineMaker):
 
     def older_plans(self, ctx, target, plan):
         # Until 2026-12-31, a clip that starts from a keyframe that comes from the staging was told the script's opening
-        # frame too. And one made without it stays when its shot is no longer staged (its place's set is turned off,
-        # say): it starts from the same keyframe, and goes out of date once that's drawn again.
+        # frame too.
         shot = ctx.shot(target)
-        if not stages(ctx) or not _sends_first(ctx, self, shot):
-            return []
-        references, ends = self.references(ctx, shot), has_end_frame(ctx, shot)
-        prompts = [describe_video(ctx.project, shot, references, ends=ends, opens=opens) for opens in (True, False)]
-        return [replace(plan, prompt=prompt) for prompt in prompts if prompt != plan.prompt]
+        told = describe_video(ctx.project, shot, self.references(ctx, shot), ends=has_end_frame(ctx, shot))
+        return [] if told == plan.prompt else [replace(plan, prompt=told)]
 
     def produce(self, ctx, target, plan):
         first_frame, last_frame = plan.files.get("first_frame"), plan.files.get("last_frame")

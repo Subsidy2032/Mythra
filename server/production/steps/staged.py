@@ -62,12 +62,23 @@ def is_staged(ctx: "StepContext", shot: Shot) -> bool:
 
 
 def pictured_from_staging(ctx: "StepContext", shot: Shot) -> bool:
-    """Whether a shot's keyframe comes from the scene's staging: the shot is staged, or cropped out of one that is."""
-    shots = {each.id: each for each in ctx.shots()}
-    # A shot only matches an earlier one, so this ends.
-    while shot.crop and shot.match_shot in shots:
-        shot = shots[shot.match_shot]
-    return is_staged(ctx, shot)
+    """Whether a shot's keyframe shows where a staging put everyone: its take in use was drawn on a plate, or was
+    cropped or changed from one that was. The take says so, not whether the shot is staged now, since a keyframe can be
+    kept when its place's set is turned off, or the project isn't staged any more. An uploaded one shows what its maker
+    wanted. Before there's a take: whether the next is to come from the staging."""
+    take = ctx.selected_take("keyframe", Target.for_shot(ctx.current_scene.number, shot.assigned_id))
+    if take is None:
+        shots = {each.id: each for each in ctx.shots()}
+        # A shot only matches an earlier one, so this ends.
+        while shot.crop and shot.match_shot in shots:
+            shot = shots[shot.match_shot]
+        return is_staged(ctx, shot)
+    # A take is only made from one that was there before it, so this ends too.
+    while take is not None and take.source in ("cropped", "changed") and take.inputs:
+        made_from = take.inputs[0]
+        slot = ctx.current_scene.slots.get(made_from.output)
+        take = None if slot is None else next((each for each in slot.takes if each.number == made_from.take), None)
+    return take is not None and any(each.output.startswith(f"{PLATE}/") for each in take.inputs or [])
 
 
 def staged_shots(ctx: "StepContext") -> list[Shot]:

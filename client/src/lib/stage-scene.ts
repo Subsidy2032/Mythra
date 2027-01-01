@@ -26,7 +26,8 @@ import {
   WebGLRenderer,
 } from "three";
 
-import type { BodyPart, LocationParts, SetPart, StagedPerson, StagingCamera, StagingParts, WallPicture } from "./api";
+import type { BodyPart, BoxPart, LocationParts, SetPart, StagedPerson, StagingCamera, StagingParts, WallPicture } from "./api";
+import { ofSet } from "./staging";
 
 /*
  * A staging, or a set alone, drawn in the browser with three, from the parts the server gives (StageParts). What things
@@ -56,8 +57,8 @@ export type StageParts = LocationParts & Partial<Pick<StagingParts, "bodies">>;
 
 export type StageScene = {
   scene: Scene;
-  /** Puts these people in the scene, in place of whoever was there. */
-  show: (people: StagedPerson[]) => void;
+  /** Puts these people and placed props in the scene, in place of those that were there. */
+  show: (people: StagedPerson[], props?: BoxPart[]) => void;
   /**
    * Leaves out the wall pictures whose backs are towards someone who looks from here. From outside, the walls between
    * them and the room aren't drawn, and what hangs on those would be left in the air. In the room there are none, so a
@@ -69,8 +70,9 @@ export type StageScene = {
 };
 
 /**
- * The parts as a scene. load gives the reference image a wall picture is cut out of as a texture, and calls loaded once
- * it's there. It's asked once for each image, and the pictures cut out of one are hidden until it's there.
+ * The parts as a scene, of the set itself: who and which props a staging put there is told by show. load gives the
+ * reference image a wall picture is cut out of as a texture, and calls loaded once it's there. It's asked once for each
+ * image, and the pictures cut out of one are hidden until it's there.
  */
 export function stageScene(parts: StageParts, load: (part: WallPicture, loaded: () => void) => Texture): StageScene {
   // Everything that has to be let go of: three keeps it on the graphics card.
@@ -97,9 +99,10 @@ export function stageScene(parts: StageParts, load: (part: WallPicture, loaded: 
   /** Puts a part of the set in the scene, with its edges lined. */
   const add = (name: string, mesh: Mesh, material: LineBasicMaterial) => {
     mesh.name = name;
-    mesh.add(new LineSegments(keep(new EdgesGeometry(mesh.geometry, edges.degrees)), material));
+    mesh.add(new LineSegments(edgesOf(mesh.geometry), material));
     scene.add(mesh);
   };
+  const edgesOf = (shape: BufferGeometry) => keep(new EdgesGeometry(shape, edges.degrees));
 
   // The room is a box seen from inside. three's sides of a box are its right, left, back, front, top and bottom.
   const { size, walls, ceiling, floor } = parts.room;
@@ -139,7 +142,7 @@ export function stageScene(parts: StageParts, load: (part: WallPicture, loaded: 
     return cylinder;
   };
   const behind = stacked(parts.parts.flatMap((part) => (part.kind === "picture" ? [part] : [])));
-  for (const part of parts.parts) {
+  for (const part of ofSet(parts.parts)) {
     const mesh = meshOf(part);
     mesh.position.set(...part.center);
     if (part.kind === "picture") mesh.position.addScaledVector(new Vector3(...part.inward), -behind.get(part)!);
@@ -182,11 +185,36 @@ export function stageScene(parts: StageParts, load: (part: WallPicture, loaded: 
   const people = new Group();
   scene.add(people);
 
+  // Every placed prop is one cube, and its edges, made as large as it is: as one is resized, moved or given another
+  // colour by hand, nothing is made anew. There are as many as were ever shown at once.
+  const cube = keep(new BoxGeometry(1, 1, 1));
+  const cubeEdges = edgesOf(cube);
+  const cubes: Mesh<BoxGeometry, MeshLambertMaterial>[] = [];
+  const cubeOf = (place: number) => {
+    if (cubes[place]) return cubes[place];
+    const mesh = new Mesh(cube, shaded(edges.colour));
+    mesh.add(new LineSegments(cubeEdges, line));
+    cubes.push(mesh);
+    return mesh;
+  };
+  const props = new Group();
+  scene.add(props);
+
   return {
     scene,
-    show(staged) {
+    show(staged, placed = []) {
       people.clear();
       for (const person of staged) people.add(figureOf(person));
+      props.clear();
+      for (const [place, prop] of placed.entries()) {
+        const mesh = cubeOf(place);
+        mesh.name = prop.name;
+        mesh.position.set(...prop.center);
+        mesh.scale.set(...prop.size);
+        mesh.rotation.z = turned(prop.turn);
+        mesh.material.color.copy(plain(prop.colour));
+        props.add(mesh);
+      }
     },
     seenFrom(from) {
       eye = from.clone();
@@ -300,7 +328,7 @@ export function drawOn(
 }
 
 export type Stage = {
-  show: (people: StagedPerson[]) => void;
+  show: StageScene["show"];
   aim: (camera: StagingCamera) => void;
   resize: Drawing["resize"];
   dispose: Drawing["dispose"];
@@ -319,8 +347,8 @@ export function openStage(
   const { stage, camera, drawSoon, resize, dispose } = drawing;
   camera.near = 0.01;
   return {
-    show(people) {
-      stage.show(people);
+    show(people, props) {
+      stage.show(people, props);
       drawSoon();
     },
     aim(to) {

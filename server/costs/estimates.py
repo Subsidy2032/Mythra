@@ -197,7 +197,8 @@ class Estimator:
             if meter not in usage:
                 if meter in typical:
                     usage[meter] = typical[meter]
-                else:
+                # One that costs nothing isn't missed.
+                elif (self.prices.rates(model) or {}).get(meter) != 0:
                     unknown.append(meter.replace("_", " "))
         if size.calls != 1:
             usage = {meter: value * size.calls for meter, value in usage.items()}

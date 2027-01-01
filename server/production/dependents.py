@@ -10,14 +10,16 @@ One of the output's own takes, put back in use, keeps what was made from it. Eac
 (kept_by), found by what its status would say with that take in use, which is what choosing the take says.
 """
 
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any
 
 from server.production.context import StepContext
 from server.production.media import json_hash
-from server.production.models import Take
+from server.production.models import Slot, Take
 from server.production.states import NEEDS_WORK, output_state
+from server.production.steps.base_step import WHOLE
 from server.production.target import Action
 
 
@@ -26,10 +28,13 @@ class Dependent(Action):
     """An output another take puts out of date, and what it then asks of the user again, said for them to read (see
     Step.asks_again), or None. kept_by: the other takes of the output asked about, by number, that don't put it out of
     date when put in use, since it was made from them, directly or through outputs that were, or isn't in the scene
-    with them (a shot another script hasn't)."""
+    with them (a shot another script hasn't). why: for a take that's checked before it's saved (put_out_by), what its
+    status would say with it in use, where it's the take itself that puts it out of date and its step can tell: whose
+    seat is gone from a staging's set."""
 
     asks: str | None = None
     kept_by: tuple[int, ...] = ()
+    why: str | None = None
 
 
 def in_scene(
@@ -86,35 +91,73 @@ def put_out_by(ctx: StepContext, output: Action, content: dict[str, Any]) -> lis
     """What a take of output with this JSON content would put out of date in use, that isn't already, for content that
     isn't saved: of those in_scene lists, the ones it wouldn't keep, but for those that need work already, whatever
     the take. One that failed when it was made again doesn't, while its take in use is still good: another take of
-    what it's made from puts that out of date. The context has the take among the output's only while it's asked, and
-    isn't saved."""
+    what it's made from puts that out of date. Nor does one that's out of date of which the take would have more made
+    again than is now (Step.remade), such as a staging with one shot reworded that someone would lose their seat in. The
+    context has the take among the output's only while it's asked, and isn't saved."""
     slot = ctx.slot(output.step, output.target)
     if slot.selected is None:
         return []
+
+    def remade(outputs: Iterable[Action]) -> dict[Action, frozenset[str]]:
+        """What of each of these outputs' takes in use a run makes again as the context stands."""
+        takes = {each: ctx.selected_take(each.step, each.target) for each in outputs}
+        return {each: ctx.workflow.step(each.step).remade(ctx, each.target, take)
+                for each, take in takes.items() if take is not None}
+
     already = {
         Action(step.NAME, target) for step in ctx.workflow.steps for target in step.targets(ctx)
         if output_state(ctx, step, target, but_for_error=True).state in NEEDS_WORK
     }
-    number = max(take.number for take in slot.takes) + 1
-    # What it's made from (its input hash) says only whether it's out of date itself, which isn't asked.
-    slot.takes.append(Take(number=number, content=content, content_hash=json_hash(content), input_hash=""))
-    try:
-        found = in_scene(ctx, output, [number], already)
-    finally:
-        slot.takes.pop()
-    return [replace(each, kept_by=()) for each in found if number not in each.kept_by]
+    before = remade(already)
+    with _with_take(slot, content) as number:
+        with _in_use(slot, number):
+            more = {each for each, pieces in remade(before).items()
+                    if WHOLE not in before[each] and pieces - before[each]}
+        already -= more
+        found = [each for each in in_scene(ctx, output, [number], already) if number not in each.kept_by]
+        with _in_use(slot, number):
+            standings = [output_state(ctx, ctx.workflow.step(each.step), each.target, but_for_error=True)
+                         for each in found]
+    return [replace(each, kept_by=(), why=standing.message if standing.state in NEEDS_WORK else None)
+            for each, standing in zip(found, standings, strict=True)]
 
 
 def _out_of_date_with(
     ctx: StepContext, output: Action, take: int, direct: list[Action], but_for_error: bool
 ) -> list[Action]:
     """Those of direct, the outputs made straight from output, that would need work with take in use: the ones whose
-    status would say so once it's chosen (but_for_error: as output_state has it). The context has the take in use only
-    while it's asked, and isn't saved."""
+    status would say so once it's chosen (but_for_error: as output_state has it)."""
+    with _in_use(ctx.slot(output.step, output.target), take):
+        return [each for each in direct if _needs_work(ctx, each, but_for_error)]
+
+
+@contextmanager
+def with_content(ctx: StepContext, output: Action, content: dict[str, Any]) -> Iterator[None]:
+    """The context with a take of output with this JSON content in use, only while something's asked of it, such as what
+    it costs to make what that puts out of date: it isn't saved."""
     slot = ctx.slot(output.step, output.target)
+    with _with_take(slot, content) as number, _in_use(slot, number):
+        yield
+
+
+@contextmanager
+def _with_take(slot: Slot, content: dict[str, Any]) -> Iterator[int]:
+    """The slot with another take, of this JSON content, among its own while something's asked of it, by number."""
+    number = max((take.number for take in slot.takes), default=0) + 1
+    # What it's made from (its input hash) says only whether it's out of date itself, which isn't asked.
+    slot.takes.append(Take(number=number, content=content, content_hash=json_hash(content), input_hash=""))
+    try:
+        yield number
+    finally:
+        slot.takes.pop()
+
+
+@contextmanager
+def _in_use(slot: Slot, take: int) -> Iterator[None]:
+    """The slot with one of its takes in use, only while something's asked of it: it isn't saved so."""
     in_use, slot.selected = slot.selected, take
     try:
-        return [each for each in direct if _needs_work(ctx, each, but_for_error)]
+        yield
     finally:
         slot.selected = in_use
 

@@ -5,6 +5,7 @@ import pytest
 from pydantic_core import to_jsonable_python
 from stage_scene import PROJECT, SCENE, SET, STAGING, current, staging_parts
 
+from server.production.models import Prop
 from server.production.parts import (
     COLOURS,
     EXTRA_COLOUR,
@@ -131,6 +132,25 @@ def test_people_in_one_pose_share_a_body():
         ("ben", "#ff3fb4", 0), ("Mara", "#1f62ff", 0), ("on the bench", "#a6a6a6", 1), ("on a stool", "#a6a6a6", 3)]
     ben = found.shots["shot_02"][0]
     assert (ben.name, ben.colour) == ("ben", "#ff3fb4")
+
+
+def test_a_placed_prop_says_which_it_is():
+    """So a client that moves it by hand can tell it from the set's own shapes."""
+    found = [each for each in staging_parts().parts if isinstance(each, Box)]
+
+    assert [(each.name, each.prop) for each in found] == [("cabinet", None), ("bench", None), ("Radio", "radio")]
+
+
+def test_a_prop_that_isnt_placed_comes_as_its_first_placed():
+    """Alone, in the bible's order: what's placed already is among the parts."""
+    cup, map_ = Prop(id="cup", name="Cup", description="Tin"), Prop(id="map", name="Map", description="Old")
+    project = PROJECT.model_copy(update={"props": [cup, *PROJECT.props, map_]})
+    found = of_staging(project, SET, STAGING, BOTH, {}, 1)
+
+    # On the floor, in the middle of the room, in a placed prop's own default colour.
+    first = {"center": (2, 3, 0.15), "size": (0.3, 0.3, 0.3), "turn": 0, "colour": "#9a8f80"}
+    assert found.unplaced == (Box("Cup", prop="cup", **first), Box("Map", prop="map", **first))
+    assert [each.prop for each in found.parts if isinstance(each, Box) and each.prop] == ["radio"]
 
 
 def test_a_sign_whose_image_isnt_there_is_left_out():

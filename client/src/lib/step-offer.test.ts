@@ -3,10 +3,10 @@ import { describe, expect, it } from "vitest";
 import type { Job, OutputCost, Script, SlotStatus, Target } from "@/lib/api";
 import { sceneLabels } from "@/lib/numbering";
 import { buildBoard, outputKey } from "@/lib/scene-board";
-import { stepOffer, type StepOffer } from "@/lib/step-offer";
+import { stagingNote, stepOffer, type StepOffer } from "@/lib/step-offer";
 import { apiJob } from "@/test/models";
 import { apiEntry, apiProject } from "@/test/projects";
-import { RULES } from "@/test/rules";
+import { RULES, STAGED } from "@/test/rules";
 
 const NO_TARGET: Target = { scene: 1, shot: null, effect: null, asset_kind: null, asset_id: null, image: null };
 const PENDING = { state: "pending", selected: null, takes: 0 } as const;
@@ -18,7 +18,7 @@ function status(step: string, target: Partial<Target> = {}, fields: Partial<Slot
   return {
     ...{ step, target: { ...NO_TARGET, ...target }, state: "done", ready: true, takes: 1, selected: 1, message: null },
     ...{ needs: null, refusal: null, settings: {}, seed: null, seed_from: null, waits_for: [], remade_after: [] },
-    ...{ other_model: null, made_from: [], made_before: [], failed_again: false },
+    ...{ other_model: null, made_from: [], made_before: [], failed_again: false, run_changes: null },
     ...fields,
   };
 }
@@ -171,6 +171,21 @@ describe("what ▶ says of what's made again", () => {
     ]);
   });
 
+  it("says why the API has a take out of date, and what a run changes of it", () => {
+    const why = "Shot 2 says something else now";
+    const changes = "A run stages Shot 2 again and leaves the rest as it is.";
+    const staging = { ...STALE, message: why, run_changes: changes };
+    expect(again(staging)).toEqual([`It's out of date, so it's made again. ${one}`, `${why}. ${changes}`]);
+    expect(again(PENDING, staging)).toEqual([`Shot 2 is out of date, so it's made again. ${one}`, `Shot 2: ${why}. ${changes}`]);
+    // Why one failed is on its page, not in the question; what a run changes of the take there is, is.
+    expect(again({ ...FAILED, message: "Kit is busy", run_changes: changes })).toEqual([
+      `It failed, so it's made again. ${one}`,
+      changes,
+    ]);
+    // Nothing is changed of an output without a take.
+    expect(again({ ...PENDING, message: "Waits for its set" })).toEqual([]);
+  });
+
   it("says so of what failed over a take that isn't up to date either, and nothing of what has none", () => {
     expect(again(FAILED, PENDING)).toEqual([`Shot 1 failed, so it's made again. ${one}`]);
     expect(again(FAILED, FAILED)).toEqual([`They all failed, so they're made again. ${several}`]);
@@ -183,4 +198,58 @@ it("offers nothing with nothing to make, and nothing to press with only what can
   const ratio = "kling/kling-4.0 can't make 21:9";
   const refused = offer([video("shot_02", { ...PENDING, refusal: ratio, message: ratio })]);
   expect([refused?.outputs, refused?.title]).toEqual([[], `Video can't be made as the scene is now: ${ratio}`]);
+});
+
+describe("what's said of a staging before its scene is run", () => {
+  const SET = { scene: null, asset_kind: "location", asset_id: "town" } as const;
+  const why = "Shot 2 says something else now";
+  const changes = "A run stages Shot 2 again and leaves the rest as it is.";
+  const behind = (step: string, target: Partial<Target> = {}) => ({ remade_after: [{ step, target: { ...NO_TARGET, ...target } }] });
+  const note = (fields: Partial<Record<"script" | "set" | "staging" | "plate", Partial<SlotStatus>>>, jobs: Job[] = []) =>
+    stagingNote(
+      buildBoard(
+        STAGED,
+        [
+          status("script", {}, fields.script ?? {}),
+          status("set", SET, fields.set ?? {}),
+          status("staging", {}, fields.staging ?? {}),
+          status("plate", { shot: "shot_02" }, fields.plate ?? {}),
+        ],
+        SCRIPT,
+        jobs,
+      ),
+      "spot",
+    );
+
+  it("is nothing while the run leaves it as it is, or there's none yet", () => {
+    expect(note({})).toBeNull();
+    expect(note({ plate: STALE })).toBeNull();
+    expect(note({ staging: PENDING, plate: { ...PENDING, ready: false } })).toBeNull();
+  });
+
+  it("is why the run stages some of it again, and what", () => {
+    expect(note({ staging: { ...STALE, message: why, run_changes: changes } })).toBe(`Staging: ${why}. ${changes}`);
+    expect(note({ staging: { state: "failed", failed_again: true, message: "Kit is busy" } })).toBe(
+      "Staging: another take is made of it, and the one there is now is kept.",
+    );
+  });
+
+  it("is that all of it goes with a script that's written again, whatever its status says", () => {
+    const all = "Once the script is written, all of the spot is staged anew from it; the staging there is now stays among its takes.";
+    expect(note({ script: STALE, staging: behind("script") })).toBe(all);
+    expect(note({ script: STALE, staging: { ...STALE, message: why, run_changes: changes } })).toBe(all);
+  });
+
+  it("is that it may be staged again, while its set is being made", () => {
+    const making = [apiJob({ kind: "generate_asset", scene: null, step: "set", asset_kind: "location", asset_id: "town" })];
+    expect(note({ staging: behind("set", SET) }, making)).toBe(
+      "What of the staging doesn't fit its set once that's made is staged again.",
+    );
+  });
+
+  it("is that it stays though its set has changed, when its plates are to be drawn in that", () => {
+    const made_before = [{ step: "set", target: { ...NO_TARGET, ...SET } }];
+    expect(note({ staging: { made_before }, plate: STALE })).toContain("Everyone still fits, so the staging stays");
+    expect(note({ staging: { made_before } })).toBeNull();
+  });
 });

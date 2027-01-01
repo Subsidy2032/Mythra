@@ -1,10 +1,10 @@
 import type { Point, SetPart, Spot, StagingCamera, StagingParts, WallPicture } from "./api";
 
 /*
- * A staged shot's camera and people moved by hand on a plan: the floor of its location's set from above, the back wall
- * at the top, with a little past the walls so what stands at one can be taken hold of. Places in the set are in metres,
- * x to the right and y from the entrance to the back wall (server/production/staging.py); on the plan they're in metres
- * too, from its top left, or in pixels of the plan as it's shown.
+ * A staged shot's camera, people and props moved by hand on a plan: the floor of its location's set from above, the back
+ * wall at the top, with a little past the walls so what stands at one can be taken hold of. Places in the set are in
+ * metres, x to the right and y from the entrance to the back wall (server/production/staging.py); on the plan they're in
+ * metres too, from its top left, or in pixels of the plan as it's shown.
  */
 
 /** How far past the walls the plan shows. */
@@ -29,6 +29,11 @@ export function onPlan([, depth]: Room, [x, y]: readonly number[]): [number, num
   return [x + MARGIN, depth + MARGIN - y];
 }
 
+/** Which spot on the floor a place on the plan is, in metres. */
+export function offPlan([, depth]: Room, [x, y]: readonly number[]): Spot {
+  return [x - MARGIN, depth + MARGIN - y];
+}
+
 /** How far a drag goes in the set, to the right and to the back, from fractions of the plan's width and height. */
 export function dragged(room: Room, across: number, down: number): [number, number] {
   const [width, height] = planSize(room);
@@ -38,7 +43,7 @@ export function dragged(room: Room, across: number, down: number): [number, numb
 /** Something in the set that stands or hangs in it, rather than a picture on a wall. */
 type Shape = Exclude<SetPart, WallPicture>;
 
-/** Something in the set as the plan shows it: its outline on the floor, and whether it hangs overhead. */
+/** Something in the set as the plan shows it: its outline on the floor, whether it hangs overhead, and which prop it is. */
 export type Footprint = {
   name: string;
   kind: "box" | "cylinder";
@@ -49,13 +54,16 @@ export type Footprint = {
   turn: number;
   colour: string;
   hangs: boolean;
+  // By ID, for one a staging placed.
+  prop: string | null;
 };
+
+/** What's in the set itself, without the props a staging placed there. */
+export const ofSet = (parts: SetPart[]) => parts.filter((part) => part.kind !== "box" || part.prop === null);
 
 /** The set's shapes and placed props on the plan, the lowest first, so what's on top of something is drawn over it. */
 export function footprints(parts: SetPart[]): Footprint[] {
-  const shapes = parts.flatMap((part) =>
-    part.kind === "picture" ? [] : [{ footprint: footprintOf(part), top: part.center[2] + heightOf(part) / 2 }],
-  );
+  const shapes = parts.flatMap((part) => (part.kind === "picture" ? [] : [{ footprint: footprintOf(part), top: topOf(part) }]));
   return shapes.sort((one, other) => one.top - other.top).map(({ footprint }) => footprint);
 }
 
@@ -65,19 +73,29 @@ export function footprintOf(part: Shape): Footprint {
   const size: [number, number] = part.kind === "box" ? [part.size[0], part.size[1]] : [part.radius * 2, part.radius * 2];
   const turn = part.kind === "box" ? part.turn : 0;
   const { name, kind, colour } = part;
-  return { name, kind, center: [x, y], size, turn, colour, hangs: z - heightOf(part) / 2 > OVERHEAD };
+  const hangs = z - heightOf(part) / 2 > OVERHEAD;
+  return { name, kind, center: [x, y], size, turn, colour, hangs, prop: part.kind === "box" ? part.prop : null };
 }
+
+/** How high the top of a shape is. */
+export const topOf = (part: Shape) => part.center[2] + heightOf(part) / 2;
 
 const heightOf = (part: Shape) => (part.kind === "box" ? part.size[2] : part.height);
 
 /** Whether a shape, turned as it is, is over or under a spot on the floor. */
-export function covers({ kind, center, size: [across, deep], turn }: Footprint, [x, y]: Spot): boolean {
+export const covers = (shape: Outline, spot: Spot) => beyond(shape, spot) === 0;
+
+/** What a shape's outline is, whatever else the plan has of it. */
+type Outline = Pick<Footprint, "kind" | "center" | "size" | "turn">;
+
+/** How far a spot on the floor is from a shape's outline, turned as it is; 0 over or under it. */
+export function beyond({ kind, center, size: [across, deep], turn }: Outline, [x, y]: Spot): number {
   const [dx, dy] = [x - center[0], y - center[1]];
-  if (kind === "cylinder") return Math.hypot(dx, dy) <= across / 2;
+  if (kind === "cylinder") return Math.max(Math.hypot(dx, dy) - across / 2, 0);
   // Turned back with the shape, which is turned clockwise.
   const angle = (turn * Math.PI) / 180;
   const [along, ahead] = [dx * Math.cos(angle) - dy * Math.sin(angle), dx * Math.sin(angle) + dy * Math.cos(angle)];
-  return Math.abs(along) <= across / 2 && Math.abs(ahead) <= deep / 2;
+  return Math.hypot(Math.max(Math.abs(along) - across / 2, 0), Math.max(Math.abs(ahead) - deep / 2, 0));
 }
 
 // The camera
@@ -155,10 +173,11 @@ export function sight(camera: StagingCamera, aspect: number, reach: number): [Sp
 export const HANDLE = 44;
 
 /**
- * What's moved on the plan besides the camera: someone in the shot. key tells it from the others ("person/mara"); at is
- * its spot on the floor, and turn the way it faces, in degrees clockwise from the back wall.
+ * What's moved on the plan besides the camera: a character in the shot, an extra or a placed prop. key tells it from the
+ * others ("person/mara", "extra/0", "prop/0"); at is its spot on the floor, and turn the way it faces, in degrees
+ * clockwise from the back wall. size is a prop's width and depth before it's turned, and null for someone.
  */
-export type Thing = { key: string; name: string; at: Spot; turn: number; colour: string };
+export type Thing = { key: string; name: string; at: Spot; turn: number; colour: string; size: [number, number] | null };
 
 /**
  * Where a pair of handles is shown on a plan of this size, such as a camera's and that of the point it looks at: at
@@ -192,16 +211,23 @@ export function headingTo(from: readonly number[], to: readonly number[]): numbe
 }
 
 /**
- * What a press on the plan is on: the nearest of these places a finger can mean, or null. When that's of what's chosen
- * already, it's the next nearest of something else, if there's one: so of two that lie over each other, pressing again
- * gets to the other.
+ * How far, at most, a press on something drawn is taken to be from its place, in pixels: what's beside it is farther, yet
+ * someone who stands on a large prop is nearer, and can still be meant.
  */
-export function pressedAt<T extends { key: string; at: readonly number[] }>(
+const ON_IT = 12;
+
+/**
+ * What a press on the plan is on: the nearest of these places a finger can mean, or null. beyond is how far the press
+ * is from the outline of what's drawn there, which can be larger than a finger; without it, only the place counts. When
+ * that's of what's chosen already, it's the next nearest of something else, if there's one: so of two that lie over
+ * each other, pressing again gets to the other.
+ */
+export function pressedAt<T extends { key: string; at: readonly number[]; beyond?: number }>(
   press: readonly number[],
   places: T[],
   chosen: string,
 ): T | null {
-  const away = ({ at }: T) => Math.hypot(at[0] - press[0], at[1] - press[1]);
+  const away = ({ at, beyond = Infinity }: T) => Math.min(Math.hypot(at[0] - press[0], at[1] - press[1]), ON_IT + beyond);
   const near = places.filter((each) => away(each) <= HANDLE / 2).sort((one, other) => away(one) - away(other));
   if (!near.length) return null;
   return (near[0].key === chosen && near.find((each) => each.key !== chosen)) || near[0];

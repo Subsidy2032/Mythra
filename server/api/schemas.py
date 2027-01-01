@@ -74,6 +74,7 @@ from server.production.pipeline import (
     SceneNumbering,
     SceneSummary,
     ScriptInUse,
+    SetCheck,
     ShotReferences,
     SlotState,
     SlotStatus,
@@ -81,7 +82,7 @@ from server.production.pipeline import (
     Unavailable,
     UnavailableKind,
 )
-from server.production.staging import MAX_FOV, MAX_PLACED, MIN_FOV, Person, PlacedProp, Staging
+from server.production.staging import MAX_FOV, MAX_PLACED, MAX_TEXT, MIN_FOV, Person, PlacedProp, Staging
 from server.production.states import STATE_LABELS
 from server.production.steps.assembly_step import AMBIENCE_DB, CLIP_DB, EFFECT_DB, MUSIC_DB, VOICE_DB
 from server.production.steps.base_step import Scope, Step
@@ -749,6 +750,21 @@ class StagingCheckOut(BaseModel):
     take: int | None
 
 
+class SetCheckOut(BaseModel):
+    """What saving a location's set would do: what it puts out of date in use that isn't already, in every scene, or has
+    more of made again, with why where it can be told (whose seat is gone); what one take of each costs together, as far
+    as it's known; and how many of them cost more than that, or can, since what they cost isn't known, or not all."""
+
+    out_of_date: list[Dependent]
+    cost: float
+    unknown: int
+    currency: str = CURRENCY
+
+    @classmethod
+    def of(cls, check: SetCheck) -> "SetCheckOut":
+        return cls(out_of_date=check.out_of_date, cost=float(check.cost), unknown=check.unknown)
+
+
 class SceneSummaryOut(BaseModel):
     number: int
     direction: str | None
@@ -1117,10 +1133,13 @@ class StateOut(BaseModel):
 
 class StagingRulesOut(BaseModel):
     """What a staging changed by hand can hold: how wide a shot's camera sees, by its vertical field of view in
-    degrees."""
+    degrees; how many extras, and how many props; and how long a shot's words about the extras, or about what's added
+    at the end, can be."""
 
     min_fov: float
     max_fov: float
+    max_placed: int
+    max_text: int
 
 
 class ProjectRulesOut(BaseModel):
@@ -1215,7 +1234,7 @@ class ProjectRulesOut(BaseModel):
             card_margin=CARD_MARGIN,
             max_graphic_bytes=MAX_GRAPHIC_BYTES,
             min_crop_width=MIN_CROP_WIDTH,
-            staging=StagingRulesOut(min_fov=MIN_FOV, max_fov=MAX_FOV),
+            staging=StagingRulesOut(min_fov=MIN_FOV, max_fov=MAX_FOV, max_placed=MAX_PLACED, max_text=MAX_TEXT),
             mix=MixOut.current(),
             audio_extensions=list(AUDIO_EXTENSIONS.values()),
             upload_extensions={MEDIA[kind]: list(extensions) for kind, extensions in ACCEPTED.items()},

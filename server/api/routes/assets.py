@@ -22,7 +22,15 @@ from server.api.deps import (
     SceneNumber,
     UploadRoom,
 )
-from server.api.schemas import AssetOut, ChangeRequest, ExtraImageCreate, ExtraImageUpdate, SeedChoice, TakeChoice
+from server.api.schemas import (
+    AssetOut,
+    ChangeRequest,
+    ExtraImageCreate,
+    ExtraImageUpdate,
+    SeedChoice,
+    SetCheckOut,
+    TakeChoice,
+)
 from server.production.dependents import Dependent
 from server.production.jobs import Job
 from server.production.models import AssetKind, ChangeReferences, ExtraImage, Slot
@@ -179,6 +187,16 @@ def get_set(project_id: str, location_id: str, pipeline: PipelineDep) -> Set | N
 def edit_set(project_id: str, location_id: str, body: Set, pipeline: PipelineDep) -> None:
     """Save a set changed by hand as a new take, in use."""
     pipeline.edit_set(project_id, location_id, body)
+
+
+@router.post(LOCATION_SET + "/check")
+def check_set(
+    project_id: str, location_id: str, body: Set, pipeline: PipelineDep, user: CurrentUserDep
+) -> SetCheckOut:
+    """What saving the set as it's sent (PUT) would do, for a client that has it changed by hand: what it would put out
+    of date in every scene, why, and about what making that again costs. Nothing is saved, so it can be asked while
+    the location is worked on."""
+    return SetCheckOut.of(pipeline.set_check(project_id, location_id, body, user_id=user.id))
 
 
 @router.get(LOCATION_SET + "/parts")

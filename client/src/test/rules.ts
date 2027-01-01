@@ -1,4 +1,4 @@
-import type { ProjectRules } from "@/lib/api";
+import type { ProjectRules, StepInfo } from "@/lib/api";
 
 /** Rules as GET /project-rules returns them (tested against the API in server/tests/test_api.py). */
 export const RULES: ProjectRules = {
@@ -35,7 +35,7 @@ export const RULES: ProjectRules = {
   card_margin: 0.05,
   max_graphic_bytes: 10 * 1024 * 1024,
   min_crop_width: 0.2,
-  staging: { min_fov: 5, max_fov: 120 },
+  staging: { min_fov: 5, max_fov: 120, max_placed: 60, max_text: 1000 },
   mix: {
     voice_db: 0,
     clip_db: 0,
@@ -118,3 +118,13 @@ export const RULES: ProjectRules = {
     { name: "film", label: "Film", scope: "project", model_type: null, media: "video", uploadable: false, changeable: false, croppable: false, settings: [], frame: null, from_picture: true },
   ],
 };
+
+// A workflow staged in 3D runs a set, a staging and a plate before the keyframe.
+const keyframe = RULES.steps.findIndex((step) => step.name === "keyframe");
+export const STAGED: StepInfo[] = [
+  ...RULES.steps.slice(0, keyframe),
+  { name: "set", label: "Set", scope: "asset", model_type: "text", media: "layout", uploadable: false, changeable: true, croppable: false, settings: ["needed"], frame: null, from_picture: false },
+  { name: "staging", label: "Staging", scope: "scene", model_type: "text", media: "layout", uploadable: false, changeable: true, croppable: false, settings: [], frame: null, from_picture: false },
+  { name: "plate", label: "Plate", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, croppable: false, settings: [], frame: null, from_picture: false },
+  ...RULES.steps.slice(keyframe),
+];

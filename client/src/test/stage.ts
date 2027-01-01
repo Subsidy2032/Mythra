@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import type { Point, ShotStaging, Staging, StagingCamera, StagingParts } from "@/lib/api";
+import type { BoxPart, Point, ShotStaging, Staging, StagingCamera, StagingParts } from "@/lib/api";
 
 /** What the server draws of the shared scene from a camera (see server/tests/stage_scene.py). */
 export type StageView = {
@@ -25,6 +25,9 @@ export const STAGE: { inputs: { staging: Staging }; parts: StagingParts; views: 
   // Read rather than imported: it's the server's, outside what the client is built from.
   readFileSync(new URL("../../../server/tests/stage_scene.json", import.meta.url), "utf8"),
 );
+
+/** The props placed in the shared scene, as the server draws them. */
+export const PLACED: BoxPart[] = STAGE.parts.parts.flatMap((part) => (part.kind === "box" && part.prop !== null ? [part] : []));
 
 /** The shared scene's staging, whole as the API gives it: the file leaves out what's a record's default. */
 export const STAGING: Staging = (() => {

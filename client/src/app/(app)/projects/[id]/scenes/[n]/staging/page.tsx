@@ -34,8 +34,8 @@ function unlessNone(error: unknown): null {
 }
 
 /**
- * The people and cameras of the scene's staged shots, moved by hand: where a scene is staged in 3D, and back to the
- * scene while it isn't staged yet. ?shot= says which shot is shown first.
+ * The people, props and cameras of the scene's staged shots, moved by hand: where a scene is staged in 3D, and back to
+ * the scene while it isn't staged yet. ?shot= says which shot is shown first.
  */
 export default async function StagingPage({ params, searchParams }: PageProps<"/projects/[id]/scenes/[n]/staging">) {
   await requireUser();
@@ -65,9 +65,9 @@ export default async function StagingPage({ params, searchParams }: PageProps<"/
   ).catch(unlessMissing);
   const rules = rulesFor(allRules, workflow);
   if (!stagingStep(rules.steps)) notFound();
-  // The shots with a camera, in the script's order.
+  // The staged shots with a camera, in the script's order: what there is to draw leaves out one that has left the place.
   const shots = (script?.shots ?? []).flatMap(({ id: shotId, visual, characters }) =>
-    shotId && staging?.shots[shotId] ? [{ id: shotId, visual, characters }] : [],
+    shotId && staging?.shots[shotId] && parts?.shots[shotId] ? [{ id: shotId, visual, characters }] : [],
   );
   if (!staging || !parts || !shots.length) redirect(`/projects/${encodeURIComponent(project.id)}/scenes/${scene}`);
   return (
@@ -83,6 +83,7 @@ export default async function StagingPage({ params, searchParams }: PageProps<"/
           saved={{ staging, parts }}
           steps={rules.steps}
           limits={rules.staging}
+          mustMatch={project.props.filter((prop) => prop.must_match).map((prop) => prop.id)}
           costs={costs}
           jobs={jobs}
           action={saveSceneStaging.bind(null, project.id, scene)}

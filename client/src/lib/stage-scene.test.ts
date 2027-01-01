@@ -20,7 +20,7 @@ import {
 } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { STAGE, type StageView } from "@/test/stage";
+import { PLACED, STAGE, type StageView } from "@/test/stage";
 
 import type { WallPicture } from "./api";
 import { aim, openStage, stageScene, type StageRenderer } from "./stage-scene";
@@ -33,7 +33,7 @@ function shown(shot: string) {
     loaded();
     return new Texture();
   });
-  stage.show(parts.shots[shot]);
+  stage.show(parts.shots[shot], PLACED);
   stage.scene.updateMatrixWorld(true);
   return stage;
 }
@@ -153,6 +153,33 @@ describe("stageScene", () => {
     stage.show(parts.shots.shot_02.filter((person) => person.character === null));
     expect(there()).toContain("visitor");
     expect(there()).not.toContain("Mara");
+  });
+
+  it("shows the placed props it's told to, and none of those in the parts", () => {
+    const stage = shown("shot_01");
+    stage.show(parts.shots.shot_01);
+    expect(stage.scene.getObjectByName("Radio")).toBeUndefined();
+    expect(stage.scene.getObjectByName("cabinet")).toBeDefined();
+    const cup = { ...PLACED[0], name: "Cup", colour: "#ffe11a", size: [0.1, 0.1, 0.2] as [number, number, number] };
+    stage.show([], [PLACED[0], cup]);
+    stage.show([], [cup]);
+    expect(stage.scene.getObjectByName("Radio")).toBeUndefined();
+    const mesh = stage.scene.getObjectByName("Cup") as Mesh<BufferGeometry, MeshLambertMaterial>;
+    expect(written(mesh.material.color)).toBe("#ffe11a");
+  });
+
+  it("makes nothing anew for a prop that's resized or given another colour", () => {
+    const stage = shown("shot_01");
+    const made = () =>
+      meshes(stage.scene).filter(({ name }) => name === "Radio").flatMap((mesh) => [
+        ...[mesh.geometry, mesh.material, (mesh.children[0] as LineSegments).geometry],
+      ]);
+    const before = made();
+    expect(before).toHaveLength(3);
+    for (const size of [[1, 2, 0.5], [0.2, 0.2, 1]] satisfies [number, number, number][]) {
+      stage.show([], [{ ...PLACED[0], size, colour: "#123456" }]);
+      made().forEach((one, place) => expect(one).toBe(before[place]));
+    }
   });
 
   it("makes a body's shapes as someone is first shown in it, and only then", () => {

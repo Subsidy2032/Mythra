@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import {
   startTransition,
   useActionState,
@@ -80,8 +81,10 @@ type Saved = { staging: Staging; parts: StagingParts };
  * words the image model is told. Saving makes a new take of the staging, and says first what that puts out of date. shots:
  * those with a camera, in the script's order, with what the script says each shows, and who; first: the one shown first. saved:
  * the staging in use, which a job, or another tab, can put another in place of while this is open: an untouched form
- * goes on from that one, and one with changes says so and offers it (as ScriptForm does with a script). limits: how
- * much a camera can see. jobs: the project's unfinished ones: saving waits while one makes this staging or a script.
+ * goes on from that one, and one with changes says so and offers it (as ScriptForm does with a script). Where no job
+ * tells of it, asking what saving does finds it out, and a save before that is refused, so nothing is saved over a
+ * staging that wasn't told of. limits: how much a camera can see. jobs: the project's unfinished ones: saving waits
+ * while one makes this staging or a script.
  */
 export function StagingForm({
   projectId,
@@ -108,14 +111,15 @@ export function StagingForm({
   limits: ProjectRules["staging"];
   costs: SceneCosts;
   jobs: Job[];
-  action: (state: SaveState, staging: Staging) => Promise<SaveState>;
+  action: (state: SaveState, sent: { staging: Staging; take: number }) => Promise<SaveState>;
 }) {
+  const router = useRouter();
   const names = useNames();
   const labels = useSceneLabels();
   const numbering = useNumbering();
   const place = scenePlace(numbering, scene);
   const [state, dispatch, pending] = useActionState(action, undefined);
-  const { refusal } = useLiveJobs(projectId, jobs, true);
+  const { refusal, turnAway } = useLiveJobs(projectId, jobs, true);
   const busy = stagingWaits(jobs, scene);
 
   // The staging it started from, to tell what's changed since: as the page opened with it, or a newer one opened since.
@@ -174,29 +178,37 @@ export function StagingForm({
   const seenFrom = useRef<Viewpoint | null>(null);
 
   // What saving would do, asked once the changes have stopped for a moment, and one question at a time: the actions of a
-  // page run one after another, so "Save" would wait for every one asked. Only the answer about what's here now is told.
-  const [checked, setChecked] = useState<{ of: Staging; found: StagingCheck | null } | null>(null);
+  // page run one after another, so "Save" would wait for every one asked. Only the answer about what's here now is told,
+  // and about the scene as the page has it: it's asked again once the page is loaded again (saved is then a new object),
+  // since what's out of date already has changed, and after a save that was refused (state), which may say why.
+  const [checked, setChecked] = useState<{ of: Staging; page: Saved; after: SaveState; found: StagingCheck | null } | null>(null);
   const [asking, setAsking] = useState(false);
-  const known = checked?.of === staging;
+  const known = checked?.of === staging && checked.page === saved && checked.after === state;
+  const ask = useEffectEvent(async () => {
+    setAsking(true);
+    const answer = await checkSceneStaging(projectId, scene, staging).catch(() => null);
+    setAsking(false);
+    if (answer && "refusal" in answer) return turnAway(answer.refusal);
+    setChecked({ of: staging, page: saved, after: state, found: answer });
+    // Another staging is in use than the one this page has: loaded again, it shows that (newer). Not for one that can't
+    // be saved anyway, such as in a place whose set was turned off, where loading it again would lead away from here.
+    if (answer && !answer.problems.length && answer.take !== null && answer.take !== saved.parts.take) router.refresh();
+  });
   useEffect(() => {
-    if (!unsaved || known || asking) return;
-    const timer = setTimeout(async () => {
-      setAsking(true);
-      const found = await checkSceneStaging(projectId, scene, staging).catch(() => null);
-      setChecked({ of: staging, found });
-      setAsking(false);
-    }, CHECK_AFTER);
+    if (!unsaved || known || asking || refusal !== null) return;
+    const timer = setTimeout(() => void ask(), CHECK_AFTER);
     return () => clearTimeout(timer);
-  }, [projectId, scene, staging, unsaved, known, asking]);
+  }, [staging, saved, unsaved, known, asking, refusal]);
   const found = unsaved && known ? checked.found : null;
-  // Nothing of one that doesn't fit, which says why instead, or when the answer didn't come.
-  const saving = !unsaved ? null : !known ? "Finding out what saving puts out of date…" : told(found);
+  // Nothing of one that doesn't fit, which says why instead, or while the session is refused.
+  const saving = !unsaved || refusal !== null ? null : !known ? "Finding out what saving puts out of date…" : told(found);
   function told(check: StagingCheck | null): string | null {
-    if (!check || check.problems.length) return null;
+    if (!check) return "What saving puts out of date couldn't be found out.";
+    if (check.problems.length) return null;
     const outOfDate = outOfDateWith(check.out_of_date, steps, numbering);
     if (!outOfDate) return "Saving puts nothing more out of date.";
     const price = totalNote(runCost(costsByOutput(costs), check.out_of_date.map(outputKey)), costs.currency);
-    return [outOfDateNotice("Saving puts out of date", outOfDate), price].filter(Boolean).join(" ");
+    return [outOfDateNotice("Saving can put out of date", outOfDate), price].filter(Boolean).join(" ");
   }
 
   // What the last save said is about what it sent.
@@ -205,7 +217,8 @@ export function StagingForm({
   function submit(event: FormEvent) {
     event.preventDefault();
     setSent(staging);
-    startTransition(() => dispatch(staging));
+    // Over the take this page has, which it says so of when that isn't the one it started from (newer).
+    startTransition(() => dispatch({ staging, take: saved.parts.take }));
   }
 
   /** Takes the last change back, or makes it again, and goes to a shot it changed, if the one that's shown isn't one. */
@@ -296,7 +309,13 @@ export function StagingForm({
 
   return (
     <main className={styles.page}>
-      <form onSubmit={submit} noValidate autoComplete="off">
+      <form
+        onSubmit={submit}
+        // Enter in a field, a slider too, would press "Save".
+        onKeyDown={(event) => event.key === "Enter" && event.target instanceof HTMLInputElement && event.preventDefault()}
+        noValidate
+        autoComplete="off"
+      >
         <div className={styles.columns}>
           <header className={styles.header}>
             <LeaveLink href={back} className={styles.back}>

@@ -22,7 +22,7 @@ from server.production.context import StepContext
 from server.production.steps.base_step import Step
 from server.production.steps.registry import all_steps
 from server.production.steps.script_step import ScriptStep
-from server.production.steps.staged import SET, set_target, staged_location, stages
+from server.production.steps.staged import SET, set_target, staged_locations, stages
 from server.production.target import Action, Target, bible_image_targets
 
 logger = logging.getLogger(__name__)
@@ -79,7 +79,7 @@ def of_project(
     scenes = list(scene_ctxs)
     bible = [(all_steps()["reference_image"], target) for target in bible_image_targets(ctx.project)]
     if stages(ctx):
-        locations = dict.fromkeys(location for scene in scenes if (location := staged_location(scene)) is not None)
+        locations = dict.fromkeys(location for scene in scenes for location in staged_locations(scene))
         bible += [(ctx.workflow.step(SET), set_target(location)) for location in locations]
     return estimates.project_costs(ctx, scenes, ctx.workflow.steps, bible, estimator, spending, needs_work)
 

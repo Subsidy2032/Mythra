@@ -12,21 +12,21 @@ import styles from "./take-drawer.module.css";
 /**
  * What changing a script take needs: the project's rules, which every shot the text model rewrites keeps to, the
  * longest change and rule, the shot, by ID, that the change is asked for from its row (shot, null for every shot), and
- * the place whose set the take in use was written before (set, null for none).
+ * the places whose sets the take in use was written before.
  */
 export type ScriptChangeInfo = {
   rules: string[];
   maxChars: number;
   maxRuleChars: number;
   shot: string | null;
-  set: { location: string; name: string } | null;
+  sets: { location: string; name: string }[];
 };
 
 /**
  * Changing the script take looked at: the text model rewrites the shots chosen (every shot, or some) as described, or
- * without words, to keep them to the project's rules and fit them to the set of their place, and the other shots stay
+ * without words, to keep them to the project's rules and fit them to the sets of their places, and the other shots stay
  * exactly as they are. The words can be kept as one of the project's rules, so every script written after keeps to them
- * too. The take says first which of the project's rules it was written before, and for the one in use, which set, and
+ * too. The take says first which of the project's rules it was written before, and for the one in use, which sets, and
  * the form applies them as it starts (no words, every shot). Once a change
  * sent is made, the form starts afresh; what's typed or ticked meanwhile is for the next one and stays, which is only
  * kept as a rule if that's ticked again. making: whether the script is being written or changed, or is to be. inUse:
@@ -90,14 +90,16 @@ export function ScriptChangeForm({
     if (typed && info.shot !== null) askedFor();
   }
   const notKept = rulesNotKept(script, info.rules);
-  // Which set is only known of the take in use.
-  const set = take === inUse ? info.set : null;
+  // Which sets is only known of the take in use.
+  const sets = take === inUse ? info.sets : [];
   const trimmed = words.trim();
   const shots = every ? null : script.shots.flatMap((shot) => (shot.id && chosen.includes(shot.id) ? [shot.id] : []));
   const places = script.shots.flatMap((shot, index) => (shot.id && shots?.includes(shot.id) ? [String(index + 1)] : []));
   // There's nothing to fit in a shot that's somewhere else.
-  const inSet = script.shots.some((shot) => shot.location === set?.location && (!shots || shots.includes(shot.id ?? "")));
-  const wordless = withoutWords(info.rules, set !== null && inSet);
+  const inSet = script.shots.some(
+    (shot) => sets.some(({ location }) => location === shot.location) && (!shots || shots.includes(shot.id ?? "")),
+  );
+  const wordless = withoutWords(info.rules, inSet);
   const why = !trimmed && !wordless
     ? "Describe the change to make"
     : keep && !trimmed
@@ -144,10 +146,10 @@ export function ScriptChangeForm({
           </p>
         </div>
       )}
-      {set !== null && (
-        <div className={styles.rulesNotKept} data-testid="before-set">
+      {sets.map(({ location, name }) => (
+        <div key={location} className={styles.rulesNotKept} data-testid="before-set">
           <p>
-            Take {take} was written before <bdi>{set.name}</bdi>&apos;s set as it is now, so what it puts on the left there can
+            Take {take} was written before <bdi>{name}</bdi>&apos;s set as it is now, so what it puts on the left there can
             be on the right.
           </p>
           <p className={controls.hint}>
@@ -155,7 +157,7 @@ export function ScriptChangeForm({
             to the set.
           </p>
         </div>
-      )}
+      ))}
       <label>
         Change take {take}{places.length > 0 && `: ${places.length === 1 ? "Shot" : "Shots"} ${andList(places)}`}{" "}
         <span className={controls.optional}>

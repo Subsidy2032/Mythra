@@ -1,7 +1,8 @@
 """Scenes, their status and script, and the takes of each step's output.
 
 A slot is one step's output for the scene, a shot (?shot=), a sound effect in a shot (?shot=&effect=), or one of the
-scene's places, by its location's ID (?location=), for the scene's staging there; without it, the place it's staged at.
+scene's places, by its location's ID (?location=), for the scene's staging there; without it, the place it's staged at,
+where that's one (400 naming them when there are several).
 """
 
 from typing import Annotated, Any

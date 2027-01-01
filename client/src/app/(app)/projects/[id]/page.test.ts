@@ -125,6 +125,28 @@ it.each([
   expect(paths.filter((path) => path.includes("/staging/parts"))).toEqual(reads.map((each) => `${PROJECT}/scenes/1/staging/parts${each}`));
 });
 
+// Of several stagings the API says to choose one, which the page does by the script's order.
+it("reads the first place's staging when the scene has several and no shot is asked for", async () => {
+  const paths: string[] = [];
+  const shots = [{ id: "shot_01", location: "pier" }, { id: "shot_02", location: "inn" }, { id: "shot_03", location: "bar" }];
+  vi.stubGlobal("fetch", vi.fn((url: string) => {
+    const path = url.replace("http://api.test", "");
+    paths.push(path);
+    if (path === "/auth/me") return Promise.resolve(answer(200, USER));
+    if (path === JOBS) return Promise.resolve(answer(200, []));
+    if (path.endsWith("/script")) return Promise.resolve(answer(200, { shots }));
+    // The scene isn't staged at the pier.
+    const staged = path.endsWith("?location=inn") || path.endsWith("?location=bar");
+    if (path.includes("/staging")) return Promise.resolve(answer(staged ? 200 : 400, { take: 1 }));
+    return new Promise(() => {});
+  }));
+  void StagingPage(scene);
+  await vi.waitFor(() => expect(paths).toContain(`${PROJECT}/scenes/1/staging?location=inn`));
+  expect(paths.filter((path) => path.includes("/staging/parts")).map((path) => path.split("/parts")[1])).toEqual([
+    "", "?location=pier", "?location=inn",
+  ]);
+});
+
 /** What the API answers a request it refuses with, here of a scene's number no scene can have. */
 const REFUSED = {
   detail: [{ loc: ["path", "scene"], msg: "Input should be less than or equal to 2147483647" }],

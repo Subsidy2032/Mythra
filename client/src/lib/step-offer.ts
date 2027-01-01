@@ -4,10 +4,13 @@ import { outputPlace, type SceneLabels } from "@/lib/numbering";
 import { andList } from "@/lib/project-form";
 import {
   byReason,
+  locationOf,
   ofBible,
+  placeName,
   referenceName,
   runMayMake,
   runSummary,
+  stagedThere,
   stepRunTitle,
   type Board,
   type Cell,
@@ -70,7 +73,9 @@ export function offerOf(
   { labels, project, costs, currency }: OfferContext,
 ): Offer {
   const nameOf = ({ status: { target } }: Cell) =>
-    ofBible(target) ? referenceName(project, target) : outputPlace(labels, target) || step.label;
+    ofBible(target)
+      ? referenceName(project, target)
+      : outputPlace(labels, target) || placeName(project, locationOf(target)) || step.label;
   const priced = (keys: string[]) => runCost(costs, keys);
   const outputs = makes.map((cell) => ({
     key: cell.key,
@@ -144,31 +149,43 @@ function againNotes(makes: Cell[], nameOf: (cell: Cell) => string): string[] {
 }
 
 /**
- * What's said of a scene's staging, at the one place it's staged at, before the scene is run, or null for nothing: what the run changes of it, in the
- * API's words; that all of it is staged anew, when the run writes the script again first; that it may be, where it
- * doesn't fit a set that's being made; or that it stays though its set has changed, when the run draws plates in the new
- * one. sceneName: what the project's workflow calls a scene.
+ * What's said of a scene's stagings before the scene is run, a sentence or two for each place there's something to say
+ * of, in the script's order, which is named where the scene has several: what the run changes of the staging, in the
+ * API's words; that it may be staged again, where it doesn't fit a set that's being made; that it stays though its set
+ * has changed, when the run draws plates in the new one; or, of a place the scene isn't staged at, that its shots are
+ * drawn from the script, when the run draws some. When the run writes the script again first, only that all of it is
+ * staged anew. sceneName: what the project's workflow calls a scene.
  */
-export function stagingNote(board: Board, sceneName: string): string | null {
-  const { stagings: [staging], script } = board;
-  if (!staging?.status.selected) return null;
+export function stagingNotes(board: Board, project: Project, sceneName: string): string[] {
+  const { stagings, script } = board;
   const made = runSummary(board).flatMap(({ keys }) => keys);
   const mayBe = runMayMake(board).flatMap(({ keys }) => keys);
-  if (script && made.includes(script.key) && [...made, ...mayBe].includes(staging.key)) {
-    return (
-      `Once the script is written, all of the ${sceneName} is staged anew from it; the staging there is now stays ` +
-      "among its takes."
-    );
+  if (script && made.includes(script.key)) {
+    const there = stagings.filter(({ key, status }) => status.selected && [...made, ...mayBe].includes(key));
+    const stay = there.length === 1 ? "the staging there is now stays among its takes" : "the stagings there are now stay among their takes";
+    return there.length ? [`Once the script is written, all of the ${sceneName} is staged anew from it; ${stay}.`] : [];
   }
-  if (made.includes(staging.key)) {
-    return `Staging: ${changesNote(staging.status) ?? "another take is made of it, and the one there is now is kept."}`;
-  }
-  if (mayBe.includes(staging.key)) return "What of the staging doesn't fit its set once that's made is staged again.";
-  const plates = board.shots.flatMap(({ cells }) => cells[plateStep(board.shotSteps)?.name ?? ""] ?? []);
-  return staging.status.made_before.length > 0 && plates.some(({ key }) => made.includes(key))
-    ? "The set has changed since this was staged. Everyone still fits, so the staging stays; look at its shots before " +
-        "their plates are drawn."
-    : null;
+  const pictures = board.shotSteps.find((step) => step.frame === "first")?.name ?? "";
+  const plates = plateStep(board.shotSteps)?.name ?? "";
+  return stagings.flatMap(({ key, status }) => {
+    const location = locationOf(status.target);
+    const rows = board.shots.filter(({ shot }) => shot?.location === location);
+    const draws = (step: string) => rows.some(({ cells }) => cells[step]?.some((each) => [...made, ...mayBe].includes(each.key)));
+    const at = stagings.length > 1 ? placeName(project, location) : null;
+    if (!stagedThere(status)) return status.message && draws(pictures) ? [asSentence(status.message)] : [];
+    if (!status.selected) return [];
+    if (made.includes(key)) {
+      const changes = changesNote(status) ?? "another take is made of it, and the one there is now is kept.";
+      return [`Staging${at ? ` at ${at}` : ""}: ${changes}`];
+    }
+    if (mayBe.includes(key)) return [`What of the staging${at ? ` at ${at}` : ""} doesn't fit its set once that's made is staged again.`];
+    return status.made_before.length > 0 && rows.some(({ cells }) => cells[plates]?.some((each) => made.includes(each.key)))
+      ? [
+          `${at ? `${at}'s` : "The"} set has changed since ${at ? `the ${sceneName} was staged there` : "this was staged"}. Everyone ` +
+            "still fits, so the staging stays; look at its shots before their plates are drawn.",
+        ]
+      : [];
+  });
 }
 
 /**

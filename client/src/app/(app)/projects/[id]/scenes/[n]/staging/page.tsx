@@ -37,7 +37,7 @@ function unlessNone(error: unknown): null {
 /**
  * The people, props and cameras of the scene's staged shots, moved by hand: where a scene is staged in 3D, and back to
  * the scene while it isn't staged yet. ?shot= says which shot is shown first, and so which staging: that of the shot's
- * place, or without one, or for a shot at a place the scene isn't staged at, that of the place it's staged at.
+ * place, or without one, or for a shot at a place the scene isn't staged at, that of the first place it's staged at.
  */
 export default async function StagingPage({ params, searchParams }: PageProps<"/projects/[id]/scenes/[n]/staging">) {
   await requireUser();
@@ -55,7 +55,15 @@ export default async function StagingPage({ params, searchParams }: PageProps<"/
   const readStaged = async (reading: Promise<Script | null>) => {
     const location = shot ? (await reading)?.shots.find((each) => each.id === shot)?.location : null;
     const there = location ? await readAt(location) : null;
-    return there?.parts ? there : readAt();
+    if (there?.parts) return there;
+    const only = await readAt();
+    if (only.parts) return only;
+    // The API has no one staging to give of several: the first there is, in the script's order.
+    for (const other of new Set((await reading)?.shots.map((each) => each.location))) {
+      const first = other && other !== location ? await readAt(other) : null;
+      if (first?.parts) return first;
+    }
+    return only;
   };
   const [jobs, [project, allRules, workflow, [script, costs, { staging, parts }], numbering]] = await afterJobs(token, id, () => {
     const reading = getScript(token, id, scene).catch(unlessNone);

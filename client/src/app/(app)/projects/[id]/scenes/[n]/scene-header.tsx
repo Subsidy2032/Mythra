@@ -69,8 +69,8 @@ export type RunList = {
  * when it comes to some shot's first one and has anything else to make, since they cost the most and the scene can be
  * previewed without them; "left" out when some shot has none and the run would list none; "made" otherwise (see
  * videosOfRun). previewFirst: the videos are what's left to make, so the dialog says to preview the
- * scene before paying for them. scriptAgain: the run writes the scene's script again. staged: what's said of the
- * staging there is before a run (stagingNote), or null for nothing. costs: what the scene has cost and
+ * scene before paying for them. scriptAgain: the run writes the scene's script again. staged: what's said of
+ * the scene's stagings before a run (stagingNotes). costs: what the scene has cost and
  * is expected to, and how that was worked out.
  * scripted: the scene has a script, so a run's list counts its shots' outputs. images: the reference images the
  * scene's outputs wait for, which a run doesn't make: those "Make the reference images" makes, asking first when that
@@ -116,7 +116,7 @@ export function SceneHeader({
   videos: "asked" | "left" | "made";
   previewFirst: boolean;
   scriptAgain: boolean;
-  staged: string | null;
+  staged: string[];
   costs: { text: string; note: string };
   images: ToMake;
   sets: ToMake;
@@ -374,7 +374,11 @@ export function SceneHeader({
             !mayMake.length && <p>{leavingVideos ? "Everything but the videos is made." : "Nothing is left to make."}</p>
           )}
           {total && <p>{total}</p>}
-          {staged && <p data-testid="run-staging">{staged}</p>}
+          {staged.map((note) => (
+            <p key={note} data-testid="run-staging" dir="auto">
+              {note}
+            </p>
+          ))}
           {mayMake.length > 0 && (
             <>
               <p>

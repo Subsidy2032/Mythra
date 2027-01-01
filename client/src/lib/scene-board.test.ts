@@ -38,6 +38,8 @@ import {
   scriptFailure,
   shotWaitsFor,
   slotOf,
+  placesWait,
+  stagedThere,
   stagingWaits,
   stateLabel,
   stillToMake,
@@ -1231,6 +1233,26 @@ it("tells a scene's staging from the bible's outputs of the same place", () => {
     state: "pending", selected: null, takes: 0, ready: false, waits_for: [{ step: "staging", target: { ...NO_TARGET, ...AT_TOWN } }],
   });
   expect(held(plate, () => true)).toBe(true);
+});
+
+it("has a staging for each of the scene's places, which says whether the scene is staged there", () => {
+  const inn = { ...AT_TOWN, asset_id: "inn" };
+  const unstaged = { state: "skipped", selected: null, takes: 0, settings: { needed: false } } as const;
+  const board = buildBoard(STAGED, [status("staging", AT_TOWN, { settings: { needed: true } }), status("staging", inn, unstaged)], SCRIPT, []);
+  expect(board.stagings.map(({ status }) => [locationOf(status.target), stagedThere(status)])).toEqual([["town", true], ["inn", false]]);
+  // Nothing is left to make of the one it isn't staged at, and it opens its takes, to be turned on.
+  expect(runSummary(board)).toEqual([]);
+  expect(board.stagings.map(({ status }) => turnedOff(status))).toEqual([false, true]);
+});
+
+it("has where a scene is staged wait for what would go on from it", () => {
+  const run = job({ scene: 1, kind: "run_all" });
+  expect(placesWait([run], 1, "clip")).toContain("Wait until what's being made in the clip is done");
+  expect(placesWait([job({ scene: 1, kind: "run", step: "keyframe" })], 1, "clip")).not.toBeNull();
+  // One that's stopping makes nothing more, and a change of a take, a job of another scene or an image nothing of it.
+  expect(placesWait([{ ...run, cancel_requested: true }], 1, "clip")).toBeNull();
+  expect(placesWait([job({ scene: 1, kind: "change_take", step: "keyframe", shot: "shot_01", take: 1 })], 1, "clip")).toBeNull();
+  expect(placesWait([run, job({ scene: null, kind: "generate_asset", step: "set" })], 2, "clip")).toBeNull();
 });
 
 it("names a staging by its place, in a key that's read back, and no other output by one", () => {

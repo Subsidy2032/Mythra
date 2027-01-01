@@ -33,7 +33,7 @@ from server.production.names import names
 from server.production.staging import describe_set
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput, invalid_reply, json_reply
 from server.production.steps.reference_image_step import must_match, picture_steps
-from server.production.steps.staged import SET, set_target, sets_in_use, staged_location
+from server.production.steps.staged import SET, set_target, sets_in_use, staged_locations
 from server.production.steps.tracks import track_kind, track_steps
 from server.production.target import PLACE, Action, Target
 
@@ -240,8 +240,7 @@ class ScriptStep(Step):
         return None
 
     def made_before(self, ctx, take: Take):
-        place = before_set(ctx, Script.model_validate(take.content))
-        return [] if place is None else [Action(SET, set_target(place))]
+        return [Action(SET, set_target(place)) for place in before_sets(ctx, Script.model_validate(take.content))]
 
 
 @dataclass(frozen=True)
@@ -900,15 +899,15 @@ def told_sets(
     return told | {place: words for place, words in sets_in_words(ctx).items() if place not in kept}
 
 
-def before_set(ctx, script: Script) -> str | None:
-    """The location whose set, as it is now, a script was written before: the one the scene is staged in with it, since
-    only the shots there are drawn in their set. None when it was told that everything is where it is now (_moved), when
-    the place has no set in use, and for a script that doesn't say what it was told."""
-    place = staged_location(ctx, script.shots)
-    if place is None or script.sets is None:
-        return None
-    now = sets_in_words(ctx).get(place)
-    return place if now is not None and _moved(script.sets.get(place), now) else None
+def before_sets(ctx, script: Script) -> list[str]:
+    """The locations whose sets, as they are now, a script was written before, of those the scene is staged at with it,
+    since only the shots there are drawn in their sets. Not one of which it was told that everything is where it is now
+    (_moved), nor one without a set in use; and none for a script that doesn't say what it was told."""
+    if script.sets is None:
+        return []
+    told, now = script.sets, sets_in_words(ctx)
+    return [place for place in staged_locations(ctx, script.shots)
+            if place in now and _moved(told.get(place), now[place])]
 
 
 def _moved(told: list[str] | None, now: list[str]) -> bool:
@@ -928,12 +927,10 @@ def _moved(told: list[str] | None, now: list[str]) -> bool:
 
 
 def fits_set(ctx, script: Script, shots: Collection[str] | None) -> bool:
-    """Whether a change of these shots (by ID; None for all) without words has any to fit to the set the script was
+    """Whether a change of these shots (by ID; None for all) without words has any to fit to a set the script was
     written before."""
-    place = before_set(ctx, script)
-    return place is not None and any(
-        shot.location == place and (shots is None or shot.assigned_id in shots) for shot in script.shots
-    )
+    before = before_sets(ctx, script)
+    return any(shot.location in before and (shots is None or shot.assigned_id in shots) for shot in script.shots)
 
 
 def _brief(
@@ -1004,7 +1001,7 @@ Direction for this {called.scene}: {direction or "Continue the story naturally."
 
 
 # Script changes: a new take of the script, some of its shots rewritten by the text model as the user described, or
-# to keep to the project's rules and fit the set of its place (Pipeline.change_take).
+# to keep to the project's rules and fit the sets of its places (Pipeline.change_take).
 
 
 def check_script_change(
@@ -1014,7 +1011,7 @@ def check_script_change(
     """The shots a change of the script rewrites, by ID in the script's order (every shot without shots), and the
     change in words, raising ValueError for a shot the script doesn't have, words that are too long, or none where
     nothing else asks for a change (a rule kept from words needs them; without words, the change applies the
-    project's rules, and fits the script to the set it was written before, where it has shots to fit: fits; None in a
+    project's rules, and fits the script to the sets it was written before, where it has shots to fit: fits; None in a
     project that isn't staged)."""
     change = change.strip()
     if len(change) > MAX_CHANGE_CHARS:
@@ -1056,7 +1053,7 @@ _ADDED = ("new_characters", "new_locations", "new_props", "new_images")
 def script_change_prompt(ctx, script: Script, shots: list[str], change: str) -> str:
     """What the text model is asked to rewrite the script's shots (by ID) with: what writing the script goes by, the
     script as the model writes one, and the change, or with none, to keep the shots to the project's rules, and to fit
-    them to the set the script was written before."""
+    them to the sets the script was written before."""
     rules = writes(ctx.workflow)
     ends = _takes_end_frames(ctx, rules)
     length = _length_rule(ctx.current_scene.target_seconds, ctx.model(ctx.workflow.picture).clip_seconds, rules)
@@ -1100,15 +1097,15 @@ Reply with only a JSON object in this format, with each shot you rewrote whole (
 
 def _without_words(ctx, script: Script, shots: Collection[str]) -> str:
     """What a change of these shots of the script (by ID) without words asks for: to keep to the project's rules, where
-    it has any, and to fit the set the script was written before, where there's one (check_script_change refuses it with
-    neither). Asked for the rules, a script that doesn't say what it was told is fitted too: it may have been written
-    before its set, and says afterwards that it was told it."""
+    it has any, and to fit the sets the script was written before, where there are any (check_script_change refuses it
+    with neither). Asked for the rules, a script that doesn't say what it was told is fitted too: it may have been
+    written before its set, and says afterwards that it was told it."""
     asked = []
     if ctx.project.rules:
         asked.append("Make the shots keep to the project's rules.")
-    place = staged_location(ctx, script.shots)
-    unsaid = script.sets is None and place in sets_in_use(ctx) and any(
-        shot.location == place and shot.assigned_id in shots for shot in script.shots
+    with_sets = set(staged_locations(ctx, script.shots)) & sets_in_use(ctx).keys()
+    unsaid = script.sets is None and any(
+        shot.location in with_sets and shot.assigned_id in shots for shot in script.shots
     )
     if unsaid or fits_set(ctx, script, shots):
         asked.append(

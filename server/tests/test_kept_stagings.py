@@ -50,7 +50,9 @@ def scene(pipeline, project_id, kit):
 
 
 def staging_status(pipeline, project_id, scene):
-    [status] = [each for each in pipeline.status(project_id, scene) if each.step == "staging"]
+    """The status of the staging at the one place that the scene is staged at."""
+    [status] = [each for each in pipeline.status(project_id, scene)
+                if each.step == "staging" and each.settings["needed"]]
     return status
 
 

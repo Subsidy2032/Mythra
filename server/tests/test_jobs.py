@@ -26,8 +26,6 @@ from server.production import failures, speaker_faces
 from server.production import worker as worker_module
 from server.production.jobs import JobFinishedError, JobKind, JobNotFoundError, JobStatus, _params
 from server.production.models import OneOutput, Only, TakeInput
-from server.production.steps import staging_step
-from server.production.steps.staging_step import StagingStep
 from server.production.store import ProjectNotFoundError, SceneNotFoundError
 from server.production.target import Action, Target
 from server.production.worker import Worker
@@ -768,8 +766,8 @@ def test_a_jobs_params_are_kept_as_json_and_must_be_fields_of_job():
 
 
 @pytest.fixture
-def at_two_places(pipeline, project_id, kit, monkeypatch):
-    """A scene whose staging is made at two places, the town and the inn, each with its set and nothing made yet."""
+def at_two_places(pipeline, project_id, kit):
+    """A scene staged at two places, the town and the inn, each with its set and nothing made yet."""
     scene = staged_project(pipeline, project_id, kit, more=[shot("Ada comes in", characters=["ada"], location="inn")])
     pipeline.add_location(project_id, "Inn", "A low room", location_id="inn")
     pipeline.run(project_id, scene, "script")
@@ -777,9 +775,6 @@ def at_two_places(pipeline, project_id, kit, monkeypatch):
     for place in ("town", "inn"):
         pipeline.generate_asset(project_id, "location", place)
         pipeline.generate_asset(project_id, "location", place, step="set")
-    places = [Target.for_place(scene, place) for place in ("town", "inn")]
-    monkeypatch.setattr(StagingStep, "targets", lambda self, ctx: places)
-    monkeypatch.setattr(staging_step, "why_unstaged", lambda ctx, location: None)
     return scene
 
 

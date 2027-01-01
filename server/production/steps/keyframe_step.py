@@ -38,7 +38,7 @@ from server.production.steps.shot_prompt import (
     reference_file_name,
     reference_targets,
 )
-from server.production.steps.staged import is_staged, unseen_change
+from server.production.steps.staged import SET, is_staged, lacks_set, set_target, unseen_change
 from server.production.target import Target
 
 
@@ -164,6 +164,10 @@ class KeyframeStep(ShotPictureStep):
         # make them), but another take of one places it again.
         shot, source = _cropped(ctx, target)
         dependencies = self.dependencies(ctx, target)
+        if shot is not None and source is None and shot.location is not None and lacks_set(ctx, shot.location):
+            # Nor is the set of a place that isn't staged for want of one, but once it's there, the shot is staged. So
+            # a scene run that finds it being made leaves the keyframe for after it.
+            return [*dependencies, (SET, set_target(shot.location))]
         if shot is None or source is None or _drawn(ctx, target) is not None:
             return dependencies
         return dependencies + [picture_dependency(each) for each in placed_by(ctx, shot)]

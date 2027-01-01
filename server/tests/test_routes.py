@@ -471,6 +471,6 @@ def test_every_number_a_request_sends_is_one_there_is():
     # saved (Pipeline._set_settings).
     assert free_form == {SLOT + "/settings", ASSET + "/settings"}
     settings = {step.NAME: step.SETTINGS for step in STEPS_BY_NAME.values() if step.SETTINGS is not None}
-    assert set(settings) == {"keyframe", "lipsync", "set"}
+    assert set(settings) == {"keyframe", "lipsync", "set", "staging"}
     for model in settings.values():
         assert issubclass(model, Record) and model.model_config.get("allow_inf_nan") is False, model

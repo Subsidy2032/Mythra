@@ -37,12 +37,14 @@ import {
   makingInScene,
   needsWork,
   ofBible,
+  placesWait,
   referenceName,
   refusedOutputs,
   fromPicture,
   runMayMake,
   runSummary,
   shotWaitsFor,
+  stagedThere,
   videosOfRun,
   waitingImages,
   waitingOnUser,
@@ -51,7 +53,7 @@ import {
   type StepCount,
 } from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
-import { offerOf, stagingNote, stepOffer } from "@/lib/step-offer";
+import { offerOf, stagingNotes, stepOffer } from "@/lib/step-offer";
 import { plateStep, rulesFor, setStep } from "@/lib/workflow";
 
 import { LiveJobs } from "../../live-jobs";
@@ -108,15 +110,15 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
   // The steps the project's workflow runs, in its order.
   const rules = rulesFor(allRules, workflow);
   const board = buildBoard(rules.steps, statuses, script, jobs);
-  // A project staged in 3D: each place the scene is staged at, with its staging, which says which shots have a camera, and
-  // its set; and the step of their plates.
+  // A project staged in 3D: each place of the scene, with its staging where it's staged, which says which shots have a
+  // camera, and its set; and the step of their plates.
   const stagings = await Promise.all(
     board.stagings.map(async (cell) => {
       const location = locationOf(cell.status.target)!;
       return {
         cell,
         location,
-        staging: cell.status.selected ? await getStaging(token, id, number, location) : null,
+        staging: cell.status.selected && stagedThere(cell.status) ? await getStaging(token, id, number, location) : null,
         set: board.references.find(
           ({ status }) => status.step === setStep(rules.steps)?.name && status.target.asset_id === location,
         ),
@@ -203,7 +205,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
               videos={videos}
               previewFirst={first && videos === "made"}
               scriptAgain={script !== null && runSummary(board).some(({ step }) => step.media === "script")}
-              staged={stagingNote(board, workflow.names.scene)}
+              staged={stagingNotes(board, project, workflow.names.scene)}
               costs={{
                 text: describeCosts(costs.total, costs.currency),
                 note: [habitsNote(costs.takes_per_output, rules.steps), ...new Set(costs.total.gaps)].join(" "),
@@ -224,12 +226,15 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
                   key={location}
                   {...context}
                   project={project}
-                  script={script}
                   cell={cell}
                   location={location}
                   staging={staging}
+                  several={stagings.length > 1}
+                  waits={placesWait(jobs, number, workflow.names.scene)}
                   set={set?.status.selected ?? null}
-                  plates={plates ? board.shots.flatMap((row) => row.cells[plates] ?? []) : []}
+                  rows={board.shots.filter(({ shot }) => shot?.location === location)}
+                  plates={plates ?? ""}
+                  sceneName={workflow.names.scene}
                   labels={labels}
                 />
               ))}

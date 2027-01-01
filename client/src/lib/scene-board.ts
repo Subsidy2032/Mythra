@@ -100,6 +100,12 @@ export const held = (status: SlotStatus, coming: (image: Output) => boolean = ()
  */
 export const turnedOff = (status: SlotStatus) => status.state === "skipped" && status.settings.needed === false;
 
+/**
+ * Whether the scene is staged at a staging's place, as the API says (its needed setting), whoever decided it. The shots at
+ * a place it isn't staged at are drawn from the script.
+ */
+export const stagedThere = (status: SlotStatus) => status.settings.needed !== false;
+
 /** One output: its status, what the board shows, and its key (see outputKey). */
 export type Cell = { status: SlotStatus; state: CellState; key: string };
 
@@ -123,9 +129,10 @@ export type StepProgress = {
 
 export type Board = {
   script: Cell | null;
-  // The scene's stagings, each at a place of the scene, in the place's set, for a project staged in 3D.
+  // The scene's stagings, each at a place of the scene, in the place's set, for a project staged in 3D: also those of the
+  // places it isn't staged at (stagedThere), which are skipped and say why.
   stagings: Cell[];
-  // The bible's outputs the scene uses: reference images, and for a project staged in 3D, its location's set.
+  // The bible's outputs the scene uses: reference images, and for a project staged in 3D, the sets of the places it's staged at.
   references: Cell[];
   // The steps with a cell per shot (or per sound effect in it), in order: the storyboard's columns.
   shotSteps: StepInfo[];
@@ -281,6 +288,19 @@ export function writingScript(jobs: Job[], scene: number): Job | null {
   return jobs.find((job) => job.status === "running" && job.exclusive && job.scene === scene) ?? null;
 }
 
+/**
+ * Why turning on or off where the scene is staged waits, or null when it doesn't: while a job makes the scene's outputs,
+ * which would go on to what that puts out of date, or to the staging itself, without having said so. A change of a take
+ * makes that take alone. sceneName: what the project's workflow calls a scene.
+ */
+export function placesWait(jobs: Job[], scene: number | null, sceneName: string): string | null {
+  const goesOn = jobs.some((job) => scene !== null && job.scene === scene && job.kind !== "change_take" && !job.cancel_requested);
+  return goesOn
+    ? `Wait until what's being made in the ${sceneName} is done, since it would go on from this, and pay for it, without ` +
+        "having said so"
+    : null;
+}
+
 /** Whether saving the scene's staging at a location waits: while a job makes it, or a script (see editsWait). */
 export function stagingWaits(jobs: Job[], scene: number, location: string): boolean {
   const making = (each: JobTarget) => each.step === "staging" && each.scene === scene && locationOf(each) === location;
@@ -415,6 +435,10 @@ export function slotOf(step: string, target: Target): SlotRef {
   const location = locationOf(target);
   return { scene: target.scene, step, shot: target.shot, effect: target.effect, ...(location !== null && { location }) };
 }
+
+/** What the project calls a place of a scene (locationOf), or its ID once it's deleted; null for none. */
+export const placeName = (project: Project, location: string | null): string | null =>
+  location === null ? null : (project.locations.find(({ id }) => id === location)?.name ?? location);
 
 /** The state that matters most of several, or null for none. */
 export function mostPressing(states: CellState[]): CellState | null {

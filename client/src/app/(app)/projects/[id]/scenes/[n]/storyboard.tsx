@@ -17,7 +17,7 @@ import {
   type Cell,
   type ShotRow,
 } from "@/lib/scene-board";
-import { keyframeStep } from "@/lib/workflow";
+import { keyframeStep, plateStep } from "@/lib/workflow";
 
 import { ReferenceName } from "../../reference-name";
 import styles from "./scene.module.css";
@@ -259,6 +259,7 @@ export function Storyboard({
 }) {
   // The shot's own image, to show its video by before the video plays.
   const posterStep = keyframeStep(board.shotSteps);
+  const plates = plateStep(board.shotSteps)?.name;
   return (
     <section className={styles.board} aria-labelledby="shots">
       <h2 id="shots" className={styles.boardTitle}>
@@ -324,8 +325,9 @@ export function Storyboard({
                               />
                             ))
                           ) : (
-                            // A still the shot doesn't have: an end frame it doesn't end on, or a keyframe it goes without.
-                            row.shot && step.frame && <p className={styles.notUsed}>Not used</p>
+                            // A still the shot doesn't have: an end frame it doesn't end on, a keyframe it goes without, or the
+                            // plate of one that isn't staged.
+                            row.shot && (step.frame || step.name === plates) && <p className={styles.notUsed}>Not used</p>
                           )}
                         </td>
                       ))}

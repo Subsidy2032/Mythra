@@ -1473,7 +1473,8 @@ def test_a_staging_is_checked_as_its_refused_once_the_places_set_is_turned_off(c
 
     assert (checked.status_code, refused.status_code) == (200, 400)
     assert checked.json()["problems"] == [refused.json()["detail"]]
-    assert refused.json()["detail"] == "Staging for scene 1, Town isn't needed: No shot is at a place with a set"
+    assert refused.json()["detail"] == (
+        "Staging for scene 1, Town isn't needed: Town needs no set: its shots are drawn as without staging")
     assert checked.json()["out_of_date"] == []
 
 
@@ -1499,7 +1500,7 @@ def test_a_staging_is_asked_for_by_its_place(client, pipeline, queue, project_id
     assert [(job.asset_kind, job.asset_id) for job in queue.for_project(project_id)] == [("location", "town")]
 
     # Another place has no staging to show or to edit, though its slot can be read; nor has a place there isn't.
-    refused = (400, "Staging for scene 1, Inn isn't needed: The scene is staged at Town")
+    refused = (400, "Staging for scene 1, Inn isn't needed: No shot is drawn at Inn")
     for method, address, body in [("GET", path + "/staging", {}), ("GET", path + "/staging/parts", {}),
                                   *((method, slot + what, body) for method, what, body in edits)]:
         answer = client.request(method, address, params={"location": "inn"}, **body)
@@ -1514,17 +1515,20 @@ def test_a_staging_is_asked_for_by_its_place(client, pipeline, queue, project_id
     assert (answer.status_code, answer.json()["detail"]) == (400, "script isn't per place")
 
 
-def test_of_several_stagings_the_api_asks_which(client, pipeline, project_id, kit, monkeypatch):
-    scene = staged_project(pipeline, project_id, kit)
-    for place, name in (("town", "Town"), ("inn", "Inn")):
-        pipeline.add_location(project_id, name, "A place", location_id=place)
-    places = [Target.for_place(scene, "town"), Target.for_place(scene, "inn")]
-    monkeypatch.setattr(staging_step.StagingStep, "targets", lambda self, ctx: places)
+def test_of_several_stagings_the_api_asks_which(client, pipeline, project_id, kit):
+    pipeline.add_location(project_id, "Inn", "A low room", location_id="inn")
+    scene = staged_project(pipeline, project_id, kit, more=[shot("Ada comes in", characters=["ada"], location="inn")])
+    produce(pipeline, project_id, scene)
+    path = f"/projects/{project_id}/scenes/{scene}"
+    assert client.get(path + "/slots/staging").status_code == 200
 
-    answer = client.get(f"/projects/{project_id}/scenes/{scene}/slots/staging")
+    turned_on = client.put(path + "/slots/staging/settings", params={"location": "inn"}, json={"needed": True})
 
-    assert (answer.status_code, answer.json()["detail"]) == (
-        400, "Scene 1 has a staging at Town and Inn: say which, by its location")
+    assert turned_on.status_code == 204
+    for address in ("/slots/staging", "/staging", "/staging/parts"):
+        answer = client.get(path + address)
+        assert (answer.status_code, answer.json()["detail"]) == (
+            400, "Scene 1 has a staging at Town and Inn: say which, by its location")
 
 
 def test_a_staging_is_edited_while_another_places_is_being_made(client, pipeline, queue, project_id, kit):

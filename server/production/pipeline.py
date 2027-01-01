@@ -122,6 +122,7 @@ from server.production.steps.staged import (
     SET,
     STAGING,
     is_staged,
+    leave_staged,
     no_staging,
     read_set,
     read_staging,
@@ -130,6 +131,8 @@ from server.production.steps.staged import (
     shots_at,
     sign_files,
     sign_pictures,
+    staged_by_picture,
+    staged_locations,
     stages,
     staging_take,
     why_unstaged,
@@ -226,7 +229,8 @@ class SlotStatus:
     # its clip ends, say. It's what the step's own plan says, before any model is called, never a provider's refusal of
     # what it was asked, which is a failure. A job makes it only if that stops holding (see Readiness.refused).
     refusal: str | None = None
-    # What the user set on it for its model (Slot.settings), such as lip sync's speaker, or turning it off.
+    # What's set on it for its model (Step.shown_settings): what the user set, such as lip sync's speaker, or turning it
+    # off; and of a staging, whether the scene is staged at its place, whoever decided it.
     settings: dict[str, Any] = field(default_factory=dict)
     # While it needs work: what a scene run doesn't make that it waits for, directly or through what it's made from.
     # That's reference images that aren't done (made by their own jobs, see scene_work), outputs that need the user
@@ -246,7 +250,7 @@ class SlotStatus:
     # "keyframe/shot_02": another take of one may put it out of date, and what's made from it, and so on.
     made_from: list[str] = field(default_factory=list)
     # While it's done: the outputs its take in use was made without, as they are now, though it's to fit them
-    # (Step.made_before): the set of the place a script's scene is staged in, which the script was written before.
+    # (Step.made_before): the sets of the places a script's scene is staged at that it was written before.
     made_before: list[Action] = field(default_factory=list)
     # While it's failed: whether that was only another take of it, so the one in use is still what its step would make,
     # and keeping it as it is loses nothing.
@@ -1785,6 +1789,10 @@ class Pipeline:
         if named and not _placed(ctx, step, action.target):
             _info("not in the scene any more", step=step.NAME, target=action.target.describe())
             return False
+        if step.SCOPE == "place" and not _placed(ctx, step, action.target):
+            # The scene has moved since it was asked for. What's there stays, for when it's staged there again.
+            refusal = _not_staged_there(ctx, step, action.target)
+            raise StepNotReadyError(refusal, output=action, reason=refusal)
         if not redo and output_state(ctx, step, action.target).state not in NEEDS_WORK:
             _info("step not needed", step=step.NAME, target=action.target.describe())
             return not named
@@ -1918,11 +1926,11 @@ class Pipeline:
 
     @_logged
     def staging_of(self, project_id: str, scene: int, location: str | None = None) -> Staging | None:
-        """A scene's staging in use at one of its places (the one it's staged at by default), or None while it has
-        none, or isn't staged anywhere."""
+        """A scene's staging in use at one of its places (without a location, the one it's staged at, raising ValueError
+        when there are several), or None while it has none, or isn't staged anywhere."""
         ctx = self._context(project_id, scene)
-        step = ctx.workflow.step(STAGING)
-        if location is None and not step.targets(ctx):
+        ctx.workflow.step(STAGING)
+        if location is None and not staged_locations(ctx):
             return None
         take = ctx.selected_take(STAGING, self._made_target(ctx, STAGING, scene, None, location=location))
         return None if take is None or take.content is None else read_staging(take)
@@ -1947,11 +1955,12 @@ class Pipeline:
 
     @_logged
     def staging_parts(self, project_id: str, scene: int, location: str | None = None) -> StagingParts:
-        """What there is to draw of a scene's staging in use at one of its places (the one it's staged at by default;
-        see parts.of_staging), for a client that draws it itself, of the shots that are staged there now;
+        """What there is to draw of a scene's staging in use at one of its places (as staging_of has it; see
+        parts.of_staging), for a client that draws it itself, of the shots that are staged there now;
         StepNotReadyError while there's no staging there, or the place has no set."""
         ctx = self._context(project_id, scene)
-        if location is None and not ctx.workflow.step(STAGING).targets(ctx):
+        ctx.workflow.step(STAGING)
+        if location is None and not staged_locations(ctx):
             raise StepNotReadyError(no_staging(ctx))
         target = self._made_target(ctx, STAGING, scene, None, location=location)
         take, staging, set_ = _staged(ctx, target.location_id)
@@ -2068,6 +2077,7 @@ class Pipeline:
             )
         except StepError as error:
             raise ValueError(str(error)) from error
+        staged = staged_by_picture(ctx, step.NAME, target)
         new = self.store.add_take(
             ctx.project.id,
             step.NAME,
@@ -2079,6 +2089,7 @@ class Pipeline:
             source="cropped",
             inputs=[TakeInput(output=output_key(step.NAME, target, target.scene), take=source.number)],
         )
+        leave_staged(ctx, staged)
         ctx.save()
         _info("take cropped", step=step.NAME, target=target.describe(), take=new.number, cropped_from=source.number)
 
@@ -2143,18 +2154,25 @@ class Pipeline:
         location: str | None = None,
     ) -> None:
         """Set what the user sets on an output for its model, all of it at once, as its step's SETTINGS read it (such
-        as lip sync's speaker), raising ValueError for settings that don't fit and StepNotReadyError for ones that
-        can't be set yet. The plan reads them, so a change makes a take made from others stale.
+        as lip sync's speaker, or whether the scene is staged at a place), raising ValueError for settings that don't
+        fit and StepNotReadyError for ones that can't be set yet. The plan reads them, so a change makes a take made
+        from others stale.
 
         Settings can also make the output unneeded (lip sync turned off for a shot), which takes effect at once, as a
-        run would find it: it's skipped, keeping its takes. Needed again, the take that was in use is back in
-        use if it's made from what it's asked now, or else the newest that is. Settings of an output that isn't needed
-        whatever they are (lip sync for narration) are refused."""
+        run would find it: it's skipped, keeping its takes. Needed again, the take that was in use is back in use if
+        it's made from what it's asked now, or else the newest that is; a staging's is either way, since a run makes
+        only what of it no longer fits. Settings of an output that isn't needed whatever they are (lip sync for
+        narration) are refused."""
         ctx = self._context(project_id, scene)
         step = ctx.workflow.step(step_name)
         if step.SETTINGS is None:
             raise ValueError(f"{step_name} takes no settings")
-        self._set_settings(ctx, step, self._made_target(ctx, step_name, scene, shot, effect, location), settings)
+        if step.SCOPE == "place":
+            # One the scene isn't staged at is where it's turned on.
+            target = self._target(ctx, step_name, scene, shot, effect, location)
+        else:
+            target = self._made_target(ctx, step_name, scene, shot, effect, location)
+        self._set_settings(ctx, step, target, settings)
 
     @_logged
     def set_asset_settings(
@@ -2173,8 +2191,8 @@ class Pipeline:
         assert step.SETTINGS is not None
         checked = step.SETTINGS.model_validate(settings)
         slot = ctx.slot(step.NAME, target)
-        # Whether it's needed with the settings left as they come: what the user can't change.
-        current, slot.settings = slot.settings, {}
+        # Whether it's needed with the settings left as they come, and not turned off: what the user can't change.
+        current, slot.settings = slot.settings, {"needed": True} if "needed" in step.SETTINGS.model_fields else {}
         unneeded = self._plan_if_ready(ctx, step, target)
         if unneeded is not None and unneeded.skip_reason is not None:
             raise ValueError(f"{step_name} for {ctx.describe(target)} isn't needed: {unneeded.skip_reason}")
@@ -2189,12 +2207,13 @@ class Pipeline:
             slot.skip(ctx.plan_hash(plan))
         elif slot.skipped_hash is not None:
             slot.skipped_hash = None
+            before = slot.selected_before_skip
             made = [
                 take.number for take in slot.takes
-                if plan is not None and ctx.made_from(step, target, plan, take.input_hash)
+                if (step.LOOKS_BACK and before in (None, take.number))
+                or (plan is not None and ctx.made_from(step, target, plan, take.input_hash))
             ]
             if made:
-                before = slot.selected_before_skip
                 slot.selected = before if before in made else made[-1]
         ctx.save()
         _info("settings set", step=step.NAME, target=target.describe(), settings=slot.settings)
@@ -2611,6 +2630,7 @@ class Pipeline:
                 raise StepNotReadyError(
                     _cant_change(ctx, step, target, error), output=Action(step.NAME, target), reason=str(error)
                 ) from error
+            staged = staged_by_picture(ctx, step.NAME, target)
             model = ctx.model(step)
             seed = _new_seed() if model.supports_seed else None
             request = step.change_request(ctx, plan, source, [(each.name, each.take) for each in chosen], change)
@@ -2635,6 +2655,11 @@ class Pipeline:
                 ],
             )
             self._save_recording(ctx, step, target, new, kind="change")
+            if staged:
+                # From the scene as it's saved now: it can have been edited while the model was asked.
+                now = self._context(project_id, scene)
+                for each in leave_staged(now, staged):
+                    self.store.save_slot(project_id, STAGING, each, now.slot(STAGING, each))
             _info("take changed", take=new.number, changed_from=source.number, seconds=_since(started))
 
     @_logged
@@ -2685,12 +2710,12 @@ class Pipeline:
         if_current: bool,
     ) -> None:
         """Make a new take of the scene's script from one of its takes, the shots chosen (every shot without shots)
-        rewritten by the text model as described, or with no words, to keep to the project's rules and fit the set the
-        script was written before (before_set); the other shots stay exactly as they are, and every shot keeps its ID,
+        rewritten by the text model as described, or with no words, to keep to the project's rules and fit the sets the
+        script was written before (before_sets); the other shots stay exactly as they are, and every shot keeps its ID,
         so only what's made from a rewritten shot goes stale. With keep_as_rule, the words are added to the project's
         rules first, so the model keeps to them, and this and every later script with them. A change of every shot
-        records the project's rules as those the script keeps to; one of some shots keeps the source's, since the
-        others weren't checked against them. What it was told of a location's set is recorded once every shot there is
+        records the project's rules as those the script keeps to; one of some shots keeps the source's, since the others
+        weren't checked against them. What it was told of a location's set is recorded once every shot there is
         rewritten (told_sets).
 
         Like a generated script, it's checked as it's prepared (prepare_script), and it adds the entries it brings to
@@ -2749,6 +2774,10 @@ class Pipeline:
         assert isinstance(step, ChangesContent)
         source = self._content_source(ctx, step, target, take, (), change)
         words = changes.checked_words(change)
+        if step.SCOPE == "place" and not _placed(ctx, step, target):
+            # Before the model is asked: it would change it for what the scene shows elsewhere.
+            refusal = _not_staged_there(ctx, step, target)
+            raise StepNotReadyError(refusal, output=Action(step.NAME, target), reason=refusal)
         try:
             plan = ctx.plan(step, target)
         except StepError as error:
@@ -2853,7 +2882,7 @@ class Pipeline:
     ) -> Target:
         """The target of a step's output in a scene, or with scene None, of one of the project's own outputs (the whole
         film's), raising ValueError for one the step doesn't have there. location: for a step that makes an output for
-        each of the scene's places (its staging), which place's; without one, the place's that it makes one for now."""
+        each of the scene's places (its staging), which place's; without one, that of the one it's staged at."""
         step = ctx.workflow.step(step_name)
         if location is not None and step.SCOPE != "place":
             raise ValueError(f"{step_name} isn't per place")
@@ -2888,20 +2917,20 @@ class Pipeline:
     def _place(self, ctx: StepContext, step: Step, scene: int, location: str | None) -> Target:
         """The target of a step's output at one of a scene's places. Its takes stay readable while the step makes none
         there, and once the location is deleted, so any place the scene has one for, or the bible has, will do. Without
-        a location it's the step's one place in the scene, raising ValueError when it has none, or several."""
+        a location it's the one place the scene is staged at, raising ValueError when it's at none, or several."""
         if location is not None:
             target = Target.for_place(scene, location)
             if ctx.project.location(location) is None and target.slot_key(step.NAME) not in ctx.current_scene.slots:
                 raise ValueError(f"No location {location!r} in the bible")
             return target
-        targets = step.targets(ctx)
-        if len(targets) == 1:
-            return targets[0]
+        staged = staged_locations(ctx)
+        if len(staged) == 1:
+            return Target.for_place(scene, staged[0])
         where = ctx.scene_name(scene).capitalize()
-        if not targets:
-            raise ValueError(f"{where} has no {step.LABEL.lower()}: no shot is at a place with a set")
-        places = in_words([ctx.location_name(target.location_id) for target in targets])
-        raise ValueError(f"{where} has a {step.LABEL.lower()} at {places}: say which, by its location")
+        if not staged:
+            raise ValueError(f"{where} has no {step.LABEL.lower()}: it isn't staged at any place")
+        named = in_words([ctx.location_name(each) for each in staged])
+        raise ValueError(f"{where} has a {step.LABEL.lower()} at {named}: say which, by its location")
 
     def _made_target(
         self, ctx: StepContext, step_name: str, scene: int | None, shot: str | None, effect: str | None = None,
@@ -2912,7 +2941,7 @@ class Pipeline:
         one (older takes were made from them), but nothing else is done with them."""
         target = self._target(ctx, step_name, scene, shot, effect, location)
         step = ctx.workflow.step(step_name)
-        if step.SCOPE == "place" and target not in step.targets(ctx):
+        if step.SCOPE == "place" and not _placed(ctx, step, target):
             raise ValueError(_not_staged_there(ctx, step, target))
         if step.SCOPE == "shot" and target not in step.targets(ctx):
             raise ValueError(f"{ctx.shot_name(target.shot_id)} has no {step.LABEL.lower()}: its script leaves it out")
@@ -3053,7 +3082,7 @@ class Pipeline:
             needs=blockers.needs,
             # Until what it's made from is done, what the plan finds missing isn't about the output itself.
             refusal=None if blockers or replaced else refusal,
-            settings=slot.settings,
+            settings=step.shown_settings(ctx, target),
             waits_for=list(dict.fromkeys(waits_for)),
             other_model=_other_model(ctx, step, target, plan) if state == "done" else None,
             made_from=list(dict.fromkeys(
@@ -3114,6 +3143,9 @@ class Pipeline:
         elif (shot, effect, location) != (None, None, None) or step.SCOPE in ("scene", "project"):
             # A project step's output isn't a scene's, so _target refuses it here (see film_actions).
             targets = [self._made_target(ctx, step.NAME, scene, shot, effect, location)]
+        elif step.SCOPE == "place":
+            # Not those it isn't staged at, which are listed only to say so.
+            targets = [each for each in step.targets(ctx) if _placed(ctx, step, each)]
         else:
             targets = step.targets(ctx)
         if not redo:
@@ -3295,6 +3327,7 @@ class Pipeline:
         except StepError as error:
             raise StepNotReadyError(f"Can't upload {step.NAME} for {ctx.describe(target)} yet: {error}") from error
         slot = ctx.slot(step.NAME, target)
+        staged = staged_by_picture(ctx, step.NAME, target)
         take = self.store.add_take(
             ctx.project.id,
             step.NAME,
@@ -3306,13 +3339,16 @@ class Pipeline:
             source="uploaded",
             duration_seconds=upload.seconds if duration_seconds is None else duration_seconds,
         )
+        leave_staged(ctx, staged)
         ctx.save()
         _info("take uploaded", step=step.NAME, target=target.describe(), take=take.number)
 
     def _select(self, ctx: StepContext, target: Target, step_name: str, take: int) -> None:
         slot = ctx.slot(step_name, target)
         slot.take(take)
+        staged = staged_by_picture(ctx, step_name, target)
         slot.selected, slot.skipped_hash, slot.error = take, None, None
+        leave_staged(ctx, staged)
         ctx.save()
         _info("take selected", step=step_name, target=target.describe(), take=take)
 
@@ -3379,7 +3415,10 @@ def _made_with(ctx: StepContext, step: Step, target: Target, slot: Slot, plan: P
 
 def _placed(ctx: StepContext, step: Step, target: Target) -> bool:
     """Whether an output still has its place: a scene's, in its script (its shot, its sound effect, the frame its shot
-    ends on). Anything else has none to lose, and a reference image can be asked about without a scene."""
+    ends on), and its staging, where it's staged. Anything else has none to lose, and a reference image can be asked
+    about without a scene."""
+    if step.SCOPE == "place":
+        return why_unstaged(ctx, target.location_id) is None
     return target.scene is None or target in step.targets(ctx)
 
 

@@ -45,6 +45,7 @@ import {
   ofBible,
   outOfDateWith,
   outputKey,
+  placesWait,
   parseOutputKey,
   referenceParts,
   slotOf,
@@ -273,13 +274,13 @@ function layoutViews(
     statuses.find((each) => each.step === plates && each.target.shot === shot);
   const setAt = (location: string) =>
     statuses.find((each) => each.step === setStep(rules.steps)?.name && each.target.asset_id === location);
-  const versionOf = (location: string, staging: number) => viewVersion(setAt(location)?.selected, staging);
+  const versionOf = (location: string, staging: number) => viewVersion(location, setAt(location)?.selected, staging);
   if (step.media === "layout" && selected !== null) {
     const staging = slot.takes.find((each) => each.number === selected)?.content as Staging | null | undefined;
     if (!staging) return [];
-    // One that has left the place has no plate any more, though the staging still has its camera.
-    const shots = (script?.shots ?? []).flatMap(({ id }) => {
-      const plate = id && staging.shots[id] && plateOf(id);
+    // Not one that has left the place, though the staging still has its camera.
+    const shots = (script?.shots ?? []).flatMap(({ id, location }) => {
+      const plate = id && location === staging.location && staging.shots[id] && plateOf(id);
       return plate ? [{ id, plate }] : [];
     });
     return [
@@ -431,15 +432,16 @@ export async function OutputDrawer({
       .filter((each) => each.number !== slot.selected)
       .map((each) => [each.number, outOfDateWith(dependents, rules.steps, numbering, each.number)]),
   );
-  const views = layoutViews(project, rules, statuses, step, target, slot, numbering, script);
+  // A staging kept for a place the scene isn't staged at isn't drawn.
+  const views = status.state === "skipped" ? [] : layoutViews(project, rules, statuses, step, target, slot, numbering, script);
   // A staged shot's plate or keyframe, which has its view, is drawn through a camera that can be moved by hand.
   const moveCamera = target.shot && views.length
     ? `/projects/${encodeURIComponent(project.id)}/scenes/${scene}/staging?${new URLSearchParams({ shot: target.shot })}`
     : null;
   // How large a file uploaded as a take of it can be, and the words that say so.
   const upload = uploadLimit(rules, step.media);
-  // The set the script in use was written before, by its place's name.
-  const beforeSet = status.made_before.find((each) => each.target.asset_kind === "location");
+  // The sets the script in use was written before, each by its place's name.
+  const beforeSets = status.made_before.filter((each) => ofBible(each.target));
   return (
     <TakeDrawer
       // Another output's takes start afresh, and so does a change of another shot.
@@ -465,6 +467,7 @@ export async function OutputDrawer({
       tall={aspectOf(project.aspect_ratio) < 1}
       closeHref={closeHref}
       busy={editsWait(jobs)}
+      neededWaits={locationOf(target) === null ? null : placesWait(jobs, scene, sceneName)}
       // The whole film is made from its scenes without a model, so another take of an up-to-date one would be the same.
       generates={!mustMatch && (!isProject(target) || needsWork(status.state))}
       mustMatch={mustMatch}
@@ -494,7 +497,7 @@ export async function OutputDrawer({
               maxChars: rules.max_change_chars,
               maxRuleChars: rules.max_rule_chars,
               shot: changeShot ?? null,
-              set: beforeSet ? { location: beforeSet.target.asset_id!, name: referenceParts(project, beforeSet.target).name } : null,
+              sets: beforeSets.map(({ target: { asset_id }, target }) => ({ location: asset_id!, name: referenceParts(project, target).name })),
             }
           : null
       }

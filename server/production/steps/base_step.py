@@ -278,6 +278,11 @@ class Step(ABC):
         picture."""
         return []
 
+    def shown_settings(self, ctx: "StepContext", target: Target) -> dict[str, Any]:
+        """What the target's status says is set on it: what the user set (Slot.settings), or for one whose step decides
+        while they haven't, what that comes to."""
+        return ctx.slot(self.NAME, target).settings
+
     def check_settings(self, ctx: "StepContext", target: Target, settings: Record) -> None:
         """Refuse settings (already read with SETTINGS) that don't fit the target as it is: ValueError for ones that
         can't be set, StepError for ones that can't be set yet."""

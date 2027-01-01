@@ -26,13 +26,13 @@ import {
   WebGLRenderer,
 } from "three";
 
-import type { BodyPart, SetPart, StagedPerson, StagingCamera, StagingParts, WallPicture } from "./api";
+import type { BodyPart, LocationParts, SetPart, StagedPerson, StagingCamera, StagingParts, WallPicture } from "./api";
 
 /*
- * A staging drawn in the browser with three, from the parts the server gives (StagingParts). What things look like is
- * said there: nothing here has a colour, a size or a limb of its own, only how three is told each kind of part. The
- * server draws the same parts itself, for the pictures the image model is given (server/production/render.py), and
- * stage-scene.test.ts holds the two together. Where they can still differ is in docs/client.md (Tests).
+ * A staging, or a set alone, drawn in the browser with three, from the parts the server gives (StageParts). What things
+ * look like is said there: nothing here has a colour, a size or a limb of its own, only how three is told each kind of
+ * part. The server draws the same parts itself, for the pictures the image model is given (server/production/render.py),
+ * and stage-scene.test.ts holds the two together. Where they can still differ is in docs/client.md (Tests).
  *
  * three takes the staging's coordinates as they are (metres, z up). Its turns are counterclockwise seen from above, and
  * the staging's are clockwise.
@@ -50,6 +50,9 @@ const UNDER = 0.002;
 const MOST_UNDER = 0.01;
 /** Surfaces are drawn as if a little farther away, so the lines and the pictures on them are in front. */
 const BEHIND_LINES = { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 };
+
+/** What's drawn: a staging's parts, or a location's set's alone, which has no one to draw. */
+export type StageParts = LocationParts & Partial<Pick<StagingParts, "bodies">>;
 
 export type StageScene = {
   scene: Scene;
@@ -69,7 +72,7 @@ export type StageScene = {
  * The parts as a scene. load gives the reference image a wall picture is cut out of as a texture, and calls loaded once
  * it's there. It's asked once for each image, and the pictures cut out of one are hidden until it's there.
  */
-export function stageScene(parts: StagingParts, load: (part: WallPicture, loaded: () => void) => Texture): StageScene {
+export function stageScene(parts: StageParts, load: (part: WallPicture, loaded: () => void) => Texture): StageScene {
   // Everything that has to be let go of: three keeps it on the graphics card.
   const made: { dispose: () => void }[] = [];
   const keep = <T extends { dispose: () => void }>(one: T): T => {
@@ -158,7 +161,7 @@ export function stageScene(parts: StagingParts, load: (part: WallPicture, loaded
   }
 
   // Everyone in a pose is drawn from the same limbs, and everyone of a colour in the same material.
-  const bodies = parts.bodies.map((body) => body.parts.map((part) => ({ part, geometry: keep(limb(part)) })));
+  const bodies = (parts.bodies ?? []).map((body) => body.parts.map((part) => ({ part, geometry: keep(limb(part)) })));
   const skins = new Map<string, MeshLambertMaterial>();
   const figureOf = (person: StagedPerson): Group => {
     const skin = skins.get(person.colour) ?? shaded(person.colour);
@@ -228,7 +231,7 @@ export type Drawing = {
  */
 export function drawOn(
   canvas: HTMLCanvasElement,
-  parts: StagingParts,
+  parts: StageParts,
   urlOf: (part: WallPicture) => string,
   lost: (lost: boolean) => void,
   renderer: (canvas: HTMLCanvasElement) => StageRenderer | null = webgl,
@@ -300,7 +303,7 @@ export type Stage = {
 /** The parts on a canvas as a shot's camera sees them; null where the browser can't. What it's given is as in drawOn. */
 export function openStage(
   canvas: HTMLCanvasElement,
-  parts: StagingParts,
+  parts: StageParts,
   urlOf: (part: WallPicture) => string,
   lost: (lost: boolean) => void,
   renderer?: (canvas: HTMLCanvasElement) => StageRenderer | null,

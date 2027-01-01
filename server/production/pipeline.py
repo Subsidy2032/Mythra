@@ -87,7 +87,7 @@ from server.production.models import (
 )
 from server.production.names import Names, in_words, names, with_names
 from server.production.outputs import output_key
-from server.production.parts import StagingParts, of_staging
+from server.production.parts import LocationParts, StagingParts, of_location, of_staging
 from server.production.staging import Set, Staging
 from server.production.states import NEEDS_WORK, SATISFIED, STATE_WORDS, SlotState, output_state
 from server.production.steps.assembly_step import AssemblyStep
@@ -119,6 +119,7 @@ from server.production.steps.staged import (
     read_set,
     read_staging,
     set_take,
+    set_target,
     sign_files,
     sign_pictures,
     staging_take,
@@ -1883,15 +1884,31 @@ class Pipeline:
         ctx.workflow.step(STAGING)
         take, staging, set_ = _staged(ctx)
         characters = {shot.assigned_id: shot.characters for shot in ctx.shots()}
-        images = {file.target.image or MAIN_IMAGE: file.take.number
-                  for file in sign_files(ctx, staging.location, set_).values()}
-        return of_staging(ctx.project, set_, staging, characters, images, take.number)
+        return of_staging(ctx.project, set_, staging, characters, _sign_takes(ctx, staging.location, set_), take.number)
 
     @_logged
-    def set_view(self, project_id: str, location: str, scene: int | None = None) -> bytes:
-        """A location's set seen from straight above, as a PNG, with a scene's staging where it starts, if given;
-        StepNotReadyError while there's no set (or no staging)."""
+    def set_parts(self, project_id: str, location: str) -> LocationParts:
+        """What there is to draw of a location's set in use (see parts.of_location), as staging_parts says it of a
+        staging: before any scene is staged there; StepNotReadyError while it has no set."""
+        ctx = self._context(project_id)
+        self._asset(ctx, SET, "location", location, None)
+        try:
+            take = set_take(ctx, location)
+            set_ = read_set(take)
+        except StepError as error:
+            raise StepNotReadyError(str(error)) from error
+        return of_location(set_, _sign_takes(ctx, location, set_), take.number)
+
+    @_logged
+    def set_view(self, project_id: str, location: str, scene: int | None = None, *, image: str | None = None,
+                 size: int = SET_VIEW_SIZE) -> bytes:
+        """A location's set as a PNG, its longer side size pixels: seen from straight above, with a scene's staging
+        where it starts, if given; or with image (a reference image's ID, MAIN_IMAGE for the main one), empty, from
+        where the set says that image's camera stood, in the shape of its take in use. StepNotReadyError while there's
+        no set (or no staging, or no take of the image), and LookupError for an image the set has no camera of."""
         ctx = self._context(project_id, scene)
+        if image is not None and scene is not None:
+            raise ValueError("A set is seen with a scene's staging from above, not from where an image's camera stood")
         self._asset(ctx, SET, "location", location, None)
         try:
             set_ = read_set(set_take(ctx, location))
@@ -1900,8 +1917,20 @@ class Pipeline:
             raise StepNotReadyError(str(error)) from error
         if staging is not None and staging.location != location:
             raise ValueError(f"{ctx.scene_name(scene or 0).capitalize()} isn't staged at {location!r}")
+        if image is None:
+            return layers.encode(layers.set_view(set_, size, size, staging))
+        target = asset_target(ctx.project, "location", location, None if image == MAIN_IMAGE else image)
+        camera = set_.camera_of(image)
+        if camera is None:
+            raise LookupError(f"The set doesn't say where the camera of {ctx.describe(target)} stood")
+        try:
+            taken = layers.decode(ctx.read_media(ctx.selected_media(REFERENCES, target).take))
+        except StepError as error:
+            raise StepNotReadyError(str(error)) from error
         signs = sign_pictures(ctx, set_, sign_files(ctx, location, set_))
-        return layers.encode(layers.set_view(set_, signs, SET_VIEW_SIZE, SET_VIEW_SIZE, staging))
+        height, width = taken.shape[:2]
+        width, height = (max(1, round(side * size / max(width, height))) for side in (width, height))
+        return layers.encode(layers.empty_view(set_, camera, (), signs, width, height))
 
     def _add_script_take(self, ctx: StepContext, script: Script) -> Take:
         """Add an edited script to the context's scene as a new take, in use, to be saved with the context."""
@@ -2040,9 +2069,9 @@ class Pipeline:
         can't be set yet. The plan reads them, so a change makes a take made from others stale.
 
         Settings can also make the output unneeded (lip sync turned off for a shot), which takes effect at once, as a
-        run would find it: it's skipped, keeping its takes. Needed again, the newest take made from what it's asked
-        now is back in use. Settings of an output that isn't needed whatever they are (lip sync for narration) are
-        refused."""
+        run would find it: it's skipped, keeping its takes. Needed again, the take that was in use is back in
+        use if it's made from what it's asked now, or else the newest that is. Settings of an output that isn't needed
+        whatever they are (lip sync for narration) are refused."""
         ctx = self._context(project_id, scene)
         step = ctx.workflow.step(step_name)
         if step.SETTINGS is None:
@@ -2079,15 +2108,16 @@ class Pipeline:
         slot.settings = checked.model_dump()
         plan = self._plan_if_ready(ctx, step, target)
         if plan is not None and plan.skip_reason is not None:
-            slot.skipped_hash, slot.selected, slot.error = ctx.plan_hash(plan), None, None
+            slot.skip(ctx.plan_hash(plan))
         elif slot.skipped_hash is not None:
             slot.skipped_hash = None
             made = [
-                take for take in slot.takes
+                take.number for take in slot.takes
                 if plan is not None and ctx.made_from(step, target, plan, take.input_hash)
             ]
             if made:
-                slot.selected = made[-1].number
+                before = slot.selected_before_skip
+                slot.selected = before if before in made else made[-1]
         ctx.save()
         _info("settings set", step=step.NAME, target=target.describe(), settings=slot.settings)
 
@@ -2304,10 +2334,15 @@ class Pipeline:
     @_logged
     def references(self, project_id: str) -> list[SlotStatus]:
         """The status of every reference image in the bible: each character's, then each location's and prop's, the
-        main image before the extra ones."""
+        main image before the extra ones; then, in a project staged in 3D, of each location's set, whether a scene is
+        staged there or not, and one that's turned off too."""
         ctx = self._context(project_id)
-        step = _step("reference_image")
-        return [self._status(ctx, step, target) for target in bible_image_targets(ctx.project)]
+        step = _step(REFERENCES)
+        statuses = [self._status(ctx, step, target) for target in bible_image_targets(ctx.project)]
+        if ctx.workflow.uses(SET):
+            sets = ctx.workflow.step(SET)
+            statuses += [self._status(ctx, sets, set_target(each.id)) for each in ctx.project.locations]
+        return statuses
 
     @_logged
     def asset_slot(
@@ -2978,7 +3013,7 @@ class Pipeline:
             input_hash = ctx.plan_hash(plan)
             take = None
             if plan.skip_reason is not None:
-                slot.skipped_hash, slot.selected, slot.error = input_hash, None, None
+                slot.skip(input_hash)
             else:
                 # A model that takes a seed gets a new one, recorded so the take can be redone, when none is set or
                 # the set one already made a take of these inputs (it would only make the same take again). The
@@ -3260,6 +3295,12 @@ def _staged(ctx: StepContext) -> tuple[Take, Staging, Set]:
         return take, staging, read_set(set_take(ctx, staging.location))
     except StepError as error:
         raise StepNotReadyError(str(error)) from error
+
+
+def _sign_takes(ctx: StepContext, location: str, set_: Set) -> dict[str, int]:
+    """The takes in use of the reference images the set's signs are cut out of, by image ID (MAIN_IMAGE for the main
+    one)."""
+    return {file.target.image or MAIN_IMAGE: file.take.number for file in sign_files(ctx, location, set_).values()}
 
 
 def _since(started: float) -> float:

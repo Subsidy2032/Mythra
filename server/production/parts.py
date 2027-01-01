@@ -1,8 +1,9 @@
 """What there is to draw of a set and of a staging in it (server/production/staging.py), and how it looks: the one
 place that says so. Everything that draws a staged scene draws these parts: the server's renderer
 (server/production/render.py), and the browser, which gets a staging's as they are here (of_staging, GET
-.../staging/parts in docs/api.md). Neither has a colour, a size, a light or a limb of its own, so a change here changes
-what both draw. The parts are plain: numbers, colours as #rrggbb, and names; how one is drawn is each renderer's own.
+.../staging/parts in docs/api.md) and a set's alone (of_location, GET .../set/parts). Neither has a colour, a size, a
+light or a limb of its own, so a change here changes what both draw. The parts are plain: numbers, colours as #rrggbb,
+and names; how one is drawn is each renderer's own.
 
 What a change here does to outputs already made: a character's colour (COLOURS) is part of a staged keyframe's plan, so
 changing one puts every keyframe drawn with it out of date. The extras' (EXTRA_COLOUR) is also told to the image model
@@ -243,6 +244,41 @@ class Look:
 LOOK = Look()
 
 
+# A location's set alone
+
+
+@dataclass(frozen=True)
+class LocationParts:
+    """What there is to draw of a location's set: which of its takes this is, the room and what's in it, and how it
+    all looks."""
+
+    take: int
+    room: RoomPart
+    parts: tuple[SetPart, ...]
+    look: Look = LOOK
+
+
+def of_location(set_: Set, images: Mapping[str, int], take: int) -> LocationParts:
+    """What there is to draw of a location's set (its take), with nothing and no one put in it. images: as in
+    of_staging."""
+    room, parts = of_set(set_)
+    return LocationParts(take, room, _with_images(parts, images))
+
+
+def _with_images(parts: Sequence[SetPart], images: Mapping[str, int]) -> tuple[SetPart, ...]:
+    """The parts, each picture on a wall with the take in use of the image it's cut out of (images, by image ID), and
+    without those whose image has none."""
+    found: list[SetPart] = []
+    for part in parts:
+        if isinstance(part, WallPicture):
+            shown = images.get(part.image or MAIN_IMAGE)
+            if shown is not None:
+                found.append(replace(part, take=shown))
+        else:
+            found.append(part)
+    return tuple(found)
+
+
 # A staging
 
 
@@ -288,15 +324,6 @@ def of_staging(project: Project, set_: Set, staging: Staging, characters: Mappin
     in use of the location's reference images, by image ID (MAIN_IMAGE for the main one); a sign cut out of another is
     left out, as it is from the renderer's views."""
     room, set_parts = of_set(set_, staging.props, {prop.id: prop.name for prop in project.props})
-    parts: list[SetPart] = []
-    for part in set_parts:
-        if isinstance(part, WallPicture):
-            shown = images.get(part.image or MAIN_IMAGE)
-            if shown is not None:
-                parts.append(replace(part, take=shown))
-        else:
-            parts.append(part)
-
     bodies: list[Body] = []
 
     def body_of(placement: Placement) -> int:
@@ -324,4 +351,4 @@ def of_staging(project: Project, set_: Set, staging: Staging, characters: Mappin
         people += [StagedPerson(None, extra.name, EXTRA_COLOUR[1], extra.position, extra.facing, body_of(extra))
                    for extra in staging.extras]
         shots[shot_id] = tuple(people)
-    return StagingParts(take, room, tuple(parts), tuple(bodies), shots)
+    return StagingParts(take, room, _with_images(set_parts, images), tuple(bodies), shots)

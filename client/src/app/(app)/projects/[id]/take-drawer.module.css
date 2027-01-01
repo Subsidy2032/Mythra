@@ -139,10 +139,18 @@
   list-style: none;
 }
 
-.views li,
-.views a {
+/* A picture beside the one it's compared with, across the list. */
+.views .pair {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.view {
   display: grid;
   gap: 4px;
+  align-content: start;
   color: var(--muted);
   font-size: 0.8rem;
 }
@@ -152,6 +160,15 @@
   width: 100%;
   border-radius: 8px;
   background: var(--surface);
+}
+
+.lookRound {
+  justify-self: start;
+}
+
+.room {
+  display: grid;
+  gap: 6px;
 }
 
 /* A staged shot's view, beside its plate's or keyframe's take. */

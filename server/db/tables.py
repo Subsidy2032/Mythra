@@ -299,6 +299,8 @@ class SlotRow(Base):
     asset_image: Mapped[str | None] = mapped_column(Id)
     selected: Mapped[int | None] = mapped_column(Integer)
     skipped_hash: Mapped[str | None] = mapped_column(String(64))
+    # The take that was in use when it was last skipped.
+    selected_before_skip: Mapped[int | None] = mapped_column(Integer)
     error: Mapped[str | None] = mapped_column(Text)
     # A seed every run uses (a pinned seed), or null for a new one each run.
     seed: Mapped[int | None] = mapped_column(Integer)

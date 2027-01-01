@@ -73,6 +73,7 @@ test("a project staged in 3D makes its sets, stages its scene, and shows each sh
   await expect(page).toHaveURL("/projects/night-signal/scenes/1?output=staging");
   await expect(drawer(page).getByRole("list", { name: "Pictures of it" }).getByRole("listitem")).toHaveCount(3);
   await expect(drawer(page).getByRole("heading", { name: /Reference images/ })).toHaveCount(0);
+  await expect(drawer(page).getByRole("region", { name: "What the model used" }).getByRole("link")).toHaveText(["Lighthouse · Settake 1"]);
   await drawer(page).getByLabel(/Change take 1/).fill("Move Mara to the window");
   await drawer(page).getByRole("button", { name: "Change take 1" }).click();
   await expect.poll(async () => (await apiState(request)).jobs.at(-1)).toMatchObject({
@@ -895,6 +896,128 @@ test("without WebGL the room says so, and the plan is still there", async ({ pag
   await expect(page.getByRole("button", { name: "Start view" })).toHaveCount(0);
   await page.getByRole("button", { name: "From above" }).click();
   await expect(camera(page)).toBeVisible();
+});
+
+// A set on the project's page, and in its panel
+
+const PROJECT = "/projects/night-signal";
+const lighthouse = (page: Page) => page.getByRole("region", { name: "References" }).getByRole("listitem").filter({ hasText: "Lighthouse" });
+const setLink = (page: Page) => lighthouse(page).getByRole("link", { name: /^Set/ });
+
+async function openProject(page: Page) {
+  await openScene(page);
+  await page.goto(PROJECT);
+}
+
+test("a place's set is made from the project's page, before any scene is staged there, and compared with its image", async ({
+  page,
+  request,
+}) => {
+  const call = await project(request);
+  await openProject(page);
+  await expect(lighthouse(page)).toBeVisible();
+  await expect(setLink(page)).toHaveCount(0);
+
+  await call("PUT", `${PROJECT}/workflow`, { data: { workflow: "film", choices: { staging: "three_d" } } });
+  await page.reload();
+  await expect(page.getByRole("region", { name: "References" })).toContainText("A place's set is a simple 3D model of it");
+  await setLink(page).click();
+  await expect(page).toHaveURL(`${PROJECT}?output=set/location/lighthouse`);
+  await expect(drawer(page).getByRole("heading", { name: "Lighthouse · Set" })).toBeVisible();
+  await expect(drawer(page)).toContainText("It waits for reference images");
+  await expect(drawer(page).getByRole("button", { name: "Make it" })).toBeDisabled();
+
+  await call("POST", `${PROJECT}/assets/location/lighthouse/jobs`);
+  await moveJobs(request, "finish");
+  await page.reload();
+  await drawer(page).getByRole("button", { name: "Make it" }).click();
+  await expect.poll(async () => (await apiState(request)).jobs.at(-1)).toMatchObject({
+    kind: "generate_asset", step: "set", asset_kind: "location", asset_id: "lighthouse",
+  });
+  await moveJobs(request, "finish");
+
+  const pictures = drawer(page).getByRole("list", { name: "Pictures of it" });
+  await expect(pictures.getByRole("listitem")).toHaveText(["From above", "Main imageThe set from there"]);
+  await expect(pictures.locator("img").last()).toHaveAttribute(
+    "src", "/files/night-signal/locations/lighthouse/set/view?image=main&size=640&v=1-1-1",
+  );
+  await pictures.getByRole("link", { name: "Main image" }).click();
+  await expect(page).toHaveURL(`${PROJECT}?output=reference_image/location/lighthouse`);
+  await drawer(page).getByRole("button", { name: "Close" }).click();
+  await expect(setLink(page).locator("img")).toHaveAttribute("src", "/files/night-signal/locations/lighthouse/set/view?size=320&v=1");
+});
+
+test("a set that's turned off stays on the project's page, where it's turned on again", async ({ page, request }) => {
+  await stagedScene(request);
+  await openProject(page);
+  await setLink(page).click();
+  const needed = drawer(page).getByRole("checkbox", { name: "Needs a set" });
+  await expect(needed).toBeChecked();
+  await expect(drawer(page)).toContainText("Turn it off for a place that isn't worth one, such as a plain sky");
+  await needed.uncheck();
+  await expect(drawer(page)).toContainText("Lighthouse needs no set: its shots are drawn as without staging");
+  await expect(drawer(page)).toContainText("Turned off for this place.");
+  await expect(drawer(page)).toContainText("Its pictures are drawn of the take in use, and while it's turned off there's none.");
+  await expect(drawer(page).getByRole("button", { name: "Look round" })).toHaveCount(0);
+
+  // The scene isn't staged now, so nothing there leads to the set.
+  await page.goto(`${PROJECT}/scenes/1`);
+  await expect(page.getByRole("link", { name: "Lighthouse", exact: false }).first()).toBeVisible();
+  await expect(page.getByRole("link", { name: /Lighthouse · Set/ })).toHaveCount(0);
+  await page.goto(PROJECT);
+  await expect(setLink(page)).toContainText("Not needed");
+  await expect(setLink(page).locator("img")).toHaveCount(0);
+  await setLink(page).click();
+  await needed.check();
+  await expect(drawer(page).getByRole("list", { name: "Pictures of it" })).toBeVisible();
+  await drawer(page).getByRole("button", { name: "Close" }).click();
+  await expect(setLink(page).locator("img")).toBeVisible();
+  await page.goto(`${PROJECT}/scenes/1`);
+  await expect(page.getByRole("link", { name: /Lighthouse · Set/ })).toBeVisible();
+});
+
+test("a set is looked round in its panel, on the same canvas while something being made refreshes the page", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await call("POST", `${PROJECT}/assets/character/mara/jobs`);
+  await openScene(page);
+  await page.goto(`${PROJECT}?output=set/location/lighthouse`);
+  await lookRound(page);
+  const picture = drawer(page).getByRole("img", { name: "The set from outside" });
+  await expect(picture).toBeVisible();
+  await room(page).evaluate((each) => each.scrollIntoView({ block: "center" }));
+  // What's in it, and no camera.
+  const { data, like } = await seen(page);
+  expect(new Set(data).size).toBeGreaterThan(20);
+  expect(like([245, 181, 68])).toBe(0);
+  const canvas = (await room(page).locator("canvas").elementHandle())!;
+  await picture.focus();
+  await page.keyboard.press("ArrowLeft");
+  await seesAnother(page, data);
+  const turned = await seen(page);
+
+  const portrait = page.locator('a[href="?output=reference_image/character/mara"]');
+  await moveJobs(request, "start");
+  await expect(portrait).toContainText("Making");
+  await moveJobs(request, "finish");
+  await expect(portrait).toContainText("Done");
+  await expect(jobsBar(page)).toBeHidden();
+  expect(await canvas.evaluate((each) => each.isConnected && document.querySelectorAll("canvas").length)).toBe(1);
+  await seesAgain(page, turned.data);
+
+  // Put away, its drawing is let go of; opened again, it's seen from where it was left.
+  await drawer(page).getByRole("button", { name: "Look round" }).click();
+  await expect(room(page)).toHaveCount(0);
+  await lookRound(page);
+  await seesAgain(page, turned.data);
+});
+
+test("a set's panel without WebGL says the room can't be drawn", async ({ page, request }) => {
+  await stagedScene(request);
+  await withoutWebGL(page);
+  await openScene(page);
+  await page.goto(`${PROJECT}?output=set/location/lighthouse`);
+  await drawer(page).getByRole("button", { name: "Look round" }).click();
+  await expect(room(page).getByRole("status")).toHaveText("The room can't be drawn in 3D in this browser.");
 });
 
 test("a staging that no longer fits the scene says why above Save, before and after it's pressed", async ({ page, request }) => {
